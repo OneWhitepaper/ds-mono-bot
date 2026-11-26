@@ -1,13 +1,13 @@
-// The DSH Agent: a team's one plain dsh entry, listed beside the Bots but not one of
-// them. Its Sessions are ordinary root Sessions in the MoMo bot workspace, so they get
-// the whole dsh conversation surface and none of the team tools.
+// MoMo agent owns ordinary Harness root Sessions in the team workspace. It is
+// independent of the Bots and does not get the team tools.
 import { randomUUID } from 'node:crypto'
-import { AGENT_NAME, AGENT_SESSION_TITLE_MAX } from './constants.js'
+import { AGENT_SESSION_TITLE_MAX } from './constants.js'
+import { MOMO_AGENT_NAME } from '../shared/brand.js'
 
 export function install(rt) {
   const { ctx, state } = rt
 
-  /** @type {Map<string, string>} Session id -> DSH Agent record id. */
+  /** @type {Map<string, string>} Session id -> MoMo agent record id. */
   const sessionIndex = new Map()
   // store.js calls this from indexSessions after every adopt and save.
   rt.indexAgents = () => {
@@ -16,9 +16,9 @@ export function install(rt) {
       for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
     }
   }
-  // The DSH Agent a Session belongs to; Bot and group Sessions get undefined.
+  // The MoMo agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
-  // A DSH Agent by id, for the windows that page its Sessions.
+  // A MoMo agent by id, for the windows that page its Sessions.
   const agentById = agentId => rt.own(state.agents, agentId)
 
   const writeCheck = () => {
@@ -27,7 +27,7 @@ export function install(rt) {
   }
   const record = (agentId) => {
     const agent = rt.own(state.agents, agentId)
-    if (agent === undefined) throw new Error('Unknown DSH Agent')
+    if (agent === undefined) throw new Error(`Unknown ${MOMO_AGENT_NAME}`)
     return agent
   }
 
@@ -51,7 +51,7 @@ export function install(rt) {
     return sessionId
   }
 
-  // A root Session the user opened from a DSH Agent page (the hero's workspace
+  // A root Session the user opened from a MoMo agent page (the hero's workspace
   // picker or a fork) is adopted into the same Agent: it keeps dsh's surface and
   // the team tools stay hidden.
   async function adoptAgentSession(agentId, sessionId) {
@@ -69,8 +69,8 @@ export function install(rt) {
 
   async function addAgent(agentPreset) {
     writeCheck()
-    if (Object.keys(state.agents).length > 0) throw new Error('The team already has a DSH Agent')
-    const agent = { id: randomUUID(), name: AGENT_NAME, sessions: [], createdAt: Date.now() }
+    if (Object.keys(state.agents).length > 0) throw new Error(`The team already has a ${MOMO_AGENT_NAME}`)
+    const agent = { id: randomUUID(), name: MOMO_AGENT_NAME, sessions: [], createdAt: Date.now() }
     state.agents[agent.id] = agent
     try {
       await createAgentSession(agent.id, undefined, agentPreset)
@@ -98,7 +98,7 @@ export function install(rt) {
   async function archiveAgentSession(agentId, sessionId) {
     writeCheck()
     const agent = record(agentId)
-    if (!agent.sessions.includes(sessionId)) throw new Error('Session does not belong to the DSH Agent')
+    if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
     // Archive first: the Session leaves the Agent only once it is actually gone,
     // so a failed archive stays retryable and keeps its tool restriction.
     try {
@@ -146,7 +146,7 @@ export function install(rt) {
   async function renameAgentSession(agentId, sessionId, title) {
     writeCheck()
     const agent = record(agentId)
-    if (!agent.sessions.includes(sessionId)) throw new Error('Session does not belong to the DSH Agent')
+    if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
     const clean = String(title ?? '').trim()
     if (clean === '') throw new Error('A session needs a title')
     const agent_ = await rt.resolveAgent(sessionId)

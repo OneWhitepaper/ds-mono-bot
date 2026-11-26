@@ -7,8 +7,8 @@ import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
 import { getLang, t } from '../ui/i18n.ts'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
-import { FishLogo, PinMarkIcon } from '../ui/icons.tsx'
-import { roomTitle, workPhrase } from '../ui/phrases.ts'
+import { MoMoMark, PinMarkIcon } from '../ui/icons.tsx'
+import { agentName, roomTitle, workPhrase } from '../ui/phrases.ts'
 import { teamListEmptyMessage } from '../nav/team-list-empty.ts'
 import { cleanPreview } from './chat/settled.ts'
 
@@ -129,13 +129,10 @@ function BotRow({ bot, p, dark, mains, waiting, workBots, preview, unread, selec
   )
 }
 
-export const agentName = (agent: Agent) => agent.name ?? 'DSH Agent'
-
-// The DSH Agent's row: DSH's own mark, as the desktop sidebar shows it.
 function AgentRow({ agent, p, selected, onPress }: { agent: Agent; p: ReturnType<typeof useTheme>['p']; selected?: boolean; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.row, (pressed || selected) && { backgroundColor: p.hover }]}>
-      <View style={[styles.agentMark, { backgroundColor: p.hover }]}><FishLogo size={22} /></View>
+      <View style={[styles.agentMark, { backgroundColor: p.hover }]}><MoMoMark size={22} /></View>
       <View style={styles.rowBody}>
         <Text style={[typeScale.rowName, { color: p.ink }]} numberOfLines={1}>{agentName(agent)}</Text>
       </View>

@@ -1,3 +1,4 @@
+import { momoAgentName } from '../shared/brand.js'
 import { t } from './i18n.js'
 
 // A system notification for each approval that starts waiting while this window is in
@@ -19,9 +20,9 @@ export function noticeApprovals({ work, roster, shownSession, openSession, since
       if ((entry.at ?? 0) < since) continue
       const place = entry.roomId ?? entry.sessionId
       if (document.visibilityState === 'visible' && shownSession() === place) continue
-      const { byId, roomsById } = roster.getSnapshot()
+      const { byId, roomsById, agentOf, agentsById } = roster.getSnapshot()
       const room = entry.roomId ? roomsById[entry.roomId] : undefined
-      const name = entry.botId ? (byId[entry.botId]?.name ?? t('A Bot')) : 'DSH Agent'
+      const name = entry.botId ? (byId[entry.botId]?.name ?? t('A Bot')) : momoAgentName(agentsById?.[agentOf?.[entry.sessionId]]?.name)
       const note = new Notification(t('{name} is waiting for your approval', { name }), {
         body: [room?.name, entry.tool].filter(Boolean).join(' · '),
         tag: `ds-bot-approval-${entry.id}`,

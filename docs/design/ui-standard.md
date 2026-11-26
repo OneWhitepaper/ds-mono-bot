@@ -201,7 +201,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 
 ## 7. 图标
 
-- 必须使用 `icons.js` 中的自绘描边图标（`viewBox="0 0 20 20"`、`stroke="currentColor"`、圆头圆角），不复制其他产品图标；官方 `FishLogo` 仅表示 DSH Agent。连接第三方本地 Agent CLI 时仅用其官方 logo 并在 `NOTICE` 登记。
+- 界面操作使用 `icons.js` 中的自绘描边图标（`viewBox="0 0 20 20"`、`stroke="currentColor"`、圆头圆角）。MoMo bot 和 MoMo agent 共用原创双拱双眼品牌标识，默认使用 MoMo 紫色。只在指代实际连接的第三方产品（例如 DeepSeek 模型服务或本地 Agent CLI）时使用其官方标识，并在 `NOTICE` 登记。
 - 线宽：15px 图标 1.5；16–18px 图标 1.6；箭头可用 1.8。尺寸：行内/菜单 14–15px，按钮 16px，主操作 18px。
 
 ## 8. Bot 形象与动画
@@ -265,7 +265,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 - **必须**：只写用户需要的信息，不把内部讨论、计划或过程词（「马上」「下个版本」）写进界面。
 - **必须**：设置项默认不加说明文字；确有必要时只写一句中性功能描述，不比较选项。
 - **必须**：源文案写英文（sentence case，标签和按钮不加句号，按钮动词开头），通过 `t()` 查表；所有新增英文源文案需同步维护 `i18n.js` 与 `locales/` 下的 8 种语言（英、简中、繁中、日、韩、西、法、德）。
-- **统一术语**：`Bot` → `Bot` · `Main Bot` → `主 Bot` · `Group chat` → `群聊` · `Group admin` → `群管理员` · `DSH Agent` → `DSH Agent` · `Memory` → `记忆` · `Connectors` → `连接器` · `Scheduled tasks` → `定时任务` · `Usage` → `用量`。
+- **统一术语**：`Bot` → `Bot` · `Main Bot` → `主 Bot` · `Group chat` → `群聊` · `Group admin` → `群管理员` · `MoMo agent` → `MoMo agent` · `Memory` → `记忆` · `Connectors` → `连接器` · `Scheduled tasks` → `定时任务` · `Usage` → `用量`。
 
 ## 12. 可访问性
 

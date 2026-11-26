@@ -5,6 +5,7 @@ The repository owner requested a complete MoMo bot brand conversion on November 
 ## Product decisions
 
 - Display name: **MoMo bot** in every locale. Repository: `OneWhitepaper/ds-mono-bot`.
+- The dedicated session mode is **MoMo agent**, spelled the same in every locale. Use the shared MoMo mark and violet styling in the desktop mode, team entry points and native mobile UI. This is the product-facing name; DeepSeek Harness remains the engine. Keep existing session IDs, titles, workspaces, and storage/protocol keys. A saved default name of `DSH Agent` displays as `MoMo agent`.
 - Original MoMo mark: two rounded arches and paired eyes, with a violet accent; use the same mark for desktop, web and mobile assets. Keep the existing interface layout and custom Bot identities.
 - Disable inherited collection and upstream-feedback paths for this distribution, including previously enabled usage/error flags. Do not show a consent card soliciting permission to help another product. Keep a clear local privacy explanation; no fabricated MoMo collection service.
 - Point updates, issue reporting and product links to the owner repository. Optional services requiring deployment must fail closed or be explicitly configured; retain required third-party model/auth endpoints and licensed attributions.

@@ -15,6 +15,7 @@ import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
+import { momoAgentName } from '../shared/brand.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 400
@@ -372,8 +373,7 @@ export function install(rt) {
         for (const segment of segments) owners.set(segment.sessionId, memberOwner(botId))
       }
     }
-    // The DSH Agent is part of the team: its Sessions count beside the Bots, not
-    // with the other sessions.
+    // Agent Sessions count beside the Bots.
     for (const agent of Object.values(state.agents ?? {})) {
       for (const sessionId of agent.sessions ?? []) owners.set(sessionId, { owner: `agent:${agent.id}`, name: agent.name })
     }
@@ -578,7 +578,7 @@ export function install(rt) {
       if (key.startsWith('agent:')) {
         const id = key.slice('agent:'.length)
         const agent = rt.own(state.agents, id)
-        return { key, kind: 'agent', id, name: agent?.name ?? name, ...(agent ? {} : { deleted: true }) }
+        return { key, kind: 'agent', id, name: momoAgentName(agent?.name ?? name), ...(agent ? {} : { deleted: true }) }
       }
       const bot = rt.botOf(key)
       return { key, kind: 'bot', id: key, name: bot?.name ?? name, ...(bot ? {} : { deleted: true }) }

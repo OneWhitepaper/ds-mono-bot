@@ -912,28 +912,31 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     await tick()
     tree = view.render()
 
-    // Blank DSH Agent session renders the centered hero with official FishLogo and workspace pill.
+    // Blank MoMo agent session renders the branded hero and workspace pill.
     const hero = all(tree, n => n.props?.['data-agent-hero'] !== undefined)
-    assert.equal(hero.length, 1, 'blank DSH Agent session renders AgentEmptyHero')
+    assert.equal(hero.length, 1, 'blank Agent session renders AgentEmptyHero')
+    const [title] = all(hero[0], n => n.type === 'h1')
+    assert.deepEqual(title.props.children, ['MoMo agent'])
+    const [mark] = all(hero[0], n => n.props?.className === 'dsb-agent-hero-mark')
+    assert.equal(all(mark, n => n.type === 'circle').length, 2)
     const folderBtn = all(hero[0], n => n.type === 'button' && n.props?.className === 'dsb-agent-hero-folder')[0]
     assert.ok(folderBtn, 'hero renders clickable workspace folder pill')
     assert.equal(folderBtn.props.title, '/tmp/project-alpha')
     folderBtn.props.onClick()
     assert.equal(openedFiles.length, 1)
 
-    // Composer exposes the "+" button for DSH Agent sessions, labels the input for DSH Agent,
-    // marks the chat container as classic DSH, and omits MoMo bot's live voice-call control.
-    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-classic-chat')).length, 1, 'DSH Agent chat adds .dsb-classic-chat scope')
-    assert.equal(all(tree, n => n.type === 'voice').length, 0, 'DSH Agent composer omits MoMo bot voice-call control')
+    // MoMo agent uses its own composer, without the team voice-call control.
+    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-classic-chat')).length, 1, 'Agent chat adds .dsb-classic-chat scope')
+    assert.equal(all(tree, n => n.type === 'voice').length, 0, 'Agent composer omits MoMo bot voice-call control')
     const plusBtns = all(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')
-    assert.equal(plusBtns.length, 1, 'DSH Agent composer renders the + trigger')
-    assert.match(textarea(tree).props.placeholder, /DSH Agent/)
+    assert.equal(plusBtns.length, 1, 'Agent composer renders the + trigger')
+    assert.match(textarea(tree).props.placeholder, /MoMo agent/)
 
     // Clicking "+" opens the menu with Add files, Files, and Terminal.
     plusBtns[0].props.onClick()
     tree = view.render()
     const menuItems = all(tree, n => n.type === 'button' && n.props?.role === 'menuitem')
-    assert.equal(menuItems.length, 3, 'DSH Agent + menu offers Add files, Files, and Terminal')
+    assert.equal(menuItems.length, 3, 'Agent + menu offers Add files, Files, and Terminal')
     menuItems[2].props.onClick()
     assert.equal(openedTerminals.length, 1)
   } finally {

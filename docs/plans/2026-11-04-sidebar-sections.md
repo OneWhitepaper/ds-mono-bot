@@ -1,7 +1,7 @@
 # 侧边栏分组（Sections）
 
 - 日期：2026-11-04
-- 相关：Issue #836
+- 相关：Issue #836；本文原称 DSH Agent 的团队条目现显示为 [MoMo agent](2026-11-26-momo-brand.md)。
 
 ## 为什么
 

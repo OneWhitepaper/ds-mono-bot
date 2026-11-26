@@ -19,6 +19,7 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, REPLY_KIND, SOURCE_KIND } from './constants.js'
 import { assembleLlmStream } from './models.js'
+import { MOMO_AGENT_NAME } from '../shared/brand.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
@@ -3837,10 +3838,10 @@ export function install(rt) {
     return { sessionId: parts.at(-1).sessionId, ...(await partPage(parts, index, cursor, steps)) }
   }
 
-  // A DSH Agent's newest Session, paged like one part of a Bot's chat.
+  // MoMo agent's newest Session, paged like one part of a Bot's chat.
   async function agentPage(agentId, cursor, steps = false) {
     const agent = rt.agentById(agentId)
-    if (agent === undefined) throw Object.assign(new Error('Unknown DSH Agent'), { code: 'bot/not-found' })
+    if (agent === undefined) throw Object.assign(new Error(`Unknown ${MOMO_AGENT_NAME}`), { code: 'bot/not-found' })
     // Every Session archived: the Agent is still there, with an empty chat.
     const sessionId = agent.sessions.at(-1)
     if (sessionId === undefined) return { items: [], cursor: null }

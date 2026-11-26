@@ -1,5 +1,6 @@
 import { createElement as h, Fragment, useEffect, useState } from 'react'
-import { FishLogo } from './dsh-primitives.js'
+import { MOMO_AGENT_NAME, momoAgentName } from '../shared/brand.js'
+import { MoMoMark } from './brand.js'
 import { isMainOf } from './sources.js'
 import { currentPart, stripHeader } from './text.js'
 import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon } from './icons.js'
@@ -61,12 +62,12 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     })),
   ]
   if (people.length) sections.push([t('Bots'), people])
-  const agents = (roster.agents ?? []).filter(() => matchesName('DSH Agent')).map(agent => ({
-    key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: 'DSH Agent',
-    subtitle: t('Plain dsh session'),
+  const agents = (roster.agents ?? []).filter(agent => matchesName(momoAgentName(agent.name), MOMO_AGENT_NAME)).map(agent => ({
+    key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(MoMoMark, { size: 18 })), title: momoAgentName(agent.name),
+    subtitle: t('Standalone session'),
     run: () => actions.openAgent(agent.id),
   }))
-  if (agents.length) sections.push(['DSH Agent', agents])
+  if (agents.length) sections.push([MOMO_AGENT_NAME, agents])
   const messages = JSON.parse(found).map(([id, turn, snippet]) => {
     const bot = roster.byId[id]
     const room = roster.roomsById[id]

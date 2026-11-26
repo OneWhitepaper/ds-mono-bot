@@ -2,7 +2,8 @@ import { createElement as h, startTransition, useEffect, useLayoutEffect, useMem
 import { colorOf, MAIN_LOOK } from './characters.js'
 import { GRADIENTS, paintCss } from './inks.js'
 import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
-import { FishLogo } from './dsh-primitives.js'
+import { momoAgentName } from '../shared/brand.js'
+import { MoMoMark } from './brand.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
 import { dateLocale, language, t } from './i18n.js'
@@ -151,9 +152,9 @@ function ownerFace(owner, roster) {
   }
   if (owner.kind === 'agent') {
     return {
-      kind: 'agent', name: owner.name || 'DSH Agent', sub: owner.deleted ? t('Deleted') : '',
+      kind: 'agent', name: momoAgentName(owner.name), sub: owner.deleted ? t('Deleted') : '',
       paint: 'var(--bt-us-rest)',
-      glyph: size => h('span', { className: 'bt-us-glyph bt-us-agent', style: { width: size, height: size } }, h(FishLogo, { size: Math.round(size * 0.56) })),
+      glyph: size => h('span', { className: 'bt-us-glyph bt-us-agent', style: { width: size, height: size } }, h(MoMoMark, { size: Math.round(size * 0.56) })),
     }
   }
   return { kind: 'other', name: t('Other'), sub: '', paint: 'var(--bt-us-rest)', glyph: size => glyphBox(size, ChatsIcon) }
@@ -594,7 +595,7 @@ export function UsagePage({ roster, actions, focusId }) {
     })
     const ownerAt = focus?.kind === 'owner' ? view.owners.findIndex(owner => owner.key === focus.key) : -1
     const modelAt = focus?.kind === 'model' ? view.models.findIndex(model => model.key === focus.key) : -1
-    // The DSH Agent stacks with the Bots; only rooms and outside sessions lump into the rest.
+    // The agent stacks with the Bots; only rooms and outside sessions lump into the rest.
     const isBot = at => ['bot', 'agent'].includes(view.owners[at]?.kind)
     const all = summarize(view, range, undefined, row => (by === 'bot' ? (isBot(row[OWNER]) ? `o${row[OWNER]}` : 'rest') : `m${row[MODEL]}`))
     const keep = ownerAt >= 0 ? row => row[OWNER] === ownerAt : modelAt >= 0 ? row => row[MODEL] === modelAt : () => true
@@ -855,7 +856,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-split{height:1px;margin:6px 8px;background:var(--bt-line)}
 .bt-us-none{padding:18px 8px;font-size:12px;color:var(--bt-ink-3);text-align:center}
 .bt-us-glyph{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2)}
-.bt-us-glyph.bt-us-agent{color:var(--bt-ink)}
+.bt-us-glyph.bt-us-agent{color:var(--bt-accent)}
 .bt-us-model{display:inline-flex;align-items:center;justify-content:center;border-radius:30%;font-weight:600;line-height:1}
 .bt-us-profile{display:flex;align-items:center;gap:20px;padding:6px 4px 2px;animation:bt-us-in .45s var(--bt-us-ease) backwards}
 .bt-us-ring{position:relative;flex:none;width:96px;height:96px}

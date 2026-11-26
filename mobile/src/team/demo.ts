@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { demoUsage } from './demo-usage.ts'
 import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
@@ -42,9 +43,9 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'notices':
         return { boot: 'demo', seq: 0, notices: [], reset: false }
       case 'add-agent': {
-        if ((state.agents ?? []).length > 0) throw Object.assign(new Error('The team already has a DSH Agent'), { code: 'bot/invalid' })
+        if ((state.agents ?? []).length > 0) throw Object.assign(new Error(`The team already has a ${MOMO_AGENT_NAME}`), { code: 'bot/invalid' })
         const sessionId = `s-agent-${Math.random().toString(36).slice(2, 8)}`
-        const agent = { id: `a-${Math.random().toString(36).slice(2, 8)}`, name: 'DSH Agent', sessions: [sessionId], createdAt: Date.now() }
+        const agent = { id: `a-${Math.random().toString(36).slice(2, 8)}`, name: MOMO_AGENT_NAME, sessions: [sessionId], createdAt: Date.now() }
         state.agents = [agent]
         chatsRef.current[sessionId] = [{ sessionId, items: [], cursor: null }]
         touch()
@@ -52,7 +53,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       }
       case 'agent-chat': {
         const sessionId = state.agents?.find(agent => agent.id === String(body.agentId ?? ''))?.sessions.at(-1)
-        if (sessionId === undefined) throw Object.assign(new Error('Unknown DSH Agent'), { code: 'bot/not-found' })
+        if (sessionId === undefined) throw Object.assign(new Error(`Unknown ${MOMO_AGENT_NAME}`), { code: 'bot/not-found' })
         const page = chatsRef.current[sessionId]?.[0] ?? { items: [], cursor: null }
         return { sessionId, items: page.items, cursor: page.cursor }
       }
@@ -107,7 +108,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         if (pages === undefined || pages.length === 0) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
         const item: ChatItem = { kind: 'user', text: String(body.text ?? ''), time: Date.now(), seq: (pages[0].items.at(-1)?.seq ?? 0) + 1 }
         pages[0] = { ...pages[0], items: [...pages[0].items, item] }
-        // A DSH Agent works on it until stopped, so the demo shows the Stop button.
+        // A MoMo agent works on it until stopped, so the demo shows the Stop button.
         const agent = state.agents?.find(entry => entry.sessions.includes(id))
         if (agent !== undefined) state.work = { ...state.work, agents: { ...state.work?.agents, [agent.id]: { tool: 'working' } } }
         touch()

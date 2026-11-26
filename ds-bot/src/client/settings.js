@@ -188,7 +188,7 @@ function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode') },
-      h(SetRow, { label: t('Classic Agent mode') },
+      h(SetRow, { label: t('MoMo agent mode') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch')))) : null,
     h(SetSection, { key: 'more', className: 'bt-dsh-items' },
       h('button', {

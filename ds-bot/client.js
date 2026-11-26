@@ -477,8 +477,8 @@ var JA = {
   "GitHub addresses must start with https://": "GitHub のアドレスは https:// で始まる必要があります",
   "This DSH cannot load connectors": "この DSH ではコネクタを読み込めません",
   "No such connector": "該当するコネクタがありません",
-  "Classic Agent mode": "クラシック Agent モード",
-  "Switch to classic Agent mode": "クラシック Agent モードに切り替え",
+  "MoMo agent mode": "MoMo agent モード",
+  "Switch to MoMo agent": "MoMo agent に切り替え",
   "Bot mode": "Bot モード",
   "Switch": "切り替え",
   "Back to MoMo bot": "MoMo bot に戻る",
@@ -1054,13 +1054,13 @@ var JA = {
   "Copy conversation ID": "会話 ID をコピー",
   "Hide from sidebar": "サイドバーから隠す",
   "{name} actions": "{name} の操作",
-  "Add DSH Agent": "DSH Agent を追加",
-  "Remove DSH Agent": "DSH Agent を削除",
+  "Add MoMo agent": "MoMo agent を追加",
+  "Remove MoMo agent": "MoMo agent を削除",
   "New session": "新しいセッション",
   "Archive": "アーカイブ",
   "Session actions": "セッションの操作",
   "Plugins": "プラグイン",
-  "Plain dsh session": "標準の dsh セッション",
+  "Standalone session": "独立したセッション",
   "just now": "たった今",
   "{n} min": "{n} 分",
   "{n} h": "{n} 時間",
@@ -1672,7 +1672,6 @@ var JA = {
   "Upload Session Log to DeepSeek API": "DeepSeek 公式 API 利用時にセッションログを送信",
   "Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.": "DeepSeek 公式 API の利用時に差分セッションログを DeepSeek へ送信します。プライベート Bot は常に除外されます。",
   "Send feedback sessions to DeepSeek": "フィードバックセッションを DeepSeek に送信",
-  "Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.": "クラシックモードでフィードバックを送信した場合のみ使用されます。プライベート Bot とシークレットは除外されます。完全適用には再起動が必要です。",
   "Anonymous ID rotated.": "匿名 ID を更新しました。",
   "Cleared sent telemetry history.": "送信履歴を消去しました。",
   "Help improve MoMo bot": "MoMo bot の改善にご協力ください",
@@ -3710,8 +3709,8 @@ var KO = {
   "GitHub addresses must start with https://": "GitHub 주소는 https://로 시작해야 합니다",
   "This DSH cannot load connectors": "이 DSH에서는 커넥터를 불러올 수 없습니다",
   "No such connector": "해당 커넥터가 없습니다",
-  "Classic Agent mode": "클래식 Agent 모드",
-  "Switch to classic Agent mode": "클래식 Agent 모드로 전환",
+  "MoMo agent mode": "MoMo agent 모드",
+  "Switch to MoMo agent": "MoMo agent로 전환",
   "Bot mode": "Bot 모드",
   "Switch": "전환",
   "Back to MoMo bot": "MoMo bot로 돌아가기",
@@ -4307,15 +4306,13 @@ var KO = {
   "Copy conversation ID": "대화 ID 복사",
   "Hide from sidebar": "사이드바에서 숨기기",
   "{name} actions": "{name} 작업",
-  // The DSH Agent's own row and Session list. "DSH Agent" is a product name and
-  // stays in English.
-  "Add DSH Agent": "DSH Agent 추가",
-  "Remove DSH Agent": "DSH Agent 제거",
+  "Add MoMo agent": "MoMo agent 추가",
+  "Remove MoMo agent": "MoMo agent 제거",
   "New session": "새 세션",
   Archive: "보관",
   "Session actions": "세션 작업",
   "Plugins": "플러그인",
-  "Plain dsh session": "기본 dsh 세션",
+  "Standalone session": "독립 세션",
   "just now": "방금",
   "{n} min": "{n}분",
   "{n} h": "{n}시간",
@@ -4942,7 +4939,6 @@ var KO = {
   "Upload Session Log to DeepSeek API": "DeepSeek 공식 API 사용 시 세션 로그 업로드",
   "Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.": "DeepSeek 공식 API 사용 시 증분 세션 로그를 DeepSeek에 전송합니다. 비공개 Bot은 항상 제외됩니다.",
   "Send feedback sessions to DeepSeek": "DeepSeek에 피드백 세션 전송",
-  "Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.": "클래식 에이전트 모드에서 피드백을 제출할 때만 사용됩니다. 비공개 Bot과 시크릿은 제외되며 재시작 후 완전히 적용됩니다.",
   "Anonymous ID rotated.": "익명 ID가 재설정되었습니다.",
   "Cleared sent telemetry history.": "전송 기록을 지웠습니다.",
   "Help improve MoMo bot": "MoMo bot 개선에 참여하기",
@@ -6986,8 +6982,8 @@ var ES = {
   "GitHub addresses must start with https://": "Las direcciones de GitHub deben empezar por https://",
   "This DSH cannot load connectors": "Este DSH no puede cargar conectores",
   "No such connector": "No existe ese conector",
-  "Classic Agent mode": "Modo Agente clásico",
-  "Switch to classic Agent mode": "Cambiar al modo Agente clásico",
+  "MoMo agent mode": "Modo MoMo agent",
+  "Switch to MoMo agent": "Cambiar a MoMo agent",
   "Bot mode": "Modo Bot",
   "Switch": "Cambiar",
   "Back to MoMo bot": "Volver a MoMo bot",
@@ -7583,15 +7579,13 @@ var ES = {
   "Copy conversation ID": "Copiar ID de conversación",
   "Hide from sidebar": "Ocultar de la barra lateral",
   "{name} actions": "Acciones de {name}",
-  // The DSH Agent's own row and Session list. "DSH Agent" is a product name and
-  // stays in English.
-  "Add DSH Agent": "Añadir DSH Agent",
-  "Remove DSH Agent": "Quitar DSH Agent",
+  "Add MoMo agent": "Añadir MoMo agent",
+  "Remove MoMo agent": "Quitar MoMo agent",
   "New session": "Nueva sesión",
   Archive: "Archivar",
   "Session actions": "Acciones de sesión",
   "Plugins": "Complementos",
-  "Plain dsh session": "Sesión nativa de dsh",
+  "Standalone session": "Sesión independiente",
   "just now": "ahora mismo",
   "{n} min": "{n} min",
   "{n} h": "{n} h",
@@ -8218,7 +8212,6 @@ var ES = {
   "Upload Session Log to DeepSeek API": "Subir registro de sesión a la API de DeepSeek",
   "Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.": "Envía registros de sesión incrementales a DeepSeek al usar la API oficial de DeepSeek. Los Bots privados siempre se excluyen.",
   "Send feedback sessions to DeepSeek": "Enviar sesiones de comentarios a DeepSeek",
-  "Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.": "Solo se usa al enviar comentarios en modo clásico. Los Bots privados y secretos están excluidos. Reinicia para aplicar por completo.",
   "Anonymous ID rotated.": "ID anónimo renovado.",
   "Cleared sent telemetry history.": "Historial de telemetría borrado.",
   "Help improve MoMo bot": "Ayuda a mejorar MoMo bot",
@@ -10260,8 +10253,8 @@ var FR = {
   "GitHub addresses must start with https://": "Les adresses GitHub doivent commencer par https://",
   "This DSH cannot load connectors": "Ce DSH ne peut pas charger les connecteurs",
   "No such connector": "Connecteur introuvable",
-  "Classic Agent mode": "Mode Agent classique",
-  "Switch to classic Agent mode": "Passer au mode Agent classique",
+  "MoMo agent mode": "Mode MoMo agent",
+  "Switch to MoMo agent": "Passer à MoMo agent",
   "Bot mode": "Mode Bot",
   "Switch": "Basculer",
   "Back to MoMo bot": "Retour à MoMo bot",
@@ -10837,13 +10830,13 @@ var FR = {
   "Copy conversation ID": "Copier l’ID de la discussion",
   "Hide from sidebar": "Masquer de la barre latérale",
   "{name} actions": "Actions pour {name}",
-  "Add DSH Agent": "Ajouter DSH Agent",
-  "Remove DSH Agent": "Retirer DSH Agent",
+  "Add MoMo agent": "Ajouter MoMo agent",
+  "Remove MoMo agent": "Retirer MoMo agent",
   "New session": "Nouvelle session",
   "Archive": "Archiver",
   "Session actions": "Actions de session",
   "Plugins": "Plugins",
-  "Plain dsh session": "Session dsh standard",
+  "Standalone session": "Session autonome",
   "just now": "à l’instant",
   "{n} min": "{n} min",
   "{n} h": "{n} h",
@@ -11455,7 +11448,6 @@ var FR = {
   "Upload Session Log to DeepSeek API": "Envoyer le journal de session à l’API DeepSeek",
   "Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.": "Envoie les journaux de session incrémentaux à DeepSeek lors de l’utilisation de l’API officielle. Les Bots privés sont toujours exclus.",
   "Send feedback sessions to DeepSeek": "Envoyer les sessions de retour à DeepSeek",
-  "Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.": "Utilisé uniquement lors d’un retour en mode classique. Les Bots privés et secrets sont exclus. Redémarrez pour appliquer entièrement.",
   "Anonymous ID rotated.": "ID anonyme renouvelé.",
   "Cleared sent telemetry history.": "Historique d’envoi effacé.",
   "Help improve MoMo bot": "Aider à améliorer MoMo bot",
@@ -13493,8 +13485,8 @@ var DE = {
   "GitHub addresses must start with https://": "GitHub-Adressen müssen mit https:// beginnen",
   "This DSH cannot load connectors": "Dieses DSH kann keine Konnektoren laden",
   "No such connector": "Konnektor nicht gefunden",
-  "Classic Agent mode": "Klassischer Agent-Modus",
-  "Switch to classic Agent mode": "Zum klassischen Agent-Modus wechseln",
+  "MoMo agent mode": "MoMo agent (Modus)",
+  "Switch to MoMo agent": "Zu MoMo agent wechseln",
   "Bot mode": "Bot-Modus",
   "Switch": "Wechseln",
   "Back to MoMo bot": "Zurück zu MoMo bot",
@@ -14090,15 +14082,13 @@ var DE = {
   "Copy conversation ID": "Chat-ID kopieren",
   "Hide from sidebar": "In Seitenleiste ausblenden",
   "{name} actions": "Aktionen für {name}",
-  // The DSH Agent's own row and Session list. "DSH Agent" is a product name and
-  // stays in English.
-  "Add DSH Agent": "DSH Agent hinzufügen",
-  "Remove DSH Agent": "DSH Agent entfernen",
+  "Add MoMo agent": "MoMo agent hinzufügen",
+  "Remove MoMo agent": "MoMo agent entfernen",
   "New session": "Neue Sitzung",
   Archive: "Archivieren",
   "Session actions": "Sitzungsaktionen",
   "Plugins": "Plugins",
-  "Plain dsh session": "Native dsh-Sitzung",
+  "Standalone session": "Eigenständige Sitzung",
   "just now": "gerade eben",
   "{n} min": "{n} Min.",
   "{n} h": "{n} Std.",
@@ -14725,7 +14715,6 @@ var DE = {
   "Upload Session Log to DeepSeek API": "Sitzungsprotokoll an DeepSeek-API senden",
   "Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.": "Sendet inkrementelle Sitzungsprotokolle bei Nutzung der offiziellen DeepSeek-API. Private Bots sind immer ausgeschlossen.",
   "Send feedback sessions to DeepSeek": "Feedback-Sitzungen an DeepSeek senden",
-  "Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.": "Wird nur beim Senden von Feedback im klassischen Modus verwendet. Private Bots und Secrets sind ausgeschlossen. Neustart empfohlen.",
   "Anonymous ID rotated.": "Anonyme ID wurde erneuert.",
   "Cleared sent telemetry history.": "Gesendeter Telemetrieverlauf geleert.",
   "Help improve MoMo bot": "Hilf mit, MoMo bot zu verbessern",
@@ -16680,8 +16669,8 @@ var ZH = {
   "GitHub addresses must start with https://": "GitHub 地址必须以 https:// 开头",
   "This DSH cannot load connectors": "这个 DSH 不能加载连接器",
   "No such connector": "没有这个连接器",
-  "Classic Agent mode": "经典 Agent 模式",
-  "Switch to classic Agent mode": "切换到经典 Agent 模式",
+  "MoMo agent mode": "MoMo agent 模式",
+  "Switch to MoMo agent": "切换到 MoMo agent",
   "Bot mode": "Bot 模式",
   "Switch": "切换",
   "Back to MoMo bot": "返回 MoMo bot",
@@ -17440,15 +17429,13 @@ var ZH = {
   "Copy conversation ID": "复制对话 ID",
   "Hide from sidebar": "从侧栏隐藏",
   "{name} actions": "{name} 的操作",
-  // The DSH Agent's own row and Session list. "DSH Agent" is a product name and
-  // stays in English.
-  "Add DSH Agent": "添加 DSH Agent",
-  "Remove DSH Agent": "移除 DSH Agent",
+  "Add MoMo agent": "添加 MoMo agent",
+  "Remove MoMo agent": "移除 MoMo agent",
   "New session": "新会话",
   Archive: "归档",
   "Session actions": "会话操作",
   Plugins: "插件",
-  "Plain dsh session": "原生 dsh 会话",
+  "Standalone session": "独立会话",
   "just now": "刚刚",
   "{n} min": "{n} 分钟",
   "{n} h": "{n} 小时",
@@ -18079,7 +18066,6 @@ var ZH = {
   "Upload Session Log to DeepSeek API": "使用 DeepSeek 官方 API 时上传 Session Log",
   "Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.": "调用 DeepSeek 官方模型 API 时向 DeepSeek 上传增量会话日志。隐私 Bot 始终排除在外。",
   "Send feedback sessions to DeepSeek": "向 DeepSeek 发送反馈会话",
-  "Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.": "仅在经典模式下主动提交反馈时生效。隐私 Bot 与密钥始终排除，重启后完全生效。",
   "Anonymous ID rotated.": "匿名 ID 已重置。",
   "Cleared sent telemetry history.": "已清空发送记录。",
   "Help improve MoMo bot": "帮助改进 MoMo bot",
@@ -21026,6 +21012,7 @@ var READABLE = 4.5;
 
 // src/shared/brand.js
 var MOMO_NAME = "MoMo bot";
+var MOMO_AGENT_NAME = "MoMo agent";
 var MOMO_REPO_URL = "https://github.com/OneWhitepaper/ds-mono-bot";
 var MOMO_ACCENT = "#7162ed";
 var MOMO_MARK_VIEWBOX = "0 0 64 64";
@@ -21035,6 +21022,10 @@ var MOMO_MARK_EYES = Object.freeze([
   Object.freeze({ cx: 22, cy: 35, r: 2.5 }),
   Object.freeze({ cx: 42, cy: 35, r: 2.5 })
 ]);
+function momoAgentName(name) {
+  if (typeof name !== "string" || name.trim() === "" || name === "DSH Agent") return MOMO_AGENT_NAME;
+  return name;
+}
 
 // src/client/themes.js
 var THEMES = {
@@ -22255,6 +22246,7 @@ body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):ho
 .bt-option-label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-option-hint{font-size:11px;color:var(--bt-ink-2);flex:none;animation:bt-veil-in .16s ease-out}
 .bt-option-icon{width:22px;height:22px;border-radius:50%;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.bt-option-agent{color:var(--bt-accent)}
 .bt-hint{padding:14px;text-align:center;font-size:13px;color:var(--bt-ink-2)}
 .bt-boot-failed{display:flex;flex-direction:column;align-items:center;gap:10px}
 .bt-nc-spacer{flex:1}
@@ -23175,7 +23167,7 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-palette-lead{flex:none;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center}
 .bt-palette-cmd{width:24px;height:24px;border-radius:50%;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2)}
 .bt-palette-cmd svg{width:14px;height:14px}
-.bt-palette-agent{width:24px;height:24px;border-radius:50%;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
+.bt-palette-agent{width:24px;height:24px;border-radius:50%;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-accent)}
 .bt-palette-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .bt-palette-title{font-size:14px;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-palette-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -24395,9 +24387,6 @@ var RoomAvatar = memo(function RoomAvatar2({ room: room2, roster, size = 36 }) {
   );
 }, sameRoomAvatar, "RoomAvatar");
 
-// src/client/dsh-primitives.js
-var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
-
 // src/client/brand.js
 var import_react3 = require("react");
 function MoMoMark({ size = 24, className, state }) {
@@ -24737,6 +24726,9 @@ function AgentBadge({ engine, size = 15 }) {
     (0, import_react5.createElement)("text", { x: 10, y: 13.6, textAnchor: "middle", fontSize: 7.5, fontWeight: 700, fill: "currentColor" }, glyph)
   );
 }
+
+// src/client/dsh-primitives.js
+var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 
 // src/client/changes-card.js
 var import_react6 = require("react");
@@ -40270,7 +40262,8 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const unread = sessions.some((session) => session.unread) || marked2 && !active;
   useMarkedUnread(agent.id, active, marked2, actions);
   const preview = sessions[0] === void 0 ? t("New session") : agentSessionTitle(sessions[0]);
-  const label = ["DSH Agent", running ? t("Working") : "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const name = momoAgentName(agent.name);
+  const label = [name, running ? t("Working") : "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   const open = active && wide;
   return (0, import_react41.createElement)(
     "div",
@@ -40283,7 +40276,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         "aria-label": label,
         "aria-current": active ? "page" : void 0,
         "data-agent-id": agent.id,
-        title: wide ? void 0 : "DSH Agent",
+        title: wide ? void 0 : name,
         draggable: wide && onDragStart ? true : void 0,
         onDragStart: wide && onDragStart ? (event) => onDragStart(event, agent.id) : void 0,
         onClick: () => actions.openAgent(agent.id),
@@ -40292,11 +40285,11 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
           actions.openMenu({ kind: "agent", id: agent.id, x: event.clientX, y: event.clientY });
         }
       },
-      (0, import_react41.createElement)("span", { className: `bt-agent-ava${running ? " bt-run" : ""}` }, (0, import_react41.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: wide ? 22 : 24 })),
+      (0, import_react41.createElement)("span", { className: `bt-agent-ava${running ? " bt-run" : ""}` }, (0, import_react41.createElement)(MoMoMark, { size: wide ? 22 : 24 })),
       wide ? (0, import_react41.createElement)(
         "span",
         { className: "bt-row-body" },
-        (0, import_react41.createElement)("span", { className: "bt-row-name" }, "DSH Agent"),
+        (0, import_react41.createElement)("span", { className: "bt-row-name" }, name),
         preview ? (0, import_react41.createElement)("span", { className: "bt-row-preview" }, preview) : null
       ) : null,
       wide && unread && !active ? (0, import_react41.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && unread && !active ? (0, import_react41.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
@@ -40606,7 +40599,7 @@ function BootFailed({ actions }) {
     "div",
     { className: "bt-hint bt-boot-failed", role: "alert" },
     (0, import_react41.createElement)("div", null, bootHint()),
-    typeof actions.setSurface === "function" ? (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
+    typeof actions.setSurface === "function" ? (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to MoMo agent")) : null
   );
 }
 function TeamSidebar(props) {
@@ -41244,7 +41237,7 @@ function AccountLauncher({ seat = true, settingsOpen, actions }) {
       [t("Scheduled tasks"), ClockIcon, () => actions.selectPanel("schedules")],
       [t("Settings"), GearIcon, () => actions.openSettings("overview")]
     ].filter(Boolean),
-    typeof actions.setSurface === "function" ? [[t("Classic Agent mode"), SwitchIcon, () => actions.setSurface("agent")]] : null
+    typeof actions.setSurface === "function" ? [[t("MoMo agent mode"), SwitchIcon, () => actions.setSurface("agent")]] : null
   ].filter(Boolean);
   if (signedIn) groups.push([[accountT("signOut"), SignOutIcon, askSignOut, void 0, true]]);
   else if (signedOut) groups.push([[t("Sign in to DeepSeek"), SignInIcon, () => actions.signIn()]]);
@@ -41516,9 +41509,8 @@ var SIDEBAR_CSS = `
 .bt-update-dsh:not(:first-child){margin-top:12px;padding-top:12px;border-top:.5px solid var(--bt-line-2)}
 @media (prefers-reduced-motion:reduce){.bt-round.bt-update,.bt-update-pop,.bt-update .bt-cloud-arrow{animation:none}}
 
-/* The DSH Agent row and its expanding Session list. The black whale is the
-   harness's own mark, so the row reads as "plain dsh" next to the Bot marks. */
-.bt-agent-ava{flex:none;width:36px;height:36px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-ink)}
+/* The agent row and its expanding Session list. */
+.bt-agent-ava{flex:none;width:36px;height:36px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-accent)}
 .bt-agent-ava.bt-run{animation:bt-agent-pulse 1.4s ease-in-out infinite}
 @keyframes bt-agent-pulse{0%,100%{opacity:1}50%{opacity:.55}}
 .bt-agent-sub{display:grid;grid-template-rows:0fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
@@ -42635,10 +42627,10 @@ function ownerFace(owner, roster) {
   if (owner.kind === "agent") {
     return {
       kind: "agent",
-      name: owner.name || "DSH Agent",
+      name: momoAgentName(owner.name),
       sub: owner.deleted ? t("Deleted") : "",
       paint: "var(--bt-us-rest)",
-      glyph: (size) => (0, import_react47.createElement)("span", { className: "bt-us-glyph bt-us-agent", style: { width: size, height: size } }, (0, import_react47.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: Math.round(size * 0.56) }))
+      glyph: (size) => (0, import_react47.createElement)("span", { className: "bt-us-glyph bt-us-agent", style: { width: size, height: size } }, (0, import_react47.createElement)(MoMoMark, { size: Math.round(size * 0.56) }))
     };
   }
   return { kind: "other", name: t("Other"), sub: "", paint: "var(--bt-us-rest)", glyph: (size) => glyphBox(size, ChatsIcon) };
@@ -43459,7 +43451,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-split{height:1px;margin:6px 8px;background:var(--bt-line)}
 .bt-us-none{padding:18px 8px;font-size:12px;color:var(--bt-ink-3);text-align:center}
 .bt-us-glyph{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2)}
-.bt-us-glyph.bt-us-agent{color:var(--bt-ink)}
+.bt-us-glyph.bt-us-agent{color:var(--bt-accent)}
 .bt-us-model{display:inline-flex;align-items:center;justify-content:center;border-radius:30%;font-weight:600;line-height:1}
 .bt-us-profile{display:flex;align-items:center;gap:20px;padding:6px 4px 2px;animation:bt-us-in .45s var(--bt-us-ease) backwards}
 .bt-us-ring{position:relative;flex:none;width:96px;height:96px}
@@ -52242,7 +52234,7 @@ var SEARCH_ENTRIES = [
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", keywords: "team workspace data location folder path 目录 位置 文件夹 总工作区 数据位置" },
   { id: "memory", label: "Memory", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回" },
   { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
-  { id: "mode", label: "Classic Agent mode", group: "General", page: "general", icon: "general", requiresSurface: true, keywords: "bot mode agent mode surface 经典模式 切换" },
+  { id: "mode", label: "MoMo agent mode", group: "General", page: "general", icon: "general", requiresSurface: true, keywords: "bot mode agent mode surface 模式 切换" },
   { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
   { id: "layout", label: "Message layout", group: "Appearance", page: "appearance", icon: "appearance", keywords: "bubble flat text bubble width text width show thinking 气泡 平铺 宽度 气泡宽度 正文宽度 显示思考过程 思考" },
   { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", keywords: "interface motion bot animation quiet normal lively full reduced 界面动效 动画 安静 正常 活泼" },
@@ -52923,7 +52915,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       { key: "classic-mode", title: t("Mode") },
       (0, import_react69.createElement)(
         SetRow,
-        { label: t("Classic Agent mode") },
+        { label: t("MoMo agent mode") },
         (0, import_react69.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch"))
       )
     ) : null,
@@ -57128,14 +57120,14 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
     }))
   ];
   if (people.length) sections.push([t("Bots"), people]);
-  const agents = (roster.agents ?? []).filter(() => matchesName("DSH Agent")).map((agent) => ({
+  const agents = (roster.agents ?? []).filter((agent) => matchesName(momoAgentName(agent.name), MOMO_AGENT_NAME)).map((agent) => ({
     key: agent.id,
-    avatar: (0, import_react80.createElement)("span", { className: "bt-palette-agent" }, (0, import_react80.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 18 })),
-    title: "DSH Agent",
-    subtitle: t("Plain dsh session"),
+    avatar: (0, import_react80.createElement)("span", { className: "bt-palette-agent" }, (0, import_react80.createElement)(MoMoMark, { size: 18 })),
+    title: momoAgentName(agent.name),
+    subtitle: t("Standalone session"),
     run: () => actions.openAgent(agent.id)
   }));
-  if (agents.length) sections.push(["DSH Agent", agents]);
+  if (agents.length) sections.push([MOMO_AGENT_NAME, agents]);
   const messages = JSON.parse(found).map(([id, turn, snippet]) => {
     const bot = roster.byId[id];
     const room2 = roster.roomsById[id];
@@ -57801,7 +57793,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
       inputRef.current?.focus();
     } });
     if ((roster.agents ?? []).length === 0 && actions.addAgent) {
-      options.push({ key: "agent", icon: (0, import_react83.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 16 }), label: t("Add DSH Agent"), run: () => run2(async () => {
+      options.push({ key: "agent", icon: (0, import_react83.createElement)(MoMoMark, { size: 16, className: "bt-option-agent" }), label: t("Add MoMo agent"), run: () => run2(async () => {
         await actions.addAgent();
         close();
       }) });
@@ -59002,7 +58994,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     ],
     sectionMoveItems(agent, roster, actions),
     [
-      [t("Remove DSH Agent"), TrashIcon, () => actions.removeAgent(agent.id), true]
+      [t("Remove MoMo agent"), TrashIcon, () => actions.removeAgent(agent.id), true]
     ]
   ].filter((group) => group.length > 0) : [
     [
@@ -59014,7 +59006,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   ];
   return (0, import_react86.createElement)(
     "div",
-    { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? "DSH Agent" : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
+    { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? momoAgentName(agent.name) : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
     groups.map((group, index) => (0, import_react86.createElement)(
       import_react86.Fragment,
       { key: index },
@@ -63143,9 +63135,9 @@ function noticeApprovals({ work, roster, shownSession, openSession, since = Date
       if ((entry.at ?? 0) < since) continue;
       const place = entry.roomId ?? entry.sessionId;
       if (document.visibilityState === "visible" && shownSession() === place) continue;
-      const { byId, roomsById } = roster.getSnapshot();
+      const { byId, roomsById, agentOf, agentsById } = roster.getSnapshot();
       const room2 = entry.roomId ? roomsById[entry.roomId] : void 0;
-      const name = entry.botId ? byId[entry.botId]?.name ?? t("A Bot") : "DSH Agent";
+      const name = entry.botId ? byId[entry.botId]?.name ?? t("A Bot") : momoAgentName(agentsById?.[agentOf?.[entry.sessionId]]?.name);
       const note = new Notification(t("{name} is waiting for your approval", { name }), {
         body: [room2?.name, entry.tool].filter(Boolean).join(" · "),
         tag: `ds-bot-approval-${entry.id}`

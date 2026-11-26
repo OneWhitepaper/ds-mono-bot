@@ -1,5 +1,6 @@
-// Computer-only engine settings & Classic Agent metadata bridge (`engine-*` endpoints).
+// Computer-only engine settings and MoMo agent metadata bridge (`engine-*` endpoints).
 // Keeps the desktop window talking solely to `api/bot`, never calling DSH services directly.
+import { MOMO_AGENT_NAME } from '../shared/brand.js'
 
 const MAX_OPS = 64
 const MAX_PATH_DEPTH = 16
@@ -471,7 +472,7 @@ export function install(rt) {
           || rt.botOf?.(sessionId) !== undefined
           || rt.roomOf?.(sessionId) !== undefined
           || rt.pastOwners?.has?.(sessionId) === true
-        if (ownedByTeam) throw refused('Bot and group conversation segments cannot be restored into Classic mode')
+        if (ownedByTeam) throw refused(`Bot and group conversation segments cannot be restored into ${MOMO_AGENT_NAME}`)
         await ctx.workspaceRegistry.unarchiveSession(sessionId)
         let adoptedAgentId = null
         const ownedByAgent = rt.agentOf?.(sessionId) !== undefined

@@ -9,6 +9,7 @@ import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROUTE } from './constants.js'
+import { momoAgentName } from '../shared/brand.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -159,9 +160,9 @@ export function install(rt) {
     // Each Bot's side chats, in creation order. The answers never join the
     // model-visible history; the side panel reads them here.
     sideChats: rt.sideView?.() ?? {},
-    // The team's DSH Agent (at most one): plain dsh Sessions, not Bots.
-    agents: Object.values(state.agents),
-    // Sidebar sections that group Bots, group chats and the DSH Agent by workflow.
+    // Project the new default name without rewriting saved Agent records.
+    agents: Object.values(state.agents).map(agent => ({ ...agent, name: momoAgentName(agent.name) })),
+    // Sidebar sections that group Bots, group chats and MoMo agent by workflow.
     sections: state.sections ?? [],
     // Key names and who may use them; values never leave the host.
     secrets: rt.secretsView(),

@@ -1214,7 +1214,7 @@ test('PanelStrip translates vertical wheel to horizontal scroll, tracks overflow
 
     // macOS drag rule excludes .bt-ptabs-in so wheel/trackpad scrolling is never swallowed.
     assert.match(SHELL_CSS, /html\[data-platform=darwin\] \.bt-panel \[data-window-drag\] :is\([^)]*\.bt-ptabs-in[^)]*\)\{-webkit-app-region:no-drag\}/)
-    // DSH Agent whale sits cleanly on transparent background without a fake-selected grey disc.
+    // The MoMo agent mark keeps the sidebar row background transparent.
     assert.match(SIDEBAR_CSS, /\.bt-agent-ava\{[^}]*background:transparent/)
     assert.doesNotMatch(SIDEBAR_CSS, /\.bt-agent-ava\{[^}]*background:var\(--bt-hover\)/)
 

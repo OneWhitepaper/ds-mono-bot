@@ -39,9 +39,9 @@ const walk = (node, match, out = []) => {
 }
 const classes = node => String(node.props?.className ?? '').split(' ')
 
-// The DSH Agent row as the sidebar draws it, run one level down into its own elements.
-function agentRow(wide) {
-  const agent = { id: 'agent', sessions: ['session'], createdAt: 3 }
+// Run one level down into the sidebar agent row's own elements.
+function agentRow(wide, name = 'DSH Agent') {
+  const agent = { id: 'agent', name, sessions: ['session'], createdAt: 3 }
   const roster = { bots: [], rooms: [], agents: [agent], byId: {}, roomsById: {}, ready: true }
   const actions = Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'toggleSidebar'].map(name => [name, () => {}]))
   // The column's own preference decides rail or open; the viewport stays at 1280.
@@ -52,23 +52,29 @@ function agentRow(wide) {
     useSessionStatus: pick => pick(new Map()),
   })
   const [row] = walk(tree, node => node.type?.name === 'AgentRow')
-  assert.ok(row !== undefined, 'the sidebar draws the DSH Agent row')
+  assert.ok(row !== undefined, 'the sidebar draws the MoMo agent row')
   return row.type(row.props)
 }
 
-test('on the rail the DSH Agent wrapper holds only the icon row, so the list can centre it', () => {
+test('on the rail the MoMo agent wrapper holds only the icon row, so the list can centre it', () => {
   const root = agentRow(false)
   assert.ok(classes(root).includes('bt-agent'))
   const children = root.props.children.flat().filter(Boolean)
   assert.equal(children.length, 1)
   assert.ok(classes(children[0]).includes('bt-row'))
+  assert.equal(children[0].props.title, 'MoMo agent')
+  assert.equal(children[0].props['aria-label'], 'MoMo agent')
   assert.deepEqual(walk(root, node => classes(node).includes('bt-agent-sub')), [])
   // The hidden Session list also had buttons the keyboard could land on.
   assert.deepEqual(walk(root, node => node.type === 'button' && classes(node).includes('bt-agent-sub-row')), [])
 })
 
-test('in the open column the DSH Agent row keeps its Session list under the row', () => {
+test('in the open column the MoMo agent row keeps its Session list and a custom name', () => {
   const root = agentRow(true)
+  const [defaultName] = walk(root, node => classes(node).includes('bt-row-name'))
+  assert.equal(defaultName.props.children[0], 'MoMo agent')
+  const [customName] = walk(agentRow(true, 'Research agent'), node => classes(node).includes('bt-row-name'))
+  assert.equal(customName.props.children[0], 'Research agent')
   const [sub] = walk(root, node => classes(node).includes('bt-agent-sub'))
   assert.ok(sub !== undefined)
   const [newSession] = walk(sub, node => node.type === 'button' && classes(node).includes('bt-agent-new'))

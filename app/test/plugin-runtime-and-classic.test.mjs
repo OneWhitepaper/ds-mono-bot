@@ -8,7 +8,6 @@ const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
-    export const FishLogo = ({ size }) => ({ type: 'fish-logo', props: { size, children: [] } })
     export const IconUserOutlineMedium = ({ size }) => ({ type: 'icon-user', props: { size, children: [] } })
     export const IconAgentPresetOutlineMedium = ({ size }) => ({ type: 'icon-preset', props: { size, children: [] } })
     export const IconArchiveOutlineMedium = ({ size }) => ({ type: 'icon-archive', props: { size, children: [] } })
@@ -581,6 +580,11 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const useUi = sel => sel({ renameAgent: null })
 
   const sidebar = renderTree(mod.ClassicSidebar, { useRoster, useSessions, useSessionStatus, useUi, actions, wide: true })
+  const [brand] = findAll(sidebar, n => n.props?.className === 'dsb-classic-brand')
+  assert.deepEqual(findAll(brand, n => n.props?.className === 'dsb-classic-brand-name')[0].props.children, ['MoMo agent'])
+  const [logo] = findAll(brand, n => n.type === 'svg')
+  assert.equal(logo.props.viewBox, '0 0 64 64')
+  assert.equal(findAll(logo, n => n.type === 'circle').length, 2)
   const newBtn = findAll(sidebar, n => n.type === 'button' && n.props?.className === 'dsb-classic-new')
   assert.equal(newBtn.length, 1, 'wide ClassicSidebar renders full-width + New session button')
   newBtn[0].props.onClick()

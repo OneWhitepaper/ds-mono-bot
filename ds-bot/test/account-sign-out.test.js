@@ -199,11 +199,11 @@ test('the account menu opens the connectors and the automation panel', () => {
   assert.deepEqual(calls, ['connectors', 'schedules'])
 })
 
-test('the account menu switches to classic Agent mode, and only where the surface can switch', () => {
+test('the account menu switches to MoMo agent mode when the surface can switch', () => {
   const calls = []
   const side = launcher({ actions: { setSurface: mode => calls.push(mode) } })
-  side.item(side.open(), 'Classic Agent mode').props.onClick()
+  side.item(side.open(), 'MoMo agent mode').props.onClick()
   assert.deepEqual(calls, ['agent'])
   const plain = launcher()
-  assert.equal(plain.item(plain.open(), 'Classic Agent mode'), undefined)
+  assert.equal(plain.item(plain.open(), 'MoMo agent mode'), undefined)
 })

@@ -79,6 +79,9 @@ Each bot is a long-lived identity with one continuous conversation—no session 
 
 Each bot can have its own working folder and permission preset — just tell the bot when you want to switch folders. A bot that looks after several projects can also get extra folders and work in all of them at once. Your foreground chat stays responsive while a bot works: slow shell commands move to background jobs automatically, and a bot can launch background tasks or hand an in-flight turn to the background when you send a new message. Track progress, answer approvals, send follow-ups or stop tasks from the header island, inspect task transcripts in the details **Tasks** tab, manage them on mobile, or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks, and can be organized into collapsible sidebar sections.
 
+### MoMo agent
+
+In the desktop app, open **Settings → General → Mode → MoMo agent mode** to work in separate sessions. Select **New session** to start one, or **Back to MoMo bot** to return to the team. MoMo agent runs on DeepSeek Harness; existing Agent sessions and workspace choices carry over under the new name.
 
 ### Main bot
 

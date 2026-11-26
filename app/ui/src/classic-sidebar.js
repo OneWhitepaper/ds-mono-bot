@@ -1,11 +1,12 @@
-// Classic Agent mode sidebar, session header, and blank-session hero for the desktop
+// MoMo agent sidebar, session header, and blank-session hero for the desktop
 // app's own interface (docs/plans/2026-11-21-own-frontend.md): a plain session list
 // (create, rename, archive) sharing the exact same conversation view and workspace right panel.
-import { createElement as h, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { FishLogo } from '../../../ds-bot/src/client/dsh-primitives.js'
+import { createElement as h, useLayoutEffect, useMemo, useRef } from 'react'
+import { MoMoMark } from '../../../ds-bot/src/client/brand.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, DotsIcon, FolderIcon, PencilIcon, PlusIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
+import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 
 const sessionLabel = session => (!session.blank && session.title && session.title.trim() !== '' ? session.title : t('New session'))
 
@@ -15,18 +16,6 @@ function folderBaseName(cwd) {
   if (trimmed === '') return ''
   const parts = trimmed.split(/[\\/]/)
   return parts[parts.length - 1] || trimmed
-}
-
-function canSwimOnHover(event) {
-  if (event?.pointerType === 'touch') return false
-  if (typeof document !== 'undefined') {
-    const fx = document.body?.dataset?.btEffects
-    if (fx === 'off' || fx === 'reduced') return false
-  }
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches
-  }
-  return false
 }
 
 function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
@@ -179,8 +168,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   return h('div', { className: 'dsb-classic-side', 'data-classic-sidebar': 'wide' },
     h('div', { className: 'dsb-classic-head' },
       h('span', { className: 'dsb-classic-brand' },
-        h('span', { className: 'dsb-classic-brand-logo', 'aria-hidden': true }, h(FishLogo, { size: 22 })),
-        h('span', { className: 'dsb-classic-brand-name' }, 'DSH Agent')),
+        h('span', { className: 'dsb-classic-brand-logo', 'aria-hidden': true }, h(MoMoMark, { size: 24 })),
+        h('span', { className: 'dsb-classic-brand-name' }, MOMO_AGENT_NAME)),
       h('button', {
         type: 'button',
         className: 'bt-round dsb-classic-collapse',
@@ -196,10 +185,10 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     },
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
-    h('div', { className: 'dsb-classic-list', role: 'list', 'aria-label': t('Classic Agent mode') },
+    h('div', { className: 'dsb-classic-list', role: 'list', 'aria-label': MOMO_AGENT_NAME },
       sessions.length === 0
         ? h('div', { className: 'dsb-classic-empty' },
-          h('span', { className: 'dsb-classic-empty-mark', 'aria-hidden': true }, h(FishLogo, { size: 28 })),
+          h('span', { className: 'dsb-classic-empty-mark', 'aria-hidden': true }, h(MoMoMark, { size: 28 })),
           h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet')))
         : sessions.map(session => h(ClassicSessionRow, {
           key: session.id,
@@ -318,21 +307,13 @@ export function ClassicHeader({ sessionId, agent, useSessions, useSessionStatus,
 }
 
 export function AgentEmptyHero({ cwd, actions, readOnly = false, noSession = false }) {
-  const [hovering, setHovering] = useState(false)
   const folderName = folderBaseName(cwd)
   const canOpenFiles = typeof actions?.openFiles === 'function'
 
   return h('div', { className: 'dsb-agent-hero', 'data-agent-hero': '' },
     h('div', { className: 'dsb-agent-hero-head' },
-      h('span', {
-        className: 'dsb-agent-hero-hitbox',
-        'aria-hidden': true,
-        onPointerEnter: (event) => {
-          if (canSwimOnHover(event)) setHovering(true)
-        },
-        onPointerLeave: () => setHovering(false),
-      }, h(FishLogo, { size: 36, className: 'dsb-agent-hero-fish', swim: hovering })),
-      h('h1', { className: 'dsb-agent-hero-title' }, 'DSH Agent')),
+      h('span', { className: 'dsb-agent-hero-mark' }, h(MoMoMark, { size: 40 })),
+      h('h1', { className: 'dsb-agent-hero-title' }, MOMO_AGENT_NAME)),
     noSession
       ? h('button', {
         type: 'button',

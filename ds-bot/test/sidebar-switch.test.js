@@ -798,7 +798,7 @@ for (const wide of [true, false]) {
     const hint = find(tree, node => node.type?.name === 'BootFailed')
     assert.ok(hint, 'the could-not-start hint renders')
     const button = find(hint.type(hint.props), node => node.type === 'button')
-    assert.equal(button.props.children.join(''), 'Switch to classic Agent mode')
+    assert.equal(button.props.children.join(''), 'Switch to MoMo agent')
     button.props.onClick()
     assert.deepEqual(calls, ['agent'])
   })

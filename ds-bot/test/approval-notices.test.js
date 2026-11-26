@@ -46,6 +46,15 @@ test('an approval that starts waiting while another conversation shows gets one 
   assert.deepEqual([page.opened, page.shown[0].closed], [['r1'], true])
 })
 
+test('a standalone approval is attributed to MoMo agent and opens its own session', () => {
+  const page = windowWith()
+  page.noticeApprovals({ work: page.work, roster: page.roster, shownSession: () => 'a', openSession: page.openSession, since: 100 })
+  page.work.set({ bots: {}, approvals: [{ id: 'x1', sessionId: 'agent-session', tool: 'pwsh', at: 200 }] })
+  assert.equal(page.shown[0].title, 'MoMo agent is waiting for your approval')
+  page.shown[0].onclick()
+  assert.deepEqual(page.opened, ['agent-session'])
+})
+
 test('no notification for the conversation on screen, for approvals older than the window, or without permission', () => {
   const onScreen = windowWith()
   onScreen.noticeApprovals({ work: onScreen.work, roster: onScreen.roster, shownSession: () => 'r1', openSession: onScreen.openSession, since: 100 })

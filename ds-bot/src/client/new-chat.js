@@ -1,5 +1,5 @@
 import { createElement as h, useRef, useState } from 'react'
-import { FishLogo } from './dsh-primitives.js'
+import { MoMoMark } from './brand.js'
 import { PlusIcon, PeopleIcon, ArrowUpIcon } from './icons.js'
 import { AdminStar, BotMark } from './mark.js'
 import { useEscape } from './overlay-hooks.js'
@@ -104,9 +104,9 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   if (!group && picked.length === 0 && mode !== 'search' && wanted === '') {
     options.push({ key: 'new', icon: h(PlusIcon), label: t('Create new Bot'), run: createBot })
     options.push({ key: 'group', icon: h(PeopleIcon), label: t('Create group chat'), run: () => { setGroup(true); setCursor(0); inputRef.current?.focus() } })
-    // A team holds at most one DSH Agent; the entry exists only while there is none.
+    // A team holds at most one standalone agent.
     if ((roster.agents ?? []).length === 0 && actions.addAgent) {
-      options.push({ key: 'agent', icon: h(FishLogo, { size: 16 }), label: t('Add DSH Agent'), run: () => run(async () => { await actions.addAgent(); close() }) })
+      options.push({ key: 'agent', icon: h(MoMoMark, { size: 16, className: 'bt-option-agent' }), label: t('Add MoMo agent'), run: () => run(async () => { await actions.addAgent(); close() }) })
     }
   }
   for (const bot of matches) {

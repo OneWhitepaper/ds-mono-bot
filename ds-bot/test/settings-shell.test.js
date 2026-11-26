@@ -377,15 +377,15 @@ test('header actions from DSH and plugins sit beside the title', () => {
   assert.ok(dialog().drawn.some(([name]) => name === 'settings.action'))
 })
 
-test('General settings puts the Classic Agent mode switch at top level (outside Advanced)', () => {
+test('General settings puts the MoMo agent mode switch at top level (outside Advanced)', () => {
   const calls = []
   const tree = SettingsDialog({
     page: 'general', id: null, roster, useUpdate: pick => pick({}),
     actions: { closeSettings() {}, openSettings() {}, setSurface: mode => calls.push(mode) },
   })
   const [general] = walk(tree, node => typeof node.type === 'function' && node.type.name === 'GeneralPage')
-  const [row] = walk(general.type({ ...general.props, openAdvanced: false }), node => node.props?.label === 'Classic Agent mode')
-  assert.ok(row !== undefined, 'Classic Agent mode must be visible without expanding Advanced')
+  const [row] = walk(general.type({ ...general.props, openAdvanced: false }), node => node.props?.label === 'MoMo agent mode')
+  assert.ok(row !== undefined, 'MoMo agent mode must be visible without expanding Advanced')
   const [button] = walk(row, node => node.type === 'button' && textOf(node) === 'Switch')
   button.props.onClick()
   assert.deepEqual(calls, ['agent'])

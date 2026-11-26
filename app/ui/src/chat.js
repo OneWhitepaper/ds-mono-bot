@@ -24,6 +24,7 @@ import { writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
+import { momoAgentName } from '../../../ds-bot/src/shared/brand.js'
 import { ApprovalDock } from './approval-dock.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, buildComposerMenuItems } from './composer-menus.js'
@@ -365,7 +366,7 @@ function ComposerAttachments({ items, onRemove, onPutBackPaste }) {
 
 const keepComposerFocus = event => event.preventDefault()
 
-// The composer's "+" menu for DSH Agent sessions (in Bot & group chats, ComposerPlus owns
+// The composer's "+" menu for MoMo agent sessions (in Bot & group chats, ComposerPlus owns
 // the seat). Shares the exact .bt-plus trigger, spring rotation, and portal menu chrome.
 function AgentComposerPlus({ disabled, fileInput, actions }) {
   const [open, setOpen] = useState(false)
@@ -941,7 +942,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
   const agentId = !isRoom && !bot ? (roster.agentOf?.[activeSessionId] ?? roster.agentOf?.[sessionId]) : undefined
   const isAgent = agentId !== undefined
   const isClassic = Boolean(classic || isAgent)
-  const name = bot?.name ?? room?.name ?? (isAgent ? 'DSH Agent' : '')
+  const name = bot?.name ?? room?.name ?? (isClassic ? momoAgentName(roster.agentsById?.[agentId]?.name) : '')
   const useSessions = hooks.useSessions ?? NO_SESSIONS_HOOK
   const sessionBlank = useSessions(list => list.byId[activeSessionId]?.blank === true)
 

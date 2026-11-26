@@ -118,7 +118,7 @@ export interface CapabilityItem {
   content?: string; items?: string[]; status?: string; approved?: boolean
 }
 
-// The team's DSH Agent (agents.js): plain DSH Sessions, newest last, not a Bot.
+// The team's MoMo agent (agents.js): plain DSH Sessions, newest last, not a Bot.
 export interface Agent { id: string; name?: string; sessions: string[]; createdAt?: number }
 
 export interface TeamState {

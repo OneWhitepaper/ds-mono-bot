@@ -248,8 +248,8 @@ test('the usage view counts every Session under its owner, by hour in the asked 
   t.after(stop)
   const view = (await call('usage', { timeZone: 'Asia/Shanghai' })).value
   // Chief: both parts of its own chat and its subagent; its group Session counts as group use.
-  // The DSH Agent's Sessions count beside the Bots, not with the other sessions.
-  assert.deepEqual(totals(view), { 'Chief/chat': 160 + 220 + 10, 'Chief/group': 330, 'DSH Agent/chat': 77, 'other/chat': 44 })
+  // Agent Sessions count beside the Bots, with the current brand even for a saved team.
+  assert.deepEqual(totals(view), { 'Chief/chat': 160 + 220 + 10, 'Chief/group': 330, 'MoMo agent/chat': 77, 'other/chat': 44 })
   assert.deepEqual(view.rows.map(row => row[0]), ['1970-01-01 08', '1970-01-01 09', '1970-01-01 09', '1970-01-01 09', '1970-01-01 10'])
   assert.deepEqual(view.models.map(model => model.key).sort(), ['deepseek/v4-flash', 'deepseek/v4-pro', 'kimi/k3'])
   assert.equal(view.scanning, false)
@@ -314,6 +314,26 @@ test('a plain chat journals its owner before the first scan, so a deleted Bot ke
   const view = (await second.call('usage', { timeZone: 'Asia/Shanghai' })).value
   assert.equal(totals(view)['Writer/chat'], 55)
   await second.ctx.dispose()
+})
+
+test('historic use of a deleted Agent displays the current name and preserves its attribution', async (t) => {
+  let host = start()
+  const { home } = host
+  t.after(() => host.stop())
+  await host.call('usage', { timeZone: 'Asia/Shanghai' })
+  await host.ctx.dispose()
+
+  const path = join(home, 'state.json')
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  delete state.agents.a1
+  writeFileSync(path, JSON.stringify(state))
+
+  host = start(home)
+  const view = (await host.call('usage', { timeZone: 'Asia/Shanghai' })).value
+  assert.deepEqual(view.owners.find(owner => owner.key === 'agent:a1'), {
+    key: 'agent:a1', kind: 'agent', id: 'a1', name: 'MoMo agent', deleted: true,
+  })
+  assert.equal(totals(view)['MoMo agent/chat'], 77)
 })
 
 test('a subagent Session is read through its parent, even a parent that is gone; one that cannot be read warns once', async (t) => {

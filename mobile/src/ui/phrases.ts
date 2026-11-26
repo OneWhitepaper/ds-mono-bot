@@ -1,5 +1,10 @@
-import type { Room } from '../connection.ts'
+import { momoAgentName } from '../../../ds-bot/src/shared/brand.js'
+import type { Agent, Room } from '../connection.ts'
 import { t } from './i18n.ts'
+
+export function agentName(agent: Pick<Agent, 'name'>): string {
+  return momoAgentName(agent.name)
+}
 
 export function roomTitle(room: Pick<Room, 'name' | 'named'>): string {
   if (room.named === true || (room.name !== 'You' && !room.name.startsWith('You, '))) return room.name

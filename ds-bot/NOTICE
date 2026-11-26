@@ -19,11 +19,9 @@ Third-party code in this repository
 DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness)
 MIT License, Copyright (c) 2026 DeepSeek
 
-  - mobile/src/ui/icons.tsx FishLogo, app/ui/src/primitives.js FishLogo, and
-    ds-bot/src/client/provider-logos.js DEEPSEEK_PATH draw DSH's official mark,
-    the path of FishLogo in @deepseek-ai/dsh-client-ui-primitives (owner: DeepSeek),
-    to name the DSH Agent and DeepSeek provider across the phone app, desktop
-    window, and model provider cards.
+  - ds-bot/src/client/provider-logos.js DEEPSEEK_PATH uses DeepSeek's official mark
+    from @deepseek-ai/dsh-client-ui-primitives (owner: DeepSeek) to identify the
+    DeepSeek model provider.
   - ds-bot/dev/desktop-linux/launch.mts follows the steps of
     apps/desktop/scripts/dev.ts in DeepSeek Harness and reuses a few of its
     lines (the release record and the Electron launch arguments). It is a

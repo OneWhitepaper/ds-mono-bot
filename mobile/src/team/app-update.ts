@@ -2,7 +2,7 @@
 // discovery, mandatory SHA-256 checksum extraction, and release-note cleanup.
 // Kept React-Native-free so unit tests run directly under Node 24.
 
-export const REPO = 'Fei-Craft/DS-Bot'
+export const REPO = 'OneWhitepaper/ds-mono-bot'
 export const RELEASES_API_URL = `https://api.github.com/repos/${REPO}/releases?per_page=20`
 export const LATEST_RELEASE_URL = `https://github.com/${REPO}/releases/latest`
 export const AUTO_CHECK_INTERVAL_MS = 4 * 60 * 60_000
@@ -77,7 +77,7 @@ export function isPrereleaseVersion(version: string): boolean {
 }
 
 export function androidApkName(version: string): string {
-  return `DS-Bot-${version}-android.apk`
+  return `MoMo-Bot-${version}-android.apk`
 }
 
 export function isSafeUpdateUrl(raw: unknown, options: { allowLoopbackHttp?: boolean } = {}): raw is string {
@@ -318,7 +318,7 @@ export async function checkAndroidUpdate(options: CheckUpdateOptions): Promise<U
   const urlOpts = { allowLoopbackHttp: options.allowLoopbackHttp === true }
   const currentVersion = options.currentVersion.trim().replace(/^v/u, '')
   const allowPrerelease = isPrereleaseVersion(currentVersion)
-  const userAgent = `DS-Bot-Android/${currentVersion || '0.0.0'}`
+  const userAgent = `MoMo-Bot-Android/${currentVersion || '0.0.0'}`
   const customMirror = normalizeMirrorBase(options.customMirror ?? '', urlOpts) ?? ''
 
   if (customMirror !== '') {

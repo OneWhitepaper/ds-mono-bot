@@ -94,7 +94,7 @@ try {
   if (!first.ready) fail('the window did not start')
   if (first.visible !== true) fail('the window is not on the screen')
   if (!first.url?.startsWith('http://127.0.0.1:')) fail(`the window did not reach the Host: ${String(first.url)}`)
-  if (first.title !== 'DS Bot') fail(`the page did not load: ${String(first.title)}`)
+  if (first.title !== 'MoMo bot') fail(`the page did not load: ${String(first.title)}`)
   if (first.hasTray !== true) fail('the tray is not there')
   if (first.mockKeychain !== (process.platform === 'darwin')) fail(`unexpected mock keychain state: ${String(first.mockKeychain)}`)
   console.log('check-lifecycle: the window shows the Host and the tray is there')

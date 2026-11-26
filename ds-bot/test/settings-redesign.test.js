@@ -250,7 +250,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(textOf(findAll(home, n => n.type === 'h2')[0]), 'Overview')
     const nav = findAll(home, n => n.type === 'nav' && n.props?.className === 'bt-settings-nav')[0]
     const labels = findAll(nav, n => n.props?.className === 'bt-settings-label').map(textOf)
-    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Tools', 'Plugins', 'Usage', 'About DS Bot'])
+    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Tools', 'Plugins', 'Usage', 'About MoMo bot'])
     // Team shows its count; About shows an update when one is out.
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-count')[0]), '2')
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-chip')[0]), 'Update')
@@ -288,8 +288,8 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       ['browser', 'Tools', 'Browser'],
       ['capabilities', 'Tools', 'Capabilities'],
       ['secrets', 'Tools', 'Secrets'],
-      ['about', 'About DS Bot', 'About'],
-      ['feedback', 'About DS Bot', 'Feedback'],
+      ['about', 'About MoMo bot', 'About'],
+      ['feedback', 'About MoMo bot', 'Feedback'],
     ]
     for (const [page, expectedGroup, expectedPart] of routes) {
       const tree = renderPage(page)
@@ -936,7 +936,7 @@ test('PhonePage offers one-click Turn on & pair and collapses custom relay serve
     assert.match(textOf(pairTree), /Only use a Server you trust/)
     const download = findAll(pairTree, n => n.type === 'a' && textOf(n) === 'Download')
     assert.equal(download.length, 1)
-    assert.equal(download[0].props.href, 'https://github.com/Fei-Craft/DS-Bot/releases/latest')
+    assert.equal(download[0].props.href, 'https://github.com/OneWhitepaper/ds-mono-bot/releases/latest')
     assert.equal(findAll(pairTree, n => n.props?.['aria-label'] === 'Pairing QR code').length, 1)
     harness.unmount()
   })

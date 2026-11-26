@@ -985,7 +985,7 @@ const BUILTIN_VIEWS = [
 ]
 
 /**
- * Registers DS Bot's built-in DSH tool views into `tool.call.toolview` at priority 100
+ * Registers MoMo bot's built-in DSH tool views into `tool.call.toolview` at priority 100
  * (so plugin views registered at default priority 0 take precedence). Returns a disposer.
  */
 export function registerBuiltinToolViews(registry = defaultSlots) {

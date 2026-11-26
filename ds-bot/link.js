@@ -7554,7 +7554,8 @@ function constantTimeEqual(left, right) {
 // src/pairing.ts
 var MAX_NAME = 64;
 var MAX_CODE = 128;
-var PAIRING_SCHEME = "dsbot:";
+var PAIRING_SCHEME = "momobot:";
+var LEGACY_PAIRING_SCHEME = "dsbot:";
 function encodeHandshakeHello(hello) {
   return new TextEncoder().encode(JSON.stringify(checkHello(hello)));
 }
@@ -7592,8 +7593,8 @@ function pairingUri(offer) {
 }
 function parsePairingUri(uri) {
   const url = new URL(uri);
-  if (url.protocol !== PAIRING_SCHEME || url.host !== "pair" || url.searchParams.get("v") !== "1") {
-    throw new Error("This is not a DS Bot pairing code.");
+  if (url.protocol !== PAIRING_SCHEME && url.protocol !== LEGACY_PAIRING_SCHEME || url.host !== "pair" || url.searchParams.get("v") !== "1") {
+    throw new Error("This is not a MoMo bot pairing code.");
   }
   const field = (name) => {
     const value = url.searchParams.get(name);

@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { deviceIdFor, generateKeyPair, pairingUri } from '../../../link/src/index.ts'
-import { parsePairingInput, parsePhonePairingInput, parseWebPairingInput } from './pair-input.ts'
+import { isPairingDeepLink, parsePairingInput, parsePhonePairingInput, parseWebPairingInput } from './pair-input.ts'
 import { takePairingFragment } from './pair-fragment.ts'
 import { getLang, setLang, t } from '../ui/i18n.ts'
 
 const keys = generateKeyPair()
 const offer = { server: 'wss://relay.test/prefix/v1/link', hostKey: keys.publicKey, hostDeviceId: deviceIdFor(keys.publicKey), code: 'one-time', name: '电脑 + 100% & team' }
 const uri = pairingUri(offer)
+
+test('native deep links dispatch current and legacy pairing routes without accepting prefix lookalikes', () => {
+  for (const input of [uri, uri.replace(/^momobot:/, 'dsbot:')]) {
+    assert.equal(isPairingDeepLink(input), true)
+    assert.deepEqual(parsePhonePairingInput(input), offer)
+  }
+  for (const input of [undefined, null, '', 'not a URL', 'momobot://pair.evil', 'momobot://open?kind=bot&id=b1', 'https://pair']) {
+    assert.equal(isPairingDeepLink(input), false)
+  }
+})
 
 test('web paste and startup fragment paths accept browser offers and refuse phone offers', context => {
   const previous = getLang()
@@ -54,20 +64,20 @@ test('pair input accepts raw pairing URIs and copied browser links without chang
 
 test('pair input refuses empty, malformed and non-pairing browser links', () => {
   for (const input of ['', 'not a URL', 'https://relay.test/web/', 'https://relay.test/web/#pair=', 'https://relay.test/web/#pair=%ZZ', `https://relay.test/web/?pair=${encodeURIComponent(uri)}`, `javascript:ignored#pair=${encodeURIComponent(uri)}`, `https://relay.test/web/#pair=${encodeURIComponent('https://other.test')}`]) {
-    assert.throws(() => parsePairingInput(input), { message: 'This is not a DS Bot pairing code.' }, input)
+    assert.throws(() => parsePairingInput(input), { message: 'This is not a MoMo bot pairing code.' }, input)
   }
 })
 
 test('browser pairing links still undergo the existing pairing validation', () => {
   const changed = new URL(uri)
   changed.searchParams.set('host', 'different-computer')
-  assert.throws(() => parsePairingInput(`https://relay.test/web/#pair=${encodeURIComponent(changed.href)}`), { message: 'This is not a DS Bot pairing code.' })
+  assert.throws(() => parsePairingInput(`https://relay.test/web/#pair=${encodeURIComponent(changed.href)}`), { message: 'This is not a MoMo bot pairing code.' })
 })
 
 test('invalid pairing input has friendly English and Chinese copy', context => {
   const previous = getLang()
   context.after(() => setLang(previous))
-  for (const [lang, expected] of [['en', 'This is not a DS Bot pairing code.'], ['zh', '这不是 DS Bot 配对码。']] as const) {
+  for (const [lang, expected] of [['en', 'This is not a MoMo bot pairing code.'], ['zh', '这不是 MoMo bot 配对码。']] as const) {
     setLang(lang)
     assert.throws(() => parsePairingInput('invalid pasted text'), error => error instanceof Error && t(error.message) === expected)
   }

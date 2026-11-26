@@ -14,29 +14,29 @@
 | `@Anvil你看下`（名字后面没空格） | 文件「Anvil你看下」 |
 | `@Anvil，帮我查`（名字后面直接跟标点） | 文件「Anvil，帮我查」 |
 
-**不受影响的：** 谁来回答。DS Bot 用自己的规则读「@名字」，被点名的 Bot 照样会被叫到。消息发出以后，会正常显示 Bot 的头像和名字。
+**不受影响的：** 谁来回答。MoMo bot 用自己的规则读「@名字」，被点名的 Bot 照样会被叫到。消息发出以后，会正常显示 Bot 的头像和名字。
 
 **小技巧：** 名字后面加一个空格（`@Anvil 你看下`）。这样只要名字里没有空格，等待时也会显示成 Bot。
 
 **原因：** 这些等待中的行由 DeepSeek Harness 自己画，它读「@」时一直读到下一个空格。插件目前改不了它们的显示。
 
-## DS Bot 没有加载：「disabling profile plugin row "bot"」
+## MoMo bot 没有加载：「disabling profile plugin row "bot"」
 
-**在哪里：** DSH Web（或 Desktop）能启动，但没有 DS Bot。日志里有这一行：
+**在哪里：** DSH Web（或 Desktop）能启动，但没有 MoMo bot。日志里有这一行：
 
 ```text
 dsh: disabling profile plugin row "bot": its declared peer dependencies cannot be validated: Cannot read properties of undefined (reading 'startsWith')
 ```
 
-换装别的 DS Bot 版本也没用。
+换装别的 MoMo bot 版本也没用。
 
-**原因：** DeepSeek Harness 加载插件前，会检查 profile 里的每一行插件配置。这条信息表示有一行的 id 是 `bot`，却没有包名。DS Bot 自己加的那一行带有包名 `ds-bot`，所以没有包名的那一行多半来自 profile 文件夹里的文件，比如 `cordis.patch.yml` 里一条已经对不上 DS Bot 那一行的 `- id: bot` 覆盖配置。我们没能复现这个问题，所以还不知道这样的一行是怎么留下来的。
+**原因：** DeepSeek Harness 加载插件前，会检查 profile 里的每一行插件配置。这条信息表示有一行的 id 是 `bot`，却没有包名。MoMo bot 自己加的那一行带有包名 `ds-bot`，所以没有包名的那一行多半来自 profile 文件夹里的文件，比如 `cordis.patch.yml` 里一条已经对不上 MoMo bot 那一行的 `- id: bot` 覆盖配置。我们没能复现这个问题，所以还不知道这样的一行是怎么留下来的。
 
 **怎么处理：** profile 文件夹是 `~/.dsh/profiles/web/`（Windows：`C:\Users\<用户名>\.dsh\profiles\web\`）；设置了 `DSH_HOME` 时，是其中的 `profiles/web/`。Desktop 用 `profiles/desktop/`。
 
 1. 退出 DSH。
 2. 打开 profile 文件夹里的 `cordis.patch.yml`，找 `id: bot` 但没有 `name: ds-bot` 的一行，删掉这一行。改之前先备份这个文件。
-3. 确认同一文件夹的 `package.json` 在 `dependencies` 里有 `ds-bot`。没有的话，重新添加 DS Bot：`npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`。
+3. 确认同一文件夹的 `package.json` 在 `dependencies` 里有 `ds-bot`。没有的话，重新添加 MoMo bot：`npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`。
 4. 重新启动 DSH。
 
 想知道这一行来自哪里，可以运行 `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`。它会列出每一行插件配置，以及提供它的文件。如果要报告这个问题，只复制 `id: bot` 的那几行和文件名，不要带上 key 或你不想公开的路径。
@@ -55,7 +55,7 @@ Error: configured web provider "auto" is not registered
 
 独立桌面应用在下次启动时会恢复基础 bundle 的网页搜索配置（`app/src/search-patch.mjs`）。先重启应用。下面的手动恢复适用于插件宿主，或没有可用基础选择的情况。
 
-**原因：** 不管 `web-search-auto` 这一行开没开，DS Bot 的 `cordis.patch.yml` 都会把 `web` 行的 `searchProvider` 设成 `auto`；而它指定的 provider 不存在时，DeepSeek Harness 不会换用别的 provider。
+**原因：** 不管 `web-search-auto` 这一行开没开，MoMo bot 的 `cordis.patch.yml` 都会把 `web` 行的 `searchProvider` 设成 `auto`；而它指定的 provider 不存在时，DeepSeek Harness 不会换用别的 provider。
 
 **怎么处理：** profile 文件夹和上一条里的一样。
 
@@ -77,7 +77,7 @@ Error: configured web provider "auto" is not registered
 
 想确认结果，可以运行 `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`，看 `web` 那一行。另外，有的插件会在 DSH 运行时设置搜索 provider，时间在 profile patch 之后。以后关掉这类插件时，也要再检查一下这个设置。
 
-另见插件 README 的 [Web search](../ds-bot/README.md#web-search) 一节和 issue [#128](https://github.com/Fei-Craft/DS-Bot/issues/128)。
+另见插件 README 的 [Web search](../ds-bot/README.md#web-search) 一节和 issue [#128](https://github.com/OneWhitepaper/ds-mono-bot/issues/128)。
 
 ## Linux：加载 libghostty-vt.so 报「GLIBC_2.27 not found」
 
@@ -87,7 +87,7 @@ Error: configured web provider "auto" is not registered
 libghostty-vt.so: GLIBC_2.27 not found
 ```
 
-**原因：** DeepSeek Harness 自带的原生库（包括 `libghostty-vt.so`）是按比 CentOS 7 更新的 glibc 符号编译的。DS Bot 是插件，没法重编 DSH 的库，所以没有适配 glibc 2.17 的版本可装。可以用 `ldd --version` 查看本机版本。
+**原因：** DeepSeek Harness 自带的原生库（包括 `libghostty-vt.so`）是按比 CentOS 7 更新的 glibc 符号编译的。MoMo bot 是插件，没法重编 DSH 的库，所以没有适配 glibc 2.17 的版本可装。可以用 `ldd --version` 查看本机版本。
 
 **怎么处理：** 改用 Docker 镜像——容器里有自己的、更新的 glibc，宿主 glibc 不再起决定作用。见 [`docker/`](../docker/README.md)（英文）：构建或拉取镜像、发布端口，然后用局域网内任意浏览器打开 UI。注意这几点：
 

@@ -1,4 +1,4 @@
-// Phone link: the computer's end of the DS Bot phone app. A paired phone calls the same
+// Phone link: the computer's end of the MoMo bot phone app. A paired phone calls the same
 // api/bot endpoints as this window, end to end encrypted through a Relay Server that only
 // forwards (link/). The computer only connects out, so it needs no open port.
 //
@@ -33,7 +33,7 @@ const PUSH_TIMEOUT_MS = 5_000
 const PUSH_TEXT_MAX_BYTES = 600
 const PUSH_NAME_MAX_BYTES = 120
 const PUSH_HOST_MAX_BYTES = 80
-export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
+export const DEFAULT_SERVER = ''
 export { BROWSER_ALLOWED }
 
 function trimUtf8(value, maxBytes) {
@@ -329,8 +329,13 @@ export function install(rt) {
     writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
     renameSync(temp, path)
   }
-  // An empty address means the DS Bot relay; a user's own Server replaces it.
-  const serverUrl = () => data.server || DEFAULT_SERVER
+  // This distribution has no public relay. Legacy defaults need an explicit
+  // server choice before an existing phone link can reconnect.
+  const serverUrl = () => {
+    const server = data.server || DEFAULT_SERVER
+    try { if (new URL(server).hostname === 'relay.dsbot.app') return '' } catch {}
+    return server
+  }
   const identity = () => {
     const keys = data.identity
     try {
@@ -425,7 +430,8 @@ export function install(rt) {
   const reconcile = () => {
     read()
     blocked = !data.on ? undefined
-      : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
+      : serverUrl() === '' ? 'Configure your relay server before turning on phone access'
+        : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
         : typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
           : undefined
     const want = data.on === true && serve !== null && blocked === undefined

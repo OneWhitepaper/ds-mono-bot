@@ -1,4 +1,4 @@
-package io.github.fei2411.dsbot.system
+package io.github.onewhitepaper.momobot.system
 
 import androidx.core.content.FileProvider
 

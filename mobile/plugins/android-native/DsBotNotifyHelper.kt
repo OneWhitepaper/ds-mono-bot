@@ -1,4 +1,4 @@
-package io.github.fei2411.dsbot.system
+package io.github.onewhitepaper.momobot.system
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -15,8 +15,8 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import io.github.fei2411.dsbot.MainActivity
-import io.github.fei2411.dsbot.R
+import io.github.onewhitepaper.momobot.MainActivity
+import io.github.onewhitepaper.momobot.R
 import java.util.Locale
 import java.util.UUID
 
@@ -129,7 +129,7 @@ object DsBotNotifyHelper {
 
     val channelId = if (channel == "needs_you") CHANNEL_NEEDS_YOU else CHANNEL_REPLIES
     val uriBuilder = Uri.Builder()
-      .scheme("dsbot")
+      .scheme("momobot")
       .authority("open")
       .appendQueryParameter("kind", targetKind)
     if (targetId.isNotEmpty()) uriBuilder.appendQueryParameter("id", targetId)

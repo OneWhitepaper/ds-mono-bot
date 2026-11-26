@@ -1,23 +1,8 @@
 name: Release
 
-# Publishes ds-bot to npm when a GitHub release is published, then attaches the desktop app's
-# Windows installer, macOS zips and Linux packages, and the phone app's Android APK, to the release. Windows and the Linux
-# AppImage update from latest.yml / latest-linux.yml; macOS and the Linux deb open the release
-# page for a manual download.
-#
-# npm Trusted Publishing: npm trusts this workflow through GitHub's OIDC token, so the
-# repository keeps no npm token, and every version gets a provenance statement. It is set
-# up once on npmjs.com: package ds-bot → Settings → Trusted Publisher → GitHub Actions,
-# user Fei2411, repository DS-Bot, workflow release.yml, no environment.
-#
-# The release tag must be v<version in ds-bot/package.json> and must point at a commit on
-# main. A version with a pre-release part (0.2.0-rc.1) goes to the npm tag "next", so that
-# "latest" stays on the last stable version.
-#
-# Publish the release with "Set as latest release" turned off: the last job marks it Latest
-# once every package, the download table and SHA256SUMS.txt are on it, so a releases/latest
-# link never finds a release whose installer is still being built.
-
+# Builds MoMo bot packages and attaches them to this repository's GitHub release.
+# The compatible internal ds-bot package name is private and is never published to npm.
+# Tags must match ds-bot/package.json and point at main.
 on:
   release:
     types: [published]
@@ -31,7 +16,6 @@ on:
 permissions:
   # write: attach the package file to the release.
   contents: write
-  id-token: write
 
 concurrency:
   group: release
@@ -79,7 +63,7 @@ jobs:
           fi
 
   publish:
-    name: Check and publish
+    name: Check and pack
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -119,13 +103,6 @@ jobs:
       - name: Pack (dry run)
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         run: npm pack --dry-run
-
-      - name: Publish
-        if: github.event_name == 'release' || (!inputs.dry_run && github.ref == 'refs/heads/main')
-        run: |
-          tag="$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")"
-          echo "Publishing $(node -p "require('./package.json').version") with the npm tag $tag"
-          npm publish --provenance --access public --tag "$tag"
 
       # The release keeps the package file for installs without npm.
       - name: Attach the package to the release
@@ -187,10 +164,10 @@ jobs:
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DS-Bot-win-x64
+          name: MoMo-Bot-win-x64
           path: |
-            app/dist-pack/DS-Bot-*-win-x64.exe
-            app/dist-pack/DS-Bot-*-win-x64.exe.blockmap
+            app/dist-pack/MoMo-Bot-*-win-x64.exe
+            app/dist-pack/MoMo-Bot-*-win-x64.exe.blockmap
             app/dist-pack/latest.yml
           retention-days: 7
           if-no-files-found: error
@@ -253,8 +230,8 @@ jobs:
       - name: Upload zip artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DS-Bot-mac-${{ matrix.arch }}
-          path: app/dist-pack/DS-Bot-*-mac-${{ matrix.arch }}.zip
+          name: MoMo-Bot-mac-${{ matrix.arch }}
+          path: app/dist-pack/MoMo-Bot-*-mac-${{ matrix.arch }}.zip
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
@@ -312,14 +289,14 @@ jobs:
         # Verify every Linux release asset exists before uploading the artifact.
         run: |
           version="$(node -p "require('./package.json').version")"
-          ls -l "dist-pack/DS-Bot-$version-linux-x86_64.AppImage" "dist-pack/DS-Bot-$version-linux-amd64.deb" dist-pack/latest-linux.yml
+          ls -l "dist-pack/MoMo-Bot-$version-linux-x86_64.AppImage" "dist-pack/MoMo-Bot-$version-linux-amd64.deb" dist-pack/latest-linux.yml
       - name: Upload Linux packages artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DS-Bot-linux-x64
+          name: MoMo-Bot-linux-x64
           path: |
-            app/dist-pack/DS-Bot-*-linux-x86_64.AppImage
-            app/dist-pack/DS-Bot-*-linux-amd64.deb
+            app/dist-pack/MoMo-Bot-*-linux-x86_64.AppImage
+            app/dist-pack/MoMo-Bot-*-linux-amd64.deb
             app/dist-pack/latest-linux.yml
           retention-days: 7
           if-no-files-found: error
@@ -380,10 +357,10 @@ jobs:
           rm -f "$RUNNER_TEMP/upload.jks"
           version="$(node -p "require('../ds-bot/package.json').version")"
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/DS-Bot-$version-android.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/MoMo-Bot-$version-android.apk"
       - name: Check the signature
         run: |
-          if unzip -l dist/DS-Bot-*-android.apk | grep -Eq 'lib/(x86|x86_64)/'; then
+          if unzip -l dist/MoMo-Bot-*-android.apk | grep -Eq 'lib/(x86|x86_64)/'; then
             echo "::error::Release APK contains x86 simulator binaries."
             exit 1
           fi
@@ -392,7 +369,7 @@ jobs:
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
           zipalign="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/zipalign"
           aapt2="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2"
-          badging="$("$aapt2" dump badging dist/DS-Bot-*-android.apk)"
+          badging="$("$aapt2" dump badging dist/MoMo-Bot-*-android.apk)"
           compile_sdk="$(printf '%s\n' "$badging" | sed -n "s/.*compileSdkVersion='\([0-9]*\)'.*/\1/p" | head -n1)"
           target_sdk="$(printf '%s\n' "$badging" | sed -n "s/.*targetSdkVersion:'\([0-9]*\)'.*/\1/p" | head -n1)"
           if [ -z "$compile_sdk" ] || [ -z "$target_sdk" ] || [ "$compile_sdk" -gt "$target_sdk" ]; then
@@ -403,8 +380,8 @@ jobs:
             echo "::error::Release APK does not declare android.permission.POST_NOTIFICATIONS."
             exit 1
           fi
-          "$zipalign" -c -P 16 4 dist/DS-Bot-*-android.apk
-          certs="$("$apksigner" verify --min-sdk-version 21 --verbose --print-certs dist/DS-Bot-*-android.apk)"
+          "$zipalign" -c -P 16 4 dist/MoMo-Bot-*-android.apk
+          certs="$("$apksigner" verify --min-sdk-version 21 --verbose --print-certs dist/MoMo-Bot-*-android.apk)"
           echo "$certs" | grep -E '(^Verified using v[123] |certificate (DN|SHA-256 digest):)'
           for scheme in 'v1 scheme (JAR signing): true' 'v2 scheme (APK Signature Scheme v2): true' 'v3 scheme (APK Signature Scheme v3): true'; do
             if ! echo "$certs" | grep -Fq "Verified using $scheme"; then
@@ -419,8 +396,8 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DS-Bot-android
-          path: mobile/dist/DS-Bot-*-android.apk
+          name: MoMo-Bot-android
+          path: mobile/dist/MoMo-Bot-*-android.apk
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
@@ -445,7 +422,7 @@ jobs:
       - name: Download built package artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: DS-Bot-*
+          pattern: MoMo-Bot-*
           path: ${{ runner.temp }}/packages
           merge-multiple: true
       - name: Read current release notes
@@ -459,14 +436,10 @@ jobs:
           node scripts/release-notes.mjs "$version" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach" "${notes[@]}" > "$RUNNER_TEMP/body.md"
           ls -l "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach"
           cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: Attach all packages, checksums and copies to the release
+      - name: Attach MoMo packages and checksums to the release
         if: github.event_name == 'release'
         run: |
           version="$(node -p "require('./package.json').version")"
-          node scripts/legacy-release-assets.mjs \
-            "$RUNNER_TEMP/packages/DS-Bot-$version-mac-arm64.zip" \
-            "$RUNNER_TEMP/packages/DS-Bot-$version-mac-x64.zip" \
-            "$RUNNER_TEMP/packages/DS-Bot-$version-linux-amd64.deb"
           gh release upload "$TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/* --clobber
       - name: Put the download table on top of the notes
         if: github.event_name == 'release'

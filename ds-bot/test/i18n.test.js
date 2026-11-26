@@ -183,7 +183,7 @@ test('user-facing host errors translate across all non-English locales', () => {
     'That wait is no longer open',
     'Nothing to send',
     'This view is no longer open',
-    'This is not a photo DS Bot can send',
+    'This is not a photo MoMo bot can send',
     'A photo did not arrive. Send it again.',
     'Nothing to delete',
     'Bot browsers are off on this host',
@@ -284,7 +284,7 @@ test('user-facing host errors translate across all non-English locales', () => {
     'A skill named my-skill exists now',
     'System permissions are not available here',
     'This host keeps no Bot data folder, so it has no avatar library.',
-    'DS Bot is shutting down',
+    'MoMo bot is shutting down',
   ]
   const mock = fakeLocale('zh')
   const off = installLocale(mock)
@@ -369,7 +369,7 @@ test('a generated language pack leaves with the namespace owner', async (t) => {
   }
 })
 
-test('unloading DS Bot removes only its own dictionaries', async (t) => {
+test('unloading MoMo bot removes only its own dictionaries', async (t) => {
   const locale = await realLocale()
   if (!locale) return t.skip('this DSH has no locale runtime to load')
   const removeOwner = locale.register('locale-owner', { en: { label: 'Settings' }, zh: { label: '设置' } })

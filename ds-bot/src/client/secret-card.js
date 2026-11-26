@@ -510,7 +510,7 @@ function SecretStoreCard({ store, actions, run, Section }) {
         row(h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || passphrase.length < 8, onClick: () => submit(actions.secretUnlock) }, t('Unlock')))))
   }
   if (mode === 'encrypted') {
-    const desc = t('Keys are stored encrypted. They stay decrypted in memory while DS Bot runs.')
+    const desc = t('Keys are stored encrypted. They stay decrypted in memory while MoMo bot runs.')
     return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
       form === 'decrypt'
         ? [

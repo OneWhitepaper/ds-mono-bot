@@ -10,13 +10,13 @@ const TOOL_SPECS = [
   {
     name: 'dsbot_list_bots',
     scope: 'read',
-    description: 'List DS Bot team members authorized for this token, including roles, workspaces, and busy state.',
+    description: 'List MoMo bot team members authorized for this token, including roles, workspaces, and busy state.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'dsbot_list_groups',
     scope: 'read',
-    description: 'List DS Bot group chats authorized for this token, including members and Goal status.',
+    description: 'List MoMo bot group chats authorized for this token, including members and Goal status.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -149,7 +149,7 @@ const TOOL_SPECS = [
   {
     name: 'dsbot_emit_event',
     scope: 'event:ingest',
-    description: 'Submit an external untrusted event into the DS Bot event ledger.',
+    description: 'Submit an external untrusted event into the MoMo bot event ledger.',
     inputSchema: {
       type: 'object',
       properties: {

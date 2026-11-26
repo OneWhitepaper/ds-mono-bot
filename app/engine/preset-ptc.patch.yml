@@ -1,5 +1,5 @@
 # Agent preset ptc: derived from @deepseek-ai/dsh-web-app/presets/ptc.patch.yml
-# (MIT; see NOTICE), minus command-goal and tool-goal (DS Bot owns group Goal).
+# (MIT; see NOTICE), minus command-goal and tool-goal (MoMo bot owns group Goal).
 - insert:
     - id: preset-ptc
       name: '@deepseek-ai/dsh-agent-preset'

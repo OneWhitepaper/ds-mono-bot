@@ -220,9 +220,9 @@ export class CodexEngine {
       })
     }
     // Codex asks before every MCP tool call under `on-request`. A refusal reads as
-    // "user rejected MCP tool call", so DS Bot's own loopback server is approved
+    // "user rejected MCP tool call", so MoMo bot's own loopback server is approved
     // here: toolsFor() already narrowed what the Bot may call. Other servers and
-    // real form elicitations keep the refusal; they are not DS Bot's to approve.
+    // real form elicitations keep the refusal; they are not MoMo bot's to approve.
     if (method === 'mcpServer/elicitation/request' && params?.serverName === MCP_SERVER && params?._meta?.codex_approval_kind === 'mcp_tool_call') {
       return Promise.resolve({ action: 'accept', content: null, _meta: null })
     }

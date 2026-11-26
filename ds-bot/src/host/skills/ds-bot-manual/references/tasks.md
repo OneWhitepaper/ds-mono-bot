@@ -6,7 +6,7 @@ A scheduled task sends a prompt when due. A background task starts work now whil
 
 Open **Settings → Scheduled tasks**. Tasks can belong to a Bot or group. A Bot's schedule follows its chat when the conversation moves to a new part. A group reminder reaches the group like a user message.
 
-Scheduling depends on DSH's optional schedule service. Use the schedule tools only if present in your actual catalog. DS Bot restricts a Bot's scheduled delivery to its own chat, not a new unrelated Session. There is no DS Bot wrapper tool for enabling the schedule service. The user manages the page and any missing service setup.
+Scheduling depends on DSH's optional schedule service. Use the schedule tools only if present in your actual catalog. MoMo bot restricts a Bot's scheduled delivery to its own chat, not a new unrelated Session. There is no MoMo bot wrapper tool for enabling the schedule service. The user manages the page and any missing service setup.
 
 Before scheduling, establish the prompt, timing and time zone. Explain whether it repeats. Do not create duplicate reminders because a response is slow. If scheduling is unavailable, say so rather than claiming a reminder was saved.
 

@@ -299,8 +299,8 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
             installed: true,
             enabled: true,
             removable: true,
-            description: 'DS Bot: raw English package.json description',
-            meta: { name: 'ds-bot', description: 'DS Bot: raw English package.json description' },
+            description: 'MoMo bot: raw English package.json description',
+            meta: { name: 'ds-bot', description: 'MoMo bot: raw English package.json description' },
           },
           {
             name: 'community-weather',
@@ -411,7 +411,7 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   const addBtn = findAll(loaded, n => n.type === 'button' && textOf(n).includes('Add plugin'))[0]
   assert.ok(addBtn, 'Add plugin toggle exists')
 
-  // Core ds-bot is locked with Core pill, renders DS Bot whale mark on accent tile, and shows localized DS Bot copy.
+  // Core ds-bot is locked with Core pill, renders MoMo bot whale mark on accent tile, and shows localized MoMo bot copy.
   const dsBotRow = findAll(loaded, n => n.props?.['data-plugin-bundle'] === 'ds-bot')[0]
   assert.ok(dsBotRow, 'ds-bot row rendered')
   assert.equal(findAll(dsBotRow, n => n.type === 'button').length, 0)
@@ -421,7 +421,7 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   const whaleMark = findAll(coreTile, n => n.props?.['data-shape'] === 'whale')[0]
   assert.ok(whaleMark, 'core ds-bot renders signature whale BotMark')
   assert.equal(whaleMark.props.style?.width, 20)
-  assert.equal(textOf(findAll(dsBotRow, n => n.props?.className === 'dsb-plug-name')[0]), 'DS Bot')
+  assert.equal(textOf(findAll(dsBotRow, n => n.props?.className === 'dsb-plug-name')[0]), 'MoMo bot')
   assert.equal(textOf(findAll(dsBotRow, n => n.props?.className === 'dsb-plug-desc')[0]), 'Multi-Bot team chat, scheduled tasks, and group collaboration.')
   assert.equal(textOf(dsBotRow).includes('raw English package.json description'), false)
 
@@ -433,13 +433,13 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   assert.ok(optionalExpRow)
   assert.equal(findAll(optionalExpRow, n => n.props?.className === 'dsb-preset-badge' && textOf(n) === 'Experimental').length, 0)
 
-  // Verify ZH locale also renders localized DS Bot description (not shadowed by raw English meta.description).
+  // Verify ZH locale also renders localized MoMo bot description (not shadowed by raw English meta.description).
   const zhLocale = fakeLocale('zh')
   const offZh = mod.installLocale(zhLocale)
   try {
     const zhLoaded = harness.render()
     const zhDsBotRow = findAll(zhLoaded, n => n.props?.['data-plugin-bundle'] === 'ds-bot')[0]
-    assert.equal(textOf(findAll(zhDsBotRow, n => n.props?.className === 'dsb-plug-name')[0]), 'DS Bot')
+    assert.equal(textOf(findAll(zhDsBotRow, n => n.props?.className === 'dsb-plug-name')[0]), 'MoMo bot')
     assert.equal(textOf(findAll(zhDsBotRow, n => n.props?.className === 'dsb-plug-desc')[0]), mod.t('Multi-Bot team chat, scheduled tasks, and group collaboration.'))
     assert.notEqual(textOf(findAll(zhDsBotRow, n => n.props?.className === 'dsb-plug-desc')[0]), 'Multi-Bot team chat, scheduled tasks, and group collaboration.')
   } finally {

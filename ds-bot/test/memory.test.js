@@ -1038,7 +1038,7 @@ test('a memory file that cannot be read is left alone, and the section says so',
   t.after(() => stop())
   // A directory reads as EISDIR on every platform; no chmod games needed.
   mkdirSync(join(home, 'memory', 'bots', 'b2', 'MEMORY.md'), { recursive: true })
-  await assert.rejects(tool('bot_remember', { text: 'Likes tea' }, 'b2'), /Memory file .*MEMORY\.md could not be read \(EISDIR\)\. DS Bot leaves it as it is/)
+  await assert.rejects(tool('bot_remember', { text: 'Likes tea' }, 'b2'), /Memory file .*MEMORY\.md could not be read \(EISDIR\)\. MoMo bot leaves it as it is/)
   assert.deepEqual(readdirSync(join(home, 'memory', 'bots', 'b2')), ['MEMORY.md'])
   // The prompt shows the failure instead of looking empty, and nothing is frozen.
   assert.match(section('b2'), /\(this memory could not be read: EISDIR\)/)
@@ -2278,7 +2278,7 @@ test('bot_recall search reads a file again only once it has changed, and still f
   unlinkSync(release)
   assert.doesNotMatch(await search(), /\[\[release\]\]/)
   mkdirSync(join(memory, 'bots', 'b2', 'broken.md'))
-  assert.match(await search(), /^Memory file .*broken\.md could not be read \(EISDIR\)\. DS Bot leaves it as it is/)
+  assert.match(await search(), /^Memory file .*broken\.md could not be read \(EISDIR\)\. MoMo bot leaves it as it is/)
 })
 
 test('memory ranking matches the original scores and stable ordering', () => {

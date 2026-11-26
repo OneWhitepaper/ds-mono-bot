@@ -1,11 +1,11 @@
 ---
 name: ds-bot-maintenance
-description: Diagnose, inspect, update, back up, migrate, or repair DS Bot across Desktop App, DSH plugin, source checkout, and Docker deployments while keeping live team state and secrets safe.
+description: Diagnose, inspect, update, back up, migrate, or repair MoMo bot across Desktop App, DSH plugin, source checkout, and Docker deployments while keeping live team state and secrets safe.
 ---
 
-# DS Bot Self-Maintenance
+# MoMo bot Self-Maintenance
 
-Operational runbook for Main Bots diagnosing, inspecting, upgrading, backing up, or repairing DS Bot across Desktop App, Docker Compose, source checkout, and standalone DSH plugin installations.
+Operational runbook for Main Bots diagnosing, inspecting, upgrading, backing up, or repairing MoMo bot across Desktop App, Docker Compose, source checkout, and standalone DSH plugin installations.
 
 ## Safety Red Lines
 
@@ -23,13 +23,14 @@ Identify the active deployment from environment variables, process layout, and f
 
 | Mode | Primary detection signals | Data & config root |
 |---|---|---|
-| **Desktop App** | `DS_BOT_APP=1`, packaged binary, `Settings > General > Locations` | `$DS_BOT_HOME`, `<root>/data`, or `~/.ds-bot` (`DSH_HOME`); `DS_BOT_SHELL_DATA` (`%APPDATA%\DS Bot`); `~/.dsh` read-only import |
+| **Desktop App** | `DS_BOT_APP=1`, packaged binary, `Settings > General > Locations` | `$DS_BOT_HOME`, `<root>/data`, or new-install default `~/.momo-bot` (`DSH_HOME`); `DS_BOT_SHELL_DATA` (`%APPDATA%\MoMo bot`); `~/.dsh` read-only import |
 | **Docker Compose** | Container with `/data` mount and `/opt/ds-bot/ds-bot.tgz` payload | `/data` holds persistent `DSH_HOME`, `profiles/`, and `bot/` state |
 | **Source Checkout** | Git working tree with `.ds-bot-local`, `start.ps1`, or `ds-bot/dev/bench.sh` | `.ds-bot-local` (or bench `.dsh-test-<name>`), repo `ds-bot/` & `app/` |
 | **DSH Plugin** | Host running `dsh` CLI/Web with `ds-bot` in a profile | `DSH_HOME` or default `~/.dsh` -> `profiles/<profile>/` |
 
-- **Workspace resolution:** `DS_BOT_WORKSPACE` overrides Bot workspace; defaults to `~/DS Bot`, `<root>/workspace`, or `<DSH_HOME>/bot/workspace` if `$DS_BOT_HOME` is set alone.
-- **Test data hygiene:** Never point test scripts or manual checks at the user's live `~/.dsh` or `%APPDATA%` Desktop App data.
+- **Workspace resolution:** `DS_BOT_WORKSPACE` overrides Bot workspace; defaults to `~/MoMo bot`, `<root>/workspace`, or `<DSH_HOME>/bot/workspace` if `$DS_BOT_HOME` is set alone.
+- **Existing teams:** Continue using the `dataDir` and `workspace` saved in `locations.json`; new-install defaults do not relocate them.
+- **Test data hygiene:** Never point test scripts or manual checks at the user's live `~/.dsh`, `~/.ds-bot`, `~/.momo-bot`, or `%APPDATA%` Desktop App data.
 
 ## On-Demand References
 

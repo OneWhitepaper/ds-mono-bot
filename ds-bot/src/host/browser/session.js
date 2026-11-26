@@ -123,7 +123,7 @@ function inspectWriteTarget(el, { url, mode, active = false }) {
   return kind ? action(kind, label, submitter) : null
 }
 
-// playwright-core ships with DS Bot and drives the desktop app's own browser; a
+// playwright-core ships with MoMo bot and drives the desktop app's own browser; a
 // full playwright the user installed also brings its own Chromium build.
 async function loadChromium(playwrightUrl) {
   const loaded = playwrightUrl ? await import(playwrightUrl) : await import('playwright').catch(() => import('playwright-core'))

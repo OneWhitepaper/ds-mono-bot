@@ -145,11 +145,11 @@ test('an own chat\'s approval races DSH\'s card and is listed while it waits', a
   assert.deepEqual([approval.botId, approval.roomId, approval.answerable], ['a', undefined, true])
   assert.equal((await host.call('approval-answer', { id: approval.id, choice: 'allow' })).ok, true)
   assert.equal(await outcome, 'allowed-once')
-  // DSH's card answering late is ignored once DS Bot settled the race.
+  // DSH's card answering late is ignored once MoMo bot settled the race.
   release('rejected')
   assert.equal((await host.call('approval-answer', { id: approval.id, choice: 'allow' })).error.code, 'bot/stale')
   assert.deepEqual((await host.call('state', {})).value.work.approvals, [])
-  // Sessions off the team are not DS Bot's to answer.
+  // Sessions off the team are not MoMo bot's to answer.
   assert.equal(await host.askApproval('elsewhere'), 'from-dsh')
 })
 
@@ -394,13 +394,13 @@ test('a local CLI member streams live work, keeps the round alive, frees it afte
   assert.equal(text(host.agentOf('r1').calls[0]), '[Group post from Writer]\nI checked src/schema.js.')
 })
 
-test('an unmarked DS Bot MCP call from a local CLI is team work and starts no grace', async (t) => {
+test('an unmarked MoMo bot MCP call from a local CLI is team work and starts no grace', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start()
   t.after(host.stop)
   const result = await openTurn(t, host)
 
-  // No team marker: the leading tool name still shows this is DS Bot's own MCP server,
+  // No team marker: the leading tool name still shows this is MoMo bot's own MCP server,
   // which DSH dispatches and counts, so it must not start the CLI work grace.
   host.rt.noteLocalAgentEvent('gb', { type: 'activity', text: '▸ mcp__dsbot__list_bots' })
   assert.equal(host.rt.liveOf('gb').toolCount ?? 0, 0)

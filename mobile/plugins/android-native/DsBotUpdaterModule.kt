@@ -1,4 +1,4 @@
-package io.github.fei2411.dsbot.system
+package io.github.onewhitepaper.momobot.system
 
 import android.content.Intent
 import android.net.Uri
@@ -12,7 +12,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
-import io.github.fei2411.dsbot.BuildConfig
+import io.github.onewhitepaper.momobot.BuildConfig
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -117,7 +117,7 @@ class DsBotUpdaterModule(reactContext: ReactApplicationContext) : ReactContextBa
         connectTimeout = 20_000
         readTimeout = 30_000
         requestMethod = "GET"
-        setRequestProperty("User-Agent", "DS-Bot-Android/${BuildConfig.VERSION_NAME}")
+        setRequestProperty("User-Agent", "MoMo-Bot-Android/${BuildConfig.VERSION_NAME}")
         setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
       }
       activeConn.set(conn)

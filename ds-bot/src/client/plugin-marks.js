@@ -1,4 +1,4 @@
-// Official brand marks and clean domain metadata for DS Bot's Plugins panel.
+// Official brand marks and clean domain metadata for MoMo bot's Plugins panel.
 // - Playwright mark: official SVG paths from playwright.dev/img/playwright-logo.svg (Apache-2.0)
 // - Ego mark: official geometric three-ellipse mark (evenodd) from citrolabs/ego-lite
 // - Chrome mark: clean 4-color Chrome wheel for Chrome DevTools MCP

@@ -1,4 +1,4 @@
-// The LlmAdapter that serves every local-agent route. A DS Bot Bot whose model
+// The LlmAdapter that serves every local-agent route. A MoMo bot Bot whose model
 // is one of these routes answers through a local agent CLI instead of a model
 // API: the loop, Sessions, tools and approvals are the ordinary ones; this
 // adapter turns each request into a prompt for the CLI session the Session is
@@ -42,7 +42,7 @@ const APPROVE_TOOL = 'approve_agent_action'
 // A CLI that answers its compaction command first and condenses after (Devin) says
 // that it started within this long, or it is taken to have condensed without a word.
 const COMPACT_START_MS = 15_000
-// What a request DS Bot makes of the CLI for itself answers to a tool call it tries.
+// What a request MoMo bot makes of the CLI for itself answers to a tool call it tries.
 const NO_TOOLS = 'Tools are not available for this request. Answer with text only.'
 
 // A title request never reaches the CLI.
@@ -155,7 +155,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     return driver
   }
 
-  // What DS Bot knows of a route without starting its CLI: the CLI's default, what a
+  // What MoMo bot knows of a route without starting its CLI: the CLI's default, what a
   // probe found, and what a Bot runs on. DSH and the catalog ask this for every route.
   async listModels(route) {
     const spec = engineOf(route, this.deps.customAgents())
@@ -257,7 +257,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // ---------------------------------------------------------------------------
-  // The live bridge for one DS Bot Session.
+  // The live bridge for one MoMo bot Session.
   async liveFor(options, preset) {
     const sessionId = String(options.sessionId)
     let live = this.live.get(sessionId)
@@ -313,7 +313,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // it condensed in this Session; the parts module decides with them.
       context: record?.context,
       compactions: record?.compactions ?? 0,
-      // Output of a request DS Bot made for itself may trail its end (Devin's
+      // Output of a request MoMo bot made for itself may trail its end (Devin's
       // "Context compacted"); until the next prompt, text, thoughts and activity drop.
       mute: false,
     }
@@ -1081,7 +1081,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // ---------------------------------------------------------------------------
-  // Requests DS Bot makes of a CLI for itself. None of them reaches the conversation.
+  // Requests MoMo bot makes of a CLI for itself. None of them reaches the conversation.
 
   // The CLI's own compaction of a Session's CLI session: 'done', or 'unsupported'
   // when the CLI offers no way to ask for one (it then condenses only on its own).
@@ -1265,7 +1265,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  // What a request DS Bot made for itself spent, on the Session it served.
+  // What a request MoMo bot made for itself spent, on the Session it served.
   meter(live, result, kind = 'compaction') {
     if (result.usage !== undefined) this.deps.recordUsage?.({ sessionId: live.sessionId, kind, provider: live.route, model: live.model, usage: result.usage })
     return result

@@ -28,7 +28,7 @@ const TEAM_RULES = [
   '- A file the user attaches reaches you as a saved path, and the read tool opens text files only. A PDF, scanned or not, opens through the office skill: load it, then look at the pages with office_render (or the office-render skill when the catalog offers that instead). If that cannot run here, for example because your model does not accept images, say so and tell the user what to send instead; never answer only that the file cannot be read.',
   '- Your conversations are long-lived. When one grows long, either its older messages are condensed in place into a summary you wrote (a "[Checkpoint N]" message), or it moves on to a fresh part that opens with a handoff note you wrote and your latest messages (a "[Handoff · part N]" message). What leaves your working context stays saved. When you need the exact earlier wording or a detail the summary or note does not show in full (a full path, a figure, every item of a complete list or a final summary), call read_own_chat with words to look for, or with part N to read the note that closed an earlier part; never fill such a detail in from memory. Each line it returns starts with an anchor such as [part 2 #1234 · 10-08 14:22]; pass the anchor as around to read what was said around it.',
   '- For multi-step or slow work in your own chat or a group chat, call task_start to run it in a background task while the chat stays free. Pass follow-ups with task_send, stop one with task_stop, inspect with task_list, and read long results with task_read. Slow shell commands move to background jobs on their own after the configured wait. On local CLI agents, a background task starts a separate CLI session with a recent summary (use workdir for a separate folder or worktree when editing files).',
-  `- Load the ds-bot-manual skill when the user asks how to use or configure DS Bot, what it can do, or wants a tour, and before changing DS Bot settings yourself; if you have no skill loader, use your read tool to open ${JSON.stringify(join(manualDirectory(), 'SKILL.md'))} and its linked references directly. Read the relevant references and respect their user-only controls and approvals.`,
+  `- Load the ds-bot-manual skill when the user asks how to use or configure MoMo bot, what it can do, or wants a tour, and before changing MoMo bot settings yourself; if you have no skill loader, use your read tool to open ${JSON.stringify(join(manualDirectory(), 'SKILL.md'))} and its linked references directly. Read the relevant references and respect their user-only controls and approvals.`,
   '- Reply in the user\'s language.',
 ].join('\n')
 
@@ -43,8 +43,8 @@ const MAIN_RULES = [
   '- Use update_bot to rename a Bot, change its role, color, model, thinking level, working folder, extra folders, or instructions when the user asks.',
   '- You run the group chats too. create_group makes a group (you join it as its admin unless you name another); update_group changes any group\'s name, notice, members, admin, reply mode, or the folders every member works in there; post_to_group posts into any group as you with intent "request" and brings the group\'s final outcome back to you once it finishes (use intent "notice" or report_back false for a one-way notice); delete_group archives a group, only when the user asks; group_goal sets and runs a group\'s goal (usually its admin runs it; when a goal completes or stops, you receive the outcome automatically). list_bots shows every group.',
   '- The team can have more than one Main Bot; list_bots marks them. They share these powers; message them only when your work overlaps theirs.',
-  '- When the user asks to inspect, diagnose, update, back up, migrate, or repair DS Bot itself, load the ds-bot-maintenance skill before acting, and never edit live team state or DSH files behind a running host.',
-  '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for DS Bot, load the ds-bot-plugin-dev skill before acting.',
+  '- When the user asks to inspect, diagnose, update, back up, migrate, or repair MoMo bot itself, load the ds-bot-maintenance skill before acting, and never edit live team state or DSH files behind a running host.',
+  '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for MoMo bot, load the ds-bot-plugin-dev skill before acting.',
 ].join('\n')
 
 export function install(rt) {
@@ -68,7 +68,7 @@ export function install(rt) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
       return [
         '# Your identity',
-        `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
+        `You are ${bot.name}, a Bot on the user's team in MoMo bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')

@@ -89,7 +89,7 @@ function canRetryPolicy(policy, code, retry) {
 // route with the provider's own retry policy, discarding partial chunks from failed attempts.
 export async function assembleLlmStream(ctx, options, { signal, backoff, random = Math.random } = {}) {
   const service = serviceOf(ctx, 'llm')
-  if (service === undefined) throw Object.assign(new Error('DS Bot is shutting down'), { code: 'ABORTED', failure: { code: 'ABORTED', message: 'DS Bot is shutting down' } })
+  if (service === undefined) throw Object.assign(new Error('MoMo bot is shutting down'), { code: 'ABORTED', failure: { code: 'ABORTED', message: 'MoMo bot is shutting down' } })
   const fused = options.signal && signal ? AbortSignal.any([options.signal, signal]) : (options.signal ?? signal)
   const request = fused === options.signal ? options : { ...options, signal: fused }
   for (let retry = 1; ; retry += 1) {
@@ -236,7 +236,7 @@ export function install(rt) {
     if (service === undefined) return answerable(catalogCache.value)
     const entries = []
     for (const provider of service.listProviders()) {
-      // A local-agent route owned by another adapter is not offered by DS Bot.
+      // A local-agent route owned by another adapter is not offered by MoMo bot.
       if (rt.isLocalAgentRoute?.(provider.id) && rt.isLocalAgentAvailable?.(provider.id) === false) continue
       let models = []
       try { models = await service.listModels(provider.id) } catch { continue }
@@ -327,12 +327,12 @@ export function install(rt) {
   const defaultBotModel = async () => pickBotDefault(await catalog())
 
   // A local agent's model, by its full ref only, so a short name never moves a Bot onto
-  // a CLI. Its CLI is asked only when DS Bot does not know the model yet.
+  // a CLI. Its CLI is asked only when MoMo bot does not know the model yet.
   async function resolveLocalModel(ref) {
     const { provider, model } = splitRef(ref)
     if (rt.isLocalAgentAvailable?.(provider) === false) throw new Error(`Model ${ref} is not available: its local agent route is not registered`)
     const service = llm()
-    if (service === undefined) throw new Error('DS Bot is shutting down')
+    if (service === undefined) throw new Error('MoMo bot is shutting down')
     const known = await service.listModels(provider).catch(() => [])
     const probed = !known.some(entry => entry.id === model)
     const served = probed ? await rt.localAgentModels(provider) : known

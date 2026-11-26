@@ -1,5 +1,5 @@
 // Extracts local Markdown image links from a Bot/group reply, resolves them
-// through DS Bot's existing `markdown-image` workspace boundary, and separates
+// through MoMo bot's existing `markdown-image` workspace boundary, and separates
 // uploadable raster images from the reply text.
 import { basename } from 'node:path'
 
@@ -471,7 +471,7 @@ const cleanRewrittenText = (text) => text
   .replace(/\n{3,}/g, '\n\n')
   .trim()
 
-// Resolves local image references via `resolveImage(path)` (backed by DS Bot's
+// Resolves local image references via `resolveImage(path)` (backed by MoMo bot's
 // `markdown-image` workspace boundary), strips successfully resolved tags from
 // the reply text, and replaces unresolved ones with a visible failure note.
 export async function prepareOutboundReply(body, { resolveImage, maxBytes }) {

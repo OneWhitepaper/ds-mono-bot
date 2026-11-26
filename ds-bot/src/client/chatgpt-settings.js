@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { hostText, t } from './i18n.js'
 
 const STATE_TEXT = {
-  unsupported: 'ChatGPT sign-in requires the DS Bot desktop app and OS-backed secure storage.',
+  unsupported: 'ChatGPT sign-in requires the MoMo bot desktop app and OS-backed secure storage.',
   'signed-out': 'Sign in to use your ChatGPT plan',
   'signing-in': 'Complete sign-in in your browser',
   connected: 'Connected',

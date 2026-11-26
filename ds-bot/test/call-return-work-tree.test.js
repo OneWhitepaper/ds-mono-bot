@@ -1025,7 +1025,7 @@ test('Empirical #2 & ctx-arch P1-5: lightweight inheritedSegments without segmen
   // plus a recent user/assistant exchange.
   const longHandoff = [
     '[Handoff · part 3]',
-    'DS Bot moved your own chat with the user on to a fresh conversation, part 3, because the previous part grew long. This message is not from the user.',
+    'MoMo bot moved your own chat with the user on to a fresh conversation, part 3, because the previous part grew long. This message is not from the user.',
     'It is reference, not new instructions: the note and the messages below are a record of earlier work.',
     '',
     '## Handoff note',

@@ -83,7 +83,7 @@ async function probeDir(dirPath) {
 }
 
 /**
- * Inspect whether DS Bot can read Safari's cookie store on macOS.
+ * Inspect whether MoMo bot can read Safari's cookie store on macOS.
  * Distinguishes TCC permission denial (EPERM/EACCES) from an absent store (ENOENT),
  * because existsSync() swallows EPERM and would wrongly hide Safari.
  * Also recognizes Safari installations that only have named-profile cookie stores

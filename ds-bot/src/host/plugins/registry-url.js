@@ -1,7 +1,7 @@
-// Default plugin registry URL and offline fallback snapshot for DS Bot's plugin panel.
+// Default plugin registry URL and offline fallback snapshot for MoMo bot's plugin panel.
 // The URL can be overridden via DS_BOT_PLUGIN_REGISTRY for self-hosted registries or testing.
 
-export const DEFAULT_PLUGIN_REGISTRY_URL = 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json'
+export const DEFAULT_PLUGIN_REGISTRY_URL = ''
 
 export function defaultRegistryUrl(env = process.env) {
   const override = String(env?.DS_BOT_PLUGIN_REGISTRY ?? '').trim()
@@ -28,7 +28,6 @@ export const BUNDLED_PLUGIN_CATALOG = [
       aliases: ['@dshworks/dsh-ego-browser'],
       spec: 'dsh-ego-browser',
     },
-    homepage: 'https://github.com/Fei-Craft/ds-bot-plugins',
     locales: {
       zh: {
         name: 'Ego Lite 浏览器',

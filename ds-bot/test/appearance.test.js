@@ -225,13 +225,13 @@ test('the page stylesheet follows the appearance, and safe appearance drops the 
   assert.doesNotMatch(inDsh, /--bt-fs/)
   assert.match(inDsh, /--dsh-font-family-text:"Inter"/)
   assert.match(inDsh, /font-family:"Inter",-apple-system/)
-  // DS Bot's own surfaces read its own font variables, in DSH and in the desktop window
+  // MoMo bot's own surfaces read its own font variables, in DSH and in the desktop window
   // alike (where no DSH stylesheet sets DSH's).
   for (const sheet of [css, inDsh]) assert.match(sheet, /html body\{[^}]*--bt-font:"Inter",-apple-system/)
   const coded = appearanceCss({ appearance: { codeFont: 'JetBrains Mono' }, theme })
   assert.match(coded, /--bt-mono:"JetBrains Mono",ui-monospace/)
   assert.match(coded, /--dsh-font-family-code:"JetBrains Mono"/)
-  // Code that DS Bot and the desktop window draw reads --bt-mono, not a stack of its own: a
+  // Code that MoMo bot and the desktop window draw reads --bt-mono, not a stack of its own: a
   // stronger rule with fixed fonts would keep the chosen code font out.
   const { readFileSync } = await import('node:fs')
   const sheets = ['../../app/ui/src/app.css', '../src/client/learning-card.js', '../src/client/secret-card.js'].map(path => readFileSync(new URL(path, import.meta.url), 'utf8'))
@@ -309,7 +309,7 @@ test('font names are written quoted, one by one, and a comment opener is refused
   assert.throws(() => patchAppearance({}, { codeFont: 'Bar */' }), AppearanceError)
 })
 
-test('corners and text sizes in DS Bot stylesheets follow the appearance; circles and pills keep their shape', async () => {
+test('corners and text sizes in MoMo bot stylesheets follow the appearance; circles and pills keep their shape', async () => {
   const { scaleCss } = await import('../src/client/css-scale.js')
   const out = scaleCss('.a{border-radius:12px;font-size:13px;line-height:18px}.b{border-radius:50%}.c{border-radius:999px}.d{border-radius:16px 16px 0 0}.f{font:13px/1 x;max-width:600px}')
   assert.equal(out, '.a{border-radius:calc(12px*var(--bt-r,1));font-size:calc(13px*var(--bt-fs,1));line-height:calc(18px*var(--bt-fs,1))}.b{border-radius:50%}.c{border-radius:999px}.d{border-radius:calc(16px*var(--bt-r,1)) calc(16px*var(--bt-r,1)) 0 0}.f{font:13px/1 x;max-width:600px}')

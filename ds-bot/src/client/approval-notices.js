@@ -2,7 +2,7 @@ import { t } from './i18n.js'
 
 // A system notification for each approval that starts waiting while this window is in
 // the background or shows another conversation. Only where the platform already allows
-// notifications: DS Bot never asks for the permission.
+// notifications: MoMo bot never asks for the permission.
 export function noticeApprovals({ work, roster, shownSession, openSession, since = Date.now() }) {
   if (typeof window !== 'undefined' && typeof window.dsBotApp?.notify === 'function') return () => {}
   const told = new Set()

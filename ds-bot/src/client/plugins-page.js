@@ -47,8 +47,8 @@ const SLOT_CHOICES = [
 const SAFE_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+$/
 
 // Internal DSH profiles, experimental engine bundles, and subagent/agent-team bundles
-// belong only to Engine plugins (or are disallowed in DS Bot) and must never leak into
-// DS Bot's Plugins catalog or Discover section.
+// belong only to Engine plugins (or are disallowed in MoMo bot) and must never leak into
+// MoMo bot's Plugins catalog or Discover section.
 const HIDDEN_ENGINE_BUNDLES = new Set([
   'dsbot-engine',
   '@deepseek-ai/dsh-acp-app',
@@ -832,8 +832,8 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busyId !== null, onClick: handleRetry }, t('Try again'))) : null,
     hasPendingRestart ? h('div', { key: 'restart', className: 'bt-plg-banner', 'data-tone': 'warn' },
       h('span', null, browserSlot?.status === 'restart-required'
-        ? t('Restart DS Bot to finish loading the selected browser plugin.')
-        : t('Restart DS Bot to finish applying plugin changes.'))) : null,
+        ? t('Restart MoMo bot to finish loading the selected browser plugin.')
+        : t('Restart MoMo bot to finish applying plugin changes.'))) : null,
     catalogErrors.length > 0 ? h('div', { key: 'cat-err', className: 'bt-plg-banner', 'data-tone': 'warn' },
       h('span', null, t('Catalog sync failed: {details}', { details: catalogErrors.map(e => `${e.sourceId}: ${e.message}`).join('; ') }))) : null,
   ].filter(Boolean)

@@ -49,14 +49,14 @@ function fakeChild(code) {
   return child
 }
 
-const registryLatest = dsBot => ({ [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: PKG.version, dsBot } })
+const ownerDeclaration = dsBot => githubLatest('v9.0.0', { version: PKG.version, dsBot })
 const githubLatest = (tag, manifest) => ({
-  'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': { tag_name: tag },
-  [`https://raw.githubusercontent.com/Fei-Craft/DS-Bot/${tag}/ds-bot/package.json`]: manifest,
+  'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: tag },
+  [`https://raw.githubusercontent.com/OneWhitepaper/ds-mono-bot/${tag}/ds-bot/package.json`]: manifest,
 })
 
 test('the newest released bot declares the verified DSH, offered to an older npm install', async () => {
-  const { rt, spawns } = start({ source: `${PKG.name}@^${PKG.version}`, answers: registryLatest({ verifiedDsh: '9.9.9' }) })
+  const { rt, spawns } = start({ source: `${PKG.name}@^${PKG.version}`, answers: ownerDeclaration({ verifiedDsh: '9.9.9' }) })
   const view = await rt.dshUpdateCheck()
   assert.equal(view.current, '0.1.0')
   assert.equal(view.verified, '9.9.9')
@@ -70,7 +70,7 @@ test('the newest released bot declares the verified DSH, offered to an older npm
 })
 
 test('a verified version older than the running one is still offered, for a broken release', async () => {
-  const { rt } = start({ current: '9.9.9', source: `${PKG.name}@^${PKG.version}`, answers: registryLatest({ verifiedDsh: '0.2.1-alpha.1' }) })
+  const { rt } = start({ current: '9.9.9', source: `${PKG.name}@^${PKG.version}`, answers: ownerDeclaration({ verifiedDsh: '0.2.1-alpha.1' }) })
   const view = await rt.dshUpdateCheck()
   assert.equal(view.verified, '0.2.1-alpha.1')
   assert.equal(view.available, true)
@@ -84,13 +84,13 @@ test('without any verified version nothing is offered', async () => {
 })
 
 test('the running version matching the verified one offers nothing', async () => {
-  const { rt } = start({ source: `${PKG.name}@^${PKG.version}`, answers: registryLatest({ verifiedDsh: '0.1.0' }) })
+  const { rt } = start({ source: `${PKG.name}@^${PKG.version}`, answers: ownerDeclaration({ verifiedDsh: '0.1.0' }) })
   assert.equal((await rt.dshUpdateCheck()).available, false)
   assert.throws(() => rt.dshUpdateStart(), /No DSH update/)
 })
 
 test('a minBot newer than the running bot gates the DSH update until the bot goes first', async () => {
-  const { rt } = start({ source: `${PKG.name}@^${PKG.version}`, answers: registryLatest({ verifiedDsh: '9.9.9', minBot: '9.9.9' }) })
+  const { rt } = start({ source: `${PKG.name}@^${PKG.version}`, answers: ownerDeclaration({ verifiedDsh: '9.9.9', minBot: '9.9.9' }) })
   const view = await rt.dshUpdateCheck()
   assert.equal(view.available, false)
   assert.equal(view.blockedBy, '9.9.9')
@@ -98,19 +98,19 @@ test('a minBot newer than the running bot gates the DSH update until the bot goe
 })
 
 test('a git or local install asks the public repo\'s latest release for its declaration', async () => {
-  for (const source of ['github:Fei2411/DS-Bot#v0.1.0&path:/ds-bot', 'link:/work/ds-bot', undefined]) {
+  for (const source of ['github:OneWhitepaper/ds-mono-bot#v0.1.0&path:/ds-bot', 'link:/work/ds-bot', undefined]) {
     const { rt, fetched } = start({ source, answers: githubLatest('v9.0.0', { dsBot: { verifiedDsh: '8.8.8' } }) })
     const view = await rt.dshUpdateCheck()
     assert.equal(view.verified, '8.8.8')
     assert.deepEqual(fetched, [
-      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
-      'https://raw.githubusercontent.com/Fei-Craft/DS-Bot/v9.0.0/ds-bot/package.json',
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+      'https://raw.githubusercontent.com/OneWhitepaper/ds-mono-bot/v9.0.0/ds-bot/package.json',
     ])
   }
 })
 
 test('a bundled package manager means the app owns the runtime: report only, never install', async () => {
-  const { rt } = start({ app: true, source: `${PKG.name}@^${PKG.version}`, answers: registryLatest({ verifiedDsh: '9.9.9' }) })
+  const { rt } = start({ app: true, source: `${PKG.name}@^${PKG.version}`, answers: ownerDeclaration({ verifiedDsh: '9.9.9' }) })
   const view = await rt.dshUpdateCheck()
   assert.equal(view.kind, 'app')
   assert.equal(view.available, true)
@@ -120,7 +120,7 @@ test('a bundled package manager means the app owns the runtime: report only, nev
 test('the desktop app pins its DSH: it reports the running version, asks no network and offers nothing', async (t) => {
   process.env.DS_BOT_APP = '1'
   t.after(() => { delete process.env.DS_BOT_APP })
-  const { rt, fetched } = start({ app: true, source: `${PKG.name}@^${PKG.version}`, answers: registryLatest({ verifiedDsh: '9.9.9' }) })
+  const { rt, fetched } = start({ app: true, source: `${PKG.name}@^${PKG.version}`, answers: ownerDeclaration({ verifiedDsh: '9.9.9' }) })
   const view = await rt.dshUpdateCheck({ fresh: true })
   assert.equal(view.current, '0.1.0')
   assert.equal(view.kind, 'app')
@@ -140,7 +140,7 @@ test('a failed npm install reports why and can be tried again', async () => {
   let attempt = 0
   const { rt } = start({
     source: `${PKG.name}@^${PKG.version}`,
-    answers: registryLatest({ verifiedDsh: '9.9.9' }),
+    answers: ownerDeclaration({ verifiedDsh: '9.9.9' }),
     spawn: () => { attempt += 1; return fakeChild(attempt === 1 ? 1 : 0) },
   })
   await rt.dshUpdateCheck()
@@ -153,4 +153,15 @@ test('a failed npm install reports why and can be tried again', async () => {
   rt.dshUpdateStart()
   await flush()
   assert.equal((await rt.dshUpdateCheck()).phase, 'installed')
+})
+
+
+test('an inherited npm declaration cannot select the MoMo engine version', async () => {
+  const { rt, fetched } = start({
+    source: `${PKG.name}@latest`,
+    answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { dsBot: { verifiedDsh: '999.0.0' } } },
+  })
+  const view = await rt.dshUpdateCheck({ fresh: true })
+  assert.notEqual(view.verified, '999.0.0')
+  assert.deepEqual(fetched, ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest'])
 })

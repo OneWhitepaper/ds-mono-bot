@@ -677,7 +677,7 @@ export function install(rt) {
     if (rt.groupOwners.has(id)) rt.touchRoomTurn?.(id)
     if (event.type !== 'activity' && event.type !== 'status') return
     const text = String(event.text ?? '').replace(/^\s*▸\s*/, '').trim()
-    // A call to DS Bot's own MCP server is dispatched by DSH and counted there. An
+    // A call to MoMo bot's own MCP server is dispatched by DSH and counted there. An
     // adapter that knows the call is a team call marks it; the name fallback covers a
     // CLI that reports the tool name without that marker, and stays out of the way when
     // the adapter says the call is the CLI's own.
@@ -954,7 +954,7 @@ export function install(rt) {
     })
   }
 
-  // The repair card reads DSH's own failure row, which can carry a code DS Bot has
+  // The repair card reads DSH's own failure row, which can carry a code MoMo bot has
   // corrected (a 403 content audit arrives as AUTH). Keep the corrected failure with
   // the part and turn it belongs to; the view sends it to the card, and the next
   // completed turn in that part drops it.

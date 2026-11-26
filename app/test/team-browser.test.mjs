@@ -526,7 +526,7 @@ test('paintMode syncs data-ds-dark-theme and html[data-ds-theme-source] for Elec
   assert.equal(sandbox.document.body.hasAttribute('data-ds-dark-theme'), false)
   assert.equal(sandbox.document.documentElement.dataset.dsThemeSource, 'system')
 
-  // Electron material CSS targets DS Bot's own frame/panel selectors cleanly;
+  // Electron material CSS targets MoMo bot's own frame/panel selectors cleanly;
   // preload Mica lookup and CSP allow unified .bt-panel and loopback favicons.
   const materialCss = readFileSync(fileURLToPath(new URL('../src/material.css', import.meta.url)), 'utf8')
   const preloadSrc = readFileSync(fileURLToPath(new URL('../src/preload.cjs', import.meta.url)), 'utf8')

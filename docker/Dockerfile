@@ -51,7 +51,7 @@ WORKDIR /workspace
 EXPOSE 3080
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 
-LABEL org.opencontainers.image.title="DS Bot" \
+LABEL org.opencontainers.image.title="MoMo bot" \
       org.opencontainers.image.description="A team of long-lived Bots on DeepSeek Harness, served by dsh web" \
-      org.opencontainers.image.source="https://github.com/Fei-Craft/DS-Bot" \
+      org.opencontainers.image.source="https://github.com/OneWhitepaper/ds-mono-bot" \
       org.opencontainers.image.licenses="Apache-2.0"

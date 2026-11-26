@@ -1,6 +1,6 @@
 # Models, providers and thinking
 
-A provider supplies model access. Each DS Bot-model Bot has its own model and optional thinking level. Switching a model is different from signing in to a provider or switching to a local agent CLI.
+A provider supplies model access. Each MoMo bot-model Bot has its own model and optional thinking level. Switching a model is different from signing in to a provider or switching to a local agent CLI.
 
 Each Bot's profile is its own saved configuration, not a separate DSH installation profile. Model Bots use DSH's model service and agent loop; local agents use the CLI's model access and tools. Memory review, handoffs, the context steward, image readings, side chats and browser_task call the model service outside the agent loop. Web search/fetch and DeepSeek OCR, TTS and ASR also make direct service requests: do not tell users every request goes through DSH model routing.
 
@@ -14,7 +14,7 @@ In the standalone desktop app, the user can open **OpenAI** (or select it under 
 
 Call `list_bot_models` for exact provider/model refs and supported thinking levels for models in use. Call `list_bots` to see the current assignment. Use `update_bot` with model or effort only for the user's requested choice. An empty effort returns to the model's default. Every Bot can change itself; a Main Bot can change another Bot.
 
-For `create_bot`, if the user has not named a model, leave model out. The host chooses a usable team default or the creator's model. Do not silently select a more expensive model. Only the user moves a Bot between DS Bot models and a local CLI. Provider credentials, account sign-in and global provider setup are user-controlled UI work; there is no general Bot provider-settings tool described here.
+For `create_bot`, if the user has not named a model, leave model out. The host chooses a usable team default or the creator's model. Do not silently select a more expensive model. Only the user moves a Bot between MoMo bot models and a local CLI. Provider credentials, account sign-in and global provider setup are user-controlled UI work; there is no general Bot provider-settings tool described here.
 
 ## Problems
 

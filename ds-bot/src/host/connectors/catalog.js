@@ -14,9 +14,10 @@
 // `headers` are extra static headers; `whoami` reads the account name after
 // sign-in for the row.
 
-// The OAuth client id DS Bot is registered as on GitHub. Filled in at release;
-// overridable for development. Empty keeps the pasted-token form only.
-export const GITHUB_CLIENT_ID = process.env.DS_BOT_GITHUB_OAUTH_CLIENT_ID ?? 'Ov23liin4waZGLSJJgn5'
+// A distributor registers its own GitHub OAuth app. Without an explicit client
+// ID, GitHub access keeps the pasted-token form and starts no device flow.
+export const configuredGitHubClientId = (env = process.env) => String(env.DS_BOT_GITHUB_OAUTH_CLIENT_ID ?? '').trim()
+export const GITHUB_CLIENT_ID = configuredGitHubClientId()
 
 const oauth = (url, clientSetup) => ({ remote: { url }, auth: { kind: 'oauth', ...(clientSetup ? { clientSetup } : {}) } })
 

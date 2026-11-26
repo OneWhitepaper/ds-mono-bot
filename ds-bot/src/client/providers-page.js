@@ -157,7 +157,7 @@ export function ProvidersPage({ actions, run, roster, Section, advanced = null }
 function keyState(key) {
   if (key === null) return null
   if (!key.configured) return ['missing', t('Needs an API key')]
-  return key.writable ? ['set', t('Key set')] : ['outside', t('Key set outside DS Bot')]
+  return key.writable ? ['set', t('Key set')] : ['outside', t('Key set outside MoMo bot')]
 }
 
 export function ProviderRow({ provider, apply, actions, roster, revision, open, onToggle, chatgptProvider }) {
@@ -255,7 +255,7 @@ export function ProviderRow({ provider, apply, actions, roster, revision, open, 
         h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': open || undefined }, h(ChevronDownIcon)))),
     open ? h('div', { className: 'bt-secret-edit' },
       !isChatGPT && provider.key?.writable ? h(KeyEditor, { provider, apply, actions }) : null,
-      !isChatGPT && provider.key && !provider.key.writable ? h('div', { className: 'bt-set-hint' }, t('This key comes from outside DS Bot, such as an environment variable, and cannot be changed here.')) : null,
+      !isChatGPT && provider.key && !provider.key.writable ? h('div', { className: 'bt-set-hint' }, t('This key comes from outside MoMo bot, such as an environment variable, and cannot be changed here.')) : null,
       (provider.id === 'openai' || isChatGPT) && actions.chatgpt
         ? h(ChatGPTSettings, { actions, apply, provider: isChatGPT ? provider : chatgptProvider }) : null,
       isChatGPT ? null : modelsBlock,

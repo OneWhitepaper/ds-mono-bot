@@ -1,6 +1,6 @@
 # Online Team Inspection & Subsystems
 
-Use this reference while the DS Bot host is running. Stick to read-only Bot tools and read-only log/SQLite/JSON checks unless explicitly stopping the host offline.
+Use this reference while the MoMo bot host is running. Stick to read-only Bot tools and read-only log/SQLite/JSON checks unless explicitly stopping the host offline.
 
 ## Read-Only Bot Tools for Live Inspection
 

@@ -99,6 +99,8 @@ test('formatNoticeNotification respects message preview privacy and localizes EN
 })
 
 test('parseOpenChatUrl decodes bot, room, and needs notification tap links safely', () => {
+  assert.deepEqual(parseOpenChatUrl('momobot://open?kind=bot&id=b1&host=h1'), { kind: 'bot', id: 'b1', hostId: 'h1' })
+  assert.deepEqual(parseOpenChatUrl('momobot://open?kind=needs&host=h2'), { kind: 'needs', hostId: 'h2' })
   assert.deepEqual(parseOpenChatUrl('dsbot://open?kind=bot&id=b1&host=h1'), { kind: 'bot', id: 'b1', hostId: 'h1' })
   assert.deepEqual(parseOpenChatUrl('dsbot://open?kind=room&id=r9'), { kind: 'room', id: 'r9' })
   assert.deepEqual(parseOpenChatUrl('dsbot://open?kind=needs&host=h2'), { kind: 'needs', hostId: 'h2' })

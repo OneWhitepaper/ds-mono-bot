@@ -1,5 +1,5 @@
 // Unified Bot plugin runtime: manages built-in plugins, DSH bundles (via ctx.pluginManager),
-// native DS Bot plugins (via ctx.dsBotPlugins / ctx.dsBotBrowser), and MCP plugins.
+// native MoMo bot plugins (via ctx.dsBotPlugins / ctx.dsBotBrowser), and MCP plugins.
 // Supports exclusive slots (e.g. `browser` hot-swappable team backend), per-Bot toggles for
 // general plugins, remote plugin registry catalogs, and clean rollback on failed mounts.
 import { join } from 'node:path'
@@ -296,7 +296,7 @@ export function install(rt) {
       defineTool: spec => defineTool(spec?.output ? spec : { ...spec, output: DEFAULT_TOOL_OUTPUT }),
       registerTool(def) {
         if (!def?.name) throw new TypeError('Tool definition requires a name.')
-        // Prevent a third-party plugin from shadowing or later removing a DS Bot core tool.
+        // Prevent a third-party plugin from shadowing or later removing a MoMo bot core tool.
         if (!ownedTools.has(def.name) && rt.teamTools.some(tool => tool.name === def.name)) {
           throw new Error(`Tool "${def.name}" is already registered and cannot be overridden by plugin "${descriptor.id}".`)
         }
@@ -842,7 +842,7 @@ export function install(rt) {
   // Compute tool denial rules for a Bot:
   // - `prefixes` / `exact`: global inherited tools masked via `agent.ctx.tools.restrict()`
   // - `scopedDenied`: Agent-scoped team tools (`read_browser` and per-Bot disabled native plugin tools)
-  // - `protectedTools`: DS Bot core team tools that plugin prefixes can never mask
+  // - `protectedTools`: MoMo bot core team tools that plugin prefixes can never mask
   function pluginDeniedRules(botId) {
     const store = pluginStore()
     const prefixes = new Set()
@@ -955,7 +955,7 @@ export function install(rt) {
         id: desc.id,
         name: desc.name,
         description: desc.description,
-        author: desc.author ?? 'DS Bot',
+        author: desc.author ?? 'MoMo bot',
         version: desc.version ?? null,
         category: desc.category,
         slot,

@@ -1,4 +1,4 @@
-package io.github.fei2411.dsbot.system
+package io.github.onewhitepaper.momobot.system
 
 import android.app.Service
 import android.content.Context
@@ -18,8 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class DsBotBackgroundService : Service() {
   companion object {
-    const val ACTION_START = "io.github.fei2411.dsbot.action.BG_START"
-    const val ACTION_STOP = "io.github.fei2411.dsbot.action.BG_STOP"
+    const val ACTION_START = "io.github.onewhitepaper.momobot.action.BG_START"
+    const val ACTION_STOP = "io.github.onewhitepaper.momobot.action.BG_STOP"
     const val EXTRA_TITLE = "title"
     const val EXTRA_SUBTITLE = "subtitle"
     const val EXTRA_HEADLESS = "headless"
@@ -45,7 +45,7 @@ class DsBotBackgroundService : Service() {
     fun update(context: Context, subtitle: String) {
       if (!running.get()) return
       val prefs = DsBotNotifyHelper.prefs(context)
-      val title = prefs.getString(DsBotNotifyHelper.KEY_BG_TITLE, null) ?: "DS Bot"
+      val title = prefs.getString(DsBotNotifyHelper.KEY_BG_TITLE, null) ?: "MoMo bot"
       val notification = DsBotNotifyHelper.buildBackgroundNotification(context, title, subtitle)
       try {
         NotificationManagerCompat.from(context).notify(DsBotNotifyHelper.BG_NOTIFICATION_ID, notification)
@@ -87,7 +87,7 @@ class DsBotBackgroundService : Service() {
     val zh = Locale.getDefault().language.startsWith("zh")
     val title = intent?.getStringExtra(EXTRA_TITLE)
       ?: prefs.getString(DsBotNotifyHelper.KEY_BG_TITLE, null)
-      ?: "DS Bot"
+      ?: "MoMo bot"
     val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE)
       ?: prefs.getString(DsBotNotifyHelper.KEY_BG_SUBTITLE, null)
       ?: if (zh) "后台实时通知已开启" else "Background notifications active"

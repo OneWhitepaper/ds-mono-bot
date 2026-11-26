@@ -150,7 +150,7 @@ export function formatNoticeNotification(
   const roomTitle = (notice.title ?? '').trim()
   const title = roomTitle && botName && roomTitle !== botName
     ? `${roomTitle} · ${botName}`
-    : roomTitle || botName || 'DS Bot'
+    : roomTitle || botName || 'MoMo bot'
   const snippet = typeof notice.text === 'string' ? notice.text.trim() : ''
   const show = options.preview && snippet.length > 0
 
@@ -179,10 +179,10 @@ export function formatNoticeNotification(
 }
 
 export function parseOpenChatUrl(url: string | null | undefined): OpenChatLink | null {
-  if (typeof url !== 'string' || !url.startsWith('dsbot://open')) return null
+  if (typeof url !== 'string') return null
   try {
     const parsed = new URL(url)
-    if (parsed.protocol !== 'dsbot:' || parsed.host !== 'open') return null
+    if (!['momobot:', 'dsbot:'].includes(parsed.protocol) || parsed.host !== 'open') return null
     const kind = parsed.searchParams.get('kind')
     const id = parsed.searchParams.get('id') ?? undefined
     const hostId = parsed.searchParams.get('host') ?? undefined

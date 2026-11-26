@@ -62,12 +62,12 @@ test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declare
   assert.equal(buildProps?.android?.targetSdkVersion, 36)
   assert.equal(buildProps?.android?.compileSdkVersion, 36)
   assert.ok(buildProps.android.compileSdkVersion <= buildProps.android.targetSdkVersion)
-  assert.match(buildProps.android.extraProguardRules, /io\.github\.fei2411\.dsbot\.system\.\*\*/)
+  assert.match(buildProps.android.extraProguardRules, /io\.github\.onewhitepaper\.momobot\.system\.\*\*/)
 })
 
 test('android-native plugin patches MainApplication and AndroidManifest idempotently', () => {
   const sampleMain = [
-    'package io.github.fei2411.dsbot',
+    'package io.github.onewhitepaper.momobot',
     '',
     'import com.facebook.react.PackageList',
     '',
@@ -78,7 +78,7 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
     '',
   ].join('\n')
   const patched = patchMainApplication(sampleMain)
-  assert.match(patched, /import io\.github\.fei2411\.dsbot\.system\.DsBotAndroidPackage/)
+  assert.match(patched, /import io\.github\.onewhitepaper\.momobot\.system\.DsBotAndroidPackage/)
   assert.match(patched, /add\(DsBotAndroidPackage\(\)\)/)
   assert.equal(patchMainApplication(patched), patched)
   assert.throws(() => patchMainApplication('class Broken {}'), /package declaration/)

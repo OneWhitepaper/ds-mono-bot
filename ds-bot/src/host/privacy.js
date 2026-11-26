@@ -1,6 +1,6 @@
 // Private Bots. A private Bot reads the team like any Bot, but no other Bot reads it, and
 // what it sends out waits for the user. DSH does not fence reads, so this closes the
-// tools DS Bot owns and checks the paths that the file tools and the shell are given;
+// tools MoMo bot owns and checks the paths that the file tools and the shell are given;
 // a shell can still reach any file the account can (see docs/plans).
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -708,7 +708,7 @@ export function install(rt) {
     const args = exec.arguments ?? {}
     const name = exec.name
     const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
-    const closedApi = () => new Error('Bots cannot read or modify DS Bot API token, audit, or telemetry consent files.')
+    const closedApi = () => new Error('Bots cannot read or modify MoMo bot API token, audit, or telemetry consent files.')
     if (name in FILE_TOOLS) {
       const path = args[FILE_TOOLS[name]]
       if (typeof path !== 'string' || path === '') return

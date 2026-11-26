@@ -79,7 +79,7 @@ const NAV_GROUPS = [
   { id: 'usage', label: 'Usage', icon: 'usage', pages: [['usage', 'Usage']], section: 'main' },
   {
     id: 'about',
-    label: 'About DS Bot',
+    label: 'About MoMo bot',
     icon: 'about',
     pages: [['about', 'About'], ['privacy', 'Privacy'], ['feedback', 'Feedback']],
     section: 'last',
@@ -89,7 +89,7 @@ const NAV_GROUPS = [
 // `guide` was the landing page before Overview.
 const GROUP_ALIASES = { team: 'bots', connect: 'connectors', tools: 'computer', guide: 'overview' }
 
-// DSH sections DS Bot's own pages already hold.
+// DSH sections MoMo bot's own pages already hold.
 const MERGED_SECTIONS = new Set(['general', 'models', 'plugins'])
 // DSH General rows placed in Appearance, Basics, or Privacy; the rest go under Advanced.
 const LOOK_ITEMS = ['appearance', 'font-size']

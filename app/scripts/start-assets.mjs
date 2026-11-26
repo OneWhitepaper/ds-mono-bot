@@ -10,7 +10,7 @@
 // Usage: node scripts/start-assets.mjs [--check]   (--check exits 1 when a block is stale and
 // writes nothing)
 import { readFileSync, writeFileSync } from 'node:fs'
-import { CHARACTERS, characterMarkup, MASK_ID } from '../../ds-bot/src/client/characters.js'
+import { MOMO_MARK_PATH, MOMO_MARK_EYES, MOMO_MARK_STROKE_WIDTH, MOMO_MARK_VIEWBOX } from '../../ds-bot/src/shared/brand.js'
 import { INKS } from '../../ds-bot/src/client/inks.js'
 import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
 
@@ -24,59 +24,10 @@ const SPRINGS = ['shape', 'tap', 'pop', 'stretch', 'list']
 // The layer of the team window's card (preload.cjs).
 const CARD_SCOPE = '.dsb-card-layer'
 
-// Wraps the one self-closing element that starts with `start` in <g id>.
-function wrap(markup, id, start) {
-  const at = markup.indexOf(start)
-  if (at < 0 || markup.indexOf(start, at + 1) >= 0) throw new Error(`${id}: expected exactly one match`)
-  const stop = markup.indexOf('/>', at) + 2
-  return `${markup.slice(0, at)}<g id="${id}">${markup.slice(at, stop)}</g>${markup.slice(stop)}`
-}
-function group(markup, start) {
-  const at = markup.indexOf(start)
-  const tags = /<g[\s>]|<\/g>/gu
-  tags.lastIndex = at
-  let depth = 0
-  for (let match = tags.exec(markup); match !== null; match = tags.exec(markup)) {
-    depth += match[0] === '</g>' ? -1 : 1
-    if (depth === 0) return markup.slice(at, match.index + 4)
-  }
-  throw new Error('unclosed group')
-}
-
+// Keep the director's animation hooks while using the product mark in place of a Bot avatar.
 function rig() {
-  const whale = CHARACTERS.whale
-  const raw = characterMarkup('whale', 'deepseek').replaceAll(MASK_ID, 'st-eyes')
-  if (!raw.includes('fill="var(--bt-ink-deepseek)"')) throw new Error('the whale no longer fills with var(--bt-ink-deepseek)')
-  const mask = raw.slice(raw.indexOf('<mask'), raw.indexOf('</mask>') + 7)
-    .replace('<g class="bt-gaze">', '<g id="gaze" class="bt-gaze">')
-    .replace('<g class="bt-eyes" fill="#000">', '<g id="eye-pair" class="bt-eyes" fill="#000">')
-  // The start whale keeps the highlight layer and the stronger shade it was designed
-  // with; the runtime characters draw the body without them.
-  let layers = `<g fill-rule="evenodd"><path d="${whale.body}" fill="var(--bt-ink-deepseek)"/>`
-    + (whale.paints ?? []).map(([d, fill, opacity]) => `<path d="${d}" fill="${fill}" fill-opacity="${opacity}"/>`).join('')
-    + `<path d="${whale.shade}" fill="#000" fill-opacity=".14"/>`
-    + `<path d="${whale.light}" fill="#fff" fill-opacity=".16"/></g>`
-  layers = wrap(layers, 'w-body', `<path d="${whale.body}"`)
-  layers = wrap(layers, 'w-belly', `<path d="${whale.paints[0][0]}"`)
-  layers = wrap(layers, 'w-shade', `<path d="${whale.shade}"`)
-  layers = wrap(layers, 'w-light', `<path d="${whale.light}"`)
-  layers = layers.replace('<g fill-rule="evenodd">', '<g id="whale-layers" fill-rule="evenodd">')
-  // The cut runs from the notch behind the upper fluke down through the bottom contour at the
-  // pivot (27.9, 61.1), where the tail turns. The tail copy reaches 4 units past the cut under
-  // the torso, so tipping the flukes opens no gap; at rest the two copies draw the plain whale.
-  const top = [32.45, 52.05]
-  const bottom = [23.35, 70.15]
-  const pivot = [27.9, 61.1]
-  const length = Math.hypot(bottom[0] - top[0], bottom[1] - top[1])
-  const normal = [-(bottom[1] - top[1]) / length, (bottom[0] - top[0]) / length]
-  const notch = [top[0] - normal[0] * 4, top[1] - normal[1] * 4].map(n => n.toFixed(2))
-  const tailCut = `M-100 -100H${top[0]}V${top[1]}L${notch[0]} ${notch[1]}L${pivot[0]} ${pivot[1]}L${bottom[0]} ${bottom[1]}L${bottom[0]} 200H-100Z`
-  const torsoCut = `M${top[0]} -100H200V200H-100V${bottom[1]}H${bottom[0]}L${top[0]} ${top[1]}Z`
-  return `<svg class="whale-svg" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><defs>${mask}`
-    + `<clipPath id="st-tail-cut" clipPathUnits="userSpaceOnUse"><path d="${tailCut}"/></clipPath>`
-    + `<clipPath id="st-torso-cut" clipPathUnits="userSpaceOnUse"><path d="${torsoCut}"/></clipPath>${layers}</defs>`
-    + '<g class="bt-b"><g mask="url(#st-eyes)"><g id="tail"><use href="#whale-layers" clip-path="url(#st-tail-cut)"/></g>'
-    + '<g id="torso"><use href="#whale-layers" clip-path="url(#st-torso-cut)"/></g></g></g></svg>'
+  const eyes = MOMO_MARK_EYES.map(({cx,cy,r}) => `<circle class="bt-eye" cx="${cx}" cy="${cy}" r="${r}" fill="currentColor"/>`).join('')
+  return `<svg class="whale-svg" viewBox="${MOMO_MARK_VIEWBOX}" aria-hidden="true" focusable="false"><g class="bt-b"><g id="tail"></g><g id="torso"><path d="${MOMO_MARK_PATH}" fill="none" stroke="currentColor" stroke-width="${MOMO_MARK_STROKE_WIDTH}" stroke-linecap="round" stroke-linejoin="round"/><g id="eye-pair"><g id="gaze">${eyes}</g></g></g></g></svg>`
 }
 
 const rules = css => [...css.matchAll(/\{([^}]*)\}/gu)].map(([, body]) => new Map(body.split(';').filter(Boolean).map(item => item.split(/:(.*)/su).slice(0, 2))))
@@ -99,7 +50,7 @@ function tokens(scope = ':root') {
   if (!base) throw new Error('styles.js: the base body rule was not found')
   const [ink, inkDark] = INKS.deepseek
   return [
-    '/* Generated from the DeepSeek theme in ds-bot/src/client/themes.js, inks.js and styles.js by scripts/start-assets.mjs; do not edit. */',
+    '/* Generated from the MoMo theme in ds-bot/src/client/themes.js, inks.js and styles.js by scripts/start-assets.mjs; do not edit. */',
     `${scope}{color-scheme:light dark;${pick(light, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${ink};${pick(rules(`{${base[1]}}`)[0], BASE_TOKENS, 'styles.js')}}`,
     `@media (prefers-color-scheme:dark){${scope}{${pick(dark, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${inkDark}}}`,
   ]

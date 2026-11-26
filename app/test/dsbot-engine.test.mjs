@@ -22,7 +22,7 @@ describe('dsbot-engine UI static resource', () => {
     root = mkdtempSync(join(tmpdir(), 'ds-bot-engine-ui-'))
     distDir = join(root, 'dist')
     mkdirSync(join(distDir, 'assets'), { recursive: true })
-    writeFileSync(join(distDir, 'index.html'), '<!doctype html><title>DS Bot</title><div id="root"></div>')
+    writeFileSync(join(distDir, 'index.html'), '<!doctype html><title>MoMo bot</title><div id="root"></div>')
     writeFileSync(join(distDir, 'assets', 'app.js'), 'console.log("ok")')
     writeFileSync(join(distDir, 'assets', 'app.css'), 'body{margin:0}')
     secretFile = join(root, 'secret.txt')
@@ -49,7 +49,7 @@ describe('dsbot-engine UI static resource', () => {
     assert.equal(indexRes.headers.get('content-type'), 'text/html; charset=utf-8')
     assert.equal(indexRes.headers.get('cache-control'), 'no-store')
     assert.equal(indexRes.headers.get('x-content-type-options'), 'nosniff')
-    assert.match(await indexRes.text(), /DS Bot/)
+    assert.match(await indexRes.text(), /MoMo bot/)
 
     // Direct /index.html and case variants (/Index.html, /INDEX.HTML) must require an admitted Peer.
     for (const path of ['/index.html', '/Index.html', '/INDEX.HTML', '/other.html']) {
@@ -202,7 +202,7 @@ describe('dsbot-engine UI static resource', () => {
         const htmlRes = await fetch(`${origin}/`, { headers: { cookie } })
         assert.equal(htmlRes.status, 200)
         assert.equal(htmlRes.headers.get('cache-control'), 'no-store')
-        assert.match(await htmlRes.text(), /DS Bot/)
+        assert.match(await htmlRes.text(), /MoMo bot/)
 
         const assetRes = await fetch(`${origin}/assets/app.js`)
         assert.equal(assetRes.status, 200)

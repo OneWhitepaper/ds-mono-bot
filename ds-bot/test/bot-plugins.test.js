@@ -180,6 +180,7 @@ test('parsePluginRegistry validates schemaVersion 1 and merges remote + offline 
   try {
     const manager = createCatalogManager({
       cachePath: join(home, 'cache.json'),
+      env: { DS_BOT_PLUGIN_REGISTRY: 'https://registry.example.com/plugins.json' },
       fetchImpl: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [{
@@ -437,7 +438,7 @@ test('DSH PluginManager contract: recognizes manual Ego alias, handles restart-r
   assert.ok(rt.pluginDeniedRules('bot-1').prefixes.includes('acme_'))
 })
 
-test('per-Bot toggle masks non-slot plugin tools only for disabled Bots and protects DS Bot core tools', async (t) => {
+test('per-Bot toggle masks non-slot plugin tools only for disabled Bots and protects MoMo bot core tools', async (t) => {
   const { rt, call, stop } = startRuntime({
     state: {
       version: 1,
@@ -456,7 +457,7 @@ test('per-Bot toggle masks non-slot plugin tools only for disabled Bots and prot
     id: 'ext:calc',
     name: 'Calculator',
     category: 'tools',
-    toolPrefixes: ['calc_', 'delegate_work'], // intentionally includes a DS Bot core tool name
+    toolPrefixes: ['calc_', 'delegate_work'], // intentionally includes a MoMo bot core tool name
     mount() { return { dispose: () => {} } },
   }))
   t.after(registered)
@@ -468,7 +469,7 @@ test('per-Bot toggle masks non-slot plugin tools only for disabled Bots and prot
   const rulesB = rt.pluginDeniedRules('bot-b')
   assert.equal(rulesA.prefixes.includes('calc_'), false)
   assert.equal(rulesB.prefixes.includes('calc_'), true)
-  // Core DS Bot tools must be in protectedTools so `maskPluginTools` never denies them.
+  // Core MoMo bot tools must be in protectedTools so `maskPluginTools` never denies them.
   assert.equal(rulesB.protectedTools.has('delegate_work'), true)
 })
 
@@ -495,7 +496,7 @@ test('mcpServerNameOf enforces DSH 32-char ^[A-Za-z0-9_-]{1,32}$ pattern without
   assert.notEqual(longA, longB)
 })
 
-test('native plugin cannot hijack or delete DS Bot core tools via registerTool / unregisterTool', async (t) => {
+test('native plugin cannot hijack or delete MoMo bot core tools via registerTool / unregisterTool', async (t) => {
   const { rt, call, stop } = startRuntime()
   t.after(stop)
   await rt.load()
@@ -687,6 +688,7 @@ test('catalog blocks chunked responses > 1MB and prevents third-party sources fr
     // 2. Oversized chunked stream (no content-length) is rejected before buffering unbounded memory.
     const bigMgr = createCatalogManager({
       cachePath: join(home, 'big-cache.json'),
+      env: { DS_BOT_PLUGIN_REGISTRY: 'https://registry.example.com/plugins.json' },
       fetchImpl: async () => new Response(new ReadableStream({
         start(controller) {
           const chunk = new Uint8Array(300 * 1024)
@@ -1031,19 +1033,19 @@ test('unregistering active native browser provider disposes and falls back; late
 
 test('resolveMcpPresetCommand uses desktop bundled packageManager when npx/pnpm are absent', () => {
   const pm = {
-    command: '/app/DS Bot',
+    command: '/app/MoMo bot',
     args: ['--expose-internals', '/app/resources/pnpm.cjs'],
     env: { ELECTRON_RUN_AS_NODE: '1' },
   }
   const cmd = resolveMcpPresetCommand(
     { transport: 'stdio', packageSpec: '@playwright/mcp@latest', args: ['--isolated'] },
     {
-      probe: bin => bin === '/app/DS Bot',
+      probe: bin => bin === '/app/MoMo bot',
       pnpmPath: undefined,
       packageManager: pm,
     },
   )
-  assert.equal(cmd.command, '/app/DS Bot')
+  assert.equal(cmd.command, '/app/MoMo bot')
   assert.deepEqual(cmd.args, ['--expose-internals', '/app/resources/pnpm.cjs', 'dlx', '@playwright/mcp@latest', '--isolated'])
   assert.deepEqual(cmd.env, { ELECTRON_RUN_AS_NODE: '1' })
 })

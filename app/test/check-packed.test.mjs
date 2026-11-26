@@ -13,7 +13,7 @@ const chatSource = source.slice(source.indexOf('async function chat(cdp)'), sour
 //   dropped   the press never reaches the page
 //   composing an IME owns the key, so the press sends nothing
 //   busy      the first press disables the send button while sending
-// mode: 'contenteditable' (DSH legacy) or 'textarea' (DS Bot own-frontend composer).
+// mode: 'contenteditable' (DSH legacy) or 'textarea' (MoMo bot own-frontend composer).
 async function runChat(delivery, mode = 'textarea') {
   let now = 0
   let reply = ''

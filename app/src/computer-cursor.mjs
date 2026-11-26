@@ -88,12 +88,12 @@ export function createComputerCursor({ BrowserWindow, screen, platform, ownPid =
             if (held.visualKey === visualKey) held.loaded = true
           }, (error) => {
             if (held.visualKey === visualKey) held.visualKey = undefined
-            log.warn(`DS Bot: the cursor did not load: ${error instanceof Error ? error.message : String(error)}`)
+            log.warn(`MoMo bot: the cursor did not load: ${error instanceof Error ? error.message : String(error)}`)
           })
         } catch (error) {
           if (held.visualKey === visualKey) held.visualKey = undefined
           held.loadPromise = Promise.resolve()
-          log.warn(`DS Bot: the cursor did not load: ${error instanceof Error ? error.message : String(error)}`)
+          log.warn(`MoMo bot: the cursor did not load: ${error instanceof Error ? error.message : String(error)}`)
         }
       } else {
         const script = event.ripple === true ? REPLAY_RIPPLE_JS : CLEAR_FADE_JS
@@ -226,7 +226,7 @@ export function createPointChecker({ platform, ownPid = process.pid, spawn = rea
         }
       })
       proc.on('error', (error) => {
-        log.warn(`DS Bot: the point checker failed: ${error instanceof Error ? error.message : String(error)}`)
+        log.warn(`MoMo bot: the point checker failed: ${error instanceof Error ? error.message : String(error)}`)
         if (child === proc) {
           child = null
           checksOnChild = 0
@@ -247,7 +247,7 @@ export function createPointChecker({ platform, ownPid = process.pid, spawn = rea
         }
       })
       armIdle()
-    } catch (error) { log.warn(`DS Bot: the point checker did not start: ${error instanceof Error ? error.message : String(error)}`); child = null }
+    } catch (error) { log.warn(`MoMo bot: the point checker did not start: ${error instanceof Error ? error.message : String(error)}`); child = null }
     return child
   }
   const check = (x, y, pid) => {

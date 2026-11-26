@@ -1,10 +1,10 @@
-# Custom Local ACP Agents & Core DS Bot Development
+# Custom Local ACP Agents & Core MoMo bot Development
 
-Use this reference when wiring a custom ACP-compatible local coding CLI (`local-acp-<id>`) or performing secondary development inside the DS Bot repository (`ds-bot/` and `app/`). Ask for explicit user confirmation before modifying core plugin code or rebuilding host profiles.
+Use this reference when wiring a custom ACP-compatible local coding CLI (`local-acp-<id>`) or performing secondary development inside the MoMo bot repository (`ds-bot/` and `app/`). Ask for explicit user confirmation before modifying core plugin code or rebuilding host profiles.
 
 ## Custom Local Agent CLIs (`ds-bot/src/host/local-agents/`)
 
-DS Bot supports a set of built-in local agent engines (`ROUTE_PREFIX = 'local-'`, defined in `engines.js`, e.g., `'cursor-cli'`, `'antigravity'`) plus user-registered custom ACP agents (`CUSTOM_PREFIX = 'local-acp-'`).
+MoMo bot supports a set of built-in local agent engines (`ROUTE_PREFIX = 'local-'`, defined in `engines.js`, e.g., `'cursor-cli'`, `'antigravity'`) plus user-registered custom ACP agents (`CUSTOM_PREFIX = 'local-acp-'`).
 
 ### Registration & Validation (`local-agents/index.js`)
 

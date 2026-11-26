@@ -423,12 +423,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Find-Entry($root) {
             Get-ChildItem "$root\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
-              Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like 'DS Bot*' }
+              Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like 'MoMo bot*' }
           }
-          $installer = Get-Item dist-pack/DS-Bot-*-win-x64.exe
+          $installer = Get-Item dist-pack/MoMo-Bot-*-win-x64.exe
           Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
-          $dir = Join-Path $env:LOCALAPPDATA 'Programs\DS Bot'
-          $exe = Join-Path $dir 'DS Bot.exe'
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\MoMo bot'
+          $exe = Join-Path $dir 'MoMo bot.exe'
           if (-not (Test-Path $exe)) { throw "The installer did not put the app in $dir" }
           $entry = Find-Entry 'HKCU:'
           if (-not $entry) { throw 'No uninstall entry for the current user' }
@@ -452,20 +452,20 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\DS Bot\DS Bot.exe'
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\MoMo bot\MoMo bot.exe'
           node scripts/check-update.mjs $exe dist-next
           if ($LASTEXITCODE -ne 0) { throw 'The installed app did not take the update' }
           # The installer goes on after the app has quit.
           function Installed-Version {
             Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
               ForEach-Object { Get-ItemProperty $_.PSPath } |
-              Where-Object { $_.DisplayName -like 'DS Bot*' } |
+              Where-Object { $_.DisplayName -like 'MoMo bot*' } |
               Select-Object -ExpandProperty DisplayVersion
           }
           $deadline = (Get-Date).AddSeconds(240)
           while ((Installed-Version) -ne $env:NEXT_VERSION -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
           if ((Installed-Version) -ne $env:NEXT_VERSION) { throw "The installed version is $(Installed-Version), not $env:NEXT_VERSION" }
-          while ((Get-Process | Where-Object { $_.Path -like '*dsbot-updater*' }) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          while ((Get-Process | Where-Object { $_.Path -like '*momobot-updater*' }) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
           node scripts/check-packed.mjs $exe
           if ($LASTEXITCODE -ne 0) { throw 'The updated app failed its check' }
 
@@ -475,18 +475,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Find-Entry($root) {
             Get-ChildItem "$root\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
-              Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like 'DS Bot*' }
+              Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like 'MoMo bot*' }
           }
-          $dir = Join-Path $env:LOCALAPPDATA 'Programs\DS Bot'
-          $exe = Join-Path $dir 'DS Bot.exe'
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\MoMo bot'
+          $exe = Join-Path $dir 'MoMo bot.exe'
           # The uninstaller removes the program only: the data location and the app's own data stay.
-          $kept = foreach ($folder in (Join-Path $HOME '.ds-bot'), (Join-Path $env:APPDATA 'DS Bot')) {
+          $kept = foreach ($folder in (Join-Path $HOME '.momo-bot'), (Join-Path $env:APPDATA 'MoMo bot')) {
             New-Item -ItemType Directory -Force $folder | Out-Null
             $file = Join-Path $folder 'kept.txt'
             Set-Content $file 'kept'
             $file
           }
-          $uninstaller = Join-Path $dir 'Uninstall DS Bot.exe'
+          $uninstaller = Join-Path $dir 'Uninstall MoMo bot.exe'
           Start-Process -FilePath $uninstaller -ArgumentList '/currentuser', '/S' -Wait
           # The uninstaller goes on from a copy in the temp folder, so wait for its result.
           $deadline = (Get-Date).AddSeconds(120)
@@ -560,11 +560,11 @@ jobs:
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Install from the zip and check
         run: |
-          zip="dist-pack/DS-Bot-$(node -p "require('./package.json').version")-mac-${{ matrix.arch }}.zip"
+          zip="dist-pack/MoMo-Bot-$(node -p "require('./package.json').version")-mac-${{ matrix.arch }}.zip"
           test -f "$zip"
           ditto -x -k "$zip" /Applications
-          app="/Applications/DS Bot.app"
-          exe="$app/Contents/MacOS/DS Bot"
+          app="/Applications/MoMo bot.app"
+          exe="$app/Contents/MacOS/MoMo bot"
           codesign --verify --deep --strict "$app"
           file "$exe"
           expected="${{ matrix.arch }}"
@@ -626,8 +626,8 @@ jobs:
       - name: Check the packages
         run: |
           version="$(node -p "require('./package.json').version")"
-          test -f "dist-pack/DS-Bot-$version-linux-x86_64.AppImage"
-          test -f "dist-pack/DS-Bot-$version-linux-amd64.deb"
+          test -f "dist-pack/MoMo-Bot-$version-linux-x86_64.AppImage"
+          test -f "dist-pack/MoMo-Bot-$version-linux-amd64.deb"
           test -f dist-pack/latest-linux.yml
       # An AppImage mounts through FUSE 2, and Ubuntu 24.04's AppArmor blocks the unprivileged
       # user namespaces that Chromium's sandbox needs; a throwaway runner may lift that.
@@ -640,12 +640,12 @@ jobs:
       - name: Install the deb and check
         run: |
           version="$(node -p "require('./package.json').version")"
-          sudo apt-get install -y "./dist-pack/DS-Bot-$version-linux-amd64.deb"
-          test -f /usr/share/applications/dsbot.desktop
-          xvfb-run -a node scripts/check-packed.mjs "/opt/DS Bot/dsbot"
+          sudo apt-get install -y "./dist-pack/MoMo-Bot-$version-linux-amd64.deb"
+          test -f /usr/share/applications/momobot.desktop
+          xvfb-run -a node scripts/check-packed.mjs "/opt/MoMo bot/momobot"
       # A deb cannot update itself: it points at the release page, as on macOS.
       - name: The deb's app hears of a new version
-        run: xvfb-run -a node scripts/check-update.mjs "/opt/DS Bot/dsbot" 99.0.0
+        run: xvfb-run -a node scripts/check-update.mjs "/opt/MoMo bot/momobot" 99.0.0
       # The update builds the app a second time, so it runs only for changes to the app or workflows
       # (and full runs). The AppImage downloads the new one and replaces itself as it quits.
       - name: Build the next version
@@ -657,16 +657,16 @@ jobs:
         if: needs.changes.outputs.app_update == 'true'
         run: |
           tmp="$(mktemp -d)"
-          cp dist-pack/DS-Bot-*-linux-x86_64.AppImage "$tmp/dsbot.AppImage"
+          cp dist-pack/MoMo-Bot-*-linux-x86_64.AppImage "$tmp/dsbot.AppImage"
           chmod +x "$tmp/dsbot.AppImage"
           xvfb-run -a node scripts/check-update.mjs "$tmp/dsbot.AppImage" dist-next
           pkill -f "$tmp/dsbot" || true
-          next="$(ls dist-next/DS-Bot-*-linux-x86_64.AppImage)"
+          next="$(ls dist-next/MoMo-Bot-*-linux-x86_64.AppImage)"
           test "$(sha512sum "$tmp/dsbot.AppImage" | cut -d' ' -f1)" = "$(sha512sum "$next" | cut -d' ' -f1)"
       - name: Uninstall
         run: |
-          sudo apt-get remove -y dsbot
-          test ! -e "/opt/DS Bot/dsbot"
+          sudo apt-get remove -y momobot
+          test ! -e "/opt/MoMo bot/momobot"
 
   docker:
     name: Docker startup and data migration
@@ -706,10 +706,10 @@ jobs:
           cache-to: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'type=gha,mode=max,scope=docker-dev' || '' }}
       - run: node docker/test-dev.mjs ds-bot:dev-test ds-bot:test
       - name: Save the tested image
-        if: github.event_name == 'push' && github.repository == 'Fei-Craft/DS-Bot'
+        if: github.event_name == 'push' && github.repository == 'OneWhitepaper/ds-mono-bot'
         run: docker save --output "$RUNNER_TEMP/ds-bot-image.tar" ds-bot:test
       - name: Upload the tested image
-        if: github.event_name == 'push' && github.repository == 'Fei-Craft/DS-Bot'
+        if: github.event_name == 'push' && github.repository == 'OneWhitepaper/ds-mono-bot'
         uses: actions/upload-artifact@v4
         with:
           name: ds-bot-image
@@ -788,7 +788,7 @@ jobs:
   publish-docker:
     name: Publish Docker image
     needs: [docker, result]
-    if: ${{ !cancelled() && needs.docker.result == 'success' && needs.result.result == 'success' && github.event_name == 'push' && github.repository == 'Fei-Craft/DS-Bot' }}
+    if: ${{ !cancelled() && needs.docker.result == 'success' && needs.result.result == 'success' && github.event_name == 'push' && github.repository == 'OneWhitepaper/ds-mono-bot' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -476,9 +476,9 @@ test('G-08 & G-09: unseen completed/failed group turns reconcile once, double-in
   })
   writeFileSync(join(home, 'inflight.json'), JSON.stringify({
     turns: {
-      // gb finished with a reply while DS Bot was offline -> reconcileEndedGroupTurn -> lateRoomReply.
+      // gb finished with a reply while MoMo bot was offline -> reconcileEndedGroupTurn -> lateRoomReply.
       gb: { botId: 'b', roomId: 'r1', turn: 1, since: 10, trigger: { role: 'room', roomId: 'r1', askedBy: 'a', exchangeId: 'room-ex-1' } },
-      // ga failed with an error while DS Bot was offline -> reconcileEndedGroupTurn -> lateRoomFailure.
+      // ga failed with an error while MoMo bot was offline -> reconcileEndedGroupTurn -> lateRoomFailure.
       ga: { botId: 'a', roomId: 'r1', turn: 1, since: 10, trigger: { role: 'room', roomId: 'r1', exchangeId: 'room-ex-2' } },
       // gc was already resumed once and interrupted again -> goalTaskReset + blockTasks!
       gc: { botId: 'c', roomId: 'r1', turn: 2, since: 10, resumed: true, trigger: { role: 'room', roomId: 'r1', exchangeId: 'room-ex-3' } },
@@ -541,7 +541,7 @@ test('G-08 & G-09: unseen completed/failed group turns reconcile once, double-in
   t.after(() => rmSync(homeDedup, { recursive: true, force: true, maxRetries: 5 }))
   mkdirSync(join(homeDedup, 'ledger'), { recursive: true })
   writeFileSync(join(homeDedup, 'ledger', bookFile('group-r1')), [
-    JSON.stringify({ seq: 1, who: 'DS Bot', kind: 'notice', reason: 'failed', names: ['Chief'], about: 'a', code: 'RATE_LIMIT', message: '429', time: 20 }),
+    JSON.stringify({ seq: 1, who: 'MoMo bot', kind: 'notice', reason: 'failed', names: ['Chief'], about: 'a', code: 'RATE_LIMIT', message: '429', time: 20 }),
     JSON.stringify({ seq: 2, botId: 'b', name: 'Writer', text: 'Deployment verified green.', time: 20 }),
   ].join('\n') + '\n', 'utf8')
   writeFileSync(join(homeDedup, 'inflight.json'), JSON.stringify({

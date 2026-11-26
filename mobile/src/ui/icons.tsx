@@ -1,6 +1,7 @@
 import { createElement as h } from 'react'
 import Svg, { Circle, Path, Rect } from 'react-native-svg'
 import { useTheme } from './tokens.ts'
+import { MOMO_MARK_EYES, MOMO_MARK_PATH, MOMO_MARK_STROKE_WIDTH, MOMO_MARK_VIEWBOX } from '../../../ds-bot/src/shared/brand.js'
 
 // The same icons as ds-bot/src/client/icons.js, ported to react-native-svg:
 // viewBox 0 0 20 20, stroke currentColor-equivalent (the `color` prop), round caps.
@@ -117,4 +118,12 @@ export function FishLogo({ size = 24, color }: IconProps) {
   const { p } = useTheme()
   return h(Svg, { width: size, height: size * 17.04 / 23.16, viewBox: '0 0 23.16 17.04', fill: 'none' },
     h(Path, { d: FISH, fill: use(color, p.ink) }))
+}
+
+export function MoMoMark({ size = 24, color }: IconProps) {
+  const { p } = useTheme()
+  const ink = color ?? p.accent
+  return h(Svg, { width: size, height: size, viewBox: MOMO_MARK_VIEWBOX },
+    h(Path, { d: MOMO_MARK_PATH, fill: 'none', stroke: ink, strokeWidth: MOMO_MARK_STROKE_WIDTH, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+    ...MOMO_MARK_EYES.map(eye => h(Circle, { key: eye.cx, ...eye, fill: ink })))
 }

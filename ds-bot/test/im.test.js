@@ -306,7 +306,7 @@ test('outbound: assistant text and member lines go out; hidden turns, user and s
   const room = s.rt.roomOf('r1')
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
   s.rt.logRoom(room, { who: 'User', text: 'user spoke' })
-  s.rt.logRoom(room, { who: 'DS Bot', kind: 'notice', reason: 'x', text: 'nope' })
+  s.rt.logRoom(room, { who: 'MoMo bot', kind: 'notice', reason: 'x', text: 'nope' })
   await s.flush()
   assert.equal(s.fake.sent.length, 2)
   assert.equal(s.fake.sent[1].text, '**Writer**: member spoke')
@@ -551,7 +551,7 @@ test('a runtime file written before sent existed still loads and behaves unchang
     im_legacy: { id: 'im_legacy', platform: 'telegram', botId: 'a', account: { id: 'bot1', name: '@fakebot' }, settings: { token: 'tok' }, secrets: {}, enabled: false, paired: [], requests: [], chats: { 'dm-u1': { kind: 'direct', title: 'u1', at: 1 } }, createdAt: 1 },
   } }
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
-  // An older DS Bot wrote { runtime, cards } with no `sent` field. A fresh host
+  // An older MoMo bot wrote { runtime, cards } with no `sent` field. A fresh host
   // reading it must default `sent` to {} and behave exactly as before.
   mkdirSync(join(home, 'im'), { recursive: true })
   writeFileSync(join(home, 'im', 'im_legacy.json'), JSON.stringify({ runtime: {}, cards: {} }))

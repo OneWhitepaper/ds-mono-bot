@@ -857,7 +857,7 @@ test('P0 #3: reload reconciliation keeps need_input work open instead of prematu
     'w-canc': { id: 'w-canc', ref: 'W2', from: 'a', to: 'b', status: 'cancelled', at: Date.now() },
   }
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
-  // Simulate inflight.json left behind right after Writer called ask_back and DS Bot reloaded.
+  // Simulate inflight.json left behind right after Writer called ask_back and MoMo bot reloaded.
   writeFileSync(join(home, 'inflight.json'), JSON.stringify({
     turns: {
       b: {

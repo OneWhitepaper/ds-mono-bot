@@ -1,5 +1,5 @@
 // The engine's frontend server and host-only directory picker: claims the
-// webserver fallback seat to serve DS Bot's own built interface (app/ui/dist) on the
+// webserver fallback seat to serve MoMo bot's own built interface (app/ui/dist) on the
 // same loopback origin as `/api/bot`, and mounts only the host-side directory
 // picker backend (never DSH Web's `dsh-client-ui-directory-picker-*` rows).
 import { createHash } from 'node:crypto'
@@ -38,7 +38,7 @@ const MIME = {
 const STATIC_MISS_CODES = new Set(['ENOENT', 'EISDIR', 'ENOTDIR'])
 const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff' }
 
-/** Resolve DS Bot's built UI directory in dev, asar, or unpacked layouts. */
+/** Resolve MoMo bot's built UI directory in dev, asar, or unpacked layouts. */
 export function resolveDistDir(config, { env = process.env, moduleUrl = import.meta.url, exists = existsSync } = {}) {
   const configured = typeof config?.distDir === 'string' && config.distDir.trim() !== ''
     ? config.distDir.trim()
@@ -123,7 +123,7 @@ function sanitizePathname(decodedPath) {
 }
 
 /**
- * Create the Fetch resource serving DS Bot's built UI from `distDir`.
+ * Create the Fetch resource serving MoMo bot's built UI from `distDir`.
  * HTML requires the Peer admitted by WebServer; the Token provider owns the
  * launch-token exchange. Static assets are
  * strictly confined inside `distDir` (including `realpath` checks outside asar).
@@ -212,7 +212,7 @@ export function createUiResource({ distDir }) {
 }
 
 export function apply(ctx, config) {
-  // Host-only directory picker: provides `ctx.directoryPicker` for DS Bot's folder chooser
+  // Host-only directory picker: provides `ctx.directoryPicker` for MoMo bot's folder chooser
   // without dynamically mounting DSH Web's `dsh-client-ui-directory-picker-*` front-end rows.
   ctx.plugin(shouldUseNativeDirectoryPicker() ? NativeDirectoryPicker : BrowseDirectoryPicker)
 

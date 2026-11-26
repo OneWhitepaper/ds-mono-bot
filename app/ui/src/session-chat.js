@@ -567,7 +567,7 @@ function TurnErrorRow({ row, bot, sessionId, useRoster, useTurnClock, actions })
 /**
  * Renders the projected DM session transcript (earlier segments via EarlierParts,
  * time separators, user messages, settled card replies, thinking, Markdown replies,
- * tool call cards via `tool.call.toolview` / DS Bot `ToolCell` / `GenericToolCard`,
+ * tool call cards via `tool.call.toolview` / MoMo bot `ToolCell` / `GenericToolCard`,
  * compaction checkpoints, Bot/schedule events, and failed turns).
  */
 function DeliverablesRow({ row, sessionId, onOpenFile }) {

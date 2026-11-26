@@ -1,4 +1,4 @@
-// Draws the app icon from the Main Bot's whale in ../ds-bot and writes assets/icon.svg,
+// Renders the original MoMo mark into desktop and mobile assets. Writes assets/icon.svg,
 // assets/icon.png (1024 px), assets/icon.ico (Windows, 16 to 256 px) and the tray marks:
 // assets/tray.ico (Windows), assets/tray.png (Linux), assets/trayTemplate.png with its
 // @2x (macOS), and the per-size PNGs in assets/icons/, which electron-builder installs
@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { characterMarkup, MASK_ID } from '../../ds-bot/src/client/characters.js'
+import { MOMO_ACCENT, MOMO_MARK_PATH, MOMO_MARK_EYES, MOMO_MARK_STROKE_WIDTH } from '../../ds-bot/src/shared/brand.js'
 import { mockKeychainArgs } from '../src/legacy.mjs'
 
 const here = fileURLToPath(import.meta.url)
@@ -23,12 +23,9 @@ const HICOLOR_SIZES = [16, 24, 32, 48, 64, 96, 128, 256, 512]
 const TRAY_ICO_SIZES = [16, 20, 24, 32]
 const TRAY_PNG_SIZE = 24
 // macOS draws a template image itself, in the colour of the menu bar: a black mark with the
-// shape of the whale.
+// shape of the MoMo mark.
 const TRAY_TEMPLATE_SIZES = [16, 32]
-const WHALE_INK = '#4D6BFE'
-
-// The whale's body spans x 4..95.9 and y 20.9..79 of its 100 box.
-const WHALE = { cx: 49.95, cy: 49.95, width: 91.9 }
+const WHALE_INK = MOMO_ACCENT
 
 // A superellipse close to the system's rounded-square app tile.
 function tile(size, inset) {
@@ -43,42 +40,19 @@ function tile(size, inset) {
   return `M${points.join('L')}Z`
 }
 
-// `plate`: the tile's share of the canvas. macOS wants a margin around the tile; Windows
-// draws its icons nearly edge to edge, so its sizes use a fuller tile.
-function iconSvg(plate, size = 1024) {
-  const inset = (size * (1 - plate)) / 2
-  const whaleWidth = (size - 2 * inset) * 0.85
-  const scale = whaleWidth / WHALE.width
-  // The head carries the weight, so the whale sits a little left of and above center.
-  const x = size / 2 - WHALE.cx * scale - whaleWidth * 0.015
-  const y = size / 2 - WHALE.cy * scale - whaleWidth * 0.018
-  const path = tile(size, inset)
-  const whale = characterMarkup('whale', 'deepseek').replaceAll(MASK_ID, 'eyes').replaceAll('var(--bt-ink-deepseek)', WHALE_INK)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-<defs>
-<linearGradient id="plate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eef1f7"/></linearGradient>
-<filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="${size * 0.012}" stdDeviation="${size * 0.012}" flood-color="#000" flood-opacity=".22"/></filter>
-</defs>
-<path d="${path}" fill="url(#plate)" filter="url(#shadow)"/>
-<path d="${path}" fill="none" stroke="rgba(20,20,40,.1)" stroke-width="${size * 0.004}"/>
-<g transform="translate(${x.toFixed(2)} ${y.toFixed(2)}) scale(${scale.toFixed(4)})">${whale}</g>
-</svg>
-`
+function mark(ink) {
+  return `<g fill="${ink}"><path d="${MOMO_MARK_PATH}" fill="none" stroke="${ink}" stroke-width="${MOMO_MARK_STROKE_WIDTH}" stroke-linecap="round" stroke-linejoin="round"/>${MOMO_MARK_EYES.map(({cx,cy,r}) => `<circle cx="${cx}" cy="${cy}" r="${r}"/>`).join('')}</g>`
 }
 
-// The tray mark: the whale alone, so that it still reads at the size of a tray icon. The
-// macOS template is the same shape in black, because macOS paints it in the colour of the
-// menu bar itself.
+function iconSvg(plate, size = 1024) {
+  const inset = (size * (1 - plate)) / 2
+  const scale = (size - 2 * inset) * 0.86 / 64
+  const offset = (size - 64 * scale) / 2
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><defs><linearGradient id="plate" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#f0eefc"/></linearGradient></defs><path d="${tile(size,inset)}" fill="url(#plate)"/><g transform="translate(${offset} ${offset}) scale(${scale})">${mark(MOMO_ACCENT)}</g></svg>\n`
+}
+
 function traySvg(size, ink) {
-  const whaleWidth = size * 0.94
-  const scale = whaleWidth / WHALE.width
-  const x = size / 2 - WHALE.cx * scale - whaleWidth * 0.015
-  const y = size / 2 - WHALE.cy * scale - whaleWidth * 0.018
-  const whale = characterMarkup('whale', 'deepseek').replaceAll(MASK_ID, 'eyes').replaceAll('var(--bt-ink-deepseek)', ink)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-<g transform="translate(${x.toFixed(2)} ${y.toFixed(2)}) scale(${scale.toFixed(4)})">${whale}</g>
-</svg>
-`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64">${mark(ink)}</svg>\n`
 }
 
 // PNG entries in an .ico file, which Windows reads since Vista.
@@ -130,13 +104,19 @@ if (process.versions.electron) {
     { svg: traySvg(TRAY_PNG_SIZE, WHALE_INK), size: TRAY_PNG_SIZE },
     ...TRAY_TEMPLATE_SIZES.map(size => ({ svg: traySvg(size, '#000000'), size })),
     ...hicolor,
+    { svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64"><rect width="64" height="64" fill="#f4f2fc"/>${mark(MOMO_ACCENT)}</svg>`, size: 1024 },
+    { svg: traySvg(1024, MOMO_ACCENT), size: 1024 },
+    { svg: traySvg(1024, '#000000'), size: 1024 },
+    { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><rect width="1024" height="1024" fill="#f4f2fc"/></svg>', size: 1024 },
   ]
   // Not awaited at the top: Electron is ready only after the main module has run.
   const { app } = await import('electron')
   if (process.platform === 'darwin' && !app.commandLine.hasSwitch('use-mock-keychain')) {
     app.commandLine.appendSwitch('use-mock-keychain')
   }
-  app.whenReady().then(() => renderInElectron(jobs)).then(([large, ...rest]) => {
+  app.whenReady().then(() => renderInElectron(jobs)).then(([large, ...all]) => {
+    const [mobileIcon, mobileMark, monochrome, mobileBackground] = all.slice(-4)
+    const rest = all.slice(0, -4)
     const small = rest.slice(0, ICO_SIZES.length)
     const hicolorPngs = rest.slice(-HICOLOR_SIZES.length)
     const tray = rest.slice(ICO_SIZES.length, rest.length - HICOLOR_SIZES.length)
@@ -150,6 +130,15 @@ if (process.versions.electron) {
     for (const [index, size] of HICOLOR_SIZES.entries()) {
       writeFileSync(join(assets, 'icons', `${size}x${size}.png`), hicolorPngs[index])
     }
+    const mobile = join(assets, '..', '..', 'mobile', 'assets')
+    mkdirSync(mobile, { recursive: true })
+    for (const name of ['icon.png', 'favicon.png']) writeFileSync(join(mobile, name), mobileIcon)
+    for (const name of ['splash-icon.png', 'android-icon-foreground.png']) writeFileSync(join(mobile, name), mobileMark)
+    writeFileSync(join(mobile, 'android-icon-monochrome.png'), monochrome)
+    writeFileSync(join(mobile, 'android-icon-background.png'), mobileBackground)
+    const eyePaths = MOMO_MARK_EYES.map(({cx,cy,r}) => `M${cx},${cy-r}a${r},${r} 0,1,0 0,${r*2}a${r},${r} 0,1,0 0,${-r*2}`).join(' ')
+    writeFileSync(join(mobile, '..', 'plugins', 'android-native', 'ic_dsbot_notification.xml'), `<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="64" android:viewportHeight="64"><path android:pathData="${MOMO_MARK_PATH}" android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="${MOMO_MARK_STROKE_WIDTH}" android:strokeLineCap="round" android:strokeLineJoin="round"/><path android:pathData="${eyePaths}" android:fillColor="#FFFFFFFF"/></vector>\n`)
+
     app.exit(0)
   }).catch((error) => {
     console.error(error)

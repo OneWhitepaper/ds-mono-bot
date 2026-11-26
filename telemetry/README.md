@@ -1,6 +1,8 @@
-# DS Bot Telemetry Collector
+# Inherited collector reference (inactive)
 
-Open-source Cloudflare Worker (`telemetry.dsbot.app`) that receives DS Bot's optional anonymous telemetry.
+This directory retains the upstream Apache-2.0 collector implementation for historical reference and its validator tests. **MoMo bot does not deploy, contact or use this collector.** The product has no anonymous usage/error collection, no tracking identity and no consent prompt. See [the MoMo bot privacy policy](../PRIVACY.md).
+
+The following schema and query examples describe the inherited implementation, not a running MoMo bot service.
 
 ## Privacy Guarantees
 

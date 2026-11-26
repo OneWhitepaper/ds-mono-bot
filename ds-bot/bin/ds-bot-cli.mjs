@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Thin CLI for DS Bot:
+// Thin CLI for MoMo bot:
 //   ds-bot doctor [...]             diagnose / fix stale DSH pins (delegates to ds-bot-doctor.mjs)
 //   ds-bot mcp                      stdio <-> Streamable HTTP (/mcp) bridge for external coding agents
 //   ds-bot send --bot|--group ...   send a message or background task and optionally wait/stream
@@ -21,10 +21,10 @@ const DOCTOR_BIN = join(HERE, 'ds-bot-doctor.mjs')
 function desktopDataDir() {
   const home = homedir()
   const candidates = process.platform === 'darwin'
-    ? [join(home, 'Library', 'Application Support', 'DS Bot', 'locations.json')]
+    ? [join(home, 'Library', 'Application Support', 'MoMo bot', 'locations.json')]
     : process.platform === 'win32'
-      ? [join(process.env.APPDATA || join(home, 'AppData', 'Roaming'), 'DS Bot', 'locations.json')]
-      : [join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'DS Bot', 'locations.json')]
+      ? [join(process.env.APPDATA || join(home, 'AppData', 'Roaming'), 'MoMo bot', 'locations.json')]
+      : [join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'MoMo bot', 'locations.json')]
   for (const file of candidates) {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'))
@@ -118,7 +118,7 @@ function usage() {
     'Usage: ds-bot <command> [options]',
     '',
     'Commands:',
-    '  mcp                     Bridge stdio MCP to the local DS Bot API (/mcp)',
+    '  mcp                     Bridge stdio MCP to the local MoMo bot API (/mcp)',
     '  send                    Send a message or background task to a Bot or group',
     '  bots                    List authorized Bots',
     '  groups                  List authorized group chats',
@@ -129,7 +129,7 @@ function usage() {
     '',
     'Global options:',
     '  --endpoint <url>        Override base URL (default: auto-discover api-endpoint.json)',
-    '  --home <dir>            Specify DS Bot data directory for endpoint discovery',
+    '  --home <dir>            Specify MoMo bot data directory for endpoint discovery',
     '  --token-file <path>     Read Bearer token from file (default: DS_BOT_API_TOKEN env)',
     '  --json                  Output raw JSON',
   ].join('\n')
@@ -277,7 +277,7 @@ export async function main(argv) {
     home: typeof flags.home === 'string' ? flags.home : undefined,
   })
   if (endpoint === null) {
-    console.error('ds-bot: local API endpoint not found. Enable Settings → API in DS Bot, or pass --endpoint <url>.')
+    console.error('ds-bot: local API endpoint not found. Enable Settings → API in MoMo bot, or pass --endpoint <url>.')
     return 1
   }
   let token

@@ -64,8 +64,8 @@ export function appearanceCss({ appearance, theme, background, pictureUrl = () =
   const rules = []
   if (look.radius !== undefined) vars.push(`--bt-r:${look.radius / 100}`)
   // Fonts in both forms. DSH's own font variables (`--dsh-font-family-text`, `-code`, ahead
-  // of its built-in stacks) carry them into what DSH draws; DS Bot's own (`--bt-font`,
-  // `--bt-mono`) into what DS Bot draws, also where no DSH stylesheet sets DSH's (the desktop
+  // of its built-in stacks) carry them into what DSH draws; MoMo bot's own (`--bt-font`,
+  // `--bt-mono`) into what MoMo bot draws, also where no DSH stylesheet sets DSH's (the desktop
   // app's own window). A font the device does not have falls through to the system font.
   if (look.uiFont) {
     vars.push(`--dsh-font-family-text:${fontStack(look.uiFont)}`, `--bt-font:${fontStack(look.uiFont)},${SYSTEM_UI}`)
@@ -159,7 +159,7 @@ export function leaveSafeAppearance() {
   for (const listener of safeListeners) listener(false)
 }
 /**
- * Watch for Shift held on its own, pressed in the first seconds after DS Bot's interface is
+ * Watch for Shift held on its own, pressed in the first seconds after MoMo bot's interface is
  * up. Typing (Shift with a letter), a shortcut with another modifier, or a quick tap does
  * not count: Shift has to stay down for a moment with no other key. On macOS a held
  * modifier does not repeat its key event, so a Shift held from before the page loaded is

@@ -48,7 +48,7 @@ const { parse } = harnessRequire('yaml')
 const packageFile = (name, file) => harnessRequire.resolve(`${name}/package.json`).replace(/package\.json$/, file)
 
 // DSH's own settings shell, run as its browser module would: the child slots its
-// `sidebar.settings` entry and its General section declare are the ones DS Bot's seat
+// `sidebar.settings` entry and its General section declare are the ones MoMo bot's seat
 // must declare in its place.
 function dshShellDeclarations() {
   const source = readFileSync(packageFile('@deepseek-ai/dsh-client-ui-settings-general', 'lib/client.js'), 'utf8')
@@ -69,11 +69,11 @@ function dshShellDeclarations() {
   return children
 }
 
-// Slots a newer DSH's shell declares than the oldest DSH DS Bot runs on. Declaring one
+// Slots a newer DSH's shell declares than the oldest DSH MoMo bot runs on. Declaring one
 // an older shell lacks is harmless: nothing registers into it there.
 const NEWER_SLOTS = new Set(['settings.section.icon'])
 
-// Settings in Agent mode carries DS Bot's own rules only: the DSH page around it keeps its look.
+// Settings in Agent mode carries MoMo bot's own rules only: the DSH page around it keeps its look.
 const styles = load(await bundle("export { botOwnCss, SHELL_CSS } from './src/client/styles.js'"))
 
 test('the seat declares every child slot DSH\'s own settings shell declares, alike', () => {
@@ -187,7 +187,7 @@ test('the settings page Factory owns sections and passes each surface its own cl
   assert.equal(rig.declared.has('settings.section'), false)
 })
 
-test('an enabled DSH settings shell keeps its trigger and DS Bot installs without a collision (#1245)', () => {
+test('an enabled DSH settings shell keeps its trigger and MoMo bot installs without a collision (#1245)', () => {
   const rig = settingsInstall({ dsh: true })
   const installed = rig.install()
   assert.equal(rig.entries.get('settings.trigger:'), rig.dshTrigger)
@@ -199,7 +199,7 @@ test('an enabled DSH settings shell keeps its trigger and DS Bot installs withou
   for (const name of Object.keys(shell.SETTINGS_CHILDREN)) assert.ok(rig.declared.has(name))
 })
 
-test('DS Bot owns its default settings trigger only for its settings seat lifetime', () => {
+test('MoMo bot owns its default settings trigger only for its settings seat lifetime', () => {
   const rig = settingsInstall()
   for (let attempt = 0; attempt < 2; attempt++) {
     const installed = rig.install()
@@ -244,7 +244,7 @@ test('the coordinator runs first-run steps on a blank main view, and a requested
   assert.equal(shell.pickStep({ steps, requested: 'a', active: false, completed: new Set(['a']) }).id, 'a')
 })
 
-test('a step\'s openSection lands on DS Bot\'s page for that section', () => {
+test('a step\'s openSection lands on MoMo bot\'s page for that section', () => {
   assert.deepEqual([...shell.settingsPlace('models')], ['models'])
   assert.deepEqual([...shell.settingsPlace('general')], ['general'])
   assert.deepEqual([...shell.settingsPlace('plugins')], ['dsh', 'plugins'])
@@ -301,10 +301,10 @@ function dialog({ page = 'general', id = null, sections, items = [], actions = {
 }
 const navLabels = tree => walk(walk(tree, node => node.type === 'nav')[0], node => node.type === 'button').map(textOf)
 
-test('one Settings: DS Bot\'s grouped pages, then DSH\'s, then About DS Bot; no Harness settings', () => {
+test('one Settings: MoMo bot\'s grouped pages, then DSH\'s, then About MoMo bot; no Harness settings', () => {
   const labels = navLabels(dialog().tree)
   assert.ok(!labels.includes('Harness settings'))
-  assert.deepEqual(labels.slice(-3), ['Account', 'Agent presets', 'About DS Bot'])
+  assert.deepEqual(labels.slice(-3), ['Account', 'Agent presets', 'About MoMo bot'])
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
   assert.equal(labels.filter(label => label === 'Plugins').length, 1)
@@ -362,7 +362,7 @@ test('DSH\'s General rows join Appearance (look), General Basics (language), and
   assert.deepEqual(only(generalSections.find(node => node.props.key === 'more')), ['permission', 'developer-tools'])
 })
 
-test('DS Bot draws known General selectors, while unrelated DSH rows keep their public slots', () => {
+test('MoMo bot draws known General selectors, while unrelated DSH rows keep their public slots', () => {
   const ids = ['language', 'transcript-view', 'link-opening', 'composer-enter', 'performance-usage', 'permission']
   const { tree, drawn } = dialog({ items: [...ids, 'another-plugin'].map(id => ({ id })), preferences: {} })
   const [general] = walk(tree, node => typeof node.type === 'function' && node.type.name === 'GeneralPage')
@@ -415,7 +415,7 @@ const heldSource = () => {
   return { getSnapshot: () => value, set: (next) => { value = next } }
 }
 
-test('a seat registration that DSH does not draw leaves DS Bot\'s own Settings dialog on', () => {
+test('a seat registration that DSH does not draw leaves MoMo bot\'s own Settings dialog on', () => {
   const held = heldSource()
   const { slots, installed } = installShell(held)
   assert.ok(slots.registered.some(row => row.options.name === 'sidebar.settings'))
@@ -488,7 +488,7 @@ test('settings notice mounts above the launcher, follows rail visibility, and op
   assert.equal(rail.launcher?.props['data-rail'], '')
 })
 
-test('DS Bot holds the seat only while SettingsShell is on screen', async () => {
+test('MoMo bot holds the seat only while SettingsShell is on screen', async () => {
   const { shellModule, mount } = await mounted()
   const held = heldSource()
   const seat = shellModule.seatHold(held)
@@ -532,7 +532,7 @@ test('settings slot icons take precedence over legacy plugin nav decorators', ()
   assert.match(styles.SHELL_CSS, /\.bt-settings-icon>\[data-slot="settings\.section\.icon"\]>svg\{display:block!important\}/)
 })
 
-test('the Agent-mode sheet keeps DS Bot\'s own rules and drops the shell overrides', () => {
+test('the Agent-mode sheet keeps MoMo bot\'s own rules and drops the shell overrides', () => {
   const css = `body{--bt-ink:#111;-webkit-tap-highlight-color:transparent}
 [class*="_footArea"]{display:grid}
 .bt-row,[class*="_trigger"] span{color:red}

@@ -1,7 +1,7 @@
 // Extra folders: a Bot, or every member of a group, works in more folders than the one
 // its Session was made in. DSH fences workspace-write to that one folder and names extra
 // writable folders only for the whole deployment, so when a file tool asks to escalate a
-// change that lands in the Session's folder or one of its extra folders, DS Bot answers
+// change that lands in the Session's folder or one of its extra folders, MoMo bot answers
 // the approval itself. The paths of a shell command cannot be read reliably, so a shell
 // command still asks the user.
 import { within } from './folders.js'
@@ -128,7 +128,7 @@ export function install(rt) {
       '## Your extra folders',
       `Besides your working folder, you also work in ${extras.length === 1 ? 'this folder' : 'these folders'}:`,
       ...extras.map(dir => `- ${dir}`),
-      `Use full paths for files there. When the sandbox denies a ${fileTools} there, retry that exact call once with sandbox_permissions "danger-full-access" and a justification: DS Bot approves it for these folders without asking the user. A shell command that changes files there asks the user, so change those files with the file tools. working_directory can take this conversation into one of these folders.`,
+      `Use full paths for files there. When the sandbox denies a ${fileTools} there, retry that exact call once with sandbox_permissions "danger-full-access" and a justification: MoMo bot approves it for these folders without asking the user. A shell command that changes files there asks the user, so change those files with the file tools. working_directory can take this conversation into one of these folders.`,
       ...(typeof parsePatch === 'function' ? [] : ['This DSH version has no public patch parser, so apply_patch escalations still ask the user.']),
     ].join('\n')
   }

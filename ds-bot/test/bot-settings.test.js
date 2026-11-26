@@ -107,7 +107,7 @@ test('RunModeCard combines Engine and Model into one card without prose hints', 
   assert.match(text, /Built-in engine/)
   assert.match(text, /Switch/)
   assert.match(text, /Model/)
-  assert.doesNotMatch(text, /Answers with a model served by DS Bot/)
+  assert.doesNotMatch(text, /Answers with a model served by MoMo bot/)
   assert.doesNotMatch(text, /Answers through this CLI/)
 })
 

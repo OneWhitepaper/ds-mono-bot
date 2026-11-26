@@ -1054,7 +1054,7 @@ export function install(rt) {
       }
       if (cleaned !== undefined) {
         if (await rt.inData?.(cleaned)) {
-          throw Object.assign(new Error('A task cannot work inside the DSH or DS Bot data folder.'), { code: 'bot/invalid' })
+          throw Object.assign(new Error('A task cannot work inside the DSH or MoMo bot data folder.'), { code: 'bot/invalid' })
         }
         const clash = await rt.privateClash?.(cleaned, { except: bot.id })
         if (clash !== undefined) {

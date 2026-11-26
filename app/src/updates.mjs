@@ -3,9 +3,9 @@
 // start/text.mjs.
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
-export const RELEASES_URL = 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=20'
+export const RELEASES_URL = 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=20'
 // Where a user downloads the newest version by hand.
-export const RELEASE_PAGE = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+export const RELEASE_PAGE = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/latest'
 const MB = 1024 * 1024
 
 function parseVersion(version) {
@@ -68,7 +68,7 @@ function stateHolder(log, initial = { phase: 'checking' }) {
     set: (next) => {
       state = next
       for (const listener of [...listeners]) {
-        try { listener(next) } catch (error) { log.error(`DS Bot: an update state listener failed: ${error instanceof Error ? error.message : String(error)}`) }
+        try { listener(next) } catch (error) { log.error(`MoMo bot: an update state listener failed: ${error instanceof Error ? error.message : String(error)}`) }
       }
     },
     subscribe: (listener) => {
@@ -81,7 +81,7 @@ function stateHolder(log, initial = { phase: 'checking' }) {
 // `asset` names the release asset of this install (default: the macOS zip); a release without
 // it does not count.
 export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, open, feed = RELEASES_URL, log = console, asset, autoUpdate = true }) {
-  const assetName = asset ?? (version => `DS-Bot-${version}-mac-${arch}.zip`)
+  const assetName = asset ?? (version => `MoMo-Bot-${version}-mac-${arch}.zip`)
   let auto = autoUpdate !== false
   let timer = null
   let asked
@@ -93,16 +93,16 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
     latest = (async () => {
       try {
         const response = await fetch(feed, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
+          headers: { accept: 'application/vnd.github+json', 'user-agent': `MoMo-Bot/${current}` },
         })
         if (!response.ok) {
-          log.error(`DS Bot: update check failed: HTTP ${String(response.status)}`)
+          log.error(`MoMo bot: update check failed: HTTP ${String(response.status)}`)
           set({ phase: 'failed' })
           return null
         }
         const releases = await response.json()
         if (!Array.isArray(releases)) {
-          log.error('DS Bot: update check failed: releases response is not an array')
+          log.error('MoMo bot: update check failed: releases response is not an array')
           set({ phase: 'failed' })
           return null
         }
@@ -116,7 +116,7 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
           if (!isNewer(version, current)) continue
           if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) continue
           if (!isHttpsPage(release.html_url)) {
-            log.error('DS Bot: update check failed: release page URL is not HTTPS')
+            log.error('MoMo bot: update check failed: release page URL is not HTTPS')
             continue
           }
           if (found === undefined || isNewer(version, found.version)) found = { version, page: release.html_url }
@@ -125,7 +125,7 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
           set({ phase: 'current' })
           return null
         }
-        log.info(`DS Bot: update ${found.version} available`)
+        log.info(`MoMo bot: update ${found.version} available`)
         if (!manual && auto && ask !== undefined && asked !== found.version) {
           const { version, page } = found
           void Promise.resolve().then(() => {
@@ -134,12 +134,12 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
             return ask(version)
           })
             .then(yes => (yes && auto ? open(page) : undefined))
-            .catch((error) => { log.error(`DS Bot: update ${version} not opened: ${error instanceof Error ? error.message : String(error)}`) })
+            .catch((error) => { log.error(`MoMo bot: update ${version} not opened: ${error instanceof Error ? error.message : String(error)}`) })
         }
         set({ phase: 'available', version: found.version, page: found.page })
         return found
       } catch (error) {
-        log.error(`DS Bot: update check failed: ${error instanceof Error ? error.message : String(error)}`)
+        log.error(`MoMo bot: update check failed: ${error instanceof Error ? error.message : String(error)}`)
         set({ phase: 'failed' })
         return null
       }
@@ -260,19 +260,19 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     // autoInstallOnAppQuit is true at download time; once registered, the quit handler stays
     // armed and reads autoInstallOnAppQuit dynamically at quit.
     autoInstallReady = autoInstallReady || updater.autoInstallOnAppQuit === true
-    log.info(`DS Bot: update ${version} downloaded`)
+    log.info(`MoMo bot: update ${version} downloaded`)
     set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady })
     if (!auto || ask === undefined || asked === version) return
     asked = version
     void ask(version).then(now => (now ? install() : undefined))
-      .catch((error) => { log.error(`DS Bot: update ${version} not installed: ${error instanceof Error ? error.message : String(error)}`) })
+      .catch((error) => { log.error(`MoMo bot: update ${version} not installed: ${error instanceof Error ? error.message : String(error)}`) })
   })
   // A downloaded update stays ready: a later failed check does not hide it.
   updater.on('error', (error) => {
     activeCancel = null
     activeDownload = null
     manualDownload = false
-    log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
+    log.error(`MoMo bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
     if (holder.state().phase !== 'downloaded') set({ phase: 'failed' })
   })
   let latest = Promise.resolve(null)
@@ -336,7 +336,7 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
         await updater.downloadUpdate()
       } catch (error) {
         if (holder.state().phase === 'downloading') {
-          log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
+          log.error(`MoMo bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
           set({ phase: 'failed' })
         }
       } finally {

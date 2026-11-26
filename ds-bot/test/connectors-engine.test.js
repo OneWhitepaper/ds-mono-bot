@@ -18,6 +18,7 @@ process.env.DS_BOT_GITHUB_OAUTH_CLIENT_ID = 'test-gh-client'
 const { createRuntime } = await import('../index.js')
 const { fakeContext } = await import('./fake-ctx.js')
 const oauth = await import('../src/host/connectors/oauth.js')
+process.env.DS_BOT_OAUTH_CLIENT_METADATA_URL = 'https://momo.example.test/oauth/client.json'
 const { createGateway } = await import('../src/host/connectors/gateway.js')
 const { validateCapabilityName } = await import('../src/host/capabilities.js')
 const { mailSecretName } = await import('../src/host/connectors/mail/presets.js')
@@ -103,7 +104,7 @@ test('client resolution: CIMD only on the fixed port, DCR fallback, re-registrat
   const entry = { auth: { kind: 'oauth' } }
   const cimd = await oauth.resolveClient(entry, discovery, 'http://127.0.0.1:38517/callback', true)
   assert.equal(cimd.via, 'cimd')
-  assert.equal(cimd.clientInformation.client_id, 'https://dsbot.app/oauth/client.json')
+  assert.equal(cimd.clientInformation.client_id, 'https://momo.example.test/oauth/client.json')
   // A random port cannot use the metadata document: DCR.
   let persisted
   const request = async (url, init) => {
@@ -170,10 +171,10 @@ test('a stored manual client keeps its secret for the token request', async () =
 
 test('a CIMD client never carries the secret of the client before it', async () => {
   const discovery = { authorizationServerUrl: 'https://as.test', metadata: { ...AS, client_id_metadata_document_supported: true }, resource: 'r' }
-  const stale = { via: 'cimd', clientId: oauth.CIMD_CLIENT_ID, clientSecret: 'dcr-secret' }
+  const stale = { via: 'cimd', clientId: oauth.configuredClientMetadataUrl(), clientSecret: 'dcr-secret' }
   const reused = await oauth.resolveClient({ auth: { kind: 'oauth' } }, discovery, 'http://127.0.0.1:38517/callback', true, stale)
   assert.equal(reused.via, 'cimd')
-  assert.deepEqual(reused.clientInformation, { client_id: oauth.CIMD_CLIENT_ID })
+  assert.deepEqual(reused.clientInformation, { client_id: oauth.configuredClientMetadataUrl() })
 })
 
 test('browser PKCE carries state, code challenge, and resource; tokens exchange and refresh', async () => {
@@ -391,11 +392,11 @@ test('refresh uses the client that signed in: cimd, catalog, and legacy inferenc
   // A CIMD sign-in refreshes with the published document id.
   {
     const { rt, done } = await make(
-      { notion: { oauth: { authorizationServerUrl: 'https://as.test' }, client: { via: 'cimd', clientId: 'https://dsbot.app/oauth/client.json' } } },
+      { notion: { oauth: { authorizationServerUrl: 'https://as.test' }, client: { via: 'cimd', clientId: 'https://momo.example.test/oauth/client.json' } } },
       { name: 'CONNECTOR_NOTION_REFRESH', value: 'RT-1', scope: [] })
     t.after(done)
     assert.equal(await rt.connectorsInternals.refreshConnector('notion'), true, JSON.stringify(rt.connectorsInternals.statuses.get('notion')))
-    assert.equal(seen.at(-1), 'https://dsbot.app/oauth/client.json')
+    assert.equal(seen.at(-1), 'https://momo.example.test/oauth/client.json')
     assert.equal(rt.state.connectors.notion.client.via, 'cimd')
   }
   // A catalog sign-in refreshes with the current catalog client id.
@@ -425,8 +426,8 @@ test('refresh uses the client that signed in: cimd, catalog, and legacy inferenc
       { name: 'CONNECTOR_NOTION_REFRESH', value: 'RT-3', scope: [] })
     t.after(done)
     assert.equal(await rt.connectorsInternals.refreshConnector('notion'), true, JSON.stringify(rt.connectorsInternals.statuses.get('notion')))
-    assert.equal(seen.at(-1), 'https://dsbot.app/oauth/client.json')
-    assert.deepEqual(rt.state.connectors.notion.client, { via: 'cimd', clientId: oauth.CIMD_CLIENT_ID })
+    assert.equal(seen.at(-1), 'https://momo.example.test/oauth/client.json')
+    assert.deepEqual(rt.state.connectors.notion.client, { via: 'cimd', clientId: oauth.configuredClientMetadataUrl() })
     assert.ok((await rt.diagnostics.entries()).some(row => /refresh succeeded.*inferred.*cimd/.test(row.text)))
   }
   {
@@ -786,7 +787,7 @@ test('163 and 126 presets send the IMAP ID identity', () => {
   for (const domain of ['163.com', '126.com']) {
     const options = imapOptions({ address: `${'me'}@${domain}`, imap: { host: `imap.${domain}`, port: 993, secure: true } }, { password: 'x' })
     assert.deepEqual(options.id, IMAP_ID)
-    assert.equal(options.id.vendor, 'DS Bot')
+    assert.equal(options.id.vendor, 'MoMo bot')
   }
 })
 
@@ -845,7 +846,7 @@ test('gateway refuses JSON-RPC batches in read-only mode', async (t) => {
 test('a stored CIMD client is reused only with the fixed port', async () => {
   const discovery = { authorizationServerUrl: 'https://as.test', metadata: { ...AS, client_id_metadata_document_supported: true }, resource: 'r' }
   const entry = { auth: { kind: 'oauth' } }
-  const stored = { via: 'cimd', clientId: 'https://dsbot.app/oauth/client.json', redirectUris: [] }
+  const stored = { via: 'cimd', clientId: 'https://momo.example.test/oauth/client.json', redirectUris: [] }
   const fixed = await oauth.resolveClient(entry, discovery, 'http://127.0.0.1:38517/callback', true, stored)
   assert.equal(fixed.via, 'cimd')
   const request = async (url, init) => url.toString() === 'https://as.test/register' ? json({ client_id: 'dcr-9', redirect_uris: JSON.parse(init.body).redirect_uris }) : notFound()

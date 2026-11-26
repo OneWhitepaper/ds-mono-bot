@@ -198,7 +198,7 @@ async function createRealLoopRig(t, { prefs = {}, failFork = false, failForkAndC
     sessionTitle: ctx.get('sessionTitle'),
   })
 
-  // Forward real DSH session/event, agent/inbox/inserted, and agent/pre-step to the DS Bot runtime.
+  // Forward real DSH session/event, agent/inbox/inserted, and agent/pre-step to the MoMo bot runtime.
   root.on('session/event', (session, event) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
       if (listener.length >= 2) listener(session, event)

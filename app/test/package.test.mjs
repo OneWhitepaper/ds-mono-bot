@@ -5,9 +5,9 @@ import { join, posix, resolve } from 'node:path'
 import { FileMatcher, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
 import { parse } from 'yaml'
 
-test('packaged auto-updates use the Fei-Craft GitHub release feed', () => {
+test('packaged auto-updates use the OneWhitepaper GitHub release feed', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
-  assert.deepEqual(config.publish, { provider: 'github', owner: 'Fei-Craft', repo: 'DS-Bot' })
+  assert.deepEqual(config.publish, { provider: 'github', owner: 'OneWhitepaper', repo: 'ds-mono-bot' })
 })
 
 const linkedPackagePath = (packages, location) => {

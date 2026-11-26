@@ -584,7 +584,7 @@ export function FontField({ label, value, kind = 'ui', save, fonts = [], load })
 }
 
 // Fonts in both forms: DSH's documented font variables carry them into what DSH draws.
-// Size and line height are DS Bot's in the desktop app; in DSH they are DSH's own rows.
+// Size and line height are MoMo bot's in the desktop app; in DSH they are DSH's own rows.
 function TextSection({ prefs, actions, run, Section, Row, ownWindow, dshRows }) {
   const appearance = readAppearance(prefs.appearance)
   const [fonts, load] = useLocalFonts()

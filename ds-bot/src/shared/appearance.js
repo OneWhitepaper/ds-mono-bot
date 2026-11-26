@@ -243,12 +243,12 @@ export function themeFile(theme, appearance = {}, image) {
  * Read a theme file the user picked.
  * @param {string} text
  * @returns {{ theme: object, appearance: Record<string, unknown>, image?: string }} - `appearance` names every carried field, `null` for a default
- * @throws {AppearanceError} when the file is not a DS Bot theme
+ * @throws {AppearanceError} when the file is not a MoMo bot theme
  */
 export function readThemeFile(text) {
   let parsed
-  try { parsed = JSON.parse(text) } catch { refuse('This file is not a DS Bot theme') }
-  if (parsed?.format !== THEME_FILE || parsed.version !== 1) refuse('This file is not a DS Bot theme')
+  try { parsed = JSON.parse(text) } catch { refuse('This file is not a MoMo bot theme') }
+  if (parsed?.format !== THEME_FILE || parsed.version !== 1) refuse('This file is not a MoMo bot theme')
   const theme = withoutBase(cleanTheme(parsed.theme))
   const appearance = readAppearance(parsed.appearance)
   for (const field of NOT_CARRIED) delete appearance[field]

@@ -170,16 +170,6 @@ export function install(rt) {
     return stars.count
   }
 
-  async function newestFromRegistry() {
-    for (const registry of await registryPlan(config, manager())) {
-      try {
-        const version = cleanVersion((await fetchJson(`${registry}${encodeName(PKG.name)}/latest`)).version)
-        if (version) return { version, spec: `${PKG.name}@${version}`, registry }
-      } catch { /* unreachable, or no copy there yet: ask the next one */ }
-    }
-    return null
-  }
-
   async function newestFromGitHub(source) {
     if (!source.ref) return null
     const release = await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases/latest`, { 'user-agent': `${PKG.name}/${PKG.version}` })
@@ -188,6 +178,7 @@ export function install(rt) {
     // The API answers through redirects, so the release's html_url names the
     // repository's current address; the install moves to it.
     const current = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.exec(release.html_url ?? '')
+    if (current && `${current[1]}/${current[2]}`.toLowerCase() !== repoSlug()?.toLowerCase()) return null
     const [owner, repo] = current ? [current[1], current[2]] : [source.owner, source.repo]
     const fragment = [release.tag_name, ...source.rest].join('&')
     return { version, spec: `github:${owner}/${repo}#${fragment}` }
@@ -199,8 +190,11 @@ export function install(rt) {
     status.source = source.kind
     let found = null
     try {
-      if (source.kind === 'registry') found = await newestFromRegistry()
-      else if (source.kind === 'git') found = await newestFromGitHub(source)
+      // The inherited npm name is a runtime contract, not this distribution's
+      // release channel. Never replace MoMo with an upstream npm/GitHub build.
+      if (source.kind === 'git' && `${source.owner}/${source.repo}`.toLowerCase() === repoSlug()?.toLowerCase()) {
+        found = await newestFromGitHub(source)
+      }
     } catch (error) {
       rt.warn('ds-bot: update check failed: %s', error?.message ?? error)
     }
@@ -233,7 +227,7 @@ export function install(rt) {
   /** Start reinstalling the newest version; the answer comes back through `check`. */
   function start() {
     if (status.phase === 'installing') return view()
-    if (target === null) throw new Error('No DS Bot update is available')
+    if (target === null) throw new Error('No MoMo bot update is available')
     const service = manager()
     if (typeof service?.installBundle !== 'function') throw new Error('The DSH plugin manager is not available in this profile')
     const chosen = target
@@ -264,7 +258,7 @@ export function install(rt) {
         // again, so pin the version that is actually running.
         const oldSpec = await Promise.resolve(installSpecOf(ctx)).catch(() => undefined)
         const previous = typeof oldSpec === 'string' && sourceOf(oldSpec).kind === 'registry' ? `${PKG.name}@${PKG.version}` : oldSpec
-        // The bundle is gone now; a failed install leaves no DS Bot unless the old one goes back.
+        // The bundle is gone now; a failed install leaves no MoMo bot unless the old one goes back.
         const restore = async (failed) => {
           if (typeof previous !== 'string' || previous === '') return failed
           const back = await Promise.resolve(service.installBundle(previous, sourceOf(previous).kind === 'registry' && chosen.registry ? { registry: chosen.registry } : {})).catch(error => ({ error: { code: error?.message ?? 'restore failed' } }))
@@ -275,7 +269,7 @@ export function install(rt) {
           return `${failed}; ${previous} was reinstalled`
         }
         // A removal deselects the bundle before it unloads and removes the package, so
-        // one that fails afterwards leaves the profile changed (`changed`) without DS Bot.
+        // one that fails afterwards leaves the profile changed (`changed`) without MoMo bot.
         // Selecting the bundle again undoes that; if the package is gone too, the old
         // version is installed again. A removal that throws ran nothing (lock timeout).
         const recover = async (failed) => {

@@ -9,6 +9,7 @@ import { findTeam, userDshHome } from './import.mjs'
 import { installFolder } from './move-data.mjs'
 import { freeSpace } from './place.mjs'
 import { langOf, t } from './start/text.mjs'
+import { legacyLocations } from './legacy.mjs'
 
 // The app's picker and the cards in the team window speak the language of the start page
 // (main.mjs gives it the same locale).
@@ -57,7 +58,7 @@ export async function pickRoot(from, signal, ui) {
 }
 
 /** The places a first start offers. */
-export const defaultPlaces = () => ({ dataDir: join(homedir(), '.ds-bot'), workspace: join(homedir(), 'DS Bot') })
+export const defaultPlaces = (home = homedir()) => ({ dataDir: join(home, '.momo-bot'), workspace: join(home, 'MoMo bot') })
 
 /** The Bot team in a data folder, if it has one. */
 export function teamIn(dataDir) {
@@ -128,15 +129,22 @@ function readSaved(file) {
  * when it kept none yet.
  * @returns {{ dataDir: string, workspace?: string, freeAtStart?: number, offer?: NonNullable<ReturnType<typeof findTeam>> }}
  */
-export function chooseLocations() {
+export function chooseLocations({ home } = {}) {
   if (process.env.DS_BOT_HOME) return { dataDir: process.env.DS_BOT_HOME, workspace: process.env.DS_BOT_WORKSPACE || undefined }
   const file = locationsFile()
   if (existsSync(file)) {
     const saved = JSON.parse(readFileSync(file, 'utf8'))
     return { dataDir: saved.dataDir, workspace: saved.workspace, freeAtStart: roomOf(saved.freeAtStart) }
   }
-  const { dataDir, workspace } = defaultPlaces()
-  const offer = offerOf(dataDir)
+  const { dataDir, workspace } = defaultPlaces(home)
+  // Resetting only MoMo's shell must not switch a retained team back to the old product.
+  const team = teamIn(dataDir)
+  const previous = team !== undefined || process.env.DS_BOT_SHELL_DATA ? undefined : legacyLocations(app.getPath('appData'))
+  if (previous !== undefined) {
+    saveLocations(previous)
+    return previous
+  }
+  const offer = team === undefined ? offerOf(dataDir) : undefined
   if (offer !== undefined) return { dataDir, workspace, offer }
   // There is nothing to copy, so the first run ends with the chosen places.
   saveLocations({ dataDir, workspace })

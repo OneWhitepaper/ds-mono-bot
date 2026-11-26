@@ -1,4 +1,4 @@
-# DS Bot UI 设计标准
+# MoMo bot UI 设计标准
 
 适用于 `ds-bot/src/client/` 中的全部界面（基于 `v0.3.10` 实现整理并作为活标准维护）。
 

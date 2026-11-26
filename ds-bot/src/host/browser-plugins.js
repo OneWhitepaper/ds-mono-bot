@@ -1,6 +1,6 @@
 // The whole team uses one active browser plugin in the `browser` slot.
 // Built-in backends (`readonly`, `refs`, `script`, `task`) and third-party providers
-// all mount through DS Bot's unified plugin runtime, with per-Bot isolated profiles,
+// all mount through MoMo bot's unified plugin runtime, with per-Bot isolated profiles,
 // desktop CDP pane integration, write-action pre-grants, and handoff cards.
 import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -235,7 +235,7 @@ export function install(rt) {
   }
 
   // Provide the browser slot host context so third-party `defineBrowserProvider` plugins
-  // can reuse DS Bot's per-Bot profiles, desktop CDP pane, grants, and handoff cards.
+  // can reuse MoMo bot's per-Bot profiles, desktop CDP pane, grants, and handoff cards.
   rt.plugins?.registerSlotContext?.('browser', (_rt, _desc, host) => ({
     profileRoot,
     profileDir: botId => join(profileRoot, String(botId)),

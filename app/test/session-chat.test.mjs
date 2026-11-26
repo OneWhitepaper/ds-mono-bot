@@ -838,7 +838,7 @@ test('createTeam wires heldCards store so WidgetDock noteHeldCard updates cleanl
   assert.equal(typeof team.actions.stageImage, 'function')
 })
 
-test('SessionTranscript routes DS Bot tools (including inside PTC run_code) via ToolCell and loads user image thumbnails', async () => {
+test('SessionTranscript routes MoMo bot tools (including inside PTC run_code) via ToolCell and loads user image thumbnails', async () => {
   const imageCalls = []
   sandbox.__testCall = async (endpoint, payload) => {
     if (endpoint === 'image') {
@@ -1104,8 +1104,8 @@ test('createTeam populates useUpdate from host update-check and dsBotApp.updates
         latest: body?.fresh ? '0.3.11' : null,
         available: Boolean(body?.fresh),
         source: 'app',
-        repoUrl: 'https://github.com/Fei2411/DS-Bot',
-        notesUrl: 'https://github.com/Fei2411/DS-Bot/releases',
+        repoUrl: 'https://github.com/OneWhitepaper/ds-mono-bot',
+        notesUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases',
         phase: 'idle',
         dsh: { current: '0.2.2-rc.1', phase: 'idle', available: false },
       }
@@ -1121,8 +1121,8 @@ test('createTeam populates useUpdate from host update-check and dsBotApp.updates
     const Probe = () => react.createElement('div', { update: team.hooks.useUpdate(s => s) })
     const probe = mount(Probe, {})
     let snap = plain(probe.render().props.update)
-    assert.equal(snap.current, '0.3.10', 'About page receives live DS Bot version from host update-check')
-    assert.equal(snap.repoUrl, 'https://github.com/Fei2411/DS-Bot')
+    assert.equal(snap.current, '0.3.10', 'About page receives live MoMo bot version from host update-check')
+    assert.equal(snap.repoUrl, 'https://github.com/OneWhitepaper/ds-mono-bot')
     assert.equal(snap.dsh?.current, '0.2.2-rc.1')
     assert.deepEqual(snap.ownApp, { phase: 'current', version: '0.3.10' })
 
@@ -1282,25 +1282,25 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
   try {
     const tree = classicInst.render()
     assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 0, 'classic DSH transcript omits iMessage date separators')
-    assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 0, 'classic DSH user prompt does not render DS Bot bubble')
+    assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 0, 'classic DSH user prompt does not render MoMo bot bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble').length, 1, 'classic DSH user prompt renders soft-tinted DSH bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-actions').length, 1, 'classic DSH user prompt provides hover action bar')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst').length, 1, 'classic DSH assistant reply renders unboxed editorial container')
     assert.equal(all(tree, n => n.type === 'markdown').length, 1, 'classic DSH assistant reply renders MarkdownText directly without Bot Bubbles')
-    assert.equal(all(tree, n => n.type === 'bubbles').length, 0, 'classic DSH assistant reply does not wrap prose in DS Bot Bubbles')
+    assert.equal(all(tree, n => n.type === 'bubbles').length, 0, 'classic DSH assistant reply does not wrap prose in MoMo bot Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst-actions').length, 1, 'classic DSH assistant reply renders subtle tail action bar')
     assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 1, 'classic DSH assistant timestamp is hover-scoped')
   } finally {
     classicInst.unmount()
   }
 
-  // Bot DM mode (classic: false): preserves iMessage date separator, DS Bot user bubble, and Bubbles.
+  // Bot DM mode (classic: false): preserves iMessage date separator, MoMo bot user bubble, and Bubbles.
   const botInst = mount(SessionTranscript, { ...baseProps, classic: false })
   try {
     const tree = botInst.render()
     assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 1, 'Bot DM keeps time separator')
-    assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 1, 'Bot DM keeps DS Bot user bubble')
-    assert.equal(all(tree, n => n.type === 'bubbles').length, 1, 'Bot DM keeps DS Bot assistant Bubbles')
+    assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 1, 'Bot DM keeps MoMo bot user bubble')
+    assert.equal(all(tree, n => n.type === 'bubbles').length, 1, 'Bot DM keeps MoMo bot assistant Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst').length, 0)
   } finally {
     botInst.unmount()

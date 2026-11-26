@@ -43,10 +43,10 @@ function minutesLeft(until) {
   return Math.max(0, Math.ceil((until - Date.now()) / 60_000))
 }
 
-// The phone app ships with each DS Bot release, as the release's Android APK.
-const APP_DOWNLOAD = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+// The phone app ships with each MoMo bot release, as the release's Android APK.
+const APP_DOWNLOAD = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/latest'
 
-// Settings → Connect → Phone: the DS Bot phone app reaches this computer through a Relay Server.
+// Settings → Connect → Phone: the MoMo bot phone app reaches this computer through a Relay Server.
 export function PhonePage({ roster, actions, Section, Row }) {
   const phone = roster.phone ?? OFF
   const [server, setServer] = useState(phone.server)
@@ -142,14 +142,14 @@ export function PhonePage({ roster, actions, Section, Row }) {
       h(Row, { label: t('Server'), hint: serverHost(phone.server), tour: 'phone-server' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setEditingServer(open => !open) }, editingServer ? t('Hide') : t('Edit'))),
       editingServer ? h('div', { className: 'bt-set-row bt-phone-server' },
-        h('input', { className: 'bt-input', value: server, placeholder: 'wss://relay.dsbot.app/v1/link', spellCheck: false, 'aria-label': t('Server'), onChange: event => setServer(event.target.value), onKeyDown: event => { if (event.key === 'Enter') saveServer() } }),
+        h('input', { className: 'bt-input', value: server, placeholder: 'wss://relay.example.com/v1/link', spellCheck: false, 'aria-label': t('Server'), onChange: event => setServer(event.target.value), onKeyDown: event => { if (event.key === 'Enter') saveServer() } }),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || server.trim() === phone.server, onClick: saveServer }, t('Save'))) : null),
     error ? h('div', { className: 'bt-connector-error bt-phone-error', role: 'alert' }, error) : null,
     h(Section, { title: t('Pair a phone'), tour: 'phone-pair' }, phone.pairing
       ? h('div', { className: 'bt-phone-pair' },
         h(QrCode, { text: phone.pairing.uri }),
         h('div', { className: 'bt-phone-pair-copy' },
-          h('span', null, t('Scan this code with the DS Bot app on your phone.')),
+          h('span', null, t('Scan this code with the MoMo bot app on your phone.')),
           h('span', { className: 'bt-set-hint' }, t('The code works once. It stops working in {count} min.', { count: minutesLeft(phone.pairing.expiresAt) })),
           browserUrl !== null
             ? h('div', { className: 'bt-phone-pair-actions' },

@@ -59,7 +59,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     return () => clearTimeout(timer)
   }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, shown === null])
   const pane = shown ?? kept
-  // The settings shell draws the dialog while DS Bot holds the seat.
+  // The settings shell draws the dialog while MoMo bot holds the seat.
   const shellHeld = useReadSettingsShellHeld(value => value)
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS)
   // The memory dialog shows a Bot's memory or a group chat's.

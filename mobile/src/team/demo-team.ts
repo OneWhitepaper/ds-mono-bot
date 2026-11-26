@@ -128,7 +128,7 @@ export function demoData(): DemoData {
     'const page = await call(\'chat\', { botId, cursor: { part: index, beforeSeq }, steps: true })',
     '```',
     '',
-    'Worth a read: the [design notes](https://dsbot.app).',
+    'Worth a read: the [design notes](https://github.com/OneWhitepaper/ds-mono-bot).',
     '',
     '| Screen | Variant A | Variant B | Variant C | Variant D |',
     '|---|---|---|---|---|',

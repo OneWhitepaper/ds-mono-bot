@@ -1,4 +1,5 @@
 import 'react-native-gesture-handler'
+import { isPairingDeepLink } from './src/team/pair-input.ts'
 import { StatusBar } from 'expo-status-bar'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Linking, Platform, Text, useColorScheme, View } from 'react-native'
@@ -123,7 +124,7 @@ function Boot({ lang }: { lang?: string }) {
     const stopUpdater = startAppUpdateMonitor()
     const applyDeepLink = async (url?: string | null) => {
       if (!url) return false
-      if (url.startsWith('dsbot://pair')) {
+      if (isPairingDeepLink(url)) {
         if (active) { setOffer(url); setAdding(true) }
         return true
       }

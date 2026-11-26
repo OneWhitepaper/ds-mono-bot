@@ -16,7 +16,7 @@ const LOG_MAX_BYTES = 1 << 20
 const STACK_LINES = 8
 const TEXT_MAX = 2000
 export const REPORT_ENTRIES = 20
-export const DS_BOT_REPO = 'Fei-Craft/DS-Bot'
+export const DS_BOT_REPO = 'OneWhitepaper/ds-mono-bot'
 export const ISSUES_URL = `https://github.com/${DS_BOT_REPO}/issues/new`
 
 const quote = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -67,7 +67,7 @@ export function reportMarkdown({ facts, client = {}, entries = [], clientEntries
   const lines = [
     '| | |',
     '|---|---|',
-    row('DS Bot', facts.botVersion),
+    row('MoMo bot', facts.botVersion),
     row('DSH', facts.dshVersion),
     row('Surface', client.surface),
     row('OS', facts.os),
@@ -269,7 +269,7 @@ export function install(rt) {
 
   const issueFacts = () => {
     const { botVersion, dshVersion, os } = facts()
-    return [botVersion && `DS Bot: ${botVersion}`, dshVersion && `DSH: ${dshVersion}`, `OS: ${os}`].filter(Boolean).join('\n')
+    return [botVersion && `MoMo bot: ${botVersion}`, dshVersion && `DSH: ${dshVersion}`, `OS: ${os}`].filter(Boolean).join('\n')
   }
   Object.assign(rt, { warn, noteFailure: note, diagnostics: { report, logText, clear, entries, issueFacts } })
 }

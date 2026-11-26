@@ -107,7 +107,7 @@ function defaultShell() {
 
 // Explicit env layer for `ctx.subprocess.spawnTerminal`: lets DSH's `scrubbedParentEnv()`
 // strip credentials and forward proxy settings, then adds `undefined` tombstones for
-// DS Bot / Electron / agent harness prefixes that `scrubbedParentEnv()` does not strip.
+// MoMo bot / Electron / agent harness prefixes that `scrubbedParentEnv()` does not strip.
 function ptyEnvOverrides() {
   const overrides = { COLORTERM: 'truecolor' }
   for (const key of Object.keys(process.env)) {

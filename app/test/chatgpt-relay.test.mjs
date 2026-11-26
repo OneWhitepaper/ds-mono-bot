@@ -76,7 +76,7 @@ test('relay applies preview restrictions, moves only system messages and namespa
   assert.equal(response.status, 200)
   assert.equal(await response.text(), 'data: synthetic-event\n\ndata: [DONE]\n\n')
   assert.equal(f.requests[0].headers.authorization, 'Bearer synthetic-access')
-  assert.deepEqual(f.requests[0].body, { store: false, stream: true, model: 'model-z', instructions: 'existing\n\nsystem one\n\nsystem two', tools: [{ type: 'namespace', name: 'ds_bot', description: 'DS Bot tools.', tools }], input: [developer] })
+  assert.deepEqual(f.requests[0].body, { store: false, stream: true, model: 'model-z', instructions: 'existing\n\nsystem one\n\nsystem two', tools: [{ type: 'namespace', name: 'ds_bot', description: 'MoMo bot tools.', tools }], input: [developer] })
   await (await f.post({ input: 'hello' })).text()
   assert.deepEqual(f.requests[1].body.input, [{ role: 'user', content: 'hello' }])
 })
@@ -85,7 +85,7 @@ test('relay applies preview restrictions, moves only system messages and namespa
 // Call/output fields: https://developers.openai.com/api/reference/resources/responses/methods/create
 const functionTool = { type: 'function', name: 'get_weather', description: 'Look up weather.', parameters: { type: 'object', properties: { location: { type: 'string' } }, required: ['location'], additionalProperties: false }, strict: true }
 const customTool = { type: 'custom', name: 'run_query', format: { type: 'text' } }
-const namespace = tools => ({ type: 'namespace', name: 'ds_bot', description: 'DS Bot tools.', tools })
+const namespace = tools => ({ type: 'namespace', name: 'ds_bot', description: 'MoMo bot tools.', tools })
 
 test('namespace conversion preserves schemas, hosted tools, existing namespaces and call/output correlation', () => {
   const call = { type: 'function_call', id: 'fc_weather', call_id: 'call_weather', name: 'get_weather', arguments: '{"location":"Paris"}' }

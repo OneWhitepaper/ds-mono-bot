@@ -159,14 +159,14 @@ test('the return button says where it goes, and a click goes back to the Bot sur
   const text = node => (typeof node === 'string' ? node : [node?.props?.children].flat().filter(Boolean).map(text).join(''))
   const modes = []
   const wide = mount(BotReturn)({ ...returnProps('agent', TEAM), actions: { setSurface: mode => modes.push(mode) } })
-  assert.equal(wide.props['aria-label'], 'Back to DS Bot')
-  assert.equal(text(wide), 'Back to DS Bot')
+  assert.equal(wide.props['aria-label'], 'Back to MoMo bot')
+  assert.equal(text(wide), 'Back to MoMo bot')
   wide.props.onClick()
   assert.deepEqual(modes, ['bot'])
   // The narrow footer keeps the whale alone; the name stays in the label and tooltip.
   const narrow = mount(BotReturn)({ ...returnProps('agent', TEAM), wide: false })
-  assert.equal(narrow.props['aria-label'], 'Back to DS Bot')
-  assert.equal(narrow.props.title, 'Back to DS Bot')
+  assert.equal(narrow.props['aria-label'], 'Back to MoMo bot')
+  assert.equal(narrow.props.title, 'Back to MoMo bot')
   assert.equal(text(narrow), '')
 })
 

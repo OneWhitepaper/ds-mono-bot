@@ -1,6 +1,6 @@
 # Install and first run
 
-DS Bot is a persistent Bot team built on DeepSeek Harness (DSH). The desktop app includes a pinned DSH. The plugin uses the DSH installation where it is enabled. Teams, chats and memory are stored on the computer hosting DS Bot.
+MoMo bot is a persistent Bot team built on DeepSeek Harness (DSH). The desktop app includes a pinned DSH. The plugin uses the DSH installation where it is enabled. Teams, chats and memory are stored on the computer hosting MoMo bot.
 
 ## User steps
 

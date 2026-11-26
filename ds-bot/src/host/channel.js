@@ -52,7 +52,7 @@ const LANGUAGES = {
 const RUN_STATS = ['sessionStats', 'tokenUsage', 'contextPressure']
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
-// Programming and file system errors are DS Bot's own faults, logged with their stack;
+// Programming and file system errors are MoMo bot's own faults, logged with their stack;
 // any other error is a refusal whose message is meant for the user.
 const isInternal = error => error instanceof TypeError || error instanceof ReferenceError || error instanceof RangeError
   || error instanceof SyntaxError || (typeof error?.code === 'string' && /^E[A-Z_]+$/.test(error.code))
@@ -906,14 +906,14 @@ export function install(rt) {
         case 'stage-image': {
           const mediaType = String(body.mediaType ?? '')
           const data = typeof body.data === 'string' ? body.data : ''
-          if (!STAGED_TYPES.has(mediaType)) return fail('This is not a photo DS Bot can send', 'bot/invalid')
+          if (!STAGED_TYPES.has(mediaType)) return fail('This is not a photo MoMo bot can send', 'bot/invalid')
           const hostImageMax = ctx.get?.('attachments')?.imageLimits?.maxImageBytes
           const maxBytes = Number.isFinite(hostImageMax) && hostImageMax > 0
             ? Math.min(hostImageMax, STAGED_FILE_MAX)
             : STAGED_FILE_MAX
           const decoded = decodeCanonicalBase64(data, maxBytes, { allowEmpty: false })
           if (decoded.tooLarge) return fail('This file is too large to send (max 16 MB)', 'bot/refused')
-          if (decoded.invalid) return fail('This is not a photo DS Bot can send', 'bot/invalid')
+          if (decoded.invalid) return fail('This is not a photo MoMo bot can send', 'bot/invalid')
           const name = body.name === undefined ? '' : sanitizeFileName(body.name)
           const now = Date.now()
           const byteLength = data.length
@@ -931,11 +931,11 @@ export function install(rt) {
           const name = sanitizeFileName(body.name)
           const data = typeof body.data === 'string' ? body.data : null
           if (name === '' || data === null) {
-            return fail('This is not a file DS Bot can send', 'bot/invalid')
+            return fail('This is not a file MoMo bot can send', 'bot/invalid')
           }
           const decoded = decodeCanonicalBase64(data, STAGED_FILE_MAX, { allowEmpty: true })
           if (decoded.tooLarge) return fail('This file is too large to send (max 16 MB)', 'bot/refused')
-          if (decoded.invalid) return fail('This is not a file DS Bot can send', 'bot/invalid')
+          if (decoded.invalid) return fail('This is not a file MoMo bot can send', 'bot/invalid')
           const now = Date.now()
           pruneStaged(stagedFiles, decoded.bytes.length, now)
           const id = randomUUID()

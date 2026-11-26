@@ -7,6 +7,7 @@ import { createRuntime } from '../index.js'
 import { normalizeView, VIEW_BYTE_LIMIT, viewBytes } from 'deep-view/core'
 import { goalProvider, unpackedPath } from '../src/host/goal-skills.js'
 import { replyText } from '../src/host/parts.js'
+import { ISSUES_URL } from '../src/host/diagnostics.js'
 import { fakeContext } from './fake-ctx.js'
 
 let rt
@@ -103,7 +104,7 @@ test('the bundled report skill can be invoked by the model and by the user with 
   assert.match(item.description, /Never open the approval card before the user agrees/i)
   const full = await provider.get(item)
   assert.match(full.content, /prepare_ds_bot_issue.*show_view/)
-  assert.match(full.content, /Fei-Craft\/DS-Bot/)
+  assert.match(full.content, /OneWhitepaper\/ds-mono-bot/)
   const suffix = join('node_modules', 'ds-bot', 'src', 'host', 'skills', 'report-ds-bot-issue')
   assert.equal(unpackedPath(join('opt', 'app.asar', suffix)), join('opt', 'app.asar.unpacked', suffix))
   assert.equal(unpackedPath(join('opt', suffix)), join('opt', suffix))
@@ -117,10 +118,10 @@ test('only the matching affirmative view reply publishes the redacted issue show
   rt.redactSecrets = value => value.replaceAll(savedSecret, '[hidden]')
   rt.publishDsBotIssue = async (botId, draft) => {
     writes.push({ botId, ...draft })
-    return 'https://github.com/Fei-Craft/DS-Bot/issues/42'
+    return 'https://github.com/OneWhitepaper/ds-mono-bot/issues/42'
   }
   const draft = await prepareIssue({ what: `Error in ${homedir()}/a with ${savedSecret}` })
-  assert.match(draft.view.children[0].text, /Fei-Craft\/DS-Bot/)
+  assert.match(draft.view.children[0].text, /OneWhitepaper\/ds-mono-bot/)
   const action = draft.view.children.at(-1).id
   const tampered = await show('writer-now', { ...draft, title: 'Not the approved title' })
   assert.match(tampered.text, /draft changed or expired/)
@@ -135,18 +136,18 @@ test('only the matching affirmative view reply publishes the redacted issue show
   assert.equal((await call('view-reply', { ...reply, values: { confirmed: 'yes' } })).ok, false)
   const answers = await Promise.all([call('view-reply', reply), call('view-reply', reply)])
   assert.equal(answers.filter(result => result.ok).length, 1)
-  assert.deepEqual(answers.find(result => result.ok).value, { issueReportResult: 'Issue published: https://github.com/Fei-Craft/DS-Bot/issues/42' })
+  assert.deepEqual(answers.find(result => result.ok).value, { issueReportResult: 'Issue published: https://github.com/OneWhitepaper/ds-mono-bot/issues/42' })
   assert.equal(writes.length, 1)
   const [{ botId, title, body }] = writes
   assert.equal(botId, 'writer')
   assert.equal(title, draft.title)
   assert.equal(pending.view.children[1].text, `\`\`\`\n${body}\n\`\`\``)
   assert.match(body, /Error in ~\/a with \[hidden\]/)
-  assert.match(body, /### Diagnostics\n\nDS Bot: .+\n[\s\S]*OS: /)
+  assert.match(body, /### Diagnostics\n\nMoMo bot: .+\n[\s\S]*OS: /)
   assert.ok(!JSON.stringify(draft).includes(savedSecret))
   const followup = sent.at(-1).message.content[0].text
   assert.equal(JSON.parse(followup).answers[0].values.confirmed, true)
-  assert.match(replyText(followup), /Issue published: https:\/\/github\.com\/Fei-Craft\/DS-Bot\/issues\/42$/)
+  assert.match(replyText(followup), /Issue published: https:\/\/github\.com\/OneWhitepaper\/ds-mono-bot\/issues\/42$/)
 })
 
 test('cancel, dismiss, a typed yes, and a plain confirmation card never publish an issue', async (t) => {
@@ -188,12 +189,12 @@ test('an unconnected report returns a capped prefilled link, and a failed follow
   const link = fallback.value.issueReportResult.match(/https:\/\/\S+/)[0]
   assert.ok(link.length <= 4000)
   const url = new URL(link)
-  assert.equal(url.origin + url.pathname, 'https://github.com/Fei-Craft/DS-Bot/issues/new')
+  assert.equal(url.origin + url.pathname, 'https://github.com/OneWhitepaper/ds-mono-bot/issues/new')
   assert.equal(url.searchParams.get('template'), 'bug.yml')
   assert.equal(url.searchParams.get('title'), args.title)
   assert.match(url.searchParams.get('what'), /^(?:故障😀)+故?障?…$/)
   assert.equal(url.searchParams.get('steps'), '1. Open chat.\n2. Reload.')
-  assert.match(url.searchParams.get('diagnostics'), /^DS Bot: .+\n[\s\S]*OS: /)
+  assert.match(url.searchParams.get('diagnostics'), /^MoMo bot: .+\n[\s\S]*OS: /)
   assert.equal(url.searchParams.has('body'), false)
   assert.equal(url.searchParams.has('clean'), false)
 
@@ -203,7 +204,7 @@ test('an unconnected report returns a capped prefilled link, and a failed follow
   assert.match(uncertain.value.issueReportResult, /Check existing issues before submitting manually: https:\/\//)
 
   let writes = 0
-  rt.publishDsBotIssue = async () => { writes += 1; return 'https://github.com/Fei-Craft/DS-Bot/issues/42' }
+  rt.publishDsBotIssue = async () => { writes += 1; return 'https://github.com/OneWhitepaper/ds-mono-bot/issues/42' }
   await show('writer-now', await prepareIssue())
   const reply = await open()
   failFlush(new Error('could not flush'))
@@ -216,8 +217,19 @@ test('the capped fallback keeps a complete field when dropping its ellipsis make
   const { call, show, team, stop } = await start()
   t.after(stop)
   rt.diagnostics.issueFacts = () => 'OS: mocked'
-  const steps = 'x'.repeat(443) + 'turn automatic refresh off.'
-  const args = await prepareIssue({ what: '故'.repeat(365) + 'x'.repeat(405), steps })
+  const title = 'Chat history disappears'
+  const prefix = '故'.repeat(365)
+  const what = prefix + 'x'.repeat(405)
+  const linkFor = (what, steps) => `${ISSUES_URL}?${new URLSearchParams({ template: 'bug.yml', title, what, steps, diagnostics: 'OS: mocked' })}`
+  const fixedLength = linkFor('', '').length
+  const markerLength = encodeURIComponent('…').length
+  const boundary = Math.floor((4000 - fixedLength - encodeURIComponent(prefix).length + prefix.length - markerLength) / 2)
+  const suffix = 'turn automatic refresh off.'
+  const steps = 'x'.repeat(boundary - suffix.length) + suffix
+  const cappedWhat = prefix + 'x'.repeat(boundary - prefix.length) + '…'
+  assert.ok(linkFor(cappedWhat, steps).length <= 4000)
+  assert.ok(linkFor(cappedWhat.slice(0, -2) + '…', steps.slice(0, -1) + '…').length > 4000)
+  const args = await prepareIssue({ title, what, steps })
   assert.equal((await show('writer-now', args)).concluded, true)
   const { id, view } = (await team()).views['writer-now']
   const reply = await call('view-reply', {

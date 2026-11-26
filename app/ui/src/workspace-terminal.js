@@ -1,6 +1,6 @@
 // Interactive direct-input workspace terminal for the desktop right panel.
 // Mounts a persistent @xterm/xterm + @xterm/addon-fit instance per terminal tab,
-// streams live PTY chunks over local `api/bot/feed`, syncs dynamic DS Bot themes,
+// streams live PTY chunks over local `api/bot/feed`, syncs dynamic MoMo bot themes,
 // and talks to ds-bot host `terminal-*` endpoints.
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
@@ -205,7 +205,7 @@ const isMacPlatform = () => (typeof navigator !== 'undefined'
   && /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? ''))
 
 /**
- * Resolves concrete RGB/hex colors from DS Bot's CSS custom properties for xterm.js.
+ * Resolves concrete RGB/hex colors from MoMo bot's CSS custom properties for xterm.js.
  * Uses a single temporary hidden probe element so `var(...)` and `color-mix(...)` tokens
  * evaluate accurately in Light, Dark, and custom Accent themes.
  */
@@ -232,7 +232,7 @@ export function readXtermTheme() {
     const background = resolve('var(--bt-sidebar)', dark ? '#181818' : '#f7f7f7')
     const foreground = resolve('var(--bt-ink)', dark ? '#f0f0f0' : '#141414')
     const muted = resolve('var(--bt-ink-3)', dark ? '#737373' : '#71717a')
-    const accent = resolve('var(--bt-accent)', '#4d6bfe')
+    const accent = resolve('var(--bt-accent)', '#7162ed')
     const danger = resolve('var(--bt-danger)', dark ? '#ff6b72' : '#e02135')
     const green = resolve(dark ? 'var(--bt-green)' : 'color-mix(in srgb, var(--bt-green) 80%, var(--bt-ink))', dark ? '#00c972' : '#15803d')
     const brightGreen = resolve('var(--bt-green)', '#00c972')
@@ -602,7 +602,7 @@ export function WorkspaceTerminal({ sessionId, feed, readOnly = false, autoOpenN
     return () => { mountedRef.current = false }
   }, [])
 
-  // Keep every live xterm instance synced with DS Bot's theme, dark mode, accent, and code font.
+  // Keep every live xterm instance synced with MoMo bot's theme, dark mode, accent, and code font.
   useEffect(() => {
     if (typeof MutationObserver !== 'function' || typeof document === 'undefined') return undefined
     let raf = 0

@@ -108,7 +108,7 @@ export function previewRequest(body) {
     next.tools = body.tools.filter(tool => !localTool(tool))
     if (tools.length) {
       const existing = next.tools.findIndex(tool => tool?.type === 'namespace' && tool.name === TOOL_NAMESPACE)
-      if (existing < 0) next.tools.push({ type: 'namespace', name: TOOL_NAMESPACE, description: 'DS Bot tools.', tools })
+      if (existing < 0) next.tools.push({ type: 'namespace', name: TOOL_NAMESPACE, description: 'MoMo bot tools.', tools })
       else {
         const namespace = next.tools[existing]
         if (!Array.isArray(namespace.tools)) throw invalid()
@@ -132,7 +132,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
     res.writeHead(status, { 'content-type': 'application/json' })
     res.end(JSON.stringify(body))
   }
-  const localError = (res, status, code, message = 'ChatGPT is currently unavailable. Check the ChatGPT connection in DS Bot.') => json(res, status, { error: { code, message } })
+  const localError = (res, status, code, message = 'ChatGPT is currently unavailable. Check the ChatGPT connection in MoMo bot.') => json(res, status, { error: { code, message } })
   const server = createServer((req, res) => {
     const controller = new AbortController()
     active.add(controller)

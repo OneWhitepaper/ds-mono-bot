@@ -552,7 +552,7 @@ test('BrowserView enters safari-permission, clears stale rows while refreshing m
   inst.unmount()
 })
 
-test('PreviewCard toggles session persistence via DS Bot switch and passes persistSession to onApply', () => {
+test('PreviewCard toggles session persistence via MoMo bot switch and passes persistSession to onApply', () => {
   const h = createHarness()
   const { PreviewCard } = h.exports
   const applied = []

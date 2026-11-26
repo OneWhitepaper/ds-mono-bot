@@ -62,7 +62,7 @@ const DEDICATED_NAMESPACES = new Set([
   'ui-chat',
 ])
 
-// DS Bot bans DSH subagent/delegation tools (see ds-bot/src/host/tools.js); never surface their config or bundles.
+// MoMo bot bans DSH subagent/delegation tools (see ds-bot/src/host/tools.js); never surface their config or bundles.
 const BANNED_NAMESPACES = new Set([
   'subagent',
   'subagent-model-selection-settings',
@@ -643,7 +643,7 @@ function shortBundleName(name) {
 function bundleDisplayMeta(bundle, lang) {
   if (isCoreDsBotEntry(bundle)) {
     return {
-      title: 'DS Bot',
+      title: 'MoMo bot',
       description: t('Multi-Bot team chat, scheduled tasks, and group collaboration.'),
     }
   }

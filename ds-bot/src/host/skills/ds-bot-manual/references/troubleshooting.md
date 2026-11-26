@@ -10,7 +10,7 @@ If **Capabilities** says **Needs approval**, the user must **Allow** the local c
 
 ## Web search fails everywhere
 
-The known error is: configured web provider "auto" is not registered (WEB_PROVIDER_CONFIGURED_MISSING). This can happen after disabling web-search-auto while the profile still selects auto. DS Bot selects auto for the profile, not only Bot chats. Re-enable that provider or have the user configure another registered search provider while preserving the fetch provider. Follow docs/known-issues.md for the exact profile patch procedure. Do not guess search URLs or present remembered pages as live results.
+The known error is: configured web provider "auto" is not registered (WEB_PROVIDER_CONFIGURED_MISSING). This can happen after disabling web-search-auto while the profile still selects auto. MoMo bot selects auto for the profile, not only Bot chats. Re-enable that provider or have the user configure another registered search provider while preserving the fetch provider. Follow docs/known-issues.md for the exact profile patch procedure. Do not guess search URLs or present remembered pages as live results.
 
 ## Missing plugin name at startup
 
@@ -18,7 +18,7 @@ The error Plugin at plugins[] is missing name can mean the profile has a stale r
 
 ## Old Linux native libraries
 
-An error such as GLIBC_2.27 not found while loading libghostty-vt.so comes from DSH's native libraries on an old distribution. DS Bot cannot rebuild or replace those internals. The known-issues guide recommends the Docker image with a newer userspace. Very old host kernels and Docker versions can still be incompatible; that combination is not guaranteed tested.
+An error such as GLIBC_2.27 not found while loading libghostty-vt.so comes from DSH's native libraries on an old distribution. MoMo bot cannot rebuild or replace those internals. The known-issues guide recommends the Docker image with a newer userspace. Very old host kernels and Docker versions can still be incompatible; that combination is not guaranteed tested.
 
 ## Browser, remote access and history
 
@@ -28,6 +28,6 @@ An error such as GLIBC_2.27 not found while loading libghostty-vt.so comes from 
 - An old fact outside active context is not necessarily lost. Call `read_own_chat`, `read_group_chat` or `bot_recall` as appropriate.
 - Approval denial is not a transient failure. Do not retry through a different tool.
 
-Use the bundled **report-ds-bot-issue** skill to prepare a DS Bot bug report and ask for approval before publishing. Include the redacted error, reproduction steps and host/version. Separate what you observed from what you suspect. Never patch DSH or promise an unverified workaround.
+Use the bundled **report-ds-bot-issue** skill to prepare a MoMo bot bug report and ask for approval before publishing. Include the redacted error, reproduction steps and host/version. Separate what you observed from what you suspect. Never patch DSH or promise an unverified workaround.
 
 Sources: docs/known-issues.md; README.md (Web search, Browser remote, Local agents); src/host/prompt.js; src/client/settings.js, capability-settings.js, browser-settings.js.

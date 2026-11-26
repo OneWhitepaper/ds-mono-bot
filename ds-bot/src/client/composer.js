@@ -239,7 +239,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   }, [quote?.token])
   if (sessionId === undefined) return null
   // With DSH Web's Voice Input UI plugin on, its own microphone sits in this composer.
-  // DS Bot's own desktop window provides no separate DSH UI mic, so it keeps this button
+  // MoMo bot's own desktop window provides no separate DSH UI mic, so it keeps this button
   // and routes dictation straight through the host speech controller.
   const pluginMic = typeof actions.hasPluginMic === 'function' ? actions.hasPluginMic() : actions.speech() !== undefined
   const listening = dictation.listening || hostListening
@@ -282,7 +282,7 @@ export function menuIcons(roster) {
 
 // The composer's "+" in a Bot's chat or a group chat: add files, reference another
 // chat, or set a scheduled task for this chat. It stands in for the shell's command
-// menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
+// menu, whose plan, permission, model and compact rows reach past what MoMo bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
 export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, actions }) {

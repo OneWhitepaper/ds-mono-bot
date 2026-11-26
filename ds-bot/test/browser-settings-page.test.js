@@ -148,7 +148,7 @@ test('the Browser page shows the active Browser plugin row with Switch and omits
   assert.doesNotMatch(text, /browserPlugin/)
   assert.doesNotMatch(text, /DSH profile/)
   assert.doesNotMatch(text, /A Bot can read the page you have open/)
-  assert.doesNotMatch(text, /restart DS Bot/)
+  assert.doesNotMatch(text, /restart MoMo bot/)
   assert.doesNotMatch(text, /Import cookies/)
 
   const findBtn = (node, label) => {

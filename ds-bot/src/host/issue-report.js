@@ -50,18 +50,18 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'prepare_ds_bot_issue',
-    description: 'Prepare a public DS Bot bug report after the user agrees to file one for a DS Bot defect. Read the report-ds-bot-issue skill first. This does not publish anything.',
+    description: 'Prepare a public MoMo bot bug report after the user agrees to file one for a MoMo bot defect. Read the report-ds-bot-issue skill first. This does not publish anything.',
     parameters: {
       title: { type: 'string', required: true, description: 'A short issue title (up to 120 characters)' },
       what: { type: 'string', required: true, description: 'What happened, the expected result, and any relevant redacted error' },
       steps: { type: 'string', required: true, description: 'Steps to reproduce, without private data' },
-      diagnostics: { type: 'string', description: 'Relevant, redacted details known to the user; DS Bot version and OS are added automatically' },
+      diagnostics: { type: 'string', description: 'Relevant, redacted details known to the user; MoMo bot version and OS are added automatically' },
     },
     output,
     async execute(args, exec) {
       await rt.load()
       const sessionId = exec.agent?.id
-      if (!inOwnChat(sessionId)) return 'Prepare a DS Bot report in your own chat so the user can review it there.'
+      if (!inOwnChat(sessionId)) return 'Prepare a MoMo bot report in your own chat so the user can review it there.'
       await rt.loadSecrets()
       const clean = value => {
         let text = cleanText(value, { redact: rt.redactSecrets })

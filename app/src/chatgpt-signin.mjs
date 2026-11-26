@@ -180,7 +180,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
         let used = false
         server = createServer((req, res) => {
           const respond = statusCode => { res.writeHead(statusCode, { 'content-type': 'text/plain', 'cache-control': 'no-store',
-            'content-security-policy': "default-src 'none'", 'referrer-policy': 'no-referrer' }); res.end('Return to DS Bot to continue.') }
+            'content-security-policy': "default-src 'none'", 'referrer-policy': 'no-referrer' }); res.end('Return to MoMo bot to continue.') }
           if (req.method !== 'GET' || req.headers.host !== `127.0.0.1:${server.address()?.port}`
             || !req.url.startsWith('/auth/callback?')) { respond(400); return }
           const url = new URL(req.url, 'http://127.0.0.1')
@@ -199,7 +199,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
         const params = { response_type: 'code', client_id: record.clientId ?? 'dynamic_agent_client', scope: SCOPES,
           resource: RESOURCE, redirect_uri: redirectUri, state: stateValue, nonce,
           code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), ext_agent_host_id: record.hostId }
-        if (!record.clientId) params.agent_name_hint = 'DS Bot'
+        if (!record.clientId) params.agent_name_hint = 'MoMo bot'
         else {
           if (record.tokens?.idToken) params.id_token_hint = record.tokens.idToken
           if (record.account?.email) params.login_hint = record.account.email

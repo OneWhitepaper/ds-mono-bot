@@ -100,7 +100,7 @@ export function formatEntry(text, meta = {}) {
 
 const KNOWN_META_KEYS = new Set(['id', 'source', 'by', 'added', 'until', 'pinned', 'merged'])
 
-// One line, without a bullet or DS Bot metadata of its own: the tool adds those.
+// One line, without a bullet or MoMo bot metadata of its own: the tool adds those.
 // Arbitrary bracketed suffixes (e.g. "[timeout: 30]") stay untouched.
 export function cleanEntry(raw) {
   const line = String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/^(?:[-*•]\s+)+/, '')

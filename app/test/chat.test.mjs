@@ -922,9 +922,9 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     assert.equal(openedFiles.length, 1)
 
     // Composer exposes the "+" button for DSH Agent sessions, labels the input for DSH Agent,
-    // marks the chat container as classic DSH, and omits DS Bot's live voice-call control.
+    // marks the chat container as classic DSH, and omits MoMo bot's live voice-call control.
     assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-classic-chat')).length, 1, 'DSH Agent chat adds .dsb-classic-chat scope')
-    assert.equal(all(tree, n => n.type === 'voice').length, 0, 'DSH Agent composer omits DS Bot voice-call control')
+    assert.equal(all(tree, n => n.type === 'voice').length, 0, 'DSH Agent composer omits MoMo bot voice-call control')
     const plusBtns = all(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')
     assert.equal(plusBtns.length, 1, 'DSH Agent composer renders the + trigger')
     assert.match(textarea(tree).props.placeholder, /DSH Agent/)

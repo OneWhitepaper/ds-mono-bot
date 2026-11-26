@@ -171,7 +171,7 @@ export function DeepSeekServicesPage({ actions, run, Section, Row, Switch, Segme
       })
       .finally(() => { if (alive.current) setBusy(false) })
   }
-  // The existing speech Remote owns the dictation selection; DS Bot stores no second
+  // The existing speech Remote owns the dictation selection; MoMo bot stores no second
   // preference for it. A missing Remote leaves the browser's dictation path alone.
   const selectAsr = () => {
     const speech = typeof actions.speech === 'function' ? actions.speech() : undefined

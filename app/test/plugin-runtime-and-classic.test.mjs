@@ -603,7 +603,7 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const blankHeader = renderTree(mod.ClassicHeader, { sessionId: 's-blank', agent, useSessions, useSessionStatus, useUi, actions })
   assert.equal(blankHeader.type, 'header')
   assert.equal(blankHeader.props['data-blank'], '')
-  assert.equal(findAll(blankHeader, n => String(n.props?.className ?? '').includes('bt-pill')).length, 0, 'ClassicHeader must not render DS Bot floating pill')
+  assert.equal(findAll(blankHeader, n => String(n.props?.className ?? '').includes('bt-pill')).length, 0, 'ClassicHeader must not render MoMo bot floating pill')
   assert.equal(findAll(blankHeader, n => n.type === 'button').length, 0, 'blank ClassicHeader shows no noisy action buttons')
 
   // Named session ClassicHeader renders a flat DSH header bar with a subtle More button opening the agent-session menu.

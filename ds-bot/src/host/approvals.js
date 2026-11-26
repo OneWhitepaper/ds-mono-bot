@@ -218,7 +218,7 @@ export function install(rt) {
         clearTimeout(timer)
         if (automatic) entry.review = { ...entry.review, status: 'manual', reason: clean(reason) }
         changed(entry)
-        // Group sessions have DS Bot's member card; a background task's card sits
+        // Group sessions have MoMo bot's member card; a background task's card sits
         // on the member's group Session. Own-chat children still need the host
         // path, since their Bot may have no group approval controls.
         const yieldSession = owner.taskId === undefined || owner.roomId === undefined

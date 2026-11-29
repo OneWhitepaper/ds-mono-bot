@@ -44,8 +44,16 @@ function mount(call) {
     useLayoutEffect: effect,
     useId: () => ':test:',
     useRef: initial => cell(() => ({ current: initial })),
-    useMemo: compute => compute(),
-    useCallback: fn => fn,
+    useMemo(compute, deps) {
+      const state = cell(() => ({}))
+      if (!state.deps || deps === undefined || deps.some((value, index) => !Object.is(value, state.deps[index]))) {
+        state.value = compute()
+        state.deps = deps
+      }
+      return state.value
+    },
+    useCallback: (fn, deps) => react.useMemo(() => fn, deps),
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     useState(initial) {
       const state = cell(() => ({ value: typeof initial === 'function' ? initial() : initial }))
       return [state.value, next => { state.value = typeof next === 'function' ? next(state.value) : next }]
@@ -107,6 +115,7 @@ function setup({ enabled = false, allowedModels = [], models = [], writable = tr
     if (endpoint === 'engine-settings-list') return { available: true, writable, namespaces: [descriptor] }
     if (endpoint === 'models') return { modelsKey: 'key' }
     if (endpoint === 'state') return { models }
+    if (endpoint === 'engine-model-catalog') return { groups: [...new Set(models.map(m => m.provider))].map(id => ({ id, name: id, models: models.filter(m => m.provider === id).map(m => ({ id: m.id, name: m.name })) })) }
     if (endpoint === 'engine-settings-mutate') {
       const { value, revision } = descriptor
       const request = JSON.parse(JSON.stringify(body))
@@ -129,46 +138,57 @@ function setup({ enabled = false, allowedModels = [], models = [], writable = tr
 
 const model = { provider: 'custom', providerName: 'Custom', id: 'family/model', name: 'Custom model' }
 
-test('an empty allowlist cannot be enabled until an exact catalog route is saved', async () => {
+const textOf = node => Array.isArray(node) ? node.map(textOf).join('')
+  : node && typeof node === 'object' ? textOf(node.props?.children) : String(node ?? '')
+const save = tree => find(tree, node => node.type === 'button' && textOf(node) === 'Save')
+const route = (tree, ref) => find(tree, node => node.props?.['data-route-key'] === ref)
+
+test('an empty allowlist cannot be committed until an exact catalog route is selected', async () => {
   const { render, loaded, mutations } = setup({ models: [model] })
   const original = await loaded()
-  assert.equal(byRole(original, 'switch')?.props.disabled, true)
-  const picker = named(original, 'Add allowed model')
+  byRole(original, 'switch').props.onClick()
+  let tree = await loaded()
+  assert.equal(save(tree)?.props.disabled, true)
+  assert.deepEqual(mutations, [], 'staging the switch does not write an empty enabled list')
+  const picker = route(tree, 'custom/family/model')
   assert.ok(picker)
-  picker.props.onChange(picker.props.options[0].value)
-  await flush()
-  const added = byRole(render(), 'switch')
-  assert.equal(added.props.disabled, false)
-  added.props.onClick()
+  picker.props.onChange()
+  tree = render()
+  assert.equal(save(tree)?.props.disabled, false)
+  save(tree).props.onClick()
   await flush()
   assert.deepEqual(mutations, [
-    { ns: namespace, expectedRevision: 3, ops: [{ op: 'set', path: ['allowedModels'], value: [{ provider: 'custom', model: 'family/model' }] }] },
-    { ns: namespace, expectedRevision: 4, ops: [{ op: 'set', path: ['enabled'], value: true }] },
+    { ns: namespace, expectedRevision: 3, ops: [
+      { op: 'set', path: ['enabled'], value: true },
+      { op: 'set', path: ['allowedModels'], value: [{ provider: 'custom', model: 'family/model' }] },
+    ] },
   ])
 })
 
 test('an unavailable stored route is retained when adding another route', async () => {
   const saved = { provider: 'retired', model: 'old' }
-  const { loaded, mutations } = setup({ enabled: true, allowedModels: [saved], models: [model] })
+  const { loaded, render, mutations } = setup({ enabled: true, allowedModels: [saved], models: [model] })
   const tree = await loaded()
-  const existing = named(tree, 'Remove retired/old')
-  assert.equal(existing?.props.disabled, true, 'cannot remove the last route while selection is enabled')
-  const picker = named(tree, 'Add allowed model')
-  picker.props.onChange(picker.props.options[0].value)
+  assert.equal(route(tree, 'retired/old')?.props.checked, true)
+  route(tree, 'retired/old').props.onChange()
+  assert.equal(save(render())?.props.disabled, true, 'an empty enabled list cannot be saved')
+  route(render(), 'retired/old').props.onChange()
+  route(render(), 'custom/family/model').props.onChange()
+  save(render()).props.onClick()
   await flush()
   assert.deepEqual(mutations[0].ops[0].value, [saved, { provider: 'custom', model: 'family/model' }])
 })
 
 test('a read-only settings document cannot edit an existing allowlist', async () => {
-  const { loaded, mutations } = setup({ writable: false, allowedModels: [{ provider: 'retired', model: 'old' }], models: [model] })
+  const { loaded, mutations } = setup({ enabled: true, writable: false, allowedModels: [{ provider: 'retired', model: 'old' }], models: [model] })
   const tree = await loaded()
   assert.equal(byRole(tree, 'switch')?.props.disabled, true)
-  assert.equal(named(tree, 'Remove retired/old')?.props.disabled, true)
-  assert.equal(named(tree, 'Add allowed model')?.props.disabled, true)
+  assert.equal(route(tree, 'retired/old')?.props.disabled, true)
+  assert.equal(route(tree, 'custom/family/model')?.props.disabled, true)
   assert.deepEqual(mutations, [])
 })
 
-test('a legacy duplicate must be repaired before the allowlist can be enabled', async () => {
+test('a legacy duplicate is explicitly repaired before the allowlist can be enabled', async () => {
   const saved = { provider: 'retired', model: 'old' }
   const { loaded, render, mutations } = setup({ allowedModels: [saved, saved] })
   const tree = await loaded()
@@ -176,7 +196,23 @@ test('a legacy duplicate must be repaired before the allowlist can be enabled', 
   const repair = named(tree, 'Remove duplicate models')
   assert.ok(repair)
   repair.props.onClick()
+  assert.deepEqual(mutations, [], 'repair follows the same explicit Save workflow')
+  save(render()).props.onClick()
   await flush()
   assert.deepEqual(mutations[0].ops[0].value, [saved])
   assert.equal(byRole(render(), 'switch')?.props.disabled, false)
+})
+
+test('a malformed saved allowlist is kept until the user explicitly stages and saves its repair', async () => {
+  const { loaded, render, mutations } = setup({ allowedModels: [{ provider: 'broken' }] })
+  const tree = await loaded()
+  assert.equal(byRole(tree, 'switch')?.props.disabled, true)
+  assert.deepEqual(mutations, [])
+  const reset = named(tree, 'Reset')
+  assert.ok(reset)
+  reset.props.onClick()
+  assert.deepEqual(mutations, [])
+  save(render()).props.onClick()
+  await flush()
+  assert.deepEqual(mutations, [{ ns: namespace, expectedRevision: 3, ops: [{ op: 'set', path: ['allowedModels'], value: [] }] }])
 })

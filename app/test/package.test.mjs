@@ -31,10 +31,14 @@ const productionClosure = (packages) => {
   const root = packages['']
   const queue = []
   const visited = new Set()
-  for (const name of [...Object.keys(root.dependencies ?? {}), ...Object.keys(root.optionalDependencies ?? {})]) {
+  for (const name of Object.keys(root.dependencies ?? {})) {
     const path = resolveLockedDependency(packages, '', name)
     assert.ok(path !== undefined, `missing production dependency ${name}`)
     queue.push(path)
+  }
+  for (const name of Object.keys(root.optionalDependencies ?? {})) {
+    const path = resolveLockedDependency(packages, '', name)
+    if (path !== undefined) queue.push(path)
   }
   while (queue.length > 0) {
     const requestedPath = queue.pop()
@@ -90,6 +94,13 @@ test('production dependency check keeps missing required dependencies visible', 
   assert.throws(() => peerOnlyPackages(packages), /missing production dependency native/u)
   packages['node_modules/runtime'].optional = true
   assert.deepEqual(peerOnlyPackages(packages), [])
+})
+
+test('production dependency check allows unavailable root optional packages but requires root dependencies', () => {
+  const packages = { '': { optionalDependencies: { unavailable: '1.0.0' } } }
+  assert.deepEqual(peerOnlyPackages(packages), [])
+  packages[''].dependencies = { required: '1.0.0' }
+  assert.throws(() => peerOnlyPackages(packages), /missing production dependency required/u)
 })
 
 test('sharp native modules and versioned libvips libraries are unpacked together', () => {

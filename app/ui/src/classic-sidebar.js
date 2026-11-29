@@ -124,7 +124,7 @@ function AgentNavigation({ page, actions, children }) {
     children)
 }
 
-export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi, actions, wide, page }) {
+export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi, actions, wide, page, pluginRows }) {
   const roster = useRoster(value => value)
   const agent = (roster.agents ?? [])[0] ?? null
   const readOnly = Boolean(roster.readOnly)
@@ -224,7 +224,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
           })
         }),
       }, h(PlusIcon), h('span', null, t('Add project workspace'))) : null),
-    h('div', { className: 'dsb-classic-list', 'aria-label': MOMO_AGENT_NAME },
+    pluginRows,
+    h('div', { className: 'dsb-classic-list' },
       groups.length === 0 ? h('div', { className: 'dsb-classic-empty' },
         h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet'))) : groups.map(group => h('div', { key: group.id },
           h('div', { className: 'dsb-classic-workspace' },

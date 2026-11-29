@@ -74,12 +74,13 @@ function PlanReview({ review, answer, disabled }) {
       h('button', { type: 'button', className: 'bt-q-submit', disabled: disabled || feedback.trim() !== '', onClick: () => answer('approve') }, t('Approve'))))
 }
 
-export function NativeAgentDock({ controls, log, readOnly }) {
+export function NativeAgentDock({ controls, log, readOnly, goalOnly = false }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const busyRef = useRef(false)
-  const { goal, review, commands, runCommand, answerReview } = controls
-  const plan = planModeActive(log)
+  const { goal, commands, runCommand, answerReview } = controls
+  const review = goalOnly ? null : controls.review
+  const plan = !goalOnly && planModeActive(log)
   if (!goal && !review && !plan && !error) return null
 
   const run = async (action) => {

@@ -65,6 +65,76 @@ async function start(t, saved) {
   return { rt, ctx, call, home, workspace, project, created, archived, restored, agents, renamed }
 }
 
+test('concurrent new-chat clicks share one creation and later clicks reuse only proven empty conversations', async t => {
+  const { rt, ctx, call } = await start(t)
+  const results = await Promise.all(Array.from({ length: 4 }, () => call('bot-conversation-create', { botId: 'chief' })))
+  assert.equal(results.every(result => result.ok), true)
+  assert.equal(new Set(results.map(result => result.value.conversation.id)).size, 1)
+  assert.deepEqual(rt.botOf('chief').conversations.map(item => item.id), [results[0].value.conversation.id])
+  const first = results[0].value.conversation
+  ctx.sessionController.list = async () => ({ items: [{ sessionId: first.sessionId, blank: true, running: false }] })
+  assert.equal((await call('bot-conversation-create', { botId: 'chief' })).value.conversation.id, first.id)
+  assert.deepEqual(rt.botOf('chief').conversations.map(item => item.id), [results[0].value.conversation.id])
+  ctx.sessionController.state = async () => ({ active: true, running: true, queue: [], pendingInput: [] })
+  const next = await call('bot-conversation-create', { botId: 'chief' })
+  assert.notEqual(next.value.conversation.id, first.id)
+  assert.equal(rt.botOf('chief').conversations.length, 2)
+})
+
+test('new-chat reuse preserves locally drafted conversations and can select another proven empty conversation', async t => {
+  const { rt, ctx, call } = await start(t)
+  const a = await rt.createConversation({ botId: 'chief', title: 'Drafted project' })
+  const b = await rt.createConversation({ botId: 'chief', title: 'Empty project' })
+  ctx.sessionController.list = async () => ({ items: [a, b].map(chat => ({ sessionId: chat.sessionId, blank: true, running: false })) })
+  const reuse = await call('bot-conversation-create', { botId: 'chief', excludeConversationIds: [a.id] })
+  assert.equal(reuse.ok, true)
+  assert.equal(reuse.value.conversation.id, b.id)
+  const fresh = await call('bot-conversation-create', { botId: 'chief', excludeConversationIds: [a.id, b.id] })
+  assert.equal(fresh.ok, true)
+  assert.notEqual(fresh.value.conversation.id, a.id)
+  assert.notEqual(fresh.value.conversation.id, b.id)
+  assert.equal(rt.botOf('chief').conversations.length, 3)
+})
+
+test('concurrent clients with different local drafts never share the wrong reusable conversation', async t => {
+  const { rt, ctx, call } = await start(t)
+  const a = await rt.createConversation({ botId: 'chief', title: 'Project A' })
+  const b = await rt.createConversation({ botId: 'chief', title: 'Project B' })
+  ctx.sessionController.list = async () => ({ items: [a, b].map(chat => ({ sessionId: chat.sessionId, blank: true, running: false })) })
+  const [first, second] = await Promise.all([
+    call('bot-conversation-create', { botId: 'chief', excludeConversationIds: [a.id] }),
+    call('bot-conversation-create', { botId: 'chief', excludeConversationIds: [b.id] }),
+  ])
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  assert.equal(first.value.conversation.id, b.id)
+  assert.equal(second.value.conversation.id, a.id)
+  assert.equal(rt.botOf('chief').conversations.length, 2)
+})
+
+test('equivalent exclusion lists share one in-flight creation after sorting and deduplication', async t => {
+  const { rt, call, created } = await start(t)
+  const results = await Promise.all([
+    call('bot-conversation-create', { botId: 'chief', excludeConversationIds: ['draft-z', 'draft-a', 'draft-z'] }),
+    call('bot-conversation-create', { botId: 'chief', excludeConversationIds: ['draft-a', 'draft-z'] }),
+  ])
+  assert.equal(results.every(result => result.ok), true)
+  assert.equal(results[0].value.conversation.id, results[1].value.conversation.id)
+  assert.equal(rt.botOf('chief').conversations.length, 1)
+  assert.equal(created.length, 1)
+})
+
+for (const invalid of [null, 'draft', [''], ['  '], [1], ['a'.repeat(257)], Array(1001).fill('draft')]) {
+  test(`new-chat refuses malformed conversation exclusions ${JSON.stringify(invalid).slice(0, 45)}`, async t => {
+    const { rt, call, created } = await start(t)
+    const result = await call('bot-conversation-create', { botId: 'chief', excludeConversationIds: invalid })
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, 'bot/invalid')
+    assert.equal(rt.botOf('chief').conversations?.length ?? 0, 0)
+    assert.equal(created.length, 0)
+  })
+}
+
 test('conversation status reports only this Bot active conversations and never reuses earlier parts as empty', async t => {
   const { rt, ctx, call, home } = await start(t)
   const empty = await rt.createConversation({ botId: 'chief' })

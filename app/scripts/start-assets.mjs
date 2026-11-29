@@ -78,14 +78,18 @@ function tokens(scope = ':root') {
 }
 
 // motion.js imports React for its hooks; its springs are plain arithmetic, so the module runs
-// here with the React names stubbed out.
+// here with the React names stubbed out and its own modules imported from their files.
 async function motion() {
   const source = readFileSync(new URL('motion.js', client), 'utf8')
   const imports = source.match(/^import .*$/gmu) ?? []
-  const react = imports.length === 1 ? imports[0].match(/^import \{([^}]*)\} from 'react'\r?$/u) : null
-  if (!react) throw new Error('motion.js: expected its only import to be from react')
-  const stub = `const {${react[1].replaceAll(' as ', ': ')}} = {}`
-  return import(`data:text/javascript,${encodeURIComponent(source.replace(imports[0], stub))}`)
+  const react = imports.map(line => line.match(/^import \{([^}]*)\} from 'react'\r?$/u)).filter(Boolean)
+  const others = imports.filter(line => !/from 'react'\r?$/u.test(line))
+  if (react.length !== 1 || !others.every(line => / from '\.\/[\w-]+\.js'\r?$/u.test(line))) {
+    throw new Error('motion.js: expected one import from react and the rest from ./ modules')
+  }
+  let code = source.replace(react[0][0], `const {${react[0][1].replaceAll(' as ', ': ')}} = {}`)
+  for (const line of others) code = code.replace(line, line.replace(/'\.\/([\w-]+\.js)'/u, (_, file) => `'${new URL(file, client).href}'`))
+  return import(`data:text/javascript,${encodeURIComponent(code)}`)
 }
 
 async function springs(scope = ':root') {

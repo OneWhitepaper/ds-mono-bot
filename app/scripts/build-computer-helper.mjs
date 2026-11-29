@@ -4,17 +4,18 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { APPLE_TEAM_ID, COMPUTER_USE_BUNDLE_ID } from '../src/legacy.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = join(here, '..')
 const packageRoot = join(appRoot, 'native', 'momo-computer-use')
 const outputRoot = join(appRoot, 'build', 'momo-computer-use')
 const bundleName = 'MoMo Computer Use.app'
-const bundleId = 'io.github.onewhitepaper.momocomputeruse'
+const bundleId = COMPUTER_USE_BUNDLE_ID
 const executableName = 'momo-computer-use'
 const iconSource = join(appRoot, 'assets', 'icon.png')
 const DEVELOPER_ID_IDENTITY = /^Developer ID Application: .+ \([A-Z0-9]{10}\)$/u
-const MOMO_TEAM_ID = '7H3BA9HTRK'
+const MOMO_TEAM_ID = APPLE_TEAM_ID
 
 function requireMomoIdentity(identity) {
   if (typeof identity !== 'string' || !DEVELOPER_ID_IDENTITY.test(identity)) {

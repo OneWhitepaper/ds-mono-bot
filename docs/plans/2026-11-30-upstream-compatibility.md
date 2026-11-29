@@ -1,6 +1,6 @@
 # MoMo upstream compatibility upgrade
 
-**Goal:** Integrate DS-Bot upstream development commit `f1539860652234a2553f8eb584a207325ed98938` (including stable v0.4.2) while retaining the owner's existing MoMo behavior, branding and interface. The owner authorized implementation and conflict resolution in this conversation on November 30, 2026.
+**Goal:** Integrate DS-Bot upstream development commit `5c1b7398b05dca206f3c79c94d845afb0c1d67e8` (stable v0.4.2 plus the development model/settings and approvals/reaction fixes fetched by `scripts/merge-dev.sh`) while retaining the owner's existing MoMo behavior, branding and interface. The owner authorized implementation and conflict resolution in this conversation on November 30, 2026.
 
 **Architecture:** Merge the upstream history into a recoverable local checkpoint of the current MoMo work. Resolve each conflict by carrying MoMo behavior into the upstream service and shared frontend boundaries. Keep the public DSH integration and the existing MoMo component and theme system. A clean textual merge alone is not acceptance.
 
@@ -23,12 +23,12 @@
 
 ## Work packages
 
-- [ ] Checkpoint and merge: record original HEAD/branch, checkpoint all reviewed source changes, run `scripts/merge-dev.sh`, inventory every conflict and changed subsystem.
-- [ ] Host integration: retain conversation-aware stable addresses and routing through the new coordination database, DSH adapter and context runtime; integrate retries/pause, API, tools, memory and persistence changes alongside MoMo capabilities.
-- [ ] Frontend integration: port MoMo actions, conversations and drafts to shared `team-core`; retain sidebar/header/avatar/settings structure; expose Inbox, shortcuts, model/provider editing, proxy and diagnostics in suitable existing navigation.
-- [ ] Desktop integration: merge proxy, isolated automatic web fetching, file/terminal/preview improvements and self-updating with MoMo identity, helper, signing and native permission handling.
-- [ ] Dependencies and branding: union dependencies without engine downgrade, regenerate lockfiles, audit inherited service/update defaults, review mobile/link compatibility and source notices.
-- [ ] Regression coverage: exercise both existing MoMo behavior and new upstream paths; add focused tests where the integration changes a service contract or lifecycle.
+- [x] Checkpoint and merge: record original HEAD/branch, checkpoint all reviewed source changes, run `scripts/merge-dev.sh`, inventory every conflict and changed subsystem.
+- [x] Host integration: retain conversation-aware stable addresses and routing through the new coordination database, DSH adapter and context runtime; integrate retries/pause, API, tools, memory and persistence changes alongside MoMo capabilities.
+- [x] Frontend integration: port MoMo actions, conversations and drafts to shared `team-core`; retain sidebar/header/avatar/settings structure; expose Inbox, shortcuts, model/provider editing, proxy and diagnostics in suitable existing navigation.
+- [x] Desktop integration: merge proxy, isolated automatic web fetching, file/terminal/preview improvements and self-updating with MoMo identity, helper, signing and native permission handling.
+- [x] Dependencies and branding: union dependencies without engine downgrade, regenerate lockfiles, audit inherited service/update defaults, review mobile/link compatibility and source notices.
+- [x] Regression coverage: exercise both existing MoMo behavior and new upstream paths; add focused tests where the integration changes a service contract or lifecycle.
 - [ ] Build and validation: plugin full tests, generated check and lint; app full tests and build; Swift helper tests; browser suite for browser host changes; isolated mock Host smoke and real Bot/Agent desktop checks.
 - [ ] Independent review and completion: review feature checklist against actual entry points and runtime ownership, fix material findings, synchronize the local plugin distribution and report exact verified scope.
 
@@ -41,3 +41,32 @@ The pinned development snapshot additionally includes provider-based model editi
 ## Validation record
 
 The immediately preceding MoMo baseline passed plugin tests (5,428 passed; 6 skipped), desktop tests (889 passed; 3 skipped), builds, generated check, lint and isolated Host smoke (58/58). The new merged tree must be verified independently; prior results are not acceptance for the upgrade.
+
+## Integration decisions
+
+- Original MoMo HEAD: `c98655c5`; complete local recovery checkpoint: `0cc30e1c1013f48be9eeca6a7790826fce34552d`. Work is isolated on `codex/upstream-compat-20261130`. The merge script fetched `5c1b7398b05dca206f3c79c94d845afb0c1d67e8`, which includes the initially audited `f1539860` and subsequent reaction/question fixes.
+- Runtime stays on DSH `0.2.3-alpha.2`, Cordis `4.2.0-alpha.1`, Electron `44.11.5`. Validation uses Node `24.22.3`, matching the retained DSH runtime floor. App/plugin version is `0.4.2`; no package is published.
+- SQLite coordination schema v4 scopes foreground work uniqueness to stable logical addresses. Secondary Bot conversations retain their own work, result routing, folders, approvals, context and restart adoption. Existing v3 coordination state is migrated in the plugin layer.
+- The current shared plugin hub keeps Installed / Discover / Bot extensions, local archive/folder selection, Creator and exact-package script approval. New window/profile-plugin states, version exemptions and diagnostics use the same MoMo controls. Palette diagnostic destinations and the Advanced section remain reachable from shared settings.
+- New Inbox, shortcuts, model/provider editing, proxy, previews and update controls keep MoMo navigation, themes, cat artwork, identifiers and release destinations. The licensed CJK parser is a standalone local module with its notice, removing an upstream dependency on installed DSH source files.
+- The retained PTC executor displays emitted output. Code mode therefore instructs the model to print final results with `console.log`; real-runtime tests check output and private-file policy rather than relying on ignored completion values.
+- Subagent model allowlists use the staged form, retain unavailable routes, and require explicit repair and Save for malformed/duplicate legacy entries. Read-only and revision guards remain active.
+- Independent review found that host-side blank-conversation reuse could override the client's unsent draft, quote or attachment protection. Creation requests now carry the locally protected conversation IDs; the host excludes them from reuse and scopes concurrent creation coalescing to the same exclusion set.
+- Real Electron acceptance found that the first render after a Session switch could publish the previous transcript's turn facts under the new Session ID. `useSessionFollow` now scopes its visible state to the Session, parent, mode and enabled flag before effects reset the stream. Four regressions failed against the old implementation and pass with the fix; the real Bot sidebar stays at one secondary empty conversation across five clicks after leaving the populated main chat.
+- `docs/design/dsh-settings-parity.json` records the actual alpha.2 public settings inventory. DSH Web-specific connection/sidebar preferences are explicitly documented beside their MoMo equivalents; inherited log-upload/telemetry controls stay disabled under the existing MoMo privacy policy.
+
+## Verification completed during integration
+
+- Root CI/release/branding checks: 44/44.
+- Focused shared settings, parity, Markdown and localization checks: 73/73, plus the five staged-allowlist regressions.
+- Public PTC and ChatGPT contract checks: 37/37, including a real Node PTC runtime and private-Bot file isolation.
+- Mobile: 253/253, TypeScript check and web export. Phone link: 50/50.
+- MoMo Computer Use native helper: 37/37. Desktop signing/update/helper checks: 64/64; package dependency closure: 14/14.
+- Final full suites, final generated bundle checks, isolated smoke, desktop acceptance and process cleanup are recorded below once complete.
+
+### Initial integration validation at `5c1b7398`
+
+- Plugin: 6,594 passed, 6 skipped, zero failures; generated bundle build/check and lint passed. Browser: 75/75. Isolated mock Host smoke: 58/58; conversation routing smoke: 6/6; strict public-runtime Host fixture: 7/7.
+- Desktop after transcript isolation repair: 1,219 passed, 3 skipped, zero failures; Vite build passed. The Session-follow suite passed 37/37, including the four new first-render isolation regressions.
+- Conversation exclusion checks: 83/83; desktop conversation integration: 56/56. Live isolated Electron confirmed Bot and Agent draft preservation and empty-chat reuse; final acceptance is repeated after the additional upstream delta.
+- Final upstream recheck found development head `f941904ae17a3f9210790728c1c531741e869152`. Integrate this additional composer/upload/file-preview and Host correctness delta before final completion; keep the previous validated integration as a local merge checkpoint.

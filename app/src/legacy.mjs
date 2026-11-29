@@ -4,6 +4,9 @@ import { isAbsolute, join } from 'node:path'
 
 export const PRODUCT_NAME = 'MoMo bot'
 export const APP_ID = 'io.github.onewhitepaper.momobot'
+export const APPLE_TEAM_ID = '7H3BA9HTRK'
+export const COMPUTER_USE_BUNDLE_ID = 'io.github.onewhitepaper.momocomputeruse'
+export const ARTIFACT_PREFIX = 'MoMo-Bot'
 export const LEGACY_PRODUCT_NAMES = ['DS Bot', 'DeepSeek Bot']
 export const LEGACY_ENGINE = 'deepseek-bot-engine'
 

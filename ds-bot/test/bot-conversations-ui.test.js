@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 import { indexRoster } from '../src/client/sources.js'
 
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/client/bot-conversations.js'; export { SchedulesPage } from './src/client/schedules.js'; export { installLocale } from './src/client/i18n.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  stdin: { contents: "export * from './src/client/bot-conversations.js'; export { SchedulesPage } from './src/client/schedules.js'; export { installLocale, loadAllLocales } from './src/client/i18n.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -39,6 +39,7 @@ runInNewContext(outputFiles[0].text, {
   setTimeout: () => 0, clearTimeout() {},
 })
 const { BotConversations, ConversationMenu, ConversationEditor, SchedulesPage, installLocale } = module.exports
+await module.exports.loadAllLocales()
 const mount = (Component, props) => {
   const instance = { slots: [], effects: [], props, render() {
     instance.index = 0

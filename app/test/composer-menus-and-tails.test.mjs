@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
+const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 const stubs = {
   'cells.js': `
@@ -13,6 +14,8 @@ const stubs = {
     export const ThinkingRow = ({ text }) => ({ type: 'thinking', props: { text, children: [text] } })
     export const EarlierParts = () => null
     export const PartLine = () => null
+    export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
+    export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
     export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })
     export const Shimmer = () => null
     export const Elapsed = () => null
@@ -46,7 +49,7 @@ const entryCode = `
   export { forgetKeptFiles } from '../ds-bot/src/client/draft-keep.js'
   export { STORAGE } from '../ds-bot/src/client/storage.js'
   export { PASTE_LIMIT } from '../ds-bot/src/client/paste-card.js'
-  export { installLocale } from '../ds-bot/src/client/i18n.js'
+  export { ensureLocale, installLocale } from '../ds-bot/src/client/i18n.js'
   export { createLocale } from './ui/src/locale.js'
   export { mentionSpans } from '../ds-bot/src/shared/mentions.js'
 `
@@ -68,6 +71,7 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
+      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'chunk2-stub' }
@@ -104,9 +108,11 @@ class TestComponent {
   constructor(props) { this.props = props; this.state = {} }
   setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } }
 }
+const MEMO_TYPE = Symbol.for('react.memo')
 const react = {
   Component: TestComponent,
   Fragment: 'fragment',
+  memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
   useState: (initial) => {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
@@ -208,28 +214,32 @@ const {
   forgetKeptFiles,
   STORAGE,
   PASTE_LIMIT,
+  ensureLocale,
   installLocale,
   createLocale,
   mentionSpans,
 } = mod.exports
 
+const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
+
 const expand = (node, path = 'root') => {
   if (Array.isArray(node)) return node.map((child, idx) => expand(child, `${path}[${child?.props?.key ?? idx}]`))
   if (!node || typeof node !== 'object') return node
-  if (typeof node.type === 'function') {
-    const id = `${path}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+  const fn = resolveType(node.type)
+  if (typeof fn === 'function') {
+    const id = `${path}/${fn.name || 'fn'}:${node.props?.key ?? ''}`
     let bucket = current.fibers.get(id)
     if (!bucket) { bucket = { slots: [], index: 0 }; current.fibers.set(id, bucket) }
     bucket.index = 0
     const prev = current.fiber
     current.fiber = bucket
     try {
-      if (node.type.prototype instanceof TestComponent) {
-        const cell = slot(() => ({ inst: new node.type(node.props) }))
+      if (fn.prototype instanceof TestComponent) {
+        const cell = slot(() => ({ inst: new fn(node.props) }))
         cell.inst.props = node.props
         return expand(cell.inst.render(), id)
       }
-      return expand(node.type(node.props), id)
+      return expand(fn(node.props), id)
     } finally {
       current.fiber = prev
     }
@@ -298,7 +308,7 @@ test('activeComposerTrigger and applyTriggerText parse @ mentions and leading / 
   assert.equal(applyTriggerText('Ask @Wr, please', beforeComma, '@Writer ').text, 'Ask @Writer , please')
 })
 
-test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / slash commands', () => {
+test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / slash commands', async () => {
   const ran = []
   const roster = {
     ready: true,
@@ -329,6 +339,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   // emit canonical "@everyone " so `mentionSpans` routes to every member while Chinese keeps "@所有人 ".
   const roomMentions = buildComposerMenuItems({ mode: 'mention', query: '', roster, sessionId: 'r1', actions })
   assert.deepEqual(plain(roomMentions.map(i => i.title)), ['Chief', 'Writer', 'Everyone'])
+  await ensureLocale('fr')
   const stopFr = installLocale(createLocale('fr'))
   try {
     const frRoom = buildComposerMenuItems({ mode: 'mention', query: '', roster, sessionId: 'r1', actions })
@@ -338,6 +349,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   } finally {
     stopFr()
   }
+  await ensureLocale('zh')
   const stopZh = installLocale(createLocale('zh'))
   try {
     const zhRoom = buildComposerMenuItems({ mode: 'mention', query: '', roster, sessionId: 'r1', actions })
@@ -435,7 +447,7 @@ test('the MoMo agent composer dispatches native commands without sending an opti
   const roster = { ready: true, speech: false, bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {},
     agentOf: { [sessionId]: 'owner' }, agentsById: { owner: { name: 'MoMo agent' } } }
   const team = {
-    actions: { noteSent() {}, noteLive() {}, clearQuote() {}, send: async (...args) => send.push(args) },
+    actions: { speech: () => undefined, sessionCommands: async () => ({ commands: [{ name: 'goal', input: 'objective' }] }), runSessionCommand: async (id, line) => { calls.push(['session-command-run', { sessionId: id, line }]); return { matched: true, result: { kind: 'success' } } }, noteSent() {}, noteLive() {}, clearQuote() {}, send: async (...args) => send.push(args) },
     hooks: { useRoster: select => select(roster), useUi: select => select({}),
       useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()) },
     chat: { on: fn => { ui.add(fn); return () => ui.delete(fn) } },
@@ -447,20 +459,22 @@ test('the MoMo agent composer dispatches native commands without sending an opti
     return true
   }
   const chat = mount(Chat, { sessionId, team })
-  const input = tree => all(tree, node => node.props?.['data-composer-input'] !== undefined)[0]
+  const input = tree => all(tree, node => node.props?.['data-bt-composer-input'] !== undefined)[0]
   try {
     chat.render()
     await tick()
     let tree = chat.render()
-    input(tree).props.onChange({ target: { value: '/pl', selectionStart: 3 } })
+    input(tree).props.onChange({ target: { value: '/go', selectionStart: 3 } })
+    tree = chat.render()
+    await tick()
     tree = chat.render()
     all(tree, node => node.props?.className === 'dsb-cmenu-row')[0].props.onClick()
-    assert.equal(input(chat.render()).props.value, '/plan ')
-    input(chat.render()).props.onChange({ target: { value: '/plan Walk through the fixtures', selectionStart: 31 } })
+    assert.equal(input(chat.render()).props.value, '/goal ')
+    input(chat.render()).props.onChange({ target: { value: '/goal Walk through the fixtures', selectionStart: 31 } })
     all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
     await tick()
     tree = chat.render()
-    assert.deepEqual(plain(calls), [['agent-controls-command', { sessionId, line: '/plan Walk through the fixtures', attachments: [] }]])
+    assert.deepEqual(plain(calls), [['session-command-run', { sessionId, line: '/goal Walk through the fixtures' }]])
     assert.deepEqual(send, [])
     assert.equal(all(tree, node => node.props?.className === 'dsb-pending').length, 0)
     input(tree).props.onChange({ target: { value: '/planner is a tool name', selectionStart: 23 } })
@@ -987,6 +1001,13 @@ test('extractTurnFacts, turn-tail BtwTurnTail/LearningTurnTail, deliverables Sav
     assert.equal(facts.openTurn, 2)
     assert.deepEqual(plain(facts.turns.get(1)), { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 4, time: 1020 } })
     assert.deepEqual(plain(facts.turns.get(2)), { turn: 2, status: 'open', start: { seq: 5, time: 2000 } })
+    assert.deepEqual(plain(facts.userMessages), [])
+
+    const withUserFacts = extractTurnFacts([
+      { seq: 0, time: 990, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Generate Q4 report' }] } },
+      ...log.events,
+    ], { roster: { exchangeTurns: { b1: [99] } }, sessionId: 'b1' })
+    assert.deepEqual(plain(withUserFacts.userMessages), [{ seq: 0, text: 'Generate Q4 report', time: 990 }])
 
     // Hidden internal exchange turns are excluded so learning proposals never strand on a hidden turn.
     const hiddenFacts = extractTurnFacts([
@@ -1110,7 +1131,7 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
   const first = mount(Chat, { sessionId: 'b1', team })
   try {
     let tree = first.render()
-    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-composer-input'] !== undefined)[0]
+    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] !== undefined)[0]
     ta.props.onChange({ target: { value: 'draft text', selectionStart: 10 } })
     const longText = 'x'.repeat(PASTE_LIMIT + 50)
     let prevented = false

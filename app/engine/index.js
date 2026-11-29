@@ -9,6 +9,14 @@ import { delimiter, dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import BrowseDirectoryPicker from '@deepseek-ai/dsh-host-directory-picker-browse'
 import NativeDirectoryPicker from '@deepseek-ai/dsh-host-directory-picker-native'
+import {
+  UI_PLUGINS_API_PREFIX,
+  createUiPluginsResource,
+  discoverUiPlugins,
+  resolveUiPluginsDir,
+} from './ui-plugins.js'
+
+const APP_BOOT_MODULE = '@deepseek-ai/dsh-app-boot'
 
 export const name = 'dsbot-engine'
 export const inject = ['webServer', 'connection']
@@ -128,7 +136,7 @@ function sanitizePathname(decodedPath) {
  * launch-token exchange. Static assets are
  * strictly confined inside `distDir` (including `realpath` checks outside asar).
  */
-export function createUiResource({ distDir }) {
+export function createUiResource({ distDir, uiPluginsResource = null }) {
   const distRoot = resolve(distDir)
   const distRootPrefix = withSep(distRoot)
   const distIndex = join(distRoot, 'index.html')
@@ -144,6 +152,13 @@ export function createUiResource({ distDir }) {
   }
 
   return async (request, peer) => {
+    if (uiPluginsResource !== null) {
+      let rawPathname = ''
+      try { rawPathname = new URL(request.url).pathname } catch { /* handled below */ }
+      if (rawPathname === UI_PLUGINS_API_PREFIX || rawPathname.startsWith(`${UI_PLUGINS_API_PREFIX}/`)) {
+        return await uiPluginsResource(request, peer)
+      }
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET, HEAD' } })
     }
@@ -217,7 +232,6 @@ export function apply(ctx, config) {
   ctx.plugin(shouldUseNativeDirectoryPicker() ? NativeDirectoryPicker : BrowseDirectoryPicker)
 
   const distDir = resolveDistDir(config)
-  const resource = createUiResource({ distDir })
   // WebServer admits protected HTML before dispatch. Asset requests remain
   // anonymous so the renderer can load its scripts and styles.
   const auth = ({ url }) => {
@@ -225,5 +239,61 @@ export function apply(ctx, config) {
     try { path = decodeURIComponent(url.pathname).toLowerCase() } catch { return 'required' }
     return path === '/' || ['.html', '.htm'].includes(extname(path)) ? 'required' : 'anonymous'
   }
+  let cachedUiSnapshot = null
+  let appBootPromise = null
+  const loadAppBoot = () => {
+    appBootPromise ??= (async () => {
+      try {
+        const loader = ctx.get?.('loader')
+        if (typeof loader?.import === 'function') {
+          const exports = await loader.import(APP_BOOT_MODULE)
+          return loader.unwrapExports?.(exports) ?? exports?.default ?? exports
+        }
+        return await import(APP_BOOT_MODULE)
+      } catch {
+        return null
+      }
+    })()
+    return appBootPromise
+  }
+
+  const getUiSnapshot = async ({ refresh = false } = {}) => {
+    if (!refresh && cachedUiSnapshot !== null) return cachedUiSnapshot
+    const profileContext = ctx.get?.('profileContext') ?? null
+    const uiPluginsDir = typeof config?.uiPluginsDir === 'string' && config.uiPluginsDir.trim() !== ''
+      ? resolve(config.uiPluginsDir.trim())
+      : resolveUiPluginsDir(profileContext, process.env.DSH_HOME ?? '')
+    const pm = ctx.get?.('pluginManager') ?? null
+    let bundles = []
+    if (typeof pm?.listBundles === 'function') {
+      try { bundles = await pm.listBundles() } catch { bundles = [] }
+    }
+    const appBoot = profileContext?.installAnchor && profileContext?.dir ? await loadAppBoot() : null
+    const resolveBundleDir = typeof appBoot?.resolveBundleDir === 'function' && profileContext?.installAnchor && profileContext?.dir
+      ? (pkgName) => {
+        try {
+          const dir = appBoot.resolveBundleDir('dsh', pkgName, profileContext.installAnchor, profileContext.dir)
+          return typeof dir === 'string' && dir !== '' ? dir : null
+        } catch {
+          return null
+        }
+      }
+      : null
+    cachedUiSnapshot = await discoverUiPlugins({ uiPluginsDir, bundles, resolveBundleDir })
+    return cachedUiSnapshot
+  }
+
+  // WebServer supplies authenticated Peers through the public 0.2.3 resource contract.
+  const authorizeUiPlugins = () => new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
+
+  const uiPluginsResource = createUiPluginsResource({
+    getSnapshot: getUiSnapshot,
+    authorizeRequest: authorizeUiPlugins,
+  })
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'prefix', path: UI_PLUGINS_API_PREFIX, resource: uiPluginsResource }),
+    'dsbot-engine: ui plugins route',
+  )
+  const resource = createUiResource({ distDir, uiPluginsResource })
   ctx.effect(() => ctx.webServer.registerFallback({ resource, auth }), 'dsbot-engine: ui dist fallback')
 }

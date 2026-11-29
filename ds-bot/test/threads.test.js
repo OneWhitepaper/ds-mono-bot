@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { currentSession, openSessions, ownChatSessions, pushThreadPart, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from '../src/host/threads.js'
+import { currentSession, fallbackReturnAddress, logicalAddressOf, openSessions, ownChatSessions, parseLogicalAddress, pushThreadPart, resolveLogicalSession, returnAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from '../src/host/threads.js'
 
 // Each thread of a Bot's own chat (the single continuous foreground chat and each
 // Bot-owned background task) has its own earlier parts, so a handoff never reads
@@ -57,4 +57,21 @@ test('a Bot that never ran uses its own id as the current session', () => {
   const b = { id: 'w1', segments: [] }
   assert.equal(currentSession(b), 'w1')
   assert.equal(threadOf(b, 'w1').thread, 'current')
+})
+
+test('conversation addresses follow rollover while closed conversations and absent tasks fail closed', () => {
+  const b = bot()
+  b.conversations = [{ id: 'project-a', sessionId: 'project-now', segments: [{ sessionId: 'project-old' }] }]
+  b.tasks.push({ id: 'project-task', sessionId: 'task-now', status: 'completed', conversationId: 'project-a' })
+  const state = { bots: { w1: b }, rooms: {} }
+  assert.deepEqual(parseLogicalAddress('conversation:w1:project-a'), { kind: 'conversation', botId: 'w1', conversationId: 'project-a' })
+  assert.equal(logicalAddressOf(state, 'project-old'), 'conversation:w1:project-a')
+  assert.equal(returnAddress(state, { botId: 'w1', fromPart: 'project-old' }), 'conversation:w1:project-a')
+  b.conversations[0].sessionId = 'project-next'
+  assert.equal(resolveLogicalSession(state, 'conversation:w1:project-a'), 'project-next')
+  assert.deepEqual(fallbackReturnAddress(b, 'task:project-task'), { conversationId: 'project-a' })
+  assert.equal(fallbackReturnAddress(b, 'task:missing'), 'task:missing')
+  b.conversations[0].archived = true
+  assert.equal(resolveLogicalSession(state, 'conversation:w1:project-a'), undefined)
+  assert.equal(fallbackReturnAddress(b, 'conversation:w1:project-a'), 'conversation:w1:project-a')
 })

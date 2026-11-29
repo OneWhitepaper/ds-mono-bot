@@ -3,11 +3,11 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { DICTIONARY } from '../../ds-bot/src/client/i18n.js'
+import { DICTIONARY, loadAllLocales } from '../../ds-bot/src/client/i18n.js'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { ClassicSidebar } from './ui/src/classic-sidebar.js'; export { installLocale } from '../ds-bot/src/client/i18n.js'",
+    contents: "export { ClassicSidebar } from './ui/src/classic-sidebar.js'; export { installLocale, loadAllLocales } from '../ds-bot/src/client/i18n.js'",
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -26,7 +26,9 @@ runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: name => name === 'react' ? react : {},
 })
-const { ClassicSidebar, installLocale } = module.exports
+const { ClassicSidebar, installLocale, loadAllLocales: loadBundledLocales } = module.exports
+await loadAllLocales()
+await loadBundledLocales()
 const all = (tree, pick) => Array.isArray(tree) ? tree.flatMap(node => all(node, pick))
   : tree && typeof tree === 'object' ? [...(pick(tree) ? [tree] : []), ...all(tree.props?.children, pick)] : []
 const text = tree => Array.isArray(tree) ? tree.map(text).join('') : tree && typeof tree === 'object' ? text(tree.props?.children) : String(tree ?? '')

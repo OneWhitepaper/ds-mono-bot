@@ -790,6 +790,17 @@ describe('finding the team', () => {
     ] } } }), ['bot', 'task-running', 'task-running-old', 'task-settled', 'task-settled-old'])
   })
 
+  test('keeps all Bot conversations, archived conversations, and their earlier parts', () => {
+    assert.deepEqual(sessionIdsOf({ bots: { bot: { id: 'bot', conversations: [
+      { id: 'conversation-first', sessionId: 'conversation-current', segments: [{ sessionId: 'conversation-first' }, { sessionId: 'conversation-old' }] },
+      { id: 'conversation-archived', sessionId: 'conversation-archived', archived: true, segments: [{ sessionId: 'archived-old' }] },
+      null, { id: '', sessionId: 42, segments: null },
+    ] } } }), ['bot', 'conversation-first', 'conversation-current', 'conversation-old', 'conversation-archived', 'archived-old'])
+    for (const conversations of [undefined, null, {}, []]) {
+      assert.deepEqual(sessionIdsOf({ bots: { bot: { id: 'bot', conversations } } }), ['bot'])
+    }
+  })
+
   test('ignores absent, empty and malformed tasks and task parts', () => {
     assert.deepEqual(sessionIdsOf({}), [])
     for (const tasks of [undefined, null, {}, [], [null, {}, { sessionId: '', segments: null }, { sessionId: 42, segments: {} }, { segments: [null, {}, { sessionId: false }] }]]) {
@@ -797,7 +808,7 @@ describe('finding the team', () => {
     }
   })
 
-  test('copies background-task Session directories for import and the check', async () => {
+  test('copies background tasks and extra Bot conversations for import and the check', async () => {
     const taskRoot = join(root, 'background-tasks')
     const taskFrom = oldHome(taskRoot)
     const team = readJson(join(taskFrom, 'bot', 'state.json'))
@@ -805,8 +816,13 @@ describe('finding the team', () => {
       { status: 'running', sessionId: 'task-running', segments: [{ sessionId: 'task-running-old' }] },
       { status: 'settled', sessionId: 'task-settled', segments: [{ sessionId: 'task-settled-old' }] },
     ]
+    team.bots['session-a'].conversations = [
+      { id: 'conversation-first', sessionId: 'conversation-current', segments: [{ sessionId: 'conversation-first' }] },
+      { id: 'conversation-archived', sessionId: 'conversation-archived', archived: true, segments: [{ sessionId: 'conversation-archived-old' }] },
+    ]
     write(join(taskFrom, 'bot', 'state.json'), JSON.stringify(team))
-    const taskIds = ['task-running', 'task-running-old', 'task-settled', 'task-settled-old']
+    const taskIds = ['task-running', 'task-running-old', 'task-settled', 'task-settled-old',
+      'conversation-first', 'conversation-current', 'conversation-archived', 'conversation-archived-old']
     for (const id of taskIds) write(join(taskFrom, 'sessions', '--team--', id, 'session.v4.jsonl.zstd'), id)
     const oldTree = treeHash(taskFrom)
     const check = join(taskRoot, 'check')

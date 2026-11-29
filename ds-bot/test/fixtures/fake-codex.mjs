@@ -16,6 +16,8 @@
 // activity items first: a test can then tell whether the one text event reached
 // the client. `--record <file>` appends the params of thread/start and thread/resume,
 // so a test can check the shape the client sent without a model call.
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 const exitAfterTurn = process.argv.includes('--exit-after-turn')
 const textOnly = process.argv.includes('--text-only')
@@ -93,6 +95,15 @@ function runTurn(thread, turnId, text, effort, images = []) {
     notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
     return
   }
+  // A grant other than plain accept, listed ahead of the refusal.
+  if (text.includes('amend-ask')) {
+    void ask('item/commandExecution/requestApproval', { threadId: thread.id, turnId, reason: 'amend approval', availableDecisions: ['acceptWithExecpolicyAmendment', 'accept', 'cancel'] }).then((answer) => {
+      notice('item/completed', { threadId: thread.id, turnId, item: { id: 'i1', type: 'agentMessage', text: `decision: ${JSON.stringify(answer?.result?.decision)}` } })
+      thread.turn = undefined
+      notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
+    })
+    return
+  }
   if (text.includes('hold-ask')) {
     void ask('item/commandExecution/requestApproval', { threadId: thread.id, turnId, reason: 'hold approval', availableDecisions: ['accept', 'decline'] })
     return
@@ -115,6 +126,17 @@ function runTurn(thread, turnId, text, effort, images = []) {
   if (text.includes('hold')) return
   if (text.includes('show-thread')) {
     notice('item/completed', { threadId: thread.id, turnId, item: { id: 'i2', type: 'agentMessage', text: JSON.stringify(thread.params ?? {}) } })
+    notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
+    return
+  }
+  if (text.includes('show-shell-env')) {
+    const probe = spawnSync(process.execPath, ['-e', `console.log(JSON.stringify({
+      granted: process.env.DSH_SECRET_ENV_PROBE === 'scoped-test-value',
+      inherited: process.env.DSH_SECRET_ENV_PROBE === 'unscoped-test-value',
+      internal: process.env.DSH_CODEX_INTERNAL_PROBE !== undefined,
+    }))`], { encoding: 'utf8' })
+    notice('item/completed', { threadId: thread.id, turnId, item: { id: 'i2', type: 'agentMessage', text: (probe.stdout ?? '').trim() } })
+    thread.turn = undefined
     notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
     return
   }
@@ -187,7 +209,7 @@ process.stdin.on('data', (chunk) => {
         if (failStart) { replyError(id, 'thread start failed'); break }
         const extra = unknownField(params, THREAD_START)
         if (extra !== undefined) { replyError(id, extra); break }
-        const thread = { id: `thr-${++nextId}`, params }
+        const thread = { id: randomUUID(), params }
         threads.set(thread.id, thread)
         reply(id, { thread: { id: thread.id } })
         break

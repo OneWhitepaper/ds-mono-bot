@@ -15,7 +15,17 @@ test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and
   const files = readdirSync(engineDir).filter(name => name.startsWith('preset-') && name.endsWith('.patch.yml'))
   assert.deepEqual(files.sort(), ['preset-cordis', 'preset-minimal', 'preset-ptc', 'preset-standard'].map(name => `${name}.patch.yml`))
   for (const file of files) {
-    assert.deepEqual(rows(join(engineDir, file)), rows(join(upstreamPresets, file.slice('preset-'.length))), file)
+    const desktop = rows(join(engineDir, file))
+    const upstream = rows(join(upstreamPresets, file.slice('preset-'.length)))
+    if (file === 'preset-cordis.patch.yml') {
+      const desktopPersona = desktop[0].config.plugins.find(row => row.id === 'persona')
+      const upstreamPersona = upstream[0].config.plugins.find(row => row.id === 'persona')
+      assert.match(desktopPersona.config.prefix, /You are a coding agent powered by the \{\{model\}\} model/u)
+      assert.match(desktopPersona.config.prefix, /DSH Web frontend plugins \(`dsh\.client`\) are not mounted/u)
+      assert.match(desktopPersona.config.prefix, /<DSH_HOME>\/ui-plugins\/|dsBot\.ui/u)
+      desktopPersona.config.prefix = upstreamPersona.config.prefix
+    }
+    assert.deepEqual(desktop, upstream, file)
   }
 })
 

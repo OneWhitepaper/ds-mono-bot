@@ -98,7 +98,7 @@ test('repeated new-conversation clicks share one creation and reuse its empty re
   assert.deepEqual(opened, ['new-part', 'new-part', 'new-part', 'new-part'])
 })
 
-function blankConversationFixture({ laggingRoster = false, laggingStatus = false } = {}) {
+function blankConversationFixture({ laggingRoster = false, laggingStatus = false, reuseOnHost = false } = {}) {
   const main = { id: 'bot', botId: 'bot', sessionId: 'main', parts: [], isMain: true, workDir: '/default' }
   const empty = { id: 'empty', botId: 'bot', sessionId: 'empty-part', parts: [], workDir: '/default', updatedAt: 20 }
   const bot = { id: 'bot', name: 'Writer', sessionId: 'main', workDir: '/default', conversations: [main, empty] }
@@ -115,6 +115,11 @@ function blankConversationFixture({ laggingRoster = false, laggingStatus = false
       requests.push([endpoint, body])
       if (endpoint === 'bot-conversation-status') return { conversations: status.map(row => ({ ...row })) }
       if (endpoint === 'bot-conversation-create') {
+        const reusable = reuseOnHost && sources.conversationsOf(roster.getSnapshot().bots[0]).find(row =>
+          !body.excludeConversationIds?.includes(row.id)
+          && row.workDir === '/default' && !row.archived
+          && status.some(item => item.id === row.id && item.blank && !item.running))
+        if (reusable) return { conversation: reusable }
         const conversation = { id: `fresh-${++sequence}`, botId: 'bot', sessionId: `fresh-part-${sequence}`, parts: [], workDir: '/default', updatedAt: 20 + sequence }
         if (!laggingRoster) {
           const snapshot = roster.getSnapshot()
@@ -171,9 +176,9 @@ test('ordinary Bot New keeps its create result when the roster catches up before
   assert.deepEqual(view.opened, ['fresh-part-1', 'fresh-part-1'])
 })
 
-for (const reason of ['text draft', 'attachment draft', 'native draft', 'paste card', 'live work', 'pending send', 'local content', 'local running', 'host running', 'host content']) {
+for (const reason of ['text draft', 'attachment draft', 'native draft', 'quote', 'paste card', 'live work', 'pending send', 'local content', 'local running', 'host running', 'host content']) {
   test(`ordinary Bot New preserves a conversation with ${reason}`, async t => {
-    const view = blankConversationFixture()
+    const view = blankConversationFixture({ reuseOnHost: true })
     const storage = new Map()
     const previous = globalThis.localStorage
     globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
@@ -184,6 +189,7 @@ for (const reason of ['text draft', 'attachment draft', 'native draft', 'paste c
       files: reason === 'attachment draft' ? [{ kind: 'file', file }] : [],
     })
     if (reason === 'paste card') view.ui.set({ paste: { 'empty-part': [{ id: 'paste-1', text: 'Keep my paste' }] } })
+    if (reason === 'quote') view.ui.set({ quote: { sessionId: 'empty-part', text: 'Keep my quote', token: 1 } })
     if (reason === 'live work') view.live.set({ 'empty-part': { tool: { label: 'Working' } } })
     if (reason === 'pending send') view.facts.set('empty-part', { pending: true })
     if (reason === 'native draft') view.facts.set('empty-part', { draft: true })
@@ -198,6 +204,47 @@ for (const reason of ['text draft', 'attachment draft', 'native draft', 'paste c
     assert.equal(view.creates().length, 1)
     if (reason === 'text draft') assert.equal(takeDraft({ chatId: 'empty', part: 'probe', text: '', attached: 0 }).text, 'Keep my draft')
     if (reason === 'attachment draft') assert.equal(takeDraft({ chatId: 'empty', part: 'empty-part', text: '', attached: 0 }).files[0].file, file)
+    if (reason === 'paste card') assert.equal(view.ui.getSnapshot().paste['empty-part'][0].text, 'Keep my paste')
+    if (reason === 'quote') assert.equal(view.ui.getSnapshot().quote.text, 'Keep my quote')
+    if (!reason.startsWith('host ')) assert.ok(view.creates()[0][1].excludeConversationIds.includes('empty'), 'the Host must not reuse a locally protected conversation')
+  })
+}
+
+test('a pending create with a new local draft is excluded even before the roster catches up', async t => {
+  const view = blankConversationFixture({ laggingRoster: true })
+  const storage = new Map()
+  const previous = globalThis.localStorage
+  globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+  t.after(() => { globalThis.localStorage = previous; forgetKeptFiles() })
+  view.setStatus([])
+  await view.actions.newBotConversation('bot')
+  keepDraft({ chatId: 'fresh-1', part: 'fresh-part-1', text: 'Keep this new draft', files: [] })
+  await view.actions.newBotConversation('bot')
+  assert.deepEqual(view.creates()[1][1].excludeConversationIds, ['fresh-1'])
+  assert.deepEqual(view.opened, ['fresh-part-1', 'fresh-part-2'])
+  assert.equal(takeDraft({ chatId: 'fresh-1', part: 'probe', text: '', attached: 0 }).text, 'Keep this new draft')
+})
+
+for (const reason of ['text draft', 'attachment draft', 'quote', 'paste card']) {
+  test(`folder-based Bot creation preserves a conversation with ${reason}`, async t => {
+    const view = blankConversationFixture({ reuseOnHost: true })
+    const storage = new Map()
+    const previous = globalThis.localStorage
+    globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+    t.after(() => { globalThis.localStorage = previous; forgetKeptFiles() })
+    const file = { name: 'draft.txt', size: 3 }
+    if (reason.endsWith('draft')) keepDraft({
+      chatId: 'empty', part: 'empty-part', text: reason === 'text draft' ? 'Keep my draft' : '',
+      files: reason === 'attachment draft' ? [{ kind: 'file', file }] : [],
+    })
+    if (reason === 'quote') view.ui.set({ quote: { sessionId: 'empty-part', text: 'Keep my quote', token: 1 } })
+    if (reason === 'paste card') view.ui.set({ paste: { 'empty-part': [{ id: 'paste-1', text: 'Keep my paste' }] } })
+    const result = await view.actions.createConversation('bot', { title: '', workDir: '/default' })
+    assert.equal(result.conversation.id, 'fresh-1', 'selecting the same folder must not reopen the locally protected blank conversation')
+    assert.deepEqual(view.creates()[0][1], { botId: 'bot', title: '', workDir: '/default', excludeConversationIds: ['empty'] })
+    if (reason === 'text draft') assert.equal(takeDraft({ chatId: 'empty', part: 'probe', text: '', attached: 0 }).text, 'Keep my draft')
+    if (reason === 'attachment draft') assert.equal(takeDraft({ chatId: 'empty', part: 'empty-part', text: '', attached: 0 }).files[0].file, file)
+    if (reason === 'quote') assert.equal(view.ui.getSnapshot().quote.text, 'Keep my quote')
     if (reason === 'paste card') assert.equal(view.ui.getSnapshot().paste['empty-part'][0].text, 'Keep my paste')
   })
 }

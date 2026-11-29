@@ -5,6 +5,15 @@ import { splitRef, textOf } from './text.js'
 
 const titleOf = value => String(value ?? '').trim().slice(0, 120)
 
+const reuseExclusions = value => {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 1000
+    || value.some(id => typeof id !== 'string' || !id.trim() || id.length > 256)) {
+    throw Object.assign(new Error('Conversation exclusions must be a list of up to 1000 conversation IDs'), { code: 'bot/invalid' })
+  }
+  return [...new Set(value)].sort()
+}
+
 export function conversationView(bot) {
   if (!bot) return []
   const view = (entry, isMain = false) => ({
@@ -53,6 +62,7 @@ export function normalizeConversations(bot) {
 export function install(rt) {
   const { ctx } = rt
   const operations = new Map()
+  const creating = new Map()
   const conversationStatus = async ({ botId } = {}, signal) => {
     await rt.load()
     const findBot = () => {
@@ -127,7 +137,7 @@ export function install(rt) {
     }
     return dir ?? null
   }
-  const createConversation = options => withBot(options.botId, async bot => {
+  const makeConversation = options => withBot(options.botId, async bot => {
     const explicitTitle = titleOf(options.title)
     const title = explicitTitle || 'New conversation'
     const source = options.fromSessionId
@@ -137,12 +147,19 @@ export function install(rt) {
     const inheritedDir = sourceConversation ? sourceConversation.workDir : bot.workDir
     const workDir = await checkedFolder(bot, Object.hasOwn(options, 'workDir') ? options.workDir : inheritedDir)
     if (source && workDir !== (inheritedDir ?? null)) throw new Error('A branch keeps the source conversation working folder')
+    if (!source && !explicitTitle) {
+      const status = await conversationStatus({ botId: bot.id })
+      const excluded = new Set(options.excludeConversationIds)
+      const reusable = conversationView(bot).find(row => !excluded.has(row.id) && row.workDir === workDir && !row.archived
+        && status.conversations.some(item => item.id === row.id && item.blank && !item.running))
+      if (reusable) return reusable
+    }
     let sessionId
     if (source) {
       const result = await ctx.sessionController.fork({ sessionId: source })
       sessionId = typeof result === 'string' ? result : result?.sessionId
       if (typeof sessionId !== 'string' || !sessionId) throw new Error('The branch did not create a session')
-    } else sessionId = await rt.createSession(title, { dir: workDir ?? undefined, automaticTitle: true })
+    } else sessionId = await rt.createSession(title, { dir: workDir ?? undefined, bot, automaticTitle: true })
     const entry = { id: sessionId, sessionId, title, titleSource: explicitTitle ? 'user' : 'auto',
       ...(source && !explicitTitle ? { titleSeeded: true } : {}), segments: [], workDir, createdAt: Date.now(), updatedAt: Date.now() }
     try {
@@ -165,6 +182,18 @@ export function install(rt) {
       throw error
     }
   })
+
+  const createConversation = options => {
+    const normalized = { ...options, excludeConversationIds: reuseExclusions(options.excludeConversationIds) }
+    if (normalized.fromSessionId || titleOf(normalized.title)) return makeConversation(normalized)
+    const key = JSON.stringify([normalized.botId, Object.hasOwn(normalized, 'workDir') ? normalized.workDir : '__inherited__', normalized.excludeConversationIds])
+    const existing = creating.get(key)
+    if (existing) return existing
+    const job = makeConversation(normalized)
+    creating.set(key, job)
+    void job.finally(() => { if (creating.get(key) === job) creating.delete(key) }).catch(() => {})
+    return job
+  }
 
   const updateConversation = options => withBot(options.botId, async bot => {
     const main = options.conversationId === bot.id

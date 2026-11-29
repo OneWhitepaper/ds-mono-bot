@@ -199,6 +199,23 @@ test('the account menu opens connectors and scheduled-task settings without a ho
   assert.deepEqual(calls, ['connectors', 'schedules'])
 })
 
+test('the account menu falls back to Settings schedules when selectPanel is absent and reports synchronous throws', () => {
+  const calls = []
+  const errors = []
+  const side = launcher({
+    actions: {
+      openSettings: (page) => calls.push(page),
+      openConnectors: () => { throw new Error('boom') },
+      reportError: (err, where) => errors.push([err.message, where]),
+    },
+  })
+  const menu = side.open()
+  side.item(menu, 'Scheduled tasks').props.onClick()
+  side.item(menu, 'Connectors').props.onClick()
+  assert.deepEqual(calls, ['schedules'])
+  assert.deepEqual(errors, [['boom', 'menu']])
+})
+
 test('the account menu leaves switching to MoMo agent to its visible footer button', () => {
   const side = launcher({ actions: { setSurface: () => { throw new Error('the menu must not switch surfaces') } } })
   assert.equal(side.item(side.open(), 'MoMo agent mode'), undefined)
@@ -213,12 +230,7 @@ test('the account menu offers Plugins only when the host can navigate there', ()
   assert.equal(unavailable.item(unavailable.open(), 'Plugins'), undefined)
 })
 
-test('the Plugins menu item opens the plugin manager and closes the menu', () => {
-  const opened = []
-  const side = launcher({ actions: { hasPlugins: () => true, openPlugins: () => opened.push('plugins') } })
-  const plugins = side.item(side.open(), 'Plugins')
-  assert.ok(plugins, 'the gear menu keeps the plugin manager reachable')
-  plugins.props.onClick()
-  assert.deepEqual(opened, ['plugins'])
-  assert.equal(side.items(side.render()).length, 0)
+test('Plugins stays in the Settings navigation without duplicating the account menu', () => {
+  const side = launcher({ actions: { hasPlugins: () => true, openPlugins: () => {} } })
+  assert.equal(side.item(side.open(), 'Plugins'), undefined)
 })

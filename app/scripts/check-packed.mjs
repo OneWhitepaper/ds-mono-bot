@@ -13,7 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
 import { hostExecutable } from '../src/host-process.mjs'
-import { mockKeychainArgs } from '../src/legacy.mjs'
+import { APPLE_TEAM_ID, COMPUTER_USE_BUNDLE_ID, mockKeychainArgs } from '../src/legacy.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const [given, shotFile] = process.argv.slice(2)
@@ -63,17 +63,17 @@ if (!existsSync(executable)) {
 }
 
 function checkMomoHelperSignature(bundle) {
-  const bundleId = 'io.github.onewhitepaper.momocomputeruse'
+  const bundleId = COMPUTER_USE_BUNDLE_ID
   const plist = join(bundle, 'Contents', 'Info.plist')
   const identifier = spawnSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { encoding: 'utf8' })
   const name = spawnSync('/usr/bin/plutil', ['-extract', 'CFBundleDisplayName', 'raw', '-o', '-', plist], { encoding: 'utf8' })
-  const requirement = `anchor apple generic and identifier "${bundleId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
+  const requirement = `anchor apple generic and identifier "${bundleId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "${APPLE_TEAM_ID}"`
   const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', '-R=' + requirement, bundle], { encoding: 'utf8' })
   const details = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=4', bundle], { encoding: 'utf8' })
   if (identifier.error || identifier.status !== 0 || identifier.stdout.trim() !== bundleId
     || name.error || name.status !== 0 || name.stdout.trim() !== 'MoMo Computer Use'
     || verified.error || verified.status !== 0 || details.error || details.status !== 0
-    || !/^TeamIdentifier=[A-Z0-9]+$/mu.test(details.stderr)
+    || !details.stderr.split('\n').includes(`TeamIdentifier=${APPLE_TEAM_ID}`)
     || !/^Authority=Developer ID Application:/mu.test(details.stderr)) {
     throw new Error(`the packaged MoMo Computer Use helper has an invalid bundle identity or Developer ID signature: ${verified.stderr ?? ''}`)
   }
@@ -419,10 +419,23 @@ async function chat(cdp) {
   }
   const main = await evaluate("fetch('api/bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'state', payload: {} }) }).then(r => r.json()).then(r => r.value.mainBotId)")
   await evaluate(`document.querySelector(${JSON.stringify(`[data-bot-id="${main}"]`)}).click()`)
-  await until("document.querySelector('.bt-model-chip:not(.bt-model-chip-quiet)')", 'the model choice')
-  await evaluate("document.querySelector('.bt-model-chip:not(.bt-model-chip-quiet)').click()")
-  // The mock model's greeting for a new team.
-  await until(text('先让团队帮你做哪块'), 'the greeting')
+  await until("document.querySelector('.bt-model-chip[aria-label]')", 'the model choice')
+  // Wait for a real model chip: setup actions share the chip class while the catalog is
+  // still loading, but only model choices carry an aria-label. The chip is rebound while the
+  // first team state arrives, so retry while the unchosen chip is still there.
+  const greeting = text('先让团队帮你做哪块')
+  const greetingDeadline = Date.now() + 120_000
+  let modelClicks = 0
+  let nextModelClick = 0
+  for (;;) {
+    if (await evaluate(`(async () => Boolean(await (${greeting})))()`)) break
+    if (Date.now() >= greetingDeadline) throw new Error(`timed out waiting for the greeting after ${modelClicks} model-choice click(s)`)
+    if (Date.now() >= nextModelClick && await evaluate("(() => { const chip = document.querySelector('.bt-model-chip[aria-label]:not(:disabled)'); if (chip === null || chip.disabled) return false; chip.click(); return true })()")) {
+      modelClicks += 1
+      nextModelClick = Date.now() + 5_000
+    }
+    await sleep(250)
+  }
   // Click the composer through the input pipeline. A bare focus() is not enough where no window
   // manager gives the window focus (xvfb in CI): the text and the Enter would go nowhere.
   const box = "[...document.querySelectorAll('[role=textbox][contenteditable=true], textarea')].at(-1)"
@@ -623,6 +636,7 @@ try {
   Object.assign(env, {
     DS_BOT_HOME: join(work, 'home'), DS_BOT_SHELL_DATA: join(work, 'shell'),
     DEEPSEEK_BASE_URL: modelUrl, DEEPSEEK_API_KEY: 'mock-key',
+    DS_BOT_TELEMETRY_DISABLED: '1',
   })
   // Never touch the host macOS login keychain with an ad-hoc temporary copy of MoMo bot.app.
   const macArgs = mockKeychainArgs()
@@ -695,7 +709,14 @@ try {
   console.log('check-packed: passed')
 } catch (error) {
   failed = true
-  console.error(`check-packed: FAILED: ${error instanceof Error ? error.message : String(error)}`)
+  let detail = error instanceof Error ? error.message : String(error)
+  try {
+    if (existsSync(join(work, 'mock.log'))) {
+      const log = readFileSync(join(work, 'mock.log'), 'utf8')
+      detail += `; mock model log tail: ${log.length === 0 ? '<empty>' : log.slice(-4000)}`
+    } else detail += '; mock model log: <missing>'
+  } catch {}
+  console.error(`check-packed: FAILED: ${detail}`)
 }
 stopChildren()
 await sleep(500)

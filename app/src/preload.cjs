@@ -49,6 +49,8 @@ if (startPage !== undefined) {
     browser: browserBridge(),
     // The app's own updater, for the About row's state and buttons.
     updates: updatesBridge(),
+    // The app's own network proxy setting (system / custom / direct), applied live.
+    proxy: proxyBridge(),
     // Computer use: the OS idle time behind the foreground gate, and the floating
     // indicator's entries; the window answers its buttons.
     idleSeconds: () => ipcRenderer.invoke('ds-bot:idle-seconds'),
@@ -79,6 +81,52 @@ if (startPage !== undefined) {
       ipcRenderer.on('ds-bot:computer-action', handler)
       return () => { ipcRenderer.removeListener('ds-bot:computer-action', handler) }
     },
+    // Syncs active desktop shortcut bindings to the main process so focused Bot browser views
+    // forward matching global shortcuts back to the window without hijacking ordinary web keys.
+    syncShortcuts: (bindings) => {
+      if (!Array.isArray(bindings)) return
+      const clean = bindings.slice(0, 64).map((entry) => {
+        if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || typeof entry.code !== 'string') return null
+        return {
+          id: entry.id.slice(0, 64),
+          code: entry.code.slice(0, 32),
+          mod: entry.mod === true,
+          ctrl: entry.ctrl === true,
+          alt: entry.alt === true,
+          shift: entry.shift === true,
+        }
+      }).filter(Boolean)
+      ipcRenderer.send('ds-bot:sync-shortcuts', clean)
+    },
+    onShortcut: (run) => {
+      if (typeof run !== 'function') return () => {}
+      ipcRenderer.removeAllListeners('ds-bot:shortcut')
+      const handler = (_event, id) => { if (typeof id === 'string' && id) run(id) }
+      ipcRenderer.on('ds-bot:shortcut', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:shortcut', handler) }
+    },
+    // Right-panel local integrations: open in external app, native file drag-out, image copy/save.
+    openInApp: {
+      list: (target) => ipcRenderer.invoke('ds-bot:open-in-app-list', workspaceTargetOf(target)),
+      open: (appId, target, dirPath) => ipcRenderer.invoke(
+        'ds-bot:open-in-app-open',
+        String(appId ?? ''),
+        workspaceTargetOf(target, dirPath),
+      ),
+    },
+    startDrag: (target) => {
+      const req = workspaceTargetOf(target)
+      if (req.path || req.sessionId) ipcRenderer.send('ds-bot:start-drag', req)
+    },
+    copyImage: (base64, mime) => ipcRenderer.invoke('ds-bot:copy-image', String(base64 ?? ''), typeof mime === 'string' ? mime : ''),
+    saveImage: (base64, name) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png'),
+    systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),
+    onSystemLanguage: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, tag) => { if (typeof tag === 'string' && tag) run(tag) }
+      ipcRenderer.on('ds-bot:system-language', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:system-language', handler) }
+    },
   })
   // Only plain numbers cross; the main process checks that they make a box inside the page.
   const placeOf = (value) => {
@@ -93,6 +141,22 @@ if (startPage !== undefined) {
   }
   // Cursor events carry the Bot's last point: finite numbers, an enum, booleans,
   // bounded strings, a hex color and an optional bounded avatar data URL.
+  const workspaceTargetOf = (target, dirPath) => {
+    if (target !== null && typeof target === 'object') {
+      return {
+        sessionId: typeof target.sessionId === 'string' ? target.sessionId : '',
+        path: typeof target.path === 'string' ? target.path : '',
+        dirPath: typeof target.dirPath === 'string' ? target.dirPath : (typeof dirPath === 'string' ? dirPath : ''),
+        expectedRoot: typeof target.expectedRoot === 'string' ? target.expectedRoot : '',
+      }
+    }
+    return {
+      sessionId: '',
+      path: typeof target === 'string' ? target : '',
+      dirPath: typeof dirPath === 'string' ? dirPath : '',
+      expectedRoot: '',
+    }
+  }
   const cursorEventOf = (value) => {
     if (value === null || typeof value !== 'object') return undefined
     const clean = {}
@@ -677,6 +741,20 @@ function browserBridge() {
   }
 }
 
+function proxyBridge() {
+  return {
+    get: () => ipcRenderer.invoke('ds-bot:proxy-get'),
+    set: (next) => {
+      if (next === null || typeof next !== 'object') return Promise.reject(new Error('Invalid proxy settings'))
+      return ipcRenderer.invoke('ds-bot:proxy-set', {
+        mode: typeof next.mode === 'string' ? next.mode : '',
+        url: typeof next.url === 'string' ? next.url : '',
+        bypass: typeof next.bypass === 'string' ? next.bypass : '',
+      })
+    },
+  }
+}
+
 function updatesBridge() {
   const listeners = new Set()
   ipcRenderer.on('ds-bot:app-update-changed', (_event, state) => {
@@ -701,10 +779,9 @@ function updatesBridge() {
 function frameless(height, material) {
   const root = document.documentElement
   root.dataset.windowsTitlebar = ''
-  root.style.setProperty('--dsh-windows-titlebar-height', `${height}px`)
-  // DSH keeps the dialog mask off the caption band, which then stays bright above a dimmed
-  // page; here the band is part of the page, so the mask covers it too.
-  root.style.setProperty('--dsh-frame-chrome-top', '0px')
+  root.style.setProperty('--bt-titlebar-h', `${height}px`)
+  // The band is part of the page, so dialog masks cover it too.
+  root.style.setProperty('--bt-chrome-top', '0px')
   // The traffic lights take their colors from the system.
   if (process.platform === 'win32') captionColors(material === 'mica')
 }

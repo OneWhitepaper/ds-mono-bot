@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -48,6 +48,9 @@ function makeHarness({
   onSteerQueued = null,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-session-controls-'))
+  const workspace = mkdtempSync(join(tmpdir(), 'ds-bot-session-files-'))
+  mkdirSync(join(workspace, 'docs'))
+  writeFileSync(join(workspace, 'docs', 'my plan.md'), '# Plan\n')
   writeFileSync(join(home, 'state.json'), JSON.stringify({ ...TEAM, rooms }))
 
   let currentPreset = preset
@@ -96,7 +99,7 @@ function makeHarness({
     ['classic-1', {
       id: 'classic-1',
       status: 'idle',
-      session: { id: 'classic-1', seq: 1 },
+      session: { id: 'classic-1', seq: 1, header: { id: 'classic-1', cwd: workspace } },
       model: { current: () => currentModel },
       inbox: makeInbox(inboxBySession['classic-1']),
     }],
@@ -304,6 +307,7 @@ function makeHarness({
   const ctx = fakeContext({ services })
   ctx.agents = agentsService
   ctx.sessions = sessionsService
+  ctx.workspaceRegistry = { get: () => undefined, list: () => [] }
   ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }]
   ctx.llm.listModels = async (providerId) => (providerId === 'deepseek' ? [
     { id: 'deepseek-chat', name: 'DeepSeek Chat' },
@@ -439,6 +443,7 @@ function makeHarness({
     stop: async () => {
       await ctx.dispose()
       rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 5 })
     },
   }
 }
@@ -981,6 +986,39 @@ test('user-questions/request only claims Classic and active foreground Bot chats
   })
   assert.equal(answer.body.ok, true)
   assert.deepEqual(await botAsk, { answers: [{ id: 'q-bot', selected: [], custom: 'Yes' }] })
+})
+
+test('desktop user questions reach an active secondary Bot conversation without claiming archived or old parts', async (t) => {
+  const h = makeHarness({ ownWindow: true })
+  t.after(h.stop)
+  const closeFeed = await h.connectLocalFeed()
+  t.after(closeFeed)
+  await h.call('state')
+  h.rt.state.bots.m1.conversations = [
+    { id: 'project', sessionId: 'project-current', segments: [{ sessionId: 'project-old' }], archived: false },
+    { id: 'archived', sessionId: 'project-archived', segments: [], archived: true },
+  ]
+  h.rt.indexSessions()
+  const agent = { ...h.liveAgents.get('m1'), id: 'project-current', session: { id: 'project-current', seq: 1 } }
+  h.liveAgents.set(agent.id, agent)
+  const asking = h.runUserQuestionWaterfall({
+    agent,
+    questions: [{ id: 'q-project', question: 'Confirm in this project conversation?' }],
+  })
+  asking.catch(() => {})
+  await new Promise(resolve => setImmediate(resolve))
+  const controls = (await h.call('session-controls', { sessionId: agent.id })).body.value
+  assert.equal(controls.questions.length, 1)
+  const answers = [{ id: 'q-project', selected: [], custom: 'Yes' }]
+  const result = await h.call('session-question-answer', { sessionId: agent.id, requestId: controls.questions[0].id, answers })
+  assert.equal(result.body.ok, true)
+  assert.deepEqual(await asking, { answers })
+  for (const id of ['project-old', 'project-archived']) {
+    await assert.rejects(h.runUserQuestionWaterfall({
+      agent: { id, session: { id, seq: 1 } },
+      questions: [{ id: 'q-hidden', question: 'Unreachable question?' }],
+    }), error => error?.code === 'NO_PROVIDER')
+  }
 })
 
 test('SSE rotation emits : rotate without dropping blocking questions, and timed questions clear & re-attach attachWait across reconnects', async (t) => {

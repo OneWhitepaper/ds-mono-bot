@@ -346,7 +346,7 @@ export function createTeam() {
 
   // Unified right sidebar workspace state: coexists with Bot/Group details, browser, side
   // chats, and tasks inside one shared `BotPanel` strip.
-  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, file: null, fileLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
+  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
   const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
   const normalizePreviewPosix = (raw) => {
     if (typeof raw !== 'string' || raw === '') return ''
@@ -452,6 +452,7 @@ export function createTeam() {
       tabs: keptTabs,
       tab: nextTab,
       previews: {},
+      collapsedPreviewTabs: [],
       file: null,
       fileLine: null,
       fileSessionId: null,
@@ -467,9 +468,14 @@ export function createTeam() {
     const fallbackId = shown.getSnapshot() ?? fallbackSubject ?? snap.mainBotId ?? snap.bots?.[0]?.id ?? null
     ui.set((state) => {
       const prev = normalizeRightPanel(state.rightPanel)
-      const nextTabs = prev.tabs.includes(tabId) ? prev.tabs : [...prev.tabs, tabId]
+      const isNewTab = !prev.tabs.includes(tabId)
+      const nextTabs = isNewTab ? [...prev.tabs, tabId] : prev.tabs
       const base = { ...prev, tabs: nextTabs, tab: tabId }
       const nextPanel = typeof updateFn === 'function' ? updateFn(base) : base
+      const fromCollapsed = (state.details === null && prev.tabs.length === 0)
+        || (state.view === 'workspace' && prev.collapsedPreviewTabs.includes(prev.tab))
+      const inheritsCollapse = isNewTab && isPreviewTabId(tabId) && fromCollapsed
+      const collapsedPreviewTabs = nextPanel.tabs.filter(id => prev.collapsedPreviewTabs.includes(id) || (inheritsCollapse && id === tabId))
       const details = state.details ?? fallbackId
       return {
         ...state,
@@ -478,7 +484,7 @@ export function createTeam() {
         renaming: false,
         tab: null,
         panelYield: true,
-        rightPanel: nextPanel,
+        rightPanel: { ...nextPanel, collapsedPreviewTabs },
       }
     })
   }
@@ -983,6 +989,7 @@ export function createTeam() {
         const targetId = tabId === 'preview' && !prev.tabs.includes('preview')
           ? (isPreviewTabId(prev.tab) ? prev.tab : prev.tabs.find(id => isPreviewTabId(id)) ?? tabId)
           : tabId
+        const restoreCollapsed = prev.collapsedPreviewTabs.includes(targetId)
         const remaining = prev.tabs.filter(id => id !== targetId)
         const nextPreviews = { ...prev.previews }
         if (isPreviewTabId(targetId)) delete nextPreviews[targetId]
@@ -994,6 +1001,7 @@ export function createTeam() {
               tabs: remaining,
               tab: prev.tab === targetId ? remaining[remaining.length - 1] : prev.tab,
               previews: nextPreviews,
+              collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
               ...(targetId === 'changes' ? { changes: null } : {}),
               ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
             }),
@@ -1003,7 +1011,7 @@ export function createTeam() {
         const subjectId = state.details
         const bot = subjectId ? snap.byId?.[subjectId] : undefined
         const room = subjectId ? snap.roomsById?.[subjectId] : undefined
-        if (bot || room) {
+        if (!restoreCollapsed && (bot || room)) {
           const hasSide = Boolean(bot && state.side && (snap.sideChats?.[bot.id] ?? []).some(chat => chat?.id === state.side))
           const hasBotBrowser = Boolean(
             bot
@@ -1020,7 +1028,7 @@ export function createTeam() {
             tab: null,
           }
         }
-        if (surface.getSnapshot().mode === 'agent'
+        if (!restoreCollapsed && surface.getSnapshot().mode === 'agent'
           && snap.browser === true
           && hasBrowser
           && (browserTabs.getSnapshot()[CLASSIC_BROWSER_OWNER]?.ids?.length ?? 0) > 0) {
@@ -1139,7 +1147,11 @@ export function createTeam() {
       work,
       roster,
       shownSession: () => shown.getSnapshot(),
-      openSession: actions.openSession,
+      chatCovered: () => isCovered(ui.getSnapshot()) || Boolean(ui.getSnapshot().settings),
+      openSession: (id) => {
+        actions.closeSettings()
+        actions.openSession(id)
+      },
     })
     const stopBrowsers = browserCtrl.start()
     const cleanups = [

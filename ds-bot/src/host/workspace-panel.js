@@ -697,14 +697,14 @@ export function install(rt) {
           // Check room-scoped owners before `selfOf` so non-live group/task sessions keep `roomId`.
           const owner = rt.groupOwners?.get(sessionId) ?? rt.taskOwners?.get(sessionId) ?? rt.pastOwners?.get(sessionId)
           if (owner?.roomId !== undefined || owner?.botId !== undefined) {
-            raw = rt.workDirOf({ roomId: owner.roomId, botId: owner.botId ?? rt.selfOf?.(sessionId) }) ?? rt.teamFolder()
+            raw = rt.workDirOf({ roomId: owner.roomId, botId: owner.botId ?? rt.selfOf?.(sessionId), conversationId: owner.conversationId, sessionId }) ?? rt.teamFolder()
           } else {
             const selfBotId = rt.selfOf?.(sessionId)
             if (selfBotId !== undefined) {
-              raw = rt.workDirOf({ botId: selfBotId }) ?? rt.teamFolder()
+              raw = rt.workDirOf({ botId: selfBotId, sessionId }) ?? rt.teamFolder()
             } else {
               const bot = rt.botOf(sessionId)
-              if (bot !== undefined) raw = rt.workDirOf({ botId: bot.id }) ?? rt.teamFolder()
+              if (bot !== undefined) raw = rt.workDirOf({ botId: bot.id, sessionId }) ?? rt.teamFolder()
             }
           }
         }
@@ -1800,4 +1800,6 @@ export function install(rt) {
   rt.resolveWorkspaceTarget = resolveWorkspaceTarget
   rt.terminalEndpoint = terminalEndpoint
   rt.terminalDispose = terminalDispose
+  rt.resolveWorkspaceRoot = resolveWorkspaceRoot
+  rt.isProtectedData = isProtectedData
 }

@@ -1,6 +1,6 @@
 # MoMo upstream compatibility upgrade
 
-**Goal:** Integrate DS-Bot upstream development commit `5c1b7398b05dca206f3c79c94d845afb0c1d67e8` (stable v0.4.2 plus the development model/settings and approvals/reaction fixes fetched by `scripts/merge-dev.sh`) while retaining the owner's existing MoMo behavior, branding and interface. The owner authorized implementation and conflict resolution in this conversation on November 30, 2026.
+**Goal:** Integrate DS-Bot upstream development commit `f941904ae17a3f9210790728c1c531741e869152` (stable v0.4.2 plus the development model/settings, approvals/reaction and composer/file-preview fixes fetched by `scripts/merge-dev.sh`) while retaining the owner's existing MoMo behavior, branding and interface. The owner authorized implementation and conflict resolution in this conversation on November 30, 2026.
 
 **Architecture:** Merge the upstream history into a recoverable local checkpoint of the current MoMo work. Resolve each conflict by carrying MoMo behavior into the upstream service and shared frontend boundaries. Keep the public DSH integration and the existing MoMo component and theme system. A clean textual merge alone is not acceptance.
 
@@ -29,8 +29,8 @@
 - [x] Desktop integration: merge proxy, isolated automatic web fetching, file/terminal/preview improvements and self-updating with MoMo identity, helper, signing and native permission handling.
 - [x] Dependencies and branding: union dependencies without engine downgrade, regenerate lockfiles, audit inherited service/update defaults, review mobile/link compatibility and source notices.
 - [x] Regression coverage: exercise both existing MoMo behavior and new upstream paths; add focused tests where the integration changes a service contract or lifecycle.
-- [ ] Build and validation: plugin full tests, generated check and lint; app full tests and build; Swift helper tests; browser suite for browser host changes; isolated mock Host smoke and real Bot/Agent desktop checks.
-- [ ] Independent review and completion: review feature checklist against actual entry points and runtime ownership, fix material findings, synchronize the local plugin distribution and report exact verified scope.
+- [x] Build and validation: plugin full tests, generated check and lint; app full tests and build; Swift helper tests; browser suite for browser host changes; isolated mock Host smoke and real Bot/Agent desktop checks.
+- [x] Independent review and completion: review feature checklist against actual entry points and runtime ownership, fix material findings, synchronize the local plugin distribution and report exact verified scope.
 
 ## Feature inventory
 
@@ -70,3 +70,25 @@ The immediately preceding MoMo baseline passed plugin tests (5,428 passed; 6 ski
 - Desktop after transcript isolation repair: 1,219 passed, 3 skipped, zero failures; Vite build passed. The Session-follow suite passed 37/37, including the four new first-render isolation regressions.
 - Conversation exclusion checks: 83/83; desktop conversation integration: 56/56. Live isolated Electron confirmed Bot and Agent draft preservation and empty-chat reuse; final acceptance is repeated after the additional upstream delta.
 - Final upstream recheck found development head `f941904ae17a3f9210790728c1c531741e869152`. Integrate this additional composer/upload/file-preview and Host correctness delta before final completion; keep the previous validated integration as a local merge checkpoint.
+
+### Final development delta compatibility decisions
+
+- Local checkpoint `bac94e580` retains the first validated merge. The final merge includes `f941904a`, frozen at the final upstream recheck rather than following an advancing remote during acceptance.
+- Composer attachments now retain upload progress, cancellation/retry and failed-send resources. File mentions, running Enter Queue/Steer preference, side-chat shortcuts and transcript keyboard scrolling use the existing MoMo controls and layout. Model selection remains in the header and current capabilities remain accessible.
+- File previews restore the originating collapsed sidebar and preserve explicitly opened views. The file selector resolves a cold Bot conversation's own folder and rejects protected or unavailable roots before listing references.
+- Covered-chat approvals notify correctly and close settings when opened. Bot notification clicks resolve the actual originating conversation before the Bot's main chat; a regression reproduces the former wrong destination.
+- Host changes retain private-chat/group context policy, Main Bot tools for first-group creation, background memory batching, Codex handoff notes on folder changes and role-length validation. Native user-question actions recognize the active secondary Bot conversation while excluding archived and historical parts.
+
+### Final acceptance at `f941904a`
+
+- Plugin full suite: **6,614 total, 6,608 passed, 0 failed, 6 skipped**. Final build, generated check and lint passed. Lint retains existing non-blocking warnings.
+- Desktop full suite: **1,230 total, 1,227 passed, 0 failed, 3 skipped**. Production build passed; existing ineffective dynamic-import warnings remain. Focused desktop integration: 85/85; Host compatibility: 344 passed, 1 skipped, zero failures.
+- Final isolated public DSH `0.2.3-alpha.2` Host smoke: **58/58**. Final multi-conversation smoke: **6/6**, including background/scheduled delivery, foreground handoff and archive/restore isolation. The source-checkout bench lacked an existing built UI module; verification used the installed public CLI via a temporary caller without modifying DSH.
+- The browser-host suite passed **75/75** during the initial integration; browser-host source did not change in the final development delta. Native helper, signing/update, package closure, mobile/link and root checks remain as recorded above; the final delta does not change those subsystems.
+- Final real Electron acceptance used a separate temporary home, shell profile, workspace and mock provider. Five completed Bot New clicks retained exactly one secondary empty conversation; five Agent New clicks retained the same Session. Typing an unsent draft caused a separate conversation in both modes, and navigation restored each original draft. Direct folder-based creation also excluded the protected draft and restored it intact.
+- The Agent workspace `@` menu listed and inserted an actual isolated test file; the attachment rail uploaded that file and showed its type/size. Current capabilities opened the shared skills/MCP view for the selected Session. MoMo cat artwork, purple theme, workspace/sidebar controls and header model selection remain present; no page errors or console warnings/errors were observed during these final interactions.
+- Independent review of the final 47-file upstream delta found no blocking defect in attachment cancellation, conversation-aware Stop/approval routing, file mentions, Queue/Steer, preview/sidebar ownership or retained MoMo entry points. All material review and runtime findings were repaired with regression coverage.
+- The copied `app/node_modules/ds-bot` distribution was refreshed after the last source changes, and `checkLocalPlugin` verified the exact packaged file set and contents against source. No installed DSH code was patched.
+- All task-owned mock, Host and Electron QA processes were stopped. Ports `3196`, `8896`, `63268` and the final QA CDP port `53822` have no listeners. The user's active desktop profile/data and running app were left untouched. No push, publication, notarization or remote repository action was performed.
+
+Final evidence logs are kept outside the repository: `/tmp/momo-delta-plugin-full-final.log`, `/tmp/momo-delta-plugin-generated.log`, `/tmp/momo-delta-plugin-lint-final.log`, `/tmp/momo-delta-app-test.log`, `/tmp/momo-delta-app-build.log`, `/tmp/momo-delta-host-smoke.log`, `/tmp/momo-delta-conversation-smoke.log`, `/tmp/momo-delta-plugin-copy-check.log`, `/tmp/momo-delta-independent-review.md` and `/tmp/momo-final-electron-acceptance.md`.

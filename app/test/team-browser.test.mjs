@@ -732,6 +732,48 @@ test('createTeam wires desktop computer-use bridge (indicator, cursor long-poll,
   assert.equal(intervals.filter(item => item.ms === 2000).every(item => item.cleared), true, 'idle interval is cleared on stop')
 })
 
+test('approval notifications reveal their conversation when shared settings cover the retained chat', async () => {
+  const { sandbox, exports } = createHarness()
+  const notices = []
+  function Notification(title, options) {
+    const note = { title, ...options, close() { note.closed = true } }
+    notices.push(note)
+    return note
+  }
+  Notification.permission = 'granted'
+  sandbox.Notification = Notification
+  sandbox.document.visibilityState = 'visible'
+  sandbox.document.hasFocus = () => true
+  sandbox.window.focus = () => {}
+  let approvals = []
+  let revision = 1
+  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
+    revision,
+    modelsKey: 'approval-settings',
+    mainBotId: 'b1',
+    bots: [{ id: 'b1', name: 'Writer' }], rooms: [], agents: [],
+    work: { bots: {}, approvals },
+  } : {}
+  const team = exports.createTeam()
+  const stop = team.start()
+  try {
+    await tick()
+    await tick()
+    team.actions.openSession('b1')
+    team.actions.openSettings('capabilities')
+    approvals = [{ id: 'approval-1', botId: 'b1', sessionId: 'b1', tool: 'bash', at: Date.now() + 1 }]
+    revision += 1
+    await team.actions.refreshLocale()
+    assert.equal(notices.length, 1, 'an approval hidden by settings still needs an OS notification')
+    notices[0].onclick()
+    assert.equal(team.snapshots.ui().settings, null, 'the notification must reveal the approval instead of leaving settings over it')
+    assert.equal(team.snapshots.shown(), 'b1')
+    assert.equal(notices[0].closed, true)
+  } finally {
+    stop()
+  }
+})
+
 test('createTeam wires host speech service, switches back from Classic mode on Bot openSession, and avoids duplicate NotificationWatcher', async () => {
   const { sandbox, exports, readHook } = createHarness()
   const hostCalls = []

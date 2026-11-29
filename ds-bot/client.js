@@ -3286,6 +3286,13 @@ var init_zh = __esm({
       "Local": "本地",
       "Open config file": "打开配置文件",
       "Open folder": "打开文件夹",
+      "Enter while running": "运行中按 Enter",
+      "Queue": "排队",
+      "Steer": "插话",
+      "Open a side chat": "打开侧边对话",
+      "Uploading…": "正在上传…",
+      "Upload failed": "上传失败",
+      "Retry upload": "重新上传",
       "Engine settings are read-only in this profile.": "当前配置的引擎设置为只读。",
       "Overridden by {fields}": "已被 {fields} 覆盖",
       "Managed by environment": "由环境变量管理",
@@ -3459,6 +3466,13 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Enter while running": "実行中の Enter",
+      "Queue": "キュー",
+      "Steer": "割り込み",
+      "Open a side chat": "サイドチャットを開く",
+      "Uploading…": "アップロード中…",
+      "Upload failed": "アップロードに失敗しました",
+      "Retry upload": "再アップロード",
       "Could not copy the message": "メッセージをコピーできませんでした",
       "Reconnecting…": "再接続中…",
       "Reconnect": "再接続",
@@ -7342,6 +7356,13 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Enter while running": "실행 중 Enter",
+      "Queue": "대기열",
+      "Steer": "즉시 개입",
+      "Open a side chat": "사이드 채팅 열기",
+      "Uploading…": "업로드 중…",
+      "Upload failed": "업로드 실패",
+      "Retry upload": "다시 업로드",
       "Could not copy the message": "메시지를 복사할 수 없습니다",
       "Reconnecting…": "다시 연결하는 중…",
       "Reconnect": "다시 연결",
@@ -11270,6 +11291,13 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Enter while running": "Enter al ejecutar",
+      "Queue": "En cola",
+      "Steer": "Intervenir",
+      "Open a side chat": "Abrir chat lateral",
+      "Uploading…": "Subiendo…",
+      "Upload failed": "Error al subir",
+      "Retry upload": "Reintentar subida",
       "Could not copy the message": "No se pudo copiar el mensaje",
       "Reconnecting…": "Reconectando…",
       "Reconnect": "Reconectar",
@@ -15198,6 +15226,13 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Enter while running": "Entrée en cours d’exécution",
+      "Queue": "File d’attente",
+      "Steer": "Intervenir",
+      "Open a side chat": "Ouvrir une discussion annexe",
+      "Uploading…": "Envoi…",
+      "Upload failed": "Échec de l’envoi",
+      "Retry upload": "Réessayer l’envoi",
       "Could not copy the message": "Impossible de copier le message",
       "Reconnecting…": "Reconnexion…",
       "Reconnect": "Reconnecter",
@@ -19081,6 +19116,13 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Enter while running": "Enter während der Ausführung",
+      "Queue": "Warteschlange",
+      "Steer": "Eingreifen",
+      "Open a side chat": "Nebenchat öffnen",
+      "Uploading…": "Wird hochgeladen…",
+      "Upload failed": "Upload fehlgeschlagen",
+      "Retry upload": "Upload wiederholen",
       "Could not copy the message": "Nachricht konnte nicht kopiert werden",
       "Reconnecting…": "Verbindung wird wiederhergestellt…",
       "Reconnect": "Neu verbinden",
@@ -30329,6 +30371,11 @@ function flushDrafts(storage = globalThis.localStorage) {
   }
   if (entry.dirtyKeys.size > 0) writeEntry(storage, entry);
 }
+function readDraftText(chatId, storage = globalThis.localStorage) {
+  if (typeof chatId !== "string" || chatId === "") return "";
+  const entry = entryFor(storage, { sync: true }).texts[chatId];
+  return textEntry(entry) ? entry.text : "";
+}
 function chatOfSession(roster, sessionId) {
   if (typeof sessionId !== "string" || sessionId === "") return void 0;
   const conversation = conversationFor(roster, sessionId);
@@ -31354,7 +31401,8 @@ var CACHED_PREF_KEYS = [
   "flatWidth",
   "thinking",
   "defaultBotModel",
-  "enterToSend"
+  "enterToSend",
+  "runningEnter"
 ];
 function readSavedPrefs(storage = globalThis.localStorage) {
   try {
@@ -37982,11 +38030,12 @@ function teamActions({ call: call2, after, partFor, openSession, roster, ui, liv
     send: (sessionId, text, options2 = {}) => after(call2("send", {
       sessionId: partFor(sessionId),
       text,
+      ...options2.mode === "steer" || options2.mode === "queue" ? { mode: options2.mode } : {},
       ...options2.images?.length ? { images: options2.images } : {},
       ...options2.files?.length ? { files: options2.files } : {}
     })),
-    stageImage: (mediaType, data, name) => call2("stage-image", { mediaType, data, ...name ? { name } : {} }),
-    stageFile: (name, data, mediaType) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }),
+    stageImage: (mediaType, data, name, signal) => call2("stage-image", { mediaType, data, ...name ? { name } : {} }, signal),
+    stageFile: (name, data, mediaType, signal) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }, signal),
     stopChat: (botId, sessionId) => after(call2("stop-chat", { botId, ...sessionId ? { sessionId } : {} })),
     answerQuestion: (sessionId, questionId, answer) => after(call2("answer-question", { sessionId: partFor(sessionId), questionId, answer })),
     dismissQuestion: (sessionId) => after(call2("dismiss-question", { sessionId })),
@@ -45968,6 +46017,21 @@ var DEEP_VIEW_CSS = THEME_CSS + QUESTION_CSS + WIDGET_CSS;
 
 // src/client/enter-key.js
 var sendsOnEnter = (prefs) => prefs?.enterToSend !== false;
+var runningEnterMode = (prefs) => prefs?.runningEnter === "steer" ? "steer" : "queue";
+function submitModeForKey({ running, enterToSend, runningEnter = "queue", plainEnter, modEnter }) {
+  if (!plainEnter && !modEnter) return null;
+  if (!running) {
+    return (enterToSend ? plainEnter || modEnter : modEnter) ? "queue" : null;
+  }
+  const preferred = runningEnter === "steer" ? "steer" : "queue";
+  const opposite = preferred === "steer" ? "queue" : "steer";
+  if (enterToSend) {
+    if (plainEnter) return preferred;
+    if (modEnter) return opposite;
+    return null;
+  }
+  return modEnter ? preferred : null;
+}
 var isImeComposing = (event) => Boolean(
   event?.isComposing || event?.nativeEvent?.isComposing || event?.keyCode === 229 || event?.nativeEvent?.keyCode === 229
 );
@@ -77396,7 +77460,17 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         { label: t("Enter sends message") },
         (0, import_react84.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend })) })
       ),
-      basicDsh.includes("composer-enter") ? dshItem(dsh, "composer-enter") : null
+      !basicDsh.includes("composer-enter") ? (0, import_react84.createElement)(
+        SetRow,
+        { label: t("Enter while running") },
+        (0, import_react84.createElement)(Choice2, {
+          label: t("Enter while running"),
+          value: runningEnterMode(prefs),
+          options: [["queue", "Queue"], ["steer", "Steer"]],
+          disabled: readOnly,
+          pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
+        })
+      ) : dshItem(dsh, "composer-enter")
     ),
     (0, import_react84.createElement)(
       SetSection,
@@ -88176,7 +88250,7 @@ function PasteGuard({ sessionId, inputActions, useInput, useUi, actions }) {
 var DSH_PASTE_CSS = `[data-composer-card] [data-bt-paste]{display:none!important}`;
 
 // src/client/approval-notices.js
-function noticeApprovals({ work, roster, shownSession, openSession, since = Date.now() }) {
+function noticeApprovals({ work, roster, shownSession, chatCovered = () => false, openSession, since = Date.now() }) {
   if (typeof window !== "undefined" && typeof window.dsBotApp?.notify === "function") return () => {
   };
   const told = /* @__PURE__ */ new Set();
@@ -88191,7 +88265,7 @@ function noticeApprovals({ work, roster, shownSession, openSession, since = Date
       told.add(entry.id);
       if ((entry.at ?? 0) < since) continue;
       const place = entry.roomId ?? entry.sessionId;
-      if (document.visibilityState === "visible" && shownSession() === place) continue;
+      if (document.visibilityState === "visible" && document.hasFocus() && shownSession() === place && !chatCovered()) continue;
       const { byId, roomsById, agentOf, agentsById } = roster.getSnapshot();
       const room2 = entry.roomId ? roomsById[entry.roomId] : void 0;
       const name = entry.botId ? byId[entry.botId]?.name ?? t("A Bot") : momoAgentName(agentsById?.[agentOf?.[entry.sessionId]]?.name);
@@ -88201,7 +88275,7 @@ function noticeApprovals({ work, roster, shownSession, openSession, since = Date
       });
       note.onclick = () => {
         window.focus();
-        openSession(entry.roomId ?? entry.botId ?? entry.sessionId);
+        openSession(entry.roomId ?? entry.sessionId ?? entry.botId);
         note.close();
       };
     }
@@ -89470,7 +89544,15 @@ function apply(ctx) {
     work,
     roster,
     shownSession: shownSessionId,
-    openSession: (id) => actions.openSession(id)
+    chatCovered: () => {
+      const { settings, inbox, newChat } = ui.getSnapshot();
+      return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId);
+    },
+    openSession: (id) => {
+      actions.closeSettings();
+      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null);
+      actions.openSession(id);
+    }
   }), "ds-bot: approval notifications");
   const assistantFace = (sessionId) => {
     const binding = ctx.sessions.binding(sessionId);

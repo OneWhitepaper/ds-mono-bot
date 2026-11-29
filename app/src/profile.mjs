@@ -4,9 +4,10 @@ import { LEGACY_ENGINE } from './legacy.mjs'
 import { initProfile, loadProfileDirectory, readProfileManifest, resolveProfileDir, writeProfileBundles } from '@deepseek-ai/dsh-app-boot'
 
 export const PROFILE = 'ds-bot'
-// DSH's shared core, MoMo bot's own pure-engine layer (../engine, serving ../ui/dist without
-// any DSH Web front-end rows), voice input, then the Bot team. User-installed bundles follow.
-export const BUNDLES = ['@deepseek-ai/dsh-base', 'dsbot-engine', '@deepseek-ai/dsh-experimental-voice-input-bundle', 'ds-bot']
+// Only core bundles are repaired on launch. New profiles opt into local voice input by default.
+const VOICE_INPUT = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+export const BUNDLES = ['@deepseek-ai/dsh-base', 'dsbot-engine', 'ds-bot']
+export const DEFAULT_BUNDLES = [...BUNDLES, VOICE_INPUT]
 // The first-run check reads a copy of the team's chats without the Bot team running on them.
 // DSH reads a log the same way whatever the profile mounts.
 export const CHECK_PROFILE = 'import-check'
@@ -37,7 +38,7 @@ export function claimBundles(dir) {
  */
 export function loadAppProfile() {
   const dir = resolveProfileDir(PROFILE)
-  initProfile(dir, BUNDLES)
+  initProfile(dir, DEFAULT_BUNDLES)
   claimBundles(dir)
   return loadOwnBundles(dir, BUNDLES)
 }

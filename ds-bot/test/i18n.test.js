@@ -384,3 +384,11 @@ test('unloading MoMo bot removes only its own dictionaries', async (t) => {
   assert.doesNotThrow(() => locale.register('locale-owner', 'zh-TW', { label: '原生設定' }))
   removeOwner()
 })
+
+test('installer controls and statuses have localized wording in every supported language', () => {
+  for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    for (const key of ['Install a capability', 'Review source', 'Select an MCP server', 'Script approval required', 'Check status again', 'Managed installation', 'Allow scripts and install', 'Not checked']) {
+      assert.ok(DICTIONARY[locale][key] && DICTIONARY[locale][key] !== key, `${locale}: ${key}`)
+    }
+  }
+})

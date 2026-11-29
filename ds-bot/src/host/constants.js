@@ -73,7 +73,7 @@ export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', 'group_relay', 'read_own_chat',
-  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
+  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'conversation_notes', 'search_conversations', 'read_conversation', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector',
   'task_start', 'task_send', 'task_stop', 'task_list', 'task_read',
@@ -84,7 +84,7 @@ export const NON_WORK_TOOLS = new Set([
   'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'message_bot', 'stop_bot',
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
-  'read_own_chat', 'read_group_chat', 'task_list', 'task_read',
+  'read_own_chat', 'read_group_chat', 'conversation_notes', 'search_conversations', 'read_conversation', 'task_list', 'task_read',
   'list_secrets', 'list_capabilities', 'list_connectors',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)

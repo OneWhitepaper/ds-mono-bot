@@ -55,16 +55,16 @@ The Host reads model settings and API keys the way DSH does: environment variabl
 
 ## The profile
 
-The Host's profile `ds-bot` is in `profiles/ds-bot` in the data location. It stacks four bundles, and after them the bundles that the user installs:
+The Host's profile `ds-bot` is in `profiles/ds-bot` in the data location. A new profile starts with these bundles:
 
 | Bundle | What it adds |
 |---|---|
 | `@deepseek-ai/dsh-base` | DSH's shared core: models, Sessions, tools, settings, plugin management |
 | `dsbot-engine` | Loopback transport, pure-host services, built-in agent presets, and the static server for `ui/dist` (no DSH Web front end) |
-| `@deepseek-ai/dsh-experimental-voice-input-bundle` | Local SenseVoice / speech-to-text host service |
 | `ds-bot` | The Bot team |
+| `@deepseek-ai/dsh-experimental-voice-input-bundle` | Local SenseVoice / speech-to-text host service |
 
-At every start the Host puts these bundles at the head of the profile's bundle list. Settings for one machine go into the profile's `cordis.patch.yml`, as in DSH. A profile from an earlier build that lists `@deepseek-ai/dsh-web-app` is migrated automatically to `dsbot-engine`.
+At every start the Host keeps the three core bundles (`dsh-base`, `dsbot-engine`, and `ds-bot`) at the head of the list. Voice input stays off when the user disables it. The other experimental bundles ship with the app and can be enabled in MoMo agent under **Plugins**. Machine settings go into the profile's `cordis.patch.yml`. A profile from an earlier build that lists `@deepseek-ai/dsh-web-app` is migrated automatically to `dsbot-engine`.
 
 The desktop app draws the **MoMo agent** workspace alongside the Bot team. **Settings → General → Mode** switches between them. Both use the same pinned DeepSeek Harness engine.
 
@@ -92,7 +92,31 @@ npm run dist           # the installer: dist-pack/MoMo-Bot-<version>-win-x64.exe
 npm run check-packed   # copies files that end in .asar, converts an image and a Word document with the packaged sharp and LibreOffice engine, starts the packaged app on throwaway folders with the mock model, chats once, closes it
 ```
 
-macOS produces one zip per architecture. Build arm64 on an Apple chip Mac and x64 on an Intel Mac, or under Rosetta with an x64 Node that also ran `npm ci`. Do not cross-build: it packages native modules from `node_modules`; a combined build put 12 arm64-only native modules in its x64 app. `scripts/before-pack.mjs` stops a build whose architecture is not the one of the Node that runs it. The app is ad-hoc signed so downloaded copies are sealed. It ships as a zip, not a dmg: macOS 26 calls a downloaded unsigned dmg damaged and does not open it, and an ad-hoc signature on the dmg does not help (#351). Safari unzips the download; move MoMo bot to Applications. On first open, use System Settings → Privacy & Security → Open Anyway. Do not disable Gatekeeper.
+macOS produces one zip per architecture. Build arm64 on an Apple chip Mac and x64 on an Intel Mac, or under Rosetta with an x64 Node that also ran `npm ci`. Do not cross-build: it packages native modules from `node_modules`; a combined build put 12 arm64-only native modules in its x64 app. `scripts/before-pack.mjs` stops a build whose architecture is not the one of the Node that runs it. The distribution uses Developer ID signatures and requires notarization before publication; an ad-hoc signature is insufficient for the independent computer-use helper. It ships as a zip. Move MoMo bot to Applications after extracting it. Local signed builds without a completed notarization ticket may still need **System Settings → Privacy & Security → Open Anyway**; do not disable Gatekeeper.
+
+For a local signed package that is explicitly not for distribution, run `MOMO_SKIP_NOTARIZATION=1 npm run pack`. This warning-bearing opt-out skips notarization for both the helper and desktop app. For a release, create a **Team** App Store Connect API key and save a named Keychain profile, then build with that profile:
+
+```sh
+xcrun notarytool store-credentials momo-notary --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --team-id 7H3BA9HTRK
+xcrun notarytool history --keychain-profile momo-notary --team-id 7H3BA9HTRK --output-format json
+MOMO_NOTARY_PROFILE=momo-notary npm run dist
+```
+
+Use a Team API key for the MoMo developer team; `notarytool` requires its Issuer ID. Its local help says to omit `--issuer` for an Individual key. Keep the `.p8` file private, and do not put its contents in shell history, project files or chat. `notarytool history` is the safe check that the named profile can authenticate before starting a build.
+
+### macOS computer-use helper
+
+The standalone macOS desktop app ships **MoMo Computer Use.app**, built from `native/momo-computer-use/` by `scripts/build-computer-helper.mjs`. Its cat icon comes from `assets/icon.png`, its executable is `momo-computer-use`, and its bundle ID is `io.github.onewhitepaper.momocomputeruse`. The helper uses public AppKit, Accessibility, CoreGraphics and ScreenCaptureKit APIs and does not modify DSH. The desktop provider registers through DSH's public `installCua` API and receives its executable through the public `helperPath` configuration. DSH Desktop/Web plugin environments continue using their DSH provider.
+
+The build requires a valid **Developer ID Application** identity. When more than one identity is available, select the MoMo distribution identity with `CSC_NAME`. The signed bundle is packaged at `Contents/Resources/momo-computer-use/MoMo Computer Use.app`, outside the asar, with its own signature. At runtime MoMo verifies its bundle identity, Developer ID signature, signing team and file contents before copying it into a private `computer-use/<content-hash>/MoMo Computer Use.app` directory outside the Electron bundle. Launch Services starts that independent application; the helper owns its macOS permission identity.
+
+In **Settings → Tools → Computer use**, open the permission guide and manually add or enable **MoMo Computer Use** in macOS **Accessibility** and **Screen & System Audio Recording**. The program only opens settings and explains the steps; it cannot grant itself access. Missing permissions return a clear failure, and uncertain actions are not replayed automatically. Keep the same signing team, bundle ID and compatible signing requirement across releases. These are prerequisites for permission continuity, not evidence that every macOS update will retain authorization: test an upgrade between two signed, notarized versions and repeat screenshot, window/AX reading, key and mouse input, and permission-denial checks.
+
+The native socket authenticates the live peer with macOS audit tokens and Security.framework. It admits only the same signed MoMo executable when it is the direct Host child of the running, signed MoMo GUI. Standalone socket clients and the ad-hoc Electron app started by `npm start` fail closed; test permission-dependent computer use from a signed packaged MoMo app. This protects the helper from unrelated local processes, while code running inside MoMo or an approved DSH plugin remains trusted application code.
+
+Native coordinate mouse input requires the observed window to remain at the same position and size and to be the foreground target. Background accessibility actions and process-directed keyboard operations remain available where the target app supports them; unsupported background pointer routes are refused. Screenshots use the selected window's point-to-pixel scale, omit window shadows, and reject a changed window. AX reads replace the app's current element snapshot; screenshots keep an independent coordinate observation. Cancellation and disconnect release held inputs, subject to ordinary process-kill limits.
+
+`npm run check-packed` verifies the packaged helper identity, icon and Developer ID signature, tests preparation failure/retry, and queries its permission status from a throwaway runtime copy. Unit tests do not grant permissions or prove real input worked. The arm64 0.3.10 desktop app and helper completed Apple notarization on November 29, 2026. Both passed `stapler validate`, strict signature verification and Gatekeeper assessment as `Notarized Developer ID`; the signed package also passed `check-packed`. Manual permission-dependent and upgrade validation remain pending.
 
 `check-packed` takes another executable as its first argument, and a file for a screenshot of the window as its second. It runs an app that lies inside this checkout from a copy in its throwaway folder: from inside the checkout, Node would find a module that the package left out in the checkout's own `node_modules`.
 
@@ -132,7 +156,7 @@ The script serves a releases list with one release of that version that has this
 
 ## The tray and quitting
 
-The app builds a system tray icon on Windows, macOS and Linux (`src/shell.mjs`, `src/tray.mjs`); the icon is the original MoMo mark (`assets/tray.*`, drawn by `npm run icon`). The menu holds "Open MoMo bot" and "Quit MoMo bot". Whether the icon is visible belongs to the desktop: on Linux, GNOME and KDE draw it only with a tray extension.
+The app builds a system tray icon on Windows, macOS and Linux (`src/shell.mjs`, `src/tray.mjs`); the icon is the MoMo cat (`assets/tray.*`, generated by `npm run icon`), with a monochrome version for the macOS menu bar. The menu holds "Open MoMo bot" and "Quit MoMo bot". Whether the icon is visible belongs to the desktop: on Linux, GNOME and KDE draw it only with a tray extension.
 
 Closing the window hides it: the Host and the Bots go on working, and the Bot browsers' tabs stay. Starting the app again brings the window back, because the second copy hands itself to the one that runs. When the window is gone for good, the tray's Open builds a new one that talks to the Host that runs: it loads the Host's plain address, and the cookie of the first load still carries the session, so neither the launch token nor a second Host is needed.
 
@@ -151,7 +175,7 @@ The launch URL of the Host is good for one use only. When the first load never c
 | File | What it does |
 |---|---|
 | `src/main.mjs` | Main process: one instance, the start window and the team window, which loads the Host's loopback address as DSH Web does, and the sign-in page DSH opens, which goes to the system browser |
-| `src/start/`, `src/start-window.mjs`, `src/start-frame.mjs`, `scripts/start-assets.mjs` | The start window (720 × 540, Mica on Windows 11, the vibrancy on macOS): the whale swims across the waterline as the real startup phases finish, cards morph in place, and the window grows to the team window's rectangle on hand-off |
+| `src/start/`, `src/start-window.mjs`, `src/start-frame.mjs`, `scripts/start-assets.mjs` | The start window (720 × 540, Mica on Windows 11, the vibrancy on macOS): the MoMo cat reacts as the real startup phases finish, cards morph in place, and the window grows to the team window's rectangle on hand-off |
 | `src/shell.mjs`, `src/tray.mjs`, `src/background-notice.mjs` | The window and the tray: the window hides instead of closing, the tray opens it again and quits the app, and the one-time confirmation before the window hides |
 | `src/update-prompt.mjs` | An update prompt that waits for the window to be shown again |
 | `src/host-port.mjs` | The Host's port, kept between starts, since the page keeps its storage per address |
@@ -163,7 +187,7 @@ The launch URL of the Host is good for one use only. When the first load never c
 | `src/host-process.mjs` | Starts the Host in the bundled plain Node on Linux, Electron's Node mode elsewhere, and owns its exit |
 | `src/host.mjs` | The Host: boots the profile with `runProfile()` and reports the launch URL and the page injections; for the first-run check (`DS_BOT_CHECK`), the chats it cannot read |
 | `src/profile.mjs`, `src/legacy.mjs` | The profiles: the app's own and the first-run check's, their bundles, creation and update, and the migration / encryption identity compatibility with earlier installs |
-| `src/app-patch.mjs`, `src/office-patch.mjs`, `src/goal-patch.mjs`, `src/search-patch.mjs` | The app's profile overlays (passed through `patchFiles`): turns off DSH Web's automatic credential step (`credentialOnboarding: false`), wires the bundled Office runtime when present, removes DSH's `/goal` command and tool from presets in favor of MoMo bot's group Goal, and restores a working search provider when `web-search-auto` was disabled |
+| `src/app-patch.mjs`, `src/office-patch.mjs`, `src/goal-patch.mjs`, `src/search-patch.mjs` | The app's profile overlays (passed through `patchFiles`): removes the legacy Web onboarding and goal overlays, wires the bundled Office runtime when present, and restores a working search provider when `web-search-auto` was disabled |
 | `src/session-check.mjs` | Which chats the pinned DSH refuses because a newer DSH wrote them |
 | `src/first-run.mjs` | The first start's places (the defaults, the saved ones, the folder picker of 「换个位置…」), its offer to import, and the texts of the data move |
 | `src/place.mjs` | The place line of the start page (drive, free space) and the root rule of a picked folder |
@@ -173,7 +197,7 @@ The launch URL of the Host is good for one use only. When the first load never c
 | `engine/` | The pure-host bundle `dsbot-engine`: loopback webserver, host services, built-in agent presets, host-only directory picker, and the static UI server for `ui/dist` |
 | `test/` | `npm test`: the composition of the profile, the dependencies that the package needs, and the window and the tray (the main process runs there with the Electron parts as test doubles, in `test/helpers/`) |
 | `ui/` | The desktop app's own frontend. React, built with Vite (`vite.config.js`) into `ui/dist` (automatically via `prestart` / `prepack` / `predist`). It draws the plugin's own Bot views from `../ds-bot/src/client/` and talks exclusively to `api/bot` and `api/bot/feed` |
-| `assets/` | The app icon: `icon.svg`, `icon.png` (1024 px) and `icon.ico` (Windows, 16 to 256 px), and the tray marks: `tray.ico` (Windows), `tray.png` (Linux) and `trayTemplate.png` with its `@2x` (macOS). `npm run icon` (`scripts/icon.mjs`) draws them again from the Main Bot's whale in `../ds-bot` |
+| `assets/`, `scripts/assets/momo-cat-source.png` | `npm run icon` generates the desktop icon, installer icons, tray marks and legacy image fallback from the supplied purple cat tile. The startup and desktop interface use the shared complete animated cat; `node scripts/start-assets.mjs` generates the startup page's local image layers. |
 | `electron-builder.yml`, `build/` | The package and the installers: app identity, files, icons, the Windows installer, the macOS zip and the Linux AppImage and deb |
 | `scripts/check-packed.mjs` | `npm run check-packed`: the check of a packaged app |
 | `scripts/check-update.mjs` | The check of a packaged app's update from a feed folder (Windows, AppImage) or a mocked release (macOS, deb) |

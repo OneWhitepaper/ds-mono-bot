@@ -3,6 +3,14 @@
 import { dateLocale, t } from './i18n.js'
 import { mentionSpans } from '../shared/mentions.js'
 
+export function conversationTitle(conversation, bot) {
+  if (conversation.isMain) {
+    if (bot?.conversationTitle) return conversation.title
+    if (['Main', 'Main conversation'].includes(conversation.title)) return t('Main conversation')
+  }
+  return conversation.title && conversation.title !== 'New conversation' ? conversation.title : t('New conversation')
+}
+
 export const MENTION_ORIGIN = 'https://bots.local/'
 
 // The Bots a text calls, by the rule the group host reads (shared/mentions.js). The

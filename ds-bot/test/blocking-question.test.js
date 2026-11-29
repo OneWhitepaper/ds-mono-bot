@@ -192,7 +192,7 @@ test('a new Bot that rules out question tools opens without one and cannot block
 // Fei2411/DS-Bot#133: /goal in a group chat started DSH's goal rounds, which the
 // group never answered, so round after round ran and showed the raw goal prompt.
 test('a Bot\'s chat and its group Sessions lose the goal tools; other Sessions keep them', async (t) => {
-  const { agentFor, hidden, stop } = await setup({ served: ['read', 'ask_user', QUESTION, 'create_goal', 'update_goal', 'get_goal'] })
+  const { agentFor, guard, hidden, stop } = await setup({ served: ['read', 'ask_user', QUESTION, 'create_goal', 'update_goal', 'get_goal'] })
   t.after(stop)
   for (const id of ['chief', 'room-writer', 'plain']) await agentFor(id)
   // A DSH Agent Session ('plain') has its own mask, which leaves the goal tools.
@@ -200,6 +200,12 @@ test('a Bot\'s chat and its group Sessions lose the goal tools; other Sessions k
     ['chief', [QUESTION, 'create_goal', 'update_goal', 'get_goal']],
     ['room-writer', [QUESTION, 'create_goal', 'update_goal', 'get_goal']],
   ])
+  // A direct call still cannot bypass the catalog guard in a Bot scope.
+  for (const name of ['create_goal', 'update_goal', 'get_goal']) {
+    assert.match(guard(name, 'chief'), /Bot chats do not run \/goal/)
+    assert.match(guard(name, 'room-writer'), /Bot chats do not run \/goal/)
+    assert.equal(guard(name, 'plain'), undefined)
+  }
 })
 
 test('a goal started in a Bot chat or a group is blocked; one elsewhere runs', async (t) => {

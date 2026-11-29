@@ -285,19 +285,21 @@ test('the settings file action shows only when the Host has a document to open',
 })
 
 // The dialog with DSH's ledger: renderSlot answers with a marker naming what it drew.
-function dialog({ page = 'general', id = null, sections, items = [], actions = {}, preferences } = {}) {
+function dialog({ page = 'general', id = null, sections, items = [], actions = {}, preferences, sharedPlugins } = {}) {
   const calls = []
   const drawn = []
+  const factoryCalls = []
   const dsh = {
     sections: sections ?? [{ id: 'account', order: -10, label: 'Account' }, { id: 'general', order: 0, label: 'General' }, { id: 'models', order: 10, label: 'Models' }, { id: 'plugins', order: 15, label: 'Plugins' }, { id: 'agent-presets', order: 20, label: 'Agent presets' }],
     items,
     preferences,
+    sharedPlugins,
     renderSlot: (name, owner, opts) => { drawn.push([name, opts?.only ?? null]); return { type: 'slot', props: { name, only: opts?.only ?? null } } },
-    renderFactorySlot: (name, owner) => { drawn.push([name, owner.id]); return { type: 'factory', props: { name, id: owner.id } } },
+    renderFactorySlot: (name, owner) => { factoryCalls.push({ name, props: owner }); drawn.push([name, owner.id]); return { type: 'factory', props: { name, id: owner.id } } },
   }
   const all = { closeSettings: () => calls.push('close'), openSettings: (...args) => calls.push(args), providers: () => {}, ...actions }
   const tree = SettingsDialog({ page, id, roster, actions: all, useUpdate: pick => pick({}), dsh })
-  return { tree, calls, drawn }
+  return { tree, calls, drawn, factoryCalls }
 }
 const navLabels = tree => walk(walk(tree, node => node.type === 'nav')[0], node => node.type === 'button').map(textOf)
 
@@ -346,6 +348,47 @@ test('DSH\'s Plugins page is Plugins → Engine plugins, with a way back', () =>
   // Legacy deep links `('dsh', 'plugins')` from scheduling & onboarding also land on Engine plugins.
   const legacy = dialog({ page: 'dsh', id: 'plugins' })
   assert.ok(legacy.drawn.some(([name, only]) => name === 'settings.section.view' && only === 'plugins'))
+})
+
+test('the desktop shared Plugins hub opens at the root and retains the Bot catalog renderer', () => {
+  const page = dialog({ page: 'plugins', sharedPlugins: true })
+  const section = page.factoryCalls.find(call => call.name === 'settings.section.view' && call.props.id === 'plugins')
+  assert.ok(section, 'the root Plugins page uses the shared settings section')
+  assert.equal(section.props.subTarget, undefined)
+  assert.equal(textOf(walk(page.tree, node => node.type === 'h2')[0]), 'Plugins')
+  assert.equal(walk(page.tree, node => node.type === 'button' && node.props['aria-label'] === 'Back to Plugins').length, 0)
+  assert.equal(typeof section.props.renderBotPlugins, 'function')
+  const catalog = section.props.renderBotPlugins({ initialFilter: 'browser' })
+  const [plugins] = walk(catalog, node => typeof node.type === 'function' && node.type.name === 'PluginsPage')
+  assert.ok(plugins, 'Bot extensions keep the existing catalog and controls')
+  assert.equal(plugins.props.initialFilter, 'browser')
+  assert.equal(plugins.props.openEnginePlugins == null, true, 'the shared hub needs no nested Engine plugins link')
+})
+
+test('the shared Plugins hub preserves browser, catalog, discovery and legacy configuration links', () => {
+  const routes = [
+    ['plugins', 'browser', 'bot-browser'],
+    ['plugins', 'bot', 'bot'],
+    ['plugins', 'dsh:discover', 'discover'],
+    ['dsh', 'plugins:web-search', 'web-search'],
+  ]
+  for (const [page, id, expectedTarget] of routes) {
+    const result = dialog({ page, id, sharedPlugins: true })
+    const section = result.factoryCalls.find(call => call.name === 'settings.section.view' && call.props.id === 'plugins')
+    assert.ok(section, `${page}/${id} opens the shared section`)
+    assert.equal(section.props.subTarget, expectedTarget, `${page}/${id} forwards its destination`)
+    assert.equal(textOf(walk(result.tree, node => node.type === 'h2')[0]), 'Plugins')
+  }
+})
+
+test('a host without shared Plugins keeps the Bot catalog as its default page', () => {
+  const page = dialog({ page: 'plugins' })
+  assert.ok(!page.factoryCalls.some(call => call.name === 'settings.section.view' && call.props.id === 'plugins'))
+  const [catalog] = walk(page.tree, node => typeof node.type === 'function' && node.type.name === 'PluginsPage')
+  assert.ok(catalog)
+  assert.equal(typeof catalog.props.openEnginePlugins, 'function')
+  catalog.props.openEnginePlugins()
+  assert.deepEqual(page.calls, [['plugins', 'dsh']])
 })
 
 test('DSH\'s General rows join Appearance (look), General Basics (language), and Advanced (rest)', () => {

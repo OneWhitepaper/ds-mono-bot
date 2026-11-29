@@ -2,7 +2,7 @@
 // there, else a Bot works in its own folder, else in the team workspace. A Session's
 // folder is fixed when it is made, so a change moves the conversation on to a fresh
 // part (parts.js).
-import { ownChatSessions } from './threads.js'
+import { conversationOf, conversationOfPart, ownChatSessions } from './threads.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -27,11 +27,13 @@ export function install(rt) {
   // A member's own pick inside one group, made with working_directory there: a path,
   // or null for the team workspace, which a missing entry would read as the Bot's
   // folder. A group's folder outranks it; without one the Bot's folder is the default.
-  const workDirOf = ({ botId, roomId } = {}) => {
+  const workDirOf = ({ botId, roomId, conversationId, sessionId } = {}) => {
     const room = rt.roomOf(roomId)
     if (room?.workDir !== undefined) return room.workDir
     if (room !== undefined && botId !== undefined && Object.hasOwn(room.memberDirs ?? {}, botId)) return room.memberDirs[botId] ?? undefined
-    return rt.botOf(botId)?.workDir
+    const bot = rt.botOf(botId)
+    const conversation = conversationId ? conversationOf(bot, conversationId) : conversationOfPart(bot, sessionId)
+    return conversation ? conversation.workDir ?? undefined : bot?.workDir
   }
   const isFolder = path => stat(path).then(info => info.isDirectory(), () => false)
   const real = path => realpath(path).catch(() => resolve(path))
@@ -62,7 +64,7 @@ export function install(rt) {
     if (room !== undefined) return workDirOf({ roomId: room.id }) ?? teamFolder()
     const taskEntry = rt.taskBySession?.(id)?.task
     if (taskEntry?.workDir !== undefined) return taskEntry.workDir ?? teamFolder()
-    return workDirOf({ botId: rt.selfOf?.(id), roomId: rt.groupOwners?.get(id)?.roomId ?? rt.taskOwners?.get(id)?.roomId }) ?? teamFolder()
+    return workDirOf({ botId: rt.selfOf?.(id), sessionId: id, roomId: rt.groupOwners?.get(id)?.roomId ?? rt.taskOwners?.get(id)?.roomId }) ?? teamFolder()
   }
   // The desktop app runs its own DSH and names the user's, which Bots must not write either.
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)

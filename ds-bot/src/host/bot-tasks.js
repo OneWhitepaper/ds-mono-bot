@@ -14,7 +14,7 @@ import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER
 import { within } from './folders.js'
 import { absoluteLinks } from './links.js'
 import { textOf } from './text.js'
-import { activeTasksOf, addressedSession, isActiveTask, retiredTaskSessionIds, returnAddress, taskSessionIds, threadCurrentOfPart, threadOfPart } from './threads.js'
+import { activeTasksOf, addressedSession, conversationOfPart, isActiveTask, retiredTaskSessionIds, returnAddress, taskSessionIds, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { output } from './tools.js'
 import { answerSender, cutOffText, turnFailure } from './turns.js'
 
@@ -99,11 +99,23 @@ export function install(rt) {
   // Logical chat (bot:<id> / room:<id>) admission cache so send retries with the same
   // `requestId` stay idempotent across foreground-to-background handoffs.
   const admittedLogicalRpcIds = new Map()
-  // In-flight foreground-to-background handoffs per Bot:
-  // botId -> { oldSid, committed, aborted, saved, newSid, taskId, explicit, operationIds, savedOperationIds, promise, messages }.
+  // In-flight foreground-to-background handoffs per logical conversation:
+  // foreground key -> { oldSid, committed, aborted, saved, newSid, taskId, explicit, operationIds, savedOperationIds, promise, messages }.
   const handoffing = new Map()
-  // Monotonic foreground epoch per Bot (incremented on foreground handoff commit).
+  // Monotonic foreground epoch per logical conversation.
   const foregroundEpochs = new Map()
+  const foregroundKey = (botId, conversationId) => conversationId === undefined || conversationId === botId
+    ? botId : JSON.stringify([botId, conversationId])
+  const foregroundOwner = (bot, sessionId) => {
+    const conversationId = conversationOfPart(bot, sessionId)?.id
+    return { botId: bot.id, ...(conversationId !== undefined ? { conversationId } : {}) }
+  }
+  const handoffKey = (bot, sessionId) => {
+    const owner = foregroundOwner(bot, sessionId)
+    return foregroundKey(owner.botId, owner.conversationId)
+  }
+  const currentForeground = (bot, sessionId) => rt.chatOf(bot.id, conversationOfPart(bot, sessionId)?.id)
+  const hasBotHandoff = botId => [...handoffing.values()].some(record => record.botId === botId && !record.aborted)
   // Bounded idempotency caches for explicit moveForegroundToBackground operations:
   // `completedMoveOps` (mirrored to `state.completedMoveOps` on durable save) records
   // operations whose team state was durably saved (or terminal no-op/stale) so retries
@@ -319,11 +331,12 @@ export function install(rt) {
   }
 
   const tasksOf = bot => (Array.isArray(bot?.tasks) ? bot.tasks : [])
-  const scopedTasksOf = (bot, roomId) => tasksOf(bot).filter(task => (task?.roomId ?? undefined) === roomId)
-  const findTask = (bot, ref, roomId) => {
+  const scopedTasksOf = (bot, roomId, conversationId = bot?.id) => tasksOf(bot).filter(task => (task?.roomId ?? undefined) === roomId
+    && (roomId !== undefined || (task.conversationId ?? bot?.id) === conversationId))
+  const findTask = (bot, ref, roomId, conversationId) => {
     const key = oneLine(ref, TITLE_MAX)
     if (key === '') return undefined
-    const list = roomId === null ? tasksOf(bot) : scopedTasksOf(bot, roomId)
+    const list = roomId === null ? tasksOf(bot) : scopedTasksOf(bot, roomId, conversationId)
     return list.find(task => task?.id === key) ?? list.filter(task => task?.title === key).at(-1)
   }
   const findTaskGlobal = (taskId) => {
@@ -434,7 +447,7 @@ export function install(rt) {
       const ids = taskSessionIds(task)
       if (settling.has(task.id) || delivering.has(task.id) || reportPending(task.id)
         || hasOpenOutgoingWorks(bot, task) || ids.some(id => keepSessions.has(id) || sessionBusy(id))
-        || (task.origin === 'fg-handoff' && (handoffing.has(bot.id) || pendingHandoff(bot.id)))) continue
+        || (task.origin === 'fg-handoff' && (hasBotHandoff(bot.id) || pendingHandoff(bot.id)))) continue
       state.retiredTasks = [...retiredTasks(), { botId: bot.id, roomId: task.roomId, sessionIds: ownedTaskSessionIds(task), reportFile: task.reportFile }]
       // The logs can outlive both the task and the Bot. Preserve ownership for the
       // privacy checks, including if the user turns privacy on after pruning.
@@ -498,7 +511,7 @@ export function install(rt) {
         for (const id of entry.sessionIds) {
           if (!current()) return
           if (hasSessionOwner(id)) continue
-          if (keepSessions.has(id) || sessionBusy(id) || isInherited(id) || pendingHandoff(entry.botId) || handoffing.has(entry.botId)) {
+          if (keepSessions.has(id) || sessionBusy(id) || isInherited(id) || pendingHandoff(entry.botId) || hasBotHandoff(entry.botId)) {
             remaining.push(id)
             continue
           }
@@ -507,7 +520,7 @@ export function install(rt) {
             if (target !== undefined) await rt.moveSchedules(id, target)
             if (!current()) return
             if (hasSessionOwner(id)) continue
-            if (sessionBusy(id) || isInherited(id) || pendingHandoff(entry.botId) || handoffing.has(entry.botId)
+            if (sessionBusy(id) || isInherited(id) || pendingHandoff(entry.botId) || hasBotHandoff(entry.botId)
               || retirementTarget(entry) !== target) {
               remaining.push(id)
               continue
@@ -714,6 +727,8 @@ export function install(rt) {
     title: task.title,
     status: statusOf(task),
     sessionId: task.sessionId,
+    from: task.from,
+    ...(task.conversationId ? { conversationId: task.conversationId } : {}),
     ...(task.roomId ? { roomId: task.roomId } : {}),
     ...(task.origin ? { origin: task.origin } : {}),
     ...(Array.isArray(task.segments) && task.segments.length > 0 ? { parts: task.segments.map(segment => segment.sessionId) } : {}),
@@ -784,7 +799,7 @@ export function install(rt) {
           if (room === undefined || !room.members.includes(bot.id)) canDeliverReport = false
           else reportAddress = { roomId: task.roomId }
         } else {
-          reportAddress = { foreground: true }
+          reportAddress = task.conversationId && task.conversationId !== bot.id ? { conversationId: task.conversationId } : { foreground: true }
         }
         if (canDeliverReport) {
           let body
@@ -978,7 +993,9 @@ export function install(rt) {
       } else {
         // Keep moved-foreground reports targeting the latest foreground chat even if
         // `task.from` was later moved into a second successive background task.
-        targetSession = task.origin === 'fg-handoff' || threadOfPart(bot, task.from)?.thread === 'task'
+        targetSession = task.conversationId !== undefined
+          ? rt.chatOf(bot.id, task.conversationId)
+          : task.origin === 'fg-handoff' || threadOfPart(bot, task.from)?.thread === 'task'
           ? rt.chatOf(bot.id)
           : (threadCurrentOfPart(bot, task.from) ?? rt.chatOf(bot.id))
       }
@@ -1089,12 +1106,14 @@ export function install(rt) {
     const linkWork = parentWork !== undefined && rt.ownsWork?.(bot.id, parentWork)
     const taskWorkId = linkWork ? `task:${id}` : undefined
 
-    const inherited = room === undefined ? slimSegments(bot) : []
+    const parentConversation = conversationOfPart(bot, fromSessionId)
+    const inherited = room === undefined ? slimSegments(parentConversation ?? bot) : []
     const baseTask = {
       id,
       title: name,
       brief: oneLine(detail, BRIEF_KEPT),
       from: fromSessionId,
+      ...(room === undefined ? { conversationId: parentConversation?.id ?? bot.id } : {}),
       status: 'running',
       startedAt: now,
       updatedAt: now,
@@ -1108,7 +1127,7 @@ export function install(rt) {
 
     const shouldFork = sourceEventCountOf(fromSessionId) <= resolveTaskForkMaxEvents(options)
     const fromThroughSeq = room === undefined ? lastSeqOf(sourceSessionOf(fromSessionId)) : undefined
-    const { sessionId, forked, task } = await rt.openTaskPart(bot, fromSessionId, baseTask, { workDir: resolvedDir, fork: shouldFork, throughSeq: fromThroughSeq })
+    const { sessionId, forked, task } = await rt.openTaskPart(bot, fromSessionId, baseTask, { workDir: resolvedDir === undefined && parentConversation ? parentConversation.workDir : resolvedDir, fork: shouldFork, throughSeq: fromThroughSeq })
     if (taskWorkId !== undefined) {
       rt.openWork?.(taskWorkId, { from: bot.id, parent: parentWork, toSession: sessionId, toTaskId: id, name: `task "${name}"`, child: id })
     }
@@ -1336,8 +1355,9 @@ export function install(rt) {
         inFlightTransferIds.add(key)
         try {
           const movedSids = new Set()
-          while (entry.botId !== undefined && handoffing.has(entry.botId)) {
-            const active = handoffing.get(entry.botId)
+          const ownerKey = foregroundKey(entry.botId, entry.conversationId)
+          while (entry.botId !== undefined && handoffing.has(ownerKey)) {
+            const active = handoffing.get(ownerKey)
             if (active?.oldSid !== undefined) movedSids.add(active.oldSid)
             await active?.promise?.catch(() => {})
           }
@@ -1367,10 +1387,10 @@ export function install(rt) {
             label = room?.name
           } else if (entry.botId !== undefined) {
             bot = rt.botOf(entry.botId)
-            targetSid = bot === undefined ? undefined : rt.chatOf(bot.id)
+            targetSid = bot === undefined ? undefined : rt.chatOf(bot.id, entry.conversationId)
             label = bot?.name
             for (const task of bot?.tasks ?? []) {
-              if (task?.origin !== 'fg-handoff') continue
+              if (task?.origin !== 'fg-handoff' || (task.conversationId ?? bot.id) !== (entry.conversationId ?? bot.id)) continue
               if (task.sessionId !== undefined) movedSids.add(task.sessionId)
               for (const seg of task.segments ?? []) {
                 if (seg?.sessionId !== undefined) movedSids.add(seg.sessionId)
@@ -1434,6 +1454,7 @@ export function install(rt) {
             transferToken: token,
           }], label, {
             ...(entry.botId !== undefined ? { botId: entry.botId } : {}),
+            ...(entry.conversationId !== undefined ? { conversationId: entry.conversationId } : {}),
             ...(entry.roomId !== undefined ? { roomId: entry.roomId } : {}),
           }, { recovering: true })
           if (stillPending(entry)) deferredAny = true
@@ -1493,12 +1514,12 @@ export function install(rt) {
   // Also true while an explicit/isolation handoff for `sessionId` is already in flight.
   function mustIsolateHiddenWork(bot, sessionId) {
     if (bot === undefined || sessionId === undefined || rt.readOnly?.() !== undefined) return false
-    if (sessionId !== rt.chatOf(bot.id)) return false
+    if (sessionId !== currentForeground(bot, sessionId)) return false
     if (rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
     if (rt.isSwitchingPart?.(sessionId)) return false
     const session = ctx.get('agents')?.get(sessionId)?.session
     if (isLocalCliBot(bot, session)) return false
-    const activeHandoff = handoffing.get(bot.id)
+    const activeHandoff = handoffing.get(handoffKey(bot, sessionId))
     if (activeHandoff !== undefined && !activeHandoff.aborted && activeHandoff.oldSid === sessionId) return true
     const entry = rt.live.get(sessionId)
     if (entry?.turn === undefined || entry.cut !== undefined) return false
@@ -1509,12 +1530,12 @@ export function install(rt) {
   // lightweight `bot-handoff` task without disturbing the user's foreground session.
   function shouldSpawnPeerTask(bot, sessionId) {
     if (bot === undefined || sessionId === undefined || rt.readOnly?.() !== undefined) return false
-    if (sessionId !== rt.chatOf(bot.id)) return false
+    if (sessionId !== currentForeground(bot, sessionId)) return false
     if (rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
     if (rt.isSwitchingPart?.(sessionId)) return false
     const session = ctx.get('agents')?.get(sessionId)?.session
     if (isLocalCliBot(bot, session)) return false
-    const activeHandoff = handoffing.get(bot.id)
+    const activeHandoff = handoffing.get(handoffKey(bot, sessionId))
     if (activeHandoff !== undefined && !activeHandoff.aborted && activeHandoff.oldSid === sessionId) return true
     const entry = rt.live.get(sessionId)
     if (entry?.turn === undefined || entry.cut !== undefined) return false
@@ -1528,7 +1549,7 @@ export function install(rt) {
   function foregroundMoveBlockReason(bot, sessionId) {
     if (bot === undefined || sessionId === undefined) return { code: 'bot/not-found', message: 'Unknown Bot' }
     if (rt.readOnly?.() !== undefined) return { code: 'bot/read-only', message: 'This window is read-only' }
-    if (sessionId !== rt.chatOf(bot.id) || rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)) {
+    if (sessionId !== currentForeground(bot, sessionId) || rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)) {
       return { code: 'bot/stale', message: 'This conversation has already moved on' }
     }
     if (rt.isSwitchingPart?.(sessionId)) return { code: 'bot/busy', message: 'Switching conversation part' }
@@ -1536,7 +1557,7 @@ export function install(rt) {
     if (isLocalCliBot(bot, agent?.session)) {
       return { code: 'bot/unsupported', message: 'Local agent Bots cannot move running turns to the background' }
     }
-    if (handoffing.get(bot.id)?.oldSid === sessionId) return { code: 'bot/busy', message: 'Already moving to the background' }
+    if (handoffing.get(handoffKey(bot, sessionId))?.oldSid === sessionId) return { code: 'bot/busy', message: 'Already moving to the background' }
     const entry = rt.live.get(sessionId)
     if (entry?.turn === undefined || entry.cut !== undefined) return { code: 'bot/idle', message: 'Nothing is running right now' }
     if (hasBlockingInteractiveCard(bot, sessionId)) {
@@ -1555,9 +1576,10 @@ export function install(rt) {
   function canBackgroundView() {
     const out = {}
     for (const bot of Object.values(state.bots)) {
-      const sid = rt.chatOf(bot.id)
-      if (canMoveForeground(bot, sid)) {
-        out[sid] = { botId: bot.id, turn: rt.live.get(sid)?.turn ?? null }
+      for (const sid of [rt.chatOf(bot.id), ...(bot.conversations ?? []).filter(conversation => !conversation.archived).map(conversation => conversation.sessionId)]) {
+        if (canMoveForeground(bot, sid)) {
+          out[sid] = { ...foregroundOwner(bot, sid), turn: rt.live.get(sid)?.turn ?? null }
+        }
       }
     }
     return out
@@ -1619,7 +1641,7 @@ export function install(rt) {
     return item.transferId
   }
 
-  const transferKey = (owner, id = owner?.id) => JSON.stringify([owner?.botId, owner?.roomId, id])
+  const transferKey = (owner, id = owner?.id) => JSON.stringify([owner?.botId, owner?.roomId, owner?.conversationId, id])
   const transferOwnerKey = owner => owner === undefined ? undefined : transferKey(owner, null)
   const transferRefOf = item => ({ key: item.transferKey, token: item.transferToken })
   const pendingTransferOf = key => key !== undefined && Array.isArray(state.pendingHandoffInputs)
@@ -1648,8 +1670,13 @@ export function install(rt) {
           const visited = Array.isArray(existing.visitedSessionIds) ? existing.visitedSessionIds : (existing.visitedSessionIds = [])
           if (!visited.includes(originalSessionId)) visited.push(originalSessionId)
         }
-        if (owner?.botId !== undefined) { existing.botId = owner.botId; delete existing.roomId }
-        if (owner?.roomId !== undefined) { existing.roomId = owner.roomId; delete existing.botId }
+        if (owner?.botId !== undefined) {
+          existing.botId = owner.botId
+          delete existing.roomId
+          if (owner.conversationId !== undefined) existing.conversationId = owner.conversationId
+          else delete existing.conversationId
+        }
+        if (owner?.roomId !== undefined) { existing.roomId = owner.roomId; delete existing.botId; delete existing.conversationId }
         existing.at = Date.now()
         changed = true
         continue
@@ -1661,6 +1688,7 @@ export function install(rt) {
         ...(originalSessionId !== undefined ? { originalSessionId, visitedSessionIds: [originalSessionId] } : {}),
         target: item.target === 'next-step' ? 'next-step' : 'next-turn',
         ...(owner?.botId !== undefined ? { botId: owner.botId } : {}),
+        ...(owner?.conversationId !== undefined ? { conversationId: owner.conversationId } : {}),
         ...(owner?.roomId !== undefined ? { roomId: owner.roomId } : {}),
         content: item.msg.content,
         source: item.msg.source,
@@ -1722,13 +1750,17 @@ export function install(rt) {
   const logicalOwnerOf = (ref) => {
     if (ref === undefined) return undefined
     const taskOwner = rt.taskOwners?.get(ref)
-    if (taskOwner !== undefined) return taskOwner.roomId !== undefined ? { roomId: taskOwner.roomId } : { botId: taskOwner.botId }
+    if (taskOwner !== undefined) {
+      if (taskOwner.roomId !== undefined) return { roomId: taskOwner.roomId }
+      const conversationId = taskOwner.conversationId ?? rt.botOf(taskOwner.botId)?.tasks?.find(task => task.id === taskOwner.taskId)?.conversationId
+      return { botId: taskOwner.botId, ...(conversationId !== undefined ? { conversationId } : {}) }
+    }
     const botId = rt.chatOwners.get(ref)
-    if (botId !== undefined) return { botId }
+    if (botId !== undefined) return foregroundOwner(rt.botOf(botId), ref)
     const groupOwner = rt.groupOwners.get(ref)
     if (groupOwner !== undefined) return { roomId: groupOwner.roomId }
     const past = rt.pastOwners?.get(ref)
-    if (past !== undefined) return past.roomId !== undefined ? { roomId: past.roomId } : { botId: past.botId }
+    if (past !== undefined) return past.roomId !== undefined ? { roomId: past.roomId } : { botId: past.botId, ...(past.conversationId !== undefined ? { conversationId: past.conversationId } : {}) }
     const bot = rt.botOf(ref)
     if (bot !== undefined) return { botId: bot.id }
     const room = rt.roomOf(ref)
@@ -1906,19 +1938,20 @@ export function install(rt) {
       if (existing === undefined) candidates.set(sid, { immutable })
       else if (immutable) existing.immutable = true
     }
-    const addBotCandidates = (bot) => {
+    const addBotCandidates = (bot, conversationId) => {
       if (bot === undefined) return
-      addCandidate(rt.chatOf(bot.id), false)
+      const conversation = conversationId === undefined ? bot : (bot.conversations ?? []).find(item => item.id === conversationId)
+      addCandidate(rt.chatOf(bot.id, conversationId), false)
       const tasks = [...(bot.tasks ?? [])].reverse()
       for (const task of tasks) {
-        if (task?.origin !== 'fg-handoff') continue
+        if (task?.origin !== 'fg-handoff' || (task.conversationId ?? bot.id) !== (conversationId ?? bot.id)) continue
         const settled = !isActiveTask(task)
         addCandidate(task.sessionId, settled)
         for (const seg of [...(task.segments ?? [])].reverse()) {
           addCandidate(seg?.sessionId, true)
         }
       }
-      for (const seg of [...(bot.segments ?? [])].reverse().slice(0, 6)) {
+      for (const seg of [...(conversation?.segments ?? [])].reverse().slice(0, 6)) {
         addCandidate(seg?.sessionId, true)
       }
     }
@@ -1927,12 +1960,15 @@ export function install(rt) {
       addCandidate(ref, false)
     }
     if (owner?.botId !== undefined) {
-      addBotCandidates(rt.botOf(owner.botId))
+      addBotCandidates(rt.botOf(owner.botId), owner.conversationId)
     }
     // An IM platform message ID (`im:<platform>:<connId>:<chatKey>:<msgId>`) belongs to a
     // single inbound platform event even if the chat was rebound to another Bot/group after restart.
     if (isImRequest) {
-      for (const bot of Object.values(state.bots)) addBotCandidates(bot)
+      for (const bot of Object.values(state.bots)) {
+        addBotCandidates(bot)
+        for (const conversation of bot.conversations ?? []) addBotCandidates(bot, conversation.id)
+      }
       for (const room of Object.values(state.rooms ?? {})) {
         addCandidate(rt.sessionOfRoom?.(room), false)
         // A group chat's own earlier session parts live in `room.parts` (array), whereas
@@ -2053,26 +2089,27 @@ export function install(rt) {
   // while the first move was aborting), reroutes those items to the live foreground instead
   // of writing user prompts into a background task. Only clears journal entries whose
   // receiving session confirmed `sessions.flush() === true` (#2087).
-  const restorePulledMessages = async (items, { forceNextTurn = false, botId } = {}) => {
+  const restorePulledMessages = async (items, { forceNextTurn = false, botId, conversationId } = {}) => {
     const byAgent = new Map()
     const reroutedByBot = new Map()
     const failedIds = []
     for (const item of items) {
       const oldSid = item.oldAgent?.id ?? item.oldAgent?.session?.id
-      const ownerBotId = botId
-        ?? (oldSid !== undefined ? (rt.chatOwners.get(oldSid) ?? rt.taskOwners?.get(oldSid)?.botId ?? rt.pastOwners?.get(oldSid)?.botId) : undefined)
-      const currentFgSid = ownerBotId === undefined ? oldSid : rt.chatOf(ownerBotId)
-      const activeHandoff = ownerBotId === undefined ? undefined : handoffing.get(ownerBotId)
+      const owner = botId !== undefined ? { botId, conversationId } : logicalOwnerOf(oldSid)
+      const ownerBotId = owner?.botId
+      const ownerKey = foregroundKey(ownerBotId, owner?.conversationId)
+      const currentFgSid = ownerBotId === undefined ? oldSid : rt.chatOf(ownerBotId, owner?.conversationId)
+      const activeHandoff = ownerBotId === undefined ? undefined : handoffing.get(ownerKey)
       const movedAway = oldSid !== undefined && (
         rt.taskOwners?.has(oldSid)
         || (ownerBotId !== undefined && currentFgSid !== oldSid)
         || (activeHandoff !== undefined && !activeHandoff.aborted && activeHandoff.oldSid === oldSid)
       )
       if (movedAway) {
-        const key = ownerBotId ?? '__unknown__'
-        let list = reroutedByBot.get(key)
-        if (list === undefined) { list = []; reroutedByBot.set(key, list) }
-        list.push(item)
+        const key = ownerBotId === undefined ? '__unknown__' : ownerKey
+        let group = reroutedByBot.get(key)
+        if (group === undefined) { group = { owner, items: [] }; reroutedByBot.set(key, group) }
+        group.items.push(item)
         continue
       }
       const key = item.msg?.id
@@ -2121,12 +2158,12 @@ export function install(rt) {
     }
     for (const { key, token } of failedIds) releaseTransferLock(key, token)
     if (confirmedEntries.length > 0) await clearPendingTransfers(confirmedEntries)
-    for (const [key, rerouted] of reroutedByBot) {
+    for (const [key, { owner, items: rerouted }] of reroutedByBot) {
       if (key === '__unknown__') {
         for (const item of rerouted) releaseTransferLock(item.transferKey, item.transferToken)
         continue
       }
-      const ownerBot = rt.botOf(key)
+      const ownerBot = rt.botOf(owner.botId)
       if (ownerBot === undefined) {
         await clearPendingTransfers(rerouted.map(transferRefOf))
         continue
@@ -2136,9 +2173,9 @@ export function install(rt) {
         await handoffForeground(ownerBot, active.oldSid, rerouted).catch(() => {})
         continue
       }
-      const fgSid = rt.chatOf(ownerBot.id)
+      const fgSid = rt.chatOf(ownerBot.id, owner.conversationId)
       if (fgSid !== undefined && !rt.taskOwners?.has(fgSid)) {
-        await forwardPulledMessages(fgSid, rerouted, ownerBot.name, { botId: ownerBot.id })
+        await forwardPulledMessages(fgSid, rerouted, ownerBot.name, owner)
       } else {
         for (const item of rerouted) releaseTransferLock(item.transferKey, item.transferToken)
       }
@@ -2159,7 +2196,7 @@ export function install(rt) {
       }
       if (resolvedOwner.botId !== undefined) {
         const bot = rt.botOf(resolvedOwner.botId)
-        return bot === undefined ? undefined : rt.chatOf(bot.id)
+        return bot === undefined ? undefined : rt.chatOf(bot.id, resolvedOwner.conversationId)
       }
       return sid
     }
@@ -2226,7 +2263,7 @@ export function install(rt) {
           let hops = 0
           while (true) {
             if (resolvedOwner.botId !== undefined) {
-              const active = handoffing.get(resolvedOwner.botId)
+              const active = handoffing.get(foregroundKey(resolvedOwner.botId, resolvedOwner.conversationId))
               if (active !== undefined && !active.aborted && active.oldSid === targetSid) {
                 await active.promise.catch(() => {})
               }
@@ -2241,7 +2278,7 @@ export function install(rt) {
             await rt.ensureCapabilities(targetSid)
             freshAgent = await rt.resolveAgent(targetSid)
             if (resolvedOwner.botId !== undefined) {
-              const activeAfter = handoffing.get(resolvedOwner.botId)
+              const activeAfter = handoffing.get(foregroundKey(resolvedOwner.botId, resolvedOwner.conversationId))
               if (activeAfter !== undefined && !activeAfter.aborted && activeAfter.oldSid === targetSid) {
                 await activeAfter.promise.catch(() => {})
                 hops += 1
@@ -2339,10 +2376,13 @@ export function install(rt) {
   // concurrent intercepted Desktop/Web messages onto the new foreground, and returns
   // the new foreground sessionId. Serialized per Bot so rapid messages share one handoff.
   async function handoffForeground(bot, oldSid, initialMessages = [], { explicit = false, operationId, expectedTurn } = {}) {
-    const existing = handoffing.get(bot.id)
+    const owner = foregroundOwner(bot, oldSid)
+    const ownerKey = foregroundKey(owner.botId, owner.conversationId)
+    const foreground = conversationOfPart(bot, oldSid) ?? bot
+    const existing = handoffing.get(ownerKey)
     if (existing !== undefined && existing.oldSid === oldSid && !existing.aborted) {
       if (initialMessages.length > 0) {
-        recordPendingTransfers(initialMessages, { botId: bot.id })
+        recordPendingTransfers(initialMessages, owner)
         existing.holdInputs(initialMessages)
       }
       return existing.promise
@@ -2351,7 +2391,7 @@ export function install(rt) {
     const oldAgent = ctx.get('agents')?.get(oldSid)
     const earlier = explicit ? [] : pullPendingUserMessages(oldAgent)
     const seededMessages = [...earlier, ...initialMessages]
-    recordPendingTransfers(seededMessages, { botId: bot.id })
+    recordPendingTransfers(seededMessages, owner)
     const info = activeTurnInfo(entry)
     const activeWork = rt.workOf?.(info)
     const isBotHandoff = rt.isHiddenBotWorkTurn?.(bot.id, info) === true
@@ -2399,6 +2439,7 @@ export function install(rt) {
     const movedImOrigin = isBotHandoff ? undefined : rt.captureImOrigin?.(oldSid)
 
     const record = {
+      ...owner,
       oldSid,
       committed: false,
       aborted: false,
@@ -2414,12 +2455,12 @@ export function install(rt) {
     }
     const releaseRecord = () => {
       record.aborted = true
-      if (handoffing.get(bot.id) === record) handoffing.delete(bot.id)
+      if (handoffing.get(ownerKey) === record) handoffing.delete(ownerKey)
     }
     const restoreAll = async (forceNextTurn = isBotHandoff) => {
       releaseRecord()
       while (record.messages.length > 0) {
-        await restorePulledMessages(record.messages.splice(0), { forceNextTurn, botId: bot.id })
+        await restorePulledMessages(record.messages.splice(0), { forceNextTurn, ...owner })
       }
     }
     const run = (async () => {
@@ -2441,15 +2482,15 @@ export function install(rt) {
       }
       const { sessionId: newSid, forked, syncRoute } = forkedResult
       // Bot might have moved, started a part switch, or been deleted while forking.
-      if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== oldSid || rt.isSwitchingPart?.(oldSid)) {
+      if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id, owner.conversationId) !== oldSid || rt.isSwitchingPart?.(oldSid)) {
         releaseRecord()
-        const currentSid = rt.chatOf(bot.id)
+        const currentSid = rt.chatOf(bot.id, owner.conversationId)
         while (record.messages.length > 0) {
           const pending = record.messages.splice(0)
           if (currentSid !== undefined && currentSid !== oldSid && !rt.taskOwners?.has(currentSid)) {
-            await forwardPulledMessages(currentSid, pending, bot.name, { botId: bot.id })
+            await forwardPulledMessages(currentSid, pending, bot.name, owner)
           } else if (rt.botOf(bot.id) === bot) {
-            await restorePulledMessages(pending, { forceNextTurn: isBotHandoff, botId: bot.id })
+            await restorePulledMessages(pending, { forceNextTurn: isBotHandoff, ...owner })
           } else {
             await clearPendingTransfers(pending.map(transferRefOf))
           }
@@ -2546,12 +2587,14 @@ export function install(rt) {
           if (seg.throughSeq === undefined && effectiveCutSeq !== undefined) seg.throughSeq = effectiveCutSeq
         }
       }
-      const inherited = slimSegments(bot)
+      const inherited = slimSegments(foreground)
       const task = {
         id: newId(),
         title,
         brief: title,
         from: newSid,
+        ...(owner.conversationId !== undefined ? { conversationId: owner.conversationId } : {}),
+        workDir: rt.workDirOf({ botId: bot.id, sessionId: oldSid }) ?? null,
         sessionId: oldSid,
         segments: [],
         startSeq,
@@ -2564,10 +2607,11 @@ export function install(rt) {
         ...(movedImOrigin !== undefined ? { imOrigin: movedImOrigin } : {}),
       }
       ;(bot.tasks ??= []).push(task)
-      bot.sessionId = newSid
-      foregroundEpochs.set(bot.id, (foregroundEpochs.get(bot.id) ?? 0) + 1)
+      foreground.sessionId = newSid
+      if (foreground !== bot) foreground.updatedAt = now
+      foregroundEpochs.set(ownerKey, (foregroundEpochs.get(ownerKey) ?? 0) + 1)
       rt.chatOwners.set(newSid, bot.id)
-      rt.taskOwners.set(oldSid, { botId: bot.id, taskId: task.id })
+      rt.taskOwners.set(oldSid, { ...owner, taskId: task.id })
       rt.moveSilentNotes?.(oldSid, newSid)
       if (isBotHandoff && activeWork !== undefined) {
         rt.setWorkTargetSession?.(activeWork, oldSid, task.id)
@@ -2697,7 +2741,7 @@ export function install(rt) {
         }
       })()
       const prepareReplayContext = async () => {
-        if (rt.botOf(bot.id) === bot && rt.chatOf(bot.id) === newSid && bot.tasks?.includes(task)) {
+        if (rt.botOf(bot.id) === bot && rt.chatOf(bot.id, owner.conversationId) === newSid && bot.tasks?.includes(task)) {
           await preparePostSaveContext()
         }
       }
@@ -2707,7 +2751,7 @@ export function install(rt) {
         // (including when `channel.js:sendUser` initiated the handoff).
         while (record.messages.length > 0) {
           const batch = record.messages.splice(0)
-          await forwardPulledMessages(newSid, batch, bot.name, { botId: bot.id })
+          await forwardPulledMessages(newSid, batch, bot.name, owner)
         }
         if (deferredInputs.size > 0) {
           for (const entry of deferredInputs) postSaveContextByInput.delete(entry)
@@ -2723,11 +2767,11 @@ export function install(rt) {
       // this commit so a host restart never lets an unretried old ID move a later turn.
       const supersededOpIds = []
       for (const [oldOpId, entry] of pendingSaveMoveOps) {
-        if (entry.botId === bot.id && !saveOpIds.includes(oldOpId)) supersededOpIds.push(oldOpId)
+        if (entry.botId === bot.id && entry.conversationId === owner.conversationId && !saveOpIds.includes(oldOpId)) supersededOpIds.push(oldOpId)
       }
       const staleResult = { sessionId: newSid, taskId: null, moved: false, stale: true }
       const pendingEntry = {
-        botId: bot.id,
+        ...owner,
         oldSid,
         newSid,
         taskId: task.id,
@@ -2806,19 +2850,19 @@ export function install(rt) {
     })()
 
     record.promise = run.finally(() => {
-      if (handoffing.get(bot.id) === record) handoffing.delete(bot.id)
+      if (handoffing.get(ownerKey) === record) handoffing.delete(ownerKey)
       if (record.readyToDrain && record.newSid !== undefined && record.messages.length > 0) {
-        void forwardPulledMessages(record.newSid, record.messages.splice(0), bot.name, { botId: bot.id })
+        void forwardPulledMessages(record.newSid, record.messages.splice(0), bot.name, owner)
       } else if (!record.committed && record.messages.length > 0) {
         const leftover = record.messages.splice(0)
         if (rt.botOf(bot.id) === bot) {
-          void restorePulledMessages(leftover, { forceNextTurn: isBotHandoff, botId: bot.id })
+          void restorePulledMessages(leftover, { forceNextTurn: isBotHandoff, ...owner })
         } else {
           for (const item of leftover) releaseTransferLock(item.transferKey, item.transferToken)
         }
       }
     })
-    handoffing.set(bot.id, record)
+    handoffing.set(ownerKey, record)
     return record.promise
   }
 
@@ -2841,11 +2885,11 @@ export function install(rt) {
       if (pendingSave !== undefined) {
         const curBot = rt.botOf(pendingSave.botId)
         const stillMatches = curBot !== undefined
-          && curBot.sessionId === pendingSave.newSid
+          && rt.chatOf(curBot.id, pendingSave.conversationId) === pendingSave.newSid
           && (curBot.tasks ?? []).some(t => t?.id === pendingSave.taskId)
         if (!stillMatches) {
           const allStaleIds = [...pendingSave.operationIds].filter(id => !pendingSave.savedOperationIds.has(id))
-          const staleReceipt = { sessionId: curBot?.sessionId ?? pendingSave.newSid, taskId: null, moved: false, stale: true }
+          const staleReceipt = { sessionId: (curBot === undefined ? undefined : rt.chatOf(curBot.id, pendingSave.conversationId)) ?? pendingSave.newSid, taskId: null, moved: false, stale: true }
           // Keep superseded entries in `pendingSaveMoveOps` until a required save durably
           // writes their stale tombstones (either here or inside a newer move's retry).
           const unstagedStaleIds = allStaleIds.filter(id => !isStagedMoveOp(id))
@@ -2876,7 +2920,7 @@ export function install(rt) {
           const retryOpIds = [...pendingSave.operationIds].filter(id => !pendingSave.savedOperationIds.has(id))
           const supersededOpIds = []
           for (const [oldOpId, entry] of pendingSaveMoveOps) {
-            if (entry.botId === pendingSave.botId && entry !== pendingSave && !retryOpIds.includes(oldOpId)) {
+            if (entry.botId === pendingSave.botId && entry.conversationId === pendingSave.conversationId && entry !== pendingSave && !retryOpIds.includes(oldOpId)) {
               supersededOpIds.push(oldOpId)
             }
           }
@@ -2938,7 +2982,9 @@ export function install(rt) {
     }
     const bot = rt.botOf(botId)
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
-    const oldSid = rt.chatOf(bot.id)
+    const owner = foregroundOwner(bot, expectedSessionId)
+    const ownerKey = foregroundKey(owner.botId, owner.conversationId)
+    const oldSid = rt.chatOf(bot.id, owner.conversationId)
     const joinInFlight = async (inFlight) => {
       if (typeof operationId === 'string' && operationId !== '') inFlight.operationIds.add(operationId)
       const sid = await inFlight.promise
@@ -2951,7 +2997,7 @@ export function install(rt) {
         } catch (error) {
           if (result.moved === true) {
             const shared = inFlight.pendingReceiptEntry ??= {
-              botId: bot.id,
+              ...owner,
               oldSid: inFlight.oldSid,
               newSid: result.sessionId,
               taskId: result.taskId,
@@ -2969,13 +3015,13 @@ export function install(rt) {
       return result
     }
     if (expectedSessionId !== undefined && expectedSessionId !== oldSid) {
-      const inFlight = handoffing.get(bot.id)
+      const inFlight = handoffing.get(ownerKey)
       if (inFlight !== undefined && !inFlight.aborted && inFlight.oldSid === expectedSessionId) {
         return joinInFlight(inFlight)
       }
       throw Object.assign(new Error('This conversation has already moved on'), { code: 'bot/stale' })
     }
-    const inFlight = handoffing.get(bot.id)
+    const inFlight = handoffing.get(ownerKey)
     if (inFlight !== undefined && !inFlight.aborted && inFlight.oldSid === oldSid) {
       return joinInFlight(inFlight)
     }
@@ -3076,8 +3122,9 @@ export function install(rt) {
       if (wasIdle && !hasWakingInboxInput(agent)) rejectEmptyTaskWake.add(id)
       clearSteeredAt()
       const pulled = [{ msg, target, oldAgent: agent }]
-      recordPendingTransfers(pulled, taskOwner.roomId !== undefined ? { roomId: taskOwner.roomId } : { botId: taskOwner.botId })
-      const pending = taskOwner.roomId === undefined ? handoffing.get(taskOwner.botId) : undefined
+      const owner = logicalOwnerOf(id)
+      recordPendingTransfers(pulled, owner)
+      const pending = taskOwner.roomId === undefined ? handoffing.get(foregroundKey(owner.botId, owner.conversationId)) : undefined
       if (pending?.oldSid === id && !pending.aborted && !pending.readyToDrain) {
         pending.holdInputs(pulled)
         return true
@@ -3092,7 +3139,7 @@ export function install(rt) {
         }
         if (pending !== undefined) await pending.promise.catch(() => {})
         const ownerBot = rt.botOf(taskOwner.botId)
-        let fgSid = ownerBot === undefined ? undefined : rt.chatOf(ownerBot.id)
+        let fgSid = ownerBot === undefined ? undefined : rt.chatOf(ownerBot.id, owner.conversationId)
         if (fgSid === undefined || fgSid === id || rt.taskOwners?.has(fgSid)) {
           await clearPendingTransfers(pulled.map(transferRefOf))
           return
@@ -3105,7 +3152,7 @@ export function install(rt) {
           fgSid = await handoffForeground(ownerBot, fgSid, rebased)
           return
         }
-        await forwardPulledMessages(fgSid, pulled, ownerBot?.name, { botId: taskOwner.botId })
+        await forwardPulledMessages(fgSid, pulled, ownerBot?.name, owner)
       })().catch(error => rt.warn('ds-bot: redirecting user input from background task %s failed: %s', id, error))
       return true
     }
@@ -3137,7 +3184,7 @@ export function install(rt) {
       return false
     }
     if (agent?.inbox?.remove === undefined) return false
-    const earlier = handoffing.get(bot.id)?.oldSid === id ? [] : pullPendingUserMessages(agent, msg.id)
+    const earlier = handoffing.get(handoffKey(bot, id))?.oldSid === id ? [] : pullPendingUserMessages(agent, msg.id)
     if (!removeForHandoff(agent, msg.id)) {
       if (earlier.length > 0) void restorePulledMessages(earlier)
       return false
@@ -3293,7 +3340,7 @@ export function install(rt) {
     }
     const botId = rt.chatOwners.get(id)
     const bot = botId === undefined ? undefined : rt.botOf(botId)
-    return bot === undefined ? undefined : { bot, roomId: undefined }
+    return bot === undefined ? undefined : { bot, roomId: undefined, conversationId: conversationOfPart(bot, id)?.id ?? bot.id }
   }
   const rejectIfTask = (exec) => (rt.taskOwners?.has(exec.agent?.id)
     ? 'Background tasks cannot manage other background tasks. Finish your work and report back to your chat.'
@@ -3364,7 +3411,7 @@ export function install(rt) {
       const blocked = rejectIfTask(exec)
       if (blocked !== undefined) return blocked
       const scope = callerScopeOf(exec)
-      const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId)
+      const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId, scope.conversationId)
       if (task === undefined) return 'No such task of yours. See task_list.'
       if (!isActiveTask(task)) return `Task "${task.title}" (${task.id}) is ${task.status}. Start a new task if more work is needed.`
       await deliverToTask(task.id, { text, steer: true })
@@ -3384,7 +3431,7 @@ export function install(rt) {
       const blocked = rejectIfTask(exec)
       if (blocked !== undefined) return blocked
       const scope = callerScopeOf(exec)
-      const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId)
+      const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId, scope.conversationId)
       if (task === undefined) return 'No such task of yours. See task_list.'
       if (!isActiveTask(task)) return `Task "${task.title}" (${task.id}) is already ${task.status}.`
       await stopTask(scope.bot, task, 'stopped by the Bot', { notifyForeground: false })
@@ -3402,7 +3449,7 @@ export function install(rt) {
       const blocked = rejectIfTask(exec)
       if (blocked !== undefined) return blocked
       const scope = callerScopeOf(exec)
-      const list = scope === undefined ? [] : scopedTasksOf(scope.bot, scope.roomId)
+      const list = scope === undefined ? [] : scopedTasksOf(scope.bot, scope.roomId, scope.conversationId)
       if (list.length === 0) return 'No background tasks.'
       return list.map(task => `${task.id} · ${task.title} · ${statusOf(task)} · started ${new Date(task.startedAt).toISOString()}`).join('\n')
     },
@@ -3420,7 +3467,7 @@ export function install(rt) {
       const blocked = rejectIfTask(exec)
       if (blocked !== undefined) return blocked
       const scope = callerScopeOf(exec)
-      const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId)
+      const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId, scope.conversationId)
       if (task === undefined) return 'No such task of yours. See task_list.'
       const header = `${task.id} · ${task.title} · ${statusOf(task)}`
       const saved = readReportFile(task.reportFile)

@@ -2,6 +2,7 @@ import { createElement as h } from 'react'
 import { BotMark } from './mark.js'
 import { PeopleIcon } from './icons.js'
 import { t } from './i18n.js'
+import { conversationFor } from './sources.js'
 
 // -------------------------------------------------------------------------
 // The shell's main view opens only a Session its list already holds, so a Session made
@@ -67,7 +68,8 @@ export function openingModel({ pending, current, roster }) {
   // a full-screen cover over it. If the earlier part is archived first (`current`
   // clears), the cover steps in until the fresh part arrives.
   if (current !== null && current !== undefined) {
-    if (bot !== undefined && roster?.byId?.[current]?.id === bot.id) return null
+    if (bot !== undefined && roster?.byId?.[current]?.id === bot.id
+      && (conversationFor(roster, current)?.id ?? bot.id) === (conversationFor(roster, pending.target)?.id ?? bot.id)) return null
     if (room !== undefined && roster?.roomsById?.[current]?.id === room.id) return null
   }
   return {

@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { currentPart } from './text.js'
+import { currentConversationPart } from './sources.js'
 import { CheckIcon, SlidersIcon } from './icons.js'
 import { BotMark } from './mark.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
@@ -9,6 +9,8 @@ import { hostText, t } from './i18n.js'
 import { isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
 import { registerPopupOwner } from './popup-ownership.js'
 import { lruGet, lruSet } from './memo.js'
+import { AgentBadge } from './agent-badge.js'
+import { matchProviderId, ProviderLogo } from './provider-logos.js'
 
 const MENU_EXIT_MS = 120
 const MAX_EFFORT_CACHE = 200
@@ -437,7 +439,7 @@ export function useAgentModels(actions) {
 }
 
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel }) {
+function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, disabled = false }) {
   const [reading, readModels] = useAgentModels(actions)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
@@ -457,7 +459,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [query, setQuery] = useState('')
   const models = modelsFor(roster.models, current)
   return {
-    bot, roster, shown, current, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery, reading, withEfforts,
+    bot, roster, shown, current, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery, reading, withEfforts, disabled,
     manage: local ? undefined : manageModels(actions),
     hasEfforts: withEfforts && effortStops(reasoning).length > 0,
     // DSH settings can change the list at any time, so opening asks again.
@@ -468,22 +470,27 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       setOpening(count => count + 1)
     },
     choose: (ref) => {
+      if (disabled) return
       if (onPick) onPick(ref)
       else if (ref !== current || !bot.model) void run(actions.updateBot(bot.id, { model: ref }))
     },
     // Hands the save back, so the slider can tell when the Bot has caught up with its pick.
-    chooseEffort: effort => (onPickEffort ? onPickEffort(effort) : run(actions.updateBot(bot.id, { effort: effort ?? null }))),
+    chooseEffort: effort => (disabled ? false : onPickEffort ? onPickEffort(effort) : run(actions.updateBot(bot.id, { effort: effort ?? null }))),
   }
 }
 
-const modelTrigger = (picker, { wide, button, isOpen, onClick }) => {
+const modelTrigger = (picker, { wide, compact, button, isOpen, onClick }) => {
   const { shown, models, withEfforts, effortLabel, inherited } = picker
+  const mark = { provider: routeOf(picker.current), providerName: shown?.provider, model: picker.current, name: shown?.name }
   return h('button', {
-    ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': wide || undefined,
+    ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': wide || undefined, 'data-compact': compact || undefined, disabled: picker.disabled,
     'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': t('Model: {model}', { model: shown?.name ?? t('none') }),
     'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined, onClick,
     'data-empty': !shown || undefined,
   },
+  compact ? h('span', { className: 'bt-model-mark', 'aria-hidden': true }, picker.local
+    ? h(AgentBadge, { engine: routeOf(picker.current), size: 16 })
+    : matchProviderId(mark) ? h(ProviderLogo, { ...mark, size: 16 }) : h('span', { className: 'bt-model-monogram' }, (shown?.provider ?? shown?.name ?? 'M').slice(0, 1).toUpperCase())) : null,
   h('span', { className: 'bt-model-copy' },
     h(wide ? 'span' : Fragment, wide ? { className: 'bt-model-label' } : null,
     h('span', { className: 'bt-model-name' }, shown?.name ?? t('Choose a model')),
@@ -531,11 +538,12 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, onPick, onPickEffort, withEfforts = true, fallbackModel }) {
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, onPick, onPickEffort, withEfforts = true, fallbackModel }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, disabled })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
+  useEffect(() => { if (disabled) close() }, [disabled])
   useLayoutEffect(() => {
     if (!wide || typeof ResizeObserver !== 'function') return
     const provider = button.current?.querySelector('.bt-model-provider')
@@ -547,6 +555,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, onPick, onPic
     return () => observer.disconnect()
   }, [wide, button, picker.shown?.provider, picker.shown?.served, picker.effortLabel, withEfforts, hasModels])
   const toggle = () => {
+    if (disabled) return
     if (isOpen) { close(); return }
     picker.opened()
     open()
@@ -556,7 +565,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, onPick, onPic
     picker.choose(ref)
   }
   return h(Fragment, null,
-    modelTrigger(picker, { wide, button, isOpen, onClick: toggle }),
+    modelTrigger(picker, { wide, compact, button, isOpen, onClick: toggle }),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
       modelSearch(picker, menu),
       modelScroll(picker, pick),
@@ -568,11 +577,13 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, onPick, onPic
 
 // The list opens under the trigger and pushes what follows it down; the Thinking slider
 // stays under the trigger, or under the list while it is open.
-function InlineModelMenu({ bot, roster, actions, run, wide = false, onPick, onPickEffort, withEfforts = true }) {
+function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu()
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, disabled })
   const { manage, hasEfforts } = picker
+  useEffect(() => { if (disabled) close() }, [disabled])
   const toggle = () => {
+    if (disabled) return
     if (isOpen) { close(); return }
     picker.opened()
     open()
@@ -600,9 +611,9 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
   const bot = roster.byId[sessionId]
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  const shown = Boolean(bot) && currentPart(bot) === sessionId && roster.ready
+  const shown = Boolean(bot) && currentConversationPart(roster, sessionId) === sessionId && roster.ready
   useEffect(() => { if (shown) void actions.refreshModels?.() }, [shown, sessionId])
-  if (!bot || currentPart(bot) !== sessionId || !roster.ready) return null
+  if (!bot || currentConversationPart(roster, sessionId) !== sessionId || !roster.ready) return null
   // A local agent that is gone gets the repair card; picking a model here would change what it runs on.
   if (isLocalRoute(bot.model)) return null
   const models = modelsFor(roster.models)
@@ -731,6 +742,14 @@ export const MODEL_CSS = `
 .bt-model-trigger{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-width:0;height:auto;min-height:32px;padding:4px 8px 4px 10px;border:0;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
 .bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-model-trigger:disabled{cursor:default;opacity:.6}
+.bt-model-trigger[data-compact]{height:36px;min-height:36px;max-width:100%;padding:0 12px;gap:6px;border:.5px solid var(--bt-glass-rim);border-radius:999px;background:var(--bt-glass-bg);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink-2);box-sizing:border-box}
+.bt-model-trigger[data-compact]:hover:not(:disabled),.bt-model-trigger[data-compact][aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-model-trigger[data-compact] .bt-model-provider,.bt-model-trigger[data-compact] .bt-model-default{display:none}
+.bt-model-trigger[data-compact] .bt-model-name{font-weight:400}
+.bt-model-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--bt-accent)}
+.bt-model-mark .bt-agent-badge{margin-left:0!important}
+.bt-model-monogram{font-size:12px;line-height:16px;font-weight:600}
 .bt-model-trigger[data-missing] .bt-model-provider{color:var(--bt-danger)}
 .bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);font-size:13px;font-weight:450;outline:none}
 :is(.bt-drawer-model,.bt-field) .bt-model-trigger[data-wide]{width:100%;max-width:100%}

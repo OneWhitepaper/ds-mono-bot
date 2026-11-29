@@ -35,7 +35,9 @@ const stubs = {
 const entryCode = `
   export { activeComposerTrigger, applyTriggerText, buildSlashCommands, buildComposerMenuItems, ComposerMenu } from './ui/src/composer-menus.js'
   export { foregroundApprovalsOf, ApprovalDock } from './ui/src/approval-dock.js'
+  export { NativeAgentDock, planModeActive } from './ui/src/native-agent-controls.js'
   export { matchGlobalShortcut, ShortcutsDialog } from './ui/src/shortcuts.js'
+  export { AgentWorkspaceDialog } from './ui/src/agent-workspace-dialog.js'
   export { extractTurnFacts, buildSessionRows } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
@@ -191,8 +193,11 @@ const {
   buildComposerMenuItems,
   foregroundApprovalsOf,
   ApprovalDock,
+  NativeAgentDock,
+  planModeActive,
   matchGlobalShortcut,
   ShortcutsDialog,
+  AgentWorkspaceDialog,
   extractTurnFacts,
   buildSessionRows,
   SessionTranscript,
@@ -368,10 +373,106 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   })
   assert.deepEqual(plain(agentCmds.map(c => c.code)), ['/files', '/terminal', '/shortcuts'])
   assert.equal(agentCmds.every(c => typeof c.subtitle === 'string' && c.subtitle.trim().length > 0), true)
+  const capable = { mode: 'command', roster: agentRoster, actions, agentCommands: ['goal', 'plan'] }
+  const native = buildComposerMenuItems({ ...capable, sessionId: 'a-s1' }).filter(c => c.kind === 'insert')
+  assert.deepEqual(plain(native.map(c => c.insertText)), ['/goal ', '/plan '])
+  assert.equal(buildComposerMenuItems({ ...capable, sessionId: 'b1' }).some(c => c.kind === 'insert'), false)
+  assert.equal(buildComposerMenuItems({ ...capable, sessionId: 'r1' }).find(c => c.code === '/goal').kind, 'command')
   roomCmds.find(c => c.code === '/goal').run()
   roomCmds.find(c => c.code === '/scheduled-task').run()
   roomCmds.find(c => c.code === '/shortcuts').run()
   assert.deepEqual(plain(ran), [['goal', 'r1'], ['settings', 'schedules', 'room:r1'], ['shortcuts']])
+})
+
+test('ordinary agent transcripts replay native command output and follow the committed plan projection', () => {
+  const log = {
+    ...emptyLog(), projections: { asOfSeq: 2, values: { plan: { active: true } } },
+    events: [
+      { seq: 1, type: 'command/run', data: { commandId: 'p', name: 'plan' } },
+      { seq: 2, type: 'command/done', data: { commandId: 'p', kind: 'success', text: 'Plan mode on.' } },
+    ],
+  }
+  assert.equal(planModeActive(log), true)
+  assert.equal(planModeActive({ ...log, events: [...log.events, { seq: 3, type: 'plan/mode', data: { active: false } }] }), false)
+  assert.equal(buildSessionRows(log).some(row => row.kind === 'native-command'), false)
+  assert.deepEqual(plain(buildSessionRows(log, { agentCommands: true }).map(row => [row.kind, row.name, row.text])), [
+    ['native-command', 'plan', 'Plan mode on.'],
+  ])
+})
+
+test('the desktop plan dock distinguishes dismissal, revision feedback, and approval', async () => {
+  const sent = []
+  const controls = {
+    commands: ['plan'], goal: null, review: { id: 'review', detail: '# Mock plan' },
+    answerReview: async (...args) => sent.push(args),
+  }
+  const dock = mount(NativeAgentDock, { controls, log: emptyLog() })
+  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  try {
+    let tree = dock.render()
+    assert.match(textOf(tree), /# Mock plan/)
+    all(tree, node => node.type === 'textarea')[0].props.onChange({ target: { value: 'Add a regression test' } })
+    tree = dock.render()
+    assert.equal(button(tree, 'Approve').props.disabled, true)
+    button(tree, 'Keep planning').props.onClick()
+    await tick()
+    tree = dock.render()
+    button(tree, 'Dismiss').props.onClick()
+    await tick()
+    tree = dock.render()
+    all(tree, node => node.type === 'textarea')[0].props.onChange({ target: { value: '' } })
+    button(dock.render(), 'Approve').props.onClick()
+    await tick()
+    assert.deepEqual(sent, [['review', 'revise', 'Add a regression test'], ['review', 'dismiss', undefined], ['review', 'approve', undefined]])
+  } finally { dock.unmount() }
+})
+
+test('the MoMo agent composer dispatches native commands without sending an optimistic chat message', async () => {
+  const sessionId = 'native-ui-agent'
+  const calls = []
+  const send = []
+  const ui = new Set()
+  const roster = { ready: true, speech: false, bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {},
+    agentOf: { [sessionId]: 'owner' }, agentsById: { owner: { name: 'MoMo agent' } } }
+  const team = {
+    actions: { noteSent() {}, noteLive() {}, clearQuote() {}, send: async (...args) => send.push(args) },
+    hooks: { useRoster: select => select(roster), useUi: select => select({}),
+      useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()) },
+    chat: { on: fn => { ui.add(fn); return () => ui.delete(fn) } },
+  }
+  const savedCall = sandbox.__testCall
+  sandbox.__testCall = async (endpoint, payload) => {
+    if (endpoint === 'agent-controls-state') return { commands: ['goal', 'plan'], goal: null, review: null }
+    if (endpoint === 'agent-controls-command') calls.push([endpoint, payload])
+    return true
+  }
+  const chat = mount(Chat, { sessionId, team })
+  const input = tree => all(tree, node => node.props?.['data-composer-input'] !== undefined)[0]
+  try {
+    chat.render()
+    await tick()
+    let tree = chat.render()
+    input(tree).props.onChange({ target: { value: '/pl', selectionStart: 3 } })
+    tree = chat.render()
+    all(tree, node => node.props?.className === 'dsb-cmenu-row')[0].props.onClick()
+    assert.equal(input(chat.render()).props.value, '/plan ')
+    input(chat.render()).props.onChange({ target: { value: '/plan Walk through the fixtures', selectionStart: 31 } })
+    all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
+    await tick()
+    tree = chat.render()
+    assert.deepEqual(plain(calls), [['agent-controls-command', { sessionId, line: '/plan Walk through the fixtures', attachments: [] }]])
+    assert.deepEqual(send, [])
+    assert.equal(all(tree, node => node.props?.className === 'dsb-pending').length, 0)
+    input(tree).props.onChange({ target: { value: '/planner is a tool name', selectionStart: 23 } })
+    all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
+    await tick()
+    assert.deepEqual(send, [[sessionId, '/planner is a tool name']])
+  } finally {
+    chat.unmount()
+    sandbox.__testCall = savedCall
+    storageMap.clear()
+    forgetKeptFiles()
+  }
 })
 
 test('ApprovalDock shows only foreground DM approvals and dispatches allow/reject with error handling', async () => {
@@ -475,6 +576,372 @@ test('matchGlobalShortcut and ShortcutsDialog respect platform, IME, settings Cm
   } finally {
     sandbox.document.activeElement = null
     inst.unmount()
+  }
+})
+
+test('the workspace dialog stages native folder selections and cancellation without adding a workspace', async () => {
+  const added = []
+  const saved = []
+  let picked = 0
+  let resolvePick
+  const actions = {
+    folders: async () => ({ picker: 'native', folders: [] }),
+    folderPick: () => { picked += 1; return new Promise(resolve => { resolvePick = resolve }) },
+    addAgentWorkspace: async path => { added.push(path); return { id: 'new-workspace' } },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  const picker = tree => all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: '/typed/path' } })
+    tree = inst.render()
+    picker(tree).props.onClick()
+    picker(tree).props.onClick()
+    assert.equal(picked, 1, 'opening the native picker twice before a render must open it once')
+    assert.equal(picker(inst.render()).props.disabled, true)
+    resolvePick('/picked/project')
+    await tick()
+    tree = inst.render()
+    assert.equal(input(tree).props.value, '/picked/project')
+    assert.deepEqual(added, [], 'choosing a folder fills the field and waits for explicit submission')
+    assert.deepEqual(saved, [])
+
+    picker(tree).props.onClick()
+    resolvePick(null)
+    await tick()
+    tree = inst.render()
+    assert.equal(input(tree).props.value, '/picked/project', 'cancelling preserves the current draft')
+    assert.equal(picker(tree).props.disabled, false)
+    assert.deepEqual(added, [])
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog stages a known folder until the user submits it', async () => {
+  const added = []
+  const saved = []
+  const actions = {
+    folders: async () => ({ picker: null, folders: [{ title: 'MoMo project', path: '/known/momo' }] }),
+    addAgentWorkspace: async path => { added.push(path); return { id: 'known-workspace' } },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
+  try {
+    inst.render()
+    await tick()
+    const folder = all(inst.render(), node => node.type === 'button' && node.props.title === '/known/momo')[0]
+    assert.match(textOf(folder), /MoMo project/)
+    folder.props.onClick()
+    const tree = inst.render()
+    assert.equal(all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0].props.value, '/known/momo')
+    assert.deepEqual(added, [])
+    assert.deepEqual(saved, [])
+    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(added, ['/known/momo'])
+    assert.deepEqual(saved, [{ id: 'known-workspace' }])
+  } finally { inst.unmount() }
+})
+
+test('a native folder picker finishing after the workspace dialog unmounts cannot add a workspace', async () => {
+  const added = []
+  const saved = []
+  let resolvePick
+  const actions = {
+    folders: async () => ({ picker: 'native', folders: [] }),
+    folderPick: () => new Promise(resolve => { resolvePick = resolve }),
+    addAgentWorkspace: async path => added.push(path),
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
+  inst.render()
+  await tick()
+  all(inst.render(), node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0].props.onClick()
+  inst.unmount()
+  resolvePick('/late/project')
+  await tick()
+  assert.deepEqual(added, [])
+  assert.deepEqual(saved, [])
+})
+
+test('the workspace dialog trims explicit submissions and guards pending additions before a render', async () => {
+  const added = []
+  const saved = []
+  let closed = 0
+  let resolveAdd
+  const result = { id: 'new-workspace', path: '/projects/momo' }
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    addAgentWorkspace: path => { added.push(path); return new Promise(resolve => { resolveAdd = resolve }) },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded: value => saved.push(value) })
+  try {
+    let tree = inst.render()
+    let prevented = 0
+    const submit = () => ({ preventDefault() { prevented += 1 } })
+    all(tree, node => node.type === 'form')[0].props.onSubmit(submit())
+    assert.deepEqual(added, [], 'an empty path cannot create a workspace')
+    all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0].props.onChange({ target: { value: '  /projects/momo \t' } })
+    tree = inst.render()
+    const form = all(tree, node => node.type === 'form')[0]
+    form.props.onSubmit(submit())
+    form.props.onSubmit(submit())
+    assert.deepEqual(added, ['/projects/momo'])
+    assert.equal(prevented, 3)
+    assert.deepEqual(saved, [], 'onAdded waits for the server to finish')
+    const pending = inst.render()
+    assert.equal(all(pending, node => node.type === 'button' && node.props.type === 'submit')[0].props.disabled, true)
+    resolveAdd(result)
+    await tick()
+    assert.deepEqual(saved, [result])
+    assert.equal(closed, 0, 'the parent handles closing after receiving the added workspace')
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog keeps a failed path editable and retries after an inline error', async () => {
+  const attempted = []
+  const saved = []
+  let closed = 0
+  const result = { id: 'retried-workspace' }
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    addAgentWorkspace: async path => {
+      attempted.push(path)
+      if (attempted.length === 1) throw new Error('The folder does not exist')
+      return result
+    },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded: value => saved.push(value) })
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  try {
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: ' /missing/project ' } })
+    all(inst.render(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    tree = inst.render()
+    assert.match(textOf(all(tree, node => node.props.role === 'alert')), /The folder does not exist/)
+    assert.equal(input(tree).props.value, ' /missing/project ')
+    assert.equal(input(tree).props.disabled, false)
+    assert.equal(closed, 0)
+    assert.deepEqual(saved, [])
+    input(tree).props.onChange({ target: { value: '/existing/project' } })
+    all(inst.render(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(attempted, ['/missing/project', '/existing/project'])
+    assert.deepEqual(saved, [result])
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog blocks IME confirmation and read-only submissions and folder picking', async () => {
+  const calls = []
+  const actions = {
+    folders: async () => ({ picker: 'native', folders: [] }),
+    folderPick: async () => { calls.push('pick'); return '/picked' },
+    addAgentWorkspace: async path => { calls.push(['add', path]); return { id: 'unexpected' } },
+  }
+  const props = { actions, onClose() {}, onAdded() {} }
+  const inst = mount(AgentWorkspaceDialog, props)
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: '/projects/momo' } })
+    tree = inst.render()
+    let prevented = 0
+    for (const nativeEvent of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+      all(tree, node => node.type === 'form')[0].props.onKeyDown({ key: 'Enter', nativeEvent, preventDefault() { prevented += 1 } })
+    }
+    assert.equal(prevented, 2, 'IME confirmation must prevent the form default submission')
+    assert.deepEqual(calls, [])
+
+    tree = inst.render({ ...props, readOnly: true })
+    const picker = all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0]
+    assert.equal(input(tree).props.disabled, true)
+    assert.equal(picker.props.disabled, true)
+    assert.equal(all(tree, node => node.type === 'button' && node.props.type === 'submit')[0].props.disabled, true)
+    picker.props.onClick()
+    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(calls, [], 'handlers also enforce read-only while a path is already staged')
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog browses folders inline and stages the chosen path before adding', async () => {
+  const listed = []
+  const added = []
+  let resolveList
+  const actions = {
+    folders: async () => ({ picker: 'browse', folders: [] }),
+    folderList: path => { listed.push(path); return new Promise(resolve => { resolveList = resolve }) },
+    addAgentWorkspace: async path => { added.push(path); return { id: 'browsed-workspace' } },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded() {} })
+  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node).trim() === label)[0]
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: '/projects' } })
+    tree = inst.render()
+    const browse = button(tree, 'Browse folders…')
+    browse.props.onClick()
+    browse.props.onClick()
+    assert.deepEqual(listed, ['/projects'], 'a pending listing ignores a second browse request before render')
+    resolveList({ path: '/projects', crumbs: [{ path: '/', name: '/' }, { path: '/projects', name: 'projects' }], entries: [{ path: '/projects/momo', name: 'momo', hidden: false }] })
+    await tick()
+    tree = inst.render()
+    assert.match(textOf(tree), /momo/)
+    button(tree, 'momo').props.onClick()
+    assert.deepEqual(listed, ['/projects', '/projects/momo'])
+    resolveList({ path: '/projects/momo', crumbs: [{ path: '/', name: '/' }, { path: '/projects', name: 'projects' }, { path: '/projects/momo', name: 'momo' }], entries: [] })
+    await tick()
+    tree = inst.render()
+    button(tree, 'Use this folder').props.onClick()
+    tree = inst.render()
+    assert.equal(input(tree).props.value, '/projects/momo')
+    assert.deepEqual(added, [], 'browsing only stages the folder until the user submits the dialog')
+    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(added, ['/projects/momo'])
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog portals to the body and supports Escape and Cancel without adding', async () => {
+  const added = []
+  let closed = 0
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    addAgentWorkspace: async path => added.push(path),
+  }
+  const oldActive = sandbox.document.activeElement
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded() {} })
+  portalTargets.length = 0
+  field.focused = false
+  try {
+    const tree = inst.render()
+    assert.equal(portalTargets.includes(sandbox.document.body), true)
+    assert.equal(all(tree, node => node.props.role === 'dialog' && node.props['aria-modal'] === true).length, 1)
+    const input = all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+    assert.equal(field.focused || input.props.autoFocus === true, true, 'the folder field receives initial focus')
+    for (const fn of winListeners.get('keydown') ?? []) fn({ key: 'Escape', defaultPrevented: false })
+    assert.equal(closed, 1)
+    all(tree, node => node.type === 'button' && textOf(node).trim() === 'Cancel')[0].props.onClick()
+    assert.equal(closed, 2)
+    assert.deepEqual(added, [])
+  } finally {
+    inst.unmount()
+    sandbox.document.activeElement = oldActive
+  }
+})
+
+test('the workspace dialog restores escaped focus after picking while respecting pending and desktop cards', async () => {
+  const listeners = new Set()
+  const document = sandbox.document
+  const original = {
+    addEventListener: document.addEventListener, removeEventListener: document.removeEventListener,
+    querySelector: document.querySelector, activeElement: document.activeElement,
+  }
+  let cardOpen = false
+  let resolvePick
+  let unmounted = false
+  document.addEventListener = (type, fn) => { if (type === 'focusin') listeners.add(fn) }
+  document.removeEventListener = (type, fn) => { if (type === 'focusin') listeners.delete(fn) }
+  document.querySelector = selector => cardOpen && selector === '.dsb-card-layer:not([data-leaving])' ? {} : null
+  document.activeElement = { outside: true }
+  const inst = mount(AgentWorkspaceDialog, {
+    actions: {
+      folders: async () => ({ picker: 'native', folders: [] }),
+      folderPick: () => new Promise(resolve => { resolvePick = resolve }),
+    }, onClose() {}, onAdded() {},
+  })
+  const focusOutside = () => {
+    field.focused = false
+    for (const fn of listeners) fn({ target: document.activeElement })
+    return field.focused
+  }
+  try {
+    inst.render()
+    await tick()
+    const tree = inst.render()
+    assert.equal(listeners.size, 1)
+    all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0].props.onClick()
+    assert.equal(focusOutside(), false, 'the pending native picker can take focus')
+    resolvePick('/picked/project')
+    await tick()
+    inst.render()
+    assert.equal(focusOutside(), true, 'focus escaping after the picker closes returns to the folder field')
+    cardOpen = true
+    assert.equal(focusOutside(), false, 'an active desktop card can keep focus')
+    cardOpen = false
+    assert.equal(focusOutside(), true, 'the dialog keeps focus again after the desktop card closes')
+    inst.unmount()
+    unmounted = true
+    assert.equal(listeners.size, 0, 'unmount removes the focus keeper')
+  } finally {
+    if (!unmounted) inst.unmount()
+    Object.assign(document, original)
+  }
+})
+
+test('desktop folder actions prefer the native bridge and preserve known API folders', async () => {
+  const calls = []
+  let picked = 0
+  const originalCall = sandbox.__testCall
+  const originalApp = sandbox.dsBotApp
+  const info = { team: '/team', picker: 'browse', folders: [{ title: 'Known project', path: '/known/project' }] }
+  sandbox.__testCall = async endpoint => { calls.push(endpoint); return info }
+  sandbox.dsBotApp = { pickWorkspaceFolder: async () => { picked += 1; return '/native/project' } }
+  try {
+    const { actions } = createTeam()
+    assert.deepEqual(plain(await actions.folders()), { ...info, picker: 'native' })
+    assert.equal(info.picker, 'browse', 'advertising the native picker must preserve the API response')
+    assert.equal(await actions.folderPick(), '/native/project')
+    assert.equal(picked, 1)
+    assert.deepEqual(calls, ['folders'], 'the native bridge replaces the API folder-pick request')
+  } finally {
+    sandbox.__testCall = originalCall
+    sandbox.dsBotApp = originalApp
+  }
+})
+
+test('cancelling the native workspace picker does not fall back to the API picker', async () => {
+  const calls = []
+  let selected
+  let picked = 0
+  const originalCall = sandbox.__testCall
+  const originalApp = sandbox.dsBotApp
+  sandbox.__testCall = async endpoint => { calls.push(endpoint); return '/unexpected/fallback' }
+  sandbox.dsBotApp = { pickWorkspaceFolder: async () => { picked += 1; return selected } }
+  try {
+    const { actions } = createTeam()
+    for (selected of [undefined, null]) assert.equal(await actions.folderPick(), selected)
+    assert.equal(picked, 2)
+    assert.deepEqual(calls, [], 'undefined and null are cancellation results, not missing bridge capability')
+  } finally {
+    sandbox.__testCall = originalCall
+    sandbox.dsBotApp = originalApp
+  }
+})
+
+test('folder actions use the existing API when the desktop picker bridge is absent', async () => {
+  const calls = []
+  const originalCall = sandbox.__testCall
+  const originalApp = sandbox.dsBotApp
+  const info = { team: '/team', picker: 'browse', folders: [{ title: 'API project', path: '/api/project' }] }
+  sandbox.__testCall = async endpoint => { calls.push(endpoint); return endpoint === 'folders' ? info : '/api/selected' }
+  try {
+    for (const app of [undefined, {}]) {
+      sandbox.dsBotApp = app
+      const { actions } = createTeam()
+      assert.deepEqual(plain(await actions.folders()), info)
+      assert.equal(await actions.folderPick(), '/api/selected')
+    }
+    assert.deepEqual(calls, ['folders', 'folder-pick', 'folders', 'folder-pick'])
+  } finally {
+    sandbox.__testCall = originalCall
+    sandbox.dsBotApp = originalApp
   }
 })
 

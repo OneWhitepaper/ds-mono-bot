@@ -9,7 +9,7 @@ import { HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, textOf } from './text.js'
-import { addressedSession, returnAddress, sameConversation, threadCurrentOfPart } from './threads.js'
+import { addressedSession, fallbackReturnAddress, returnAddress, sameConversation, threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
@@ -110,9 +110,9 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const toId = source.senderSessionId
   const rawAddress = returnAddress(rt.botOf(toId), source.senderPart, source.senderRoomId)
   const resolvedTarget = addressedSession(rt, toId, rawAddress)
-  const address = resolvedTarget !== undefined ? rawAddress : { foreground: true }
-  const target = resolvedTarget
-  const targetSessionId = target ?? rt.chatOf?.(toId) ?? toId
+  const address = resolvedTarget !== undefined ? rawAddress : fallbackReturnAddress(rt.botOf(toId), rawAddress)
+  const target = resolvedTarget ?? addressedSession(rt, toId, address)
+  const targetSessionId = target ?? (address.conversationId ? source.senderPart : rt.chatOf?.(toId) ?? toId)
   const name = rt.botOf(fromId)?.name ?? 'The other Bot'
   const obligationId = typeof options?.obligationId === 'string' && options.obligationId !== '' ? options.obligationId : undefined
   const guards = guardsOf(rt)
@@ -592,9 +592,10 @@ export function install(rt) {
 
   // The phone's Stop for a Bot's own-chat turn: the same cancel the group's
   // member stop uses — end the running turn and any subagents it spawned.
-  async function stopChat(botId) {
+  async function stopChat(botId, ref) {
     await rt.load()
-    const sessionId = rt.chatOf(botId)
+    const bot = rt.botOf(botId)
+    const sessionId = ref === undefined ? rt.chatOf(botId) : (bot ? threadCurrentOfPart(bot, ref) : undefined)
     if (sessionId === undefined) return false
     const turnRunning = live.get(sessionId)?.turn !== undefined
     const subRunning = hasSubagents?.(sessionId) === true
@@ -886,6 +887,24 @@ export function install(rt) {
   }
 
   // Per Session, when its running turn began.
+  const sessionWorkView = () => {
+    const sessions = {}
+    for (const [id, entry] of live) {
+      if (entry.turn !== undefined) sessions[id] = { sessionId: id, since: entry.since, ...doingOf(entry) }
+    }
+    for (const [id] of subagentsByParent) {
+      const sub = subagentDoingOf(id)
+      if (sub !== undefined) sessions[id] ??= { sessionId: id, ...sub }
+    }
+    for (const job of rt.switchJobs()) {
+      if (job.botId === undefined || job.roomId !== undefined) continue
+      const id = rt.chatOf(job.botId, job.conversationId)
+      if (id) sessions[id] = { sessionId: id, since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}) }
+    }
+    return sessions
+  }
+
+  // Per Session, when its running turn began.
   const turnsView = () => Object.fromEntries([...live]
     .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined)
     .map(([id, entry]) => [id, entry.since]))
@@ -1054,12 +1073,16 @@ export function install(rt) {
   // The repair card's Retry. A greeting that failed goes out again; otherwise the Bot
   // answers the user's last message, which is not sent again. A greeting on its way, or
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
-  async function resumeBot(bot) {
-    if (await rt.releaseKickoff(bot)) return
-    if (rt.greetingOut?.(bot.id) || live.get(rt.chatOf(bot.id))?.turn !== undefined) return
+  async function resumeBot(bot, ref) {
+    const sessionId = ref === undefined ? rt.chatOf(bot.id) : threadCurrentOfPart(bot, ref)
+    if (!sessionId || bot.conversations?.some(item => item.sessionId === sessionId && item.archived)) throw new Error('Restore this conversation before retrying')
+    if (sessionId === rt.chatOf(bot.id) && await rt.releaseKickoff(bot)) return
+    if (live.get(sessionId)?.turn !== undefined || (sessionId === rt.chatOf(bot.id) && rt.greetingOut?.(bot.id))) return
     const code = bot.blocked?.code
     await rt.deliver({
       toId: bot.id,
+      sessionId,
+      address: returnAddress(bot, sessionId),
       role: 'continue',
       text: `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`,
     })
@@ -2046,5 +2069,5 @@ export function install(rt) {
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionTurn(id)
   })
 
-  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveWork, isHiddenBotWorkTurn })
+  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, workView, sessionWorkView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveWork, isHiddenBotWorkTurn })
 }

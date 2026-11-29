@@ -1,10 +1,11 @@
 import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { currentPart, isHiddenTurn } from './text.js'
+import { isHiddenTurn } from './text.js'
 import { CheckIcon, CopyIcon } from './icons.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { knownFailure } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
 import { useRosterPick } from './memo.js'
+import { currentConversationPart } from './sources.js'
 
 // -------------------------------------------------------------------------
 // A failed turn in a Bot's chat: what went wrong and what the user can do about it,
@@ -154,7 +155,7 @@ function TechnicalDetails({ facts }) {
     h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
 }
 
-const FAILURE_ROSTER_FIELDS = ['byId', 'models', 'defaultModel', 'exchangeTurns']
+const FAILURE_ROSTER_FIELDS = ['byId', 'models', 'defaultModel', 'exchangeTurns', 'conversationsById', 'conversationsBySession']
 
 export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const roster = useRosterPick(useRoster, FAILURE_ROSTER_FIELDS)
@@ -179,7 +180,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster)
   const text = failureText(data.code, { name: bot?.name ?? t('This Bot'), provider: providerName(roster, provider), status: data.status ?? blocked?.status })
   const facts = failureFacts(data, blocked)
-  const current = bot !== undefined && currentPart(bot) === sessionId && !later
+  const current = bot !== undefined && currentConversationPart(roster, sessionId) === sessionId && !later
   // The key route never takes the account's credential, so a sign-in alone leaves the Bot
   // failing; it moves onto the account route. With no account model listed yet, the
   // user picks one.
@@ -234,7 +235,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const resume = () => {
     setRetry('busy')
     setError('')
-    void Promise.resolve(actions.resume(bot.id))
+    void Promise.resolve(actions.resume(bot.id, sessionId))
       .then(() => setRetry('sent'), (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const button = (fix, primary) => {

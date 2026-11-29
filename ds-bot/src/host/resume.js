@@ -18,7 +18,7 @@ import { replaceFile } from './files.js'
 import { stripOwnName } from './groups.js'
 import { answerSender, cutOffText, failureLine, turnFailure } from './turns.js'
 import { textOf } from './text.js'
-import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
+import { addressedSession, fallbackReturnAddress, isActiveTask, ownChatSessions, returnAddress, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
 
 // Long enough for DSH to finish opening its workspaces after a start.
 export const RESUME_DELAY_MS = 3000
@@ -334,11 +334,12 @@ export function install(rt) {
     let sessionId = address !== undefined
       ? addressedSession(rt, noted.toId, address)
       : (noted.sessionId ?? rt.chatOf(noted.toId))
-    if (address !== undefined && sessionId === undefined && canFallbackReturnToForeground(noted.role)) {
-      const fg = rt.chatOf(noted.toId)
+    if (address !== undefined && !address.conversationId && sessionId === undefined && canFallbackReturnToForeground(noted.role)) {
+      const fallback = fallbackReturnAddress(rt.botOf(noted.toId), address)
+      const fg = addressedSession(rt, noted.toId, fallback)
       if (fg !== undefined) {
         if (address.roomId !== undefined) noted.imOrigin = undefined
-        noted.address = { foreground: true }
+        noted.address = fallback
         sessionId = fg
       }
     }
@@ -552,9 +553,10 @@ export function install(rt) {
     }
     const resolved = addressedSession(rt, args.toId, addr)
     if (resolved !== undefined) return { sessionId: resolved, address: addr }
-    if (canFallbackReturnToForeground(args.role)) {
-      const fg = rt.chatOf(args.toId)
-      if (fg !== undefined) return { sessionId: fg, address: { foreground: true }, fellBackFromRoom: Boolean(addr.roomId) }
+    if (!addr.conversationId && canFallbackReturnToForeground(args.role)) {
+      const fallback = fallbackReturnAddress(bot, addr)
+      const fg = addressedSession(rt, args.toId, fallback)
+      if (fg !== undefined) return { sessionId: fg, address: fallback, fellBackFromRoom: Boolean(addr.roomId) }
     }
     return undefined
   }

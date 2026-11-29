@@ -9,7 +9,8 @@ import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_
 import { replaceFile } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
-import { isActiveTask } from './threads.js'
+import { conversationOfPart, isActiveTask } from './threads.js'
+import { normalizeConversations } from './conversations.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
@@ -152,6 +153,7 @@ export function install(rt) {
     for (const bot of Object.values(state.bots ?? {})) {
       if (bot === null || typeof bot !== 'object') continue
       pushList(bot.segments)
+      for (const conversation of Array.isArray(bot.conversations) ? bot.conversations : []) pushList(conversation?.segments)
       for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
         pushList(task?.inheritedSegments)
         pushList(task?.segments)
@@ -361,6 +363,7 @@ export function install(rt) {
         bot.color = currentColor(bot.color)
         migrated = true
       }
+      if (normalizeConversations(bot)) migrated = true
       // `bot.computer` holds the computer-use level and Always-grant apps; corrupt values reset.
       if (bot.computer !== undefined && (bot.computer === null || typeof bot.computer !== 'object' || Array.isArray(bot.computer))) delete bot.computer
       else if (bot.computer !== undefined && (bot.computer.apps === null || typeof bot.computer.apps !== 'object' || Array.isArray(bot.computer.apps))) delete bot.computer.apps
@@ -400,6 +403,10 @@ export function install(rt) {
       if (entry === null || typeof entry !== 'object') continue
       const currentSid = sessionIdOf(entry.sessionId) ?? sessionIdOf(entry.id) ?? id
       if (currentSid !== undefined) liveTeamSessions.add(currentSid)
+      for (const conversation of entry.conversations ?? []) {
+        liveTeamSessions.add(conversation.sessionId)
+        for (const segment of conversation.segments ?? []) liveTeamSessions.add(segment.sessionId)
+      }
       for (const task of Array.isArray(entry.tasks) ? entry.tasks : []) {
         const taskSid = sessionIdOf(task?.sessionId)
         if (taskSid !== undefined) liveTeamSessions.add(taskSid)
@@ -484,14 +491,13 @@ export function install(rt) {
         delete entry.sectionId
       }
     }
-    // Teams from before the whale was stored at setup: their first Bot, while still a
-    // Main Bot, gets it once wherever it has no look of its own. After that the whale is
-    // an ordinary look the user can change, and it never passes to another Bot.
+    // Keep the legacy marker: only a missing setup look is backfilled, while saved
+    // characters and photos remain the user's choices.
     if (state.whaleStored !== true) {
       const first = Object.values(state.bots).reduce((best, bot) => (best === undefined || (bot.createdAt ?? 0) < (best.createdAt ?? 0) ? bot : best), undefined)
       if (first !== undefined && state.mainBotIds.includes(first.id)) {
-        if (!first.avatar?.shape && !first.avatar?.image) first.avatar = { ...first.avatar, shape: 'whale' }
-        if (!first.color) first.color = 'deepseek'
+        if (!first.avatar?.shape && !first.avatar?.image) first.avatar = { ...first.avatar, shape: 'momo-cat' }
+        if (!first.color) first.color = 'violet'
       }
       state.whaleStored = true
       if (first !== undefined) migrated = true
@@ -969,7 +975,12 @@ export function install(rt) {
   const roomOwners = new Map()
   /** @type {Map<string, {botId?:string, roomId?:string}>} */
   const pastOwners = new Map()
-  const chatOf = botId => sessionIdOf(botOf(botId)?.sessionId) ?? botId
+  const chatOf = (botId, conversationId) => {
+    const bot = botOf(botId)
+    if (conversationId === undefined || conversationId === botId || conversationId === bot?.sessionId
+      || (bot?.segments ?? []).some(part => part.sessionId === conversationId)) return sessionIdOf(bot?.sessionId) ?? botId
+    return conversationOfPart(bot, conversationId)?.sessionId
+  }
   const sessionOfRoom = room => (room === undefined ? undefined : sessionIdOf(room.sessionId) ?? room.id)
   // DSH turns away every step of an archived Session and every task aimed at it, so a
   // Session the team speaks from now leaves the archive: an earlier open of an old part
@@ -1014,12 +1025,19 @@ export function install(rt) {
       indexPast(bot.segments, { botId })
       const currentSid = chatOf(botId)
       if (sessionIdOf(currentSid) !== undefined) chatOwners.set(currentSid, botId)
+      for (const conversation of bot.conversations ?? []) {
+        const owner = { botId, conversationId: conversation.id }
+        indexPast(conversation.segments, owner)
+        if (conversation.archived) pastOwners.set(conversation.sessionId, owner)
+        else chatOwners.set(conversation.sessionId, botId)
+      }
       // Background tasks keep their own stable records. Only
       // active tasks stay in chatOwners/taskOwners; settled tasks move to pastOwners
       // so folder/engine/model sweeps do not wake them again.
       for (const task of bot.tasks ?? []) {
         const taskSid = sessionIdOf(task?.sessionId)
-        const roomMeta = typeof task?.roomId === 'string' && task.roomId !== '' ? { roomId: task.roomId } : {}
+        const roomMeta = typeof task?.roomId === 'string' && task.roomId !== '' ? { roomId: task.roomId }
+          : typeof task?.conversationId === 'string' && task.conversationId !== '' ? { conversationId: task.conversationId } : {}
         if (taskSid !== undefined) {
           if (isActiveTask(task)) {
             chatOwners.set(taskSid, botId)
@@ -1142,7 +1160,7 @@ export function install(rt) {
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession,
-    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
+    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners, indexSessions,
     groupSessionsOf, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
   })
 }
@@ -1173,7 +1191,8 @@ export function migrateLocalRoutes(state) {
     return at <= 0 ? undefined : { provider: ref.slice(0, at), model: ref.slice(at + 1) }
   }
   const sessionsOf = (bot) => {
-    const ids = [bot.id, bot.sessionId, ...(bot.segments ?? []).map(segment => segment?.sessionId)]
+    const ids = [bot.id, bot.sessionId, ...(bot.segments ?? []).map(segment => segment?.sessionId),
+      ...(bot.conversations ?? []).flatMap(conversation => [conversation.sessionId, ...(conversation.segments ?? []).map(segment => segment?.sessionId)])]
     for (const room of Object.values(state.rooms ?? {})) {
       ids.push(room?.sessions?.[bot.id], ...(room?.segments?.[bot.id] ?? []).map(segment => segment?.sessionId))
     }

@@ -1,11 +1,17 @@
-// A Bot's own chat has one foreground thread (`bot.sessionId` with its earlier parts in
-// `bot.segments`), plus Bot-owned background tasks in `bot.tasks`, each with a stable
-// taskId across part switches and never swapped into `bot.sessionId` (#783).
+// A Bot keeps its original main thread in `sessionId`/`segments`; independent user
+// conversations and background tasks each keep a separate chain of parts.
 // Parts never share a chain: a handoff reads only the thread it belongs to, so
 // background work and the foreground chat cannot leak into each other.
 // A Bot that never ran yet has no stored session id: its first Session is the Bot id
 // (store.js chatOf falls back to it).
 export const currentSession = bot => bot?.sessionId ?? bot?.id
+
+export const conversationOf = (bot, id) => (bot?.conversations ?? []).find(conversation => conversation.id === id)
+
+export function conversationOfPart(bot, sessionId) {
+  return (bot?.conversations ?? []).find(conversation => conversation.id === sessionId
+    || conversation.sessionId === sessionId || (conversation.segments ?? []).some(part => part.sessionId === sessionId))
+}
 
 export const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting_work', 'waiting_approval'])
 
@@ -22,6 +28,8 @@ export const isTaskSession = (bot, sessionId) => taskOfSession(bot, sessionId) !
 export function threadOf(bot, sessionId) {
   if (bot === undefined || sessionId === undefined) return undefined
   if (currentSession(bot) === sessionId) return { thread: 'current', segments: bot.segments ?? [] }
+  const conversationAt = (bot.conversations ?? []).findIndex(conversation => conversation.sessionId === sessionId)
+  if (conversationAt !== -1) return { thread: 'conversation', index: conversationAt, conversationId: bot.conversations[conversationAt].id, segments: bot.conversations[conversationAt].segments ?? [] }
   const taskAt = (bot.tasks ?? []).findIndex(task => task?.sessionId === sessionId)
   return taskAt === -1 ? undefined : { thread: 'task', index: taskAt, taskId: bot.tasks[taskAt].id, segments: bot.tasks[taskAt].segments ?? [] }
 }
@@ -33,6 +41,7 @@ export function threadCurrent(bot, sessionId) {
   const thread = threadOf(bot, sessionId)
   if (thread === undefined) return undefined
   if (thread.thread === 'current') return currentSession(bot)
+  if (thread.thread === 'conversation') return bot.conversations[thread.index].sessionId
   return bot.tasks[thread.index].sessionId
 }
 
@@ -44,6 +53,8 @@ export function threadOfPart(bot, sessionId) {
   const found = threadOf(bot, sessionId)
   if (found !== undefined || bot === undefined || sessionId === undefined) return found
   if ((bot.segments ?? []).some(segment => segment.sessionId === sessionId)) return { thread: 'current', segments: bot.segments }
+  const conversationAt = (bot.conversations ?? []).findIndex(conversation => conversation.id === sessionId || (conversation.segments ?? []).some(segment => segment.sessionId === sessionId))
+  if (conversationAt !== -1) return { thread: 'conversation', index: conversationAt, conversationId: bot.conversations[conversationAt].id, segments: bot.conversations[conversationAt].segments ?? [] }
   const taskAt = (bot.tasks ?? []).findIndex(task => (task.segments ?? []).some(segment => segment.sessionId === sessionId))
   return taskAt === -1 ? undefined : { thread: 'task', index: taskAt, taskId: bot.tasks[taskAt].id, segments: bot.tasks[taskAt].segments ?? [] }
 }
@@ -56,6 +67,10 @@ export function threadCurrentOfPart(bot, sessionId) {
   const thread = threadOfPart(bot, sessionId)
   if (thread === undefined) return undefined
   if (thread.thread === 'current') return currentSession(bot)
+  if (thread.thread === 'conversation') {
+    const conversation = bot.conversations[thread.index]
+    return conversation.archived ? undefined : conversation.sessionId
+  }
   const task = bot.tasks[thread.index]
   return isActiveTask(task) ? task.sessionId : undefined
 }
@@ -66,6 +81,7 @@ export function returnAddress(bot, part, roomId) {
   if (roomId) return { roomId }
   const thread = threadOfPart(bot, part)
   if (thread?.thread === 'task') return { taskId: thread.taskId }
+  if (thread?.thread === 'conversation') return { conversationId: thread.conversationId }
   if (part && retiredTaskSessionIds(bot).includes(part)) return { retired: true }
   return { foreground: true }
 }
@@ -81,7 +97,20 @@ export function addressedSession(rt, toId, address) {
   if (address.taskId) {
     return bot.tasks?.find(task => task.id === address.taskId && isActiveTask(task))?.sessionId
   }
+  if (address.conversationId) {
+    const conversation = conversationOf(bot, address.conversationId)
+    return conversation && !conversation.archived ? conversation.sessionId : undefined
+  }
   return address.foreground ? (rt.chatOf?.(toId) ?? currentSession(bot)) : undefined
+}
+
+// Late replies to a finished task keep its parent conversation. An explicit
+// conversation that no longer accepts work must never spill into the main chat.
+export function fallbackReturnAddress(bot, address) {
+  if (address?.conversationId) return address
+  const task = address?.taskId ? bot?.tasks?.find(item => item.id === address.taskId) : undefined
+  return task?.conversationId && task.conversationId !== bot?.id
+    ? { conversationId: task.conversationId } : { foreground: true }
 }
 
 export function sessionRoomId(state, botId, sessionId) {
@@ -108,6 +137,11 @@ export function pushThreadPart(bot, sessionId, freshId, segment) {
   if (thread.thread === 'current') {
     ;(bot.segments ??= []).push(segment)
     bot.sessionId = freshId
+  } else if (thread.thread === 'conversation') {
+    const conversation = bot.conversations[thread.index]
+    ;(conversation.segments ??= []).push(segment)
+    conversation.sessionId = freshId
+    conversation.updatedAt = Date.now()
   } else {
     const task = bot.tasks[thread.index]
     ;(task.segments ??= []).push(segment)
@@ -121,13 +155,13 @@ export function pushThreadPart(bot, sessionId, freshId, segment) {
 export const taskSessionIds = task => [...new Set([task?.sessionId, ...(task?.segments ?? []).map(segment => segment?.sessionId)]
   .filter(id => typeof id === 'string' && id !== ''))]
 
-export const openSessions = bot => (bot?.tasks ?? []).flatMap(taskSessionIds)
+export const openSessions = bot => [...(bot?.conversations ?? []), ...(bot?.tasks ?? [])].flatMap(taskSessionIds)
 
 export const retiredTaskSessionIds = bot => Array.isArray(bot.retiredTaskSessions) ? bot.retiredTaskSessions : []
 
 // A part that just moved on records a successor only when it belongs to a task thread:
 // the foreground chat keeps its current part in `bot.sessionId`.
-export const successorOfMovedPart = (bot, freshId) => (threadOf(bot, freshId)?.thread === 'task' ? freshId : undefined)
+export const successorOfMovedPart = (bot, freshId) => (['task', 'conversation'].includes(threadOf(bot, freshId)?.thread) ? freshId : undefined)
 
 // Whether two Session ids belong to the same Bot conversation thread or group membership.
 // Stays stable across part switches while isolating the foreground chat, background tasks
@@ -154,5 +188,6 @@ export function sameConversation(state, botId, sessionA, sessionB) {
 // are excluded so folder/engine/model sweeps do not wake them.
 export const ownChatSessions = bot => [
   currentSession(bot),
+  ...(bot?.conversations ?? []).filter(conversation => !conversation.archived).map(conversation => conversation.sessionId),
   ...activeTasksOf(bot).map(task => task.sessionId),
 ].filter((id, index, list) => id !== undefined && list.indexOf(id) === index)

@@ -18,7 +18,9 @@ export const paths = {
   exe: join(root, 'MoMo bot.exe'),
   // The folder of the app itself: the Host's pnpm lives in it.
   appPath: join(root, 'app'),
+  resources: join(root, 'MoMo bot.app', 'Contents', 'Resources'),
 }
+process.resourcesPath = paths.resources
 for (const folder of [paths.userData, paths.downloads]) mkdirSync(folder, { recursive: true })
 
 export const state = {
@@ -248,6 +250,8 @@ export const screen = {
 
 export const systemPreferences = {
   getAnimationSettings: () => ({ prefersReducedMotion: true }),
+  getMediaAccessStatus: () => 'granted',
+  askForMediaAccess: async () => { throw new Error('Unexpected system microphone prompt') },
   // macOS reports the notification permission here; the shell reads it before showing.
   getNotificationSettings: () => ({ authorizationStatus: 'authorized' }),
 }
@@ -275,7 +279,11 @@ const cookieJar = {
 }
 
 export const session = {
-  defaultSession: Object.assign(new EventEmitter(), { cookies: cookieJar }),
+  defaultSession: Object.assign(new EventEmitter(), {
+    cookies: cookieJar,
+    setPermissionCheckHandler(handler) { this.checkPermission = handler },
+    setPermissionRequestHandler(handler) { this.requestPermission = handler },
+  }),
   fromPartition: () => Object.assign(new EventEmitter(), { cookies: cookieJar }),
 }
 

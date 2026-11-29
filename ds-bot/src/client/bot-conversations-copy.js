@@ -1,0 +1,67 @@
+const keys = [
+  'Main conversation', 'New conversation', 'Main', 'Conversation actions',
+  'New conversation with {name}', '{name} conversations', 'Back to conversations',
+  'Archived conversations · {count}', 'New conversation in a folder…', 'Rename conversation',
+  'Search this conversation', 'Branch into a new conversation', 'Restore conversation',
+  'Archive conversation', 'Conversation name', 'What are you working on?',
+  'Use a different working folder', 'Starts with a copy of this conversation’s completed history.',
+  'Search all conversations', 'Mark as read',
+]
+const dictionary = values => Object.fromEntries(keys.map((key, index) => [key, values[index]]))
+
+export const BOT_CONVERSATION_COPY = {
+  zh: dictionary([
+    '主会话', '新建会话', '主会话', '会话操作',
+    '与 {name} 新建会话', '{name} 的会话', '返回会话',
+    '已归档会话 · {count}', '在文件夹中新建会话…', '重命名会话',
+    '搜索此会话', '分支为新会话', '恢复会话',
+    '归档会话', '会话名称', '这次准备做什么？',
+    '使用其他工作目录', '复制此会话已完成的历史作为起点。',
+    '搜索全部会话', '标为已读',
+  ]),
+  ja: dictionary([
+    'メインの会話', '新しい会話', 'メイン', '会話の操作',
+    '{name} と新しい会話', '{name} の会話', '会話に戻る',
+    'アーカイブ済みの会話 · {count}', 'フォルダーで新しい会話…', '会話の名前を変更',
+    'この会話を検索', '新しい会話に分岐', '会話を復元',
+    '会話をアーカイブ', '会話名', '何に取り組みますか？',
+    '別の作業フォルダーを使う', 'この会話の完了済み履歴をコピーして開始します。',
+    'すべての会話を検索', '既読にする',
+  ]),
+  ko: dictionary([
+    '기본 대화', '새 대화', '기본', '대화 작업',
+    '{name}와 새 대화', '{name}의 대화', '대화로 돌아가기',
+    '보관된 대화 · {count}', '폴더에서 새 대화…', '대화 이름 변경',
+    '이 대화 검색', '새 대화로 분기', '대화 복원',
+    '대화 보관', '대화 이름', '어떤 작업을 하시나요?',
+    '다른 작업 폴더 사용', '이 대화의 완료된 기록을 복사하여 시작합니다.',
+    '모든 대화 검색', '읽음으로 표시',
+  ]),
+  es: dictionary([
+    'Conversación principal', 'Nueva conversación', 'Principal', 'Acciones de la conversación',
+    'Nueva conversación con {name}', 'Conversaciones de {name}', 'Volver a conversaciones',
+    'Conversaciones archivadas · {count}', 'Nueva conversación en una carpeta…', 'Renombrar conversación',
+    'Buscar en esta conversación', 'Crear una conversación a partir de esta', 'Restaurar conversación',
+    'Archivar conversación', 'Nombre de la conversación', '¿En qué vas a trabajar?',
+    'Usar otra carpeta de trabajo', 'Comienza con una copia del historial completado de esta conversación.',
+    'Buscar en todas las conversaciones', 'Marcar como leída',
+  ]),
+  fr: dictionary([
+    'Conversation principale', 'Nouvelle conversation', 'Principale', 'Actions de la conversation',
+    'Nouvelle conversation avec {name}', 'Conversations de {name}', 'Retour aux conversations',
+    'Conversations archivées · {count}', 'Nouvelle conversation dans un dossier…', 'Renommer la conversation',
+    'Rechercher dans cette conversation', 'Créer une branche dans une nouvelle conversation', 'Restaurer la conversation',
+    'Archiver la conversation', 'Nom de la conversation', 'Sur quoi travaillez-vous ?',
+    'Utiliser un autre dossier de travail', 'Commence avec une copie de l’historique terminé de cette conversation.',
+    'Rechercher dans toutes les conversations', 'Marquer comme lue',
+  ]),
+  de: dictionary([
+    'Hauptunterhaltung', 'Neue Unterhaltung', 'Haupt', 'Unterhaltungsaktionen',
+    'Neue Unterhaltung mit {name}', 'Unterhaltungen von {name}', 'Zurück zu Unterhaltungen',
+    'Archivierte Unterhaltungen · {count}', 'Neue Unterhaltung in einem Ordner…', 'Unterhaltung umbenennen',
+    'Diese Unterhaltung durchsuchen', 'In eine neue Unterhaltung verzweigen', 'Unterhaltung wiederherstellen',
+    'Unterhaltung archivieren', 'Name der Unterhaltung', 'Woran arbeitest du?',
+    'Einen anderen Arbeitsordner verwenden', 'Beginnt mit einer Kopie des abgeschlossenen Verlaufs dieser Unterhaltung.',
+    'Alle Unterhaltungen durchsuchen', 'Als gelesen markieren',
+  ]),
+}

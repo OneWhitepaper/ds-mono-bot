@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
+import { install as installFeed } from '../src/host/feed.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -275,6 +276,41 @@ test('a DSH Agent Session changing status tells a window to read the live state'
   ctx.listeners.get('agent/status').at(-1)({ agent: { id: agent.sessions[0] }, status: 'running' })
   assert.deepEqual(await next(), { event: 'live', data: {} })
   abort.abort()
+})
+
+test('title changes reach windows for current Bot conversations and Agent Sessions only', async (t) => {
+  const ctx = fakeContext()
+  const routes = {}
+  ctx.connection.fetch.register = route => { routes[route.path] = route; return () => {} }
+  installFeed({
+    ctx, state: { revision: 1, exchangeTurns: {} },
+    chatOwners: new Map([['m1c', 'm1'], ['chat-now', 'm1'], ['task-now', 'm1']]),
+    taskOwners: new Map([['task-now', { botId: 'm1', taskId: 'task' }]]),
+    agentOf: id => id === 'agent-now' ? { id: 'agent' } : undefined,
+    onSaved: () => () => {}, displayItems: () => [],
+  })
+  t.after(() => ctx.dispose())
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
+  assert.equal((await next()).event, 'hello')
+  const onEvent = ctx.listeners.get('session/event')[0]
+  const automatic = { kind: 'provider', providerId: 'first-prompt-llm' }
+  for (const sessionId of ['m1', 'chat-old', 'archived', 'task-now', 'agent-old', 'room-now', 'foreign']) {
+    onEvent({ id: sessionId }, { type: 'session/title', data: { title: 'Hidden', source: automatic } })
+  }
+  for (const data of [{}, { title: '' }, { title: 12 }]) onEvent({ id: 'agent-now' }, { type: 'session/title', data })
+  onEvent({ id: 'm1c' }, { type: 'session/title', seq: 14, data: { title: 'Research notes', source: automatic } })
+  onEvent({ id: 'chat-now' }, { type: 'session/title', seq: 27, data: { title: 'My project', source: { kind: 'user' } } })
+  onEvent({ id: 'agent-now' }, { type: 'session/title', data: { title: 'Fix the build' } })
+  abort.abort()
+  const received = []
+  for (let frame; (frame = await next()) !== undefined;) received.push(frame)
+  assert.deepEqual(received, [
+    { event: 'title', data: { sessionId: 'm1c', title: 'Research notes', source: automatic, seq: 14 } },
+    { event: 'title', data: { sessionId: 'chat-now', title: 'My project', source: { kind: 'user' }, seq: 27 } },
+    { event: 'title', data: { sessionId: 'agent-now', title: 'Fix the build' } },
+  ])
 })
 
 test('a window that stops reading the feed is dropped', { timeout: 10_000 }, async (t) => {

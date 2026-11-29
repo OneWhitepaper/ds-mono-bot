@@ -196,6 +196,105 @@ async function startEnv({ team = makeTeam(), forkImpl, resolveAgentImpl } = {}) 
 
 const execOf = (agent, callId = 'c1') => ({ agent, callId, name: 'delegate_work', signal: AbortSignal.timeout(10_000) })
 
+const conversationTeam = () => {
+  const team = makeTeam()
+  team.bots.a.conversations = ['side-a', 'side-b'].map(id => ({ id, title: id, sessionId: id, segments: [], workDir: null, createdAt: 1 }))
+  return team
+}
+
+const startConversationTurn = async (env, sid) => {
+  await env.emit(sid, 'turn/start', { turn: 1 })
+  env.agentMap.get(sid).status = 'running'
+  await env.emit(sid, 'user/message', { content: [{ type: 'text', text: `Work on ${sid}` }], source: { kind: 'user' } })
+}
+
+test('secondary conversations move concurrently without changing the main chat and report to their own foreground', async (t) => {
+  const releases = new Map()
+  const env = await startEnv({ team: conversationTeam(), forkImpl: (opts, create) => new Promise(resolve => releases.set(opts.sessionId, () => resolve({ sessionId: create() }))) })
+  t.after(env.stop)
+  await startConversationTurn(env, 'side-a')
+  await startConversationTurn(env, 'side-b')
+  assert.ok(env.rt.canBackgroundView()['side-a'])
+  assert.ok(env.rt.canBackgroundView()['side-b'])
+  const moveA = env.rt.moveForegroundToBackground({ botId: 'a', expectedSessionId: 'side-a', expectedTurn: 1, operationId: 'side-move-a' })
+  const moveB = env.rt.moveForegroundToBackground({ botId: 'a', expectedSessionId: 'side-b', expectedTurn: 1, operationId: 'side-move-b' })
+  await waitFor(() => releases.size === 2)
+  assert.equal(releases.size, 2, 'sibling conversation handoffs must fork independently')
+  releases.get('side-b')()
+  releases.get('side-a')()
+  const [a, b] = await Promise.all([moveA, moveB])
+  assert.equal(a.moved, true)
+  assert.equal(b.moved, true)
+  assert.notEqual(a.sessionId, b.sessionId)
+  const bot = env.rt.botOf('a')
+  assert.equal(bot.sessionId, 'dm-a')
+  assert.equal(env.rt.chatOf('a', 'side-a'), a.sessionId)
+  assert.equal(env.rt.chatOf('a', 'side-b'), b.sessionId)
+  assert.equal(bot.tasks.find(task => task.sessionId === 'side-a').conversationId, 'side-a')
+  assert.equal(bot.tasks.find(task => task.sessionId === 'side-b').conversationId, 'side-b')
+  const delayed = { id: 'side-a-delayed', role: 'user', content: [{ type: 'text', text: 'Keep this in Side A' }], source: { kind: 'user', rpcId: 'side-a-delayed' } }
+  env.agentMap.get('side-a').inbox.nextTurn.push(delayed)
+  await env.emit('side-a', 'agent/inbox/spliced', { target: 'next-turn', inserted: [delayed] })
+  await waitFor(() => env.agentMap.get(a.sessionId).followups.length === 1)
+  assert.equal(env.agentMap.get(a.sessionId).followups[0].content[0].text, 'Keep this in Side A')
+  assert.equal(env.agentMap.get(b.sessionId).followups.length, 0)
+  assert.equal(env.agentMap.get('dm-a').followups.length, 0)
+  assert.equal(env.rt.state.pendingHandoffInputs, undefined)
+  env.agentMap.get('side-a').status = 'idle'
+  await env.emit('side-a', 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Side A is done.' }] } })
+  await env.emit('side-a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => env.deliveries.some(delivery => delivery.role === 'task-report'))
+  assert.equal(env.deliveries.find(delivery => delivery.role === 'task-report').sessionId, a.sessionId)
+})
+
+test('a sibling conversation move does not supersede a secondary conversation failed-save retry', async (t) => {
+  const env = await startEnv({ team: conversationTeam() })
+  t.after(env.stop)
+  await startConversationTurn(env, 'side-a')
+  await startConversationTurn(env, 'side-b')
+  const save = env.rt.save
+  let fail = true
+  env.rt.save = async (...args) => {
+    if (fail && args[0]?.required === true) { fail = false; throw new Error('secondary save failed') }
+    return save(...args)
+  }
+  const move = { botId: 'a', expectedSessionId: 'side-a', expectedTurn: 1, operationId: 'side-save-a' }
+  await assert.rejects(() => env.rt.moveForegroundToBackground(move), /secondary save failed/)
+  const sibling = await env.rt.moveForegroundToBackground({ botId: 'a', expectedSessionId: 'side-b', expectedTurn: 1, operationId: 'side-save-b' })
+  const recovered = await env.rt.moveForegroundToBackground(move)
+  assert.equal(recovered.moved, true)
+  assert.notEqual(recovered.sessionId, sibling.sessionId)
+  assert.equal(env.rt.chatOf('a', 'side-a'), recovered.sessionId)
+  assert.equal(env.rt.botOf('a').sessionId, 'dm-a')
+  assert.equal(env.rt.botOf('a').tasks.length, 2)
+  assert.deepEqual(await env.rt.moveForegroundToBackground(move), recovered)
+  const restart = await startEnv({ team: JSON.parse(JSON.stringify(env.rt.state)) })
+  t.after(restart.stop)
+  assert.equal(restart.rt.chatOf('a', 'side-a'), recovered.sessionId, 'the stable conversation ID survives its original Session becoming a task')
+  assert.equal(restart.rt.chatOf('a', 'side-b'), sibling.sessionId)
+})
+
+test('secondary conversation admission and recovered handoff inputs stay isolated when request IDs match', async (t) => {
+  const team = conversationTeam()
+  team.pendingHandoffInputs = ['side-a', 'side-b'].map(conversationId => ({
+    botId: 'a', conversationId, id: 'same-transfer-id', messageId: `message-${conversationId}`,
+    target: 'next-turn', content: [{ type: 'text', text: `Recovered for ${conversationId}` }],
+    source: { kind: 'user', rpcId: 'same-transfer-id' },
+  }))
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  await env.rt.reconcileTasksAfterRestart()
+  for (const sid of ['side-a', 'side-b']) {
+    assert.equal(env.agentMap.get(sid).followups.length, 1)
+    assert.equal(env.agentMap.get(sid).followups[0].content[0].text, `Recovered for ${sid}`)
+  }
+  assert.equal(env.agentMap.get('dm-a').followups.length, 0)
+  assert.equal(env.rt.state.pendingHandoffInputs, undefined)
+  await env.emit('side-a', 'user/message', { content: [{ type: 'text', text: 'Only in Side A' }], source: { kind: 'user', rpcId: 'conversation-local-id' } })
+  assert.equal(await env.rt.isAdmittedForSend({ sessionId: 'side-a', requestId: 'conversation-local-id' }), true)
+  assert.equal(await env.rt.isAdmittedForSend({ sessionId: 'side-b', requestId: 'conversation-local-id' }), false)
+})
+
 test('Desktop/Web user message on busy foreground stays on same session; explicit moveForegroundToBackground moves old Session intact into bot.tasks and forks fresh foreground', async (t) => {
   const env = await startEnv()
   t.after(env.stop)

@@ -6,7 +6,7 @@
 // The executable defaults to the one that `npm run pack` or `npm run dist` writes into dist-pack/.
 import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -48,21 +48,36 @@ if (!existsSync(executable)) {
     join(unpacked, 'node_modules', 'ds-bot', 'office.js'),
   ]
   const missing = required.filter((entry) => !existsSync(join(resources, entry)))
-  // macOS carries the signed "DSH Computer Use" helper outside the asar, in a
-  // hash-named folder; find it by its name rather than the changing hash.
+  // The native helper has its own MoMo identity and Developer ID signature.
   if (process.platform === 'darwin') {
-    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin')
-    const dirs = existsSync(rootDir) ? readdirSync(rootDir) : []
-    const helper = dirs.flatMap(dir => {
-      const here = join(rootDir, dir)
-      return existsSync(here) ? readdirSync(here).map(hash => join(here, hash, 'DSH Computer Use.app')) : []
-    }).find(entry => existsSync(entry))
-    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
+    const helper = join(resources, 'momo-computer-use', 'MoMo Computer Use.app')
+    const native = join(helper, 'Contents', 'MacOS', 'momo-computer-use')
+    const icon = join(helper, 'Contents', 'Resources', 'MoMoComputerUse.icns')
+    for (const entry of [helper, native, icon]) if (!existsSync(entry)) missing.push(relative(resources, entry))
+    if (existsSync(native) && existsSync(icon)) checkMomoHelperSignature(helper)
   }
   if (missing.length > 0) {
     console.error(`check-packed: FAILED: missing from ${resources}:\n  ${missing.join('\n  ')}`)
     process.exit(1)
   }
+}
+
+function checkMomoHelperSignature(bundle) {
+  const bundleId = 'io.github.onewhitepaper.momocomputeruse'
+  const plist = join(bundle, 'Contents', 'Info.plist')
+  const identifier = spawnSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { encoding: 'utf8' })
+  const name = spawnSync('/usr/bin/plutil', ['-extract', 'CFBundleDisplayName', 'raw', '-o', '-', plist], { encoding: 'utf8' })
+  const requirement = `anchor apple generic and identifier "${bundleId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
+  const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', '-R=' + requirement, bundle], { encoding: 'utf8' })
+  const details = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=4', bundle], { encoding: 'utf8' })
+  if (identifier.error || identifier.status !== 0 || identifier.stdout.trim() !== bundleId
+    || name.error || name.status !== 0 || name.stdout.trim() !== 'MoMo Computer Use'
+    || verified.error || verified.status !== 0 || details.error || details.status !== 0
+    || !/^TeamIdentifier=[A-Z0-9]+$/mu.test(details.stderr)
+    || !/^Authority=Developer ID Application:/mu.test(details.stderr)) {
+    throw new Error(`the packaged MoMo Computer Use helper has an invalid bundle identity or Developer ID signature: ${verified.stderr ?? ''}`)
+  }
+  console.log('check-packed: MoMo Computer Use bundle identity, cat icon and Developer ID signature verified')
 }
 
 const work = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'ds-bot-packed-')))
@@ -565,7 +580,7 @@ async function checkComputerHelper(evaluate, until) {
   await evaluate(call('computer-set-enabled', { enabled: true }))
   await until(`${provider}.then(provider => provider.state !== 'loading')`, 'the computer-use provider error')
   const failure = await evaluate(provider)
-  if (failure.state !== 'error' || !failure.message.startsWith('Could not prepare the macOS computer-use helper:')) {
+  if (failure.state !== 'error' || !failure.message.startsWith('Could not prepare the MoMo Computer Use helper:')) {
     throw new Error(`expected the helper preparation error: ${JSON.stringify(failure)}`)
   }
   rmSync(helperHome)
@@ -573,16 +588,19 @@ async function checkComputerHelper(evaluate, until) {
   if (retry?.provider?.state !== 'ready') {
     throw new Error(`the computer-use provider could not retry: ${JSON.stringify(retry?.provider)}`)
   }
-  console.log('check-packed: retry prepared the computer-use helper outside the app')
+  console.log('check-packed: retry prepared MoMo Computer Use outside the app')
 
-  // The hosted macOS 26 Intel runner hangs in IconServices when the DSH helper starts.
+  // Avoid the hosted macOS 26 Intel runner's IconServices startup hang.
   if (process.arch === 'x64' && process.env.GITHUB_ACTIONS === 'true') {
     console.log('check-packed: skipping the native permission query on the hosted Intel runner')
   } else {
     const status = await evaluate(call('computer-system-status'))
-    if (typeof status?.accessibility !== 'boolean' || !status?.helper?.path?.startsWith(helperHome + '/')) {
+    if (typeof status?.accessibility !== 'boolean' || typeof status?.screenRecording !== 'boolean'
+      || status?.helper?.name !== 'MoMo Computer Use' || !status?.helper?.path?.startsWith(helperHome + '/')
+      || !status.helper.path.endsWith('/MoMo Computer Use.app')) {
       throw new Error(`the computer-use helper did not answer from outside the app: ${JSON.stringify(status)}`)
     }
+    checkMomoHelperSignature(status.helper.path)
     console.log(`check-packed: the computer-use helper answers from ${status.helper.path}`)
   }
   await evaluate(call('computer-set-enabled', { enabled: false }))

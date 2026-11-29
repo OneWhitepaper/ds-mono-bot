@@ -1,7 +1,9 @@
 import { call } from './api.js'
+import { CapabilitySessionInstallDock } from './capability-install-session.js'
+import { CAPABILITY_INSTALL_CSS } from './capability-install.css.js'
 import { isHex, inkText, paintCss } from './inks.js'
 import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from './characters.js'
-import { createSource, EMPTY_ROSTER, indexRoster, isAgentSession } from './sources.js'
+import { createSource, EMPTY_ROSTER, indexRoster, isAgentSession, currentConversationPart, conversationFor, conversationsOf } from './sources.js'
 import { teamActions } from './team-actions.js'
 import { themeCss, shellTokens, surfaceColors, registry, registerShape, registerTheme, allThemes, themesOf, layoutOf, effectsOf, widthOf, flatWidthOf } from './themes.js'
 import { appearanceCss, backgroundShown, onSafeAppearance, pictureUrl, safeAppearance, userCss, watchSafeAppearance } from './appearance.js'
@@ -70,14 +72,14 @@ import { BotMention, USER_MESSAGE_CSS, UserMessageCell, canDrawUserMessages, ins
 import { BOT_MENTION_ID, installBotMentionRule } from './user-text-rule.js'
 import { QueueDock, QUEUE_CSS } from './queue-dock.js'
 import { PASTE_CSS, PasteDock, PasteGuard } from './paste-card.js'
-import { pruneDrafts } from './draft-keep.js'
+import { hasDraft, pruneDrafts } from './draft-keep.js'
 import { createQuestionDrafts } from './question-draft.js'
 import { OPENING_CSS, bindOpeningWait } from './opening.js'
 import { noticeApprovals } from './approval-notices.js'
 import { listedOpener } from './open-listed.js'
 import { needsIdleSample, pollDelay } from './polling.js'
 import { installMotionRest } from './motion-rest.js'
-import { agentSessionToReuse, singleFlight } from './agent-new.js'
+import { agentSessionToReuse, sessionCreationFacts, singleFlight } from './agent-new.js'
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { createAvatarRefCache } from './avatar-refs.js'
@@ -127,13 +129,13 @@ export function apply(ctx) {
   // A create can finish before the DSH list publishes its Session (#1225).
   const pendingAgentSession = new Map()
   const agentNewInFlight = new Map()
-  const isAgentSessionId = id => isAgentSession(roster.getSnapshot(), agentSessionCache, id) || pendingAdopt.has(id)
-  const agentOfSession = id => roster.getSnapshot().agentOf[id] ?? pendingAdopt.get(id)
+  const isAgentSessionId = id => isAgentSession(roster.getSnapshot(), agentSessionCache, id) || pendingAdopt.has(id) || pendingAgentSession.has(id)
+  const agentOfSession = id => roster.getSnapshot().agentOf[id] ?? pendingAdopt.get(id) ?? pendingAgentSession.get(id)?.agentId
   // The workspace a Session lives in, for follow-up creates and switch detection.
   const workspaces = ctx.get('workspaces')
   const workspaceOf = (sessionId) => {
     const items = workspaces?.list?.getSnapshot()?.items ?? []
-    return items.find(item => item.sessionIds?.includes(sessionId))?.workspaceId
+    return items.find(item => item.sessionIds?.includes(sessionId))?.workspaceId ?? pendingAgentSession.get(sessionId)?.workspaceId
   }
   // A navigation this plugin started: the surface effect trusts the id it lands on.
   let expected = null
@@ -142,7 +144,7 @@ export function apply(ctx) {
   // panels would follow it and report it is not on the team, so they close.
   const dropPanels = () => ui.set(state => (state.details || state.renaming ? { ...state, details: null, view: 'details', renaming: false, tab: null } : state))
   // A Bot's chat spans several parts, so when it was last left is kept per Bot.
-  const seenKey = id => roster.getSnapshot().byId?.[id]?.id ?? roster.getSnapshot().roomsById?.[id]?.id ?? id
+  const seenKey = id => conversationFor(roster.getSnapshot(), id)?.id ?? roster.getSnapshot().byId?.[id]?.id ?? roster.getSnapshot().roomsById?.[id]?.id ?? id
   const leaveVisits = (ids) => {
     seenAt = seenStore.update(seen => noteLeft(seen, ids.map(seenKey), Date.now()), seenAt)
   }
@@ -250,6 +252,7 @@ export function apply(ctx) {
     if (value.imVia !== undefined && JSON.stringify(value.imVia) !== JSON.stringify(current.imVia ?? {})) live.imVia = value.imVia
     if (value.apiVia !== undefined && JSON.stringify(value.apiVia) !== JSON.stringify(current.apiVia ?? {})) live.apiVia = value.apiVia
     if (value.plugins !== undefined && JSON.stringify(value.plugins) !== JSON.stringify(current.plugins ?? null)) live.plugins = value.plugins
+    if (value.capabilityInstallRevision !== undefined && value.capabilityInstallRevision !== current.capabilityInstallRevision) live.capabilityInstallRevision = value.capabilityInstallRevision
     // The read-only notice goes once this host takes the team over from a dsh that
     // closed, without a reload: the window holds the answer's live fields until then.
     if (value.readOnly !== undefined && (value.readOnly ?? null) !== (current.readOnly ?? null)) live.readOnly = value.readOnly
@@ -283,8 +286,11 @@ export function apply(ctx) {
     for (const id of pendingAdopt.keys()) {
       if (roster.getSnapshot().agentOf[id] !== undefined || listed[id] === undefined) pendingAdopt.delete(id)
     }
-    for (const [agentId, sessionId] of pendingAgentSession) {
-      if (listed[sessionId] !== undefined || roster.getSnapshot().agentOf[sessionId] !== agentId) pendingAgentSession.delete(agentId)
+    for (const [sessionId, pending] of pendingAgentSession) {
+      const workspaceListed = pending.workspaceId === undefined
+        || (workspaces?.list?.getSnapshot()?.items ?? []).some(item => item.sessionIds?.includes(sessionId))
+      if ((listed[sessionId] !== undefined && workspaceListed && roster.getSnapshot().agentOf[sessionId] === pending.agentId)
+        || roster.getSnapshot().agentsById[pending.agentId] === undefined) pendingAgentSession.delete(sessionId)
     }
     const activeIds = new Set([...hydrated.bots.map(currentPart), ...hydrated.rooms.map(room => room.sessionId ?? room.id)])
     for (const id of refreshed) {
@@ -623,7 +629,7 @@ export function apply(ctx) {
   const partFor = (id) => {
     const snapshot = roster.getSnapshot()
     const bot = snapshot.byId[id]
-    if (bot !== undefined) return currentPart(bot)
+    if (bot !== undefined) return currentConversationPart(snapshot, id)
     const room = snapshot.roomsById[id]
     return room === undefined ? id : (room.sessionId ?? room.id)
   }
@@ -631,6 +637,7 @@ export function apply(ctx) {
   const agentSessions = (agentId) => {
     const ids = [...(roster.getSnapshot().agentsById[agentId]?.sessions ?? [])]
     for (const [id, owner] of pendingAdopt) if (owner === agentId && !ids.includes(id)) ids.push(id)
+    for (const [id, pending] of pendingAgentSession) if (pending.agentId === agentId && !ids.includes(id)) ids.push(id)
     return ids
   }
   const latestAgentSession = (agentId, list) => agentSessions(agentId)
@@ -692,7 +699,8 @@ export function apply(ctx) {
     }
   }
   const actions = {
-    ...teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts }),
+    ...teamActions({ call, after, partFor, openSession: id => actions.openSession(id), roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts,
+      getSessionFacts: id => sessionCreationFacts(ctx, id) }),
     // The files a group row names open DSH's own review tab for that turn. The tab reads
     // the changes of the Session the shell shows, so that Session is opened first; the same
     // call then retries until its right column is mounted. This jump is the one place a
@@ -721,6 +729,17 @@ export function apply(ctx) {
       const target = partFor(id)
       show(target)
     },
+    openConversation: (botId, conversationId) => {
+      const conversation = conversationFor(roster.getSnapshot(), conversationId)
+      if (conversation?.botId !== botId) return
+      if (conversation.manualUnread) void actions.updateConversation(botId, conversation.id, { manualUnread: false }).catch(error => actions.reportError(error, 'conversation'))
+      actions.openSession(conversation.sessionId)
+    },
+    openConversationHit: (hit) => {
+      if (hit.roomId) actions.openSession(hit.roomId)
+      else if (hit.botId && hit.conversationId) actions.openConversation(hit.botId, hit.conversationId)
+      else if (hit.sessionId) actions.openSession(hit.sessionId)
+    },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.
     openAgentSession: (sessionId) => {
@@ -730,9 +749,14 @@ export function apply(ctx) {
       show(sessionId)
     },
     addAgent: async () => {
-      const agent = await after(call('add-agent'))
-      if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
-      return agent
+      return singleFlight(agentNewInFlight, 'add-agent', async () => {
+        const agent = await call('add-agent')
+        const id = agent?.sessions?.[0]
+        if (id !== undefined) pendingAgentSession.set(id, { agentId: agent.id })
+        await pull().catch(() => {})
+        if (id !== undefined) actions.openAgentSession(id)
+        return agent
+      })
     },
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId]
@@ -744,26 +768,34 @@ export function apply(ctx) {
     },
     newAgentSession: async (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId]
-      if (agent === undefined) return
-      // One create per Agent at a time, so two clicks in a row make one Session.
-      return singleFlight(agentNewInFlight, agentId, async () => {
+      if (agent === undefined || roster.getSnapshot().readOnly) return
+      const initialList = ctx.sessions.list.getSnapshot()
+      const current = mainView()
+      const workspaceId = workspaceOf(agentSessions(agentId).includes(current) ? current : latestAgentSession(agentId, initialList))
+      return singleFlight(agentNewInFlight, JSON.stringify([agentId, workspaceId]), async () => {
         const list = ctx.sessions.list.getSnapshot()
-        const latest = latestAgentSession(agentId, list)
-        const pending = pendingAgentSession.get(agentId)
-        if (pending !== undefined && list.byId[pending] !== undefined) pendingAgentSession.delete(agentId)
-        const reuse = agentSessionToReuse(list, latest, pending)
+        const owned = agentSessions(agentId)
+        const candidates = [mainView(), ...owned.sort((a, b) => (list.byId[b]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))]
+        const reuse = candidates.find(id => {
+          if (!owned.includes(id) || workspaceOf(id) !== workspaceId) return false
+          const facts = sessionCreationFacts(ctx, id)
+          facts.draft ||= hasDraft(id) || Boolean(ui.getSnapshot().paste?.[id]?.length)
+          return agentSessionToReuse(list, id, pendingAgentSession.has(id) ? id : undefined, facts) !== undefined
+        })
         if (reuse !== undefined) {
           actions.openAgentSession(reuse)
           return reuse
         }
-        const { sessionId } = await after(call('agent-session', { agentId, workspaceId: workspaceOf(latest) }))
-        if (ctx.sessions.list.getSnapshot().byId[sessionId] === undefined) pendingAgentSession.set(agentId, sessionId)
+        const { sessionId } = await call('agent-session', { agentId, workspaceId })
+        pendingAgentSession.set(sessionId, { agentId, workspaceId })
+        await pull().catch(() => {})
         actions.openAgentSession(sessionId)
         return sessionId
       })
     },
     archiveAgentSession: async (agentId, sessionId) => {
       await after(call('agent-archive', { agentId, sessionId }))
+      pendingAgentSession.delete(sessionId)
       const list = ctx.sessions.list.getSnapshot()
       const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
       if (main !== sessionId) return
@@ -779,6 +811,7 @@ export function apply(ctx) {
     removeAgent: async (agentId) => {
       const owned = agentSessions(agentId)
       const result = await after(call('remove-agent', { agentId }))
+      for (const [id, pending] of pendingAgentSession) if (pending.agentId === agentId) pendingAgentSession.delete(id)
       const list = ctx.sessions.list.getSnapshot()
       const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
       if (main !== undefined && owned.includes(main) && roster.getSnapshot().mainBotId) actions.openSession(roster.getSnapshot().mainBotId)
@@ -793,7 +826,7 @@ export function apply(ctx) {
       const currentOfLast = (snap) => {
         if (!last) return undefined
         const bot = last.kind === 'room' ? undefined : snap.byId[last.botId ?? last.id]
-        if (bot !== undefined) return currentPart(bot)
+        if (bot !== undefined) return currentConversationPart(snap, last.conversationId ?? last.id)
         const room = snap.roomsById[last.roomId ?? last.id]
         return room === undefined ? undefined : (room.sessionId ?? room.id)
       }
@@ -810,7 +843,7 @@ export function apply(ctx) {
         const list = ctx.sessions.list.getSnapshot()
         const nowBot = snap.byId[now]
         const nowRoom = snap.roomsById[now]
-        if ((nowBot !== undefined && currentPart(nowBot) === now)
+        if ((nowBot !== undefined && currentConversationPart(snap, now) === now)
           || (nowRoom !== undefined && (nowRoom.sessionId ?? nowRoom.id) === now)
           || isAgentSessionId(now)
           || (nowBot === undefined && nowRoom === undefined && list.byId?.[now]?.blank !== true)) return
@@ -867,7 +900,8 @@ export function apply(ctx) {
     markUnread: id => writeUnread(id, true),
     beginVisit: (id) => {
       // A conversation a Bot started, never opened here, is unread from its start.
-      const made = roster.getSnapshot().byId[id] ?? roster.getSnapshot().roomsById[id]
+      const snap = roster.getSnapshot()
+      const made = conversationFor(snap, id) ?? snap.byId[id] ?? snap.roomsById[id]
       const seen = seenAt[seenKey(id)] ?? (made?.createdBy && Number.isFinite(made.createdAt) ? made.createdAt : null)
       ui.set(state => ({ ...state, visits: { ...state.visits, [id]: { seen, entered: Date.now() } } }))
     },
@@ -1170,8 +1204,10 @@ export function apply(ctx) {
       if (!snapshot.ready) return
       const now = new Map()
       for (const bot of snapshot.bots) {
-        const ids = [bot.id, bot.sessionId, ...(bot.parts ?? [])].filter(id => typeof id === 'string' && id !== '')
-        now.set(bot.id, [...new Set(ids)])
+        for (const conversation of conversationsOf(bot)) {
+          const ids = [conversation.id, conversation.sessionId, ...(conversation.parts ?? [])].filter(id => typeof id === 'string' && id !== '')
+          now.set(conversation.id, [...new Set(ids)])
+        }
       }
       for (const room of snapshot.rooms) {
         const ids = [room.id, room.sessionId, ...(room.ownParts ?? [])].filter(id => typeof id === 'string' && id !== '')
@@ -1573,6 +1609,8 @@ export function apply(ctx) {
   // The return button belongs to neither group: it renders only in Agent mode.
   ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, 'return'), 'ds-bot: return styles')
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, 'computer'), 'ds-bot: computer styles')
+  ctx.effect(() => installCompiledStyles(CAPABILITY_INSTALL_CSS, 'capability-install'), 'ds-bot: capability install styles')
+  shadow('conversation.input.dock', { id: 'momo-capability-install', order: -82, inject: face }, CapabilitySessionInstallDock)
   shadow('sidebar.footer.action', { id: 'bot-return', order: -300, inject: face }, BotReturn)
 
   ctx.effect(() => {

@@ -335,7 +335,7 @@ test('readSecretsSync stays synchronous with mixed vault + external entries, and
 
   // Calling pure host built-in or non-shell tools must NOT trigger `op` (0 spawns, no Touch ID prompt),
   // while still redacting already-known secrets!
-  const execute = listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   for (const toolName of ['list_secrets', 'request_secret', 'ask_user', 'show_view', 'read_own_chat', 'read_group_chat', 'save_capability', 'read_file']) {
     const builtinRes = await execute({ name: toolName, agent: { id: 'b2', session: { header: { id: 'b2' } } } }, async () => ({
       isError: false,
@@ -643,7 +643,7 @@ test('invalidateExternal keeps redacting previously resolved external values in 
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
-  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack').at(-1)
+  const execute = listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   // The usage meter registers after the secrets listener.
   const streamHook = listeners['llm/stream'].at(-2)
 

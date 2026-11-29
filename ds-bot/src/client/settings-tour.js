@@ -104,7 +104,7 @@ const SECTION_TOURS = {
     { target: 'browser-allow', title: 'Allowed actions', cue: 'Click "+ Allow action" to pre-approve posting, uploads, downloads, or deletes.' },
   ],
   capabilities: [
-    { target: 'cap-add', title: 'Shared capabilities', cue: 'Click "+ Add capability" to add a shared MCP server, skill, or pack.' },
+    { target: 'cap-add', title: 'Skills & MCP', cue: 'Add a skill, MCP server, or pack from its tab.' },
   ],
   secrets: [
     { target: 'secret-encrypt', title: 'Encryption at rest', cue: 'Click here to protect saved keys on disk with a passphrase.' },

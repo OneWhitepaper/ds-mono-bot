@@ -69,6 +69,7 @@ const entryCode = `
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
   export { SessionTranscript, useSessionFollow } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
+  export { ClassicSidebar, ClassicHeader } from './ui/src/classic-sidebar.js'
   export { createTeam } from './ui/src/team.js'
 `
 const { outputFiles } = await build({
@@ -227,7 +228,7 @@ const {
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
   buildSessionRows, makeToolArgs, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, Chat, createTeam,
+  SessionTranscript, Chat, ClassicSidebar, ClassicHeader, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -736,7 +737,7 @@ test('Chat DM renders real recorded session, show_view via WidgetCell, legacy re
     earlierBtn.props.onClick()
     await tick()
     await tick()
-    assert.deepEqual(plain(pageCalls[0]), ['session-page', { sessionId: 'session-main', beforeSeq: 45, maxMessages: 40 }])
+    assert.deepEqual(plain(pageCalls.find(([endpoint]) => endpoint === 'session-page')), ['session-page', { sessionId: 'session-main', beforeSeq: 45, maxMessages: 40 }])
 
     // Unlock read-only mode (null), then send "继续" twice -> both stay pending; a gap-reopen user/message must NOT clear pending early.
     roster.readOnly = null
@@ -1429,4 +1430,156 @@ test('createTeam rescues unsubmitted question drafts on external question remova
     sandbox.__testCall = async () => ({})
     fetchCtrl.reset()
   }
+})
+
+async function agentTitleFixture(t, initialRows) {
+  const previousStorage = sandbox.localStorage
+  const previousSetInterval = sandbox.setInterval
+  const previousClearInterval = sandbox.clearInterval
+  const storage = new Map()
+  sandbox.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => { storage.set(key, String(value)) },
+    removeItem: key => { storage.delete(key) },
+  }
+  let interval
+  sandbox.setInterval = callback => { interval = callback; return 1 }
+  sandbox.clearInterval = () => {}
+  let stateReads = 0
+  let readRows = async () => initialRows
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      if (stateReads++ > 0) return { revision: 1, modelsKey: 'titles', unchanged: true }
+      return {
+        revision: 1, modelsKey: 'titles', bots: [], rooms: [], prefs: {},
+        agents: [{ id: 'agent', name: 'MoMo agent', sessions: ['title-one', 'title-two'] }],
+      }
+    }
+    if (endpoint === 'engine-classic-sessions') return { sessions: await readRows(), workspaces: [] }
+    return {}
+  }
+  const team = createTeam()
+  const stop = team.start()
+  const Chrome = () => {
+    const sessionId = team.hooks.useShown(value => value)
+    const roster = team.hooks.useRoster(value => value)
+    return react.createElement('div', { sessions: team.hooks.useSessions(value => value), shown: sessionId, ui: team.hooks.useUi(value => value) },
+      react.createElement(ClassicSidebar, { ...team.hooks, actions: team.actions, wide: true }),
+      react.createElement(ClassicHeader, { ...team.hooks, actions: team.actions, sessionId, agent: roster.agents?.[0] }))
+  }
+  const chrome = mount(Chrome, {})
+  t.after(() => {
+    chrome.unmount()
+    stop()
+    sandbox.localStorage = previousStorage
+    sandbox.setInterval = previousSetInterval
+    sandbox.clearInterval = previousClearInterval
+    sandbox.__testCall = async () => ({})
+    fetchCtrl.reset()
+  })
+  await tick()
+  await tick()
+  team.actions.openAgentSession('title-one')
+  return {
+    team,
+    render: () => chrome.render(),
+    poll: () => interval(),
+    metadata: read => { readRows = read },
+    feed: fetchCtrl.streams.find(stream => stream.url === 'api/bot/feed'),
+  }
+}
+
+test('the Agent header opens current capabilities for its session, including an empty session', async t => {
+  const fixture = await agentTitleFixture(t, [{ id: 'title-one', title: '', blank: true }])
+  const button = all(fixture.render(), node => node.type === 'button' && node.props?.['aria-label'] === 'Current capabilities')[0]
+  assert.ok(button)
+  button.props.onClick()
+  const ui = fixture.render().props.ui
+  assert.equal(ui.settings.page, 'capabilities')
+  assert.equal(ui.settings.id, 'title-one')
+})
+
+test('Agent title catch-up updates the sidebar and header when the Bot team revision stays unchanged', async t => {
+  const fixture = await agentTitleFixture(t, [{ id: 'title-one', title: '', blank: true }])
+  assert.equal(all(fixture.render(), node => node.props?.className === 'dsb-classic-title').some(node => textOf(node) === 'New session'), true)
+  fixture.metadata(async () => [{ id: 'title-one', title: 'Explain the project', blank: false }])
+  fixture.poll()
+  await tick()
+  await tick()
+  const tree = fixture.render()
+  const row = all(tree, node => node.props?.['data-session-id'] === 'title-one')[0]
+  assert.equal(textOf(all(row, node => node.props?.className === 'dsb-classic-title')[0]), 'Explain the project')
+  assert.equal(textOf(all(tree, node => node.props?.className === 'dsb-classic-bar-title')[0]), 'Explain the project')
+  assert.equal(tree.props.sessions.byId['title-one'].blank, false)
+})
+
+test('Agent live titles update background sessions and survive stale events and an older metadata response', async t => {
+  const fixture = await agentTitleFixture(t, [
+    { id: 'title-one', title: '', blank: true },
+    { id: 'title-two', title: 'Other conversation', blank: false },
+  ])
+  fixture.team.actions.openAgentSession('title-two')
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  fixture.metadata(() => pending)
+  const refresh = fixture.team.actions.refreshClassicSessions()
+  t.after(() => release([]))
+  await tick()
+  fixture.feed.push('title', { sessionId: 'title-one', title: 'Review the code', source: { kind: 'provider' }, seq: 9 })
+  await tick()
+  assert.equal(fixture.render().props.sessions.byId['title-one'].title, 'Review the code')
+  release([{ id: 'title-one', title: 'Earlier fallback', blank: true }])
+  await refresh
+  fixture.feed.push('title', { sessionId: 'title-one', title: 'Earlier fallback', source: { kind: 'fallback' }, seq: 8 })
+  fixture.feed.push('title', { sessionId: 'foreign-session', title: 'Foreign title', seq: 20 })
+  await tick()
+  const tree = fixture.render()
+  assert.equal(tree.props.sessions.byId['title-one'].title, 'Review the code')
+  assert.equal(tree.props.sessions.byId['title-one'].blank, false)
+  assert.equal(tree.props.sessions.byId['foreign-session'], undefined)
+  assert.equal(tree.props.shown, 'title-two')
+  assert.equal(textOf(all(tree, node => node.props?.className === 'dsb-classic-bar-title')[0]), 'Other conversation')
+})
+
+test('Agent session follow synchronizes opening title projections and committed title events into shared chrome', async t => {
+  const fixture = await agentTitleFixture(t, [
+    { id: 'title-one', title: '', blank: true },
+    { id: 'title-two', title: '', blank: true },
+  ])
+  const chat = mount(Chat, { sessionId: 'title-one', team: fixture.team })
+  t.after(() => chat.unmount())
+  chat.render()
+  await tick()
+  const firstStream = fetchCtrl.streams.find(stream => String(stream.url).includes('id=title-one'))
+  firstStream.push('frame', {
+    type: 'snapshot', header: { id: 'title-one' }, cursor: 5, hasMore: false, records: [],
+    projections: { asOfSeq: 5, values: { title: 'Recovered title' } },
+  })
+  await tick()
+  assert.equal(fixture.render().props.sessions.byId['title-one'].title, 'Recovered title')
+  firstStream.push('frame', { type: 'event', event: {
+    type: 'session/title', seq: 6, time: 2000, data: { title: 'Refined title', source: { kind: 'provider' }, messageSeqs: [1] },
+  } })
+  await tick()
+  assert.equal(textOf(all(fixture.render(), node => node.props?.className === 'dsb-classic-bar-title')[0]), 'Refined title')
+  fixture.feed.push('title', { sessionId: 'title-one', title: 'Old opening title', seq: 4 })
+  await tick()
+  assert.equal(fixture.render().props.sessions.byId['title-one'].title, 'Refined title')
+
+  fixture.team.actions.openAgentSession('title-two')
+  chat.render({ sessionId: 'title-two', team: fixture.team })
+  firstStream.push('frame', { type: 'event', event: {
+    type: 'session/title', seq: 7, time: 3000, data: { title: 'Late previous session', source: { kind: 'provider' }, messageSeqs: [1] },
+  } })
+  await tick()
+  assert.equal(fixture.render().props.sessions.byId['title-two'].title, '')
+  assert.equal(fixture.render().props.sessions.byId['title-one'].title, 'Refined title')
+})
+
+test('An accepted Agent title remains visible when metadata still marks its empty transcript as blank', async t => {
+  const fixture = await agentTitleFixture(t, [{ id: 'title-one', title: 'My named conversation', blank: true }])
+  const tree = fixture.render()
+  const row = all(tree, node => node.props?.['data-session-id'] === 'title-one')[0]
+  assert.equal(textOf(all(row, node => node.props?.className === 'dsb-classic-title')[0]), 'My named conversation')
+  assert.equal(textOf(all(tree, node => node.props?.className === 'dsb-classic-bar-title')[0]), 'My named conversation')
 })

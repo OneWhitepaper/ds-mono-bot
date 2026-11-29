@@ -26,7 +26,7 @@ import { RESUME_DELAY_MS } from './resume.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, textOf } from './text.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
-import { ownChatSessions, pushThreadPart, successorOfMovedPart, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
+import { conversationOfPart, ownChatSessions, pushThreadPart, successorOfMovedPart, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, viewReplyText } from 'deep-view/core'
 
 // An ask_user card as the user saw it. The user's reply is often just an option label,
@@ -418,7 +418,7 @@ export function install(rt) {
       // Bot's earlier parts frozen at handoff time, without shifting on later foreground rollovers.
       // Hydrate slim inherited refs against `bot.segments` so `note`/`fallback`/`noteFrom`
       // stay available to `read_own_chat({ part: N })` and overflow `earlierNote`.
-      const bySession = new Map((bot.segments ?? []).filter(seg => seg?.sessionId).map(seg => [seg.sessionId, seg]))
+      const bySession = new Map([...(bot.segments ?? []), ...(bot.conversations ?? []).flatMap(conversation => conversation.segments ?? [])].filter(seg => seg?.sessionId).map(seg => [seg.sessionId, seg]))
       const inherited = (Array.isArray(task.inheritedSegments) ? task.inheritedSegments : [])
         .map((seg) => {
           if (!seg?.sessionId || !bySession.has(seg.sessionId)) return seg
@@ -447,7 +447,7 @@ export function install(rt) {
       }
       return result
     }
-    return partsOf(bot.id, undefined, thread.segments, rt.chatOf(bot.id))
+    return partsOf(bot.id, undefined, thread.segments, rt.chatOf(bot.id, thread.conversationId))
   }
 
   // What was said in one part, newest first: the user, other Bots, and the Bot itself.
@@ -1806,13 +1806,16 @@ export function install(rt) {
 
   const placeOf = (sessionId) => {
     const botId = rt.chatOwners.get(sessionId)
-    if (botId !== undefined) return { botId }
+    if (botId !== undefined) {
+      const conversationId = conversationOfPart(rt.botOf(botId), sessionId)?.id
+      return { botId, ...(conversationId ? { conversationId } : {}) }
+    }
     const owner = rt.groupOwners.get(sessionId)
     if (owner !== undefined) return { botId: owner.botId, roomId: owner.roomId }
     const roomId = rt.roomOwners.get(sessionId)
     return roomId === undefined ? undefined : { roomId }
   }
-  const currentOf = owner => (owner.roomId === undefined ? (owner.next ?? rt.chatOf(owner.botId))
+  const currentOf = owner => (owner.roomId === undefined ? (owner.next ?? rt.chatOf(owner.botId, owner.conversationId))
     : owner.botId === undefined ? rt.sessionOfRoom(rt.roomOf(owner.roomId))
       : rt.roomOf(owner.roomId)?.sessions?.[owner.botId])
   // Where a kept input belongs: the current part of the thread the switch ran on, not
@@ -1822,11 +1825,12 @@ export function install(rt) {
     if (owner.botId !== undefined) {
       const bot = rt.botOf(owner.botId)
       const thread = threadOfPart(bot, sessionId)
+      if (thread?.thread === 'conversation') return threadCurrentOfPart(bot, sessionId)
       if (thread?.thread === 'task') {
         const live = threadCurrentOfPart(bot, sessionId)
         if (live !== undefined) return live
         if (owner.next !== undefined && rt.taskOwners?.has(owner.next)) return owner.next
-        return owner.roomId !== undefined ? rt.sessionOfRoom(rt.roomOf(owner.roomId)) : rt.chatOf(owner.botId)
+        return owner.roomId !== undefined ? rt.sessionOfRoom(rt.roomOf(owner.roomId)) : rt.chatOf(owner.botId, bot.tasks[thread.index].conversationId)
       }
       if (owner.roomId === undefined) {
         if (owner.next !== undefined && rt.chatOwners.has(owner.next)) return owner.next
@@ -2556,7 +2560,9 @@ export function install(rt) {
   async function runSwitch(agent, job) {
     // Marks the part while the switch runs; it stays marked whenever input was put
     // back, so a restart knows where to look without resolving every earlier part.
-    state.switching[agent.id] = job.roomId === undefined ? { botId: job.botId } : { botId: job.botId, roomId: job.roomId }
+    state.switching[agent.id] = job.roomId === undefined
+      ? { botId: job.botId, ...(job.conversationId ? { conversationId: job.conversationId } : {}) }
+      : { botId: job.botId, roomId: job.roomId }
     await rt.save()
     for (let attempt = 1; ; attempt += 1) {
       await agent.whenIdle()
@@ -3830,8 +3836,10 @@ export function install(rt) {
     } catch { /* a tail miss must never take out the other listeners */ }
   })
 
-  async function chatPage(botId, cursor, steps = false) {
-    const parts = partsOf(botId)
+  async function chatPage(botId, cursor, steps = false, sessionId) {
+    const bot = rt.botOf(botId)
+    if (sessionId !== undefined && sessionId !== bot?.id && !threadOfPart(bot, sessionId)) throw Object.assign(new Error('Unknown conversation'), { code: 'bot/not-found' })
+    const parts = sessionId === undefined || sessionId === bot?.id ? partsOf(botId) : partsOfThread(botId, sessionId)
     if (parts.length === 0) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     const index = Number.isInteger(cursor?.part) ? cursor.part : parts.length - 1
     if (index < 0 || index >= parts.length) return { sessionId: parts.at(-1).sessionId, items: [], cursor: null }
@@ -3857,7 +3865,7 @@ export function install(rt) {
   // `task_start` from a large parent Session).
   async function openTaskPart(bot, fromSessionId, task, { workDir, fork = true, throughSeq } = {}) {
     const room = task.roomId !== undefined ? rt.roomOf(task.roomId) : undefined
-    const defaultDir = rt.workDirOf({ botId: bot.id, ...(room ? { roomId: room.id } : {}) })
+    const defaultDir = rt.workDirOf({ botId: bot.id, sessionId: fromSessionId, ...(room ? { roomId: room.id } : {}) })
     const dir = workDir !== undefined ? (workDir ?? undefined) : defaultDir
     const isLocal = rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined
     // Capture the parent session's last event seq before async creation/routing so a
@@ -3947,7 +3955,7 @@ export function install(rt) {
   // boundary (excluding the in-flight turn) so the new foreground inherits full prior
   // history and KV cache, falling back to a fresh Session on first turn.
   async function forkForegroundPart(bot, fromSessionId) {
-    const dir = rt.workDirOf({ botId: bot.id })
+    const dir = rt.workDirOf({ botId: bot.id, sessionId: fromSessionId })
     let sessionId
     let forked = false
     if (typeof ctx.sessionController?.fork === 'function') {

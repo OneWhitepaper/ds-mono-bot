@@ -339,6 +339,8 @@ test('the user can rename and set the primary Main Bot photo without changing it
   const before = (await call('state', {})).value.bots.find(bot => bot.id === chief)
   const titles = new Map()
   ctx.sessionTitle.rename = async (session, title) => { titles.set(session.id, title) }
+  rt.botOf(chief).conversationTitle = 'Launch planning'
+  rt.botOf(chief).conversationTitleSource = 'auto'
   const avatar = { ...before.avatar, image: photo([0, 0, 255, 255]) }
 
   assert.equal((await call('update-bot', { id: chief, name: 'Rejected', avatar: { image: 'not a data URL' } })).ok, false)
@@ -352,7 +354,9 @@ test('the user can rename and set the primary Main Bot photo without changing it
   assert.equal(after.role, before.role)
   assert.equal(after.name, 'Captain')
   assert.deepEqual(after.avatar, avatar)
-  assert.equal(titles.get(before.sessionId), 'Captain')
+  assert.equal(titles.has(before.sessionId), false, 'renaming the Bot must not pin its conversation title')
+  assert.equal(rt.botOf(chief).conversationTitle, 'Launch planning')
+  assert.equal(rt.botOf(chief).conversationTitleSource, 'auto')
   const renamedGroup = state.rooms.find(entry => entry.id === group.id)
   assert.match(renamedGroup.name, /Captain/)
   assert.equal(renamedGroup.admin, chief)

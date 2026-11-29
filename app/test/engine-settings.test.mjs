@@ -35,6 +35,7 @@ const entryCode = `
   } from './ui/src/engine-settings-bridge.js'
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, SETTINGS_SECTION_SLOT } from './ui/src/slots.js'
+  export { PluginDiscover } from './ui/src/plugin-discover.js'
   export { installLocale, t } from '../ds-bot/src/client/i18n.js'
 `
 
@@ -67,6 +68,7 @@ const { outputFiles } = await build({
 })
 
 let current
+let nextId = 0
 const slot = (make) => {
   const bucket = current.fiber
   const index = bucket.index++
@@ -97,6 +99,7 @@ const react = {
     return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
   },
   useRef: initial => slot(() => ({ current: initial })),
+  useId: () => slot(() => `:test-${++nextId}:`),
   useMemo(make, deps) {
     const cell = slot(() => ({}))
     if (!cell.deps || deps === undefined || deps.some((value, index) => value !== cell.deps[index])) {
@@ -221,6 +224,53 @@ function fakeLocale(initial = 'zh') {
     getLocale: () => ({ active, locales: catalog }),
   }
 }
+
+test('PluginDiscover shows Git options and submits a canonical index address', async () => {
+  const requests = []
+  const { mod } = loadMod(async (endpoint, body) => {
+    if (endpoint === 'engine-plugin-market-list') return { available: true, indexes: [] }
+    if (endpoint === 'engine-plugin-market-set-indexes') {
+      requests.push(JSON.parse(JSON.stringify(body)))
+      return { available: true, indexes: [] }
+    }
+    throw new Error(`Unexpected call: ${endpoint}`)
+  })
+  const harness = createHarness(mod.PluginDiscover, { refresh: 0, localize: value => value })
+  const input = (tree, label) => findAll(tree, node => node.type === 'input' && node.props['aria-label'] === label)[0]
+  const submit = (tree) => findAll(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  const change = (node, value) => node.props.onChange({ target: { value } })
+  const addressLabel = 'Plugin index URL'
+  const pathLabel = 'Index file in the repository (optional)'
+  const refLabel = 'Git branch or commit (optional)'
+  harness.render()
+  await new Promise(setImmediate)
+
+  change(input(harness.render(), addressLabel), 'https://cdn.example.test/index.json')
+  let tree = harness.render()
+  assert.equal(input(tree, pathLabel), undefined)
+  assert.equal(input(tree, refLabel), undefined)
+  submit(tree)
+  await new Promise(setImmediate)
+  assert.deepEqual(requests.shift(), { urls: ['https://cdn.example.test/index.json'], expected: [] })
+
+  change(input(harness.render(), addressLabel), 'git@github.com:acme/plugins.git')
+  tree = harness.render()
+  assert.ok(input(tree, pathLabel), 'recognized Git sources must show the index file field')
+  assert.ok(input(tree, refLabel), 'recognized Git sources must show the ref field')
+  change(input(tree, pathLabel), '../index.json')
+  change(input(tree, refLabel), 'release/stable')
+  submit(harness.render())
+  assert.equal(requests.length, 0, 'invalid Git options must not reach the index service')
+  assert.ok(findAll(harness.render(), node => node.props?.role === 'alert').length)
+
+  change(input(harness.render(), pathLabel), 'market/index.json')
+  submit(harness.render())
+  assert.deepEqual(requests.shift(), {
+    urls: ['git+ssh://git@github.com/acme/plugins.git?path=market%2Findex.json&ref=release%2Fstable'], expected: [],
+  })
+  await new Promise(setImmediate)
+  assert.equal(input(harness.render(), addressLabel).props.value, '')
+})
 
 test('formatFieldLabel renders Sentence case and preserves uppercase technical acronyms', () => {
   const { mod } = loadMod()
@@ -411,16 +461,16 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   const addBtn = findAll(loaded, n => n.type === 'button' && textOf(n).includes('Add plugin'))[0]
   assert.ok(addBtn, 'Add plugin toggle exists')
 
-  // Core ds-bot is locked with Core pill, renders MoMo bot whale mark on accent tile, and shows localized MoMo bot copy.
+  // Core ds-bot is locked with Core pill, renders the MoMo cat on accent tile, and shows localized MoMo bot copy.
   const dsBotRow = findAll(loaded, n => n.props?.['data-plugin-bundle'] === 'ds-bot')[0]
   assert.ok(dsBotRow, 'ds-bot row rendered')
   assert.equal(findAll(dsBotRow, n => n.type === 'button').length, 0)
   assert.equal(findAll(dsBotRow, n => n.props?.['data-core-plugin'] !== undefined).length, 1)
   const coreTile = findAll(dsBotRow, n => n.props?.['data-core'] !== undefined)[0]
   assert.ok(coreTile, 'core ds-bot uses accented icon tile')
-  const whaleMark = findAll(coreTile, n => n.props?.['data-shape'] === 'whale')[0]
-  assert.ok(whaleMark, 'core ds-bot renders signature whale BotMark')
-  assert.equal(whaleMark.props.style?.width, 20)
+  const momoMark = findAll(coreTile, n => n.props?.['data-shape'] === 'momo-cat')[0]
+  assert.ok(momoMark, 'core ds-bot renders the MoMo cat BotMark')
+  assert.equal(momoMark.props.style?.width, 20)
   assert.equal(textOf(findAll(dsBotRow, n => n.props?.className === 'dsb-plug-name')[0]), 'MoMo bot')
   assert.equal(textOf(findAll(dsBotRow, n => n.props?.className === 'dsb-plug-desc')[0]), 'Multi-Bot team chat, scheduled tasks, and group collaboration.')
   assert.equal(textOf(dsBotRow).includes('raw English package.json description'), false)
@@ -539,6 +589,299 @@ test('PluginsSettingsPage opens built-in detail directly when given subTarget="w
   const tree = harness.render({ readOnly: false, subTarget: 'web-search' })
   assert.equal(tree.props['data-plugin-detail'], 'web-search')
   assert.ok(textOf(tree).includes('Max searches per request'))
+})
+
+test('the Agent add menu fills a chosen archive or folder without starting installation', async () => {
+  const picks = []
+  const requests = []
+  const path = '/fixture/插件 with spaces.tgz'
+  const { mod, sandbox } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [], plugins: [] }
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    if (endpoint === 'engine-plugins-install') {
+      requests.push([payload.spec, payload.enabled])
+      return { application: 'applied' }
+    }
+    return {}
+  })
+  sandbox.window.dsBotApp = { async pickPluginSource(kind) { picks.push(kind); if (kind === 'archive') return path } }
+  const props = { surfaceMode: 'agent', standalone: true, onStartPresetCreator() {} }
+  const harness = createHarness(mod.PluginsSettingsPage, props)
+  const button = (tree, label) => findAll(tree, node => node.type === 'button' && (node.props['aria-label'] === label || textOf(node) === label))[0]
+  const input = tree => findAll(tree, node => node.type === 'input' && node.props['aria-label'] === 'Package name or path…')[0]
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const menu = button(harness.render(), 'Choose how to add a plugin')
+  assert.ok(menu, 'the toolbar has a separate installation menu')
+  menu.props.onClick()
+  let tree = harness.render()
+  assert.equal(button(tree, 'Create your plugin')?.props.role, 'menuitem')
+  button(tree, 'Choose a plugin folder…').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = harness.render()
+  assert.equal(input(tree), undefined, 'cancelling the picker leaves the form closed')
+  button(tree, 'Choose how to add a plugin').props.onClick()
+  button(harness.render(), 'Choose a plugin archive (.tgz)…').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = harness.render()
+  assert.equal(input(tree)?.props.value, path)
+  assert.deepEqual(picks, ['folder', 'archive'])
+  assert.deepEqual(requests, [], 'the user still needs to submit the installation')
+  const [form] = findAll(tree, node => node.type === 'form' && node.props.className === 'dsb-engine-install')
+  await form.props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(requests, [[path, true]])
+})
+
+test('direct plugin install can stay disabled and waits for approval of the exact scripts', async () => {
+  const requests = []
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [], plugins: [] }
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    if (endpoint !== 'engine-plugins-install') throw new Error(`Unexpected ${endpoint}`)
+    requests.push(JSON.parse(JSON.stringify(payload)))
+    return payload.buildApproval
+      ? { application: 'applied' }
+      : { application: 'failed', pendingBuilds: ['fixture-native'], buildApproval: 'fixture-approval' }
+  })
+  const harness = createHarness(mod.PluginsSettingsPage, { surfaceMode: 'agent', standalone: true })
+  const element = (tree, predicate) => findAll(tree, predicate)[0]
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  element(harness.render(), node => node.type === 'button' && textOf(node) === 'Add plugin').props.onClick()
+  const opened = harness.render()
+  const inputs = findAll(opened, node => node.type === 'input')
+  inputs.find(node => node.props['aria-label'] === 'Package name or path…').props.onChange({ target: { value: '@example/safe-bundle' } })
+  inputs.find(node => node.props['aria-label'] === 'Registry URL (optional)').props.onChange({ target: { value: 'https://registry.example.test' } })
+  inputs.find(node => node.props.type === 'checkbox').props.onChange({ target: { checked: false } })
+  await element(harness.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  const target = { spec: '@example/safe-bundle', enabled: false, registry: 'https://registry.example.test' }
+  assert.deepEqual(requests, [target])
+  const blocked = harness.render()
+  assert.match(textOf(blocked), /fixture-native/)
+  assert.equal(element(blocked, node => node.type === 'button' && textOf(node) === 'Install').props.disabled, true)
+  element(blocked, node => node.type === 'button' && textOf(node) === 'Allow scripts and install').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(requests, [target, { ...target, buildApproval: 'fixture-approval' }])
+  assert.equal(element(harness.render(), node => node.type === 'form'), undefined)
+})
+
+test('Agent plugin details hide Add, and each sidebar request can re-open Discover', async () => {
+  const { mod } = loadMod(async endpoint => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [], plugins: [] }
+    if (endpoint === 'engine-settings-list') return {
+      available: true, writable: true,
+      namespaces: [
+        { ns: 'web-search-deepseek', value: { maxUses: 5 }, schema: { type: 'object', dict: { maxUses: { type: 'number' } } } },
+        { ns: 'web', base: { searchProvider: 'auto' }, value: { searchProvider: 'auto' }, schema: { type: 'object', dict: { searchProvider: { type: 'string' } } } },
+      ],
+      webProviders: { search: [{ id: 'auto' }], fetch: [] },
+    }
+    if (endpoint === 'engine-plugin-market-list') return { available: false, indexes: [] }
+    return {}
+  })
+  const props = { surfaceMode: 'agent', standalone: true, subTarget: 'discover', navigationKey: 1 }
+  const harness = createHarness(mod.PluginsSettingsPage, props)
+  const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  const selected = tree => findAll(tree, node => node.type === 'button' && node.props['aria-pressed'] === true).map(textOf)
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(selected(harness.render()), ['Discover'])
+  button(harness.render(), 'Installed').props.onClick()
+  assert.deepEqual(selected(harness.render()), ['Installed'])
+  const reopened = { ...props, navigationKey: 2 }
+  harness.render(reopened)
+  assert.deepEqual(selected(harness.render(reopened)), ['Discover'])
+  const details = { ...props, subTarget: 'web-search', navigationKey: 3 }
+  harness.render(details)
+  const tree = harness.render(details)
+  assert.equal(tree.props['data-plugin-detail'], 'web-search')
+  assert.equal(button(tree, 'Add plugin'), undefined)
+  assert.ok(button(tree, 'Refresh'))
+  assert.ok(textOf(tree).indexOf('Search provider') >= 0)
+  assert.ok(textOf(tree).indexOf('Search provider') < textOf(tree).indexOf('Max searches per request'))
+})
+
+for (const surfaceMode of ['bot', 'agent']) {
+  test(`shared plugin settings expose the same discovery, local add, creator, and scoped controls from ${surfaceMode} mode`, async () => {
+    const calls = []
+    const picks = []
+    let created = 0
+    const { mod, sandbox } = loadMod(async (endpoint, payload) => {
+      calls.push([endpoint, payload])
+      if (endpoint === 'engine-plugins-list') return { available: true, bundles: [
+        { name: '@deepseek-ai/dsh-experimental-forge-bundle', official: true, installed: true, enabled: false },
+      ] }
+      if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [
+        { ns: 'subagent', value: { maxDepth: 1 }, schema: { type: 'object', dict: { maxDepth: { type: 'number' } } } },
+      ] }
+      if (endpoint === 'engine-plugin-market-list') return { available: false, indexes: [] }
+      return {}
+    })
+    sandbox.window.dsBotApp = { async pickPluginSource(kind) { picks.push(kind); return '/fixture/shared-plugin.tgz' } }
+    const props = { shared: true, surfaceMode, onStartPresetCreator: () => { created += 1 },
+      renderBotPlugins: ({ initialFilter }) => ({ type: 'bot-plugins', props: { initialFilter, children: [] } }),
+    }
+    const harness = createHarness(mod.PluginsSettingsPage, props)
+    const button = (tree, label) => findAll(tree, node => node.type === 'button' && (node.props['aria-label'] === label || textOf(node) === label))[0]
+    harness.render()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    let tree = harness.render()
+    assert.deepEqual(findAll(tree, node => node.props.className === 'dsb-plugin-tabs')[0].props.children.flat().map(textOf), ['Installed', 'Discover', 'Bot extensions'])
+    assert.match(textOf(tree), /Plugin installations are shared by MoMo bot and MoMo agent/)
+    const subagent = findAll(tree, node => node.props['data-builtin-config'] === 'subagents')[0]
+    assert.match(textOf(subagent), /Applies to MoMo agent sessions/)
+    const forge = findAll(tree, node => node.props['data-plugin-bundle'] === '@deepseek-ai/dsh-experimental-forge-bundle')[0]
+    assert.match(textOf(forge), /MoMo agent/)
+
+    button(tree, 'Choose how to add a plugin').props.onClick()
+    tree = harness.render()
+    button(tree, 'Create your plugin').props.onClick()
+    assert.equal(created, 1)
+    button(harness.render(), 'Choose how to add a plugin').props.onClick()
+    button(harness.render(), 'Choose a plugin archive (.tgz)…').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render()
+    assert.deepEqual(picks, ['archive'])
+    assert.equal(findAll(tree, node => node.type === 'input' && node.props['aria-label'] === 'Package name or path…')[0].props.value, '/fixture/shared-plugin.tgz')
+    assert.ok(!calls.some(([endpoint]) => endpoint === 'engine-plugins-install'), 'choosing a local source does not install it')
+
+    button(tree, 'Discover').props.onClick()
+    tree = harness.render()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(calls.some(([endpoint]) => endpoint === 'engine-plugin-market-list'))
+    assert.equal(button(tree, 'Discover').props['aria-pressed'], true)
+    button(tree, 'Bot extensions').props.onClick()
+    tree = harness.render()
+    assert.match(textOf(tree), /Browser backends and per-Bot switches apply to the Bot team/)
+    assert.equal(findAll(tree, node => node.type === 'bot-plugins')[0].props.initialFilter, null)
+  })
+}
+
+test('shared plugin deep links and repeated navigation select the requested tab without treating tabs as schema details', async () => {
+  const { mod } = loadMod(async endpoint => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [] }
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    if (endpoint === 'engine-plugin-market-list') return { available: false, indexes: [] }
+    return {}
+  })
+  const base = { shared: true, surfaceMode: 'bot', navigationKey: 1, subTarget: 'bot-browser',
+    renderBotPlugins: ({ initialFilter }) => ({ type: 'bot-plugins', props: { initialFilter, children: [] } }),
+  }
+  const harness = createHarness(mod.PluginsSettingsPage, base)
+  const selected = tree => findAll(tree, node => node.type === 'button' && node.props['aria-pressed']).map(textOf)
+  const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = harness.render()
+  assert.deepEqual(selected(tree), ['Bot extensions'])
+  assert.equal(findAll(tree, node => node.type === 'bot-plugins')[0].props.initialFilter, 'browser')
+  button(tree, 'Installed').props.onClick()
+  assert.deepEqual(selected(harness.render()), ['Installed'])
+  const repeat = { ...base, navigationKey: 2 }
+  harness.render(repeat)
+  tree = harness.render(repeat)
+  assert.deepEqual(selected(tree), ['Bot extensions'])
+  const allBots = { ...base, subTarget: 'bot', navigationKey: 3 }
+  harness.render(allBots)
+  assert.equal(findAll(harness.render(allBots), node => node.type === 'bot-plugins')[0].props.initialFilter, null)
+  const discover = { ...base, subTarget: 'discover', navigationKey: 4 }
+  harness.render(discover)
+  assert.deepEqual(selected(harness.render(discover)), ['Discover'])
+  const installed = { ...base, subTarget: 'installed', navigationKey: 5 }
+  harness.render(installed)
+  tree = harness.render(installed)
+  assert.deepEqual(selected(tree), ['Installed'])
+  assert.equal(tree.props['data-plugin-detail'], undefined)
+})
+
+test('returning to Installed refreshes profile packages after Bot extensions, Discover, and repeated root navigation', async () => {
+  let packageName = 'original-package'
+  let reads = 0
+  const { mod } = loadMod(async endpoint => {
+    if (endpoint === 'engine-plugins-list') {
+      reads += 1
+      return { available: true, bundles: [
+        { name: packageName, official: false, installed: true, enabled: true, meta: { title: packageName } },
+      ] }
+    }
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    if (endpoint === 'engine-plugin-market-list') return { available: false, indexes: [] }
+    return {}
+  })
+  const props = { shared: true, surfaceMode: 'bot', navigationKey: 1,
+    renderBotPlugins: () => ({ type: 'bot-plugins', props: { children: [] } }),
+  }
+  const harness = createHarness(mod.PluginsSettingsPage, props)
+  const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  const bundleNames = tree => findAll(tree, node => typeof node.props['data-plugin-bundle'] === 'string').map(node => node.props['data-plugin-bundle'])
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(bundleNames(harness.render()), ['original-package'])
+
+  button(harness.render(), 'Bot extensions').props.onClick()
+  harness.render()
+  packageName = 'installed-from-bot-tab'
+  const tabReads = reads
+  button(harness.render(), 'Installed').props.onClick()
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(reads > tabReads, 'returning via Installed reads the profile again')
+  assert.deepEqual(bundleNames(harness.render()), ['installed-from-bot-tab'])
+
+  button(harness.render(), 'Bot extensions').props.onClick()
+  harness.render()
+  packageName = 'installed-before-root-navigation'
+  const routeReads = reads
+  const requestedAgain = { ...props, navigationKey: 2 }
+  harness.render(requestedAgain)
+  harness.render(requestedAgain)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(reads > routeReads, 'reopening the same root route reads the profile again')
+  assert.deepEqual(bundleNames(harness.render(requestedAgain)), ['installed-before-root-navigation'])
+
+  button(harness.render(requestedAgain), 'Bot extensions').props.onClick()
+  harness.render(requestedAgain)
+  packageName = 'installed-before-discovery-detour'
+  button(harness.render(requestedAgain), 'Discover').props.onClick()
+  harness.render(requestedAgain)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const discoveryReads = reads
+  button(harness.render(requestedAgain), 'Installed').props.onClick()
+  harness.render(requestedAgain)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(reads > discoveryReads, 'returning through Discover also rereads the profile')
+  assert.deepEqual(bundleNames(harness.render(requestedAgain)), ['installed-before-discovery-detour'])
+})
+
+test('read-only shared plugin settings keep browsing available while preventing package and schema writes', async () => {
+  const calls = []
+  const { mod } = loadMod(async endpoint => {
+    calls.push(endpoint)
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [
+      { name: 'community-weather', official: false, installed: true, enabled: true, removable: true, meta: { title: 'Weather' } },
+    ] }
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [
+      { ns: 'subagent', value: { maxDepth: 1 }, schema: { type: 'object', dict: { maxDepth: { type: 'number' } } } },
+    ] }
+    return {}
+  })
+  const props = { shared: true, surfaceMode: 'bot', readOnly: true, onStartPresetCreator: () => assert.fail('read-only creator is unreachable') }
+  const harness = createHarness(mod.PluginsSettingsPage, props)
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = harness.render()
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Add plugin').length, 0)
+  assert.equal(findAll(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose how to add a plugin').length, 0)
+  const weather = findAll(tree, node => node.props['data-plugin-bundle'] === 'community-weather')[0]
+  assert.ok(findAll(weather, node => node.type === 'button').every(node => node.props.disabled))
+  const detail = { ...props, subTarget: 'subagents', navigationKey: 1 }
+  harness.render(detail)
+  tree = harness.render(detail)
+  assert.match(textOf(tree), /Applies to MoMo agent sessions/)
+  const inputs = findAll(tree, node => node.type === 'input')
+  assert.ok(inputs.length > 0)
+  assert.ok(inputs.every(node => node.props.disabled))
+  assert.ok(!calls.some(endpoint => /install|toggle|remove|mutate/.test(endpoint)))
 })
 
 test('AgentPresetsSettingsPage omits verbose intro, supports whole-card 0ms optimistic switching, and rolls back on failure', async () => {

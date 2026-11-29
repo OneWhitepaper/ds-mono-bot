@@ -1,5 +1,5 @@
 # Agent preset ptc: derived from @deepseek-ai/dsh-web-app/presets/ptc.patch.yml
-# (MIT; see NOTICE), minus command-goal and tool-goal (MoMo bot owns group Goal).
+# (MIT; see NOTICE). Bot Sessions mask native goals; ordinary Agent Sessions keep them.
 - insert:
     - id: preset-ptc
       name: '@deepseek-ai/dsh-agent-preset'
@@ -37,8 +37,15 @@
             name: '@deepseek-ai/dsh-tool-schedule'
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
           - id: planning
             name: cordis:group
             group: true
@@ -126,7 +133,7 @@
             name: '@deepseek-ai/dsh-tool-office'
           - id: tool-plugin-manager
             name: '@deepseek-ai/dsh-plugin-manager/tools'
-            disabled: true
+            disabled: !!js "!ctx.get('profileContext')"
           - id: tool-plugin-market
             name: '@deepseek-ai/dsh-plugin-market/tools'
             disabled: true

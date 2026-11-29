@@ -75,6 +75,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'effect ds-bot: lost hand-offs',
     'on agent/pre-step',
+    'on session/event',
+    'effect ds-bot: conversation titles',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
@@ -124,6 +126,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: memory review',
     'effect ds-bot: memory tidy',
+    'on agent/pre-step',
     'effect ds-bot: Bot compaction',
     'on agent/created',
     'effect ds-bot: wake parts that wait for their run mode',
@@ -164,6 +167,13 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'effect ds-bot: learning',
     'on agent/disposed',
+    'on agent/created',
+    'on agent/disposed',
+    'on session/event',
+    'effect ds-bot: installed capabilities',
+    'on agent/created',
+    'on agent/disposed',
+    'effect ds-bot: capability install tools',
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/created',
@@ -193,6 +203,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: session follow route',
     'route GET /api/bot/session',
     'effect ds-bot: session follows',
+    'on tools/execute',
     'on session/event',
     'effect ds-bot: im',
     'effect ds-bot: external API gateway',
@@ -202,6 +213,27 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: load state',
     'effect ds-bot: local agents',
   ])
+})
+
+test('the capability center channel allows inspection but blocks writes in a read-only team', async t => {
+  const { call, stop, rt } = start()
+  t.after(stop)
+  await rt.load()
+  rt.readOnly = () => 'The team is open elsewhere.'
+  const seen = []
+  rt.capabilityCenterEndpoint = async (action, body, signal, meta) => {
+    seen.push({ action, body, signal, meta })
+    return { action }
+  }
+  assert.deepEqual(await call('capability-center-list', {}), { ok: true, value: { action: 'list' } })
+  assert.deepEqual(await call('capability-center-read', { id: 'capability:test' }), { ok: true, value: { action: 'read' } })
+  assert.deepEqual(seen.map(item => item.action), ['list', 'read'])
+  assert.equal(seen[0].meta.remote, false)
+  for (const action of ['save', 'toggle', 'delete', 'probe', 'restart']) {
+    const result = await call(`capability-center-mcp-${action}`, { id: 'native-mcp:test' })
+    assert.equal(result.error.code, 'bot/read-only')
+  }
+  assert.equal(seen.length, 2)
 })
 
 test('the client channel answers from the saved state', async (t) => {
@@ -219,12 +251,12 @@ test('the client channel answers from the saved state', async (t) => {
     questions: {},
   })
   t.after(stop)
-  // A team saved before the whale was stored gets it on its first Main Bot when loaded.
+  // A team without a stored setup look gets the MoMo cat on its first Main Bot when loaded.
   // A team saved with labs keeps the model each Bot last ran on and loses the lab.
   const loaded = (await call('state')).value
   const [chief, writer] = ['m1', 'b2'].map(id => loaded.bots.find(bot => bot.id === id))
   assert.deepEqual(loaded.mainBotIds, ['m1'])
-  assert.deepEqual([chief.model, chief.color, chief.avatar?.shape], ['ollama/deepseek-v4.1-flash', 'deepseek', 'whale'])
+  assert.deepEqual([chief.model, chief.color, chief.avatar?.shape], ['ollama/deepseek-v4.1-flash', 'violet', 'momo-cat'])
   assert.deepEqual([writer.role, writer.model, writer.color, writer.avatar, writer.instructions], ['写作', undefined, undefined, undefined, 'Kimi-style long reads'])
   const saved = (await call('state')).value.bots
   assert.equal(saved.some(bot => 'lab' in bot), false)

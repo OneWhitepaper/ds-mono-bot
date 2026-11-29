@@ -1,6 +1,11 @@
 // German (de) localization for MoMo bot client and DSH settings namespaces.
 
 export const DE = {
+  'MoMo default workspace': 'MoMo-Standardarbeitsbereich',
+  'Bot extensions': 'Bot-Erweiterungen',
+  'Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.': 'MoMo bot und MoMo agent verwenden dieselben installierten Plugins. Die verfügbaren Werkzeuge hängen vom Plugin und von der Sitzung ab.',
+  'Browser backends and per-Bot switches apply to the Bot team.': 'Browser-Backends und Einstellungen für einzelne Bots gelten für das Bot-Team.',
+  'Applies to MoMo agent sessions.': 'Gilt für MoMo agent-Sitzungen.',
   "Telemetry is disabled in MoMo bot.": "MoMo bot sendet keine Nutzungsstatistiken, Fehlerberichte oder Sitzungsprotokolle.",
   "Model providers and connectors still receive the requests you choose to send.": "Modellanbieter und Konnektoren erhalten die Anfragen, die du senden möchtest.",
   "MoMo": "MoMo",
@@ -357,6 +362,7 @@ export const DE = {
   'Bot mode': 'Bot-Modus',
   'Switch': 'Wechseln',
   'Back to MoMo bot': 'Zurück zu MoMo bot',
+  'Back to MoMo agent': 'Zurück zu MoMo agent',
   '{model} is not available anymore. Pick another model for me.': '{model} ist nicht mehr verfügbar. Wähle bitte ein anderes Modell für mich aus.',
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": 'Hallo, ich bin {name}. Ich habe noch kein Modell. Wie möchtest du eines einrichten?',
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": 'Hallo, ich bin {name}. Wähle zuerst ein Modell für mich aus. Du kannst es später in meinen Details ändern.',
@@ -807,6 +813,7 @@ export const DE = {
   'Manage models': 'Modelle verwalten',
 
   // Shapes
+  'MoMo cat': 'MoMo-Katze',
   Whale: 'Wal', Star: 'Stern', Moon: 'Mond', Wave: 'Welle', Squircle: 'Squircle', Bull: 'Stier', Blossom: 'Blüte',
   Dolphin: 'Delfin', Octopus: 'Oktopus', Turtle: 'Schildkröte', Crab: 'Krabbe', Pufferfish: 'Kugelfisch', Jellyfish: 'Qualle',
   Starfish: 'Seestern', Seahorse: 'Seepferdchen',

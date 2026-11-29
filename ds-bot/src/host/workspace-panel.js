@@ -11,6 +11,7 @@ import { copyFile, mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { HISTORY_TIMEOUT_MS } from './constants.js'
 import { within } from './folders.js'
 
 const MAX_LIST_ENTRIES = 500
@@ -208,13 +209,28 @@ export function install(rt) {
     return false
   }
 
-  const resolveWorkspaceRoot = async (sessionId) => {
+  const recordedAgentFolder = async (sessionId, signal) => {
+    const query = ctx.get?.('sessionQuery')
+    if (typeof query?.observeSession !== 'function') throw refused('The Agent workspace is unavailable')
+    // Observe the saved directory without waking the Agent; a worktree may differ from the project in the header.
+    const observation = await query.observeSession(sessionId, { signal: signal ?? AbortSignal.timeout(HISTORY_TIMEOUT_MS), projectionMode: 'all' })
+    try {
+      if (observation.header?.id !== sessionId || observation.header.origin === 'subagent' || rt.agentOf?.(sessionId) === undefined) {
+        throw refused('Choose a MoMo agent session')
+      }
+      return observation.projections?.values?.workingDirectory ?? observation.header.cwd
+    } finally {
+      observation[Symbol.dispose]()
+    }
+  }
+
+  const resolveWorkspaceRoot = async (sessionId, signal) => {
     await rt.load()
     let raw
     if (typeof sessionId === 'string' && sessionId !== '') {
-      // Prefer the live session's active working directory (honors `working_directory` subfolder moves).
       const live = ctx.sessions?.get?.(sessionId)
       if (live !== undefined) raw = rt.sessionFolder?.(live)
+      else if (rt.agentOf?.(sessionId) !== undefined) raw = await recordedAgentFolder(sessionId, signal)
       if (raw === undefined) {
         const room = rt.roomOf(sessionId)
         if (room !== undefined) {
@@ -299,7 +315,7 @@ export function install(rt) {
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     let realRoot
     try {
-      realRoot = await resolveWorkspaceRoot(sessionId)
+      realRoot = await resolveWorkspaceRoot(sessionId, signal)
     } catch (error) {
       if (name === 'list' && (body.path ?? '') === '' && error?.code === 'bot/not-found') {
         const fallback = rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
@@ -492,7 +508,7 @@ export function install(rt) {
     const spawnDone = new Promise((done) => { releaseSpawn = done })
     inFlightSpawns.add(spawnDone)
     try {
-      const cwd = await resolveWorkspaceRoot(body.sessionId)
+      const cwd = await resolveWorkspaceRoot(body.sessionId, signal)
       if (disposed) throw refused('Host is shutting down')
       if (signal?.aborted) throw Object.assign(new Error('Terminal launch cancelled'), { code: 'bot/aborted' })
       const cols = clampDim(body.cols, 80, 20, 400)

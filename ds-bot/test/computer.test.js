@@ -110,7 +110,9 @@ test('protected apps match by id, name and executable', () => {
   for (const app of [
     { id: 'io.github.onewhitepaper.momobot' },
     { id: 'io.github.fei2411.dsbot' },
+    { id: 'io.github.onewhitepaper.momocomputeruse' },
     { name: 'MoMo bot' },
+    { name: 'MoMo Computer Use' },
     { path: '/usr/bin/momobot' },
     { path: '/Applications/MoMo bot.app' },
     { executablePath: 'C:\\Apps\\MoMo bot.exe' },
@@ -124,6 +126,7 @@ test('protected apps match by id, name and executable', () => {
     { name: 'Keychain Access' },
     { name: 'Credential Manager' },
     { path: '/Applications/DSH Computer Use.app/Contents/MacOS/dsh-cua-native' },
+    { path: '/Applications/MoMo Computer Use.app/Contents/MacOS/momo-computer-use' },
     { path: 'C:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe' },
   ]) assert.equal(isProtectedApp(app), true, JSON.stringify(app))
   assert.equal(isProtectedApp({ name: 'Notes' }), false)
@@ -270,7 +273,7 @@ function withProvider(ctx, services, { providerName } = {}) {
     const entry = { module, config }
     fibers.push(entry)
     // The registry mount brings the service up; only the provider mount names a provider.
-    if (module?.name === '@deepseek-ai/dsh-cua-macos' || module?.name === '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native') {
+    if (module?.name === 'momo-cua' || module?.name === '@deepseek-ai/dsh-cua-macos' || module?.name === '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native') {
       services.computerUse ??= { providerName: undefined }
       services.computerUse.providerName = providerName ?? 'fake-provider'
     } else services.computerUse ??= { providerName: undefined }
@@ -303,6 +306,43 @@ test('the provider mounts when the switch comes on and reports its status', asyn
   await rt.computerEndpoint('set-enabled', { enabled: false })
   assert.deepEqual(rt.computerStatus(), { state: 'off' })
   assert.equal(fibers.length, 0)
+})
+
+test('the MoMo desktop mounts its own verified helper through the public provider module', { skip: process.platform !== 'darwin' || !process.env.DS_BOT_TEST_MOMO_HELPER }, async (t) => {
+  const { ctx, home, rt } = setup()
+  const previous = {
+    app: process.env.DS_BOT_APP,
+    bundle: process.env.DS_BOT_MOMO_COMPUTER_BUNDLE,
+    helperHome: process.env.DS_BOT_COMPUTER_HELPER_HOME,
+  }
+  const helperHome = join(home, 'private-helper')
+  process.env.DS_BOT_APP = '1'
+  process.env.DS_BOT_MOMO_COMPUTER_BUNDLE = process.env.DS_BOT_TEST_MOMO_HELPER
+  process.env.DS_BOT_COMPUTER_HELPER_HOME = helperHome
+  t.after(async () => {
+    if (previous.app === undefined) delete process.env.DS_BOT_APP; else process.env.DS_BOT_APP = previous.app
+    if (previous.bundle === undefined) delete process.env.DS_BOT_MOMO_COMPUTER_BUNDLE; else process.env.DS_BOT_MOMO_COMPUTER_BUNDLE = previous.bundle
+    if (previous.helperHome === undefined) delete process.env.DS_BOT_COMPUTER_HELPER_HOME; else process.env.DS_BOT_COMPUTER_HELPER_HOME = previous.helperHome
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const services = {}
+  const imported = []
+  ctx.get = name => services[name]
+  services.loader = { import: async name => { imported.push(name); return { name } } }
+  services.agents = { list: () => [] }
+  const fibers = withProvider(ctx, services, { providerName: 'momo-cua' })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  assert.equal(rt.computerStatus().state, 'ready')
+  assert.equal(rt.computerStatus().name, 'momo-cua')
+  assert.deepEqual(imported, ['@deepseek-ai/dsh-computer-use'])
+  assert.equal(fibers[1].module.name, 'momo-cua')
+  assert.equal(fibers[1].config.agentPreset, false)
+  assert.ok(fibers[1].config.helperPath.startsWith(helperHome + '/'))
+  assert.match(fibers[1].config.helperPath, /MoMo Computer Use\.app\/Contents\/MacOS\/momo-computer-use$/u)
+  await rt.computerEndpoint('set-enabled', { enabled: false })
 })
 
 test('provider status: occupied, missing, unsupported, error and retry', async (t) => {
@@ -754,6 +794,71 @@ test('computer_handoff: the hold answers done, skip and takeover', async (t) => 
   assert.equal(reply.kind, 'answer_to_pending_handoff')
   assert.equal(reply.outcome, 'done')
   assert.match(reply.message, /gave the computer back|handed/)
+})
+
+test('a computer handoff follows its secondary conversation across parts and takeover', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.w1.conversations = [{ id: 'project', sessionId: 'project-now', title: 'Project', segments: [] }]
+  const { ctx, home, rt } = setup({ team })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
+  services.agents.get = () => undefined
+  ctx.get = name => services[name]
+  withProvider(ctx, services)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+  await ctx.emitAsync('agent/created', { agent: ctx.scopeAgent('w1') })
+  const handoff = ctx.registeredTools.get('computer_handoff')
+  const sent = []
+  ctx.sessions = { flush: async () => {} }
+  rt.ensureCapabilities = async () => {}
+  rt.resolveAgent = async sessionId => ({ followup: message => sent.push({ sessionId, message }), session: { id: sessionId } })
+  await handoff.execute({ reason: 'login', note: 'Project sign-in' }, { agent: { id: 'project-now' }, callId: 'project-login' })
+  const entry = rt.botOf('w1').conversations[0]
+  entry.segments.push({ sessionId: 'project-now', endedAt: 2 })
+  entry.sessionId = 'project-next'
+  rt.indexSessions()
+  await rt.computerEndpoint('takeover', { botId: 'w1' })
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' })
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].sessionId, 'project-next')
+  assert.equal(JSON.parse(sent[0].message.content[0].text).callId, 'project-login')
+  await handoff.execute({ reason: 'login' }, { agent: { id: 'project-next' }, callId: 'project-login-next' })
+  await rt.computerEndpoint('takeover', { botId: 'w1' })
+  await assert.rejects(rt.computerEndpoint('hold-answer', { botId: 'w1', callId: 'project-login', outcome: 'done' }), /no longer open/i)
+  assert.equal(rt.computerLive().holds.w1.callId, 'project-login-next')
+  await rt.computerEndpoint('handback', { botId: 'w1' })
+  assert.equal(sent[1].sessionId, 'project-next')
+  assert.equal(sent[1].message.source.role, 'handback')
+})
+
+test('a computer handoff refuses an archived conversation and keeps the unanswered hold', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.w1.conversations = [{ id: 'project', sessionId: 'project-now', title: 'Project', segments: [] }]
+  const { ctx, home, rt } = setup({ team })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
+  services.agents.get = () => undefined
+  ctx.get = name => services[name]
+  withProvider(ctx, services)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+  await ctx.emitAsync('agent/created', { agent: ctx.scopeAgent('w1') })
+  const handoff = ctx.registeredTools.get('computer_handoff')
+  const sent = []
+  ctx.sessions = { flush: async () => {} }
+  rt.ensureCapabilities = async () => {}
+  rt.resolveAgent = async sessionId => ({ followup: message => sent.push({ sessionId, message }), session: { id: sessionId } })
+  await handoff.execute({ reason: 'confirm' }, { agent: { id: 'project-now' }, callId: 'project-confirm' })
+  rt.botOf('w1').conversations[0].archived = true
+  rt.indexSessions()
+  await assert.rejects(rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), /conversation.*unavailable|restore/i)
+  assert.equal(sent.length, 0)
+  assert.equal(rt.computerLive().holds.w1.callId, 'project-confirm')
 })
 
 test('a cua call MoMo bot never decided asks by card instead of saying revoked', async (t) => {

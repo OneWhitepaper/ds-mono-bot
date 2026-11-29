@@ -79,6 +79,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
   })
   if (messages.length) sections.push([t('Messages'), messages])
   const commands = [
+    typeof actions.openConversationSearch === 'function' ? { key: 'cmd:history', icon: h(SearchIcon), title: t('Search all conversations'), run: () => actions.openConversationSearch({ query }) } : null,
     { key: 'cmd:new', icon: h(PlusIcon), title: t('New chat'), run: () => actions.openNewChat('new') },
     { key: 'cmd:bot', icon: h(PlusIcon), title: t('Create Bot'), run: () => actions.openNewChat('create') },
     { key: 'cmd:group', icon: h(PeopleIcon), title: t('Create group chat'), run: () => actions.openNewChat('group') },

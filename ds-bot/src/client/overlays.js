@@ -15,6 +15,9 @@ import { MemoryDialog } from './memory-panel.js'
 import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
 import { OverlayBoundary } from './overlay-boundary.js'
+import { ConversationEditor } from './bot-conversations.js'
+import { ConversationSearch } from './conversation-search.js'
+import { ConversationMemoryPanel } from './conversation-memory-panel.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
 const DIALOG_EXIT_MS = 160
@@ -72,6 +75,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const [memory, memoryLeaving] = useLinger(ui.memory && memoryOwner(ui.memory) ? ui.memory : null, DIALOG_EXIT_MS)
   const owner = memory ? memoryOwner(memory) : null
   const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS)
+  const [conversationEditor, conversationEditorLeaving] = useLinger(ui.conversationEditor, DIALOG_EXIT_MS)
   const [noticeDismissed, setNoticeDismissed] = useState(false)
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed && !settings && !owner && !ui.newChat && !ui.palette
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
@@ -98,6 +102,20 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'palette', reset: paletteToken,
       onDismiss: () => actions.closePalette?.(paletteToken), actions,
     }, createPortal(h(CommandPalette, { key: ui.palette.token, start: ui.palette.query, token: ui.palette.token, roster, actions, useSessions }), document.body)) : null,
+    conversationEditor ? h(OverlayBoundary, {
+      name: 'conversation-editor', reset: `${conversationEditor.botId}:${conversationEditor.conversationId ?? ''}`,
+      onDismiss: () => actions.closeConversationEditor(), actions,
+    }, createPortal(h(ConversationEditor, { key: `${conversationEditor.botId}:${conversationEditor.conversationId ?? ''}`, editor: conversationEditor, roster, actions, leaving: conversationEditorLeaving }), document.body)) : null,
+    ui.conversationSearch ? h(OverlayBoundary, {
+      name: 'conversation-search', reset: ui.conversationSearch.token,
+      onDismiss: () => actions.closeConversationSearch(), actions,
+    }, createPortal(h(ConversationSearch, { key: ui.conversationSearch.token, actions, roster, initialFilters: ui.conversationSearch, onClose: actions.closeConversationSearch,
+      onOpenHit: hit => actions.openConversationHit?.(hit),
+    }), document.body)) : null,
+    ui.conversationMemory ? h(OverlayBoundary, {
+      name: 'conversation-memory', reset: ui.conversationMemory.conversationId,
+      onDismiss: () => actions.closeConversationMemory(), actions,
+    }, createPortal(h(ConversationMemoryPanel, { ...ui.conversationMemory, actions, readOnly: Boolean(roster.readOnly) || roster.conversationsById?.[ui.conversationMemory.conversationId]?.archived === true, onClose: actions.closeConversationMemory }), document.body)) : null,
     ui.groupSearch && roster.roomsById[ui.groupSearch.roomId]
       ? h(OverlayBoundary, {
           name: 'group-search', reset: groupSearchToken,
@@ -121,7 +139,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
       reset: `${settings.page}:${settings.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving }), document.body)) : null,
+    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving, navigationKey: settings }), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

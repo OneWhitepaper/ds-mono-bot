@@ -1315,7 +1315,8 @@ export function install(rt) {
       const prevPkg = prevBundle?.name ?? previousMount?.packageName ?? prevEntry?.install?.packageName ?? prevEntry?.packageName
       if (prevPkg && prevPkg !== nextDshPkg && enabledByUsBundles.has(prevPkg) && typeof pluginManager().setBundleEnabled === 'function') {
         try {
-          const res = await pluginManager().setBundleEnabled(prevPkg, false)
+          const disable = () => pluginManager().setBundleEnabled(prevPkg, false)
+          const res = await (rt.withEngineBundleChange ? rt.withEngineBundleChange(prevPkg, true, disable) : disable())
           if (res?.application !== 'failed' && res?.application !== 'cancelled') {
             enabledByUsBundles.delete(prevPkg)
             if (res?.application === 'restart-required') {
@@ -1475,7 +1476,8 @@ export function install(rt) {
     if (!pm || typeof pm.setBundleEnabled !== 'function') {
       throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
     }
-    const res = await pm.setBundleEnabled(pkgName, Boolean(enabled))
+    const setBundle = () => pm.setBundleEnabled(pkgName, Boolean(enabled))
+    const res = await (rt.withEngineBundleChange ? rt.withEngineBundleChange(pkgName, !enabled, setBundle) : setBundle())
     if (res?.application === 'failed' || res?.application === 'cancelled') {
       throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || 'Could not update plugin state.'), { code: 'bot/refused' })
     }
@@ -1519,7 +1521,8 @@ export function install(rt) {
       removedPkg = pkgName
       const pm = pluginManager()
       if (bundle?.removable && pm && typeof pm.removeBundle === 'function') {
-        removalResult = await pm.removeBundle(pkgName)
+        const removeBundle = () => pm.removeBundle(pkgName)
+        removalResult = await (rt.withEngineBundleChange ? rt.withEngineBundleChange(pkgName, true, removeBundle) : removeBundle())
         if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
           throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not remove plugin.'), { code: 'bot/refused' })
         }
@@ -1576,7 +1579,8 @@ export function install(rt) {
     }
     if (!targetVersion) throw Object.assign(new Error('No compatible newer version available.'), { code: 'bot/refused' })
 
-    const res = await pm.updateBundle(bundle.name, targetVersion)
+    const updateBundle = () => pm.updateBundle(bundle.name, targetVersion)
+    const res = await (rt.withEngineBundleChange ? rt.withEngineBundleChange(bundle.name, true, updateBundle) : updateBundle())
     const app = res?.result?.application
     if (app === 'failed' || app === 'cancelled') {
       if (res?.restore?.application === 'restart-required') {

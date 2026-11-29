@@ -1288,7 +1288,7 @@ export function install(rt) {
   // field is redacted — a wrapper further out in the pipeline still sees a whole
   // result (its `content`, `meta`, and `additionalContexts` too), and the registry
   // re-renders a changed success result from its redacted value.
-  ctx.on('tools/execute', async (exec, next) => {
+  ctx.on('tools/execute', async function redactToolSecrets(exec, next) {
     if (hasExternalSecrets && SHELL_ENV_TOOLS.has(exec?.name)) {
       const botId = resolveBotId(exec)
       if (botId !== undefined && hasUncachedExternalForBot(botId)) {

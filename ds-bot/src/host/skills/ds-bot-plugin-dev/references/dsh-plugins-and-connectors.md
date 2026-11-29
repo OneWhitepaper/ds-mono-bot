@@ -96,5 +96,5 @@ When registering a bundled skill provider (modeled on `ds-bot/src/host/maintenan
 
 ### 5. Desktop App Profile & Offline Install
 
-- The Desktop App owns profile `'ds-bot'` (`app/src/profile.mjs`), where `claimBundles(dir)` places `BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-experimental-voice-input-bundle', 'ds-bot']` first and preserves user-added plugins afterward.
+- The desktop app owns the `ds-bot` profile (`app/src/profile.mjs`). It keeps `@deepseek-ai/dsh-base`, `dsbot-engine`, and `ds-bot` first and preserves user-selected bundles afterward. New profiles enable the optional voice input bundle.
 - To install a standalone DSH plugin: obtain user confirmation, stop the DSH host cleanly, run `dsh plugin --profile <profile> add <package-or-tarball>`, verify peer resolution with `pnpm why @deepseek-ai/` and `npx ds-bot doctor --home <DSH_HOME>`, then restart DSH.

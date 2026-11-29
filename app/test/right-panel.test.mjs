@@ -118,6 +118,8 @@ class TestComponent {
 const react = {
   Component: TestComponent,
   Fragment: 'fragment',
+  Suspense: ({ children }) => children,
+  lazy: () => () => null,
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
   useState(initial) {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))

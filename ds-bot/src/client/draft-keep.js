@@ -1,5 +1,6 @@
 import { STORAGE } from './storage.js'
 import { currentPart } from './text.js'
+import { conversationFor } from './sources.js'
 
 // -------------------------------------------------------------------------
 // An unsent draft stays with its chat (#1248). The shell keeps a draft's text under the
@@ -118,6 +119,8 @@ export function flushDrafts(storage = globalThis.localStorage) {
  */
 export function chatOfSession(roster, sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return undefined
+  const conversation = conversationFor(roster, sessionId)
+  if (conversation) return { id: conversation.id, part: conversation.sessionId }
   const bots = Object.values(roster?.byId ?? {})
   const rooms = Object.values(roster?.roomsById ?? {})
   const bot = roster?.byId?.[sessionId] ?? bots.find(item => currentPart(item) === sessionId || item.parts?.includes(sessionId))
@@ -125,6 +128,21 @@ export function chatOfSession(roster, sessionId) {
   const room = roster?.roomsById?.[sessionId] ?? rooms.find(item => (item.sessionId ?? item.id) === sessionId || item.ownParts?.includes(sessionId))
   if (room !== undefined) return { id: room.id, part: room.sessionId ?? room.id }
   return undefined
+}
+
+/** Prefill an empty draft while preserving existing text and attached files. */
+export function seedDraft(chatId, part, text, storage = globalThis.localStorage) {
+  if (typeof text !== 'string' || text.trim() === '' || !chatId) return false
+  const current = entryFor(storage, { sync: true }).texts[chatId]
+  if (textEntry(current) && current.text !== '') return false
+  keepDraft({ chatId, part, text, files: keptFiles.get(chatId)?.files ?? NO_FILES }, storage)
+  return true
+}
+
+/** Whether a chat has unsent text or files, including writes not yet flushed. */
+export function hasDraft(chatId, storage = globalThis.localStorage) {
+  const current = entryFor(storage, { sync: true }).texts[chatId]
+  return (textEntry(current) && current.text !== '') || (keptFiles.get(chatId)?.files.length ?? 0) > 0
 }
 
 /**

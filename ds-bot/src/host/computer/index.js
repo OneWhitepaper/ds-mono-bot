@@ -12,6 +12,7 @@ import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { output } from '../tools.js'
+import { addressedSession, fallbackReturnAddress, returnAddress } from '../threads.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
@@ -47,6 +48,7 @@ const LEVEL_LABEL = { view: 'view only', background: 'background control', foreg
 const PROTECTED_IDS = new Set([
   'io.github.onewhitepaper.momobot',
   'io.github.fei2411.dsbot',
+  'io.github.onewhitepaper.momocomputeruse',
   'com.deepseek.harness.computer-use',
   'com.deepseek.harness.computer-use.dev',
   'com.apple.systempreferences',
@@ -54,8 +56,8 @@ const PROTECTED_IDS = new Set([
   'com.apple.keychainaccess',
   'com.apple.passwords',
 ])
-const PROTECTED_NAMES = new Set(['momo bot', 'momobot', 'ds bot', 'deepseek harness', 'dsh', 'dsh desktop', 'dsh computer use', 'dsh computer use dev', 'system settings', 'settings', 'keychain access', 'passwords', 'credential manager', 'control panel', LEGACY_NAME])
-const PROTECTED_EXES = new Set(['momo bot', 'momobot', 'dsbot', 'dsh', 'dsh-desktop', 'dsh-cua-native', 'dsh computer use', 'systemsettings', 'keychain access', 'passwords', 'credentialmanager', 'credwiz', 'control', ...LEGACY_EXECUTABLES])
+const PROTECTED_NAMES = new Set(['momo bot', 'momobot', 'momo computer use', 'ds bot', 'deepseek harness', 'dsh', 'dsh desktop', 'dsh computer use', 'dsh computer use dev', 'system settings', 'settings', 'keychain access', 'passwords', 'credential manager', 'control panel', LEGACY_NAME])
+const PROTECTED_EXES = new Set(['momo bot', 'momobot', 'momo-computer-use', 'dsbot', 'dsh', 'dsh-desktop', 'dsh-cua-native', 'dsh computer use', 'systemsettings', 'keychain access', 'passwords', 'credentialmanager', 'credwiz', 'control', ...LEGACY_EXECUTABLES])
 
 export function isProtectedApp(app) {
   if (app === undefined || app === null) return false
@@ -191,17 +193,31 @@ export function install(rt) {
           setProviderStatus({ state: 'occupied', name: String(existing) })
           return
         }
-        const provider = await importPackage(name).catch(error => { throw missing(error, [name]) })
-        if (stopped || !enabled()) return
-        const config = process.platform === 'darwin' ? { agentPreset: false } : {}
-        const { DS_BOT_RUNTIME_DIR: runtimeDir, DS_BOT_COMPUTER_HELPER_HOME: home } = process.env
-        if (process.platform === 'darwin' && runtimeDir && home) {
+        let provider
+        let config = process.platform === 'darwin' ? { agentPreset: false } : {}
+        const momoDesktop = process.platform === 'darwin' && process.env.DS_BOT_APP === '1'
+        if (momoDesktop) {
+          const { DS_BOT_MOMO_COMPUTER_BUNDLE: bundle, DS_BOT_COMPUTER_HELPER_HOME: home } = process.env
+          if (!bundle || !home) throw new Error('The MoMo Computer Use bundle path or private helper cache is missing.')
           try {
-            config.helperPath = await prepareComputerHelper({ runtimeDir, home })
+            const { prepareMomoComputerHelper } = await import('./momo-helper.js')
+            config.helperPath = await prepareMomoComputerHelper({ bundle, home })
           } catch (error) {
-            throw new Error(`Could not prepare the macOS computer-use helper: ${String(error?.message ?? error)}`, { cause: error })
+            throw new Error(`Could not prepare the MoMo Computer Use helper: ${String(error?.message ?? error)}`, { cause: error })
+          }
+          provider = await import('./momo-provider.js')
+        } else {
+          provider = await importPackage(name).catch(error => { throw missing(error, [name]) })
+          const { DS_BOT_RUNTIME_DIR: runtimeDir, DS_BOT_COMPUTER_HELPER_HOME: home } = process.env
+          if (process.platform === 'darwin' && runtimeDir && home) {
+            try {
+              config.helperPath = await prepareComputerHelper({ runtimeDir, home })
+            } catch (error) {
+              throw new Error(`Could not prepare the macOS computer-use helper: ${String(error?.message ?? error)}`, { cause: error })
+            }
           }
         }
+        if (stopped || !enabled()) return
         if (stopped || !enabled()) return
         providerFiber = ctx.plugin(provider, config)
         await providerFiber.await?.()
@@ -1033,18 +1049,30 @@ export function install(rt) {
       ? 'The user skipped this step and took the computer back. Do not retry it. Do what you can without it, or tell the user you cannot.'
       : 'The user finished this step and gave the computer back. Look at the app again before you go on.',
   })
+  const holdSession = (botId, hold) => {
+    if (!hold?.sessionId) return rt.chatOf(botId)
+    const bot = rt.botOf(botId)
+    const address = hold.address ?? returnAddress(bot, hold.sessionId)
+    const sessionId = addressedSession(rt, botId, address)
+      ?? addressedSession(rt, botId, fallbackReturnAddress(bot, address))
+    if (!sessionId) throw new Error('This computer handoff conversation is unavailable. Restore it before answering.')
+    return sessionId
+  }
   const answerHold = async (botId, outcome) => {
     const hold = holds.get(botId)
     if (hold === undefined) return false
+    const sessionId = outcome === 'takeover' ? undefined : holdSession(botId, hold)
+    const ctl = controlOf(botId)
+    const previous = { state: ctl.state, waitingFor: ctl.waitingFor }
     holds.delete(botId)
-    controlOf(botId).waitingFor = undefined
+    ctl.waitingFor = undefined
     settleControl(botId)
     if (outcome === 'takeover') return true
     const settled = outcome === 'done' ? 'done' : 'skipped'
     try {
-      const sessionId = rt.chatOf(botId)
       await rt.ensureCapabilities?.(sessionId)
       const agent = await rt.resolveAgent(sessionId)
+      if (holdSession(botId, hold) !== sessionId) throw new Error('This computer handoff conversation changed. Try answering again.')
       agent.followup(createUserMessage({
         content: [{ type: 'text', text: handoffReplyText(hold, settled) }],
         source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, outcome: 'answered' },
@@ -1052,6 +1080,7 @@ export function install(rt) {
       await ctx.sessions.flush(agent.session)
     } catch (error) {
       holds.set(botId, hold)
+      Object.assign(ctl, previous)
       throw error
     }
     return true
@@ -1063,25 +1092,34 @@ export function install(rt) {
     ctl.state = 'user'
     ctl.waitingFor = undefined
     const hold = holds.get(botId)
-    holds.set(botId, { id: hold?.id ?? randomUUID(), by: 'user', surface: 'computer', reason: hold?.reason ?? 'takeover', note: hold?.note ?? 'The user is operating the computer.', ...(hold?.callId !== undefined ? { callId: hold.callId } : {}) })
+    holds.set(botId, { id: hold?.id ?? randomUUID(), by: 'user', surface: 'computer', reason: hold?.reason ?? 'takeover', note: hold?.note ?? 'The user is operating the computer.', ...(hold?.callId !== undefined ? { callId: hold.callId } : {}), ...(hold?.sessionId ? { sessionId: hold.sessionId, address: hold.address } : {}) })
     return true
   }
   const handBack = async (botId) => {
-    holds.delete(botId)
+    const hold = holds.get(botId)
+    const sessionId = holdSession(botId, hold)
     const ctl = controlOf(botId)
+    const previous = { state: ctl.state, waitingFor: ctl.waitingFor }
+    holds.delete(botId)
     ctl.state = 'idle'
     ctl.waitingFor = undefined
-    const sessionId = rt.chatOf(botId)
-    await rt.ensureCapabilities?.(sessionId)
-    const agent = await rt.resolveAgent(sessionId)
-    agent.followup(createUserMessage({
-      content: [{ type: 'text', text: HANDBACK_TEXT }],
-      // Dedicated non-relay role: DSH v4 requires a producer-owned source kind,
-      // while `handoff` would mark the turn as a hidden exchange and `reply`
-      // would render as a clickable Bot-to-Bot relay event.
-      source: { kind: SOURCE_KIND, role: 'handback' },
-    }))
-    await ctx.sessions.flush(agent.session)
+    try {
+      await rt.ensureCapabilities?.(sessionId)
+      const agent = await rt.resolveAgent(sessionId)
+      if (holdSession(botId, hold) !== sessionId) throw new Error('This computer handoff conversation changed. Try answering again.')
+      agent.followup(createUserMessage({
+        content: [{ type: 'text', text: HANDBACK_TEXT }],
+        // Dedicated non-relay role: DSH v4 requires a producer-owned source kind,
+        // while `handoff` would mark the turn as a hidden exchange and `reply`
+        // would render as a clickable Bot-to-Bot relay event.
+        source: { kind: SOURCE_KIND, role: 'handback' },
+      }))
+      await ctx.sessions.flush(agent.session)
+    } catch (error) {
+      if (hold) holds.set(botId, hold)
+      Object.assign(ctl, previous)
+      throw error
+    }
     return true
   }
 
@@ -1103,13 +1141,15 @@ export function install(rt) {
       if (bot === undefined || !rt.isBotSession(sessionId)) return 'Only Bots on the team can hand the computer to the user.'
       if (!enabled() || levelOf(bot) === 'off') return 'Computer use is off for you.'
       if (rt.taskOwners?.has(sessionId)) return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
-      const callId = rt.chatOwners.get(sessionId) === bot.id && typeof exec.callId === 'string' ? exec.callId : undefined
+      const own = rt.chatOwners.get(sessionId) === bot.id
+      const callId = own && typeof exec.callId === 'string' ? exec.callId : undefined
       holds.set(bot.id, {
         id: randomUUID(),
         by: 'bot', surface: 'computer',
         reason: HANDOFF_REASONS.includes(args.reason) ? args.reason : 'other',
         note: String(args.note ?? '').slice(0, 500),
         ...(callId !== undefined ? { callId } : {}),
+        ...(own ? { sessionId, address: returnAddress(bot, sessionId) } : {}),
       })
       const ctl = controlOf(bot.id)
       ctl.state = 'waiting'
@@ -1365,6 +1405,8 @@ export function install(rt) {
       case 'hold-answer': {
         const outcome = ['done', 'skip', 'takeover'].includes(body.outcome) ? body.outcome : 'done'
         const botId = String(body.botId ?? '')
+        const hold = holds.get(botId)
+        if (body.callId !== undefined && body.callId !== (hold?.callId ?? hold?.id)) throw Object.assign(new Error('This computer handoff is no longer open'), { code: 'bot/stale' })
         if (outcome === 'takeover') {
           if (!rt.botOf(botId)) throw new Error('Unknown Bot')
           return takeOver(botId)
@@ -1403,6 +1445,7 @@ export function install(rt) {
     holds: Object.fromEntries(holds),
   })
   rt.computerEndpoint = computerEndpoint
+  rt.computerHandoffOf = botId => holds.get(botId)
   // A member whose turn waits on the app-access card shows 'waiting for approval'
   // in its group, the same as a DSH approval does; cancelling that Session denies
   // its pending asks so removed members or retired group Sessions never leave stale cards.

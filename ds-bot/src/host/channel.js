@@ -3,13 +3,17 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
+import { installAgentAutomations } from './agent-automations.js'
+import { installNativeAgentControls } from './native-agent-controls.js'
 import { install as installSide } from './side.js'
+import { AGENT_FORGE_PREFIX, installAgentChangeRequests, isForgeRead } from './agent-change-requests.js'
 import { handoffReply, questionReply, viewReply } from './parts.js'
-import { threadCurrentOfPart, threadOfPart } from './threads.js'
+import { addressedSession, fallbackReturnAddress, ownChatSessions, returnAddress, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROUTE } from './constants.js'
 import { momoAgentName } from '../shared/brand.js'
+import { directInstallSource } from './capability-install-intent.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -70,6 +74,10 @@ export function install(rt) {
   installBtw(rt)
   installSide(rt)
   const { ctx, state } = rt
+  const localInstallIntent = Symbol('local installation request')
+  const agentAutomations = installAgentAutomations(rt)
+  const nativeAgent = installNativeAgentControls(rt)
+  const changeRequests = installAgentChangeRequests(rt)
 
   // The DSH interface language of the last browser that asked for the team.
   let uiLocale
@@ -128,11 +136,12 @@ export function install(rt) {
     // `sessionId` is the Bot's current own-chat part; `parts` its earlier ones.
     // `waiting`: the Bot holds its greeting until the user picks its model or fixes
     // what failed it. `blocked`: the facts of a failure only the user can fix (turns.js).
-    bots: Object.values(state.bots).map(({ segments, kickoff, tasks: _rawTasks, ...bot }) => {
+    bots: Object.values(state.bots).map(({ segments, kickoff, tasks: _rawTasks, conversations: _rawConversations, ...bot }) => {
       const tail = rt.chatTail(rt.chatOf(bot.id))
       const botTasks = rt.taskViewOf?.(state.bots[bot.id]) ?? []
       return {
         ...bot, sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId),
+        conversations: rt.conversationView?.(state.bots[bot.id]) ?? [],
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(kickoff ? { waiting: true } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
@@ -161,7 +170,7 @@ export function install(rt) {
     // model-visible history; the side panel reads them here.
     sideChats: rt.sideView?.() ?? {},
     // Project the new default name without rewriting saved Agent records.
-    agents: Object.values(state.agents).map(agent => ({ ...agent, name: momoAgentName(agent.name) })),
+    agents: Object.values(state.agents).map(({ retiredSessions: _, ...agent }) => ({ ...agent, name: momoAgentName(agent.name) })),
     // Sidebar sections that group Bots, group chats and MoMo agent by workflow.
     sections: state.sections ?? [],
     // Key names and who may use them; values never leave the host.
@@ -202,7 +211,7 @@ export function install(rt) {
     secretStore: rt.secretStoreStatus(),
     secrets: rt.secretsView(),
     activity: rt.activityView(),
-    work: { bots: rt.workView(), agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), approvals: rt.approvalsView(), waiting: rt.waitingView?.() ?? {}, paused: rt.pausedWorksView?.() ?? [], turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
+    work: { bots: rt.workView(), sessions: rt.sessionWorkView?.() ?? {}, agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), approvals: rt.approvalsView(), waiting: rt.waitingView?.() ?? {}, paused: rt.pausedWorksView?.() ?? [], turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
     memoryNews: rt.memoryNews(),
     memoryReviews: rt.memoryReviews(),
     learning: rt.learningView(),
@@ -228,6 +237,7 @@ export function install(rt) {
     // Plugin runtime summary (active slots, restart status, installed count) updates
     // asynchronously as slots reconcile, so it rides on live().
     plugins: rt.pluginsSummary?.() ?? null,
+    capabilityInstallRevision: rt.capabilityInstaller?.revision?.() ?? '',
     // Whether DSH's speech-to-text controller (Voice Input plugin) is active on this host.
     speech: Boolean(ctx.get?.('speechController')),
     // True once until the user confirms or declines the telemetry privacy notice.
@@ -249,8 +259,17 @@ export function install(rt) {
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'workspace-list', 'workspace-read', 'workspace-changes', 'engine-settings-list', 'engine-account-state', 'engine-plugins-list', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
+  const READS = new Set(['conversation-search', 'conversation-read', 'conversation-memory-view', 'secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'workspace-list', 'workspace-read', 'workspace-changes', 'engine-settings-list', 'engine-account-state', 'engine-plugins-list', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
+  for (const endpoint of ['engine-plugin-market-list', 'engine-plugin-market-search', 'engine-agent-permission']) READS.add(endpoint)
   READS.add('chatgpt')
+  READS.add('agent-automations-list')
+  READS.add('agent-automations-history')
+  READS.add('agent-controls-state')
+  READS.add('capability-center-list')
+  READS.add('capability-center-read')
+  READS.add('capability-install-list')
+  READS.add('capability-install-status')
+  READS.add('bot-conversation-status')
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0 }
 
@@ -421,7 +440,7 @@ export function install(rt) {
       }
       await rt.refresh()
       const readOnly = rt.readOnly()
-      if (readOnly !== undefined && !READS.has(endpoint)) return fail(readOnly, 'bot/read-only')
+      if (readOnly !== undefined && !READS.has(endpoint) && !isForgeRead(endpoint)) return fail(readOnly, 'bot/read-only')
       switch (endpoint) {
         case 'state': {
           if (typeof body.locale === 'string' && /^[a-z]{2,3}(-[\w-]+)?$/i.test(body.locale)) uiLocale = body.locale
@@ -482,6 +501,25 @@ export function install(rt) {
         case 'duplicate-bot':
           await rt.load()
           return ok(await rt.duplicateBot(body.id))
+        case 'bot-conversation-create':
+          await rt.load()
+          return ok({ conversation: await rt.createConversation(body) })
+        case 'bot-conversation-status':
+          return ok(await rt.conversationStatus(body, signal))
+        case 'bot-conversation-update':
+          await rt.load()
+          return ok({ conversation: await rt.updateConversation(body) })
+        case 'conversation-search':
+          await rt.load()
+          return ok(await rt.searchConversations(body))
+        case 'conversation-read':
+          await rt.load()
+          return ok(await rt.readConversation(body))
+        case 'conversation-memory-view':
+        case 'conversation-memory-save':
+        case 'conversation-memory-delete':
+          await rt.load()
+          return ok(await rt.conversationMemoryEndpoint(endpoint, body))
         case 'set-prefs':
           await rt.load()
           await setPrefs(body, requests)
@@ -509,7 +547,7 @@ export function install(rt) {
           return ok(await rt.earlierPage(String(body.sessionId ?? ''), body.cursor ?? undefined))
         case 'chat':
           await rt.load()
-          return ok(await rt.chatPage(String(body.botId ?? ''), body.cursor ?? undefined, body.steps === true))
+          return ok(await rt.chatPage(String(body.botId ?? ''), body.cursor ?? undefined, body.steps === true, body.sessionId ?? body.conversationId))
         // DSH's own whole-log figures for the current part of a Bot's chat, the ones its
         // status bar shows; a window without that bar shows them in the Bot's details.
         // Local CLI agents run many internal tool steps inside one DSH turn, so their
@@ -521,7 +559,8 @@ export function install(rt) {
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
           const projections = ctx.get?.('sessionProjections')
           if (projections === undefined) return ok(null)
-          const sessionId = rt.chatOf(bot.id)
+          const sessionId = body.sessionId === undefined ? rt.chatOf(bot.id) : threadCurrentOfPart(bot, body.sessionId)
+          if (!sessionId) return fail('Unknown conversation', 'bot/not-found')
           const agent = await rt.resolveAgent(sessionId)
           const values = projections.snapshot(agent.session, RUN_STATS).values
           const isLocal = rt.isLocalAgentRoute?.(agent.session?.requestHeader?.()?.config?.provider ?? '') === true
@@ -605,7 +644,7 @@ export function install(rt) {
           await rt.load()
           const bot = rt.botOf(String(body.botId ?? ''))
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
-          await rt.resumeBot(bot)
+          await rt.resumeBot(bot, body.sessionId)
           return ok(true)
         }
         // Background pictures and a chat's own background (appearance.js).
@@ -694,7 +733,7 @@ export function install(rt) {
           return ok({ team: await rt.setTeamWorkspace(String(body.path ?? '')) })
         case 'add-agent':
           await rt.load()
-          return ok(await rt.addAgent(body.agentPreset))
+          return ok(await rt.addAgent(body.agentPreset, body.workspaceId))
         case 'agent-chat':
           await rt.load()
           return ok(await rt.agentPage(String(body.agentId ?? ''), body.cursor ?? undefined, body.steps === true))
@@ -787,7 +826,7 @@ export function install(rt) {
           return ok(view())
         }
         case 'stop-chat':
-          return ok(await rt.stopChat(String(body.botId ?? '')))
+          return ok(await rt.stopChat(String(body.botId ?? ''), body.sessionId))
         case 'stop-agent':
           return ok(await rt.stopAgent(
             String(body.agentId ?? ''),
@@ -965,6 +1004,7 @@ export function install(rt) {
             await rt.load()
             await rt.sendUser({
               sessionId: body.sessionId,
+              ...(!remote && meta?.localUI === true ? { installIntent: localInstallIntent } : {}),
               ...(requestId !== undefined ? { requestId } : {}),
               mode,
               content: [
@@ -1078,7 +1118,10 @@ export function install(rt) {
           try {
             // The answer goes back to the thread that raised the handoff: a background
             // part the user was not reading must not be answered in the foreground chat.
-            const sessionId = threadCurrentOfPart(rt.botOf(botId), hold.sessionId) ?? rt.chatOf(botId)
+            const bot = rt.botOf(botId)
+            const rawAddress = returnAddress(bot, hold.sessionId)
+            const sessionId = addressedSession(rt, botId, rawAddress) ?? addressedSession(rt, botId, fallbackReturnAddress(bot, rawAddress))
+            if (!sessionId) throw new Error('Restore the conversation that requested this browser handoff')
             const reply = handoffReply(hold, body.outcome)
             await rt.ensureCapabilities(sessionId)
             const agent = await rt.resolveAgent(sessionId)
@@ -1094,10 +1137,11 @@ export function install(rt) {
           await rt.load()
           const botId = String(body.botId ?? '')
           if (!rt.botOf(botId)) return fail('Unknown Bot', 'bot/not-found')
-          const sessionId = rt.chatOf(botId)
-          if (sessionId && rt.live.get(sessionId)?.turn !== undefined) {
-            const agent = await rt.resolveAgent(sessionId)
-            agent.cancel({ kind: 'user' })
+          for (const sessionId of ownChatSessions(rt.botOf(botId))) {
+            if (rt.live.get(sessionId)?.turn !== undefined) {
+              const agent = await rt.resolveAgent(sessionId)
+              agent.cancel({ kind: 'user' })
+            }
           }
           for (const room of Object.values(rt.state.rooms ?? {})) {
             if (room.members?.includes(botId)) await rt.stopMemberWork?.(room.id, botId)
@@ -1143,8 +1187,10 @@ export function install(rt) {
           await rt.load()
           const sessionId = typeof body.sessionId === 'string' && body.sessionId !== '' ? body.sessionId : undefined
           const botId = sessionId === undefined ? undefined : rt.chatOwners.get(sessionId)
+          const thread = threadOfPart(rt.botOf(botId), sessionId)
           if (sessionId === undefined || botId === undefined
-            || (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== sessionId)
+            || !['current', 'conversation'].includes(thread?.thread)
+            || rt.chatOf(botId, thread?.conversationId) !== sessionId
             || rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)) {
             return fail('Unknown Bot session', 'bot/not-found')
           }
@@ -1250,10 +1296,24 @@ export function install(rt) {
           })
           return ok(true)
         default:
+          if (endpoint.startsWith('capability-install-')) {
+            if (remote || meta?.localUI !== true) return fail('Capabilities are installed on locally authenticated pages only.', 'bot/refused')
+            return ok(await rt.capabilityInstaller.endpoint(endpoint.slice('capability-install-'.length), body, signal, { ...meta, remote: false, local: true }))
+          }
+          if (endpoint.startsWith('capability-center-')) return ok(await rt.capabilityCenterEndpoint(endpoint.slice('capability-center-'.length), body, signal, { ...meta, remote }))
+          if (endpoint.startsWith('agent-automations-')) return ok(await agentAutomations.endpoint(endpoint.slice('agent-automations-'.length), body, signal, { remote }))
+          if (endpoint.startsWith('agent-controls-')) {
+            const name = endpoint.slice('agent-controls-'.length)
+            const stageForCommand = name === 'command'
+              ? (execute) => withCommandAttachments(body.sessionId, body.attachments, signal, execute)
+              : undefined
+            return ok(await nativeAgent.endpoint(name, body, signal, { remote }, stageForCommand))
+          }
           if (endpoint.startsWith('session-')) return ok(await rt.sessionEndpoint(endpoint.slice('session-'.length), body, signal))
+          if (endpoint.startsWith(AGENT_FORGE_PREFIX)) return ok(await changeRequests.endpoint(endpoint.slice(AGENT_FORGE_PREFIX.length), body, signal, remote))
           if (endpoint.startsWith('workspace-')) return ok(await rt.workspaceEndpoint(endpoint.slice('workspace-'.length), body, signal))
           if (endpoint.startsWith('terminal-')) return ok(await rt.terminalEndpoint(endpoint.slice('terminal-'.length), body, signal))
-          if (endpoint.startsWith('engine-')) return ok(await rt.engineEndpoint(endpoint.slice('engine-'.length), body, signal, meta))
+          if (endpoint.startsWith('engine-')) return ok(await rt.engineEndpoint(endpoint.slice('engine-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('computer-')) {
             await rt.load()
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
@@ -1272,6 +1332,47 @@ export function install(rt) {
     }
   }
 
+  async function withCommandAttachments(sessionId, rawRefs, signal, execute) {
+    const refs = rawRefs === undefined ? [] : rawRefs
+    if (!Array.isArray(refs) || refs.length > STAGED_MAX_ENTRIES) throw invalid('Invalid command attachments.')
+    sweepStaged(Date.now())
+    const seen = new Set()
+    const entries = refs.map((ref) => {
+      const { type, id } = ref ?? {}
+      if ((type !== 'image' && type !== 'file') || typeof id !== 'string' || seen.has(id)) throw invalid('Invalid command attachment reference.')
+      seen.add(id)
+      const map = type === 'image' ? staged : stagedFiles
+      const entry = map.get(id)
+      if (entry === undefined) throw Object.assign(new Error('A file did not arrive. Send it again.'), { code: 'bot/stale' })
+      return { type, id, entry, map }
+    })
+    for (const item of entries) item.map.delete(item.id)
+    try {
+      const attachments = []
+      for (const { type, entry } of entries) {
+        if (type === 'image') {
+          const { mediaType, data, name } = entry
+          attachments.push({ type, mediaType, data, ...(name ? { name } : {}) })
+          continue
+        }
+        const uploads = ctx.get?.('fileUploads')
+        if (typeof uploads?.uploadStream !== 'function') throw invalid('File uploads are not available on this host.')
+        const receipt = await uploads.uploadStream({ sessionId, name: entry.name, data: (async function* () { yield entry.bytes })(), signal: signal ?? AbortSignal.timeout(30_000) })
+        attachments.push({ type, receiptId: receipt.receiptId })
+      }
+      return await execute(attachments)
+    } catch (error) {
+      const now = Date.now()
+      for (const { map, id, entry } of entries) {
+        if (entry.at >= now - STAGED_MS && !map.has(id)) {
+          pruneStaged(map, entry.byteLength, now)
+          map.set(id, entry)
+        }
+      }
+      throw error
+    }
+  }
+
   rt.channelCall = handle
   rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, true))
 
@@ -1280,23 +1381,32 @@ export function install(rt) {
   // takes (text, image, file receipts); `requestId` lands on the message's source.
   function ownThreadTarget(ref, past = rt.pastOwners.get(ref)) {
     if (rt.botOf(ref)) return rt.chatOf(ref)
+    const botId = rt.chatOwners.get(ref) ?? past?.botId
+    const owner = rt.botOf(botId)
+    const conversation = owner?.conversations?.find(item => item.id === ref || item.sessionId === ref || item.segments?.some(part => part.sessionId === ref))
+      ?? Object.values(state.bots).flatMap(bot => (bot.conversations ?? []).map(item => ({ ...item, botId: bot.id }))).find(item => item.id === ref)
+    if (conversation) return conversation.sessionId
     const taskOwner = rt.taskOwners?.get(ref)
     if (taskOwner !== undefined) {
       if (taskOwner.roomId !== undefined) {
         const room = rt.roomOf(taskOwner.roomId)
         return room === undefined ? undefined : rt.sessionOfRoom(room)
       }
-      return rt.chatOf(taskOwner.botId)
+      const task = rt.botOf(taskOwner.botId)?.tasks?.find(item => item.sessionId === ref)
+      return rt.chatOf(taskOwner.botId, task?.conversationId)
     }
     if (past !== undefined && past.roomId === undefined) {
       const bot = rt.botOf(past.botId)
-      if (threadOfPart(bot, ref)?.thread === 'task') return rt.chatOf(past.botId)
+      const thread = threadOfPart(bot, ref)
+      if (thread?.thread === 'task') return rt.chatOf(past.botId, bot.tasks[thread.index].conversationId)
       return threadCurrentOfPart(bot, ref) ?? rt.chatOf(past.botId)
     }
     return undefined
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue' }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue', installIntent }) {
+    const directInstall = installIntent === localInstallIntent
+      ? directInstallSource((content ?? []).filter(item => item.type === 'text').map(item => item.text).join('\n')) : null
     const callerSupplied = providedRequestId !== undefined
     const requestId = providedRequestId ?? randomUUID()
     const past = rt.pastOwners.get(ref)
@@ -1305,6 +1415,10 @@ export function install(rt) {
       ?? (room !== undefined ? rt.sessionOfRoom(room)
         : past !== undefined ? rt.sessionOfRoom(rt.roomOf(past.roomId)) : ref)
     const ownerBotId = rt.chatOwners.get(sessionId)
+    const conversationBot = rt.botOf(ownerBotId ?? past?.botId)
+      ?? Object.values(state.bots).find(bot => (bot.conversations ?? []).some(item => item.id === ref || item.sessionId === sessionId))
+    const conversation = conversationBot?.conversations?.find(item => item.id === ref || item.sessionId === sessionId)
+    if (conversation?.archived) throw Object.assign(new Error('This conversation is archived. Restore it before sending a message.'), { code: 'bot/archived' })
     if (await rt.isAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })) return
     if (ownerBotId !== undefined && !rt.groupOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
       const bot = rt.botOf(ownerBotId)
@@ -1333,6 +1447,17 @@ export function install(rt) {
       blocks = [...(Array.isArray(content) ? content : []), ...uploaded]
     }
     await rt.ensureCapabilities(sessionId)
+    await rt.capabilityInstaller?.ensure?.(sessionId)
+    rt.capabilityInstaller?.clearIntent?.(sessionId)
+    let revokeInstallIntent
+    if (installIntent === localInstallIntent) {
+      const direct = directInstall
+      if (direct && direct.kind !== 'plugin') {
+        try {
+          revokeInstallIntent = await rt.capabilityInstaller?.captureIntent?.(sessionId, direct.input, { local: true, kind: direct.kind, requestId }, AbortSignal.timeout(5_000))
+        } catch { /* A source that needs review must not prevent sending the user's message. */ }
+      }
+    }
     const promptMode = mode === 'steer' ? 'steer' : 'queue'
     try {
       await ctx.sessionController.prompt({
@@ -1341,18 +1466,26 @@ export function install(rt) {
         mode: promptMode,
         content: blocks,
       }, AbortSignal.timeout(30_000))
+      revokeInstallIntent?.accept?.()
       rt.noteSendPrompted?.(sessionId, requestId)
     } catch (error) {
       if (promptMode === 'steer' && error?.code === 'session/steer-unavailable') {
-        await ctx.sessionController.prompt({
-          requestId,
-          sessionId,
-          mode: 'queue',
-          content: blocks,
-        }, AbortSignal.timeout(30_000))
+        try {
+          await ctx.sessionController.prompt({
+            requestId,
+            sessionId,
+            mode: 'queue',
+            content: blocks,
+          }, AbortSignal.timeout(30_000))
+          revokeInstallIntent?.accept?.()
+        } catch (failure) {
+          revokeInstallIntent?.()
+          throw failure
+        }
         rt.noteSendPrompted?.(sessionId, requestId)
         return
       }
+      revokeInstallIntent?.()
       throw error
     }
   }
@@ -1427,7 +1560,7 @@ export function install(rt) {
         try { body = await request.json() } catch { body = {} }
         let requestOrigin
         try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
-        const result = await handle(String(body?.endpoint ?? ''), body?.payload, request.signal, { requestOrigin })
+        const result = await handle(String(body?.endpoint ?? ''), body?.payload, request.signal, { requestOrigin, localUI: true })
         return new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } })
       },
     })

@@ -3,16 +3,19 @@
 // DSH keeps for them in the plugin; here the window keeps those as well.
 import { useRef, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { createBotBrowsers, serveBrowserReads } from '../../../ds-bot/src/client/bot-browsers.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
+import { formatForgeDraft } from './agent-change-requests-api.js'
+import { hasAgentDraft, seedAgentDraft } from './agent-draft.js'
 import { readSidebar, SIDEBAR_MAX, SIDEBAR_MIN, toggledPref, writeSidebar } from '../../../ds-bot/src/client/frame-layout.js'
 import { language, t } from '../../../ds-bot/src/client/i18n.js'
 import { lookOf, toolState } from '../../../ds-bot/src/client/mark.js'
 import { needsIdleSample } from '../../../ds-bot/src/client/polling.js'
 import { createQuestionDrafts } from '../../../ds-bot/src/client/question-draft.js'
 import { noteLeft, setUnread, sharedMap, toggleReaction } from '../../../ds-bot/src/client/shared-map.js'
-import { createSource, EMPTY_ROSTER, indexRoster } from '../../../ds-bot/src/client/sources.js'
+import { createSource, EMPTY_ROSTER, indexRoster, currentConversationPart, conversationFor, conversationsOf } from '../../../ds-bot/src/client/sources.js'
 import { requestPreparation } from '../../../ds-bot/src/client/speech.js'
 import { STORAGE, migrateStorage } from '../../../ds-bot/src/client/storage.js'
 import { readMode, writeMode } from '../../../ds-bot/src/client/surface.js'
@@ -23,7 +26,7 @@ import { openFeed } from './api.js'
 
 // Memory news and connector states change without a notice on the feed.
 const CATCH_UP_MS = 15_000
-const READ_AGAIN = new Set(['hello', 'revision', 'live'])
+const READ_AGAIN = new Set(['hello', 'revision', 'live', 'capability-install'])
 const NO_WORK = { bots: {}, approvals: [] }
 const EMPTY_PENDING = Object.freeze([])
 
@@ -91,7 +94,7 @@ export function createTeam() {
   const surface = createSource({ mode: readMode() })
   // The Session facts: the list (each one's latest entry and change, and which one fills
   // the main view), the status (running, a reply not yet seen) and what was just sent.
-  const sessions = createSource({ ids: [], byId: {} })
+  const sessions = createSource({ ids: [], byId: {}, workspaces: [] })
   const status = createSource(new Map())
   const sent = createSource({})
   const shown = createSource(null)
@@ -100,14 +103,18 @@ export function createTeam() {
   let lastTeamSession = null
   let lastAgentSession = null
   const agentNewInFlight = new Map()
+  const pendingAgentSessions = new Map()
   let classicSeq = 0
+  let titleVersion = 0
+  const titleVersions = new Map()
   const sessionHooks = new Map()
   const streamingReply = new Set()
 
-  const isAgentSessionId = id => Boolean(id && roster.getSnapshot().agentOf?.[id] !== undefined)
+  const isAgentSessionId = id => Boolean(id && (roster.getSnapshot().agentOf?.[id] !== undefined || pendingAgentSessions.has(id)))
   const latestAgentSession = (agentId) => {
     const agent = roster.getSnapshot().agentsById?.[agentId]
-    const ids = agent?.sessions ?? []
+    const ids = [...(agent?.sessions ?? [])]
+    for (const [id, owner] of pendingAgentSessions) if (owner === agentId && !ids.includes(id)) ids.push(id)
     if (ids.length === 0) return undefined
     const list = sessions.getSnapshot().byId
     return [...ids].sort((a, b) => {
@@ -118,38 +125,52 @@ export function createTeam() {
 
   const refreshClassicSessions = async () => {
     const mySeq = ++classicSeq
+    const requestedTitleVersion = titleVersion
     try {
       const res = await call('engine-classic-sessions')
       if (mySeq !== classicSeq) return
       const rows = Array.isArray(res?.sessions) ? res.sessions : []
-      if (rows.length === 0) return
+      const workspaces = Array.isArray(res?.workspaces) ? res.workspaces : []
       sessions.set((list) => {
         const nextIds = [...list.ids]
         const nextById = { ...list.byId }
         for (const item of rows) {
-          if (!item?.id) continue
+          if (!isAgentSessionId(item?.id)) continue
           if (!nextIds.includes(item.id)) nextIds.push(item.id)
           const prev = nextById[item.id] ?? { id: item.id }
+          // A title committed while this read was pending is newer than its snapshot.
+          const titleChanged = (titleVersions.get(item.id) ?? 0) > requestedTitleVersion
+          const title = (titleChanged ? prev.title : item.title) || prev.title || prev.displayTitle || ''
           nextById[item.id] = {
             ...prev,
             id: item.id,
-            title: item.title || prev.title || '',
-            displayTitle: item.title || prev.displayTitle || '',
+            title,
+            displayTitle: title,
             updatedAt: Math.max(prev.updatedAt ?? 0, item.updatedAt ?? 0),
             running: item.running === true,
-            blank: item.blank === true,
-            ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
+            blank: titleChanged ? prev.blank === true : item.blank === true && !title,
+            workspaceId: item.workspaceId,
+            workspaceName: item.workspaceName,
           }
         }
-        return { ids: nextIds, byId: nextById }
+        return { ids: nextIds, byId: nextById, workspaces }
       })
     } catch { /* host without classic metadata leaves existing rows intact */ }
   }
 
   const editRow = (id, edit) => sessions.set((list) => {
     const row = list.byId[id] ?? { id }
-    return { ids: list.ids.includes(id) ? list.ids : [...list.ids, id], byId: { ...list.byId, [id]: edit(row) } }
+    return { ...list, ids: list.ids.includes(id) ? list.ids : [...list.ids, id], byId: { ...list.byId, [id]: edit(row) } }
   })
+  const noteSessionTitle = ({ sessionId, title, seq } = {}) => {
+    if (!isAgentSessionId(sessionId) || typeof title !== 'string' || title.trim() === '') return
+    const previous = sessions.getSnapshot().byId[sessionId]
+    const ordered = Number.isInteger(seq) && seq >= 0
+    if (ordered && Number.isInteger(previous?.titleSeq) && seq <= previous.titleSeq) return
+    titleVersions.set(sessionId, ++titleVersion)
+    editRow(sessionId, row => ({ ...row, title, displayTitle: title, blank: false,
+      ...(ordered ? { titleSeq: seq } : {}) }))
+  }
   const setStatus = (id, patch) => status.set((map) => {
     const entry = map.get(id) ?? {}
     if (Object.entries(patch).every(([key, value]) => (entry[key] ?? false) === value)) return map
@@ -164,7 +185,7 @@ export function createTeam() {
   const show = (id) => {
     if (!id) return
     const snap = roster.getSnapshot()
-    if (snap.agentOf?.[id] !== undefined) lastAgentSession = id
+    if (isAgentSessionId(id)) lastAgentSession = id
     else if (snap.byId?.[id] !== undefined || snap.roomsById?.[id] !== undefined) lastTeamSession = id
     if (shown.getSnapshot() === id) return
     const before = shown.getSnapshot()
@@ -183,7 +204,7 @@ export function createTeam() {
     memoryNews.set(state => Object.fromEntries(Object.entries(next).map(([id, entry]) => [id,
       state[id]?.at === entry.at ? state[id] : { ...entry, seen: opening ? 0 : Date.now() }])))
   }
-  const seenKey = id => roster.getSnapshot().byId?.[id]?.id ?? id
+  const seenKey = id => conversationFor(roster.getSnapshot(), id)?.id ?? roster.getSnapshot().byId?.[id]?.id ?? id
   const leaveVisits = (ids) => {
     seenAt = seenStore.update(seen => noteLeft(seen, ids.map(seenKey), Date.now()), seenAt)
   }
@@ -193,14 +214,17 @@ export function createTeam() {
   }
 
   const pruneSessions = (indexed) => {
+    for (const [id, agentId] of pendingAgentSessions) {
+      if (indexed.agentOf?.[id] === agentId || indexed.agentsById?.[agentId] === undefined) pendingAgentSessions.delete(id)
+    }
     const activeShown = shown.getSnapshot()
-    const keep = id => id === activeShown || indexed.byId[id] !== undefined || indexed.roomsById[id] !== undefined || indexed.agentOf?.[id] !== undefined
+    const keep = id => id === activeShown || pendingAgentSessions.has(id) || indexed.byId[id] !== undefined || indexed.roomsById[id] !== undefined || indexed.agentOf?.[id] !== undefined
     sessions.set((list) => {
       if (list.ids.every(keep)) return list
       const ids = list.ids.filter(keep)
       const byId = {}
       for (const id of ids) byId[id] = list.byId[id]
-      return { ids, byId }
+      return { ...list, ids, byId }
     })
     status.set((map) => {
       let dirty = false
@@ -218,6 +242,7 @@ export function createTeam() {
       return next
     })
     for (const id of [...sessionHooks.keys()]) if (!keep(id)) sessionHooks.delete(id)
+    for (const id of titleVersions.keys()) if (!keep(id)) titleVersions.delete(id)
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id)
@@ -247,6 +272,7 @@ export function createTeam() {
     if (value.readOnly !== undefined && (value.readOnly ?? null) !== (current.readOnly ?? null)) changed.readOnly = value.readOnly
     if (value.connectors !== undefined && JSON.stringify(value.connectors) !== JSON.stringify(current.connectors ?? [])) changed.connectors = value.connectors
     if (value.capabilityStatuses !== undefined && JSON.stringify(value.capabilityStatuses) !== JSON.stringify(current.capabilityStatuses ?? {})) changed.capabilityStatuses = value.capabilityStatuses
+    if (value.capabilityInstallRevision !== undefined && value.capabilityInstallRevision !== current.capabilityInstallRevision) changed.capabilityInstallRevision = value.capabilityInstallRevision
     if (value.learning !== undefined && JSON.stringify(value.learning) !== JSON.stringify(current.learning ?? {})) changed.learning = value.learning
     if (value.learningSettled !== undefined && JSON.stringify(value.learningSettled) !== JSON.stringify(current.learningSettled ?? {})) changed.learningSettled = value.learningSettled
     if (value.btwCards !== undefined && JSON.stringify(value.btwCards) !== JSON.stringify(current.btwCards ?? {})) changed.btwCards = value.btwCards
@@ -261,6 +287,10 @@ export function createTeam() {
     if (value.memoryReviews !== undefined && JSON.stringify(value.memoryReviews) !== JSON.stringify(current.memoryReviews ?? {})) changed.memoryReviews = value.memoryReviews
     if (value.plugins !== undefined && JSON.stringify(value.plugins) !== JSON.stringify(current.plugins ?? null)) changed.plugins = value.plugins
     if (value.speech !== undefined && Boolean(value.speech) !== Boolean(current.speech)) changed.speech = Boolean(value.speech)
+    // DSH titles can change without changing the Bot team's saved revision.
+    if (surface.getSnapshot().mode === 'agent' || (value.agents ?? current.agents ?? []).some(agent => (agent.sessions?.length ?? 0) > 0)) {
+      void refreshClassicSessions()
+    }
     if (value.unchanged || (value.revision === current.revision && value.modelsKey === current.modelsKey)) {
       if (Object.keys(changed).length > 0 && current.ready) roster.set({ ...current, ...changed })
       return
@@ -276,14 +306,11 @@ export function createTeam() {
       if (gone.length > 0) questionDrafts.pruneChats(gone)
     }
     roster.set(indexed)
-    if ((indexed.agents ?? []).some(agent => (agent.sessions?.length ?? 0) > 0)) {
-      void refreshClassicSessions()
-    }
     // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
     const open = shown.getSnapshot()
     if (open) {
       const target = indexed.byId[open] ?? indexed.roomsById[open]
-      const nextPart = target ? currentPart(target) : open
+      const nextPart = indexed.byId[open] ? currentConversationPart(indexed, open) : target ? currentPart(target) : open
       if (nextPart && nextPart !== open) show(nextPart)
     } else if (surface.getSnapshot().mode === 'agent') {
       const firstAgent = (indexed.agents ?? [])[0]
@@ -296,7 +323,7 @@ export function createTeam() {
   const partFor = (id) => {
     const snap = roster.getSnapshot()
     const bot = snap.byId[id]
-    if (bot) return currentPart(bot)
+    if (bot) return currentConversationPart(snap, id)
     const room = snap.roomsById[id]
     return room ? currentPart(room) : id
   }
@@ -316,7 +343,17 @@ export function createTeam() {
   }
 
   const questionDrafts = createQuestionDrafts()
-  const baseActions = teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, questionDrafts })
+  const getSessionFacts = id => {
+    const row = sessions.getSnapshot().byId[id]
+    return {
+      shown: shown.getSnapshot() === id,
+      running: row?.running === true || status.getSnapshot().get(id)?.running === true,
+      pending: Boolean(sent.getSnapshot()[id]?.length),
+      hasContent: row?.blank === false || Boolean(row?.projectionValues?.turnOutline?.length),
+      draft: Boolean(ui.getSnapshot().quote?.sessionId === id),
+    }
+  }
+  const baseActions = teamActions({ call, after, partFor, openSession: id => actions.openSession(id), roster, ui, live, cards, heldCards, turnClock, questionDrafts, getSessionFacts })
   const speechCall = (endpoint, payload, signal) => call(endpoint, payload, signal).then(
     value => ({ ok: true, value }),
     error => ({ ok: false, error: { code: error?.code ?? 'speech/error', message: error?.message ?? String(error) } }),
@@ -333,7 +370,7 @@ export function createTeam() {
   // Unified right sidebar workspace state: coexists with Bot/Group details, browser, side
   // chats, and tasks inside one shared `BotPanel` strip.
   const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', file: null, fileSessionId: null, fileRoot: null, changes: null, terminalNonce: 0 }
-  const STALE_WORKSPACE_TABS = new Set(['preview', 'changes'])
+  const STALE_WORKSPACE_TABS = new Set(['preview', 'changes', 'forge'])
   const normalizeRightPanel = (prev) => {
     if (!prev || typeof prev !== 'object') return { ...EMPTY_RIGHT_PANEL, tabs: [] }
     const tabs = Array.isArray(prev.tabs)
@@ -388,6 +425,14 @@ export function createTeam() {
 
   const actions = {
     ...baseActions,
+    folders: async () => {
+      const result = await baseActions.folders()
+      return typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function' ? { ...result, picker: 'native' } : result
+    },
+    folderPick: () => (typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function'
+      ? globalThis.dsBotApp.pickWorkspaceFolder()
+      : baseActions.folderPick()),
+    noteSessionTitle,
     closePanel: () => {
       baseActions.closePanel()
       ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state))
@@ -446,7 +491,7 @@ export function createTeam() {
       const snap = roster.getSnapshot()
       if (nextMode === 'agent') {
         const agent = (snap.agents ?? [])[0]
-        if (lastAgentSession && snap.agentOf?.[lastAgentSession] !== undefined) {
+        if (lastAgentSession && isAgentSessionId(lastAgentSession)) {
           actions.openAgentSession(lastAgentSession)
           return
         }
@@ -494,8 +539,26 @@ export function createTeam() {
       })
       show(next)
     },
+    openConversation: (botId, conversationId) => {
+      const snap = roster.getSnapshot()
+      const conversation = conversationFor(snap, conversationId)
+      if (conversation?.botId !== botId) return
+      if (conversation.manualUnread) void baseActions.updateConversation(botId, conversation.id, { manualUnread: false }).catch(error => actions.reportError(error, 'conversation'))
+      actions.openSession(conversation.sessionId)
+    },
+    openConversationHit: (hit) => {
+      if (hit.roomId) actions.openSession(hit.roomId)
+      else if (hit.botId && hit.conversationId) actions.openConversation(hit.botId, hit.conversationId)
+      else if (hit.sessionId) actions.openSession(hit.sessionId)
+    },
     openAgentSession: (sessionId) => {
       if (!sessionId) return
+      if (surface.getSnapshot().mode !== 'agent') {
+        const previous = shown.getSnapshot()
+        if (previous && !isAgentSessionId(previous)) lastTeamSession = previous
+        writeMode('agent')
+        surface.set({ mode: 'agent' })
+      }
       const switched = sessionId !== shown.getSnapshot()
       lastAgentSession = sessionId
       ui.set((state) => {
@@ -519,10 +582,18 @@ export function createTeam() {
     },
     addAgent: async (options = {}) => {
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
-      const agent = await after(call('add-agent', agentPreset ? { agentPreset } : {}))
-      await refreshClassicSessions()
-      if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
-      return agent
+      return singleFlight(agentNewInFlight, JSON.stringify([null, agentPreset, options.workspaceId, options.draftText]), async () => {
+        const agent = await call('add-agent', { ...(agentPreset ? { agentPreset } : {}),
+          ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}) })
+        const id = agent?.sessions?.[0]
+        if (id) seedAgentDraft(id, options.draftText)
+        await pull().catch(() => {})
+        if (id) editRow(id, row => ({ ...row, id, updatedAt: Date.now(), blank: true,
+          ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}) }))
+        await refreshClassicSessions()
+        if (id) actions.openAgentSession(id)
+        return agent
+      })
     },
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]
@@ -536,27 +607,45 @@ export function createTeam() {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
-      const flightKey = agentPreset ? `${agentId}:${agentPreset}` : agentId
-      const existing = agentNewInFlight.get(flightKey)
-      if (existing) return existing
-      const workPromise = (async () => {
-        const latest = latestAgentSession(agentId)
-        const latestRow = latest ? sessions.getSnapshot().byId[latest] : undefined
-        const { sessionId } = await after(call('agent-session', {
+      const latest = latestAgentSession(agentId)
+      const byId = sessions.getSnapshot().byId
+      const workspaceId = options.workspaceId ?? byId[shown.getSnapshot()]?.workspaceId ?? byId[latest]?.workspaceId
+      const flightKey = JSON.stringify([agentId, agentPreset, workspaceId, options.draftText])
+      return singleFlight(agentNewInFlight, flightKey, async () => {
+        if (!agentPreset && !options.draftText) {
+          const list = sessions.getSnapshot()
+          // A successful create can precede the roster update that lists its owner.
+          const pending = [...pendingAgentSessions].filter(([, owner]) => owner === agentId).map(([id]) => id).reverse()
+          const owned = [...agent.sessions].sort((a, b) => (list.byId[b]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))
+          const reuse = [shown.getSnapshot(), ...pending, ...owned].find(id => (agent.sessions.includes(id) || pendingAgentSessions.get(id) === agentId)
+            && agentSessionToReuse(list, id, undefined, getSessionFacts(id)) !== undefined
+            && list.byId[id]?.workspaceId === workspaceId
+            && !list.byId[id]?.running && !status.getSnapshot().get(id)?.running
+            && !(sent.getSnapshot()[id]?.length) && !(list.byId[id]?.projectionValues?.turnOutline?.length)
+            && !hasAgentDraft(id))
+          if (reuse !== undefined) {
+            actions.openAgentSession(reuse)
+            return reuse
+          }
+        }
+        const { sessionId } = await call('agent-session', {
           agentId,
-          ...(latestRow?.workspaceId ? { workspaceId: latestRow.workspaceId } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
           ...(agentPreset ? { agentPreset } : {}),
-        }))
-        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
+        })
+        pendingAgentSessions.set(sessionId, agentId)
+        seedAgentDraft(sessionId, options.draftText)
+        await pull().catch(() => {})
+        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true,
+          ...(workspaceId ? { workspaceId } : {}) }))
         actions.openAgentSession(sessionId)
         void refreshClassicSessions()
         return sessionId
-      })().finally(() => { agentNewInFlight.delete(flightKey) })
-      agentNewInFlight.set(flightKey, workPromise)
-      return workPromise
+      })
     },
     archiveAgentSession: async (agentId, sessionId) => {
       await after(call('agent-archive', { agentId, sessionId }))
+      pendingAgentSessions.delete(sessionId)
       if (lastAgentSession === sessionId) lastAgentSession = null
       if (shown.getSnapshot() === sessionId) {
         const snap = roster.getSnapshot()
@@ -571,7 +660,7 @@ export function createTeam() {
     renameAgentSession: async (agentId, sessionId, title) => {
       await after(call('agent-rename', { agentId, sessionId, title }))
       const clean = String(title ?? '').trim()
-      editRow(sessionId, row => ({ ...row, title: clean, displayTitle: clean, blank: false }))
+      noteSessionTitle({ sessionId, title: clean })
       void refreshClassicSessions()
     },
     beginAgentRename: sessionId => ui.set(state => ({ ...state, renameAgent: sessionId })),
@@ -596,7 +685,11 @@ export function createTeam() {
       const agent = (snap.agents ?? [])[0]
       return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
     },
-    startPresetCreator: async () => {
+    startAutomationDraft: () => actions.createClassicSession({
+      agentPreset: 'standard',
+      draftText: t('Help me set up an automation. Ask what to do, when it should run (including the time zone), and where to deliver the results. Show me the proposed schedule and wait for my confirmation before creating it.'),
+    }),
+    startPresetCreator: async ({ draft = false } = {}) => {
       const snap = roster.getSnapshot()
       if (snap.readOnly) return undefined
       const prevShown = shown.getSnapshot()
@@ -606,14 +699,38 @@ export function createTeam() {
         surface.set({ mode: 'agent' })
         writeMode('agent')
       }
-      return actions.createClassicSession({ agentPreset: 'cordis' })
+      const workspaceId = isAgentSessionId(prevShown) ? sessions.getSnapshot().byId[prevShown]?.workspaceId : undefined
+      const result = await actions.createClassicSession({ agentPreset: 'cordis', workspaceId,
+        ...(draft ? { draftText: t('Help me create a MoMo agent plugin. Ask what it should do, then walk me through designing, testing, and installing it.') } : {}) })
+      if (result !== undefined) actions.closeSettings()
+      return result
+    },
+    addForgeCommentToDraft: detail => {
+      const { sessionId } = detail
+      if (!isAgentSessionId(sessionId) || roster.getSnapshot().readOnly) return false
+      const text = formatForgeDraft(detail, t)
+      if (!text) return false
+      chat.emit('agent-draft-append', { sessionId, text })
+      return true
+    },
+    addAgentWorkspace: async (path) => {
+      if (roster.getSnapshot().readOnly) return
+      const result = await call('engine-classic-workspace-add', { path })
+      await actions.createClassicSession({ workspaceId: result.id })
+      await refreshClassicSessions()
+      return result
     },
     refreshLocale: () => pull().catch(() => {}),
     refreshClassicSessions: async () => {
       await pull().catch(() => {})
       await refreshClassicSessions()
     },
-    landOn: id => show(partFor(id)),
+    landOn: (id, last) => {
+      const previous = last?.kind === 'room' ? last.roomId ?? last.id : last?.conversationId ?? last?.id
+      const snap = roster.getSnapshot()
+      const target = previous && (snap.byId[previous] || snap.roomsById[previous]) ? previous : id
+      show(partFor(target))
+    },
     setSidebarPref: (pref) => {
       const next = pref === 'rail' || pref === 'hidden' ? pref : 'open'
       const nextShown = next === 'hidden' ? sidebarSaved.shown : next
@@ -644,7 +761,8 @@ export function createTeam() {
     clearUnread: id => writeUnread(id, false),
     beginVisit: (id) => {
       // A conversation a Bot started, never opened here, is unread from its start.
-      const made = roster.getSnapshot().byId[id] ?? roster.getSnapshot().roomsById[id]
+      const snap = roster.getSnapshot()
+      const made = conversationFor(snap, id) ?? snap.byId[id] ?? snap.roomsById[id]
       const seen = seenAt[seenKey(id)] ?? (made?.createdBy && Number.isFinite(made.createdAt) ? made.createdAt : null)
       ui.set(state => ({ ...state, visits: { ...state.visits, [id]: { seen, entered: Date.now() } } }))
     },
@@ -662,7 +780,7 @@ export function createTeam() {
       ui.set(state => ({ ...state, reactions }))
     },
     // The window has no DSH status bar, so the Bot's details show its figures.
-    runStats: botId => call('run-stats', { botId }),
+    runStats: (botId, sessionId) => call('run-stats', { botId, ...(sessionId ? { sessionId } : {}) }),
     // Nor DSH's settings: model providers and their keys have a Models page here, and a
     // first model choice takes a missing API key itself.
     providers: () => call('providers'),
@@ -897,18 +1015,23 @@ export function createTeam() {
     const rooms = snap.rooms ?? {}
     const agentsWork = snap.agents ?? {}
     const r = roster.getSnapshot()
+    const sessionWork = snap.sessions
+    const turns = snap.turns ?? {}
     for (const bot of r.bots) {
-      const part = currentPart(bot)
-      const doing = bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined
-      setStatus(part, { running: doing !== undefined })
-      actions.noteLive(part, 'tool', doing?.tool ? { label: workPhrase(doing), state: toolState(doing.tool) } : null)
+      for (const conversation of conversationsOf(bot)) {
+        for (const part of new Set([conversation.sessionId, ...(conversation.parts ?? [])])) {
+          const doing = sessionWork !== undefined ? sessionWork[part]
+            : conversation.isMain && part === conversation.sessionId && bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined
+          setStatus(part, { running: doing !== undefined || turns[part] !== undefined })
+          actions.noteLive(part, 'tool', doing?.tool ? { label: workPhrase(doing), state: toolState(doing.tool) } : null)
+        }
+      }
     }
     for (const room of r.rooms ?? []) {
       const part = currentPart(room)
       const busy = (rooms[room.id]?.length ?? 0) > 0
       setStatus(part, { running: busy })
     }
-    const turns = snap.turns ?? {}
     for (const agent of r.agents ?? []) {
       const anyRunning = Object.keys(turns).some(sid => (agent.sessions ?? []).includes(sid))
       for (const sid of agent.sessions ?? []) {
@@ -921,6 +1044,7 @@ export function createTeam() {
   work.subscribe(followWork)
 
   const onFeed = (event, data) => {
+    if (event === 'title') noteSessionTitle(data)
     if (event === 'hello') {
       for (const sessionId of streamingReply) actions.noteLive(sessionId, 'reply', null)
       streamingReply.clear()

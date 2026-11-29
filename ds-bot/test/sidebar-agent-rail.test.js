@@ -40,18 +40,22 @@ const walk = (node, match, out = []) => {
 const classes = node => String(node.props?.className ?? '').split(' ')
 
 // Run one level down into the sidebar agent row's own elements.
-function agentRow(wide, name = 'DSH Agent') {
+function sidebar(wide, name = 'DSH Agent', showAgents = true) {
   const agent = { id: 'agent', name, sessions: ['session'], createdAt: 3 }
   const roster = { bots: [], rooms: [], agents: [agent], byId: {}, roomsById: {}, ready: true }
   const actions = Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'toggleSidebar'].map(name => [name, () => {}]))
   // The column's own preference decides rail or open; the viewport stays at 1280.
   const tree = TeamSidebar({
-    actions, useSidebarPref: () => (wide ? 'open' : 'rail'),
+    actions, showAgents, useSidebarPref: () => (wide ? 'open' : 'rail'),
     useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
     useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
     useSessionStatus: pick => pick(new Map()),
   })
-  const [row] = walk(tree, node => node.type?.name === 'AgentRow')
+  return tree
+}
+
+function agentRow(wide, name = 'DSH Agent') {
+  const [row] = walk(sidebar(wide, name), node => node.type?.name === 'AgentRow')
   assert.ok(row !== undefined, 'the sidebar draws the MoMo agent row')
   return row.type(row.props)
 }
@@ -81,4 +85,12 @@ test('in the open column the MoMo agent row keeps its Session list and a custom 
   assert.ok(newSession !== undefined)
   // Closed until the Agent is the open conversation.
   assert.equal(sub.props['data-open'], undefined)
+})
+
+test('desktop Bot mode omits ordinary Agent rows in the open column and avatar rail', () => {
+  for (const wide of [true, false]) {
+    const tree = sidebar(wide, 'MoMo agent', false)
+    assert.deepEqual(walk(tree, node => node.type?.name === 'AgentRow'), [])
+    assert.deepEqual(walk(tree, node => node.props?.['data-agent-id']), [])
+  }
 })

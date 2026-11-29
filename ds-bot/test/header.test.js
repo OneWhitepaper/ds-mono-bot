@@ -4,9 +4,13 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { headerNavigation, installHeaderNavigation } from '../src/client/header-navigation.js'
+import { indexRoster } from '../src/client/sources.js'
 
 const bundle = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/header.js', import.meta.url))],
+  stdin: {
+    contents: "export * from './src/client/header.js'; export { ModelMenu } from './src/client/model-menu.js'",
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+  },
   bundle: true, format: 'cjs', platform: 'node', write: false,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -24,7 +28,7 @@ runInNewContext(bundle.outputFiles[0].text, {
     return platform[name]
   },
 })
-const { HeaderPill } = module.exports
+const { HeaderPill, ModelMenu } = module.exports
 
 const roster = { byId: { a: { id: 'a', name: 'Chief', sessionId: 'a' } }, roomsById: {}, bots: [], exchangeTurns: {}, questions: {} }
 const hook = value => select => select(value)
@@ -51,6 +55,95 @@ const sideButton = (node) => {
   }
   return null
 }
+const nodes = (tree, match) => (!tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))])
+const conversationPill = tree => nodes(tree, node => node.props?.className === 'bt-pill')[0]
+const modelPickers = tree => nodes(tree, node => node.type === ModelMenu)
+
+const modelRoster = (extra = {}) => indexRoster({
+  bots: [
+    { id: 'a', name: 'Chief', sessionId: 'a-current', parts: ['a-earlier'], model: 'provider/flash', conversations: [{ id: 'research', title: 'Research', sessionId: 'research-current', parts: ['research-earlier'] }] },
+    { id: 'b', name: 'Scout', sessionId: 'b-current', model: 'provider/pro' },
+  ],
+  rooms: [{ id: 'r1', sessionId: 'r1-current', name: 'Ops', members: ['a', 'b'] }],
+  agents: [{ id: 'agent1', name: 'MoMo agent', sessions: ['agent-chat'] }],
+  models: [{ ref: 'provider/flash', name: 'Flash', provider: 'provider' }, { ref: 'provider/pro', name: 'Pro', provider: 'provider' }],
+  defaultModel: 'provider/pro', profileDefaultModel: 'provider/flash',
+  exchangeTurns: {}, questions: {},
+  ...extra,
+})
+
+test('the chat header selects the owning Bot model from main, secondary and earlier parts', () => {
+  const snap = modelRoster()
+  const actions = { updateBot() {}, refreshModels() {} }
+  const pending = () => null
+  for (const sessionId of ['a-current', 'a-earlier', 'research-current', 'research-earlier', 'b-current']) {
+    const tree = header(actions, { sessionId, useRoster: hook(snap), PendingLearning: pending })
+    const pickers = modelPickers(tree)
+    assert.equal(pickers.length, 1, `model picker missing for ${sessionId}`)
+    const picker = pickers[0]
+    assert.equal(picker.props.bot.id, sessionId === 'b-current' ? 'b' : 'a')
+    assert.equal(picker.props.bot, snap.byId[sessionId], 'the picker edits the Bot profile, not a conversation or Session copy')
+    assert.equal(picker.props.key, picker.props.bot.id, 'changing parts of one Bot keeps the picker owner stable')
+    assert.equal(picker.props.actions, actions)
+    assert.equal(picker.props.roster, snap)
+    assert.equal(picker.props.compact, true)
+    assert.equal(picker.props.fallbackModel, 'provider/pro')
+    assert.equal(picker.props.disabled, false)
+    assert.equal(nodes(tree, node => node.props?.className === 'bt-head-tools').length, 1)
+    const title = nodes(tree, node => node.props?.className === 'bt-head-title')[0]
+    assert.ok(conversationPill(title))
+    assert.equal(nodes(title, node => node.type === pending).length, 1)
+  }
+  assert.equal(snap.defaultModel, 'provider/pro')
+  assert.equal(snap.profileDefaultModel, 'provider/flash')
+})
+
+test('the read-only chat header keeps its current model visible but disables changes', () => {
+  const snap = modelRoster({ readOnly: 'The team is open in another host' })
+  const picker = modelPickers(header({ updateBot() {} }, { useRoster: hook(snap), sessionId: 'research-current' }))[0]
+  assert.ok(picker)
+  assert.equal(picker.props.bot.model, 'provider/flash')
+  assert.equal(picker.props.disabled, true)
+})
+
+test('current capabilities opens the exact Bot conversation without changing its model or draft', () => {
+  const opened = []
+  const actions = { openSettings: (...args) => opened.push(args), updateBot() {} }
+  const tree = header(actions, { useRoster: hook(modelRoster()), sessionId: 'research-current' })
+  const button = nodes(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Current capabilities')[0]
+  assert.ok(button)
+  button.props.onClick()
+  assert.deepEqual(opened, [['capabilities', 'research-current']])
+  for (const sessionId of ['r1-current', 'outside-chat']) {
+    const other = header(actions, { useRoster: hook(modelRoster()), sessionId })
+    assert.equal(nodes(other, node => node.props?.['aria-label'] === 'Current capabilities').length, 0)
+  }
+})
+
+test('group, ordinary Agent and other Conversation Views do not edit a Bot model from the header', () => {
+  const snap = modelRoster()
+  const actions = { updateBot() {} }
+  for (const sessionId of ['r1-current', 'agent-chat', 'outside-chat']) {
+    assert.equal(modelPickers(header(actions, { sessionId, useRoster: hook(snap) })).length, 0)
+  }
+  assert.equal(modelPickers(header(actions, {
+    sessionId: 'research-current', useRoster: hook(snap),
+    useStore: hook({ view: 'workspace' }), useConversationViews: hook([{ id: 'chat' }, { id: 'workspace' }]), selectView() {},
+  })).length, 0)
+  assert.equal(modelPickers(header({}, { sessionId: 'research-current', useRoster: hook(snap) })).length, 0)
+})
+
+test('header model changes report a host failure and return a definite save outcome', async () => {
+  const failures = []
+  const actions = { updateBot() {}, reportError: (error, source) => failures.push([error, source]) }
+  const picker = modelPickers(header(actions, { useRoster: hook(modelRoster()), sessionId: 'research-current' }))[0]
+  assert.ok(picker)
+  assert.equal(await picker.props.run(Promise.resolve({ id: 'a', model: 'provider/pro' })), true)
+  assert.deepEqual(failures, [])
+  const failure = new Error('Model is unavailable')
+  assert.equal(await picker.props.run(Promise.reject(failure)), false)
+  assert.deepEqual(failures, [[failure, 'model']])
+})
 
 // 公开#456: the Bot header carries no right-sidebar toggle — the drawer and the
 // column never share the window, and the way in sits in the drawer instead.
@@ -68,7 +161,7 @@ test('a Bot in another Conversation View can return to chat without changing its
     selectView: view => { state.view = view },
   }
   const actions = { toggleDetails: () => { details += 1 } }
-  const pill = header(actions, navigation).children[0]
+  const pill = conversationPill(header(actions, navigation))
   assert.equal(pill.props['aria-label'], 'Back to chat')
   assert.equal(pill.props['aria-expanded'], undefined)
   assert.equal(pill.props.title, 'Chief')
@@ -76,7 +169,7 @@ test('a Bot in another Conversation View can return to chat without changing its
   assert.equal(state.view, 'chat')
   assert.equal(state.draft, 'Keep this draft')
   assert.equal(details, 0)
-  const restored = header(actions, navigation).children[0]
+  const restored = conversationPill(header(actions, navigation))
   assert.equal(restored.props['aria-label'], 'View conversation details')
   restored.props.onClick()
   assert.equal(details, 1)
@@ -85,10 +178,10 @@ test('a Bot in another Conversation View can return to chat without changing its
 test('a missing View or navigation face keeps the ordinary Bot header', () => {
   const views = [{ id: 'chat' }, { id: 'trajectory' }]
   for (const view of [null, 'chat', 'uninstalled-plugin']) {
-    const pill = header({}, { useStore: hook({ view }), useConversationViews: hook(views), selectView() {} }).children[0]
+    const pill = conversationPill(header({}, { useStore: hook({ view }), useConversationViews: hook(views), selectView() {} }))
     assert.equal(pill.props['aria-label'], 'View conversation details')
   }
-  assert.equal(header({}).children[0].props['aria-label'], 'View conversation details')
+  assert.equal(conversationPill(header({})).props['aria-label'], 'View conversation details')
 })
 
 test('the replacement header shares DSH\'s store and navigation injection without declaring its children again', () => {

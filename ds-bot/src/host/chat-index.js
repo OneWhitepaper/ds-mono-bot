@@ -429,5 +429,69 @@ export function install(rt) {
     ].join('\n')
   }
 
-  Object.assign(rt, { eventsBackwards, searchOwnChat, latestOwnChat, aroundOwnChat, partIndex, ownChatBrief })
+  // The caller supplies an already-authorized set of parts; the index never expands
+  // that set to another Bot or conversation.
+  async function searchChatParts(parts, query, { limit = 20, before, fromTime, toTime } = {}) {
+    if (parts.length === 0) return { rows: [], hasMore: false, incomplete: false }
+    const max = Math.max(1, Math.min(100, Number.isInteger(limit) ? limit : 20))
+    const terms = [...new Set(String(query ?? '').toLowerCase().slice(0, 200).split(/\s+/).filter(Boolean))].slice(0, SEARCH_TERMS_MAX)
+    if (terms.length === 0) return { rows: [], hasMore: false, incomplete: false }
+    const index = await openIndex()
+    if (index === null) {
+      const rows = []
+      for (const part of parts) {
+        for await (const line of rt.partLines(part.sessionId, AbortSignal.timeout(INDEX_TIMEOUT_MS), { pages: Infinity, throughSeq: part.throughSeq })) {
+          const row = { ...line, session: part.sessionId }
+          if (!terms.every(term => row.text.toLowerCase().includes(term))) continue
+          if (Number.isFinite(fromTime) && row.time < fromTime || Number.isFinite(toTime) && row.time > toTime) continue
+          if (before && !(row.time < before.time || row.time === before.time && (row.session < before.session || row.session === before.session && row.seq < before.seq))) continue
+          rows.push(row)
+        }
+      }
+      rows.sort((a, b) => b.time - a.time || (a.session < b.session ? 1 : a.session > b.session ? -1 : 0) || b.seq - a.seq)
+      return { rows: rows.slice(0, max), hasMore: rows.length > max, incomplete: false }
+    }
+    let incomplete = false
+    for (const part of parts) {
+      await catchUp(index, part).catch(error => { incomplete = true; rt.warn('ds-bot: conversation search could not index %s: %s', part.sessionId, error) })
+    }
+    const bounds = parts.filter(part => Number.isInteger(part.throughSeq)).map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
+    const { sql, args } = termQuery(terms, parts.map(part => part.sessionId), max + 1, undefined, bounds)
+    const filters = []
+    if (before) {
+      filters.push('(time < ? OR (time = ? AND (session < ? OR (session = ? AND seq < ?))))')
+      args.push(before.time, before.time, before.session, before.session, before.seq)
+    }
+    if (Number.isFinite(fromTime)) { filters.push('time >= ?'); args.push(fromTime) }
+    if (Number.isFinite(toTime)) { filters.push('time <= ?'); args.push(toTime) }
+    const ordered = sql.replace(/ ORDER BY .+$/, '') + (filters.length ? ` AND ${filters.join(' AND ')}` : '') + ` ORDER BY time DESC, session DESC, seq DESC LIMIT ${max + 1}`
+    const rows = index.db.prepare(ordered).all(...args)
+    return { rows: rows.slice(0, max), hasMore: rows.length > max, incomplete }
+  }
+
+  async function readChatPart(parts, sessionId, seq, limit = 6) {
+    const part = parts.find(item => item.sessionId === sessionId)
+    if (!part) throw new Error('The message does not belong to this conversation.')
+    if (!Number.isInteger(seq) || seq < 0) throw new Error('A message needs a non-negative sequence number.')
+    const count = Math.max(1, Math.min(20, Number.isInteger(limit) ? limit : 6))
+    const index = await openIndex()
+    let rows
+    if (index === null) {
+      rows = []
+      for await (const line of rt.partLines(sessionId, AbortSignal.timeout(INDEX_TIMEOUT_MS), { pages: Infinity, throughSeq: part.throughSeq })) rows.push({ ...line, session: sessionId })
+      rows.sort((a, b) => a.seq - b.seq)
+      const at = rows.findIndex(row => row.seq >= seq)
+      rows = rows.slice(Math.max(0, (at < 0 ? rows.length : at) - count), (at < 0 ? rows.length : at) + count + 1)
+    } else {
+      await catchUp(index, part)
+      const maxSeq = Number.isInteger(part.throughSeq) ? part.throughSeq : Number.MAX_SAFE_INTEGER
+      rows = [
+        ...index.before.all(sessionId, Math.min(seq, maxSeq + 1), count).reverse(),
+        ...(seq > maxSeq ? [] : index.between.all(sessionId, seq, maxSeq, count + 1)),
+      ]
+    }
+    return { rows, exact: rows.some(row => row.seq === seq) }
+  }
+
+  Object.assign(rt, { eventsBackwards, searchOwnChat, latestOwnChat, aroundOwnChat, partIndex, ownChatBrief, searchChatParts, readChatPart })
 }

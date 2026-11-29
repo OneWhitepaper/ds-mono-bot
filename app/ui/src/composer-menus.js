@@ -3,7 +3,7 @@ import { chatRows, mentionRows, sessionMention } from '../../../ds-bot/src/clien
 import { commandEntries } from '../../../ds-bot/src/client/command-actions.js'
 import { canSetGoal } from '../../../ds-bot/src/client/goal.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { ChatsIcon, ClockIcon, FolderIcon, GoalIcon, InfoIcon, PeopleIcon, SlidersIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { ChatsIcon, ClockIcon, FolderIcon, GoalIcon, InfoIcon, ListCheckIcon, PeopleIcon, SlidersIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { ALL_WORDS } from '../../../ds-bot/src/shared/mentions.js'
@@ -68,7 +68,7 @@ export function applyTriggerText(text, trigger, replacement) {
  * Builds the available `/` slash command items for the current Bot or group chat,
  * reusing `commandEntries` from `ds-bot/src/client/command-actions.js`.
  */
-export function buildSlashCommands({ roster, sessionId, actions, query = '' }) {
+export function buildSlashCommands({ roster, sessionId, actions, query = '', agentCommands = [] }) {
   if (!roster?.ready || !sessionId) return []
   const room = roster.roomsById?.[sessionId]
   const bot = roster.byId?.[sessionId]
@@ -77,6 +77,14 @@ export function buildSlashCommands({ roster, sessionId, actions, query = '' }) {
 
   const items = []
   if (isAgent) {
+    if (agentCommands.includes('goal')) {
+      items.push({ key: 'cmd:agent-goal', name: '/goal', label: t('Goal'), icon: GoalIcon,
+        description: t('Set or view a long-running goal'), insertText: '/goal ' })
+    }
+    if (agentCommands.includes('plan')) {
+      items.push({ key: 'cmd:agent-plan', name: '/plan', label: t('Plan mode'), icon: ListCheckIcon,
+        description: t('Plan before making changes'), insertText: '/plan ' })
+    }
     if (typeof actions?.openFiles === 'function') {
       items.push({
         key: 'cmd:files',
@@ -174,7 +182,7 @@ export function buildSlashCommands({ roster, sessionId, actions, query = '' }) {
 /**
  * Computes the list of selectable items for a composer trigger menu (`mention`, `reference`, or `command`).
  */
-export function buildComposerMenuItems({ mode, query = '', roster, sessions, sessionId, actions }) {
+export function buildComposerMenuItems({ mode, query = '', roster, sessions, sessionId, actions, agentCommands }) {
   if (!roster?.ready || !sessionId) return []
   if (mode === 'mention') {
     const rows = mentionRows(roster, sessionId, query) ?? []
@@ -211,14 +219,15 @@ export function buildComposerMenuItems({ mode, query = '', roster, sessions, ses
     }))
   }
   if (mode === 'command') {
-    return buildSlashCommands({ roster, sessionId, actions, query }).map(cmd => ({
+    return buildSlashCommands({ roster, sessionId, actions, query, agentCommands }).map(cmd => ({
       key: cmd.key,
-      kind: 'command',
+      kind: cmd.insertText === undefined ? 'command' : 'insert',
       icon: cmd.icon,
       title: cmd.label,
       code: cmd.name,
       subtitle: cmd.description,
       run: cmd.run,
+      insertText: cmd.insertText,
     }))
   }
   return []

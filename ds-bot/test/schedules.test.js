@@ -126,6 +126,28 @@ function setup(services = {}, team = TEAM, existingHome) {
   return { ctx, home, call, rt }
 }
 
+test('scheduled work stays in its selected Bot conversation and refuses archived targets', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.m1.conversations = [{ id: 'project', title: 'Project', sessionId: 'project-current', segments: [{ sessionId: 'project-old', endedAt: 1 }], createdAt: 1 }]
+  const schedule = hostSchedule()
+  const { ctx, home, call, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const result = await call('schedule-create', { target: 'm1', conversationId: 'project', title: 'Report', prompt: 'Project only', when: { kind: 'daily', time: '09:00' } })
+  assert.equal(result.ok, true, result.error?.message)
+  assert.equal([...schedule.tasks.values()][0].target.sessionId, 'project-current')
+  assert.equal(result.value.tasks[0].conversationId, 'project')
+  const check = sessionId => {
+    const exec = { name: 'schedule_edit', arguments: { id: result.value.tasks[0].id }, agent: { id: sessionId } }
+    return ctx.listeners.get('tools/pre-execute').reduceRight((next, gate) => () => gate(exec, next), async () => ({ kind: 'allow' }))()
+  }
+  assert.equal((await check('project-current')).kind, 'allow')
+  assert.equal((await check('m1')).kind, 'deny', 'the main conversation cannot edit a secondary conversation schedule')
+  rt.state.bots.m1.conversations[0].archived = true
+  const refused = await call('schedule-create', { target: 'm1', conversationId: 'project', title: 'Report', prompt: 'Project only', when: { kind: 'daily', time: '09:00' } })
+  assert.equal(refused.ok, false)
+  assert.match(refused.error.message, /archived/i)
+})
+
 test('without the schedule service the page says so and creating is refused', async (t) => {
   const { ctx, home, call } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })

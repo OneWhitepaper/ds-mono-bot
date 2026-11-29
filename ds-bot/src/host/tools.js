@@ -10,7 +10,7 @@ import { absoluteLinks } from './links.js'
 import { NAME_MAX } from './requests.js'
 import { roomRequest, roomNote, waitsOnMember } from './room-message.js'
 import { unquote } from './text.js'
-import { ownChatSessions, returnAddress, threadCurrentOfPart } from './threads.js'
+import { conversationOfPart, ownChatSessions, returnAddress, threadCurrentOfPart } from './threads.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { plainToolSchema } from './tool-schema.js'
 import { viewCardText } from './parts.js'
@@ -1131,7 +1131,7 @@ export function install(rt) {
     if (bot === undefined) return next()
     const taskEntry = rt.taskBySession?.(exec.agent.id)?.task
     const room = rt.roomOf(rt.groupOwners.get(exec.agent.id)?.roomId ?? taskEntry?.roomId)
-    const taskDir = taskEntry?.workDir !== undefined ? (taskEntry.workDir ?? undefined) : rt.workDirOf({ botId: bot.id, roomId: room?.id })
+    const taskDir = taskEntry?.workDir !== undefined ? (taskEntry.workDir ?? undefined) : rt.workDirOf({ botId: bot.id, roomId: room?.id, sessionId: exec.agent.id })
     const home = taskDir ?? rt.teamFolder()
     const target = await rt.folderAt(rt.sessionFolder(session), cd)
     if (target === undefined || !(await rt.isFolder(target)) || home === undefined || within(target, await rt.real(home))) return next()
@@ -1153,7 +1153,7 @@ export function install(rt) {
       if (bot.private === true && bot.workDir !== undefined && !within(target, await rt.real(bot.workDir))) {
         throw new Error(`${bot.name} is a private Bot and its background tasks must stay inside ${bot.workDir}.`)
       }
-      await rt.checkPrivacyChange(bot, { moving: true, workDir })
+      if (bot.private !== true) await rt.checkPrivacyChange(bot, { moving: true, workDir })
       await rt.approveFolder(exec, { path: workDir, sessions: [exec.agent.id], who: { en: `${bot.name}'s background task`, zh: `${bot.name} 的后台任务` } })
       const result = await next()
       if (result?.isError !== true) {
@@ -1170,6 +1170,21 @@ export function install(rt) {
       const result = await next()
       if (result?.isError !== true) {
         ;(room.memberDirs ??= {})[bot.id] = workDir ?? null
+        await rt.save()
+      }
+      return result
+    }
+    const conversation = conversationOfPart(bot, exec.agent.id)
+    if (conversation) {
+      if (conversation.archived) throw new Error('Restore this conversation before changing its working folder')
+      if (bot.private === true) {
+        if (!bot.workDir || !within(target, await rt.real(bot.workDir))) throw new Error(`${bot.name} is a private Bot and its conversations must stay inside ${bot.workDir}.`)
+      } else await rt.checkPrivacyChange(bot, { moving: true, workDir })
+      await rt.approveFolder(exec, { path: workDir, sessions: [exec.agent.id], who: { en: conversation.title, zh: conversation.title } })
+      const result = await next()
+      if (result?.isError !== true) {
+        conversation.workDir = workDir ?? null
+        conversation.updatedAt = Date.now()
         await rt.save()
       }
       return result
@@ -2221,12 +2236,12 @@ export function install(rt) {
   }
   ctx.on('tools/change', () => reapplyToolMasks())
   // A new Bot, part, or group Session gets its Agent before ds-bot records it, so the
-  // recording path resolves it again once the session is known as a Bot's; meanwhile
-  // the guard refuses the question and delegation tools in any Bot Session, and a
-  // goal made there is blocked.
+  // recording path resolves it again once the session is known as a Bot's. The guard
+  // also covers explicit calls when a preset registers one of the hidden tools.
   ctx.tools.guard((exec) => {
     if (!rt.isBotSession(exec.agent?.id)) return undefined
     if (exec.name === BLOCKING_QUESTION_TOOL) return `Bots cannot use ${BLOCKING_QUESTION_TOOL}. Ask with ask_user in your own chat, or ask in your reply.`
+    if (GOAL_TOOLS.includes(exec.name)) return GOAL_REFUSAL
     const botId = rt.selfOf(exec.agent?.id)
     if (botId && rt.isPluginToolBlockedForBot?.(botId, exec.name)) {
       return `Tool "${exec.name}" is disabled for this Bot by the current plugin configuration.`

@@ -17,7 +17,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 // fixtures retain refs across commits and run their layout effects after each render.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS } from './src/client/styles.js'\nexport { SIDEBAR_CSS, TeamSidebar, PluginsButton } from './src/client/sidebar.js'\nexport { dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } from './src/client/frame-watch.js'",
+    contents: "export { SHELL_CSS } from './src/client/styles.js'\nexport { SIDEBAR_CSS, TeamSidebar } from './src/client/sidebar.js'\nexport { dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } from './src/client/frame-watch.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -60,7 +60,7 @@ const sandbox = {
   window: viewport,
 }
 runInNewContext(outputFiles[0].text, sandbox)
-const { SHELL_CSS, SIDEBAR_CSS, TeamSidebar, PluginsButton, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } = module.exports
+const { SHELL_CSS, SIDEBAR_CSS, TeamSidebar, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } = module.exports
 
 function navigationSidebar(wide, { leftDrawer = false } = {}) {
   const calls = []
@@ -241,19 +241,40 @@ test('a sidebar row shows its name on hover when the name is hidden or cut', () 
     }
     walk(TeamSidebar({
       useSidebarPref: pick => pick(pref),
-      actions: Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
+      actions: Object.fromEntries(['openSession', 'openConversation', 'newBotConversation', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
       useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
       useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
       useSessionStatus: pick => pick(new Map()), useSessionRetainInfo: () => null,
       useActivity: pick => pick({}), useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
     }))
-    return Object.fromEntries(rows.map(row => [row.type.name, row.type(row.props)]))
+    const rendered = Object.fromEntries(rows.map((row) => {
+      const tree = row.type(row.props)
+      const find = (node, className) => {
+        if (Array.isArray(node)) return node.map(child => find(child, className)).find(Boolean)
+        if (!node || typeof node !== 'object') return undefined
+        if (node.props?.className === className) return node
+        return find(node.props?.children, className)
+      }
+      const button = find(tree, 'bt-row')
+      return [row.type.name, button]
+    }))
+    const botRow = rows.find(row => row.type.name === 'BotRow')
+    rendered.BotRowTree = botRow ? botRow.type(botRow.props) : undefined
+    return rendered
   }
   const rail = rowsOf('rail')
   assert.equal(rail.BotRow.props.title, 'Writer')
   assert.equal(rail.RoomRow.props.title, 'Launch plan for the spring release')
   const wide = rowsOf('open')
   assert.equal(wide.RoomRow.props.title, undefined)
+  const botLine = wide.BotRowTree.props.children[0]
+  assert.equal(botLine.props.className, 'bt-bot-row-line')
+  assert.deepEqual(botLine.props.children.map(node => node?.props?.className), ['bt-row', 'bt-bot-row-actions'])
+  assert.deepEqual(botLine.props.children[1].props.children.map(node => node?.props?.className), ['bt-bot-row-toggle', 'bt-icon-btn'])
+  const conversations = wide.BotRowTree.props.children[1]
+  assert.equal(conversations.type.name, 'BotConversations')
+  assert.equal(conversations.props.showHeading, false)
+  assert.equal(conversations.props.expanded, true)
   // jsdom lays nothing out, so the name's widths are set by hand.
   const { document } = new JSDOM('<button title="stale"><span class="bt-row-title">Launch plan for the spring release</span></button>').window
   const button = document.querySelector('button')
@@ -628,21 +649,32 @@ test('the rail spaces its icons on the open column\'s rhythm', () => {
   assert.match(bodyOf('.bt-rail'), /(^|;)gap:6px/)
 })
 
-// The Plugins shortcut calls DSH's plugin page; a host without that navigation
-// face has no page to open, so the button stays out of the foot entirely.
-test('the Plugins shortcut stays out where the host has no plugin navigation', () => {
-  assert.equal(PluginsButton({ actions: {} }), null)
-  assert.equal(PluginsButton({ actions: { hasPlugins: () => false, openPlugins: () => { throw new Error('must not open') } } }), null)
-})
-
-test('the Plugins shortcut opens the plugin manager and names itself', () => {
+for (const pref of ['open', 'rail']) test(`the ${pref} Bot footer keeps Agent navigation beside the gear without opening a menu`, () => {
+  viewport.innerWidth = 1280
   const calls = []
-  const button = PluginsButton({ actions: { hasPlugins: () => true, openPlugins: () => calls.push('open') } })
-  assert.equal(button.type, 'button')
-  assert.equal(button.props['aria-label'], 'Plugins')
-  assert.equal(button.props.title, 'Plugins')
+  const actions = { setSurface: mode => calls.push(mode), hasPlugins: () => true, openPlugins: () => { throw new Error('plugins belongs in the gear menu') } }
+  const tree = TeamSidebar({
+    wide: false, actions,
+    useRoster: pick => pick({ bots: [], rooms: [], agents: [], byId: {}, ready: true }),
+    useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
+    useSidebarPref: pick => pick(pref),
+  })
+  const find = (node, match) => {
+    if (Array.isArray(node)) return node.map(child => find(child, match)).find(Boolean)
+    if (!node || typeof node !== 'object') return undefined
+    return match(node) ? node : find(node.props?.children, match)
+  }
+  const footer = find(tree, node => node.props?.className?.split(' ').includes('bt-leftcol-foot'))
+  assert.ok(footer)
+  assert.ok(find(footer, node => node.type?.name === 'AccountLauncher'))
+  const entry = find(footer, node => node.type?.name === 'AgentReturn')
+  assert.ok(entry, 'mode navigation must be visible before the gear menu opens')
+  const button = entry.type(entry.props)
+  assert.equal(button.props['aria-label'], 'Back to MoMo agent')
   button.props.onClick()
-  assert.deepEqual(calls, ['open'])
+  assert.deepEqual(calls, ['agent'])
+  assert.equal(find(footer, node => node.type?.name === 'PluginsButton'), undefined)
 })
 
 // The foot of the team column is the sidebar's own `.bt-leftcol-foot`, not the

@@ -168,7 +168,11 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow }) {
       uniq(im.map(conn => t(platformOf(conn.platform).name))).slice(0, 2).map(name => h(Chip, { key: `im:${name}` }, name)),
       apps.slice(0, 2).map(app => h(Chip, { key: app.id }, app.name)),
       mail.length > 0 ? h(Chip, null, t('Mailbox')) : null),
-    h(Tile, { icon: icons.capabilities, title: t('Tools'), onOpen: () => actions.openSettings('computer'), value: capabilities.length, unit: t('capabilities') },
+    h(Tile, { icon: icons.capabilities, title: t('Skills & MCP'), onOpen: () => actions.openSettings('capabilities'), value: capabilities.length, unit: t('Shared capabilities') },
+      h(Chip, null, t('Skills')),
+      h(Chip, null, t('MCP servers')),
+      h(Chip, null, t('Packs'))),
+    h(Tile, { icon: icons.computer, title: t('Tools'), onOpen: () => actions.openSettings('computer'), value: secrets.length, unit: t('Secrets') },
       roster.browser ? h(Chip, null, t('Browser')) : null,
       roster.computer?.enabled ? h(Chip, null, t('Computer use')) : null,
       (roster.plugins?.installedCount ?? 0) > 0

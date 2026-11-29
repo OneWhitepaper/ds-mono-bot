@@ -3,6 +3,7 @@
 - 日期：2026-10-26 建立，2026-11-22 按现行代码整理
 - 相关：[桌面应用](2026-10-16-desktop-app.md) · [桌面端安装与上手流程](2026-10-26-windows-onboarding.md) · [启动页文案](2026-10-29-start-copy.md)
 - 代码：`app/src/start/`（`start.html`、`start.css`、`start.js`、`whale.js`、`text.mjs`）、`app/src/start-window.mjs`、`app/src/start-frame.mjs`、`app/scripts/start-assets.mjs`
+- MoMo 品牌更新：加载与失败页已统一改用完整分层毛绒猫，支持眨眼和独立摆尾；原有阶段、重试与窗口交接规则保留，见 [MoMo 品牌设计](2026-11-26-momo-brand.md)。下文「鲸鱼」及代码中的对应名称指继承的启动动画流程。
 
 ## 为什么
 

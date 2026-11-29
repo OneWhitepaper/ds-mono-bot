@@ -107,6 +107,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
 
     return {
       ownWindow: true,
+      sharedPlugins: true,
       sections,
       items,
       renderFactorySlot(name, { id, ...props } = {}) {

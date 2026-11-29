@@ -37,7 +37,7 @@ test('every file the page loads is relative and inside src/start', () => {
     assert.ok(existsSync(new URL(url, dir)), `${from} loads ${url}, which is missing`)
   }
   const loads = [...html.matchAll(/\s(?:src|href)="([^"#][^"]*)"/gu)].map(match => match[1])
-  assert.deepEqual(loads, ['start.css', 'start.js'])
+  assert.deepEqual(loads, ['start.css', 'start.js', 'momo-cat-tail.webp', 'momo-cat-body.webp', 'momo-cat-eye-0.webp', 'momo-cat-eye-0.webp', 'momo-cat-eye-1.webp', 'momo-cat-eye-1.webp'])
   assert.match(html, /<script type="module" src="start.js"><\/script>/u)
   for (const url of loads) inside('start.html', url)
   for (const [name, text] of Object.entries(code)) {
@@ -281,10 +281,13 @@ test('the whale and the hint row have only the lines for when the user is needed
 // whole sentences.
 test('each layer ends its lines as its rule says', () => {
   const BARE = new Set(['voice', 'say', 'hint', 'btn', 'foot', 'status', 'picker'])
-  // Not sentences: picker titles, progress lines and labels.
+  const PICKER_TITLES = new Set([
+    'dialog.pickRoot', 'dialog.pickMove', 'dialog.pickCookies', 'dialog.pickPluginArchive', 'dialog.pickPluginFolder', 'dialog.pickWorkspace',
+    'dialog.saveAs', 'dialog.saveLog',
+  ])
   const NOT_SENTENCES = new Set([
-    'card.update.slow', 'card.update.downloading', 'dialog.pickRoot', 'dialog.pickMove', 'dialog.pickCookies', 'dialog.saveAs', 'dialog.saveLog',
-    'card.import.line', 'card.import.model', 'card.import.optRegen', 'card.import.optSkipWork',
+    ...PICKER_TITLES, 'card.update.slow', 'card.update.downloading', 'card.import.line', 'card.import.model',
+    'card.import.optRegen', 'card.import.optSkipWork',
   ])
   for (const key of Object.keys(TEXT.zh)) {
     const zh = TEXT.zh[key]
@@ -302,7 +305,7 @@ test('each layer ends its lines as its rule says', () => {
       assert.match(zh, ends[0], `${key}: zh is not a whole sentence`)
       assert.match(en, ends[1], `${key}: en is not a whole sentence`)
     }
-    if (['dialog.pickRoot', 'dialog.pickMove', 'dialog.pickCookies', 'dialog.saveAs', 'dialog.saveLog'].includes(key)) {
+    if (PICKER_TITLES.has(key)) {
       assert.doesNotMatch(zh, /。$/u, `${key}: a picker title ends with a full stop`)
       assert.doesNotMatch(en, /\.$/u, `${key}: a picker title ends with a full stop`)
     }

@@ -1,6 +1,11 @@
 // Spanish (es) localization for MoMo bot client and DSH settings namespaces.
 
 export const ES = {
+  'MoMo default workspace': 'Espacio de trabajo predeterminado de MoMo',
+  'Bot extensions': 'Extensiones de Bot',
+  'Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.': 'MoMo bot y MoMo agent comparten los plugins instalados. Las herramientas disponibles dependen del plugin y de la sesión.',
+  'Browser backends and per-Bot switches apply to the Bot team.': 'Los motores de navegador y los controles por Bot se aplican al equipo de Bots.',
+  'Applies to MoMo agent sessions.': 'Se aplica a las sesiones de MoMo agent.',
   "Telemetry is disabled in MoMo bot.": "MoMo bot no envía estadísticas de uso, informes de errores ni registros de sesión.",
   "Model providers and connectors still receive the requests you choose to send.": "Los proveedores de modelos y los conectores reciben las solicitudes que eliges enviar.",
   "MoMo": "MoMo",
@@ -357,6 +362,7 @@ export const ES = {
   'Bot mode': 'Modo Bot',
   'Switch': 'Cambiar',
   'Back to MoMo bot': 'Volver a MoMo bot',
+  'Back to MoMo agent': 'Volver a MoMo agent',
   '{model} is not available anymore. Pick another model for me.': '{model} ya no está disponible. Elige otro modelo para mí.',
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": 'Hola, soy {name}. Aún no tengo un modelo. ¿Cómo quieres configurarlo?',
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": 'Hola, soy {name}. Elige primero un modelo para mí. Podrás cambiarlo después en mis detalles.',
@@ -807,6 +813,7 @@ export const ES = {
   'Manage models': 'Gestionar modelos',
 
   // Shapes
+  'MoMo cat': 'Gatito MoMo',
   Whale: 'Ballena', Star: 'Estrella', Moon: 'Luna', Wave: 'Onda', Squircle: 'Cuadrículo', Bull: 'Toro', Blossom: 'Flor',
   Dolphin: 'Delfín', Octopus: 'Pulpo', Turtle: 'Tortuga', Crab: 'Cangrejo', Pufferfish: 'Pez globo', Jellyfish: 'Medusa',
   Starfish: 'Estrella de mar', Seahorse: 'Caballito de mar',

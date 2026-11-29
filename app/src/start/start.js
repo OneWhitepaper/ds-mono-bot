@@ -134,9 +134,6 @@ function hintWant() {
   if (s.view !== 'boot' && s.view !== 'moving') return ['', {}]
   return [s.hint && bootMs() < 10000 ? 'hint.space' : '', { ...s.hint }]
 }
-let shimmerReady = false
-if (!first) setTimeout(() => { shimmerReady = true; if (s) shimmer() }, resume ? 0 : 1000)
-const shimmer = () => root.toggleAttribute('data-shimmer', root.dataset.effects !== 'reduced' && root.dataset.effects !== 'off' && shimmerReady && (s.view === 'boot' || s.view === 'moving'))
 // The main process's boot clock: ms at the wall time `at`, paused while a card waits on the user.
 const bootMs = () => { const c = s?.clock; if (!c) return 0; return c.running ? c.ms + Math.max(0, Date.now() - c.at) : c.ms }
 let tick = 0
@@ -501,7 +498,6 @@ function apply(next) {
   if (next.frame === 'system') root.dataset.frame = 'system'
   else delete root.dataset.frame
   root.dataset.view = next.view
-  shimmer()
   placeUI(next.place)
   const name = blockFor(next)
   // The import card comes once the data folder's arc has filled (start-window §6).

@@ -8,6 +8,10 @@ node_modules/
 /app/dist-next/
 /app/build/runtime/
 /app/build/runtime-cache/
+/app/build/momo-computer-use/
+/app/.build/
+/app/native/momo-computer-use/.build/
+/.build/
 
 # A DeepSeek Harness checkout for the tests and the test bench.
 /deepseek-harness/

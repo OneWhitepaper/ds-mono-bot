@@ -6,6 +6,7 @@
 //   stream    the reply a Bot is writing: a start, its text as it comes, an end
 //   notice    something a client that is not looking should hear about (mobile.js)
 //   room      a group chat changed: ask for `room-chat` again
+//   title     a current Bot or Agent Session's accepted Harness title changed
 // `hello` carries the team's revision and, for the mobile API, its version and the
 // latest notice, so a client that reconnects knows what it missed.
 import { ROUTE } from './constants.js'
@@ -113,6 +114,17 @@ export function install(rt) {
     if (!listening()) return
     if (rt.taskOwners?.has(session.id)) return
     const botId = rt.chatOwners.get(session.id)
+    if (event.type === 'session/title') {
+      if (botId === undefined && rt.agentOf?.(session.id) === undefined) return
+      const title = event.data?.title
+      if (typeof title !== 'string' || title.trim() === '') return
+      publish('title', {
+        sessionId: session.id, title,
+        ...(event.data.source === undefined ? {} : { source: event.data.source }),
+        ...(Number.isInteger(event.seq) ? { seq: event.seq } : {}),
+      })
+      return
+    }
     if (botId === undefined) return
     for (const item of rt.displayItems(session.id, [event])) publish('message', { botId, sessionId: session.id, item })
     if (event.type === 'tool/call') live()

@@ -3,22 +3,100 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Arch } from 'electron-builder'
-import { archProblem, beforePack, officeRuntimeRequest } from '../scripts/before-pack.mjs'
+import { archProblem, beforePack as runBeforePack, officeRuntimeRequest } from '../scripts/before-pack.mjs'
 import { runtimeTarget } from '../scripts/prepare-runtime.mjs'
+
+function beforePack(context, prepare, exists, options) {
+  return runBeforePack(context, prepare, exists, { checkPlugin: async () => {}, ...options })
+}
 
 test('a build for the architecture of this Node goes on', async () => {
   assert.equal(archProblem({ target: 'arm64', platform: 'darwin', host: 'arm64' }), undefined)
   assert.equal(archProblem({ target: 'x64', platform: 'win32', host: 'x64' }), undefined)
   const asked = []
   const packager = { projectDir: 'app-dir', appInfo: { version: '0.0.0' } }
-  await beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async (request) => { asked.push(request) }, () => true)
+  const helpers = []
+  await beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async (request) => { asked.push(request) }, () => true, {
+    buildHelper: async request => { helpers.push(request); return { bundle: 'MoMo Computer Use.app' } },
+    notarizeHelper: async () => {},
+    env: { MOMO_SKIP_NOTARIZATION: '1' },
+  })
   assert.equal(asked.length, 1)
   assert.equal(asked[0].target, runtimeTarget(process.platform, process.arch))
   assert.equal(asked[0].output, join('app-dir', 'build', 'runtime'))
+  assert.deepEqual(helpers, process.platform === 'darwin' ? [{ platform: 'darwin', arch: process.arch, version: '0.0.0' }] : [])
   await assert.rejects(
     beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async () => {}, () => false),
     /ui\/dist\/index\.html.*missing/,
   )
+})
+
+test('the mac package builds its own helper at the package version', async () => {
+  const calls = []
+  const packager = { projectDir: 'app-dir', appInfo: { version: '9.9.9' } }
+  await beforePack(
+    { arch: Arch[process.arch], electronPlatformName: 'darwin', packager },
+    async request => { calls.push(['runtime', request.version]) },
+    () => true,
+    {
+      buildHelper: async request => { calls.push(['helper', request]); return { bundle: '/MoMo Computer Use.app' } },
+      notarizeHelper: async (...args) => { calls.push(['notarize', ...args]) },
+      env: { MOMO_NOTARY_PROFILE: 'momo-test' },
+    },
+  )
+  assert.deepEqual(calls, [
+    ['helper', { platform: 'darwin', arch: process.arch, version: '9.9.9' }],
+    ['notarize', '/MoMo Computer Use.app', { profile: 'momo-test' }],
+    ['runtime', '9.9.9'],
+  ])
+})
+
+test('a helper build failure prevents a mac package', async () => {
+  await assert.rejects(beforePack(
+    { arch: Arch[process.arch], electronPlatformName: 'darwin', packager: { projectDir: 'app-dir', appInfo: { version: '1.0.0' } } },
+    async () => {},
+    () => true,
+    { buildHelper: async () => { throw new Error('The MoMo helper could not be signed') }, env: { MOMO_SKIP_NOTARIZATION: '1' } },
+  ), /MoMo helper could not be signed/u)
+})
+
+test('other platforms do not build a mac helper', async () => {
+  let helpers = 0
+  await beforePack(
+    { arch: Arch[process.arch], electronPlatformName: 'linux', packager: { projectDir: 'app-dir', appInfo: { version: '1.0.0' } } },
+    async () => {},
+    () => true,
+    { buildHelper: async () => { helpers++ }, env: {} },
+  )
+  assert.equal(helpers, 0)
+})
+
+test('a failed helper notarization prevents distribution', async () => {
+  await assert.rejects(beforePack(
+    { arch: Arch[process.arch], electronPlatformName: 'darwin', packager: { projectDir: 'app-dir', appInfo: { version: '1.0.0' } } },
+    async () => {},
+    () => true,
+    {
+      buildHelper: async () => ({ bundle: '/MoMo Computer Use.app' }),
+      notarizeHelper: async () => { throw new Error('Apple notarization is not configured') },
+      env: { MOMO_NOTARY_PROFILE: 'momo-test' },
+    },
+  ), /Apple notarization is not configured/u)
+})
+
+test('an explicit local build opt-out skips helper notarization', async () => {
+  let notarizations = 0
+  await beforePack(
+    { arch: Arch[process.arch], electronPlatformName: 'darwin', packager: { projectDir: 'app-dir', appInfo: { version: '1.0.0' } } },
+    async () => {},
+    () => true,
+    {
+      buildHelper: async () => ({ bundle: '/MoMo Computer Use.app' }),
+      notarizeHelper: async () => { notarizations++ },
+      env: { MOMO_SKIP_NOTARIZATION: '1' },
+    },
+  )
+  assert.equal(notarizations, 0)
 })
 
 test('a build for another architecture stops and says where to build it', async () => {
@@ -50,4 +128,21 @@ test('the Office payload goes next to the asar for a platform the lock pins', ()
   assert.equal(request.output, join('app-dir', 'build', 'runtime'))
   assert.throws(() => officeRuntimeRequest({ arch: Arch.arm64, electronPlatformName: 'win32', packager: { projectDir: 'app-dir' } }), /No Office runtime payload for win32 arm64/)
   assert.match(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'), /from: build\/runtime\/primary-runtime\r?\n\s+to: primary-runtime/u)
+})
+
+
+test('a stale plugin stops before helper signing or runtime preparation', async () => {
+  let work = 0
+  await assert.rejects(runBeforePack(
+    { arch: Arch[process.arch], electronPlatformName: 'darwin', packager: { projectDir: 'app-dir', appInfo: { version: '1.0.0' } } },
+    async () => { work++ },
+    () => true,
+    {
+      checkPlugin: async path => { assert.equal(path, 'app-dir'); throw new Error('The installed ds-bot dependency is stale') },
+      buildHelper: async () => { work++; return { bundle: '/MoMo Computer Use.app' } },
+      notarizeHelper: async () => { work++ },
+      env: { MOMO_NOTARY_PROFILE: 'momo-test' },
+    },
+  ), /ds-bot dependency is stale/u)
+  assert.equal(work, 0)
 })

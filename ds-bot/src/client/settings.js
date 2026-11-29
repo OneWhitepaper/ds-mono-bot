@@ -15,7 +15,7 @@ import { ConnectorsPage } from './connectors-page.js'
 import { PhonePage } from './phone-page.js'
 import { ApiPage } from './api-page.js'
 import { ImPage } from './im-page.js'
-import { CapabilitiesPage } from './capability-settings.js'
+import { CapabilityCenter } from './capability-center.js'
 import { DeepSeekServicesPage } from './services-settings.js'
 import { BrowserPage } from './browser-settings.js'
 import { PluginsPage } from './plugins-page.js'
@@ -69,10 +69,17 @@ const NAV_GROUPS = [
     section: 'main',
   },
   {
+    id: 'capabilities',
+    label: 'Skills & MCP',
+    icon: 'capabilities',
+    pages: [['capabilities', 'Skills & MCP']],
+    section: 'main',
+  },
+  {
     id: 'tools',
     label: 'Tools',
     icon: 'capabilities',
-    pages: [['computer', 'Computer use'], ['browser', 'Browser'], ['capabilities', 'Capabilities'], ['secrets', 'Secrets']],
+    pages: [['computer', 'Computer use'], ['browser', 'Browser'], ['secrets', 'Secrets']],
     section: 'main',
   },
   { id: 'plugins', label: 'Plugins', icon: 'plugins', pages: [['plugins', 'Plugins']], section: 'main' },
@@ -368,7 +375,7 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
-export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
+export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh, navigationKey }) {
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [advancedToken, setAdvancedToken] = useState(0)
@@ -424,6 +431,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // Each explicit trip to a page counts, so going again to the part already routed (or to
   // the first part of the open domain) still scrolls to it.
   const [jump, setJump] = useState(0)
+  const pluginsNavigation = useMemo(() => [navigationKey, jump], [navigationKey, jump])
   const go = useCallback((nextPage, nextId) => {
     setJump(count => count + 1)
     if (nextId === undefined) actions.openSettings(nextPage)
@@ -459,6 +467,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const [rawSectionId, rawSubTarget] = typeof id === 'string' && (page === 'dsh' || page === 'plugins') ? id.split(':', 2) : [id, undefined]
   const legacyEnginePlugins = page === 'dsh' && rawSectionId === 'plugins' && hasSection(dsh, 'plugins')
   const resolvedPage = legacyEnginePlugins ? 'plugins' : (GROUP_ALIASES[page] ?? (page === 'models' && !hasProviders ? 'bot-models' : page))
+  const sharedPlugins = dsh?.sharedPlugins === true && hasSection(dsh, 'plugins')
   const [sectionId, subTarget] = legacyEnginePlugins || (resolvedPage === 'plugins' && rawSectionId === 'dsh')
     ? ['plugins', rawSubTarget]
     : [rawSectionId, rawSubTarget]
@@ -466,8 +475,12 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const section = resolvedPage === 'dsh' ? extra.find(row => row.id === sectionId) : undefined
   // DSH's Models page, one level into Models.
   const advanced = resolvedPage === 'models' && id === 'advanced' && hasSection(dsh, 'models')
-  // DSH's Plugins page (e.g. Web Search API, Automation tasks & engine plugin switches), one level into Plugins.
-  const enginePlugins = (legacyEnginePlugins || (resolvedPage === 'plugins' && rawSectionId === 'dsh')) && hasSection(dsh, 'plugins')
+  // Desktop owns a shared plugin hub; other DSH hosts retain their nested engine page.
+  const enginePlugins = (legacyEnginePlugins || (resolvedPage === 'plugins' && (sharedPlugins || rawSectionId === 'dsh'))) && hasSection(dsh, 'plugins')
+  const nestedEnginePlugins = enginePlugins && !sharedPlugins
+  const pluginTarget = sharedPlugins && !legacyEnginePlugins && rawSectionId !== 'dsh'
+    ? (id === 'browser' ? 'bot-browser' : id ?? undefined)
+    : subTarget
   const validPage = groups.some(group => group.pages.some(([key]) => key === resolvedPage))
   const shown = section ? 'dsh' : validPage ? resolvedPage : 'overview'
   // A Bot or group deleted while its form is open leaves its page on the list.
@@ -476,11 +489,11 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
   const activeGroup = section ? null : groups.find(group => group.pages.some(([key]) => key === shown)) ?? groups[0]
   const usageFocus = shown === 'usage' && id ? id : null
-  const depth = bot || creatingBot || room || advanced || enginePlugins ? 1 : 0
+  const depth = bot || creatingBot || room || advanced || nestedEnginePlugins ? 1 : 0
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : advanced ? t('Advanced settings') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const label = section ? section.label : creatingBot ? t('New Bot') : advanced ? t('Advanced settings') : nestedEnginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
-  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : advanced ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
+  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : advanced ? t('Back to models') : nestedEnginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
   const navKey = section ? `dsh:${section.id}` : activeGroup.id
   const nav = useGlide(navKey, { axis: 'y' })
@@ -520,7 +533,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // its own entrance and its data across its own levels, so they share one page.
   const pageKey = parts
     ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? (advanced ? 'advanced' : enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? (advanced ? 'advanced' : enginePlugins ? 'dsh' : ['schedules', 'capabilities'].includes(shown) ? (id ?? '') : '')}`
   // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
   const anchored = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
@@ -684,7 +697,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       case 'api': return h(ApiPage, { roster, actions, Section: SetSection, Row: SetRow })
       case 'computer': return h(ComputerPage, { roster, actions, run, Section: SetSection, Row: SetRow, Switch })
       case 'browser': return h(BrowserPage, { roster, actions, run, Section: SetSection, Row: SetRow })
-      case 'capabilities': return h(CapabilitiesPage, { roster, actions, run })
+      case 'capabilities': return h(CapabilityCenter, { roster, actions, run, sessionId: id ?? null })
       case 'secrets': return h(SecretsPage, { roster, actions, run, Section: SetSection })
       case 'privacy': return h(PrivacyPage, { actions, run, Section: SetSection, Row: SetRow })
       case 'feedback': return h(FeedbackPage, { actions, run, Section: SetSection, Row: SetRow })
@@ -738,7 +751,10 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         shown === 'general' ? h(GeneralPage, { roster, actions, run, dsh, openAdvanced: advancedToken }) : null,
         shown === 'appearance' ? h(AppearancePage, { roster, actions, run, Section: SetSection, Row: SetRow, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh) }) : null,
         shown === 'plugins' && !enginePlugins ? h(PluginsPage, { roster, actions, Section: SetSection, Row: SetRow, initialFilter: id === 'browser' ? 'browser' : null, openEnginePlugins: hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh') : null }) : null,
-        enginePlugins ? h('div', { className: 'bt-dsh-section' }, dsh.renderFactorySlot('settings.section.view', { id: 'plugins', close, subTarget })) : null,
+        enginePlugins ? h('div', { className: 'bt-dsh-section' }, dsh.renderFactorySlot('settings.section.view', {
+          id: 'plugins', close, subTarget: pluginTarget, navigationKey: pluginsNavigation,
+          ...(sharedPlugins ? { shared: true, renderBotPlugins: ({ initialFilter } = {}) => h(PluginsPage, { key: initialFilter ?? 'all', roster, actions, Section: SetSection, Row: SetRow, initialFilter }) } : {}),
+        })) : null,
         advanced ? h('div', { className: 'bt-dsh-section' }, dsh.renderFactorySlot('settings.section.view', { id: 'models', close })) : null,
         section ? h('div', { className: 'bt-dsh-section' }, dsh.renderFactorySlot('settings.section.view', { id: section.id, close, subTarget })) : null,
         creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,

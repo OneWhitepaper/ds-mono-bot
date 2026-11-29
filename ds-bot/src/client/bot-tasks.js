@@ -8,6 +8,7 @@ import { SPRING_TAP, spring, useMorph } from './motion.js'
 import { sendsOnEnter } from './enter-key.js'
 import { relativeShort } from './text.js'
 import { hostText, mdLabels, t } from './i18n.js'
+import { conversationTasks } from './sources.js'
 
 // -------------------------------------------------------------------------
 // Background tasks UI (#783):
@@ -33,7 +34,7 @@ const taskSort = (a, b) => {
 // Background tasks scoped to one conversation:
 // - Bot DM: `bot.tasks` without a `roomId`
 // - Group chat: all members' tasks whose `roomId === room.id`
-export function tasksForChat({ bot, room, roster }) {
+export function tasksForChat({ bot, room, roster, conversationId }) {
   if (room !== undefined) {
     const out = []
     for (const memberId of room.members ?? []) {
@@ -46,8 +47,7 @@ export function tasksForChat({ bot, room, roster }) {
     return out.sort(taskSort)
   }
   if (bot !== undefined) {
-    return (bot.tasks ?? [])
-      .filter(task => task && !task.roomId)
+    return conversationTasks(bot, conversationId)
       .map(task => ({ ...task, bot, botId: bot.id }))
       .sort(taskSort)
   }

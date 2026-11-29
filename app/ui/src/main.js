@@ -36,23 +36,29 @@ import { RETURN_CSS, SIDEBAR_CSS } from '../../../ds-bot/src/client/sidebar.js'
 import { CONVERSATION_CSS, SHELL_CSS, installStyles } from '../../../ds-bot/src/client/styles.js'
 import { TASK_CSS } from '../../../ds-bot/src/client/task-board.js'
 import { ANNOTATION_CSS } from '../../../ds-bot/src/client/text-annotation.js'
+import { registerTheme } from '../../../ds-bot/src/client/themes.js'
 import { TURN_ERROR_CSS } from '../../../ds-bot/src/client/turn-error.js'
 import { USAGE_CSS } from '../../../ds-bot/src/client/usage-page.js'
 import { USER_MESSAGE_CSS } from '../../../ds-bot/src/client/user-message.js'
 import { WIDGET_CSS } from '../../../ds-bot/src/client/widget-cell.js'
+import { MOMO_DESKTOP_THEME, MOMO_DESKTOP_THEME_ID } from '../../src/desktop-theme.mjs'
 import { createLocale, setAppLocaleService } from './locale.js'
 import { App } from './app.js'
 import { registerBuiltinToolViews } from './builtin-tool-views.js'
+import { DesktopBrand } from './desktop-brand.js'
 import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime } from './plugin-runtime.js'
 import { slots } from './slots.js'
 import './app.css'
+import './agent-automations.css'
+import './agent-change-requests.css'
 
 const appLocale = createLocale(navigator.language)
 setAppLocaleService(appLocale)
 installLocale(appLocale)
 installMotionRest()
+registerTheme(MOMO_DESKTOP_THEME_ID, MOMO_DESKTOP_THEME)
 pluginRuntime.provide('slots', slots)
 pluginRuntime.use({ id: 'ds-bot.builtin-tool-views', name: 'Built-in tool views' }, () => registerBuiltinToolViews(slots))
 registerEngineSettingsPlugin(pluginRuntime)
@@ -75,4 +81,4 @@ for (const [tag, text] of [
 // Light or dark before the team arrives; then the team's choice (mode.js).
 paintMode(undefined)
 
-createRoot(document.getElementById('root')).render(h(App))
+createRoot(document.getElementById('root')).render(h(DesktopBrand, null, h(App)))

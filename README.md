@@ -52,7 +52,8 @@ The easiest way to set up other bots and group chats is to just talk to your Mai
 - **Models**: Providers · Local agents · Bot models · DeepSeek services
 - **Team**: Bots · Group chats · Scheduled tasks
 - **Connect**: Connectors · IM · Phone · API
-- **Tools**: Computer use · Browser · Capabilities · Secrets
+- **Skills & MCP**: Skills · MCP servers · Packs
+- **Tools**: Computer use · Browser · Secrets
 - **Usage** & **About MoMo bot** (includes **Feedback**)
 
 In the standalone desktop app, you can use your ChatGPT plan for bot models without an OpenAI API key. Under **Settings → Models → Providers**, open **OpenAI** (or select it under **Add a provider → Known provider**) and choose **Sign in with ChatGPT**. This requires OS-backed secure storage. See [Models](ds-bot/README.md#models) for how to enable plan usage and choose a model.
@@ -75,13 +76,13 @@ The same local gateway serves versioned `/v1/*` REST + SSE endpoints, Streamable
 
 ### Bot
 
-Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, MoMo bot condenses or moves to a fresh part automatically while earlier history stays readable and searchable. Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH installation profile.
+Each bot is a long-lived identity with a main conversation and any number of independent conversations. Expand a Bot in the sidebar to create, name, pin, mark unread, archive or restore a conversation; choose its working folder when creating it. Each conversation keeps its own history, drafts, running work and notes. When context fills up, MoMo bot condenses or moves that conversation to a fresh part automatically. Search conversations to find saved messages, including earlier parts, and read their original context. Bot memory and the saved profile (model, thinking level, instructions, default working folder and permission preset) belong to the Bot identity, separate from the host's DSH installation profile. Task results and scheduled work stay with the conversation that started them.
 
 Each bot can have its own working folder and permission preset — just tell the bot when you want to switch folders. A bot that looks after several projects can also get extra folders and work in all of them at once. Your foreground chat stays responsive while a bot works: slow shell commands move to background jobs automatically, and a bot can launch background tasks or hand an in-flight turn to the background when you send a new message. Track progress, answer approvals, send follow-ups or stop tasks from the header island, inspect task transcripts in the details **Tasks** tab, manage them on mobile, or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks, and can be organized into collapsible sidebar sections.
 
 ### MoMo agent
 
-In the desktop app, open **Settings → General → Mode → MoMo agent mode** to work in separate sessions. Select **New session** to start one, or **Back to MoMo bot** to return to the team. MoMo agent runs on DeepSeek Harness; existing Agent sessions and workspace choices carry over under the new name.
+In the desktop app, open **Settings → General → Mode → MoMo agent mode** to work in separate sessions. Select **New session** to start one, or **Back to MoMo bot** to return to the team. MoMo agent runs on DeepSeek Harness and groups sessions by workspace. In its sidebar, **Plugins** opens Engine settings and experimental features, **Automations** manages scheduled instructions and delivery history, and **More** opens plugin discovery or a Creator session. Agent chat supports `/goal` and `/plan`, session permissions, and local dictation after voice setup.
 
 ### Main bot
 
@@ -121,14 +122,17 @@ Enable **Settings → Tools → Computer use** to let bots operate desktop apps 
 
 All bots share your desktop, so only one bot can hold an app or the foreground pointer at a time. On Windows, Chrome/Electron apps often need **foreground** and elevated apps cannot be controlled; macOS requires macOS 14+ with Accessibility and Screen Recording permissions; Linux supports X11 (Wayland is limited).
 
+The macOS desktop app uses **MoMo Computer Use**, a separate cat-icon application with bundle ID `io.github.onewhitepaper.momocomputeruse`. It connects through DSH's public `installCua` provider API and `helperPath`, and runs from a verified copy outside the Electron app. Its socket accepts only a live Host process launched by the signed MoMo desktop; `npm start`, standalone Node clients and unrelated local processes fail closed. Grant macOS permissions manually to **MoMo Computer Use**. Its native implementation uses public macOS APIs: accessibility actions can work in the background, while coordinate mouse input requires the selected window in the foreground and may be refused. DSH Desktop/Web plugin installations retain their DSH provider. Distribution requires Developer ID signing and notarization; update permission continuity needs the same signing team and bundle identity and must be verified on signed releases. The arm64 0.3.10 desktop app and helper completed Apple notarization on November 29, 2026; permission-dependent live and upgrade validation remain pending. See [desktop packaging](app/README.md#macos-computer-use-helper).
+
 ### Connectors, capabilities and feature packs
 
 - **Settings → Connect → Connectors**: Connect GitHub, Gmail, QQ Mail, 163 and other mailboxes, and remote MCP servers (OAuth browser sign-in or static headers/keys), or import configs from Claude Desktop, Cursor and VS Code. Credentials stay in encrypted/protected secrets (`Settings → Tools → Secrets`), and outbound emails require confirmation by default.
-- **Settings → Tools → Capabilities**: Manage shared MCP servers, skills and packs for the team. Each bot can set an item to **Always** (loaded every turn), **Catalog** (listed in a compact index and loaded on demand via `use_pack` / `drop_pack`), or **Off**. Local commands added by a bot require your approval before they run.
+- **Settings → Skills & MCP**: Preview skills, manage MCP servers and assign shared skills and packs to Bots. Every item shows its source, owner and scope. Select a conversation, or use **Current capabilities** in either chat header, to inspect confirmed availability and unavailable reasons. Each Bot can set shared items to **Always**, **Catalog** (loaded on demand via `use_pack` / `drop_pack`), or **Off**. Local commands added by a Bot require approval. Native MCP configuration and explicit connection tests remain with the native manager; ordinary Agent sessions do not inherit Bot team assignments. Workspace and plugin skills are read-only; importing `SKILL.md` creates a shared editable copy after review.
+- **Install capabilities**: In either model Bot or MoMo agent chat, ask MoMo to install a specific GitHub skill link, MCP runner command/JSON/URL, or compatible DSH plugin package. The same installer is available in **Skills & MCP**. GitHub skills retain their complete resource folder and pinned commit; repositories with several skills require a selection. New skills and MCP servers can target the current Bot, the Agent's working folder, or all supported MoMo conversations. Chat cards show progress, credentials and any required script approval. Installation status distinguishes saved configuration, discovered skills and executable MCP tools. Existing shared-library and native MCP settings keep their own scope; DSH plugin packages have global effects. External CLI Bots and Python/uv environment setup are not managed by this installer.
 
 ### Web search & DeepSeek services
 
-- **Web search**: The `auto` provider uses the asking conversation's own model route and key (never borrowing another route's key), tries DeepSeek's official Search API on matching routes, and falls back to keyless search. To use DeepSeek's official Search and Fetch APIs across all models, turn on **Use the new Web Search API** under **Plugins → Web search**.
+- **Web search**: The `auto` provider uses the asking conversation's own model route and key (never borrowing another route's key), tries DeepSeek's official Search API on matching routes, and falls back to keyless search. To use DeepSeek's official Search and Fetch APIs, open **MoMo agent → Plugins → Web search and fetch** and choose `deepseek-search-api` for search and `deepseek-fetch-api` for fetching. Both use the profile's configured DeepSeek authentication.
 - **DeepSeek services** (**Settings → Models → DeepSeek services**): With a DeepSeek API key in **Settings → Models → Providers**, you can independently opt into document/image OCR (`read_document`), DeepSeek text-to-speech, and DeepSeek dictation for any model. Each switch is off by default and billed to your own API key.
 
 ### Office files

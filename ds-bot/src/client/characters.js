@@ -1,5 +1,6 @@
 import { INKS, GRADIENTS, isHex, inkFill } from './inks.js'
 import { lruGet, lruSet } from './lru.js'
+import { MOMO_CAT } from './momo-cat.js'
 
 // -------------------------------------------------------------------------
 // Characters: MoMo bot's own avatars, small 3D models seen from a
@@ -39,13 +40,13 @@ export const CHARACTERS = {
   gem: {body:'M57 9.3l2.9-.4 14.9 3.5 19.6 14.1 1 1.4 .6 1.6-.5 2.6-27.1 56.5-1.6 1.8-2.1 .7-15.9-3.4-42.9-30.7-1.3-1.6-.6-1.6 .5-2.6 12-25.2 1.1-1.5 1.5-1z',shade:'M75.7 14.6l.1-.4 .6 .2 16.9 12.3 1.1 .7 .5-.2 .5 .7 .6 2.6-.5 1.6-26.4 55.1-1.2 2.1-1.1 1.1-1.6 .6-2.1 0-14.3-3.3-42.8-30.7 1.5-.2 11.6 2.5 2.2-.7 2.8-2.6 11.9-24.9 .6-.8 38.2-14.2z',light:'M19.1 23.6l1.1-.4 .5 .5 11.7 2.2 1 .9-.2 .5-1.8 2.7-11.7 24.4-1.6 .6-13.3-2.8-.5-.5 12.1-25.4 1.2-1.7z',eyes:[[51.4,42.9,6.7,17.7,-10],[66.1,37.4,6.7,17.7,-10]]},
 }
 // The picker shows every character at once, five to a row. A Bot with no choice gets
-// one of the friendliest fifteen; the whale is left out so it stays the Main Bot's.
-export const PICKER_SHAPES = Object.keys(CHARACTERS)
+// one of the friendliest fifteen; the first Main Bot has its own stored MoMo look.
+export const PICKER_SHAPES = ['momo-cat', ...Object.keys(CHARACTERS)]
 export const PICKER_COLUMNS = 5
 export const DEFAULT_SHAPES = ['star', 'moon', 'dolphin', 'octopus', 'turtle', 'crab', 'puffer', 'jelly', 'starfish', 'seahorse', 'gumdrop', 'peanut', 'bunny', 'kitty', 'acorn']
 export const FALLBACK_SHAPE = 'gumdrop'
 // The team's first Main Bot, and the plugin's own mark in the sidebar.
-export const MAIN_LOOK = Object.freeze({ shape: 'whale', color: 'deepseek' })
+export const MAIN_LOOK = Object.freeze({ shape: 'momo-cat', color: 'violet' })
 // Character colors in picker order. Black, the gradients, and the dull gray and brown
 // are never defaults; the user must pick them.
 export const CHARACTER_COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray', 'aurora']
@@ -85,7 +86,7 @@ export function lookOf(bot) {
 
 // Registered shapes join the characters: `body(paint)` returns SVG markup in a
 // `size` box and `eyes` lists the two capsules.
-export const SHAPES = {}
+export const SHAPES = { 'momo-cat': MOMO_CAT }
 for (const [id, character] of Object.entries(CHARACTERS)) {
   const layers = [
     ...(character.paints ?? []).map(([d, fill, opacity]) => `<path d="${d}" fill="${fill}" fill-opacity="${opacity}"/>`),
@@ -98,6 +99,7 @@ export const shapeId = id => (hasShape(id) ? id : FALLBACK_SHAPE)
 export const shapeOf = id => SHAPES[shapeId(id)]
 // `flat` draws the silhouette alone, for masks and selection rings.
 export function bodyOf(def, paint, flat = false) {
+  if (!flat && def.artwork) return def.artwork
   if (def.path) return `<g fill-rule="evenodd"><path d="${def.path}" fill="${paint}"/>${flat ? '' : def.layers}</g>`
   try { return def.body(paint) } catch { return '' }
 }
@@ -122,6 +124,11 @@ export function characterMarkup(shape, color) {
   let markup = lruGet(markupCache, key)
   if (markup === undefined) {
     const def = shapeOf(shape)
+    if (def.artwork) {
+      markup = `<g class="bt-b">${def.artwork}</g>`
+      lruSet(markupCache, key, markup, MAX_MARKUP_CACHE)
+      return markup
+    }
     // The eyes sit in the mask, untransformed by their placement, so CSS blinks and
     // glances never replace where they sit.
     const eyes = `<g class="bt-gaze"><g class="bt-eyes" fill="#000">${def.eyes.map(eyeMarkup).join('')}${def.eyes.map(happyEyeMarkup).join('')}</g></g>`

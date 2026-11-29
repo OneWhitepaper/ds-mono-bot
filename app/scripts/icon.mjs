@@ -1,11 +1,7 @@
-// Renders the original MoMo mark into desktop and mobile assets. Writes assets/icon.svg,
-// assets/icon.png (1024 px), assets/icon.ico (Windows, 16 to 256 px) and the tray marks:
-// assets/tray.ico (Windows), assets/tray.png (Linux), assets/trayTemplate.png with its
-// @2x (macOS), and the per-size PNGs in assets/icons/, which electron-builder installs
-// into hicolor/<size>x<size>/apps/ for the Linux menu and taskbar.
-// Usage: npm run icon. It runs itself again inside Electron, which turns the SVG into PNGs.
+// Builds desktop icons from the supplied cat artwork and mobile icons from the shared mark.
+// Usage: npm run icon. It runs itself again inside Electron to render the PNGs.
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -15,6 +11,8 @@ import { mockKeychainArgs } from '../src/legacy.mjs'
 
 const here = fileURLToPath(import.meta.url)
 const assets = join(dirname(here), '..', 'assets')
+const catSource = join(dirname(here), 'assets', 'momo-cat-source.png')
+const uiCat = join(dirname(here), '..', 'src', 'start', 'momo-cat-ui.png')
 const ICO_SIZES = [16, 20, 24, 32, 36, 40, 48, 64, 72, 96, 128, 256]
 // The Linux hicolor set: 1024x1024 is not a registered hicolor directory, so a single large
 // PNG installs as an unresolvable icon. electron-builder copies these into hicolor/<size>x<size>/apps/.
@@ -22,37 +20,29 @@ const HICOLOR_SIZES = [16, 24, 32, 48, 64, 96, 128, 256, 512]
 // The tray icon is small: the sizes a notification area shows, and one plain png for Linux.
 const TRAY_ICO_SIZES = [16, 20, 24, 32]
 const TRAY_PNG_SIZE = 24
-// macOS draws a template image itself, in the colour of the menu bar: a black mark with the
-// shape of the MoMo mark.
 const TRAY_TEMPLATE_SIZES = [16, 32]
-const WHALE_INK = MOMO_ACCENT
-
-// A superellipse close to the system's rounded-square app tile.
-function tile(size, inset) {
-  const radius = (size - 2 * inset) / 2
-  const center = size / 2
-  const points = []
-  for (let i = 0; i < 128; i += 1) {
-    const angle = (i / 128) * Math.PI * 2
-    const at = value => Math.sign(value) * Math.abs(value) ** 0.4
-    points.push(`${(center + radius * at(Math.cos(angle))).toFixed(2)} ${(center + radius * at(Math.sin(angle))).toFixed(2)}`)
-  }
-  return `M${points.join('L')}Z`
-}
+const CAT_UI_SIZE = 256
+const PLATFORM_CROP = [57, 60, 1140, 1140]
+const UI_CROP = [88, 94, 1074, 1074]
+const CAT_SIZES = [...new Set([...ICO_SIZES, ...HICOLOR_SIZES, ...TRAY_ICO_SIZES, TRAY_PNG_SIZE])]
+// Preserve the supplied padding for the Dock; trim it for the menu tiles and UI.
+const CAT_JOBS = [
+  { key: 'dock', size: 1024 },
+  { key: 'ui', size: CAT_UI_SIZE, crop: UI_CROP },
+  ...CAT_SIZES.map(size => ({ key: size, size, crop: PLATFORM_CROP })),
+]
 
 function mark(ink) {
   return `<g fill="${ink}"><path d="${MOMO_MARK_PATH}" fill="none" stroke="${ink}" stroke-width="${MOMO_MARK_STROKE_WIDTH}" stroke-linecap="round" stroke-linejoin="round"/>${MOMO_MARK_EYES.map(({cx,cy,r}) => `<circle cx="${cx}" cy="${cy}" r="${r}"/>`).join('')}</g>`
 }
 
-function iconSvg(plate, size = 1024) {
-  const inset = (size * (1 - plate)) / 2
-  const scale = (size - 2 * inset) * 0.86 / 64
-  const offset = (size - 64 * scale) / 2
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><defs><linearGradient id="plate" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#f0eefc"/></linearGradient></defs><path d="${tile(size,inset)}" fill="url(#plate)"/><g transform="translate(${offset} ${offset}) scale(${scale})">${mark(MOMO_ACCENT)}</g></svg>\n`
+// macOS tints the opacity mask to match its menu bar. Ears, eyes and smile stay readable at 16px.
+function trayTemplateSvg(size) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64"><path fill-rule="evenodd" d="M7 34V14Q7 7 13 10L24 20Q32 17 40 20L51 10Q57 7 57 14V34C57 48 47 55 32 55S7 48 7 34Z M17 35a3.8 4.5 0 1 0 7.6 0a3.8 4.5 0 1 0-7.6 0Z M39.4 35a3.8 4.5 0 1 0 7.6 0a3.8 4.5 0 1 0-7.6 0Z M27 39a2 2 0 0 0-2.4 3.2Q32 49 39.4 42.2A2 2 0 1 0 37 39Q32 44 27 39Z"/></svg>`
 }
 
-function traySvg(size, ink) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64">${mark(ink)}</svg>\n`
+function mobileSvg(body) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">${body}</svg>`
 }
 
 // PNG entries in an .ico file, which Windows reads since Vista.
@@ -74,61 +64,72 @@ function icoFile(images) {
   return Buffer.concat([head, ...images.map(image => image.png)])
 }
 
-// Inside Electron: a page draws each SVG on a canvas of its exact size, so every size is
-// drawn from the vectors rather than scaled down from a large bitmap.
-async function renderInElectron(jobs) {
+async function renderInElectron() {
   const { BrowserWindow } = await import('electron')
   const page = new BrowserWindow({ show: false })
-  await page.loadURL('data:text/html,<!doctype html><title>icon</title>')
-  const draw = async (list) => Promise.all(list.map(async ({ svg, size }) => {
-    const image = new Image()
-    image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = size
-    canvas.height = size
-    canvas.getContext('2d').drawImage(image, 0, 0, size, size)
-    return canvas.toDataURL('image/png').slice('data:image/png;base64,'.length)
-  }))
-  const pngs = await page.webContents.executeJavaScript(`(${draw.toString()})(${JSON.stringify(jobs)})`)
-  page.destroy()
-  return pngs.map(data => Buffer.from(data, 'base64'))
+  const catPng = readFileSync(catSource).toString('base64')
+  const mobileBackground = '<rect width="64" height="64" fill="#f4f2fc"/>'
+  const svgSources = [
+    ...TRAY_TEMPLATE_SIZES.map(size => trayTemplateSvg(size)),
+    mobileSvg(mobileBackground + mark(MOMO_ACCENT)),
+    mobileSvg(mark(MOMO_ACCENT)),
+    mobileSvg(mark('#000000')),
+    // Keep the mobile background's exact SVG dimensions from the original generator.
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><rect width="1024" height="1024" fill="#f4f2fc"/></svg>',
+  ]
+  const draw = async (source, jobs, svgs) => {
+    const load = async (url) => {
+      const image = new Image()
+      image.src = url
+      await image.decode()
+      return image
+    }
+    const render = (image, size, crop = [0, 0, image.width, image.height]) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = size
+      canvas.height = size
+      const context = canvas.getContext('2d')
+      context.imageSmoothingQuality = 'high'
+      context.drawImage(image, ...crop, 0, 0, size, size)
+      return canvas.toDataURL('image/png').slice('data:image/png;base64,'.length)
+    }
+    const sourceCat = await load(`data:image/png;base64,${source}`)
+    const raster = jobs.map(({ size, crop }) => render(sourceCat, size, crop))
+    const vector = await Promise.all(svgs.map(async (svg) => {
+      const image = await load(`data:image/svg+xml,${encodeURIComponent(svg)}`)
+      return render(image, image.width)
+    }))
+    return [raster, vector]
+  }
+  try {
+    await page.loadURL('data:text/html,<!doctype html><title>icon</title>')
+    const [raster, vector] = await page.webContents.executeJavaScript(`(${draw.toString()})(${JSON.stringify(catPng)},${JSON.stringify(CAT_JOBS)},${JSON.stringify(svgSources)})`)
+    const cat = new Map(CAT_JOBS.map(({ key }, index) => [key, Buffer.from(raster[index], 'base64')]))
+    return { cat, vectors: vector.map(data => Buffer.from(data, 'base64')) }
+  } finally {
+    page.destroy()
+  }
 }
 
 if (process.versions.electron) {
-  const hicolor = HICOLOR_SIZES.map(size => ({ svg: iconSvg(0.92, size), size }))
-  const jobs = [
-    { svg: iconSvg(0.805), size: 1024 },
-    ...ICO_SIZES.map(size => ({ svg: iconSvg(0.92, size), size })),
-    ...TRAY_ICO_SIZES.map(size => ({ svg: traySvg(size, WHALE_INK), size })),
-    { svg: traySvg(TRAY_PNG_SIZE, WHALE_INK), size: TRAY_PNG_SIZE },
-    ...TRAY_TEMPLATE_SIZES.map(size => ({ svg: traySvg(size, '#000000'), size })),
-    ...hicolor,
-    { svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64"><rect width="64" height="64" fill="#f4f2fc"/>${mark(MOMO_ACCENT)}</svg>`, size: 1024 },
-    { svg: traySvg(1024, MOMO_ACCENT), size: 1024 },
-    { svg: traySvg(1024, '#000000'), size: 1024 },
-    { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><rect width="1024" height="1024" fill="#f4f2fc"/></svg>', size: 1024 },
-  ]
   // Not awaited at the top: Electron is ready only after the main module has run.
   const { app } = await import('electron')
   if (process.platform === 'darwin' && !app.commandLine.hasSwitch('use-mock-keychain')) {
     app.commandLine.appendSwitch('use-mock-keychain')
   }
-  app.whenReady().then(() => renderInElectron(jobs)).then(([large, ...all]) => {
-    const [mobileIcon, mobileMark, monochrome, mobileBackground] = all.slice(-4)
-    const rest = all.slice(0, -4)
-    const small = rest.slice(0, ICO_SIZES.length)
-    const hicolorPngs = rest.slice(-HICOLOR_SIZES.length)
-    const tray = rest.slice(ICO_SIZES.length, rest.length - HICOLOR_SIZES.length)
-    writeFileSync(join(assets, 'icon.png'), large)
-    writeFileSync(join(assets, 'icon.ico'), icoFile(ICO_SIZES.map((size, index) => ({ size, png: small[index] }))))
-    writeFileSync(join(assets, 'tray.ico'), icoFile(TRAY_ICO_SIZES.map((size, index) => ({ size, png: tray[index] }))))
-    writeFileSync(join(assets, 'tray.png'), tray[TRAY_ICO_SIZES.length])
-    writeFileSync(join(assets, 'trayTemplate.png'), tray[TRAY_ICO_SIZES.length + 1])
-    writeFileSync(join(assets, 'trayTemplate@2x.png'), tray[TRAY_ICO_SIZES.length + 2])
+  app.whenReady().then(renderInElectron).then(({ cat, vectors }) => {
+    const [trayTemplate, trayTemplateRetina, mobileIcon, mobileMark, monochrome, mobileBackground] = vectors
+    const ico = sizes => icoFile(sizes.map(size => ({ size, png: cat.get(size) })))
+    writeFileSync(join(assets, 'icon.png'), cat.get('dock'))
+    writeFileSync(join(assets, 'icon.ico'), ico(ICO_SIZES))
+    writeFileSync(uiCat, cat.get('ui'))
+    writeFileSync(join(assets, 'tray.ico'), ico(TRAY_ICO_SIZES))
+    writeFileSync(join(assets, 'tray.png'), cat.get(TRAY_PNG_SIZE))
+    writeFileSync(join(assets, 'trayTemplate.png'), trayTemplate)
+    writeFileSync(join(assets, 'trayTemplate@2x.png'), trayTemplateRetina)
     mkdirSync(join(assets, 'icons'), { recursive: true })
-    for (const [index, size] of HICOLOR_SIZES.entries()) {
-      writeFileSync(join(assets, 'icons', `${size}x${size}.png`), hicolorPngs[index])
+    for (const size of HICOLOR_SIZES) {
+      writeFileSync(join(assets, 'icons', `${size}x${size}.png`), cat.get(size))
     }
     const mobile = join(assets, '..', '..', 'mobile', 'assets')
     mkdirSync(mobile, { recursive: true })
@@ -146,7 +147,6 @@ if (process.versions.electron) {
   })
 } else {
   mkdirSync(assets, { recursive: true })
-  writeFileSync(join(assets, 'icon.svg'), iconSvg(0.805))
   // A terminal inside an Electron-based editor may set ELECTRON_RUN_AS_NODE, which would keep Electron plain Node.
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env
   const electron = createRequire(import.meta.url)('electron')
@@ -158,5 +158,5 @@ if (process.versions.electron) {
     rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
   }
   if (status !== 0) process.exit(status ?? 1)
-  console.log('icon: wrote assets/icon.svg, assets/icon.png, assets/icon.ico, the tray marks and the per-size icons in assets/icons/')
+  console.log('icon: wrote the desktop app, UI, menu and tray icons, and the mobile marks')
 }

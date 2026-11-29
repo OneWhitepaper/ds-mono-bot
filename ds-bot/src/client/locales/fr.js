@@ -1,6 +1,11 @@
 // French (fr) localization for MoMo bot client and DSH settings namespaces.
 
 export const FR = {
+  'MoMo default workspace': 'Espace de travail par défaut MoMo',
+  'Bot extensions': 'Extensions des Bots',
+  'Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.': 'MoMo bot et MoMo agent partagent les extensions installées. Les outils disponibles dépendent de l’extension et de la session.',
+  'Browser backends and per-Bot switches apply to the Bot team.': 'Les moteurs de navigateur et les réglages par Bot s’appliquent à l’équipe de Bots.',
+  'Applies to MoMo agent sessions.': 'S’applique aux sessions MoMo agent.',
   "Telemetry is disabled in MoMo bot.": "MoMo bot désactive les statistiques d’usage, les rapports d’erreur et l’envoi des journaux de session.",
   "Model providers and connectors still receive the requests you choose to send.": "Les fournisseurs de modèles et les connecteurs reçoivent les requêtes que vous choisissez d’envoyer.",
   "MoMo": "MoMo",
@@ -354,6 +359,7 @@ export const FR = {
   "Bot mode": "Mode Bot",
   "Switch": "Basculer",
   "Back to MoMo bot": "Retour à MoMo bot",
+  "Back to MoMo agent": "Retour à MoMo agent",
   "{model} is not available anymore. Pick another model for me.": "{model} n’est plus disponible. Choisissez-moi un autre modèle.",
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Bonjour, je suis {name}. Je n’ai pas encore de modèle. Comment souhaitez-vous en configurer un ?",
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Bonjour, je suis {name}. Choisissez-moi d’abord un modèle. Vous pourrez le modifier plus tard dans mes détails.",
@@ -780,6 +786,7 @@ export const FR = {
   "Harness default": "Par défaut de Harness",
   "Saving": "Enregistrement",
   "Manage models": "Gérer les modèles",
+  "MoMo cat": "Chat MoMo",
   "Whale": "Baleine",
   "Dolphin": "Dauphin",
   "Octopus": "Poulpe",

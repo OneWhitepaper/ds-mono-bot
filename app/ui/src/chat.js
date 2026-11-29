@@ -1,6 +1,8 @@
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { agentDraftKey } from './agent-draft.js'
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { CapabilitySessionInstallDock } from '../../../ds-bot/src/client/capability-install-session.js'
 import { BtwDock } from '../../../ds-bot/src/client/btw.js'
 import { ChatRows, Shimmer } from '../../../ds-bot/src/client/cells.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
@@ -22,9 +24,10 @@ import { QuestionDock } from '../../../ds-bot/src/client/questions.js'
 import { SecretDock } from '../../../ds-bot/src/client/secret-card.js'
 import { writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { currentPart } from '../../../ds-bot/src/client/text.js'
+import { conversationFor, currentConversationPart } from '../../../ds-bot/src/client/sources.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
 import { momoAgentName } from '../../../ds-bot/src/shared/brand.js'
+import { NativeAgentDock, useNativeAgentControls } from './native-agent-controls.js'
 import { ApprovalDock } from './approval-dock.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, buildComposerMenuItems } from './composer-menus.js'
@@ -447,13 +450,13 @@ function AgentComposerPlus({ disabled, fileInput, actions }) {
     canTerminal ? h('button', { type: 'button', role: 'menuitem', onClick: openTerminal }, h(TerminalIcon), h('span', { className: 'bt-menu-label' }, t('Terminal'))) : null), document.body) : null)
 }
 
-function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, addFilesRef, actions, feed, useUi, useRoster, useWork, useSessions, useRescuedDrafts }) {
+function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, addFilesRef, agentCommands, actions, feed, useUi, useRoster, useWork, useSessions, useRescuedDrafts }) {
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
   const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
   const chatInfo = chatOfSession(roster, sessionId)
-  const chatId = chatInfo?.id ?? null
+  const chatId = chatInfo?.id ?? (isAgentChat ? agentDraftKey(sessionId) : null)
   const [text, setText] = useState(() => readSavedDraftText(chatId))
   const [caret, setCaret] = useState(0)
   const [attachments, setAttachments] = useState([])
@@ -627,7 +630,13 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
   useEffect(() => {
     if (!feed) return undefined
     return feed.on((event, data) => {
-      if (event !== 'reference-chat' || data?.sessionId !== sessionId) return
+      if (data?.sessionId !== sessionId) return
+      if (event === 'agent-draft-append' && isAgentChat && !disabled && typeof data.text === 'string') {
+        const end = textRef.current.length
+        inputActions.insertText(`${end ? '\n\n' : ''}${data.text}`, { start: end, end })
+        return
+      }
+      if (event !== 'reference-chat') return
       const currentLen = textRef.current.length
       const start = Math.max(0, Math.min(data.insertion?.start ?? currentLen, currentLen))
       const end = Math.max(start, Math.min(data.insertion?.end ?? start, currentLen))
@@ -636,7 +645,7 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
       setMenuIndex(0)
       field.current?.focus?.()
     })
-  }, [feed, sessionId])
+  }, [feed, sessionId, inputActions, isAgentChat, disabled])
 
   const addFiles = useCallback((fileList, extraMeta = null) => {
     if (disabled) return
@@ -711,8 +720,8 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
   const triggerKey = rawTrigger ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}` : null
   const trigger = rawTrigger && dismissedKey !== triggerKey ? rawTrigger : null
   const menuItems = useMemo(() => (trigger
-    ? buildComposerMenuItems({ mode: trigger.kind, query: trigger.query, roster, sessions, sessionId, actions })
-    : []), [trigger, roster, sessions, sessionId, actions])
+    ? buildComposerMenuItems({ mode: trigger.kind, query: trigger.query, roster, sessions, sessionId, actions, agentCommands })
+    : []), [trigger, roster, sessions, sessionId, actions, agentCommands])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   useEffect(() => { setMenuIndex(0) }, [triggerKey])
 
@@ -894,7 +903,8 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
         },
       })),
     h('div', { className: 'dsb-composer-trailing' },
-      isAgentChat ? null : h(ComposerVoice, { sessionId, inputActions, actions, useUi, useRoster }),
+      !isAgentChat || (roster.speech === true && !disabled)
+        ? h(ComposerVoice, { sessionId, inputActions, actions, useUi, useRoster, dictationOnly: isAgentChat }) : null,
       running && typeof onStop === 'function' ? h('button', {
         type: 'button',
         className: 'dsb-stop',
@@ -938,9 +948,11 @@ export function Chat({ sessionId, team, registry, classic = false }) {
   const room = roster.roomsById[sessionId]
   const isRoom = room !== undefined
   // Always follow the Bot's current segment (parts may roll over mid-conversation).
-  const activeSessionId = isRoom ? sessionId : (bot ? currentPart(bot) : sessionId)
+  const conversation = conversationFor(roster, sessionId)
+  const activeSessionId = isRoom ? sessionId : (bot ? currentConversationPart(roster, sessionId) : sessionId)
   const agentId = !isRoom && !bot ? (roster.agentOf?.[activeSessionId] ?? roster.agentOf?.[sessionId]) : undefined
   const isAgent = agentId !== undefined
+  const nativeControls = useNativeAgentControls(isAgent ? activeSessionId : null, feed)
   const isClassic = Boolean(classic || isAgent)
   const name = bot?.name ?? room?.name ?? (isClassic ? momoAgentName(roster.agentsById?.[agentId]?.name) : '')
   const useSessions = hooks.useSessions ?? NO_SESSIONS_HOOK
@@ -1015,6 +1027,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
     feed,
     readOnly: Boolean(roster.readOnly),
     onUserMessage: onSessionUser,
+    onTitle: actions.noteSessionTitle,
     keep,
   })
 
@@ -1051,9 +1064,33 @@ export function Chat({ sessionId, team, registry, classic = false }) {
     follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < FOLLOW_PX
   }
 
-  // Shown at once: the message can arrive on the follow/feed before the request returns.
+  async function stageAttachments(items) {
+    const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
+    if (batchCost > MAX_BATCH_STAGED_BYTES) throw new Error(t('File too large (max {size})', { size: '64 MB' }))
+    const refs = []
+    for (const item of items) {
+      const base64 = await fileToBase64(item.file)
+      const staged = item.isImage
+        ? await (typeof actions.stageImage === 'function'
+          ? actions.stageImage(item.mediaType, base64, item.name)
+          : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }))
+        : await (typeof actions.stageFile === 'function'
+          ? actions.stageFile(item.name, base64, item.mediaType)
+          : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }))
+      refs.push({ type: item.isImage ? 'image' : 'file', id: staged.id })
+    }
+    return refs
+  }
+
   const send = async (text, items = []) => {
     follow.current = true
+    // Harness logs commands separately. Only its handler may submit a user message.
+    if (isAgent && /^\/(?:goal|plan)(?=$|[\t\n\r ])/u.test(text)) {
+      await nativeControls.runCommand(text, await stageAttachments(items))
+      for (const item of items) revokeUrl(item.previewUrl)
+      return
+    }
+    // The message can arrive on the follow/feed before the request returns.
     const myGen = sendGen.current
     const pendingAttachments = items.map(item => (item.isImage
       ? { type: 'image', attachment: { name: item.name, previewUrl: item.previewUrl } }
@@ -1075,26 +1112,9 @@ export function Chat({ sessionId, team, registry, classic = false }) {
     setPending(list => [...list, entry])
     actions.noteSent(activeSessionId)
     try {
-      const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
-      if (batchCost > MAX_BATCH_STAGED_BYTES) {
-        throw new Error(t('File too large (max {size})', { size: '64 MB' }))
-      }
-      const imageIds = []
-      const fileIds = []
-      for (const item of items) {
-        const base64 = await fileToBase64(item.file)
-        if (item.isImage) {
-          const staged = await (typeof actions.stageImage === 'function'
-            ? actions.stageImage(item.mediaType, base64, item.name)
-            : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }))
-          imageIds.push(staged.id)
-        } else {
-          const staged = await (typeof actions.stageFile === 'function'
-            ? actions.stageFile(item.name, base64, item.mediaType)
-            : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }))
-          fileIds.push(staged.id)
-        }
-      }
+      const refs = await stageAttachments(items)
+      const imageIds = refs.filter(ref => ref.type === 'image').map(ref => ref.id)
+      const fileIds = refs.filter(ref => ref.type === 'file').map(ref => ref.id)
       if (imageIds.length > 0 || fileIds.length > 0) {
         await actions.send(activeSessionId, text, { images: imageIds, files: fileIds })
       } else {
@@ -1113,12 +1133,12 @@ export function Chat({ sessionId, team, registry, classic = false }) {
     }
   }
 
-  const readOnly = Boolean(roster.readOnly)
+  const readOnly = Boolean(roster.readOnly) || conversation?.archived === true
   const onStop = readOnly ? undefined
     : isRoom
       ? (typeof actions.stopRoomWork === 'function' && room?.id ? () => actions.stopRoomWork(room.id) : undefined)
       : bot?.id && typeof actions.stopChat === 'function'
-        ? () => actions.stopChat(bot.id)
+        ? () => actions.stopChat(bot.id, activeSessionId)
         : (agentId && typeof actions.stopAgent === 'function' ? () => actions.stopAgent(agentId, activeSessionId) : undefined)
 
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
@@ -1136,7 +1156,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: dmChat.retry }, t('Retry')))
     : null
 
-  const waiting = bot?.waiting === true
+  const waiting = bot?.waiting === true && (!conversation || conversation.isMain)
   const locked = waiting || readOnly
   const useWork = hooks.useWork ?? NO_WORK_HOOK
   const useCards = hooks.useCards ?? NO_OBJ_HOOK
@@ -1181,7 +1201,8 @@ export function Chat({ sessionId, team, registry, classic = false }) {
   }, [activeSessionId])
 
   const hasAgentMessages = !isRoom && Array.isArray(dmChat.log?.events)
-    && dmChat.log.events.some(ev => ev?.type === 'user/message' || ev?.type === 'assistant/message' || ev?.type === 'turn/start' || ev?.type === 'tool/call')
+    && dmChat.log.events.some(ev => ev?.type === 'user/message' || ev?.type === 'assistant/message'
+      || ev?.type === 'turn/start' || ev?.type === 'tool/call' || ev?.type === 'command/done')
   const showAgentHero = isAgent
     && (!dmChat.loading || sessionBlank)
     && !dmChat.failed
@@ -1218,6 +1239,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
             roster,
             actions,
             classic: isClassic,
+            agentCommands: isAgent,
             useUi: hooks.useUi,
             useRoster: hooks.useRoster,
             useWork,
@@ -1235,6 +1257,8 @@ export function Chat({ sessionId, team, registry, classic = false }) {
         // The Bot views' activity row (from the header pill) draws itself in here.
         h('div', { 'data-chat-running': '' })))),
   h('div', { className: 'dsb-composer-root' },
+    !isRoom ? h(CapabilitySessionInstallDock, { sessionId: activeSessionId, useRoster: hooks.useRoster }) : null,
+    isAgent ? h(NativeAgentDock, { key: activeSessionId, controls: nativeControls, log: dmChat.log?.header?.id === activeSessionId ? dmChat.log : null, readOnly }) : null,
     h(MemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions }),
     h(ModelChoiceDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }),
     h(QuestionDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions }),
@@ -1256,6 +1280,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
       onSend: send,
       onStop,
       addFilesRef,
+      agentCommands: nativeControls.commands,
       actions,
       feed,
       useUi: hooks.useUi,

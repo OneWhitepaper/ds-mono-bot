@@ -6,7 +6,7 @@
 // the group like a message from the user (see reminderText). DSH 0.2.0 mounts the service only with its Automation tasks bundle on, so
 // the service is optional and every endpoint reports whether it is there.
 
-import { threadCurrentOfPart, threadOfPart } from './threads.js'
+import { conversationOfPart, threadCurrentOfPart, threadOfPart } from './threads.js'
 
 const MAX_TITLE = 120
 // A time input reports HH:mm, or HH:mm:ss when the browser's picker shows seconds.
@@ -54,7 +54,7 @@ const OWN_TASK_TOOLS = ['schedule_edit', 'schedule_view']
 const LIST_PAGE = 100
 const LIST_READ_LIMIT = 500
 const OTHER_TASK_REFUSAL = 'This task belongs to another chat. A Bot reads and changes only the tasks of its own chat.'
-const sameOwner = (a, b) => a !== undefined && b !== undefined && a.botId === b.botId && a.roomId === b.roomId
+const sameOwner = (a, b) => a !== undefined && b !== undefined && a.botId === b.botId && a.roomId === b.roomId && a.conversationId === b.conversationId
 const timingOf = (selector) => {
   const [key] = Object.keys(selector)
   return { kind: TIMING_KINDS[key], [key]: selector[key] }
@@ -147,10 +147,11 @@ export function install(rt) {
   // own Session, or nothing for a Session outside the team.
   const ownerOf = (sessionId) => {
     const chat = rt.chatOwners.get(sessionId)
-    if (chat !== undefined) return { botId: chat }
+    if (chat !== undefined) return { botId: chat, conversationId: conversationOfPart(rt.botOf(chat), sessionId)?.id ?? chat }
     const room = rt.roomOf(sessionId)
     if (room !== undefined) return { roomId: room.id }
-    return rt.groupOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)
+    const past = rt.groupOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)
+    return past?.botId && !past.roomId ? { ...past, conversationId: past.conversationId ?? conversationOfPart(rt.botOf(past.botId), sessionId)?.id ?? past.botId } : past
   }
   // The part that now carries the thread a task's Session belongs to: a Bot's chat and an
   // older chat still open beside it each go on in their own thread. A group member's own
@@ -163,7 +164,8 @@ export function install(rt) {
       // A background task's Session holds no schedules: the hand-off moves them to the
       // foreground chat, and a task may not make one. One found there was left by a move
       // that failed, so it goes back to the foreground chat.
-      if (threadOfPart(bot, sessionId)?.thread === 'task') return rt.chatOf(owner.botId)
+      const thread = threadOfPart(bot, sessionId)
+      if (thread?.thread === 'task') return rt.chatOf(owner.botId, bot.tasks[thread.index].conversationId)
       return threadCurrentOfPart(bot, sessionId)
     }
     const room = rt.roomOf(owner.roomId)
@@ -197,6 +199,20 @@ export function install(rt) {
     return { available: true, canPause: hostWide(service), tasks }
   }
 
+  rt.conversationArchiveBlocked = async (bot, entry) => {
+    if (rt.waitsForApproval?.(entry.sessionId)) return 'Resolve this conversation approval before archiving it'
+    const ids = new Set([entry.sessionId, ...(entry.segments ?? []).map(part => part.sessionId)])
+    const browserHold = rt.browserChannel?.holdOf?.(bot.id)
+    if (browserHold?.callId && ids.has(browserHold.sessionId)) return 'Finish this conversation browser handoff before archiving it'
+    const computerHold = rt.computerHandoffOf?.(bot.id)
+    if (computerHold?.callId && ids.has(computerHold.sessionId)) return 'Finish this conversation computer handoff before archiving it'
+    if (Object.values(rt.state.works ?? {}).some(work =>
+      (work.from === bot.id && ids.has(work.fromPart)) || (work.to === bot.id && ids.has(work.toSession)))) return 'Finish this conversation delegated work before archiving it'
+    if (service === null) return undefined
+    const pending = (await service.catalog()).some(task => ids.has(sessionOf(task)) && ['active', 'paused'].includes(task.status))
+    return pending ? 'Remove this conversation scheduled tasks before archiving it' : undefined
+  }
+
   const endpoints = {
     schedules: () => schedulesView(),
     async 'schedule-create'(body) {
@@ -209,7 +225,9 @@ export function install(rt) {
       if (title === '') throw invalid('Give the task a name')
       if (title.length > MAX_TITLE) throw invalid(`Keep the name under ${MAX_TITLE} characters`)
       if (prompt === '') throw invalid('Say what the Bot should do')
-      const sessionId = bot ? rt.chatOf(bot.id) : rt.sessionOfRoom(room)
+      const sessionId = bot ? rt.chatOf(bot.id, body.conversationId) : rt.sessionOfRoom(room)
+      if (!sessionId) throw invalid('No such conversation')
+      if (bot && conversationOfPart(bot, sessionId)?.archived) throw invalid('Restore this archived conversation before scheduling work')
       const selector = selectorOf(body.when)
       if (hostWide(service)) await service.create({ title, prompt, timing: timingOf(selector), target: { kind: 'session', sessionId } })
       else await service.create(sessionId, { title, prompt, ...selector })

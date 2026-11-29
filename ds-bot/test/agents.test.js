@@ -461,10 +461,9 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   // (keeping create_group), delete_group, group_relay, and catalog pack tools.
   const prunedForGrouplessMain = new Set(['read_browser', 'read_document', 'group_relay', 'delete_group', ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS])
   assert.deepEqual(scoped.filter(entry => entry.sessionId === 'm1').map(entry => entry.name).sort(),
-    [...TEAM_TOOLS].filter(name => !prunedForGrouplessMain.has(name)).sort())
+    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), 'capability_install', 'capability_install_status'].sort())
   assert.equal(restricted.length, 0)
-  // An Agent Session is a plain dsh conversation: nothing is scoped onto it and
-  // nothing is masked, because the team tools never reach the global layer.
+  // Ordinary Agent sessions get the common installer, while team tools remain Bot-only.
   const agent = (await call('add-agent')).value
   createdAgents({
     agent: {
@@ -480,5 +479,5 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   })
   await flush()
   assert.equal(restricted.length, 0)
-  assert.equal(scoped.some(entry => entry.sessionId === agent.sessions[0]), false)
+  assert.deepEqual(scoped.filter(entry => entry.sessionId === agent.sessions[0]).map(entry => entry.name).sort(), ['capability_install', 'capability_install_status'])
 })

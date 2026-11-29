@@ -189,21 +189,36 @@ test('Sign in to DeepSeek shows only while the account plugin says signed out', 
 })
 
 // #452: the Connect plugins button left the Bot footer; the account menu that
-// stays keeps the way into the connectors and the automation panel.
-test('the account menu opens the connectors and the automation panel', () => {
+// stays keeps the way into connectors and scheduled-task settings.
+test('the account menu opens connectors and scheduled-task settings without a host panel API', () => {
   const calls = []
-  const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), selectPanel: id => calls.push(id) } })
+  const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), openSettings: id => calls.push(id) } })
   const menu = side.open()
   side.item(menu, 'Connectors').props.onClick()
   side.item(menu, 'Scheduled tasks').props.onClick()
   assert.deepEqual(calls, ['connectors', 'schedules'])
 })
 
-test('the account menu switches to MoMo agent mode when the surface can switch', () => {
-  const calls = []
-  const side = launcher({ actions: { setSurface: mode => calls.push(mode) } })
-  side.item(side.open(), 'MoMo agent mode').props.onClick()
-  assert.deepEqual(calls, ['agent'])
+test('the account menu leaves switching to MoMo agent to its visible footer button', () => {
+  const side = launcher({ actions: { setSurface: () => { throw new Error('the menu must not switch surfaces') } } })
+  assert.equal(side.item(side.open(), 'MoMo agent mode'), undefined)
   const plain = launcher()
   assert.equal(plain.item(plain.open(), 'MoMo agent mode'), undefined)
+})
+
+test('the account menu offers Plugins only when the host can navigate there', () => {
+  const absent = launcher()
+  assert.equal(absent.item(absent.open(), 'Plugins'), undefined)
+  const unavailable = launcher({ actions: { hasPlugins: () => false, openPlugins: () => { throw new Error('no plugin page') } } })
+  assert.equal(unavailable.item(unavailable.open(), 'Plugins'), undefined)
+})
+
+test('the Plugins menu item opens the plugin manager and closes the menu', () => {
+  const opened = []
+  const side = launcher({ actions: { hasPlugins: () => true, openPlugins: () => opened.push('plugins') } })
+  const plugins = side.item(side.open(), 'Plugins')
+  assert.ok(plugins, 'the gear menu keeps the plugin manager reachable')
+  plugins.props.onClick()
+  assert.deepEqual(opened, ['plugins'])
+  assert.equal(side.items(side.render()).length, 0)
 })

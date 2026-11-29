@@ -1,6 +1,11 @@
 // Japanese (ja) localization for MoMo bot client and DSH settings namespaces.
 
 export const JA = {
+  'MoMo default workspace': 'MoMo デフォルトワークスペース',
+  'Bot extensions': 'Bot 拡張機能',
+  'Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.': 'MoMo bot と MoMo agent はインストール済みプラグインを共有します。利用可能なツールはプラグインとセッションによって異なります。',
+  'Browser backends and per-Bot switches apply to the Bot team.': 'ブラウザーのバックエンドと Bot ごとの切り替えは Bot チームに適用されます。',
+  'Applies to MoMo agent sessions.': 'MoMo agent のセッションに適用されます。',
   "Telemetry is disabled in MoMo bot.": "MoMo bot では利用統計、エラー報告、セッションログの送信が無効です。",
   "Model providers and connectors still receive the requests you choose to send.": "モデルプロバイダーとコネクターには、送信を選択したリクエストが送られます。",
   "MoMo": "MoMo",
@@ -354,6 +359,7 @@ export const JA = {
   "Bot mode": "Bot モード",
   "Switch": "切り替え",
   "Back to MoMo bot": "MoMo bot に戻る",
+  "Back to MoMo agent": "MoMo agent に戻る",
   "{model} is not available anymore. Pick another model for me.": "{model} は現在利用できません。別のモデルを選んでください。",
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "こんにちは、{name} です。まだモデルが設定されていません。どのように設定しますか？",
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "こんにちは、{name} です。まずは使用するモデルを選んでください。後から詳細画面で変更できます。",
@@ -780,6 +786,7 @@ export const JA = {
   "Harness default": "Harness デフォルト",
   "Saving": "保存中",
   "Manage models": "モデルを管理",
+  "MoMo cat": "MoMo ネコ",
   "Whale": "クジラ",
   "Star": "星",
   "Moon": "月",

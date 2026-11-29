@@ -308,9 +308,7 @@ test('tool results and model requests lose the values', async (t) => {
   t.after(bench.stop)
   const value = fresh()
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
-  // The team tools' listener (working_directory) registers first; the schedule list's
-  // registers after this one.
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   const ok = await execute({}, async () => ({ isError: false, value: { kind: 'foreground', stdout: { text: `${value}\n`, truncated: false } }, content: [{ type: 'text', text: value }], meta: { stdout: value } }))
   assert.equal(ok.isError, false)
   assert.deepEqual(ok.value, { kind: 'foreground', stdout: { text: '[secret:DEMO_TOKEN]\n', truncated: false } })
@@ -813,7 +811,7 @@ test('multiline redaction covers LF, CRLF, JSON-escaped, URL-encoded, and space-
   assert.equal(priorityRedact(`exact=${partA} ${partB}; multi=${partA}\n${partB}`), 'exact=[secret:EXACT]; multi=[secret:MULTI]')
 
   // Host pipeline redacts CRLF and collapsed output on both tools/execute and llm/stream.
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   const toolRes = await execute({}, async () => ({
     isError: false,
     value: { stdout: { text: `win=${crlf}\nbash=${collapsed}\n` } },

@@ -30,6 +30,38 @@ const render = (bot = {}, extra = {}) => BotCapabilitiesCard({
 })
 const groups = tree => walk(tree).filter(node => node.type?.name === 'Segmented')
 
+test('editing local MCP execution fields requires approving the revised command', () => {
+  const originalState = react.useState
+  try {
+    for (const key of ['command', 'argsText', 'envText', 'transport']) {
+      const states = []
+      let slot = 0
+      let draft = { name: 'echo', kind: 'mcp', transport: 'stdio', command: 'node', argsText: '', envText: '{}', items: [] }
+      react.useState = initial => {
+        const index = slot++
+        if (!(index in states)) states[index] = initial
+        return [states[index], value => { states[index] = value }]
+      }
+      const draw = () => {
+        slot = 0
+        return module.exports.CapabilityForm({ draft, setDraft: change => { draft = change(draft) }, items: [], actions: {}, onClose() {}, requireCommandApproval: true })
+      }
+      const checkbox = tree => walk(tree).find(node => node.type === 'input' && node.props.type === 'checkbox')
+      checkbox(draw()).props.onChange({ target: { checked: true } })
+      let tree = draw()
+      assert.equal(checkbox(tree).props.checked, true)
+      const label = { command: 'Command', argsText: 'Arguments (one per line)', envText: 'Environment (JSON)', transport: 'Connection' }[key]
+      const field = walk(tree).find(node => key === 'transport' ? node.props?.['aria-label'] === label : node.props?.label === label)
+      field.props.onChange(key === 'transport' ? 'streamable-http' : 'changed')
+      if (key === 'transport') {
+        tree = draw()
+        walk(tree).find(node => node.props?.['aria-label'] === 'Connection').props.onChange('stdio')
+      }
+      assert.equal(checkbox(draw()).props.checked, false, key)
+    }
+  } finally { react.useState = originalState }
+})
+
 test('each capability kind renders Always on, In catalog and Off from the saved Bot lists', () => {
   for (const item of items) {
     for (const [mode, fields] of [['always', { capabilities: [item.name] }], ['catalog', { packs: [item.name] }], ['off', {}]]) {

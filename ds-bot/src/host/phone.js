@@ -115,6 +115,7 @@ export function remoteAccessError(device, endpoint) {
   // computer; a phone reads the team's chats.
   if (endpoint.startsWith('session-')) return { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
   if (endpoint.startsWith('api-')) return { code: 'bot/refused', message: 'External API settings and tokens are managed on the computer', details: {} }
+  if (endpoint.startsWith('capability-center-')) return { code: 'bot/refused', message: 'Skills and MCP are managed on the computer', details: {} }
   if (device.kind !== 'phone' && !BROWSER_ALLOWED.has(endpoint)) {
     return { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
   }

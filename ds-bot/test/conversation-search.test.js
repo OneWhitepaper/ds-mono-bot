@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { install as installIndex } from '../src/host/chat-index.js'
+import { install as installSearch } from '../src/host/conversation-search.js'
+import { historyEntry } from '../src/host/parts.js'
+
+async function setup(t) {
+  const home = await mkdtemp(join(tmpdir(), 'momo-conversation-search-'))
+  const cleanup = []
+  const history = {}
+  const bots = {
+    a: { id: 'a', name: 'A', sessionId: 'a-now', segments: [{ sessionId: 'a-old', endedAt: 1 }], conversations: [{ id: 'project', title: 'Project', sessionId: 'project-now', segments: [{ sessionId: 'project-old', endedAt: 1 }], archived: true }] },
+    b: { id: 'b', name: 'B', private: true, sessionId: 'b' },
+  }
+  const ctx = {
+    get: () => undefined,
+    effect: effect => cleanup.push(effect()),
+    sessionController: { page: async ({ address, beforeSeq, maxMessages }) => {
+      const all = (history[address.sessionId] ?? []).filter(event => beforeSeq === undefined || event.seq < beforeSeq)
+      const events = all.slice(-maxMessages)
+      return { records: events.map(event => ({ event })), hasMore: events.length < all.length }
+    } },
+  }
+  const rt = {
+    ctx, home, state: { bots, rooms: {} }, config: {}, teamTools: [], historyEntry,
+    load: async () => {}, warn: () => {}, clock: value => String(value),
+    botOf: id => bots[id], roomOf: id => rt.state.rooms[id], selfOf: id => id.startsWith('b') ? 'b' : 'a',
+    isMain: () => false, isPrivate: id => bots[id]?.private === true,
+    partsOf: id => parts(bots[id]),
+    partsOfThread: (id, sid) => {
+      const bot = bots[id]
+      const conversation = bot.conversations?.find(item => item.sessionId === sid || item.segments?.some(segment => segment.sessionId === sid))
+      return parts(conversation ?? bot)
+    },
+    roomLog: room => room.log ?? [],
+  }
+  function parts(thread) {
+    return [...(thread.segments ?? []), { sessionId: thread.sessionId }].map((part, index) => ({ ...part, number: index + 1 }))
+  }
+  const add = (session, texts) => { history[session] = texts.map((text, seq) => ({ seq, time: 100 + seq, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } })) }
+  add('a-old', ['old launch agreement', 'old discussion'])
+  add('a-now', ['new launch decision'])
+  add('project-old', ['project intro', 'project launch date', 'project final'])
+  add('project-now', ['project launch result'])
+  add('b', ['private launch secret'])
+  installIndex(rt)
+  installSearch(rt)
+  t.after(async () => { for (const done of cleanup.reverse()) await done?.(); await rm(home, { recursive: true, force: true }) })
+  return { rt, home, cleanup, history }
+}
+
+test('history search finds archived conversation parts and pages without losing equal-time hits', async t => {
+  const { rt } = await setup(t)
+  const first = await rt.searchConversations({ query: 'launch', botId: 'a', limit: 2 })
+  assert.equal(first.hits.length, 2)
+  assert.ok(first.cursor)
+  const second = await rt.searchConversations({ query: 'launch', botId: 'a', limit: 2, before: first.cursor })
+  const all = [...first.hits, ...second.hits]
+  assert.deepEqual(new Set(all.map(hit => `${hit.sessionId}#${hit.seq}`)), new Set(['a-old#0', 'a-now#0', 'project-old#1', 'project-now#0']))
+  assert.equal(new Set(all.map(hit => hit.anchor)).size, 4)
+  assert.equal(all.find(hit => hit.sessionId === 'project-old').conversationId, 'project')
+  assert.equal(second.cursor, null)
+})
+
+test('a Bot only searches its own independent conversations and permitted groups', async t => {
+  const { rt } = await setup(t)
+  const result = await rt.searchConversations({ query: 'launch' }, { callerSessionId: 'a-now' })
+  assert.equal(result.hits.length, 4)
+  assert.ok(result.hits.every(hit => hit.botId === 'a'))
+  await assert.rejects(rt.searchConversations({ query: 'launch', botId: 'b' }, { callerSessionId: 'a-now' }), /own conversations/)
+  await assert.rejects(rt.readConversation({ botId: 'b', conversationId: 'b', sessionId: 'b', seq: 0 }, { callerSessionId: 'a-now' }), /own conversations/)
+})
+
+test('reading a hit returns its original message and neighbours from the selected conversation only', async t => {
+  const { rt } = await setup(t)
+  const page = await rt.readConversation({ botId: 'a', conversationId: 'project', sessionId: 'project-old', seq: 1 })
+  assert.equal(page.exact, true)
+  assert.deepEqual(page.messages.map(message => message.text), ['project intro', 'project launch date', 'project final'])
+  assert.ok(page.messages.every(message => message.sessionId === 'project-old'))
+  await assert.rejects(rt.readConversation({ botId: 'a', conversationId: 'project', sessionId: 'a-old', seq: 0 }), /does not belong/)
+})
+
+test('equal-time pagination keeps numeric message order beyond sequence nine and date bounds', async t => {
+  const { rt, history } = await setup(t)
+  history['project-now'] = Array.from({ length: 14 }, (_, seq) => ({ seq, time: 200, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `equal message ${seq}` }] } }))
+  const seqs = []
+  let before
+  do {
+    const page = await rt.searchConversations({ query: 'equal', botId: 'a', conversationId: 'project', limit: 3, fromTime: 200, toTime: 200, before })
+    seqs.push(...page.hits.map(hit => hit.seq))
+    before = page.cursor
+  } while (before)
+  assert.deepEqual(seqs, Array.from({ length: 14 }, (_, index) => 13 - index))
+  assert.deepEqual((await rt.searchConversations({ query: 'equal', botId: 'a', fromTime: 201 })).hits, [])
+  await assert.rejects(rt.searchConversations({ query: 'equal', before: 'not-a-cursor' }), /cursor is invalid/)
+})
+
+test('group history enforces membership, shows nearest messages, and discloses private lookup', async t => {
+  const { rt } = await setup(t)
+  const log = Array.from({ length: 12 }, (_, seq) => ({ seq, time: 300 + seq, who: 'User', text: `group launch ${seq}` }))
+  rt.state.rooms = {
+    allowed: { id: 'allowed', name: 'Allowed', members: ['a'], log },
+    other: { id: 'other', name: 'Other', members: ['b'], log },
+  }
+  rt.groupOwners = new Map([['group-session', { botId: 'a', roomId: 'allowed' }]])
+  const lookups = []
+  rt.logRoom = (room, entry) => lookups.push({ roomId: room.id, ...entry })
+  rt.save = async () => {}
+  const own = await rt.searchConversations({ query: 'launch' }, { callerSessionId: 'group-session' })
+  assert.ok(own.hits.some(hit => hit.roomId === 'allowed'))
+  assert.ok(own.hits.every(hit => hit.roomId !== 'other'))
+  assert.equal(lookups.length, 1)
+  assert.equal(lookups[0].kind, 'lookup')
+  const page = await rt.readConversation({ roomId: 'allowed', seq: 99 }, { callerSessionId: 'group-session' })
+  assert.equal(page.exact, false)
+  assert.deepEqual(page.messages.map(message => message.seq), [6, 7, 8, 9, 10, 11])
+  await assert.rejects(rt.searchConversations({ query: 'launch', roomId: 'other' }, { callerSessionId: 'group-session' }), /not available/)
+  await assert.rejects(rt.readConversation({ roomId: 'other', seq: 1 }, { callerSessionId: 'group-session' }), /not available/)
+})

@@ -1,12 +1,12 @@
-import { countCards, heldCardKey } from './sources.js'
+import { conversationsOf, countCards, heldCardKey } from './sources.js'
 import { noteClientError } from './diagnostics.js'
-import { chatOfSession } from './draft-keep.js'
+import { chatOfSession, hasDraft } from './draft-keep.js'
 
 // The actions every window that draws the Bot views shares: dialogs and panels (the `ui`
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts }) {
+export function teamActions({ call, after, partFor, openSession, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, getSessionFacts }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -18,6 +18,47 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // `view` is the next view, since its minimum decides what fits; a yield already
   // given stays.
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true
+  const creatingConversations = new Map()
+  const pendingConversations = new Map()
+  const factsOf = sessionId => getSessionFacts?.(sessionId) ?? {}
+  const locallyEmpty = (conversation, bot) => {
+    const facts = factsOf(conversation.sessionId)
+    return !conversation.archived && (conversation.workDir ?? null) === (bot.workDir ?? null)
+      && !facts.running && !facts.pending && !facts.hasContent && !facts.draft && !hasDraft(conversation.id)
+      && !Object.values(live?.getSnapshot()?.[conversation.sessionId] ?? {}).some(Boolean)
+      && ![conversation.sessionId, ...(conversation.parts ?? [])].some(id => ui.getSnapshot().paste?.[id]?.length)
+  }
+  const reusableConversation = (bot, statuses) => {
+    const rows = conversationsOf(bot)
+    const byId = new Map(statuses.map(row => [row.id, row]))
+    const cached = pendingConversations.get(bot.id)
+    if (cached) {
+      const listed = rows.find(row => row.id === cached.conversation.id)
+      const status = byId.get(cached.conversation.id)
+      if ((cached.listed && !listed) || (cached.confirmed && !status) || (listed && listed.sessionId !== cached.conversation.sessionId)
+        || !locallyEmpty(listed ?? cached.conversation, bot)
+        || (status && (status.sessionId !== cached.conversation.sessionId || status.blank !== true || status.running))) {
+        pendingConversations.delete(bot.id)
+      } else {
+        cached.listed ||= listed !== undefined
+        cached.confirmed ||= status !== undefined
+      }
+    }
+    const candidates = rows.filter(row => {
+      const status = byId.get(row.id)
+      return status?.blank === true && status.sessionId === row.sessionId && !status.running && locallyEmpty(row, bot)
+    })
+    // Before status lists a successful create, its returned Session is the only
+    // positive evidence of the empty conversation. Local activity invalidates it.
+    const pending = pendingConversations.get(bot.id)
+    if (pending && !pending.confirmed && !byId.has(pending.conversation.id)) candidates.push(pending.conversation)
+    return candidates.sort((a, b) => Number(Boolean(factsOf(b.sessionId).shown)) - Number(Boolean(factsOf(a.sessionId).shown))
+      || (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0))[0]
+  }
+  const reportError = (error, where = 'action') => {
+    noteClientError(where, error)
+    ui.set(state => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }))
+  }
   // The panel on a side chat's view, on the chat the strip tab or menu named.
   const openSideChat = (sessionId, chatId) => {
     ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side') }))
@@ -196,6 +237,55 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     }),
     clearQuote: token => ui.set(state => (state.quote?.token === token ? { ...state, quote: null } : state)),
     setFlags: (id, flags) => after(call('set-flags', { id, ...flags })),
+    createConversation: (botId, options = {}) => after(call('bot-conversation-create', { botId, ...options })),
+    updateConversation: (botId, conversationId, patch) => after(call('bot-conversation-update', { botId, conversationId, ...patch })).then(value => {
+      if (patch.archived === true && pendingConversations.get(botId)?.conversation.id === conversationId) pendingConversations.delete(botId)
+      return value
+    }),
+    newBotConversation: (botId, options = {}) => {
+      const snap = roster.getSnapshot()
+      if (snap.readOnly || snap.byId?.[botId]?.id !== botId) return
+      if (options.withFolder || options.fromSessionId) {
+        return ui.set(state => ({ ...state, conversationEditor: { botId, ...options }, menu: null, palette: null }))
+      }
+      if (creatingConversations.has(botId)) return creatingConversations.get(botId)
+      ui.set(state => ({ ...state, menu: null, palette: null }))
+      const pending = (async () => {
+        const status = await Promise.resolve().then(() => call('bot-conversation-status', { botId })).catch(() => null)
+        const current = roster.getSnapshot()
+        const bot = current.byId?.[botId]
+        if (current.readOnly || bot?.id !== botId) return
+        const reuse = reusableConversation(bot, Array.isArray(status?.conversations) ? status.conversations : [])
+        if (reuse) {
+          openSession?.(reuse.sessionId)
+          return { conversation: reuse }
+        }
+        const value = await after(call('bot-conversation-create', { botId }))
+        const conversation = value?.conversation ?? value
+        if (conversation?.sessionId) {
+          pendingConversations.set(botId, {
+            conversation: { ...conversation, workDir: conversation.workDir === undefined ? bot.workDir : conversation.workDir },
+            listed: conversationsOf(roster.getSnapshot().byId?.[botId]).some(row => row.id === conversation.id),
+            confirmed: false,
+          })
+          openSession?.(conversation.sessionId)
+        }
+        return value
+      })().catch(error => reportError(error, 'conversation')).finally(() => creatingConversations.delete(botId))
+      creatingConversations.set(botId, pending)
+      return pending
+    },
+    editBotConversation: (botId, conversationId) => ui.set(state => ({ ...state, conversationEditor: { botId, conversationId }, menu: null })),
+    closeConversationEditor: () => ui.set(state => ({ ...state, conversationEditor: null })),
+    openConversationSearch: (filters = {}) => ui.set(state => ({ ...state, conversationSearch: { ...filters, token: Date.now() }, palette: null, menu: null })),
+    closeConversationSearch: () => ui.set(state => ({ ...state, conversationSearch: null })),
+    searchConversations: body => call('conversation-search', body),
+    readConversation: body => call('conversation-read', body),
+    openConversationMemory: (botId, conversationId, title) => ui.set(state => ({ ...state, conversationMemory: { botId, conversationId, title }, menu: null })),
+    closeConversationMemory: () => ui.set(state => ({ ...state, conversationMemory: null })),
+    conversationMemoryView: body => call('conversation-memory-view', body),
+    conversationMemorySave: body => after(call('conversation-memory-save', body)),
+    conversationMemoryDelete: body => after(call('conversation-memory-delete', body)),
     saveSection: payload => after(call('section-save', payload)),
     reorderSections: ids => after(call('section-order', { ids })),
     deleteSection: id => after(call('section-delete', { id })),
@@ -248,7 +338,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     saveProviderModels: body => call('provider-models-save', body),
     removeProvider: provider => after(call('provider-remove', { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
-    resume: botId => after(call('resume', { botId })),
+    resume: (botId, sessionId) => after(call('resume', { botId, ...(sessionId ? { sessionId } : {}) })),
     folders: () => call('folders'),
     folderPick: () => call('folder-pick'),
     folderList: path => call('folder-list', { path: path ?? '' }),
@@ -273,7 +363,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     })),
     stageImage: (mediaType, data, name) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }),
     stageFile: (name, data, mediaType) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }),
-    stopChat: botId => after(call('stop-chat', { botId })),
+    stopChat: (botId, sessionId) => after(call('stop-chat', { botId, ...(sessionId ? { sessionId } : {}) })),
     answerQuestion: (sessionId, questionId, answer) => after(call('answer-question', { sessionId: partFor(sessionId), questionId, answer })),
     dismissQuestion: sessionId => after(call('dismiss-question', { sessionId })),
     answerView: (sessionId, viewId, action, values) => after(call('view-reply', { sessionId: partFor(sessionId), viewId, action, values })),
@@ -418,7 +508,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // Hours come back in this browser's time zone, so days start at local midnight.
     usage: () => call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
-    runStats: botId => call('run-stats', { botId }),
+    runStats: (botId, sessionId) => call('run-stats', { botId, ...(sessionId ? { sessionId } : {}) }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
     memoryView: (id, flags = {}) => call('memory-view', { ...memoryOf(id), ...flags }),
     memoryAsk: (id, text) => call('memory-ask', { ...memoryOf(id), text }),
@@ -439,10 +529,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     telemetryClientError: payload => call('telemetry-client-error', payload).catch(() => {}),
     repoStars: () => call('repo-stars'),
     // A failed action away from any form (a menu, the palette) shows as a toast.
-    reportError: (error, where = 'action') => {
-      noteClientError(where, error)
-      ui.set(state => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }))
-    },
+    reportError,
     // A message with no failure behind it (a review that expired, a window without the
     // column): a toast, but not in the client-error log.
     notice: text => ui.set(state => ({ ...state, toast: { text, token: Date.now() } })),

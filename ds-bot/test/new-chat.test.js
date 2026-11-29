@@ -25,6 +25,8 @@ const effect = (make, deps) => {
 const react = {
   Fragment: 'fragment',
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  createContext: value => ({ value }),
+  useContext: context => context.value,
   useState: (initial) => {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]

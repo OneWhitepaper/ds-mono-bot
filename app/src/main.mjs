@@ -20,9 +20,11 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { canonicalExecPath } from './canonical-path.mjs'
 import { disk } from './copy-tree.mjs'
+import { MOMO_DESKTOP_THEME } from './desktop-theme.mjs'
 import { configureIdentity } from './legacy.mjs'
 import { hostPort } from './host-port.mjs'
 import { captureStdio, LogFile } from './logs.mjs'
+import { installMediaPermissions } from './media-permissions.mjs'
 import { Pickers } from './picker-host.mjs'
 import { currentRootOf, driveOf, formatBytes, freeSpace, isEmptyTree, pickFrom, placeOf, rootOf, runningLow } from './place.mjs'
 import { createShell, SHELL_TEXT } from './shell.mjs'
@@ -41,6 +43,7 @@ const { rm } = disk.promises
 const IPC = {
   caption: 'ds-bot:caption-colors', nativeTheme: 'ds-bot:native-theme', fullscreen: 'ds-bot:fullscreen',
   dataLocation: 'ds-bot:data-location', moveData: 'ds-bot:move-data', teamWorkspace: 'ds-bot:team-workspace',
+  pluginPickSource: 'ds-bot:plugin-pick-source', workspacePickFolder: 'ds-bot:workspace-pick-folder',
   ready: 'ds-bot:ready', handoffReady: 'ds-bot:handoff-ready', motion: 'ds-bot:motion', effects: 'ds-bot:effects',
   card: 'ds-bot:app-card', cardShown: 'ds-bot:app-card-shown', cardAnswer: 'ds-bot:app-card-answer',
   browserAcquire: 'ds-bot:browser-acquire', browserRelease: 'ds-bot:browser-release', browserForget: 'ds-bot:browser-forget',
@@ -307,6 +310,9 @@ async function prepare() {
   if (port === undefined) {
     port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
     origin = `http://127.0.0.1:${String(port)}`
+    installMediaPermissions({ storage: session.defaultSession, appOrigin: () => origin,
+      windowContents: () => mainWindow?.webContents, systemPreferences, platform: process.platform,
+      geolocationDisabled: process.platform === 'darwin' && app.commandLine.hasSwitch('disable-geolocation') })
   }
   startWindow.open(startKind())
   if (browserGuests === undefined) {
@@ -595,6 +601,10 @@ async function removeMade() {
 const profileDir = () => join(places.dataDir, 'profiles', PROFILE)
 const pnpmEntry = () => join(app.getAppPath(), 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
 const runtimeDir = () => app.isPackaged ? process.resourcesPath : join(here, '..', 'build', 'runtime')
+const computerHelperEnv = () => process.platform === 'darwin' ? {
+  DS_BOT_MOMO_COMPUTER_BUNDLE: join(app.isPackaged ? process.resourcesPath : join(here, '..', 'build'), 'momo-computer-use', 'MoMo Computer Use.app'),
+  DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use'),
+} : {}
 const hostOutput = (stream, chunk) => {
   logs.write('engine', chunk)
   rawOutput[stream](/token=/iu.test(chunk) ? logs.redact(chunk) : chunk)
@@ -609,7 +619,7 @@ function newHost() {
   const child = new HostProcess({
     entry: join(here, 'host.mjs'),
     cwd: profileDir(),
-    env: { ...process.env, ...privateTelemetryEnv(), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...(app.isPackaged && process.platform === 'darwin' ? { DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use') } : {}), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) },
+    env: { ...process.env, ...privateTelemetryEnv(), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...computerHelperEnv(), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) },
     pnpm: pnpmEntry(),
     onFailure: (error) => { if (mine === attempt) void fail(error) },
     output: hostOutput,
@@ -868,6 +878,21 @@ function handleIpc() {
   ipcMain.handle(IPC.moveData, (event, workspace) => {
     assertWindow(event)
     return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
+  })
+  ipcMain.handle(IPC.pluginPickSource, async (event, kind) => {
+    assertWindow(event)
+    if (kind !== 'archive' && kind !== 'folder') throw new Error('Invalid plugin source')
+    const archive = kind === 'archive'
+    const title = tx(archive ? 'dialog.pickPluginArchive' : 'dialog.pickPluginFolder')
+    const path = await askPicker(mainWindow, archive
+      ? { mode: 'file', title, start: knownFolder('downloads'), extensions: ['tgz'] }
+      : { mode: 'folder', title })
+    if (archive && path !== undefined && !/\.tgz$/i.test(path)) throw new Error(`${title} (.tgz)`)
+    return path
+  })
+  ipcMain.handle(IPC.workspacePickFolder, async (event) => {
+    assertWindow(event)
+    return await askPicker(mainWindow, { mode: 'folder', title: tx('dialog.pickWorkspace') })
   })
   // ds-bot's Bot browsers: one webview per lease, in the storage of the Bot's key.
   ipcMain.handle(IPC.browserAcquire, (event, key) => {
@@ -1479,7 +1504,7 @@ async function boxInWindow(options, unasked) {
  * when the page cannot show it. The Bot browser views are drawn above the page and would cover
  * it, so they wait, as for a card.
  * @param {any} win
- * @param {{ mode: 'folder' | 'file' | 'save', title: string, start?: string, name?: string }} request
+ * @param {{ mode: 'folder' | 'file' | 'save', title: string, start?: string, name?: string, extensions?: string[] }} request
  * @returns {Promise<string | null | undefined>}
  */
 async function pickOn(win, request) {
@@ -1529,19 +1554,20 @@ async function flushDeferredUpdate() {
 
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
 function createWindow() {
-  const dark = nativeTheme.shouldUseDarkColors
+  const colorsOf = () => MOMO_DESKTOP_THEME[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
+  const colors = colorsOf()
   const frameless = framelessOn(process.platform)
-  const sidebarFill = () => (nativeTheme.shouldUseDarkColors ? '#1b1b1c' : '#f9fafb')
+  const sidebarFill = () => colorsOf().sidebar
   const win = new BrowserWindow({
     // The window never squeezes the chat: RAIL_WIDTH + MIN_CHAT from ds-bot's
     // src/client/frame-layout.js is the avatar rail plus the smallest chat column.
     ...startWindow.mainBounds(), minWidth: 508, minHeight: 480,
     title: 'MoMo bot', show: false, icon: windowIcon,
-    backgroundColor: material ? '#00000000' : dark ? '#1b1b1c' : '#ffffff',
+    backgroundColor: material ? '#00000000' : colors.bg,
     // Frameless as in DSH Desktop: the window controls overlay the page's band. On Windows the
     // caption buttons keep the sidebar's colors until the page sends the colors of the surface
     // under them.
-    ...frameOptions(process.platform, material, { color: sidebarFill(), symbolColor: dark ? '#f9fafb' : '#0f1115' }),
+    ...frameOptions(process.platform, material, { color: sidebarFill(), symbolColor: colors.text }),
     webPreferences: {
       preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, webviewTag: true,
       additionalArguments: [`--ds-bot-origin=${origin}`, ...(frameless ? [`--ds-bot-caption=${String(CAPTION_HEIGHT)}`, ...(material ? [`--ds-bot-material=${material}`] : [])] : [])],

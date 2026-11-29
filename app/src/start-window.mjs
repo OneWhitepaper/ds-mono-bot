@@ -3,9 +3,10 @@
 // start's state and sends the page the whole of it on every change; at the end it grows into the
 // team window's rect, and the hidden team window shows on the same rect. The rect maths, the
 // growth, the snapshot and the checks are plain functions, so the tests run without Electron.
-import { pathToFileURL } from 'node:url'
 import { writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
 import { within } from './copy-tree.mjs'
+import { MOMO_DESKTOP_THEME } from './desktop-theme.mjs'
 import { frameOptions, framelessOn, keepVibrancy } from './window-frame.mjs'
 
 export const START_STATE = 'ds-bot:start-state'
@@ -39,9 +40,6 @@ export const TEAM_HANDOFF = 'ds-bot:handoff'
 export const FAILURE_LINES = 200
 // 〔保存日志…〕 saves this many of the latest log lines, after the same header as the copied details.
 export const SAVED_LINES = 5000
-// The DeepSeek theme's --bt-main and --bt-ink (ui-standard 2.1), as in start.css: the window's
-// own background and caption symbols, which show before the page paints and where no material is.
-const COLORS = { light: { main: '#fcfcfc', ink: '#141414' }, dark: { main: '#141414', ink: '#f2f2f2' } }
 export const PAINT_WAIT_MS = 3000
 // A window that Windows has just shown is drawn a few frames before its page is (and its own
 // opening transition runs over them): the start window shows see-through and turns opaque
@@ -707,7 +705,10 @@ export class StartWindow {
 
   #open() { return this.#window !== undefined && !this.#window.isDestroyed() }
 
-  #colors() { return COLORS[this.#o.electron.nativeTheme.shouldUseDarkColors ? 'dark' : 'light'] }
+  #colors() {
+    const { bg: main, text: ink } = MOMO_DESKTOP_THEME[this.#o.electron.nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
+    return { main, ink }
+  }
 
   #reset(start) {
     this.#clearTimers()

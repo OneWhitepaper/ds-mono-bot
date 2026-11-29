@@ -1776,7 +1776,7 @@ export function install(rt) {
     added: today(),
   })
 
-  const SCOPE_WRITE = { type: 'string', description: '"own" for your memory, the default in your own chat; "group" for the memory of the group chat you speak in, the default there; "team" for the memory every Bot reads (Main Bots and group admins only); or a Bot\'s name to change that Bot\'s memory (Main Bots only, when the user asks)' }
+  const SCOPE_WRITE = { type: 'string', description: '"conversation" for notes limited to the current conversation; "own" for your Bot-wide memory, the default in your own chat; "group" for the memory of the group chat you speak in, the default there; "team" for the memory every Bot reads (Main Bots and group admins only); or a Bot\'s name to change that Bot\'s memory (Main Bots only, when the user asks)' }
   const TOPIC_WHERE = { type: 'string', description: 'The topic the entry is in, if you know it; omit to look in every file' }
 
   // What bot_remember and bot_forget share: the caller, the scope, and the right to write it.
@@ -1826,6 +1826,9 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
+      if (args.scope === 'conversation') {
+        return JSON.stringify(await rt.conversationMemoryTool('save', args, exec.agent?.id))
+      }
       const context = writeContext(args, exec)
       if (context.error) throw refused(context.error)
       const text = cleanEntry(args.text)
@@ -1863,6 +1866,9 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
+      if (args.scope === 'conversation') {
+        return JSON.stringify(await rt.conversationMemoryTool('delete', args, exec.agent?.id))
+      }
       const context = writeContext(args, exec)
       if (context.error) throw refused(context.error)
       const { topic, error } = topicArg(args.topic)
@@ -1895,11 +1901,14 @@ export function install(rt) {
     parameters: {
       query: { type: 'string', description: 'Words to look for, separated by spaces. An entry must have all of them; when none has, those with the most are shown' },
       topic: { type: 'string', description: 'A topic to read whole, as listed with [[topic]]' },
-      scope: { type: 'string', description: 'Omit for yours, the team\'s, and in a group chat the group\'s; "own", "group", "team", or a Bot\'s name to read that Bot\'s memory, unless it is private' },
+      scope: { type: 'string', description: '"conversation" reads only the current conversation notes. Omit for yours, the team\'s, and in a group chat the group\'s; "own", "group", "team", or a Bot\'s name to read that Bot\'s memory, unless it is private' },
     },
     output,
     async execute(args, exec) {
       await rt.load()
+      if (args.scope === 'conversation') {
+        return JSON.stringify(await rt.conversationMemoryTool('read', args, exec.agent?.id))
+      }
       const caller = callerOf(exec)
       if (caller === undefined) return 'Only Bots on the team keep a memory.'
       const self = caller.bot.id

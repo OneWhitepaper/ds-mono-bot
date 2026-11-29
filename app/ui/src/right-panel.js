@@ -1,7 +1,7 @@
 // Workspace right-panel body and tab builders hosted inside unified `BotPanel`:
 // File Tree, Multi-Format Document Preview, Turn Changes Diff Review, Interactive
 // Terminal, and `sidebar.right.pane.tab` plugin slot support.
-import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, createElement as h, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
@@ -16,6 +16,7 @@ const RefreshIcon = () => h('svg', {
   strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
 }, h('path', { d: 'M15.5 10a5.5 5.5 0 1 1-1.6-3.9' }), h('path', { d: 'M15.5 3.5v3.5H12' }))
 
+const AgentChangeRequestsPanel = lazy(() => import('./agent-change-requests.js').then(mod => ({ default: mod.AgentChangeRequestsPanel })))
 const MAX_TREE_DEPTH = 32
 
 function resolvePluginTabs(pluginEntries) {
@@ -59,6 +60,9 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
     } else if (id === 'changes' && panel?.changes) {
       seen.add(id)
       tabs.push({ id: 'changes', label: t('Changes'), icon: DiffIcon, closable: true })
+    } else if (id === 'forge') {
+      seen.add(id)
+      tabs.push({ id, label: t('Change requests and worktrees'), icon: DiffIcon, closable: true })
     } else if (id === 'terminal') {
       seen.add(id)
       tabs.push({ id: 'terminal', label: t('Terminal'), icon: TerminalIcon, closable: true })
@@ -264,7 +268,7 @@ function FileTree({ sessionId, selectedPath, onOpenFile }) {
  * folders and live PTY sessions survive switching across Details, Side chat, Browser, and
  * other workspace tabs.
  */
-export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true }) {
+export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, onOpenAgentPlugins }) {
   const { actions, chat: feed } = team
   const [fileState, setFileState] = useState({ path: null, data: null, loading: false, error: '' })
   const [retryState, setRetryState] = useState({ key: null, count: 0 })
@@ -283,6 +287,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const hasPreview = openSet.has('preview') && Boolean(filePath)
   const hasChanges = openSet.has('changes') && Boolean(changes)
   const hasTerminal = openSet.has('terminal')
+  const hasForge = openSet.has('forge')
 
   const fileKey = hasPreview ? `${fileSessionId ?? ''}:${fileRoot ?? ''}:${filePath}` : null
   const retryCount = retryState.key === fileKey ? retryState.count : 0
@@ -362,6 +367,11 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'terminal' },
         h(WorkspaceTerminal, { sessionId, feed, readOnly, autoOpenNonce: terminalNonce }))
       : null,
+    hasForge && visible && activeTab === 'forge' && actions.isAgentSession?.(sessionId)
+      ? h('div', { className: 'dsb-ws-pane' }, h(Suspense, { fallback: h('p', { role: 'status' }, t('Loading…')) },
+        h(AgentChangeRequestsPanel, { sessionId, readOnly, actions, onOpenPlugins: onOpenAgentPlugins,
+          onClose: () => actions.closeWorkspaceTab('forge'), onAddToDraft: actions.addForgeCommentToDraft,
+        }))) : null,
     activePlugin
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible },
         h(SlotErrorBoundary, { key: activePlugin.id, slotName: `${RIGHT_PANE_TAB_SLOT}:${activePlugin.slotId}`, resetKey: `${activePlugin.id}:${sessionId ?? ''}` },

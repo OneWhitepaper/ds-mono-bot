@@ -213,7 +213,7 @@ const withGlobals = async (fn) => {
   }
 }
 
-test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discrete domain tabs for every legacy deep link', async () => {
+test('SettingsDialog opens on Overview, lists 11 nav groups, and switches discrete domain tabs for every legacy deep link', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async () => {
     const harness = makeStatefulReact()
@@ -250,7 +250,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(textOf(findAll(home, n => n.type === 'h2')[0]), 'Overview')
     const nav = findAll(home, n => n.type === 'nav' && n.props?.className === 'bt-settings-nav')[0]
     const labels = findAll(nav, n => n.props?.className === 'bt-settings-label').map(textOf)
-    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Tools', 'Plugins', 'Usage', 'About MoMo bot'])
+    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Skills & MCP', 'Tools', 'Plugins', 'Usage', 'About MoMo bot'])
     // Team shows its count; About shows an update when one is out.
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-count')[0]), '2')
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-chip')[0]), 'Update')
@@ -286,7 +286,6 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       ['api', 'Connect', 'API'],
       ['computer', 'Tools', 'Computer use'],
       ['browser', 'Tools', 'Browser'],
-      ['capabilities', 'Tools', 'Capabilities'],
       ['secrets', 'Tools', 'Secrets'],
       ['about', 'About MoMo bot', 'About'],
       ['feedback', 'About MoMo bot', 'Feedback'],
@@ -302,6 +301,12 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       const partSections = findAll(tree, n => n.props?.className === 'bt-set-part')
       assert.ok(partSections.some(n => n.props['data-part'] === page), `page "${page}" should render its scrolling section`)
     }
+
+    const capabilities = renderPage('capabilities', 'session-current')
+    const currentCapabilitiesNav = findAll(capabilities, n => n.type === 'button' && n.props['aria-current'] === 'page')[0]
+    assert.equal(textOf(findAll(currentCapabilitiesNav, n => n.props?.className === 'bt-settings-label')[0]), 'Skills & MCP')
+    const capabilityTypes = findAll(capabilities, n => n.props?.['aria-label'] === 'Capability types')[0]
+    assert.deepEqual(findAll(capabilityTypes, n => n.type === 'button').map(textOf), ['Skills', 'MCP servers', 'Packs'])
 
     // Team renders Bots, Group chats, and Scheduled tasks stacked without duplicate outer headings on Groups/Schedules.
     const teamParts = findAll(renderPage('bots'), n => n.props?.className === 'bt-set-part')
@@ -1070,8 +1075,8 @@ test('Overview fixes a missing API key in place, marks the Bots it stops, and su
     const tiles = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-ov-tile')
     const value = at => textOf(findAll(tiles[at], n => n.props?.className === 'bt-ov-value')[0])
     assert.equal(value(0), '1models')
-    assert.equal(value(3), '3.5Ktokens')
-    assert.equal(value(4), '1active')
+    assert.equal(value(4), '3.5Ktokens')
+    assert.equal(value(5), '1active')
 
     // Bot models' offer lists only the Bots that would move, and none shows when none would.
     const offerOf = ref => {

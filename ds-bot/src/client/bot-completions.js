@@ -1,4 +1,5 @@
-import { currentPart, turnOutlineOf } from './text.js'
+import { turnOutlineOf } from './text.js'
+import { conversationsOf } from './sources.js'
 
 export function watchBotCompletions({ roster, sessions, statuses, unread }) {
   const seen = new Map()
@@ -9,8 +10,8 @@ export function watchBotCompletions({ roster, sessions, statuses, unread }) {
     const previous = unread.getSnapshot()
     const next = {}
     const parts = new Set()
-    for (const bot of team.bots) {
-      const id = currentPart(bot)
+    for (const conversation of team.bots.flatMap(conversationsOf)) {
+      const id = conversation.sessionId
       parts.add(id)
       const row = list.byId[id]
       const active = (row?.retainedBy?.mainView ?? 0) > 0

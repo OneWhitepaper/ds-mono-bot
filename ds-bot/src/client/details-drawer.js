@@ -1,8 +1,8 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { isMainOf } from './sources.js'
-import { HEADER, currentPart, runStatsOf, stripHeader, usageOf } from './text.js'
+import { isMainOf, conversationFor, currentConversationPart } from './sources.js'
+import { HEADER, runStatsOf, stripHeader, usageOf } from './text.js'
 import { PlusIcon, ShareIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
-import { botState, BotMark, BotAvatar } from './mark.js'
+import { botState, BotMark, BotAvatar, toolState } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor } from './browser-pane.js'
 import { drawerMenuKeys } from './side-model.js'
 import { BotSettingsForm, InlineText } from './bot-settings.js'
@@ -57,7 +57,7 @@ export function RunStats({ bot, part, running, actions }) {
   useEffect(() => {
     if (!actions.runStats) return undefined
     let current = true
-    actions.runStats(bot.id).then(
+    actions.runStats(bot.id, part).then(
       (values) => { if (current) setRead({ scope, values }) },
       // The line stays as it was until the next read works.
       () => {},
@@ -233,7 +233,8 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
 
 export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useComputer }) {
   const owner = roster.byId[sessionId]
-  const part = owner ? currentPart(owner) : sessionId
+  const part = owner ? currentConversationPart(roster, sessionId) : sessionId
+  const conversation = conversationFor(roster, sessionId)
   const isMainBot = isMainOf(roster, owner?.id)
   const [tab, setTab] = useState(
     startTab === 'tasks' ? 'tasks'
@@ -252,7 +253,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const bot = owner
-  const chatTasks = bot || room ? tasksForChat({ bot, room, roster }) : []
+  const chatTasks = bot || room ? tasksForChat({ bot, room, roster, conversationId: conversation?.id }) : []
   const activeTaskCount = chatTasks.filter(isActiveTask).length
   // Tab sets: Tasks appears as its own clean tab only when this chat has background tasks.
   const tabs = [
@@ -272,10 +273,13 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   const side = move === 'tab' ? undefined : move
   const close = () => actions.closeOverlay()
   const running = useSessionStatus(map => map.get(part)?.running === true)
-  const doing = useActivity(map => map[bot?.id ?? sessionId])
+  const aggregateDoing = useActivity(map => map[bot?.id ?? sessionId])
+  const sessionWork = useWork?.(work => work.sessions === undefined ? undefined : JSON.stringify(work.sessions[part] ?? null))
+  const entry = sessionWork ? JSON.parse(sessionWork) : null
+  const doing = sessionWork === undefined ? aggregateDoing : entry ? entry.tool ? toolState(entry.tool) : 'thinking' : undefined
   const sessionsRef = useRef(null)
   useSessions((list) => { sessionsRef.current = list; return null })
-  const usage = useSessions(list => usageOf(list, [part, ...(bot?.parts ?? room?.parts ?? [])]))
+  const usage = useSessions(list => usageOf(list, [part, ...(conversation?.parts ?? bot?.parts ?? room?.parts ?? [])]))
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
@@ -374,7 +378,8 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
         h(BotConnectors, { key: 'connectors', bot, roster, actions, run }),
         h('div', { key: 'folder', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Working folder')),
-          h(FolderMenu, { value: bot.workDir, actions, run, wide: true, onPick: workDir => run(actions.updateBot(bot.id, { workDir })) })),
+          h(FolderMenu, { value: conversation ? conversation.workDir : bot.workDir, actions, run, wide: true, disabled: Boolean(roster.readOnly) || Boolean(conversation && !conversation.isMain), onPick: workDir => run(actions.updateBot(bot.id, { workDir })) }),
+          conversation && !conversation.isMain && !roster.readOnly ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.newBotConversation(bot.id, { withFolder: true }) }, t('New conversation in a folder…')) : null),
         roster.readOnly
           ? (bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions }) : null)
           : h(About, {
@@ -384,7 +389,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),
         usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
-        h(ScheduleSummary, { key: 'routines', bot, actions }),
+        h(ScheduleSummary, { key: 'routines', bot, actions, conversationId: conversation?.id }),
       ] : null,
       bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null)]
 }

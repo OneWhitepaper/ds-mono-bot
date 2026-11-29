@@ -1,6 +1,11 @@
 // Korean (ko) localization for MoMo bot client and DSH settings namespaces.
 
 export const KO = {
+  'MoMo default workspace': 'MoMo 기본 작업 공간',
+  'Bot extensions': 'Bot 확장 기능',
+  'Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.': 'MoMo bot과 MoMo agent는 설치된 플러그인을 공유합니다. 사용 가능한 도구는 플러그인과 세션에 따라 다릅니다.',
+  'Browser backends and per-Bot switches apply to the Bot team.': '브라우저 백엔드와 Bot별 설정은 Bot 팀에 적용됩니다.',
+  'Applies to MoMo agent sessions.': 'MoMo agent 세션에 적용됩니다.',
   "Telemetry is disabled in MoMo bot.": "MoMo bot에서는 사용 통계, 오류 보고 및 세션 로그 업로드가 비활성화되어 있습니다.",
   "Model providers and connectors still receive the requests you choose to send.": "모델 제공업체와 커넥터에는 사용자가 보내기로 선택한 요청이 전달됩니다.",
   "MoMo": "MoMo",
@@ -357,6 +362,7 @@ export const KO = {
   'Bot mode': 'Bot 모드',
   'Switch': '전환',
   'Back to MoMo bot': 'MoMo bot로 돌아가기',
+  'Back to MoMo agent': 'MoMo agent로 돌아가기',
   '{model} is not available anymore. Pick another model for me.': '{model} 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요.',
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": '안녕하세요, {name}입니다. 아직 사용할 모델이 없습니다. 어떻게 설정할까요?',
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": '안녕하세요, {name}입니다. 먼저 사용할 모델을 선택해 주세요. 나중에 상세 정보에서 변경할 수 있습니다.',
@@ -807,6 +813,7 @@ export const KO = {
   'Manage models': '모델 관리',
 
   // Shapes
+  'MoMo cat': 'MoMo 고양이',
   Whale: '고래', Star: '별', Moon: '달', Wave: '파동', Squircle: '둥근 사각형', Bull: '뿔', Blossom: '꽃',
   Dolphin: '돌고래', Octopus: '문어', Turtle: '거북이', Crab: '게', Pufferfish: '복어', Jellyfish: '해파리',
   Starfish: '불가사리', Seahorse: '해마',

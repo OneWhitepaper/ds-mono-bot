@@ -191,3 +191,25 @@ test('a skin that repaints only the bubble background-color leaves the user surf
     }
   }
 })
+
+test('installer warning badges use the readable card palette and put amber on the border', () => {
+  const rule = rulesWith(/color:var\(--cap-install-ink\)/g).find(item => item.selector.includes('[data-install-status=waiting-credentials]'))
+  assert.ok(rule)
+  assert.equal(surface(rule.body), 'var(--cap-install-card)')
+  assert.equal(declared(rule.body, 'box-shadow'), 'inset 0 0 0 1px var(--cap-install-warning)')
+  const palettes = rulesWith(/--cap-install-ink:/g)
+  const host = palettes.find(item => item.selector === '.bt-install-stack')
+  const momo = palettes.find(item => item.selector.includes('.bt-settings-layer,.dsb-frame'))
+  assert.equal(declared(host?.body ?? '', '--cap-install-ink'), 'var(--dsw-alias-label-primary,CanvasText)')
+  assert.equal(declared(host?.body ?? '', '--cap-install-card'), 'var(--dsw-alias-bg-layer-1,Canvas)')
+  assert.equal(declared(momo?.body ?? '', '--cap-install-ink'), 'var(--bt-ink)')
+  assert.equal(declared(momo?.body ?? '', '--cap-install-card'), 'var(--bt-card)')
+  for (const [id, theme] of Object.entries(allThemes())) {
+    for (const dark of [false, true]) {
+      const vars = themeVars(theme, dark)
+      const card = theme[dark ? 'dark' : 'light'].card
+      const ratio = contrast(over(vars['--bt-ink'], card), card)
+      assert.ok(ratio >= 4.5, `${id} ${dark ? 'dark' : 'light'}: ${ratio.toFixed(2)}:1`)
+    }
+  }
+})

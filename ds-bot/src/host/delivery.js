@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
-import { addressedSession, sameConversation, threadCurrentOfPart } from './threads.js'
+import { addressedSession, fallbackReturnAddress, sameConversation, threadCurrentOfPart } from './threads.js'
 import { workNotes } from './work-notes.js'
 
 export function install(rt) {
@@ -21,6 +21,7 @@ export function install(rt) {
     const resolved = await ctx.sessionController.resolveAgent(sessionId)
     if ('error' in resolved) throw Object.assign(new Error(resolved.error?.message ?? 'Session unavailable'), { code: resolved.error?.code })
     rt.hideBotUnusedTools(resolved.agent)
+    void rt.syncConversationTitle?.(resolved.agent.session)
     return resolved.agent
   }
 
@@ -533,7 +534,7 @@ export function install(rt) {
       let agent = await resolveAgent(targetSessionId)
       if (address && addressedSession(rt, toId, address) !== targetSessionId) {
         const currentTarget = addressedSession(rt, toId, address)
-        const fallbackTarget = currentTarget ?? ((role === 'reply' || role === 'report') ? rt.chatOf(toId) : undefined)
+        const fallbackTarget = currentTarget ?? ((role === 'reply' || role === 'report') ? addressedSession(rt, toId, fallbackReturnAddress(rt.botOf(toId), address)) : undefined)
         if (fallbackTarget === undefined) {
           throw Object.assign(new Error('The delivery recipient changed during admission'), { code: 'bot/unresolved-return', delivered: false })
         }

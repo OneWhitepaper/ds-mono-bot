@@ -255,15 +255,16 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
 /**
  * Converts a SessionLog into ordered display rows for a DM chat.
  * @param {import('../../../ds-bot/src/client/session-log.js').SessionLog} log
- * @param {{ roster?: object, sessionId?: string }} [options]
+ * @param {{ roster?: object, sessionId?: string, agentCommands?: boolean }} [options]
  * @returns {object[]}
  */
-export function buildSessionRows(log, { roster, sessionId } = {}) {
+export function buildSessionRows(log, { roster, sessionId, agentCommands = false } = {}) {
   const items = transcriptOf(log)
   const rows = []
   // Maps every callId / subCallId to its handle so upgrades (preparing -> start -> result)
   // and PTC nested dispatches update the exact ToolCallBlock in place without wrapper drift.
   const callsById = new Map()
+  const commandsById = new Map()
   const turnStarts = new Map()
   let currentTurn
   let currentStep
@@ -359,6 +360,20 @@ export function buildSessionRows(log, { roster, sessionId } = {}) {
     && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
 
   for (const item of items) {
+    if (agentCommands && item.type === 'command/run') {
+      const { commandId, name } = item.data ?? {}
+      if ((name === 'goal' || name === 'plan') && typeof commandId === 'string') commandsById.set(commandId, name)
+      continue
+    }
+    if (agentCommands && item.type === 'command/done') {
+      const { commandId, kind, text } = item.data ?? {}
+      const name = commandsById.get(commandId)
+      commandsById.delete(commandId)
+      if (name && kind === 'success' && typeof text === 'string' && text.trim() !== '') {
+        rows.push({ kind: 'native-command', key: `command:${item.seq}`, seq: item.seq, time: item.time, name, text })
+      }
+      continue
+    }
     if (item.kind === 'compaction') {
       rows.push({
         kind: 'compaction',

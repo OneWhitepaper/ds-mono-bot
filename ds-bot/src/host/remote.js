@@ -159,6 +159,9 @@ export function createRemoteService(rt) {
       if (name.startsWith('mcp-')) {
         return { ok: false, error: { code: 'bot/refused', message: 'MCP access is set up on the computer', details: {} } }
       }
+      if (name.startsWith('capability-center-') || name.startsWith('capability-install-')) {
+        return { ok: false, error: { code: 'bot/refused', message: 'Skills and MCP are managed on the computer', details: {} } }
+      }
       if (name === 'folder-pick') {
         return { ok: false, error: { code: 'bot/refused', message: 'Folders are chosen in a window on the computer', details: {} } }
       }

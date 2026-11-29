@@ -30,11 +30,17 @@ function Field({ label, value, onChange, multiline = false, disabled = false, pl
     }))
 }
 
-function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
+export function CapabilityForm({ draft, setDraft, items, actions, onClose, requireCommandApproval = false, disabled = false }) {
   const [error, setError] = useState('')
-  const set = (key, value) => setDraft(previous => ({ ...previous, [key]: value }))
+  const [commandApproved, setCommandApproved] = useState(false)
+  const needsApproval = requireCommandApproval && draft.kind === 'mcp' && draft.transport === 'stdio'
+  const set = (key, value) => {
+    if (['command', 'argsText', 'envText', 'transport', 'kind'].includes(key)) setCommandApproved(false)
+    setDraft(previous => ({ ...previous, [key]: value }))
+  }
   const submit = async event => {
     event.preventDefault()
+    if (disabled || (needsApproval && !commandApproved)) return
     setError('')
     let payload
     try {
@@ -100,10 +106,13 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
         : available.map(item => h('label', { key: item.name, className: 'bt-set-row bt-bs-row' },
           h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, item.name)),
           h('input', { type: 'checkbox', checked: draft.items.includes(item.name), onChange: event => set('items', event.target.checked ? [...draft.items, item.name] : draft.items.filter(name => name !== item.name)) })))) : null,
+    needsApproval ? h('label', { className: 'bt-set-row bt-bs-row' },
+      h('span', { className: 'bt-set-copy bt-set-hint' }, t('Allow this local command to run')),
+      h('input', { type: 'checkbox', checked: commandApproved, disabled, onChange: event => setCommandApproved(event.target.checked) })) : null,
     error ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, error)) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Cancel')),
-      h('button', { type: 'submit', className: 'bt-send bt-soft-sm' }, draft.originalName ? t('Save changes') : t('Add capability'))))
+      h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: disabled || (needsApproval && !commandApproved) }, draft.originalName ? t('Save changes') : t('Add capability'))))
 }
 
 function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming }) {

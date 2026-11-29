@@ -7,6 +7,8 @@ import { ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon } from './icons.j
 import { Segmented, reducedMotion } from './motion.js'
 import { SelectMenu } from './select-menu.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { conversationFor, conversationsOf } from './sources.js'
+import { conversationTitle } from './text.js'
 
 const POLL_MS = 30_000
 
@@ -136,14 +138,16 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
     })
   }
   const pausable = canPause && canPauseTask(task)
+  const bot = roster.byId[task.botId]
   const room = task.roomId ? roster.roomsById[task.roomId] : undefined
+  const conversation = task.conversationId ? conversationFor(roster, task.conversationId) : undefined
   // The reason a pause or resume failed goes on a line of its own: not inside the row's
   // expand button, and not dimmed with a paused row.
   return h(Fragment, null, h('div', { className: 'bt-set-row bt-task', 'data-done': task.status === 'active' ? undefined : '', 'data-busy': busy || undefined },
-    showBot ? h(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
+    showBot ? h(BotAvatar, { bot, size: 28, badge: false, live: false }) : null,
     h('button', { type: 'button', className: 'bt-set-copy bt-task-copy', 'aria-expanded': expanded || undefined, onClick: () => setExpanded(open => !open) },
       h('span', { className: 'bt-task-title' }, task.title),
-      h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : ''].filter(Boolean).join(' · ')),
+      h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : conversation && !conversation.isMain ? conversationTitle(conversation, bot) : ''].filter(Boolean).join(' · ')),
       task.prompt && task.prompt !== task.title ? h('span', { className: 'bt-task-prompt', 'data-open': expanded || undefined }, task.prompt) : null),
     h('span', { className: 'bt-task-next', 'data-state': task.state === 'overdue' ? 'overdue' : undefined }, nextText(task)),
     pausable ? h('button', {
@@ -205,7 +209,8 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
     setError('')
     let when
     try { when = timing() } catch { setError(kind === 'weekly' ? t('Pick at least one day') : t('Pick a date and time')); setBusy(false); return }
-    void actions.scheduleCreate({ target, title, prompt, when })
+    const conversation = conversationFor(roster, target)
+    void actions.scheduleCreate({ target: conversation?.botId ?? target, ...(conversation ? { conversationId: conversation.id } : {}), title, prompt, when })
       .then(onDone, (failure) => { setError(hostText(failure?.message ?? String(failure))); setBusy(false) })
   }
   const toggleDay = day => setWeekdays(days => (days.includes(day) ? days.filter(item => item !== day) : [...days, day].sort()))
@@ -217,7 +222,7 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
         'aria-label': t('Send to'),
         value: target,
         options: [
-          { group: t('Bots'), options: roster.bots.map(bot => ({ value: bot.id, label: bot.name })) },
+          { group: t('Bots'), options: roster.bots.flatMap(bot => conversationsOf(bot).filter(conversation => !conversation.archived).map(conversation => ({ value: conversation.id, label: conversation.isMain ? bot.name : `${bot.name} · ${conversationTitle(conversation, bot)}` }))) },
           ...(roster.rooms.length > 0 ? [{ group: t('Group chats'), options: roster.rooms.map(room => ({ value: room.id, label: room.name })) }] : []),
         ],
         onChange: setTarget,
@@ -317,13 +322,13 @@ export function BotSchedules({ bot, roster, actions }) {
 }
 
 // The details panel's line: the Bot's next tasks, or how to add one.
-export function ScheduleSummary({ bot, actions }) {
+export function ScheduleSummary({ bot, actions, conversationId }) {
   const view = useSchedules(actions)
-  const tasks = view?.available ? view.tasks.filter(task => task.botId === bot.id && task.status === 'active') : []
+  const tasks = view?.available ? view.tasks.filter(task => task.botId === bot.id && task.status === 'active' && (conversationId === undefined || (task.conversationId ?? bot.id) === conversationId)) : []
   return h('div', null,
     h('div', { className: 'bt-section-title' }, tasks.length === 0 ? t('Scheduled tasks') : t('Scheduled tasks · {count}', { count: tasks.length })),
     tasks.length === 0
-      ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.openSettings('schedules', bot.id) }, view?.available === false ? t('Switch on Automation tasks on the Plugins page in Settings.') : t('No scheduled tasks yet. Add one'))
+      ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.openSettings('schedules', conversationId ?? bot.id) }, view?.available === false ? t('Switch on Automation tasks on the Plugins page in Settings.') : t('No scheduled tasks yet. Add one'))
       : h('div', { className: 'bt-task-list' }, tasks.slice(0, 3).map(task => h('button', { key: task.id, type: 'button', className: 'bt-task-line', onClick: () => actions.openSettings('schedules', `bot:${bot.id}`) },
 
           h(ClockIcon), h('span', { className: 'bt-task-line-title' }, task.title), h('span', { className: 'bt-task-line-when' }, timingText(task))))))

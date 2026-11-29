@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { composeEntries } from '@deepseek-ai/dsh-app-boot'
-import { BUNDLES, claimBundles, loadAppProfile } from '../src/profile.mjs'
+import { BUNDLES, DEFAULT_BUNDLES, claimBundles, loadAppProfile } from '../src/profile.mjs'
 
 // Packages of DSH's own Web front end and its browser runtime, which the desktop app must never load.
 // Also forbids dsh-host-directory-picker-auto, which dynamically loads dsh-client-ui-directory-picker-* at runtime.
@@ -29,7 +29,7 @@ describe('the app profile', () => {
     home = mkdtempSync(join(tmpdir(), 'ds-bot-app-profile-'))
     process.env.DSH_HOME = home
     const profile = loadAppProfile()
-    assert.deepEqual(profile.layers.map((layer) => layer.packageName), BUNDLES)
+    assert.deepEqual(profile.layers.map((layer) => layer.packageName), DEFAULT_BUNDLES)
     assert.deepEqual(profile.skippedBundles, [])
     entries = composeEntries([...profile.layers.map((layer) => layer.patches), profile.patches])
   })
@@ -66,6 +66,13 @@ describe('claimBundles', () => {
     claimBundles(dir)
     assert.deepEqual(read().dsh.profile.bundles, [...BUNDLES, 'a-plugin'])
     assert.deepEqual(read().dependencies, { 'a-plugin': '1.0.0' })
+  })
+
+  test('does not restore voice input after a user disables the bundle', () => {
+    write(BUNDLES)
+    claimBundles(dir)
+    assert.deepEqual(read().dsh.profile.bundles, BUNDLES)
+    assert.ok(DEFAULT_BUNDLES.includes('@deepseek-ai/dsh-experimental-voice-input-bundle'))
   })
 
   test('leaves a profile that already lists them alone', () => {

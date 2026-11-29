@@ -130,6 +130,19 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
 
 const CLOSED = /private Bot/
 
+test('making a Bot private checks its own and other Bots conversation folders', async t => {
+  const env = await start({ privateBot: false })
+  t.after(env.stop)
+  env.rt.state.bots[P].conversations = [{ id: 'own-project', sessionId: 'own-project', title: 'Project', workDir: env.project }]
+  await assert.rejects(env.rt.updateBot(P, { private: true }), /conversation folders must stay inside/i)
+  env.rt.state.bots[P].conversations[0].workDir = env.diary
+  env.rt.state.bots.b.conversations = [{ id: 'other-project', sessionId: 'other-project', title: 'Project', workDir: join(env.diary, 'sub') }]
+  await assert.rejects(env.rt.updateBot(P, { private: true }), /folder of Writer/)
+  env.rt.state.bots.b.conversations[0].workDir = env.project
+  await env.rt.updateBot(P, { private: true })
+  assert.equal(env.state().bots[P].private, true)
+})
+
 for (const child of [false, true]) test('private relative file approvals include their actual destination; child=' + child, async t => {
   const env = await start({ services: { approval: fakeApproval() } })
   t.after(env.stop)

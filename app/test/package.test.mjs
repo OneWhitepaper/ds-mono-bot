@@ -152,6 +152,35 @@ test('on Windows the Cua Driver SDK and its runtime ship as plain files beside t
   }
 })
 
+test('the mac package ships only the separately signed MoMo helper', () => {
+  const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+  const root = resolve('app-fixture')
+  const stat = { isDirectory: () => false }
+  const modules = getNodeModuleFileMatcher(root, root, value => value, config.mac, { config, debugLogger: { isEnabled: false } }).createFilter()
+  const packed = file => modules(join(root, 'node_modules', file), { ...stat, moduleFullFilePath: join('node_modules', file) })
+  assert.equal(packed('@deepseek-ai/dsh-cua-macos/package.json'), false)
+  assert.equal(packed('@deepseek-ai/dsh-cua-macos/DSH Computer Use.app/Contents/MacOS/dsh-cua-native'), false)
+  assert.equal(packed('@deepseek-ai/dsh-cua/lib/index.js'), true)
+  const helper = config.mac.extraResources.find(set => set.to === 'momo-computer-use/MoMo Computer Use.app')
+  assert.equal(helper?.from, 'build/momo-computer-use/MoMo Computer Use.app')
+  const ignored = path => config.mac.signIgnore.some(pattern => new RegExp(pattern).test(path))
+  const bundle = '/MoMo bot.app/Contents/Resources/momo-computer-use/MoMo Computer Use.app'
+  assert.equal(ignored(bundle), true)
+  assert.equal(ignored(`${bundle}/Contents/MacOS/momo-computer-use`), true)
+  assert.equal(ignored('/MoMo bot.app/Contents/MacOS/MoMo bot'), false)
+  assert.equal(config.mac.forceCodeSigning, true)
+  assert.equal(config.mac.hardenedRuntime, true)
+  assert.equal(config.mac.sign, './scripts/sign-macos.mjs')
+  assert.equal(config.mac.identity, undefined)
+  assert.equal(config.afterSign, './scripts/notarize-macos.mjs')
+})
+
+test('development startup builds the signed MoMo helper', () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(scripts['build:computer-helper'], 'node scripts/build-computer-helper.mjs')
+  assert.match(scripts.prestart, /npm run build:computer-helper/u)
+})
+
 test('Linux leaves the Host and its dependencies readable by plain Node', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
   assert.equal(config.linux.asar, false)
@@ -172,4 +201,10 @@ test('the mac package asks macOS for local network access', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
   assert.equal(typeof config.mac?.extendInfo?.NSLocalNetworkUsageDescription, 'string')
   assert.notEqual(config.mac.extendInfo.NSLocalNetworkUsageDescription.trim(), '')
+})
+
+
+test('the mac package identifies MoMo bot and dictation in the system microphone prompt', () => {
+  const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+  assert.match(config.mac?.extendInfo?.NSMicrophoneUsageDescription ?? '', /MoMo bot.*microphone.*dictate/u)
 })

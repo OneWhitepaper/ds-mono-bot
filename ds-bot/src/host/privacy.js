@@ -1049,9 +1049,13 @@ export function install(rt) {
     const clash = await privateClash(dir, { except: bot.id, memo })
     if (clash) throw new Error(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
     const keys = await spellings(dir, memo)
+    for (const conversation of bot.conversations ?? []) {
+      const paths = conversation.workDir ? await spellings(conversation.workDir, memo) : []
+      if (!paths.length || paths.some(path => !keys.some(root => within(path, root)))) throw new Error('All conversation folders must stay inside the private Bot folder')
+    }
     const others = [
       ['the team workspace', teamFolder()],
-      ...Object.values(state.bots).filter(other => other.id !== bot.id).flatMap(other => [other.workDir, ...(other.extraDirs ?? [])].filter(Boolean).map(path => [`the folder of ${other.name}`, path])),
+      ...Object.values(state.bots).filter(other => other.id !== bot.id).flatMap(other => [other.workDir, ...(other.extraDirs ?? []), ...(other.conversations ?? []).map(conversation => conversation.workDir)].filter(Boolean).map(path => [`the folder of ${other.name}`, path])),
       ...Object.values(state.rooms).flatMap(room => [room.workDir, ...(room.extraDirs ?? [])].filter(Boolean).map(path => [`the folder of "${room.name}"`, path])),
       ...Object.values(state.rooms).flatMap(room => Object.entries(room.memberDirs ?? {})
         .filter(([member, dir]) => room.members.includes(member) && dir !== null)

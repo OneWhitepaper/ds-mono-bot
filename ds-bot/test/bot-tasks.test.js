@@ -38,6 +38,34 @@ const makeTeam = (over = {}) => ({
   revision: 0,
 })
 
+test('background tasks return to their originating conversation and remain scoped there', async t => {
+  const team = makeTeam()
+  team.bots.a.conversations = [{ id: 'project', title: 'Project', sessionId: 'project-current', segments: [{ sessionId: 'project-old', endedAt: 1 }], createdAt: 1 }]
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const source = await env.rt.resolveAgent('project-current')
+  const started = await env.rt.startTask('project-current', { title: 'Build project', brief: 'Check this project' })
+  assert.equal(started.conversationId, 'project')
+  const taskAgent = await env.rt.resolveAgent(started.sessionId)
+  const output = env.tool('task_list')
+  assert.match(await output.execute({}, { agent: source }), /Build project/)
+  const main = await env.rt.resolveAgent('dm-a')
+  assert.doesNotMatch(await output.execute({}, { agent: main }), /Build project/)
+  const task = env.rt.state.bots.a.tasks[0]
+  env.rt.state.bots.a.conversations[0].sessionId = 'project-next'
+  env.rt.state.bots.a.conversations[0].segments.push({ sessionId: 'project-current', endedAt: 2 })
+  env.rt.indexSessions()
+  taskAgent.session.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Project build complete' }] } } })
+  await env.emit(task.sessionId, 'turn/end', { reason: { kind: 'stop' } })
+  await waitFor(() => task.status === 'completed')
+  assert.equal(task.conversationId, 'project')
+  await waitFor(() => env.deliveries.some(delivery => delivery.role === 'task-report'))
+  const report = env.deliveries.find(delivery => delivery.role === 'task-report')
+  assert.equal(report.sessionId, 'project-next')
+  assert.deepEqual(report.address, { conversationId: 'project' })
+  assert.equal(env.agentMap.get('dm-a').followups.some(message => message.source?.role === 'task-report'), false)
+})
+
 async function startEnv({ team: seededTeam = makeTeam(), existingHome, forkImpl, jobsList = () => [], approvalOutcome = 'allowed-once', services = {}, config = {} } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-tasks-'))
   const workDir = join(home, 'team')

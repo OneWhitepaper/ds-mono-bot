@@ -8,6 +8,8 @@ import { themesOf } from '../src/client/themes.js'
 import { MOMO_ACCENT, MOMO_MARK_PATH, MOMO_MARK_VIEWBOX, MOMO_REPO_URL } from '../src/shared/brand.js'
 
 const react = {
+  createContext: value => ({ value }),
+  useContext: context => context.value,
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
 }
 async function componentModule(name) {
@@ -55,6 +57,36 @@ test('saved default theme IDs resolve to the MoMo palette and the shared origina
   assert.equal(mark.props.viewBox, MOMO_MARK_VIEWBOX)
   assert.equal(mark.children.find(node => node.type === 'path').props.d, MOMO_MARK_PATH)
   assert.equal(mark.children.filter(node => node.type === 'circle').length, 2)
+})
+
+test('an opted-in renderer shows its artwork as a decorative image', async () => {
+  const { MoMoMark, MoMoArtwork } = await componentModule('brand')
+  MoMoArtwork.value = '/assets/momo-cat.png'
+  const mark = MoMoMark({ size: 32, className: 'bt-option-agent', state: 'working' })
+  assert.equal(mark.type, 'img')
+  assert.equal(mark.props.src, '/assets/momo-cat.png')
+  assert.equal(mark.props.alt, '')
+  assert.equal(mark.props['aria-hidden'], true)
+  assert.equal(mark.props.width, 32)
+  assert.equal(mark.props.height, 32)
+  assert.equal(mark.props.className, 'bt-momo-art bt-option-agent')
+  assert.equal(mark.props['data-state'], 'working')
+})
+
+test('desktop character artwork shares the live cat rig across brand entry points', async () => {
+  const { MoMoMark, MoMoArtwork } = await componentModule('brand')
+  MoMoArtwork.value = { shape: 'momo-cat' }
+  const mark = MoMoMark({ size: 28, className: 'brand-test', state: 'working' })
+  assert.equal(mark.type, 'span')
+  assert.equal(mark.props.className, 'bt-momo-art bt-momo-cat brand-test')
+  assert.equal(mark.props['aria-hidden'], true)
+  assert.equal(mark.props['data-state'], 'working')
+  const rig = mark.children[0]
+  assert.equal(rig.props.look.shape, 'momo-cat')
+  assert.equal(rig.props.size, 28)
+  assert.equal(rig.props.state, 'working')
+  assert.equal(rig.props.live, true)
+  assert.equal(MoMoMark({}).children[0].props.state, 'idle')
 })
 
 test('every supported translated interface keeps the MoMo bot product name', () => {

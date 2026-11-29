@@ -33,7 +33,7 @@ export const SEARCH_ENTRIES = [
   { id: 'api', label: 'API', group: 'Connect', page: 'api', icon: 'api', keywords: 'token port client external agent mcp api 端口 令牌' },
   { id: 'computer', label: 'Computer use', group: 'Tools', page: 'computer', icon: 'computer', keywords: 'screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能' },
   { id: 'browser', label: 'Browser', group: 'Tools', page: 'browser', icon: 'browser', keywords: 'grants site web interactive cookies import login 浏览器 权限 网站 导入 登录' },
-  { id: 'capabilities', label: 'Capabilities', group: 'Tools', page: 'capabilities', icon: 'capabilities', keywords: 'shared mcp skill pack 能力 技能 包' },
+  { id: 'capabilities', label: 'Skills & MCP', group: 'Skills & MCP', page: 'capabilities', icon: 'capabilities', keywords: 'shared mcp skill pack workspace learned 能力 技能 服务 工作区 学习 能力包' },
   { id: 'secrets', label: 'Secrets', group: 'Tools', page: 'secrets', icon: 'secrets', keywords: 'encrypt passphrase password keys 密钥 加密 口令' },
   { id: 'plugins', label: 'Plugins', group: 'Plugins', page: 'plugins', icon: 'plugins', keywords: 'plugin extension browser ego playwright mcp registry catalog web search shell bash agent loop 插件 扩展 浏览器 市场 仓库 网页搜索 命令执行 运行' },
   { id: 'usage', label: 'Usage', group: 'Usage', page: 'usage', icon: 'usage', keywords: 'tokens cost stats chart 用量 统计 消耗' },
@@ -48,7 +48,7 @@ const DSH_KEYWORDS = {
   'agent-presets': 'agent presets persona prompt template 预设 角色 提示词 模板',
   'archived-sessions': 'archived sessions history chats archive 归档 会话 历史 聊天',
 }
-const QUICK_IDS = ['general', 'appearance', 'models', 'bots', 'plugins', 'connectors', 'usage']
+const QUICK_IDS = ['general', 'appearance', 'models', 'bots', 'capabilities', 'plugins', 'connectors', 'usage']
 const matches = (haystack, tokens) => tokens.every(token => haystack.includes(token))
 const scoreSetting = (entry, raw, tokens) => {
   const titles = [entry.title, entry.label].filter(Boolean).map(text => text.toLowerCase())

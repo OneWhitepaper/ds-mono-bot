@@ -301,7 +301,7 @@ export function install(rt) {
   const on = config.learning !== false && config.memory !== false
   const view = () => ({})
   if (!on) {
-    Object.assign(rt, { learningView: view, learningSettledView: view, learningEndpoint: async () => { throw new Error('Learning is turned off on this host') }, learningRun: async () => 0 })
+    Object.assign(rt, { learningView: view, learningSettledView: view, learningLearnedView: view, learningEndpoint: async () => { throw new Error('Learning is turned off on this host') }, learningRun: async () => 0 })
     return
   }
 
@@ -939,5 +939,10 @@ export function install(rt) {
     return result
   }
 
-  Object.assign(rt, { learningView, learningSettledView, learningEndpoint, learningRun: run, learningDue: due })
+  const learningLearnedView = () => Object.fromEntries(Object.keys(data().learned)
+    .map(id => rt.botOf(id))
+    .filter(bot => bot !== undefined)
+    .map(bot => [bot.id, learnedOf(bot)]))
+
+  Object.assign(rt, { learningView, learningSettledView, learningLearnedView, learningEndpoint, learningRun: run, learningDue: due })
 }

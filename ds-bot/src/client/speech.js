@@ -5,11 +5,21 @@
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 const USABLE = new Set(['ready', 'standby', 'waking'])
 
-export async function speechCatalog(speech) {
+export async function speechCatalog(speech, { localOnly = false, providerId } = {}) {
   const result = await speech.catalog()
   if (!result?.ok) throw new Error(result?.error?.message ?? 'Speech catalog failed')
-  const catalog = result.value
-  const provider = catalog.providers.find(item => item.id === catalog.selection.providerId)
+  let catalog = result.value
+  let provider = catalog.providers.find(item => item.id === catalog.selection.providerId)
+  if (localOnly) {
+    const local = catalog.providers.filter(item => item.location === 'host-local')
+    provider = providerId === undefined
+      ? local.find(item => item.id === catalog.selection.providerId) ?? local.find(item => item.id === 'sensevoice-local') ?? local[0]
+      : local.find(item => item.id === providerId)
+    const languages = provider?.languages ?? []
+    const language = languages.includes(catalog.selection.language) ? catalog.selection.language
+      : languages.includes('auto') ? 'auto' : (languages[0] ?? 'auto')
+    catalog = { ...catalog, providers: local, selection: { providerId: provider?.id, language } }
+  }
   // A provider without preparation (a cloud recognizer) is usable right away;
   // the selection naming a provider that is not in the catalog at all is not.
   return { catalog, usable: provider !== undefined && (provider.preparation === undefined || USABLE.has(provider.preparation.phase)) }

@@ -7,6 +7,13 @@ MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
 
+MoMo plush-cat artwork
+The repository owner supplied "紫色背景毛绒猫咪图标.png" and the MoMo bot IP
+model sheet for this distribution. Source copies are preserved in
+ds-bot/dev/assets/momo-cat-source.png and momo-cat-model-sheet.png. The generated
+artwork at ds-bot/src/client/momo-cat-art.js separates the complete front-view
+body, eyes and overlapping tail from the supplied sheet for animation.
+
 DS Bot
 Copyright 2026 Fei2411 and the DS Bot contributors
 
@@ -19,6 +26,10 @@ Third-party code in this repository
 DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness)
 MIT License, Copyright (c) 2026 DeepSeek
 
+  - The desktop plugin index form bundles the address helpers from
+    @deepseek-ai/dsh-plugin-market-index/source to interpret Git index URLs.
+  - The Plugins page uses the icons supplied by DeepSeek for its optional
+    Harness bundles to identify those bundles.
   - ds-bot/src/client/provider-logos.js DEEPSEEK_PATH uses DeepSeek's official mark
     from @deepseek-ai/dsh-client-ui-primitives (owner: DeepSeek) to identify the
     DeepSeek model provider.
@@ -63,7 +74,7 @@ MIT License, Copyright (c) 2026 DeepSeek
     app/engine/preset-standard.patch.yml, app/engine/preset-ptc.patch.yml,
     app/engine/preset-minimal.patch.yml, and app/engine/preset-cordis.patch.yml
     copy its built-in presets (presets/{standard,ptc,minimal,cordis}.patch.yml),
-    including the plan-mode prompt text, without the goal rows.
+    including the plan-mode prompt text.
   - .agents/skills/record-browser-gif/ comes from the skill of the same name
     in DeepSeek Harness (.agents/skills/record-browser-gif/): SKILL.md is
     adapted and translated for this repository; scripts/encode_gif.py and

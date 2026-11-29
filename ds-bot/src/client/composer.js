@@ -10,7 +10,7 @@ import { emptyAccelQueueKey, enterSteers, steerable } from './enter-steer.js'
 import { chatOfSession, flushDrafts, keepDraft, takeDraft } from './draft-keep.js'
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
-import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { openCapture, preparationStep, speechCatalog, transcribeWave } from './speech.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -80,26 +80,29 @@ export function useDictation(onText) {
   return { listening, note, start, stop }
 }
 
-export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster }) {
+export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, dictationOnly = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
   const composerRoot = useRef(null)
   useEffect(() => {
     const root = composerRoot.current?.closest('[data-composer-card]')
-    if (enterToSend || !inputActions || !root) return undefined
+    if (dictationOnly || enterToSend || !inputActions || !root) return undefined
     const onKey = event => insertComposerNewline(event, inputActions)
     root.addEventListener('keydown', onKey, true)
     return () => root.removeEventListener('keydown', onKey, true)
-  }, [enterToSend, inputActions])
+  }, [dictationOnly, enterToSend, inputActions])
   const dictation = useDictation((text, final) => {
     if (final && inputActions) inputActions.insertText(text, inputActions.captureInsertion())
   })
   const [hostListening, setHostListening] = useState(false)
   const [hostBusy, setHostBusy] = useState(false)
   const [hostNote, setHostNote] = useState('')
+  const [needsPrep, setNeedsPrep] = useState(null)
+  const [preparing, setPreparing] = useState(false)
   const hostCapture = useRef(undefined)
   const hostCatalog = useRef(undefined)
   const hostAbort = useRef(undefined)
   const hostTimer = useRef(undefined)
+  const prepTimer = useRef(undefined)
   const hostGen = useRef(0)
   const mounted = useRef(true)
   const clearHostTimer = () => {
@@ -127,6 +130,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
       mounted.current = false
       hostGen.current += 1
       clearHostTimer()
+      clearTimeout(prepTimer.current)
       hostAbort.current?.abort?.()
       hostCapture.current?.cancel?.()
     }
@@ -185,22 +189,25 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     if (hostListening && hostCapture.current) { finishHostDictation(false); return }
     const speech = actions.speech?.()
     if (!speech) {
-      dictation.start()
+      if (!dictationOnly) dictation.start()
       return
     }
     const gen = ++hostGen.current
     setHostBusy(true)
-    void speechCatalog(speech)
+    void speechCatalog(speech, { localOnly: dictationOnly })
       .then(async ({ catalog, usable }) => {
         if (!mounted.current || hostGen.current !== gen) return
         if (!usable) {
-          if (speechApi()) {
+          if (!dictationOnly && speechApi()) {
             dictation.start()
             return
           }
-          setHostNote(t('Voice input needs its speech model'))
+          const provider = catalog.providers.find(item => item.id === catalog.selection.providerId)
+          if (dictationOnly && provider?.preparation) setNeedsPrep(provider.id)
+          else setHostNote(t('Voice input needs its speech model'))
           return
         }
+        setNeedsPrep(null)
         const cap = await openCapture()
         if (!mounted.current || hostGen.current !== gen) { cap.cancel(); return }
         hostCatalog.current = catalog
@@ -215,6 +222,41 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         setHostNote(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"))
       })
       .finally(() => { if (mounted.current && hostGen.current === gen) setHostBusy(false) })
+  }
+  const prepareVoice = async () => {
+    if (preparing || !needsPrep) return
+    const providerId = needsPrep
+    const speech = actions.speech?.()
+    const setup = actions.voiceSetup?.(providerId)
+    if (!speech || !setup?.prepare) return
+    setPreparing(true)
+    try {
+      const { catalog: current } = await speechCatalog(speech, { localOnly: true, providerId })
+      if (!mounted.current) return
+      if (current.selection.providerId !== providerId) throw new Error('Local speech provider unavailable')
+      if (await setup.prepare() === false) throw new Error('Speech preparation failed')
+      if (!mounted.current) return
+      const poll = async () => {
+        try {
+          const { catalog } = await speechCatalog(speech, { localOnly: true, providerId })
+          if (!mounted.current) return
+          const step = preparationStep(catalog)
+          if (step.state === 'usable') { setNeedsPrep(null); setPreparing(false); return }
+          if (step.state === 'done') throw new Error('Speech preparation stopped')
+          if (step.pct !== undefined) setHostNote(t('Downloading the speech model… {pct}%', { pct: step.pct }))
+          prepTimer.current = setTimeout(poll, 1250)
+        } catch {
+          if (!mounted.current) return
+          setPreparing(false)
+          setHostNote(t("Couldn't prepare voice input"))
+        }
+      }
+      prepTimer.current = setTimeout(poll, 750)
+    } catch {
+      if (!mounted.current) return
+      setPreparing(false)
+      setHostNote(t("Couldn't prepare voice input"))
+    }
   }
   const openVoiceChat = () => {
     if (dictation.listening) dictation.stop()
@@ -246,12 +288,15 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   const note = hostNote || dictation.note
   return h(Fragment, null,
     pluginMic ? null : h('button', {
+      ref: dictationOnly ? composerRoot : undefined,
       type: 'button', className: 'bt-mic', 'aria-label': listening ? t('Stop dictation') : t('Dictate'),
       'aria-pressed': listening, title: listening ? t('Stop dictation') : t('Dictate'),
-      disabled: hostBusy,
+      disabled: hostBusy || preparing,
       onMouseDown: keepComposerFocus, onClick: toggleMic,
     }, h(MicIcon)),
-    h('button', {
+    dictationOnly ? (needsPrep ? h('button', {
+      type: 'button', className: 'bt-soft bt-soft-sm', disabled: preparing, onClick: () => { void prepareVoice() },
+    }, preparing ? t('Preparing voice input…') : t('Set up voice input')) : null) : h('button', {
       ref: composerRoot, type: 'button', className: 'bt-voice', 'aria-label': t('Start voice chat'), title: t('Voice chat'),
       onMouseDown: keepComposerFocus, onClick: openVoiceChat,
     }, h(WaveIcon, { size: 18 })),

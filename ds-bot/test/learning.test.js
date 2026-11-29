@@ -112,6 +112,21 @@ function start({ replies = [], config = {}, history = {}, seed = TEAM, learningS
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
+test('the learned skill view copies active Bot ownership and excludes removed or unassigned skills', async t => {
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.capabilities = ['release-checks']
+  for (const name of ['release-checks', 'unassigned']) seed.capabilities.items[name] = {
+    name, kind: 'skill', description: 'Check releases.', content: 'Run checks.', createdBy: 'b2', createdAt: 3, updatedAt: 3,
+  }
+  const runtime = await startRuntime({ seed, learningSeed: { learned: { b2: ['release-checks', 'unassigned', 'removed'], deleted: ['release-checks'] } } })
+  t.after(() => runtime.stop())
+  const view = runtime.rt.learningLearnedView()
+  assert.deepEqual(view, { b2: ['release-checks'] })
+  view.b2.push('changed')
+  assert.deepEqual(runtime.rt.learningLearnedView(), { b2: ['release-checks'] })
+  assert.equal(runtime.requests.length, 0)
+})
+
 async function until(check, message = 'condition did not hold within 4 s') {
   for (let tries = 0; tries < 200; tries += 1) {
     if (await check()) return

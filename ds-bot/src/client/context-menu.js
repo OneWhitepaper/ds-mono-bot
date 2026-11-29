@@ -9,6 +9,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { useEscape } from './overlay-hooks.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
+import { ConversationMenu } from './bot-conversations.js'
 
 const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 
@@ -51,7 +52,7 @@ export function ContextMenu({ menu, roster, actions, useWork, leaving = false })
     if (!box) return
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
   }, [menu.x, menu.y, tick])
-  const isSpecial = menu.kind === 'agent' || menu.kind === 'agent-session' || menu.kind === 'section' || menu.kind === 'section-add'
+  const isSpecial = menu.kind === 'conversation' || menu.kind === 'agent' || menu.kind === 'agent-session' || menu.kind === 'section' || menu.kind === 'section-add'
   const bot = isSpecial ? undefined : roster.byId[menu.id]
   const room = isSpecial ? undefined : roster.roomsById[menu.id]
   // Only a Bot that is waiting on a hand-off offers to give one up. Keep hook order unconditional.
@@ -60,6 +61,7 @@ export function ContextMenu({ menu, roster, actions, useWork, leaving = false })
   const waits = useMemo(() => JSON.parse(waitsRaw), [waitsRaw])
   if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving })
   if (menu.kind === 'section' || menu.kind === 'section-add') return h(SectionMenu, { menu, roster, actions, leaving })
+  if (menu.kind === 'conversation') return h(ConversationMenu, { menu, roster, actions, innerRef: ref, place, leaving })
   const entry = bot ?? room
   if (entry === undefined) return null
   const isMainBot = isMainOf(roster, menu.id)
@@ -69,6 +71,11 @@ export function ContextMenu({ menu, roster, actions, useWork, leaving = false })
     ? t('Click again to delete')
     : (room ? t('Delete group') : t('Delete'))
   const groups = [
+    bot && actions.newBotConversation ? [
+      [t('New conversation'), PlusIcon, () => actions.newBotConversation(bot.id)],
+      [t('New conversation in a folder…'), FolderIcon, () => actions.newBotConversation(bot.id, { withFolder: true })],
+      [t('Search all conversations'), PencilIcon, () => actions.openConversationSearch({ botId: bot.id })],
+    ] : [],
     [
       isTile ? null : [entry.pinned ? t('Unpin') : t('Pin'), PinIcon, () => actions.setFlags(menu.id, { pinned: !entry.pinned })],
       [t('Mark as Unread'), UnreadIcon, () => actions.markUnread(menu.id)],

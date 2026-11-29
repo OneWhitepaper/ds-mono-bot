@@ -1,8 +1,8 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
-import { botState, BotAvatar, RoomAvatar } from './mark.js'
+import { conversationTitle, latestMemoryChange } from './text.js'
+import { ArrowUpIcon, BlocksIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { botState, BotAvatar, RoomAvatar, toolState } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
 import { clockLabel, newDividerIn, openingTurn, unseenSince } from './cells.js'
@@ -11,6 +11,8 @@ import { ApprovalIslandPod, roomApprovals } from './member-status.js'
 import { TaskIslandPod, isActiveTask, tasksForChat } from './bot-tasks.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
+import { conversationFor, conversationTasks } from './sources.js'
+import { ModelMenu } from './model-menu.js'
 
 // -------------------------------------------------------------------------
 // Conversation header
@@ -72,8 +74,14 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }, [opening])
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
   const owner = roster.byId[sessionId]?.id ?? sessionId
-  const doing = useActivity(map => map[owner])
+  const aggregateDoing = useActivity(map => map[owner])
+  const sessionWork = useWork?.(work => work.sessions === undefined ? undefined : JSON.stringify(work.sessions[sessionId] ?? null))
+  const entry = sessionWork ? JSON.parse(sessionWork) : null
+  const doing = sessionWork === undefined ? aggregateDoing : entry ? entry.tool ? toolState(entry.tool) : 'thinking' : undefined
   const bot = roster.byId[sessionId]
+  const conversation = conversationFor(roster, sessionId)
+  const conversationId = conversation?.id ?? bot?.id
+  const taskBot = bot && conversation ? { ...bot, sessionId: conversation.sessionId, tasks: conversationTasks(bot, conversation.id) } : bot
   const room = roster.roomsById[sessionId]
   const goal = room?.goal
   // Goal panels are keyed by the group, never by its current Session: `composeGoal` and
@@ -81,11 +89,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // folder changes, so the two differ for every group whose folder was changed.
   const goalCompose = useUi(state => room !== undefined && state.goalCompose === room.id)
   const goalOpen = useUi(state => room !== undefined && state.goalOpen === room.id)
-  const approvalTargetId = room?.id ?? bot?.id
+  const approvalTargetId = room?.id ?? conversationId
   const approvalOpen = useUi(state => approvalTargetId !== undefined && state.approvalOpen === approvalTargetId)
   const taskDeckState = useUi(state => (approvalTargetId !== undefined && state.taskDeck?.targetId === approvalTargetId ? state.taskDeck : null))
   const taskDeckOpen = taskDeckState !== null
-  const chatTasks = !away ? tasksForChat({ bot, room, roster }) : []
+  const chatTasks = !away ? tasksForChat({ bot: taskBot, room, roster }) : []
   const activeTasks = chatTasks.filter(isActiveTask)
   // The island's live faces and pending approvals: non-group chats subscribe only
   // to their own Bot's background-task approvals so unrelated group work does not redraw them.
@@ -94,7 +102,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const workApprovalsKey = useWork?.(work => (room
     ? JSON.stringify((work.approvals ?? []).filter(entry => entry.roomId === room.id))
     : bot
-      ? JSON.stringify((work.approvals ?? []).filter(entry => entry.botId === bot.id && entry.roomId === undefined && entry.answerable === true))
+      ? JSON.stringify((work.approvals ?? []).filter(entry => entry.botId === bot.id && entry.roomId === undefined && entry.answerable === true
+        && ((bot.tasks ?? []).find(task => task.id === entry.taskId)?.conversationId ?? conversationFor(roster, entry.sessionId)?.id ?? bot.id) === conversationId))
       : '')) ?? '[]'
   const computerAsksKey = useComputer?.(comp => (room ? JSON.stringify(Object.values(comp?.asks ?? {}).filter(ask => ask.roomId === room.id)) : '')) ?? '[]'
   const approvals = room
@@ -169,18 +178,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     title: away ? name : undefined,
     onClick: () => (away ? selectView('chat') : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)),
   },
-    bot ? h(BotAvatar, { bot, size: 24, state: botState(running, doing, roster.questions?.[currentPart(bot)] !== undefined), badge: false })
+    bot ? h(BotAvatar, { bot, size: 24, state: botState(running, doing, roster.questions?.[sessionId] !== undefined), badge: false })
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
     goalShown
       ? h('span', { className: 'bt-pill-swap' },
         h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-ico', 'aria-hidden': true }, h(GoalIcon)), h('span', { className: 'bt-pill-title' }, view.title)),
         h('span', { className: 'bt-pill-name' }, name))
-      : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
+      : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot ? `${bot.name}${conversation && !conversation.isMain ? ` · ${conversationTitle(conversation, bot)}` : ''}` : room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
     h(MemoryNotice, { shown: memoryNotice }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals: standaloneApprovals, open: approvalOpen, room, targetId: approvalTargetId, actions }) : null
-  const taskPod = showTasks ? h(TaskIslandPod, { bot, room, roster, tasks: chatTasks, approvals: taskApprovals, open: taskDeckOpen, focusTaskId: taskDeckState?.taskId ?? null, targetId: approvalTargetId, actions }) : null
+  const taskPod = showTasks ? h(TaskIslandPod, { bot: taskBot, room, roster, tasks: chatTasks, approvals: taskApprovals, open: taskDeckOpen, focusTaskId: taskDeckState?.taskId ?? null, targetId: approvalTargetId, actions }) : null
   const taskWaiting = Math.max(activeTasks.filter(item => item.status === 'waiting_approval').length, taskApprovals.length)
   const taskBadge = taskHoverReveal
     ? h('button', {
@@ -195,9 +204,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       h('span', { className: 'bt-island-chip-dot', 'aria-hidden': true }),
       h('span', null, activeTasks.length))
     : null
-  return h('div', { className: 'bt-head' },
-    showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
-    !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null,
+  const showModel = Boolean(bot) && !away && typeof actions.updateBot === 'function'
+  const identity = showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill
+  const learning = !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null
+  const run = promise => Promise.resolve(promise).then(() => true, error => { actions.reportError(error, 'model'); return false })
+  return h('div', { className: 'bt-head', 'data-model': showModel || undefined },
+    showModel ? h('div', { className: 'bt-head-title' }, identity, learning) : identity,
+    showModel ? h('div', { className: 'bt-head-tools' },
+      typeof actions.openSettings === 'function' ? h('button', {
+        type: 'button', className: 'bt-icon-btn', 'aria-label': t('Current capabilities'), title: t('Current capabilities'),
+        onClick: () => actions.openSettings('capabilities', conversation?.sessionId ?? bot.sessionId ?? sessionId),
+      }, h(BlocksIcon)) : null,
+      h(ModelMenu, { key: bot.id, bot, roster, actions, run, compact: true, disabled: Boolean(roster.readOnly), fallbackModel: roster.defaultModel })) : learning,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {

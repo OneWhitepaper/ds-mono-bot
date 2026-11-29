@@ -4,6 +4,7 @@
 import { Component, createElement as h, useCallback, useSyncExternalStore } from 'react'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { uiRecovery } from './ui-recovery.js'
 
 export const TOOL_VIEW_SLOT = 'tool.call.toolview'
 export const CHAT_NODE_SLOT = 'conversation.chat.node'
@@ -98,27 +99,37 @@ export function useSlotEntries(registry = slots, name) {
 export class SlotErrorBoundary extends Component {
   constructor(props) {
     super(props)
-    this.state = { failed: false, resetKey: props.resetKey }
+    this.state = { failed: false, error: null, resetKey: props.resetKey }
   }
 
-  static getDerivedStateFromError() {
-    return { failed: true }
+  static getDerivedStateFromError(error) {
+    return { failed: true, error }
   }
 
   static getDerivedStateFromProps(props, state) {
-    return props.resetKey === state.resetKey ? null : { failed: false, resetKey: props.resetKey }
+    return props.resetKey === state.resetKey ? null : { failed: false, error: null, resetKey: props.resetKey }
   }
 
   componentDidCatch(error) {
     console.error('ds-bot: slot view failed', this.props.slotName, error)
     noteClientError?.(`slot:${this.props.slotName ?? 'unknown'}`, error)
+    const attempt = { resetKey: this.props.resetKey }
+    this.recovery = attempt
+    void uiRecovery.recover(error, this.props.slotName, () => this.recovery === attempt
+      && this.state.error === error && this.props.resetKey === attempt.resetKey)
+  }
+
+  componentWillUnmount() {
+    this.recovery = null
   }
 
   render() {
     if (!this.state.failed) return this.props.children
     return h('div', { className: 'dsb-slot-error', role: 'alert' },
       h('span', null, t('This view could not be shown.')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => this.setState({ failed: false }) }, t('Retry')))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => {
+        if (!uiRecovery.retry(this.state.error, this.props.slotName)) this.setState({ failed: false, error: null })
+      } }, t('Retry')))
   }
 }
 

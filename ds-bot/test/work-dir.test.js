@@ -989,6 +989,66 @@ async function changeDirectory(ctx, service, agent, cd) {
   }
 }
 
+test('changing a secondary conversation folder never changes the Bot default or another conversation', async t => {
+  const { service } = folderService()
+  const { requests, services } = approvalServices('allowed-once')
+  const saved = structuredClone(TEAM)
+  saved.bots.b.conversations = [
+    { id: 'project-a', sessionId: 'conversation-a', title: 'A', workDir: null },
+    { id: 'project-b', sessionId: 'conversation-b', title: 'B', workDir: null },
+  ]
+  const env = await start({ team: saved, services: { ...services, workingDirectory: service } })
+  t.after(env.stop)
+  const moved = await changeDirectory(env.ctx, service, env.agentOf('conversation-a'), env.project)
+  assert.equal(moved.ran, true, moved.error)
+  assert.equal(requests.length, 1)
+  assert.equal(env.state().bots.b.conversations[0].workDir, env.project)
+  assert.equal(env.state().bots.b.conversations[1].workDir, null)
+  assert.equal(env.state().bots.b.workDir, undefined)
+  assert.equal(env.state().bots.b.sessionId, 'b')
+  assert.deepEqual(env.created, [])
+})
+
+test('a private conversation may change between sibling folders inside its Bot root', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'momo-private-conversation-')))
+  const privateDir = join(root, 'private', 'bot')
+  const first = join(privateDir, 'first')
+  const second = join(privateDir, 'second')
+  for (const path of [first, second]) mkdirSync(path, { recursive: true })
+  const saved = structuredClone(TEAM)
+  saved.rooms = {}
+  Object.assign(saved.bots.b, { private: true, workDir: privateDir, conversations: [{ id: 'project', sessionId: 'project', title: 'Project', workDir: first }] })
+  const { service } = folderService()
+  const { services } = approvalServices('allowed-once')
+  const env = await start({ root, team: saved, services: { ...services, workingDirectory: service } })
+  t.after(env.stop)
+  env.agentOf('project').session.header.cwd = first
+  const moved = await changeDirectory(env.ctx, service, env.agentOf('project'), second)
+  assert.equal(moved.ran, true, moved.error)
+  assert.equal(env.state().bots.b.conversations[0].workDir, second)
+  assert.equal(env.state().bots.b.workDir, privateDir)
+})
+
+test('a private conversation cannot persist a working folder above its Bot root', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'momo-private-conversation-')))
+  const privateParent = join(root, 'private')
+  const privateDir = join(privateParent, 'bot')
+  const first = join(privateDir, 'first')
+  mkdirSync(first, { recursive: true })
+  const saved = structuredClone(TEAM)
+  saved.rooms = {}
+  Object.assign(saved.bots.b, { private: true, workDir: privateDir, conversations: [{ id: 'project', sessionId: 'project', title: 'Project', workDir: first }] })
+  const { service } = folderService()
+  const { services } = approvalServices('allowed-once')
+  const env = await start({ root, team: saved, services: { ...services, workingDirectory: service } })
+  t.after(env.stop)
+  env.agentOf('project').session.header.cwd = first
+  const moved = await changeDirectory(env.ctx, service, env.agentOf('project'), privateParent)
+  assert.equal(moved.ran, false, 'A private conversation must not widen beyond the Bot root')
+  assert.match(moved.error, /private Bot.*stay inside/i)
+  assert.equal(env.state().bots.b.conversations[0].workDir, first)
+})
+
 test('a Bot that changes to a folder inside its working folder only moves that Session there', async (t) => {
   const { service } = folderService()
   const { requests, services } = approvalServices('rejected')

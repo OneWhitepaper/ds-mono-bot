@@ -118,7 +118,7 @@ function reasoningStartFrom(log, existing, now) {
  * Follows one Bot's current Session via `api/bot/session` and pages older records
  * via `session-page`, keeping `SessionLog` in sync across reconnects and read-only updates.
  */
-export function useSessionFollow({ sessionId, enabled, feed, readOnly, onUserMessage, keep, openFollow = openSessionFollow }) {
+export function useSessionFollow({ sessionId, enabled, feed, readOnly, onUserMessage, onTitle, keep, openFollow = openSessionFollow }) {
   const [state, setState] = useState(() => ({
     log: emptyLog(),
     thinkingAt: {},
@@ -136,6 +136,8 @@ export function useSessionFollow({ sessionId, enabled, feed, readOnly, onUserMes
   const seenUserSeqsRef = useRef(new Set())
   const onUserRef = useRef(onUserMessage)
   onUserRef.current = onUserMessage
+  const onTitleRef = useRef(onTitle)
+  onTitleRef.current = onTitle
   const openFollowRef = useRef(openFollow)
   openFollowRef.current = openFollow
 
@@ -152,8 +154,22 @@ export function useSessionFollow({ sessionId, enabled, feed, readOnly, onUserMes
     const handle = openFollowRef.current({ sessionId, max: PAGE_SIZE }, (event, data) => {
       if (genRef.current !== myGen) return
       if (event === 'frame') {
-        const next = applyFrame(logRef.current, data)
+        const before = logRef.current
+        const next = applyFrame(before, data)
         logRef.current = next.log
+        if (!next.reopen && next.log !== before) {
+          if (data?.type === 'snapshot') {
+            const projected = data.projections?.values?.title
+            const titleEvent = data.records?.map(record => record.event).findLast(event => event?.type === 'session/title')
+            const title = typeof projected === 'string' ? projected : projected?.title ?? titleEvent?.data?.title
+            if (typeof title === 'string' && title.trim()) {
+              // A projection covers titles whose event is outside the opening page.
+              onTitleRef.current?.({ sessionId, title, seq: data.projections?.asOfSeq ?? data.cursor })
+            }
+          } else if (data?.type === 'event' && data.event?.type === 'session/title') {
+            onTitleRef.current?.({ sessionId, title: data.event.data?.title, seq: data.event.seq })
+          }
+        }
         // Notify new user messages so optimistic pending bubbles clear one-for-one without
         // matching historical duplicates or dropping messages on a gap-reopen frame.
         if (data?.type === 'snapshot') {
@@ -643,12 +659,12 @@ function TurnTailRow({ row, sessionId, useRoster, actions }) {
 }
 
 export function SessionTranscript({
-  log, sessionId, bot, roster, actions, classic = false,
+  log, sessionId, bot, roster, actions, classic = false, agentCommands = false,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, registry = defaultSlots,
 }) {
-  const rows = useMemo(() => buildSessionRows(log, { roster, sessionId }), [log, roster, sessionId])
+  const rows = useMemo(() => buildSessionRows(log, { roster, sessionId, agentCommands }), [log, roster, sessionId, agentCommands])
   const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId }), [log?.events, roster, sessionId])
   const turnSig = turnFactsSignature(turnFacts)
   const turnFactsRef = useRef(turnFacts)
@@ -774,6 +790,9 @@ export function SessionTranscript({
         case 'tool': return renderTool()
         case 'compaction': return h(CompactionRow, { row })
         case 'event': return h(SessionEventRow, { row, selfId, roster, actions })
+        case 'native-command': return h('div', { className: 'dsb-native-command' },
+          h('code', { className: 'dsb-cmenu-code' }, `/${row.name}`),
+          h('pre', { className: 'dsb-approval-code' }, row.text))
         case 'deliverables': return h(DeliverablesRow, { row, sessionId, onOpenFile: actions?.openFile })
         case 'changes': return h(SessionChangesRow, { row, sessionId, actions })
         case 'turn-error': return h(TurnErrorRow, { row, bot, sessionId, useRoster, useTurnClock, actions })

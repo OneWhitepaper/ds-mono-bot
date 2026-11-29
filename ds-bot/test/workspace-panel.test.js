@@ -10,11 +10,12 @@ import { install as installFeed } from '../src/host/feed.js'
 import { install as installFolders } from '../src/host/folders.js'
 import { install as installWorkspacePanel } from '../src/host/workspace-panel.js'
 
-function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, liveSessions, chatOwners } = {}) {
+function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, liveSessions, chatOwners, sessionQuery, agentOf } = {}) {
   const localFeedEvents = []
   const sharedFeedEvents = []
   const services = new Map()
   if (workspaceChanges) services.set('workspaceChanges', workspaceChanges)
+  if (sessionQuery) services.set('sessionQuery', sessionQuery)
   if (subprocess) services.set('subprocess', subprocess)
   const botMap = bots ?? { b1: { id: 'b1', name: 'Chief', sessionId: 'b1' } }
   const chatMap = chatOwners ?? new Map(Object.values(botMap).map(b => [b.sessionId ?? b.id, b.id]))
@@ -38,6 +39,7 @@ function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, l
     load: async () => {},
     onSaved: () => () => {},
     botOf: id => botMap[id],
+    agentOf,
     selfOf: id => chatMap.get(id),
     chatOwners: chatMap,
     roomOf: () => undefined,
@@ -302,6 +304,39 @@ test('resolveWorkspaceRoot resolves rolled-over Bot segments, live working_direc
   installFolders(rtAnc)
   installWorkspacePanel(rtAnc)
   await assert.rejects(() => rtAnc.workspaceEndpoint('read', { sessionId: '', path: '.dsh/bot/secrets.json' }), { code: 'bot/refused' })
+})
+
+test('files use an inactive Agent’s recorded working directory and still refuse protected data', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-wp-agent-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const teamDir = join(root, 'team')
+  const dshHome = join(root, 'dsh')
+  const projectDir = join(root, 'project')
+  const activeDir = join(projectDir, 'worktree')
+  for (const dir of [teamDir, dshHome, activeDir]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(activeDir, 'worktree.txt'), 'worktree')
+  const protectedAlias = join(projectDir, 'protected')
+  symlinkSync(dshHome, protectedAlias, 'junction')
+  const dirs = new Map([['agent-cold', activeDir], ['agent-protected', protectedAlias]])
+  const released = []
+  const { rt } = createRuntime(teamDir, {
+    dshHome,
+    agentOf: id => dirs.has(id) ? { id: 'agent' } : undefined,
+    sessionQuery: {
+      observeSession: async (id) => ({
+        header: { id, cwd: projectDir },
+        projections: { values: { workingDirectory: dirs.get(id) } },
+        [Symbol.dispose]: () => released.push(id),
+      }),
+    },
+  })
+  rt.resolveAgent = () => assert.fail('Listing files must not activate the agent')
+
+  const files = await rt.workspaceEndpoint('list', { sessionId: 'agent-cold' })
+  assert.equal(files.root, await rt.real(activeDir))
+  assert.deepEqual(files.entries.map(entry => entry.name), ['worktree.txt'])
+  await assert.rejects(() => rt.workspaceEndpoint('list', { sessionId: 'agent-protected' }), { code: 'bot/refused' })
+  assert.deepEqual(released, ['agent-cold', 'agent-protected'])
 })
 
 test('workspace-changes delegates to ctx.workspaceChanges with a valid AbortSignal and reports bot/stale when disposed', async (t) => {

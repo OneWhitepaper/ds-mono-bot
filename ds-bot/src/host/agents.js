@@ -9,15 +9,27 @@ export function install(rt) {
 
   /** @type {Map<string, string>} Session id -> MoMo agent record id. */
   const sessionIndex = new Map()
+  const retiredIndex = new Map()
   // store.js calls this from indexSessions after every adopt and save.
   rt.indexAgents = () => {
     sessionIndex.clear()
+    retiredIndex.clear()
     for (const agent of Object.values(state.agents)) {
       for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
+      if (Array.isArray(agent.retiredSessions)) {
+        for (const sessionId of agent.retiredSessions) retiredIndex.set(sessionId, agent.id)
+      }
     }
   }
   // The MoMo agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
+  // A task can outlive the Session that created it. Retired Sessions are not
+  // selectable conversation targets.
+  const agentScheduleOwnerOf = sessionId => agentOf(sessionId) ?? state.agents[retiredIndex.get(sessionId)]
+  const rememberRetired = (agent, sessionId) => {
+    if (!Array.isArray(agent.retiredSessions)) agent.retiredSessions = []
+    if (!agent.retiredSessions.includes(sessionId)) agent.retiredSessions.push(sessionId)
+  }
   // A MoMo agent by id, for the windows that page its Sessions.
   const agentById = agentId => rt.own(state.agents, agentId)
 
@@ -67,13 +79,13 @@ export function install(rt) {
     return sessionId
   }
 
-  async function addAgent(agentPreset) {
+  async function addAgent(agentPreset, workspaceId) {
     writeCheck()
     if (Object.keys(state.agents).length > 0) throw new Error(`The team already has a ${MOMO_AGENT_NAME}`)
     const agent = { id: randomUUID(), name: MOMO_AGENT_NAME, sessions: [], createdAt: Date.now() }
     state.agents[agent.id] = agent
     try {
-      await createAgentSession(agent.id, undefined, agentPreset)
+      await createAgentSession(agent.id, workspaceId, agentPreset)
     } catch (error) {
       // The first Session may already be created and saved: archive it and
       // persist the rollback, or the Agent returns on restart with its team
@@ -107,6 +119,7 @@ export function install(rt) {
       if (!alreadyGone(error, sessionId)) throw error
     }
     agent.sessions = agent.sessions.filter(id => id !== sessionId)
+    rememberRetired(agent, sessionId)
     await rt.save()
   }
 
@@ -123,7 +136,9 @@ export function install(rt) {
     if (agent === undefined) return
     writeCheck()
     const position = agent.sessions.indexOf(sessionId)
+    const retiredBefore = agent.retiredSessions?.includes(sessionId)
     agent.sessions = agent.sessions.filter(id => id !== sessionId)
+    rememberRetired(agent, sessionId)
     try {
       // The deletion already happened elsewhere, so the reference must not come
       // back after a restart: this write has to land.
@@ -137,6 +152,7 @@ export function install(rt) {
       // window treats it as a Session no Agent owns.
       if (state.agents[agent.id] === agent && !agent.sessions.includes(sessionId)) {
         agent.sessions.splice(Math.min(position, agent.sessions.length), 0, sessionId)
+        if (!retiredBefore) agent.retiredSessions = agent.retiredSessions.filter(id => id !== sessionId)
       }
       rt.indexAgents()
       throw error
@@ -165,10 +181,14 @@ export function install(rt) {
       } catch (error) {
         // A Session deleted outside dsh is already gone; it must not keep the
         // whole Agent alive forever.
-        if (alreadyGone(error, sessionId)) continue
+        if (alreadyGone(error, sessionId)) {
+          rememberRetired(agent, sessionId)
+          continue
+        }
         failure ??= error
         kept.push(sessionId)
       }
+      if (!kept.includes(sessionId)) rememberRetired(agent, sessionId)
     }
     // What could not be archived stays with the Agent, so it keeps its tool
     // restriction and the removal can be retried from the same place.
@@ -181,5 +201,5 @@ export function install(rt) {
     await rt.save()
   }
 
-  Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, removeAgent })
+  Object.assign(rt, { agentOf, agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, removeAgent })
 }

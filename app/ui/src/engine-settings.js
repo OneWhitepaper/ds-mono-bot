@@ -16,7 +16,10 @@ import {
   CloseIcon,
   CodeIcon,
   CopyIcon,
+  FileIcon,
+  FolderIcon,
   GlobeIcon,
+  PeopleIcon,
   PlusIcon,
   PuzzleIcon,
   SlidersIcon,
@@ -24,9 +27,12 @@ import {
 } from '../../../ds-bot/src/client/icons.js'
 import { toTraditional } from '../../../ds-bot/src/client/locales/zh-tw.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
+import { useInlineMenu } from '../../../ds-bot/src/client/model-menu.js'
 import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { writeClipboard } from './primitives.js'
+import { PluginDiscover } from './plugin-discover.js'
+import { webProviderMenu } from './web-provider-settings.js'
 
 // Module-level stale-while-revalidate caches so reopening Engine settings tabs never flashes "Loading…".
 let accountCache = null
@@ -62,10 +68,12 @@ const DEDICATED_NAMESPACES = new Set([
   'ui-chat',
 ])
 
-// MoMo bot bans DSH subagent/delegation tools (see ds-bot/src/host/tools.js); never surface their config or bundles.
+const SUBAGENT_MODELS_NS = 'subagent-model-selection-settings'
+
+// The Bot surface excludes native delegation settings. Ordinary Agent sessions use them through their own surface.
 const BANNED_NAMESPACES = new Set([
   'subagent',
-  'subagent-model-selection-settings',
+  SUBAGENT_MODELS_NS,
 ])
 
 const HIDDEN_BUNDLES = new Set([
@@ -87,11 +95,13 @@ const BANNED_BUNDLES = new Set([
   '@deepseek-ai/dsh-experimental-ralph-bundle',
 ])
 
-const EXTENSION_BUNDLES = [
-  '@deepseek-ai/dsh-experimental-voice-input-bundle',
-  '@deepseek-ai/dsh-experimental-plugin-market-bundle',
-  '@deepseek-ai/dsh-experimental-auto-review',
-]
+const MARKET_BUNDLE = '@deepseek-ai/dsh-experimental-plugin-market-bundle'
+const AUTO_REVIEW_BUNDLE = '@deepseek-ai/dsh-experimental-auto-review'
+const FORGE_BUNDLE = '@deepseek-ai/dsh-experimental-forge-bundle'
+const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+const SESSION_TITLES_BUNDLE = '@deepseek-ai/dsh-experimental-session-titles-bundle'
+const AGENT_ONLY_BUNDLES = new Set([FORGE_BUNDLE, SESSION_TITLES_BUNDLE])
+const EXTENSION_BUNDLES = [VOICE_BUNDLE, MARKET_BUNDLE, AUTO_REVIEW_BUNDLE, FORGE_BUNDLE]
 
 const MORE_BUNDLES = [
   '@deepseek-ai/dsh-personalized-recommendations',
@@ -99,7 +109,7 @@ const MORE_BUNDLES = [
   '@deepseek-ai/dsh-cua-bundle',
   '@deepseek-ai/dsh-experimental-cot-translation-bundle',
   '@deepseek-ai/dsh-experimental-session-search',
-  '@deepseek-ai/dsh-experimental-session-titles-bundle',
+  SESSION_TITLES_BUNDLE,
   '@deepseek-ai/dsh-experimental-badge-skill-bundle',
 ]
 
@@ -114,28 +124,35 @@ const EXPERIMENTAL_BUNDLES = new Set([
   '@deepseek-ai/dsh-experimental-forge-bundle',
   '@deepseek-ai/dsh-experimental-cot-translation-bundle',
   '@deepseek-ai/dsh-experimental-session-search',
-  '@deepseek-ai/dsh-experimental-session-titles-bundle',
+  SESSION_TITLES_BUNDLE,
   '@deepseek-ai/dsh-experimental-badge-skill-bundle',
   '@deepseek-ai/dsh-experimental-plugin-market-bundle',
   '@deepseek-ai/dsh-experimental-liveshare',
 ])
 
 const BUILTIN_CONFIG_GROUPS = [
+  { id: 'subagents', titleKey: 'Subagents', icon: PeopleIcon, namespaces: [...BANNED_NAMESPACES], agentOnly: true,
+    description: 'Set the depth, count, and models available to subagents.' },
   {
     id: 'web-search',
     titleKey: 'Web search',
+    agentTitle: 'Web search and fetch',
+    description: 'Choose providers for web search and page fetching.',
     icon: GlobeIcon,
     namespaces: ['web-search-deepseek', 'web-deepseek-api', 'web'],
   },
   {
     id: 'shell',
     titleKey: 'Shell',
+    agentTitle: 'Terminal',
+    description: 'Set command time limits and how much output is kept.',
     icon: TerminalIcon,
     namespaces: ['bash-sandbox', 'bash-local', 'pwsh-sandbox', 'pwsh-local'],
   },
   {
     id: 'agent-loop',
     titleKey: 'Agent loop',
+    description: 'Control how the agent dispatches tool calls.',
     icon: SlidersIcon,
     namespaces: ['agent-loop'],
   },
@@ -458,6 +475,80 @@ function EngineRow({ label, hint, children }) {
     children ? h('div', { className: 'bt-set-control' }, children) : null)
 }
 
+const validModelRoute = route => typeof route?.provider === 'string' && route.provider.length > 0
+  && typeof route.model === 'string' && route.model.length > 0
+const modelRouteKey = ({ provider, model }) => JSON.stringify([provider, model])
+
+function SubagentModelSelectionFields({ descriptor, disabled, onSave }) {
+  const [catalog, setCatalog] = useState(null)
+  const [catalogError, setCatalogError] = useState(false)
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    const abort = new AbortController()
+    setCatalogError(false)
+    // Use the same refreshed Harness catalog as the ordinary model picker.
+    void call('models', {}, abort.signal).then(() => {
+      if (!abort.signal.aborted) return call('state', {}, abort.signal)
+    }).then(result => {
+      if (abort.signal.aborted) return
+      if (Array.isArray(result?.models)) setCatalog(result.models)
+      else setCatalogError(true)
+    }, () => { if (!abort.signal.aborted) setCatalogError(true) })
+    return () => abort.abort()
+  }, [reload])
+
+  const enabled = descriptor.value?.enabled === true
+  const stored = descriptor.value?.allowedModels
+  const valid = stored === undefined || (Array.isArray(stored) && stored.every(validModelRoute))
+  const routes = new Map((valid ? stored ?? [] : []).map(({ provider, model }) => {
+    const route = { provider, model }
+    return [modelRouteKey(route), route]
+  }))
+  const duplicates = valid && routes.size < (stored?.length ?? 0)
+  const choices = new Map()
+  for (const entry of catalog ?? []) {
+    const route = { provider: entry?.provider, model: entry?.id }
+    if (!validModelRoute(route)) continue
+    choices.set(modelRouteKey(route), { route, name: entry.name || route.model, providerName: entry.providerName || route.provider })
+  }
+  const options = [...choices].filter(([key]) => !routes.has(key)).map(([value, choice]) => ({
+    value, label: `${choice.name} · ${choice.providerName}`, title: `${choice.route.provider}/${choice.route.model}`,
+  }))
+  const saveRoutes = next => onSave({ op: 'set', path: ['allowedModels'], value: next })
+  const canEdit = !disabled && valid
+  const disableSwitch = disabled || (!enabled && (!valid || duplicates || routes.size === 0))
+  const switchLabel = t('Allow subagents to choose a model')
+  const catalogHint = catalogError ? t('Could not load models.')
+    : catalog === null ? t('Loading…') : choices.size === 0 ? t('No models') : undefined
+  return h(Fragment, null,
+    h(EngineRow, { label: switchLabel, hint: !valid ? t('The saved model list is invalid.')
+      : routes.size === 0 && !enabled ? t('Add at least one model') : undefined },
+      h(Switch, { label: switchLabel, on: enabled, disabled: disableSwitch, onChange: next => {
+        if (!disableSwitch) onSave({ op: 'set', path: ['enabled'], value: next })
+      } })),
+    h(EngineRow, { label: t('Allowed models'), hint: catalogHint },
+      h(SelectMenu, { 'aria-label': t('Add allowed model'), placeholder: t('Choose a model'), options,
+        disabled: !canEdit || options.length === 0,
+        onChange: key => {
+          const candidate = choices.get(key)
+          if (canEdit && candidate && !routes.has(key)) saveRoutes([...routes.values(), candidate.route])
+        } }),
+      catalogError ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setReload(value => value + 1) }, t('Try again')) : null),
+    duplicates ? h(EngineRow, { label: t('The saved model list contains duplicates.') },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, 'aria-label': t('Remove duplicate models'),
+        onClick: () => { if (!disabled) saveRoutes([...routes.values()]) } }, t('Remove duplicate models'))) : null,
+    [...routes].map(([key, route]) => {
+      const exact = `${route.provider}/${route.model}`
+      const last = enabled && routes.size === 1
+      return h(EngineRow, { key, label: choices.get(key)?.name ?? route.model, hint: exact },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-label': t('Remove {name}', { name: exact }),
+          disabled: !canEdit || last, title: last ? t('Turn off model selection to remove the last model.') : undefined,
+          onClick: () => {
+            if (canEdit && !last) saveRoutes([...routes].filter(([id]) => id !== key).map(([, value]) => value))
+          } }, t('Remove')))
+    }))
+}
+
 function StatusAlert({ error, notice }) {
   return h(Fragment, null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
@@ -653,18 +744,28 @@ function bundleDisplayMeta(bundle, lang) {
       description: t('Control macOS desktop apps with Accessibility and Screen Recording permissions.'),
     }
   }
+  if (bundle?.name === SESSION_TITLES_BUNDLE) {
+    return {
+      title: t('Conversation-following titles'),
+      description: t('Use the configured model to keep conversation titles current. Manually set titles are kept.'),
+    }
+  }
+  const desktopTitles = {
+    [VOICE_BUNDLE]: 'Voice input', [MARKET_BUNDLE]: 'Custom plugin indexes', [AUTO_REVIEW_BUNDLE]: 'Auto review',
+    [FORGE_BUNDLE]: 'Change requests and worktrees',
+  }
   const metaTitle = resolveLocalizedMetaText(bundle.meta?.title, lang)
   const metaName = typeof bundle.meta?.name === 'string' ? bundle.meta.name.trim() : ''
-  const title = metaTitle || metaName || formatSegment(shortBundleName(bundle.name)) || bundle.name
+  const title = (desktopTitles[bundle.name] ? t(desktopTitles[bundle.name]) : '') || metaTitle || metaName || formatSegment(shortBundleName(bundle.name)) || bundle.name
   const metaDesc = resolveLocalizedMetaText(bundle.meta?.description, lang)
   const description = metaDesc || (typeof bundle.description === 'string' ? bundle.description.trim() : '')
   return { title, description }
 }
 
-function normalizeDetailTarget(subTarget) {
+function normalizeDetailTarget(subTarget, agent = false) {
   if (typeof subTarget !== 'string') return ''
   const trimmed = subTarget.trim()
-  if (!trimmed || isBannedNamespace(trimmed)) return ''
+  if (!trimmed || trimmed === 'discover' || (!agent && (trimmed === 'subagents' || isBannedNamespace(trimmed)))) return ''
   if (BUILTIN_CONFIG_GROUPS.some(group => group.id === trimmed)) return trimmed
   if (BUILTIN_GROUP_BY_NS.has(trimmed)) return BUILTIN_GROUP_BY_NS.get(trimmed)
   return trimmed
@@ -683,14 +784,55 @@ function PluginIconBox({ src, fallback, accent = false }) {
     : (fallback || h(PuzzleIcon)))
 }
 
-export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
+function AddPluginControls({ disabled, expanded, onOpen, onChooseLocal, onCreate }) {
+  const { isOpen, root, button, menu, open, close } = useInlineMenu()
+  const label = t('Choose how to add a plugin')
+  useEffect(() => {
+    if (isOpen) menu.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [isOpen, menu])
+  const item = (text, Icon, run) => h('button', {
+    type: 'button', role: 'menuitem', tabIndex: -1,
+    onClick: () => { close(); button.current?.focus({ preventScroll: true }); run() },
+  }, h(Icon), t(text))
+
+  return h('div', { ref: root, className: 'dsb-plugin-add' },
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled,
+      'aria-expanded': expanded, onClick: () => { close(); onOpen() },
+    }, h(PlusIcon), t('Add plugin')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm dsb-plugin-add-arrow', disabled, ref: button,
+      title: label, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': isOpen,
+      onClick: () => { if (isOpen) close(); else open() },
+      onKeyDown: event => { if (event.key === 'ArrowDown' && !isOpen) { event.preventDefault(); open() } },
+    }, h(ChevronDownIcon)),
+    isOpen ? h('div', { className: 'bt-menu dsb-plugin-add-popup', ref: menu, role: 'menu', 'aria-label': label,
+      onKeyDown: event => { if (event.key === 'Tab') { button.current?.focus({ preventScroll: true }); close() } },
+    },
+    item('Enter package or repository…', PuzzleIcon, onOpen),
+    onChooseLocal ? item('Choose a plugin archive (.tgz)…', FileIcon, () => { void onChooseLocal('archive') }) : null,
+    onChooseLocal ? item('Choose a plugin folder…', FolderIcon, () => { void onChooseLocal('folder') }) : null,
+    onCreate ? item('Create your plugin', PlusIcon, onCreate) : null) : null)
+}
+
+export function PluginsSettingsPage({ readOnly = false, subTarget = null, navigationKey, surfaceMode, standalone = false, shared = false, renderBotPlugins, onStartPresetCreator }) {
+  // Management can expose all profile settings without changing the active conversation mode.
+  const agent = shared || surfaceMode === 'agent'
+  const targetView = subTarget === 'discover' && agent ? 'discover'
+    : shared && (subTarget === 'bot' || subTarget === 'bot-browser') ? 'bot' : 'installed'
+  const detailTarget = targetView === 'installed' && subTarget !== 'installed' ? normalizeDetailTarget(subTarget, agent) : ''
+  const [view, setView] = useState(targetView)
+  const [marketRefresh, setMarketRefresh] = useState(0)
   const [data, setData] = useState(() => pluginsCache)
   const [settingsData, setSettingsData] = useState(() => settingsCache)
   const [loading, setLoading] = useState(() => !pluginsCache && !settingsCache)
   const [installOpen, setInstallOpen] = useState(false)
   const [spec, setSpec] = useState('')
+  const [registry, setRegistry] = useState('')
+  const [activate, setActivate] = useState(true)
+  const [installApproval, setInstallApproval] = useState(null)
+  const installInput = useRef(null)
+  const canChooseLocal = typeof globalThis.window?.dsBotApp?.pickPluginSource === 'function'
   const [showMoreOptional, setShowMoreOptional] = useState(false)
-  const [detailId, setDetailId] = useState(() => normalizeDetailTarget(subTarget))
+  const [detailId, setDetailId] = useState(detailTarget)
   const [busyKey, setBusyKey] = useState('')
   const [armedRemove, setArmedRemove] = useState('')
   const [error, setError] = useState('')
@@ -703,9 +845,13 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
   }, [])
 
   useEffect(() => {
-    const next = normalizeDetailTarget(subTarget)
-    if (next) setDetailId(next)
-  }, [subTarget])
+    setView(targetView)
+    setDetailId(detailTarget)
+  }, [targetView, detailTarget, navigationKey])
+
+  useEffect(() => {
+    if (installOpen && !detailId && view === 'installed') installInput.current?.focus({ preventScroll: true })
+  }, [installOpen, detailId, view])
 
   useEffect(() => {
     if (!armedRemove) return undefined
@@ -720,9 +866,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [armedRemove])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ keepError = false } = {}) => {
     if (!pluginsCache && !settingsCache) setLoading(true)
-    setError('')
+    if (!keepError) setError('')
     try {
       const [pluginsRes, settingsRes] = await Promise.allSettled([
         call('engine-plugins-list'),
@@ -746,10 +892,17 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
 
   useEffect(() => { void load() }, [load])
 
+  const previousView = useRef(view)
+  useEffect(() => {
+    if (previousView.current !== 'installed' && view === 'installed') void load()
+    previousView.current = view
+  }, [view, load])
+
   const noteOutcome = (res) => {
-    if (res?.application === 'restart-required') setNotice(t('Restart required for this plugin change to take effect.'))
-    else if (res?.error?.diagnostic) setError(res.error.diagnostic)
-    else setNotice('')
+    setNotice(res?.application === 'restart-required' ? t('Restart required for this plugin change to take effect.') : '')
+    if (res?.application === 'failed' || res?.application === 'overridden') {
+      setError(hostText(res.error?.diagnostic ?? res.error?.code ?? t('Could not change this plugin.')))
+    }
   }
 
   const toggleBundle = async (bundle, enabled) => {
@@ -760,7 +913,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
     try {
       const res = await call('engine-plugins-toggle-bundle', { name: bundle.name, enabled })
       if (mounted.current) noteOutcome(res)
-      await load()
+      await load({ keepError: true })
+      return res
     } catch (failure) {
       if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
     } finally {
@@ -768,22 +922,58 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
     }
   }
 
-  const installBundle = async (event) => {
+  const openInstall = () => {
+    setInstallOpen(true)
+    installInput.current?.focus({ preventScroll: true })
+  }
+
+  const chooseLocal = async kind => {
+    if (busyKey || readOnly || !canChooseLocal) return
+    setBusyKey('pick')
+    setError('')
+    try {
+      const path = await window.dsBotApp.pickPluginSource(kind)
+      if (mounted.current && typeof path === 'string' && path !== '') {
+        setInstallApproval(null)
+        setSpec(path)
+        openInstall()
+      }
+    } catch (failure) {
+      if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
+    } finally {
+      if (mounted.current) setBusyKey('')
+    }
+  }
+
+  const closeInstall = () => {
+    setInstallOpen(false)
+    setSpec('')
+    setRegistry('')
+    setActivate(true)
+    setInstallApproval(null)
+  }
+
+  const installBundle = async (event, approval) => {
     event?.preventDefault?.()
     const clean = spec.trim()
-    if (!clean || busyKey || readOnly) return
+    if (!clean || busyKey || readOnly || (installApproval && !approval)) return
     setArmedRemove('')
     setBusyKey('install')
     setError('')
     setNotice('')
+    setInstallApproval(null)
+    const request = { spec: clean, enabled: activate, ...(registry.trim() ? { registry: registry.trim() } : {}) }
     try {
-      const res = await call('engine-plugins-install', { spec: clean, enabled: true })
+      const res = await call('engine-plugins-install', approval?.request ?? request)
       if (mounted.current) {
-        setSpec('')
-        setInstallOpen(false)
-        noteOutcome(res)
+        if (res?.application === 'applied' || res?.application === 'restart-required') closeInstall()
+        if (res?.pendingBuilds?.length && res?.buildApproval) {
+          setInstallApproval({ packages: res.pendingBuilds, request: { ...request, buildApproval: res.buildApproval } })
+        } else {
+          noteOutcome(res)
+        }
       }
-      await load()
+      await load({ keepError: true })
     } catch (failure) {
       if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
     } finally {
@@ -801,7 +991,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
         setArmedRemove('')
         noteOutcome(res)
       }
-      await load()
+      await load({ keepError: true })
     } catch (failure) {
       if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
     } finally {
@@ -843,22 +1033,27 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
   const configItems = useMemo(() => {
     void activeLang
     const namespaces = (settingsData?.namespaces ?? []).filter(entry =>
-      entry && !DEDICATED_NAMESPACES.has(entry.ns) && !isBannedNamespace(entry.ns))
+      entry && !DEDICATED_NAMESPACES.has(entry.ns) && (agent ? !isBannedNamespace(entry.ns) || BANNED_NAMESPACES.has(entry.ns) : !isBannedNamespace(entry.ns)))
     const byNs = new Map(namespaces.map(entry => [entry.ns, entry]))
     const usedNs = new Set()
     const items = []
 
     for (const group of BUILTIN_CONFIG_GROUPS) {
+      if (group.agentOnly && !agent) continue
       const entries = []
-      for (const ns of group.namespaces) {
+      const groupNamespaces = agent && group.id === 'web-search'
+        ? ['web', ...group.namespaces.filter(ns => ns !== 'web')]
+        : group.namespaces
+      for (const ns of groupNamespaces) {
         const descriptor = byNs.get(ns)
         if (!descriptor) continue
         usedNs.add(ns)
         const fields = extractSchemaFields(descriptor.schema, descriptor.value, descriptor.secrets, descriptor.ns)
-        if (fields.length > 0) entries.push({ descriptor, fields })
+        if (ns === SUBAGENT_MODELS_NS || fields.length > 0) entries.push({ descriptor, fields })
       }
       if (entries.length > 0) {
-        items.push({ id: group.id, title: t(group.titleKey), icon: group.icon, entries })
+        items.push({ id: group.id, title: t((agent && group.agentTitle) || group.titleKey), icon: group.icon, entries,
+          ...(agent && group.description ? { description: t(group.description) } : {}) })
       }
     }
 
@@ -880,16 +1075,17 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
       })
     }
     return items
-  }, [settingsData, activeLang])
+  }, [settingsData, activeLang, agent])
 
   const { installedBundles, primaryOptional, moreOptional } = useMemo(() => {
     void activeLang
-    const eligible = (data?.bundles ?? []).filter(entry => !isExcludedBundle(entry))
+    const eligible = (data?.bundles ?? []).filter(entry => !isExcludedBundle(entry) && (agent || !AGENT_ONLY_BUNDLES.has(entry.name)))
     const installed = []
     const optional = []
     for (const bundle of eligible) {
       const core = isCoreDsBotEntry(bundle)
-      if (core || bundle.enabled || (!bundle.official && bundle.installed)) {
+      if (agent && (EXTENSION_BUNDLES.includes(bundle.name) || bundle.name === SESSION_TITLES_BUNDLE)) optional.push(bundle)
+      else if (core || bundle.enabled || (!bundle.official && bundle.installed)) {
         installed.push(bundle)
       } else if (bundle.official || EXTENSION_BUNDLES.includes(bundle.name) || MORE_BUNDLE_SET.has(bundle.name)) {
         if (bundle.listedByDefault !== false || EXTENSION_BUNDLES.includes(bundle.name) || MORE_BUNDLE_SET.has(bundle.name)) {
@@ -920,10 +1116,42 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
     })
     more.sort((a, b) => rankIn(MORE_BUNDLES, a.name) - rankIn(MORE_BUNDLES, b.name))
     return { installedBundles: installed, primaryOptional: primary, moreOptional: more }
-  }, [data, activeLang])
+  }, [data, activeLang, agent])
 
   if (loading && !data && !settingsData) {
     return h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
+  }
+
+  const actions = h('div', { className: 'dsb-agent-page-actions' },
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busyKey), onClick: () => {
+      void load(); setMarketRefresh(value => value + 1)
+    } }, t('Refresh')),
+    !readOnly && view === 'installed' && !detailId && data?.available !== false
+      ? h(AddPluginControls, { disabled: Boolean(busyKey), expanded: installOpen, onOpen: openInstall,
+        onChooseLocal: canChooseLocal ? chooseLocal : undefined, onCreate: onStartPresetCreator,
+      }) : null)
+  const heading = standalone ? h('header', { className: 'dsb-agent-page-title' },
+    h('div', null, h('h1', null, t('Plugins')), h('p', null, t('Install, enable, and configure plugins.'))), actions) : null
+  const tabs = agent ? h('div', { className: 'dsb-plugin-tabs', role: 'group', 'aria-label': t('Plugins') },
+    [['installed', 'Installed'], ['discover', 'Discover'], ...(shared && renderBotPlugins ? [['bot', 'Bot extensions']] : [])].map(([id, label]) => h('button', {
+      key: id, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': view === id,
+      onClick: () => { setView(id); setDetailId('') },
+    }, t(label)))) : null
+  const navigation = shared ? h('div', { className: 'dsb-plugin-toolbar' }, tabs, view === 'bot' ? null : actions) : tabs
+  const scopeNote = shared ? h('p', { className: 'bt-note' }, t('Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.')) : null
+  if (shared && view === 'bot') {
+    return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' }, navigation,
+      h('p', { className: 'bt-note' }, t('Browser backends and per-Bot switches apply to the Bot team.')),
+      renderBotPlugins?.({ initialFilter: subTarget === 'bot-browser' ? 'browser' : null }))
+  }
+  if (agent && view === 'discover') {
+    const market = (data?.bundles ?? []).find(item => item.name === MARKET_BUNDLE)
+    return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' }, heading, navigation, scopeNote,
+      h(StatusAlert, { error, notice }),
+      h(PluginDiscover, { readOnly, refresh: marketRefresh, localize: value => resolveLocalizedMetaText(value, activeLang),
+        canEnable: market && !market.enabled && !market.readOnlyReason && market.availability !== 'missing',
+        enable: () => toggleBundle(market, true), onInstalled: () => { void load() },
+      }))
   }
 
   // In-page built-in / plugin schema config drill-down view.
@@ -933,7 +1161,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
     const detailTitle = activeItem?.title ?? (fallbackGroup ? t(fallbackGroup.titleKey) : namespaceTitle(detailId))
     const detailIcon = activeItem?.icon ?? fallbackGroup?.icon ?? CodeIcon
     const cfgDisabled = Boolean(busyKey) || readOnly || !settingsData?.writable
-    return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins', 'data-plugin-detail': detailId },
+    return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins', 'data-plugin-detail': detailId }, heading, shared ? navigation : null,
       h('div', { className: 'dsb-plug-detail-sticky' },
         h('button', {
           type: 'button',
@@ -945,22 +1173,28 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
           h(PluginIconBox, { fallback: h(detailIcon) }),
           h('h3', { className: 'dsb-plug-detail-title' }, detailTitle))),
       h(StatusAlert, { error, notice }),
+      shared && detailId === 'subagents' ? h('p', { className: 'bt-note' }, t('Applies to MoMo agent sessions.')) : null,
       loading && !settingsData
         ? h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
         : !activeItem || activeItem.entries.length === 0
           ? h('div', { className: 'dsb-engine-empty' }, t('No engine configuration options available.'))
           : activeItem.entries.map(({ descriptor, fields }) => {
-            const nsTitle = activeItem.entries.length > 1 ? namespaceTitle(descriptor.ns) : undefined
+            const nsTitle = descriptor.ns === SUBAGENT_MODELS_NS ? t('Subagent models')
+              : activeItem.entries.length > 1 ? namespaceTitle(descriptor.ns) : undefined
             return h(EngineSection, {
               key: descriptor.ns,
               title: nsTitle && nsTitle !== detailTitle ? nsTitle : undefined,
             },
-            fields.map(field => h(SchemaFieldRow, {
-              key: field.key,
-              field,
-              disabled: cfgDisabled,
-              onSave: op => { void mutateField(descriptor, op) },
-            })))
+            descriptor.ns === SUBAGENT_MODELS_NS
+              ? h(SubagentModelSelectionFields, { descriptor, disabled: cfgDisabled,
+                onSave: op => { void mutateField(descriptor, op) } })
+              : fields.map(field => h(SchemaFieldRow, {
+                key: field.key,
+                field,
+                providerMenu: agent && detailId === 'web-search' ? webProviderMenu(descriptor, field, settingsData?.webProviders) : null,
+                disabled: cfgDisabled,
+                onSave: op => { void mutateField(descriptor, op) },
+              })))
           }))
   }
 
@@ -984,6 +1218,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
       h('div', { className: 'dsb-plug-copy' },
         h('div', { className: 'dsb-plug-title-row' },
           h('span', { className: 'dsb-plug-name' }, title),
+          shared && AGENT_ONLY_BUNDLES.has(bundle.name) ? h('span', { className: 'dsb-preset-badge' }, t('MoMo agent')) : null,
           bundle.version ? h('span', { className: 'dsb-plug-ver' }, `v${bundle.version}`) : null,
           experimental && !core && showExperimentalBadge ? h('span', { className: 'dsb-preset-badge' }, t('Experimental')) : null),
         description ? h('span', { className: 'dsb-plug-desc' }, description) : null),
@@ -1028,11 +1263,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
     : (showMoreOptional ? [...primaryOptional, ...moreOptional] : primaryOptional)
   const hasMoreToggle = primaryOptional.length > 0 && moreOptional.length > 0
 
-  return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' },
-    h(StatusAlert, { error, notice }),
-    data?.available !== false ? h(EngineSection, {
+  const installedSection = data?.available !== false ? h(EngineSection, {
       title: t('Installed plugins'),
-      action: !readOnly ? h('button', {
+      action: !readOnly && !standalone && !shared ? h('button', {
         type: 'button',
         className: 'bt-soft bt-soft-sm bt-with-icon',
         'aria-expanded': installOpen,
@@ -1040,52 +1273,75 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null }) {
       }, h(PlusIcon), t('Add plugin')) : null,
     },
     installOpen ? h('form', { className: 'dsb-engine-install', onSubmit: installBundle },
-      h('input', {
-        className: 'bt-input',
-        type: 'text',
-        value: spec,
-        disabled: Boolean(busyKey) || readOnly,
-        placeholder: t('Package name or path…'),
-        'aria-label': t('Package name or path…'),
-        onChange: event => setSpec(event.target.value),
-      }),
-      h('button', {
-        type: 'submit',
-        className: 'bt-send bt-soft-sm',
-        disabled: Boolean(busyKey) || readOnly || spec.trim() === '',
-      }, busyKey === 'install' ? t('Installing…') : t('Install')),
-      h('button', {
-        type: 'button',
-        className: 'bt-soft bt-soft-sm',
-        disabled: Boolean(busyKey),
-        onClick: () => { setInstallOpen(false); setSpec('') },
-      }, t('Cancel'))) : null,
+      h('div', { className: 'dsb-engine-install-fields' },
+        h('input', {
+          type: 'text', className: 'bt-input', ref: installInput, value: spec,
+          disabled: Boolean(busyKey) || readOnly,
+          placeholder: t('Package name or path…'), 'aria-label': t('Package name or path…'),
+          onChange: event => { setInstallApproval(null); setSpec(event.target.value) },
+        }),
+        h('input', {
+          type: 'url', className: 'bt-input', value: registry,
+          disabled: Boolean(busyKey) || readOnly, spellCheck: false,
+          placeholder: t('Registry URL (optional)'), 'aria-label': t('Registry URL (optional)'),
+          onChange: event => { setInstallApproval(null); setRegistry(event.target.value) },
+        })),
+      h('div', { className: 'dsb-engine-install-actions' },
+        h('label', null,
+          h('input', { type: 'checkbox', checked: activate, disabled: Boolean(busyKey) || readOnly,
+            onChange: event => { setInstallApproval(null); setActivate(event.target.checked) } }),
+          t('Enable after installation')),
+        h('button', {
+          type: 'submit', className: 'bt-send bt-soft-sm',
+          disabled: Boolean(busyKey) || readOnly || spec.trim() === '' || Boolean(installApproval),
+        }, busyKey === 'install' ? t('Installing…') : t('Install')),
+        h('button', {
+          type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busyKey), onClick: closeInstall,
+        }, t('Cancel'))),
+      h('p', { className: 'dsb-engine-install-hint' }, t('Only install plugins from sources you trust. Plugins can run code on this computer.')),
+      installApproval && !readOnly ? h('div', { className: 'dsb-engine-install-approval' },
+        h('p', { role: 'status' }, t('The following packages need to run install scripts: {packages}.', { packages: installApproval.packages.join(', ') })),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busyKey),
+          onClick: () => { void installBundle(null, installApproval) } }, t('Allow scripts and install')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busyKey),
+          onClick: () => setInstallApproval(null) }, t('Skip approval'))) : null) : null,
     installedBundles.length > 0
       ? installedBundles.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: true }))
-      : (!installOpen ? h('div', { className: 'dsb-engine-empty' }, t('No engine plugins installed.')) : null)) : null,
-    configItems.length > 0 ? h(EngineSection, { title: t('Built-in plugin settings') },
-      configItems.map(item => h('button', {
-        key: item.id,
-        type: 'button',
-        className: 'dsb-plug-row',
-        'data-builtin-config': item.id,
-        onClick: () => setDetailId(item.id),
-      },
-      h(PluginIconBox, { fallback: h(item.icon) }),
-      h('div', { className: 'dsb-plug-copy' },
-        h('div', { className: 'dsb-plug-title-row' },
-          h('span', { className: 'dsb-plug-name' }, item.title))),
-      h('span', { className: 'dsb-plug-chev', 'aria-hidden': true }, h(ChevronRightIcon))))) : null,
-    visibleOptional.length > 0 ? h(EngineSection, { title: t('Experimental plugins') },
-      visibleOptional.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: false })),
-      hasMoreToggle ? h('button', {
-        type: 'button',
-        className: 'dsb-plug-more-btn',
-        'aria-expanded': showMoreOptional,
-        onClick: () => setShowMoreOptional(open => !open),
-      },
-      showMoreOptional ? t('Show fewer') : t('More'),
-      showMoreOptional ? h(ChevronUpIcon) : h(ChevronDownIcon)) : null) : null)
+      : (!installOpen ? h('div', { className: 'dsb-engine-empty' }, t('No engine plugins installed.')) : null)) : null
+  const builtInIds = ['subagents', 'web-search', 'agent-loop', 'shell']
+  const primaryConfig = agent ? builtInIds.map(id => configItems.find(item => item.id === id)).filter(Boolean) : configItems
+  const otherConfig = agent ? configItems.filter(item => !builtInIds.includes(item.id)) : []
+  const configurationSection = (title, items) => items.length > 0 ? h(EngineSection, { title },
+    items.map(item => h('button', {
+      key: item.id,
+      type: 'button',
+      className: 'dsb-plug-row',
+      'data-builtin-config': item.id,
+      onClick: () => setDetailId(item.id),
+    },
+    h(PluginIconBox, { fallback: h(item.icon) }),
+    h('div', { className: 'dsb-plug-copy' },
+      h('div', { className: 'dsb-plug-title-row' },
+        h('span', { className: 'dsb-plug-name' }, item.title)),
+      item.description ? h('span', { className: 'dsb-plug-desc' }, item.description) : null,
+      shared && item.id === 'subagents' ? h('span', { className: 'dsb-plug-desc' }, t('Applies to MoMo agent sessions.')) : null),
+    h('span', { className: 'dsb-plug-chev', 'aria-hidden': true }, h(ChevronRightIcon))))) : null
+  const builtInSection = configurationSection(t('Built-in plugin settings'), primaryConfig)
+  const moreButton = hasMoreToggle ? h('button', {
+    type: 'button',
+    className: agent ? 'bt-soft bt-soft-sm bt-with-icon' : 'dsb-plug-more-btn',
+    'aria-expanded': showMoreOptional,
+    onClick: () => setShowMoreOptional(open => !open),
+  }, showMoreOptional ? t('Show fewer') : t('More'), showMoreOptional ? h(ChevronUpIcon) : h(ChevronDownIcon)) : null
+  const experimentalSection = visibleOptional.length > 0 ? h(EngineSection, {
+    title: t('Experimental plugins'), action: agent ? moreButton : null,
+  }, visibleOptional.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: agent })), agent ? null : moreButton) : null
+
+  return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' }, heading, navigation, scopeNote,
+    h(StatusAlert, { error, notice }),
+    agent ? h(Fragment, null, installOpen ? installedSection : null, builtInSection, experimentalSection,
+      installOpen ? null : installedSection, configurationSection(t('Other built-in settings'), otherConfig))
+      : h(Fragment, null, installedSection, builtInSection, experimentalSection))
 }
 
 // Localized display metadata for DSH's shipped presets (when a preset omits custom copy).
@@ -1485,7 +1741,20 @@ function SchemaSecretField({ field, disabled, onSave }) {
     field.isSet ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => onSave({ op: 'unset', path: field.path }) }, t('Clear')) : null)
 }
 
-function SchemaFieldRow({ field, disabled, onSave }) {
+function SchemaFieldRow({ field, providerMenu, disabled, onSave }) {
+  if (providerMenu) return h(EngineRow, { label: field.label, hint: field.description || undefined },
+    h(SelectMenu, {
+      'aria-label': field.label,
+      value: providerMenu.value,
+      options: providerMenu.options,
+      followScroll: true,
+      disabled,
+      onChange: next => {
+        const op = providerMenu.operation(next)
+        if (op) onSave(op)
+      },
+    }))
+
   return h(EngineRow, {
     label: field.label,
     hint: field.description || undefined,

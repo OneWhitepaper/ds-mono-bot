@@ -742,22 +742,24 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   }, [])
 
   // A Bot's (or Classic session's) browser strip restores as soon as the panel opens for it.
-  useEffect(() => { if (canBrowse && browserOwner) actions.browserEnsure(browserOwner) }, [browserOwner, canBrowse])
+  useEffect(() => { if (!leaving && canBrowse && browserOwner) actions.browserEnsure(browserOwner) }, [browserOwner, canBrowse, leaving])
   // With the last tab closed the browser view folds back into workspace (if open), details, or closes.
+  // During exit, that fallback would change the panel that replaced this one.
   useEffect(() => {
+    if (leaving) return
     if (view === 'browser' && (active === null || !tabState.ids.includes(active))) {
       if (workspace !== undefined && hasWs) actions.setPanelView('workspace')
       else if (hasSubjectDetails) actions.setPanelView('details')
       else actions.closePanel?.()
     }
-  }, [view, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails])
+  }, [view, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails, leaving])
   // A side chat closed here or in another window folds back into details too.
   useEffect(() => {
-    if (pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')
-  }, [pane.view, sideChat])
+    if (!leaving && pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')
+  }, [pane.view, sideChat, leaving])
   useEffect(() => {
-    if (pane.view === 'task' && taskEntry === undefined) actions.closeTask?.()
-  }, [pane.view, taskEntry])
+    if (!leaving && pane.view === 'task' && taskEntry === undefined) actions.closeTask?.()
+  }, [pane.view, taskEntry, leaving])
   // In standalone desktop mode, close the panel if subject details, workspace tabs, and
   // browser tabs are all gone, or fold workspace back to details/browser when workspace tabs clear.
   useEffect(() => {

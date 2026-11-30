@@ -382,9 +382,14 @@ test('the state reports a changed model list without a new revision', async (t) 
   assert.equal((await call('state', { since: first.revision, models: 'stale' })).value.unchanged, undefined)
 })
 
-test('an unchanged state answer skips the live fields a window already holds', async (t) => {
-  const { call, stop, ctx } = start(undefined, { models: ['deepseek-v4-flash'] })
+test('an unchanged state answer skips settled live fields a window already holds', async (t) => {
+  const { call, stop, ctx, rt } = start(undefined, { models: ['deepseek-v4-flash'] })
   t.after(stop)
+  const initial = (await call('state', {})).value
+  const chief = initial.bots.find(bot => bot.id === initial.mainBotId)
+  // Conversation tails load lazily and legitimately update the live answer at
+  // the same revision. The quiet-poll baseline includes that completed read.
+  await until(() => rt.chatTail(chief.sessionId ?? chief.id) !== undefined)
   const first = (await call('state', {})).value
   assert.equal(typeof first.liveKey, 'string')
   // The window echoes the live key it holds; while it still names the answer,
@@ -402,7 +407,6 @@ test('an unchanged state answer skips the live fields a window already holds', a
   assert.equal(typeof stale.activity, 'object')
   assert.equal(typeof stale.work, 'object')
   // Live state that changes without a new revision moves the key.
-  const chief = first.bots.find(bot => bot.id === first.mainBotId)
   for (const listener of ctx.listeners.get('session/event') ?? []) {
     listener({ id: chief.sessionId ?? chief.id }, { type: 'turn/start', data: { turn: 1 }, time: Date.now() })
   }
@@ -425,12 +429,15 @@ test('a window holding live state gets fresh fields after the host restarts at t
   for (const listener of first.ctx.listeners.get('session/event') ?? []) {
     listener({ id: 'chief' }, { type: 'turn/start', data: { turn: 1 }, time: Date.now() })
   }
+  await until(() => first.rt.chatTail('chief') !== undefined)
   const held = (await first.call('state', {})).value
   assert.equal(Object.keys(held.work.bots).length, 1)
   await first.ctx.dispose()
   const saved = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
   const second = start(saved)
   t.after(second.stop)
+  await second.rt.load()
+  await until(() => second.rt.chatTail('chief') !== undefined)
   const now = (await second.call('state', { since: held.revision, models: held.modelsKey, live: held.liveKey })).value
   assert.equal(now.unchanged, true)
   assert.equal(now.revision, held.revision)

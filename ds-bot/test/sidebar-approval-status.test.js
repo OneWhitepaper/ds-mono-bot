@@ -240,6 +240,41 @@ test('a hidden exchange preserves a preceding unread reply in the Bot row and co
   assert.deepEqual(dots(), [0, 0])
 })
 
+test('Main Bot unread labels include a secondary Host completion while its desktop outline is synthetic', () => {
+  const bot = { id: 'chief', name: 'Chief', sessionId: 'main-2', conversations: [
+    { id: 'chief', sessionId: 'main-2', isMain: true }, { id: 'project', sessionId: 'project-2', title: 'Project' },
+  ] }
+  const props = {
+    bots: [bot], activeSession: 'main-2', statusMap: new Map([['project-2', {}]]),
+    projectionsBySession: { 'project-2': { values: { turnOutline: [{ turn: 0, response: 'New result', _synthetic: true }] } } },
+    rosterExtra: { mainBotId: 'chief', mainBotIds: ['chief'], inbox: { items: [],
+      reads: { 'project-2': { turn: 4, at: 100 } },
+      conversations: { 'project-2': { latestTurn: 5, lastBotAt: 150, lastAt: 150, preview: 'New result', running: false } },
+    } },
+  }
+  const [row] = walk(renderSidebar(props), node => node.props?.['data-bot-id'] === 'chief')
+  assert.match(row.props['aria-label'], /Unread activity/)
+  const read = { ...props, rosterExtra: { ...props.rosterExtra, inbox: { ...props.rosterExtra.inbox, reads: { 'project-2': { turn: 5, at: 160 } } } } }
+  const [readRow] = walk(renderSidebar(read), node => node.props?.['data-bot-id'] === 'chief')
+  assert.doesNotMatch(readRow.props['aria-label'], /Unread activity/)
+})
+
+test('group rows and collapsed sections share persisted inbox reads and manual unread choices', () => {
+  const room = { id: 'room', sessionId: 'room-2', name: 'Team', members: [], sectionId: 'section' }
+  const sections = [{ id: 'section', name: 'Group', collapsed: true }]
+  const statusMap = new Map([['room-2', { completionUnread: true }]])
+  const projectionsBySession = { 'room-2': { values: { turnOutline: [{ turn: 5, response: 'Read reply' }] } } }
+  const render = (marker, collapsed = false) => renderSidebar({ rooms: [room], sections: collapsed ? sections : [], statusMap, projectionsBySession,
+    rosterExtra: { inbox: { items: [], reads: { 'room-2': marker } } } })
+  const dots = tree => walk(tree, node => classes(node).includes('bt-unread')).length
+  assert.equal(dots(render({ turn: 5, at: 100 })), 0, 'stale DSH completion flags cannot override a saved read')
+  assert.equal(walk(render({ turn: 5, at: 100 }, true), node => classes(node).includes('bt-sec-status')).length, 0)
+  assert.equal(dots(render({ turn: -1, at: 110, unread: true })), 1)
+  const [manual] = walk(render({ turn: -1, at: 110, unread: true }, true), node => classes(node).includes('bt-sec-status'))
+  assert.equal(manual?.props['data-kind'], 'unread')
+  assert.equal(dots(render({ turn: 4, at: 90 })), 1, 'the next completed group turn can become unread')
+})
+
 test('a collapsed section does not show a completion dot for a hidden exchange', () => {
   const id = 'writer'
   const props = {

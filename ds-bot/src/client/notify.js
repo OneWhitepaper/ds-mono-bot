@@ -1,4 +1,5 @@
 import { t } from './i18n.js'
+import { inboxConversations } from './inbox-model.js'
 
 // Notifications for a window the user is not looking at (#1504): which events deserve
 // one, what it may say, and the switches that keep it quiet. The shell decides whether
@@ -97,32 +98,19 @@ export function badgeOf(rows) {
  * the shell holds itself. A group's items are the group's, not its member's own chat.
  * @param {{ statuses?: Map<string, object>, roster: object }} input
  */
-export function notificationRows({ statuses, roster }) {
-  const rows = []
-  const own = new Map()
-  const groups = new Map()
-  for (const item of Array.isArray(roster?.inbox?.items) ? roster.inbox.items : []) {
-    const [index, id] = item.roomId === undefined ? [own, item.botId] : [groups, item.roomId]
-    if (id === undefined) continue
-    if (!index.has(id)) index.set(id, [])
-    index.get(id).push(item.id)
-  }
-  for (const [group, entries] of [[false, roster?.bots ?? []], [true, roster?.rooms ?? []]]) {
-    for (const entry of entries) {
-      const sessionId = entry.sessionId ?? entry.id
-      const status = statuses?.get(sessionId)
-      const interaction = status?.pendingInteraction
+export function notificationRows({ statuses, roster, list, completions }) {
+  return inboxConversations({ roster, list, statuses, completions })
+    .filter(row => row.status !== undefined || row.pending || row.unread)
+    .map((row) => {
+      const interaction = row.status?.pendingInteraction
       const keys = [
-        ...((group ? groups : own).get(entry.id) ?? []),
+        ...row.items.map(item => item.id),
         ...(interaction !== undefined ? [`interaction:${interaction?.id ?? interaction?.kind ?? 'pending'}`] : []),
       ].sort()
-      if (status === undefined && keys.length === 0) continue
-      rows.push({
-        id: entry.id, sessionId, name: entry.name, group,
-        unread: status?.completionUnread === true, pending: keys.length > 0,
-        status: { ...status, pendingInteraction: keys.length > 0 ? keys.join('|') : undefined },
-      })
-    }
-  }
-  return rows
+      return {
+        ...row,
+        name: !row.group && row.conversation?.id !== row.botId && row.title ? `${row.name} · ${row.title}` : row.name,
+        status: { ...row.status, completionUnread: row.unread, pendingInteraction: keys.length > 0 ? keys.join('|') : undefined },
+      }
+    })
 }

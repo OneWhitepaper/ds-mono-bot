@@ -24,9 +24,9 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { MOMO_DESKTOP_THEME_ID } from '../../src/desktop-theme.mjs'
 import { paintMode } from './mode.js'
-import { AgentPermissions } from './agent-permissions.js'
 import { AgentWorkspaceDialog } from './agent-workspace-dialog.js'
 import { Chat } from './chat.js'
+import { InboxPanel } from './inbox-panel.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
 import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { getAppLocale } from './locale.js'
@@ -44,6 +44,7 @@ const AgentAutomationsPage = lazy(() => import('./agent-automations.js').then(mo
 import { conversationTitleOf, useWindowTitle } from './window-title.js'
 
 const NARROW_MEDIA_QUERY = '(max-width: 768px)'
+const renderInboxPanel = props => h(InboxPanel, props)
 
 export function readNarrowViewport(win = typeof window === 'undefined' ? null : window) {
   if (!win) return false
@@ -946,7 +947,6 @@ export function App() {
             readOnly,
             sidebarWide: isNarrow ? drawerOpen : !classicHidden,
             controls: h('div', { className: 'dsb-classic-controls' },
-              h(AgentPermissions, { key: shown, sessionId: shown, actions, feed: team.chat, readOnly }),
               h('button', { type: 'button', className: 'bt-icon-btn dsb-classic-forge',
                 'aria-label': t('Change requests and worktrees'), title: t('Change requests and worktrees'),
                 onClick: () => actions.setRightPanelTab('forge'),
@@ -958,7 +958,7 @@ export function App() {
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
+    h(Overlays, { ...views, renderInbox: renderInboxPanel, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
     h(DeepSeekSignIn, views),
     h(ShortcutsDialog, {
       open: shortcutsOpen,

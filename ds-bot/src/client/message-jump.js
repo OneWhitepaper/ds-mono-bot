@@ -1,9 +1,9 @@
 const HIGHLIGHT_MS = 1800
 const HIGHLIGHT_CLASS = 'bt-message-jump'
 
-export const messageJumpTarget = (sessionId, target) => Number.isInteger(target?.turn)
+export const messageJumpTarget = (sessionId, target) => (Number.isInteger(target?.turn) || (typeof target?.messageId === 'string' && target.messageId !== ''))
   && !(target.group && target.synthetic && !target.messageId)
-  ? { sessionId, turn: target.turn, snippet: target.snippet, synthetic: target.synthetic === true, role: target.role, ...(target.group ? { group: true } : {}), ...(target.messageId ? { messageId: target.messageId } : {}) }
+  ? { sessionId: target.sourceSessionId ?? sessionId, ...(target.sourceSessionId && target.sourceSessionId !== sessionId ? { viewSessionId: sessionId } : {}), turn: target.turn, snippet: target.snippet, synthetic: target.synthetic === true, role: target.role, ...(target.group ? { group: true } : {}), ...(target.messageId ? { messageId: target.messageId } : {}) }
   : null
 
 export const messageAnchor = (sessionId, turn, role, messageId) => sessionId !== undefined
@@ -48,7 +48,7 @@ export function jumpToMountedMessage(root, target, currentSession, isCurrent) {
   const started = Date.now()
   const find = () => {
     if (!isCurrent() || Date.now() - started >= 2000) return
-    const row = currentSession() === target.sessionId ? findMessageRow(root, target) : undefined
+    const row = currentSession() === (target.viewSessionId ?? target.sessionId) ? findMessageRow(root, target) : undefined
     if (row) highlightMessage(row)
     else setTimeout(find, 50)
   }

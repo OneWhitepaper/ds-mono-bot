@@ -4,6 +4,7 @@ import { t, hostText } from './i18n.js'
 import { ArchiveIcon, ChevronRightIcon, CloseIcon, CopyIcon, DotsIcon, FolderIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, UnreadIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
 import { conversationTitle as titleOf } from './text.js'
+import { inboxReadMarker } from './inbox-model.js'
 
 const NOTHING_RETAINED = () => false
 
@@ -18,7 +19,8 @@ function ConversationRow({ bot, conversation, actions, roster, useSessionRetainI
   const completed = (useBotCompletions ?? NOTHING_RETAINED)(map => map[conversation.sessionId] === true)
   const approval = (useWork ?? NOTHING_RETAINED)(work => (work.approvals ?? []).some(entry => entry.sessionId === conversation.sessionId && entry.answerable !== false))
   const pending = roster?.questions?.[conversation.sessionId] !== undefined || roster?.views?.[conversation.sessionId] !== undefined
-  const unread = (useSessionStatus ?? NOTHING_RETAINED)(map => map.get(conversation.sessionId)?.completionUnread === true || map.get(conversation.sessionId)?.pendingInteraction !== undefined)
+  const marker = inboxReadMarker(roster, conversation.sessionId)
+  const unread = (useSessionStatus ?? NOTHING_RETAINED)(map => (useBotCompletions === undefined && marker === undefined && map.get(conversation.sessionId)?.completionUnread === true) || map.get(conversation.sessionId)?.pendingInteraction !== undefined)
   const openMenu = event => {
     event.preventDefault()
     event.stopPropagation()
@@ -32,7 +34,7 @@ function ConversationRow({ bot, conversation, actions, roster, useSessionRetainI
     conversation.pinned ? h(PinIcon) : h('span', { className: 'bt-conversation-dot', 'data-running': running || undefined }),
     h('span', { className: 'bt-bot-conversation-title' }, titleOf(conversation, bot)),
     conversation.isMain ? h('span', { className: 'bt-chip' }, t('Main')) : null,
-    (!active && (conversation.manualUnread || unread || completed || approval || pending)) ? h('span', { className: 'bt-unread', 'aria-label': t('Unread activity') }) : null),
+    (!active && (conversation.manualUnread || marker?.unread || unread || completed || approval || pending)) ? h('span', { className: 'bt-unread', 'aria-label': t('Unread activity') }) : null),
     h('div', { className: 'bt-bot-conversation-actions' },
       h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Conversation actions'), onClick: openMenu }, h(DotsIcon)),
       !readOnly && !conversation.isMain && !conversation.archived ? h('button', {

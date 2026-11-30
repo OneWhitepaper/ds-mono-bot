@@ -24,6 +24,7 @@ import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox.js'
 import { BotConversations, BOT_CONVERSATIONS_CSS } from './bot-conversations.js'
+import { inboxConversations } from './inbox-model.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -229,7 +230,8 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   const fallback = useSessions(list => previewOf(list, sessionId))
   const preview = room.preview?.replace(/\s+/g, ' ').trim() || fallback
   const active = useSessionRetainInfo(sessionId, info => (info?.retainedBy?.mainView ?? 0) > 0)
-  const unread = useSessionStatus(map => map.get(sessionId)?.completionUnread === true) || (marked && !active)
+  const status = useSessionStatus(map => map.get(sessionId))
+  const unread = useSessions(list => inboxConversations({ roster: { ...roster, bots: [], rooms: [room] }, list, statuses: new Map([[sessionId, status]]) })[0]?.unread === true) || (marked && !active)
   useMarkedUnread(id, active, marked, actions)
   // Anything a member asked here, the group's goal, a relay pause.
   const waits = waitsOf(roster, { roomId: id })
@@ -429,11 +431,21 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     () => new Set(shownEntries.filter(entry => entry.kind === 'bot').map(entry => currentPart(entry.item))),
     [shownEntries],
   )
+  const shownRoomParts = new Set(shownEntries.filter(entry => entry.kind === 'room').map(entry => entry.item.sessionId ?? entry.item.id))
   const statusBits = useSessionStatus(map => JSON.stringify(shownSessionIds.map(id => [
     id,
     map.get(id)?.running === true ? 1 : 0,
-    (!shownBotParts.has(id) && map.get(id)?.completionUnread === true) || map.get(id)?.pendingInteraction !== undefined ? 1 : 0,
+    (!shownBotParts.has(id) && !shownRoomParts.has(id) && map.get(id)?.completionUnread === true) || map.get(id)?.pendingInteraction !== undefined ? 1 : 0,
   ])))
+  const roomBits = useSessionStatus(map => JSON.stringify(shownEntries.filter(entry => entry.kind === 'room').map(entry => {
+    const id = entry.item.sessionId ?? entry.item.id
+    return [id, map.get(id)?.completionUnread === true, map.get(id)?.running === true]
+  })))
+  const roomsUnread = useSessions(list => {
+    const statuses = new Map(JSON.parse(roomBits).map(([id, completionUnread, running]) => [id, { completionUnread, running }]))
+    return inboxConversations({ roster: { ...roster, bots: [], rooms: shownEntries.filter(entry => entry.kind === 'room').map(entry => entry.item) }, list, statuses })
+      .some(row => row.sessionId !== activeSession && row.unread)
+  })
   const useReadSectionWork = useWork ?? useFalse
   const hasRoomWork = useReadSectionWork((work) => {
     const botIds = new Set(shownEntries.filter(e => e.kind === 'bot').map(e => e.item.id))
@@ -448,7 +460,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
   const hasWorking = hasRoomWork || parsedStatuses.some(([, run]) => run === 1)
   const useReadSectionBotCompletions = useBotCompletions ?? useFalse
   const hasBotUnread = useReadSectionBotCompletions(unread => [...shownBotParts].some(id => id !== activeSession && unread[id] === true))
-  const hasUnread = hasBotUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession)
+  const hasUnread = hasBotUnread || roomsUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession)
     || shownEntries.some(entry => markedUnread[entry.item.id] === true && entry !== activeEntry)
   const statusKind = hasAlert ? 'alert' : hasWorking ? 'working' : hasUnread ? 'unread' : null
   const toggle = () => {

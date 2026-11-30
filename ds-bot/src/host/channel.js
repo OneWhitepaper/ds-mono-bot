@@ -774,6 +774,10 @@ export function install(rt) {
         case 'conversation-read':
           await rt.load()
           return ok(await rt.readConversation(body))
+        case 'inbox-read':
+          return ok(await rt.inboxRead(body))
+        case 'inbox-unread':
+          return ok(await rt.inboxUnread(body))
         case 'conversation-memory-view':
         case 'conversation-memory-save':
         case 'conversation-memory-delete':

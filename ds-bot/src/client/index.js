@@ -105,6 +105,7 @@ import { agentSessionToReuse, sessionCreationFacts, singleFlight } from './agent
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
+import { watchInboxReads } from './inbox-read-watch.js'
 import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember } from './host-service.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout']
@@ -601,7 +602,7 @@ export function apply(ctx) {
     }
   }
   const actions = {
-    ...teamActions({ call, after, partFor, openSession: id => actions.openSession(id), getSessionFacts: id => sessionCreationFacts(ctx, id), roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }),
+    ...teamActions({ call, after, partFor, openSession: (id, message) => actions.openSession(id, message), getSessionFacts: id => sessionCreationFacts(ctx, id), roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }),
     ...createStoreActions({ store, clearPanelYieldOnToggle: true }),
     ...nav.actions,
     ...updateCtrl.actions,
@@ -1356,6 +1357,10 @@ export function apply(ctx) {
   ctx.effect(() => watchBotCompletions({
     roster, sessions: ctx.sessions.list, statuses: sessionStatus.source, unread: botCompletions, ui,
   }), 'ds-bot: sidebar completions')
+
+  ctx.effect(() => watchInboxReads({
+    roster, sessions: ctx.sessions.list, statuses: sessionStatus.source, ui, actions,
+  }), 'ds-bot: inbox read boundaries')
 
   ctx.effect(() => {
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {

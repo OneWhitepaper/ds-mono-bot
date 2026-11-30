@@ -151,6 +151,18 @@ test('conversation unread dots follow their own completion and pending state and
   assert.deepEqual(dots(renderRows({ useBotCompletions: pick => pick({}), useWork: pick => pick({ approvals: [] }), roster: { ...roster, questions: { 'project-2': {} } } })), [0, 1])
 })
 
+test('conversation dots honor inbox read markers instead of stale raw unread flags', () => {
+  const render = inbox => {
+    const view = mount(BotConversations, { bot: roster.bots[0], roster: { ...roster, inbox },
+      actions: { openConversation() {} }, useBotCompletions: pick => pick({}),
+      useSessionStatus: pick => pick(new Map([['project-2', { completionUnread: true }]])) })
+    return all(view.render(), node => node.type?.name === 'ConversationRow').map(row => all(row.type(row.props), node => node.props?.['aria-label'] === 'Unread activity').length)
+  }
+  assert.deepEqual(render({ reads: { 'project-2': { turn: 5, at: 100 } } }), [0, 0])
+  assert.deepEqual(render({ reads: { 'project-2': { turn: -1, at: 110, unread: true } } }), [0, 1])
+  assert.deepEqual(render({}), [0, 0], 'the visible completion watcher also filters private replies')
+})
+
 test('canonical main and new conversation labels are translated while explicit titles stay as entered', () => {
   const dictionary = {}
   const stop = installLocale({

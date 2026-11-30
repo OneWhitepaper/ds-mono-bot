@@ -1902,6 +1902,43 @@ test('notifications.js matches real preload.cjs onOpenSession (returns undefined
   assert.equal(openUnsubscribed, 1, 'optional unsubscribe returned by onOpenSession must be called on unmount')
 })
 
+test('secondary notification clicks target the actual session and a covered active chat can notify', async () => {
+  const notices = []
+  const badges = []
+  const mod = await loadClientModule('notifications.js', {
+    window: { addEventListener() {}, dsBotApp: { notify: value => { notices.push(value) }, setBadge: count => { badges.push(count) } } },
+    document: { hasFocus: () => true, visibilityState: 'visible' },
+    localStorage: makeStorage(),
+  })
+  let status = new Map([['project-2', {}]])
+  let completions = {}
+  const roster = { ready: true, bots: [{ id: 'bot', name: 'MoMo', conversations: [{ id: 'project', sessionId: 'project-2', title: 'Work' }] }], rooms: [] }
+  const props = {
+    useSessions: pick => pick({ byId: { 'project-2': { id: 'project-2', retainedBy: { mainView: 1 } } } }),
+    useSessionStatus: pick => pick(status),
+    useRoster: pick => pick(roster),
+    useBotCompletions: pick => pick(completions),
+    actions: {}, covered: true,
+  }
+  mod.exports.NotificationWatcher(props)
+  mod.flushEffects()
+  assert.equal(notices.length, 0)
+  status = new Map([['project-2', { completionUnread: true }]])
+  completions = { 'project-2': true }
+  mod.resetRender()
+  mod.exports.NotificationWatcher(props)
+  mod.flushEffects()
+  assert.deepEqual(JSON.parse(JSON.stringify(notices)), [{ sessionId: 'project-2', title: 'MoMo · Work', body: 'A new reply is waiting' }])
+  assert.deepEqual(badges, [0, 1])
+  mod.exports.changeNotify({ mute: { id: 'bot', on: true } })
+  status = new Map([['project-2', { pendingInteraction: { id: 'question' } }]])
+  mod.resetRender()
+  mod.exports.NotificationWatcher(props)
+  mod.flushEffects()
+  assert.equal(notices.length, 1, 'the owning Bot mute also silences its secondary conversation')
+  mod.unmount()
+})
+
 test('LRU helpers and client caches enforce upper bounds (markupCache, maskCache, turnClock)', () => {
   const m = new Map()
   lruSet(m, 'a', 1, 2)

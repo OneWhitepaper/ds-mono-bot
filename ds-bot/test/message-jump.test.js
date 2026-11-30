@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { findMessageRow, messageJumpTarget } from '../src/client/message-jump.js'
+import { findMessageRow, jumpToMountedMessage, messageJumpTarget } from '../src/client/message-jump.js'
+
+test('a historical inbox message retains its source anchor while the current conversation is mounted', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let centered = false
+  let highlighted = false
+  const row = {
+    getAttribute: name => ({ 'data-bt-message-session': 'old-part', 'data-bt-message-id': 'event:12', 'data-bt-message-role': 'response' })[name],
+    scrollIntoView: () => { centered = true },
+    classList: { add: () => { highlighted = true }, remove() {} },
+  }
+  const target = messageJumpTarget('current-part', { sourceSessionId: 'old-part', messageId: 'event:12', role: 'response' })
+  assert.equal(target.viewSessionId, 'current-part')
+  assert.equal(target.sessionId, 'old-part')
+  assert.equal(target.turn, undefined, 'an exact event ID does not invent a turn')
+  jumpToMountedMessage({ querySelectorAll: () => [row] }, target, () => 'current-part', () => true)
+  t.mock.timers.tick(1)
+  assert.equal(centered, true)
+  assert.equal(highlighted, true)
+})
 
 test('a palette response hit prefers the reply when its prompt has the same text', () => {
   const snippet = 'Repeat this phrase'

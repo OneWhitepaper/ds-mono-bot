@@ -31,7 +31,7 @@ const useDefaultSidebarPref = () => 'open'
 const useDefaultFalse = () => false
 const useDefaultNull = () => null
 
-export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
+export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, renderInbox, dsh, actions, workspace }) {
   const roster = useRoster(value => value)
   const ui = useUi(value => value)
   useRegistry(value => value)
@@ -52,6 +52,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     if (current) actions.followPanel?.(current)
   }, [current])
   const open = ui.details ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null
+  const dockedInbox = ui.inboxDocked === true && typeof renderInbox === 'function'
+  const inboxVisible = ui.inbox === true && !ui.newChat
+  const [inbox, inboxLeaving] = useLinger(dockedInbox && inboxVisible ? 'inbox' : null, PANEL_LINGER_MS)
   // A panel that no longer fits folds away: its state stays open, it just is not
   // mounted — the usual exit plays and the webview goes with it — until the room
   // returns and it shows again on its own.
@@ -60,7 +63,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     pref, drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
   })
-  const shown = open !== null && layout.panel !== 'folded' ? open : null
+  const shown = open !== null && layout.panel !== 'folded' && !(dockedInbox && inboxVisible) ? open : null
   const [kept, setKept] = useState(shown)
   useEffect(() => {
     if (shown) { setKept(shown); return undefined }
@@ -214,7 +217,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const groupSearchToken = ui.groupSearch?.token
   return h(Fragment, null,
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
-      h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, actions })),
+      h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useBotCompletions, covered: Boolean(ui.chatCovered || (inboxVisible && (!dockedInbox || ui.inboxOverlay))), actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
       createPortal(h(OpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening }), document.body)) : null,
     pane ? h(OverlayBoundary, {
@@ -226,10 +229,10 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
     }, createPortal(h(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions }), document.body)) : null,
-    ui.inbox === true && !ui.newChat ? h(OverlayBoundary, {
-      name: 'inbox', reset: 'inbox',
+    (dockedInbox ? inbox : inboxVisible) && !ui.newChat ? h(OverlayBoundary, {
+      name: 'inbox', reset: 'inbox', active: inboxVisible, notify: inboxVisible,
       onDismiss: () => actions.closeInbox?.(), actions,
-    }, createPortal(h(InboxPane, { paneLeft: layout.column, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
+    }, createPortal((dockedInbox ? renderInbox : props => h(InboxPane, props))({ paneLeft: layout.column, viewport: frameSnap.viewport, leaving: inboxLeaving, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
     ui.palette ? h(OverlayBoundary, {
       name: 'palette', reset: paletteToken,
       onDismiss: () => actions.closePalette?.(paletteToken), actions,

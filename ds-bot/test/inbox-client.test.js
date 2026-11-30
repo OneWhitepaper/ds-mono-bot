@@ -77,13 +77,14 @@ async function openPage(t) {
     reportError: (error) => { throw error },
   }
   const completions = createSource({})
-  const draw = () => {
+  const draw = (props = {}) => {
     const snap = roster.getSnapshot()
     return page.harness.render(page.harness.React.createElement(page.InboxPane, {
       paneLeft: 280, roster: snap, actions,
       useWork: pick => pick(snap.work), useComputer: pick => pick(snap.computerLive),
       useBrowserHolds: pick => pick(snap.browserHolds ?? {}), useSessionStatus: pick => pick(new Map()),
       useBotCompletions: pick => pick(completions.getSnapshot()),
+      ...props,
     }))
   }
   t.after(() => { page.harness.unmount(); restore() })
@@ -120,8 +121,9 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   assert.match(textOf(rowOf(tree, 'blocked:coder')), /RATE_LIMIT 429/)
   assert.ok(button(rowOf(tree, 'question:q-group'), 'Open in chat'))
   // The tabs count what waits; the filter pills list every Bot and group something waits in.
-  assert.deepEqual(all(tree, node => node.type === 'button' && node.props['aria-pressed'] !== undefined && !hasClass(node, 'bt-ib-pill')).map(textOf), ['Waiting for you9', 'New replies'])
-  assert.deepEqual(all(tree, node => hasClass(node, 'bt-ib-pill')).map(textOf), ['All', 'Chief', 'Writer', 'Desk', 'Coder'])
+  assert.deepEqual(all(tree, node => node.type === 'button' && node.props['aria-pressed'] !== undefined && !hasClass(node, 'bt-ib-pill')).map(textOf), ['Waiting for you9', 'New replies', 'Overview', 'History'])
+  const sourceFilter = all(tree, node => node.type === 'select' && node.props['aria-label'] === 'Filter by Bot or group chat')[0]
+  assert.deepEqual(all(sourceFilter, node => node.type === 'option').map(textOf), ['All sources', 'Chief', 'Writer', 'Desk', 'Coder'])
 })
 
 test('answering an item directly in the list settles it in the host and leaves after the grace period', async (t) => {
@@ -179,9 +181,78 @@ test('New replies lists the chats with a reply not read yet; opening one leaves 
   tree = draw()
   const [reply] = rows(tree)
   assert.equal(textOf(all(reply, node => hasClass(node, 'bt-ib-name'))[0]), 'Writer')
-  reply.props.onClick()
+  button(reply, 'Open in chat').props.onClick()
   assert.deepEqual(opened, ['writer'])
   assert.equal(ui.getSnapshot().inbox, false)
+})
+
+test('embedded inbox exposes expand and close controls without covering the conversation', async (t) => {
+  const { draw, ui } = await openPage(t)
+  let expanded = false
+  let tree = draw({ embedded: true, onToggleExpanded: () => { expanded = true } })
+  assert.equal(all(tree, node => hasClass(node, 'bt-ib-pane')).length, 0)
+  assert.equal(all(tree, node => hasClass(node, 'bt-ib-page')).length, 1)
+  all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Expand')[0].props.onClick()
+  assert.equal(expanded, true)
+  tree = draw({ embedded: true, expanded: true, onToggleExpanded() {} })
+  assert.equal(all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Minimize').length, 1)
+  all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Close')[0].props.onClick()
+  assert.equal(ui.getSnapshot().inbox, false)
+})
+
+test('opening a waiting item targets its secondary conversation and retains a docked inbox', async (t) => {
+  const { draw, roster, ui, opened } = await openPage(t)
+  const snap = roster.getSnapshot()
+  roster.set({ ...snap,
+    questions: { ...snap.questions, 'writer-side': snap.questions.writer },
+    inbox: { ...snap.inbox, items: snap.inbox.items.map(item => item.id === 'question:q-own' ? { ...item, sessionId: 'writer-side' } : item) },
+  })
+  const tree = draw({ embedded: true })
+  button(rowOf(tree, 'question:q-own'), 'Open in chat').props.onClick()
+  assert.deepEqual(opened, ['writer-side'])
+  assert.equal(ui.getSnapshot().inbox, true)
+})
+
+test('New replies includes secondary conversations and preserves the dock on navigation', async (t) => {
+  const { draw, roster, completions, ui, opened } = await openPage(t)
+  const snap = roster.getSnapshot()
+  const writer = { ...snap.byId.writer, conversations: [{ id: 'side', botId: 'writer', sessionId: 'writer-side', title: 'Release notes' }, { id: 'old', sessionId: 'writer-old', archived: true }] }
+  roster.set({ ...snap, bots: snap.bots.map(bot => bot.id === writer.id ? writer : bot), byId: { ...snap.byId, writer } })
+  completions.set({ 'writer-side': true, 'writer-old': true })
+  const props = { embedded: true, useSessions: pick => pick({ byId: { 'writer-side': { updatedAt: 20, preview: 'Ready for review' } } }) }
+  let tree = draw(props)
+  all(tree, node => node.type === 'button' && textOf(node).startsWith('New replies'))[0].props.onClick()
+  tree = draw(props)
+  const [reply] = rows(tree)
+  assert.equal(rows(tree).length, 1)
+  assert.equal(reply.props['data-item-id'], 'reply:side')
+  assert.match(textOf(reply), /Writer · Release notes/)
+  button(reply, 'Open in chat').props.onClick()
+  assert.deepEqual(opened, ['writer-side'])
+  assert.equal(ui.getSnapshot().inbox, true)
+})
+
+test('source navigation dismisses the narrow inbox so the chosen conversation is visible', async (t) => {
+  const { draw, ui, opened } = await openPage(t)
+  const tree = draw({ embedded: true, overlay: true, onToggleExpanded() {} })
+  assert.equal(all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Expand').length, 0)
+  button(rowOf(tree, 'question:q-own'), 'Open in chat').props.onClick()
+  assert.deepEqual(opened, ['writer'])
+  assert.equal(ui.getSnapshot().inbox, false)
+})
+
+test('New replies previews the user-facing response while excluding hidden Bot exchanges', async (t) => {
+  const { draw, roster, completions } = await openPage(t)
+  roster.set({ ...roster.getSnapshot(), exchangeTurns: { writer: [2] } })
+  completions.set({ writer: true })
+  const props = { embedded: true, useSessions: pick => pick({ byId: { writer: {
+    updatedAt: 20, projectionValues: { turnOutline: [{ turn: 1, response: 'Visible response' }, { turn: 2, response: 'Hidden exchange' }] },
+  } } }) }
+  let tree = draw(props)
+  all(tree, node => node.type === 'button' && textOf(node).startsWith('New replies'))[0].props.onClick()
+  tree = draw(props)
+  assert.match(textOf(rows(tree)[0]), /Visible response/)
+  assert.doesNotMatch(textOf(rows(tree)[0]), /Hidden exchange/)
 })
 
 test('the sidebar entry counts what waits and opens or closes the page', async (t) => {
@@ -411,7 +482,7 @@ test('Escape closes the inbox on the first press, and filtering holds steady dur
 
   let tree = draw()
   // Filter to Writer, then settle Writer's only item.
-  all(tree, node => hasClass(node, 'bt-ib-pill') && textOf(node) === 'Writer')[0].props.onClick()
+  all(tree, node => node.type === 'select' && node.props['aria-label'] === 'Filter by Bot or group chat')[0].props.onChange({ target: { value: 'writer' } })
   tree = draw()
   assert.ok(rowOf(tree, 'question:q1'))
   assert.equal(rowOf(tree, 'blocked:chief'), undefined)
@@ -591,4 +662,97 @@ test('New replies falls back to sessions preview and timestamp for unread groups
   assert.match(textOf(rows[0]), /Ops/)
   assert.match(textOf(rows[0]), /Group finished deploying/)
   assert.match(textOf(rows[1]), /Chief/)
+})
+
+test('inbox search, source and status filters apply to secondary conversations and manual unread', async t => {
+  const { draw, roster, completions } = await openPage(t)
+  const snap = roster.getSnapshot()
+  const writer = { ...snap.byId.writer, conversations: [
+    { id: 'release', botId: 'writer', sessionId: 'release-session', title: 'Release notes', manualUnread: true, pinned: true, preview: 'Ready for review' },
+    { id: 'hidden', sessionId: 'hidden-session', title: 'Archived release', archived: true, manualUnread: true },
+  ] }
+  roster.set({ ...snap, bots: snap.bots.map(bot => bot.id === writer.id ? writer : bot), byId: { ...snap.byId, writer } })
+  completions.set({ chief: true })
+  let tree = draw()
+  button(tree, 'Overview').props.onClick()
+  tree = draw()
+  assert.match(textOf(tree), /Pinned conversations/)
+  assert.match(textOf(tree), /Writer · Release notes/)
+  assert.doesNotMatch(textOf(rows(tree)), /Archived release/)
+  all(tree, node => node.type === 'input' && node.props.type === 'search')[0].props.onChange({ target: { value: 'writer review' } })
+  tree = draw()
+  assert.equal(rows(tree).length, 1)
+  assert.match(textOf(rows(tree)[0]), /Release notes/)
+  all(tree, node => node.type === 'select' && node.props['aria-label'] === 'Conversation status')[0].props.onChange({ target: { value: 'working' } })
+  tree = draw()
+  assert.equal(rows(tree).length, 0)
+  assert.match(textOf(tree), /No inbox items match/)
+})
+
+test('mark shown as read affects only filtered unread conversations and leaves approvals pending', async t => {
+  const { draw, roster, completions, actions, rt } = await openPage(t)
+  const reads = []
+  actions.inboxMarkRead = async rows => { reads.push(rows.map(row => row.sessionId)) }
+  completions.set({ chief: true, writer: true })
+  let tree = draw()
+  all(tree, node => node.type === 'button' && textOf(node).startsWith('New replies'))[0].props.onClick()
+  tree = draw()
+  all(tree, node => node.type === 'select' && node.props['aria-label'] === 'Filter by Bot or group chat')[0].props.onChange({ target: { value: 'writer' } })
+  tree = draw()
+  button(tree, 'Mark shown as read').props.onClick()
+  await sleep(0)
+  assert.deepEqual(reads, [['writer']])
+  assert.ok(rt.state.questions.writer)
+  assert.ok(roster.getSnapshot().inbox.items.some(item => item.kind === 'secret'))
+})
+
+test('reply details keep their selection and next navigation after marking the current conversation read', async t => {
+  const { draw, completions, actions, opened } = await openPage(t)
+  actions.inboxContext = async row => ({ messages: [{ sessionId: row.sessionId, turn: 1, seq: 4, text: `Context for ${row.sessionId}`, who: 'Bot' }] })
+  actions.inboxMarkRead = async rows => { const next = { ...completions.getSnapshot() }; for (const row of rows) delete next[row.sessionId]; completions.set(next) }
+  completions.set({ writer: true, chief: true })
+  let tree = draw()
+  all(tree, node => node.type === 'button' && textOf(node).startsWith('New replies'))[0].props.onClick()
+  tree = draw()
+  const first = all(rows(tree)[0], node => hasClass(node, 'bt-ib-reply-row'))[0]
+  first.props.onClick()
+  await sleep(0)
+  tree = draw()
+  assert.match(textOf(tree), /Inbox|Back to inbox/)
+  const original = all(tree, node => node.props?.['data-detail-id'])[0].props['data-detail-id']
+  completions.set({})
+  tree = draw()
+  assert.equal(all(tree, node => node.props?.['data-detail-id'])[0].props['data-detail-id'], original)
+  const next = all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Next item')[0]
+  assert.equal(next.props.disabled, false)
+  next.props.onClick()
+  await sleep(0)
+  tree = draw()
+  assert.notEqual(all(tree, node => node.props?.['data-detail-id'])[0].props['data-detail-id'], original)
+  assert.deepEqual(opened, [], 'reading details does not force a conversation switch')
+})
+
+test('resolved metadata history is searchable and opens read-only context without repeating its action', async t => {
+  const { draw, roster, actions } = await openPage(t)
+  const snap = roster.getSnapshot()
+  roster.set({ ...snap, inbox: { ...snap.inbox, history: [
+    { id: 'secret:old', kind: 'secret', group: 'decide', ref: 'old', botId: 'writer', sessionId: 'writer', at: Date.now() - 5000, resolvedAt: Date.now() },
+  ] } })
+  let sends = 0
+  actions.inboxContext = async () => ({ messages: [] })
+  actions.answerQuestion = async () => { sends += 1 }
+  let tree = draw()
+  button(tree, 'History').props.onClick()
+  tree = draw()
+  assert.equal(rows(tree).length, 1)
+  assert.match(textOf(rows(tree)[0]), /Secret/)
+  all(tree, node => node.type === 'input' && node.props.type === 'search')[0].props.onChange({ target: { value: 'writer secret' } })
+  tree = draw()
+  assert.equal(rows(tree).length, 1)
+  all(rows(tree)[0], node => hasClass(node, 'bt-ib-reply-row'))[0].props.onClick()
+  await sleep(0)
+  tree = draw()
+  assert.match(textOf(tree), /no longer waiting/i)
+  assert.equal(sends, 0)
+  assert.equal(all(tree, node => hasClass(node, 'bt-secret-card')).length, 0)
 })

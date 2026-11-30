@@ -1,6 +1,7 @@
 // Live SSE feed event merger and connection lifecycle controller for standalone
 // frontends (desktop app and future own-UI hosts).
 import { currentPart } from '../text.js'
+import { inboxCoversChat } from '../inbox-state.js'
 import { appendTurnOutline } from './sessions.js'
 
 const DEFAULT_RECONNECT_NOTICE_MS = 2_000
@@ -12,7 +13,7 @@ export function createFeedController({
   read,
   onNoteLive,
   onTitle,
-  isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  isCovered = snap => inboxCoversChat(snap) || Boolean(snap.newChat) || snap.chatCovered === true,
   reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS,
 } = {}) {
   const { roster, ui } = store

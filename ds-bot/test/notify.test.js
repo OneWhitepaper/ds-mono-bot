@@ -107,3 +107,23 @@ test('every kind the inbox lists makes a row wait, and a new item there notifies
   const held = notificationRows({ roster, statuses: new Map([['ops', { pendingInteraction: { id: 'i1' } }]]) })
   assert.equal(held[0].status.pendingInteraction, 'interaction:i1')
 })
+
+test('secondary conversations have their own notification, badge and navigation target, with the owner mute key', () => {
+  const roster = { bots: [{ id: 'bot', name: 'MoMo', sessionId: 'main-2', conversations: [
+    { id: 'project', sessionId: 'project-2', title: 'Project', manualUnread: true },
+  ] }], rooms: [], inbox: { items: [{ id: 'question:q', botId: 'bot', sessionId: 'project-2' }] } }
+  const rows = notificationRows({ roster, statuses: new Map() })
+  assert.deepEqual(rows.map(row => [row.id, row.ownerId, row.sessionId, row.name, row.unread, row.pending]), [
+    ['project', 'bot', 'project-2', 'MoMo · Project', true, true],
+  ])
+  assert.equal(badgeOf(rows), 1)
+  assert.equal(notifyKind({ ...base, before: {}, after: rows[0].status }), 'question')
+})
+
+test('read markers and the user-visible completion source govern the dock badge', () => {
+  const roster = { bots: [{ id: 'bot', sessionId: 'part-2' }], rooms: [], inbox: { items: [], reads: { 'part-2': { turn: 4, at: 100 } } } }
+  const statuses = new Map([['part-2', { completionUnread: true }]])
+  const list = { byId: {}, projectionsBySession: { 'part-2': { values: { turnOutline: [{ turn: 4, response: 'Read' }] } } } }
+  assert.equal(badgeOf(notificationRows({ roster, statuses, list })), 0)
+  assert.equal(badgeOf(notificationRows({ roster: { ...roster, inbox: { items: [] } }, statuses, completions: {} })), 0)
+})

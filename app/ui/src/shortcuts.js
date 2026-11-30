@@ -1,6 +1,7 @@
 import { createElement as h, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { inboxCoversChat } from '../../../ds-bot/src/client/inbox-state.js'
 import { CloseIcon } from '../../../ds-bot/src/client/icons.js'
 import { ESCAPE_PRIORITY, useEscape, useModalFocusTrap } from '../../../ds-bot/src/client/overlay-hooks.js'
 import {
@@ -48,7 +49,7 @@ export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined'
   if (uiSnap.memory) return 'memory'
   if (uiSnap.settings) return 'settings'
   if (uiSnap.newChat || uiSnap.exchange || uiSnap.voice || uiSnap.signIn) return 'dialog'
-  if (uiSnap.inbox) return 'inbox'
+  if (inboxCoversChat(uiSnap)) return 'inbox'
   if (doc && typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"]')) return 'dialog'
   return null
 }

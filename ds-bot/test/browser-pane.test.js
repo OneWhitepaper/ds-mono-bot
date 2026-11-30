@@ -9,6 +9,15 @@ const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/browser-pane.js', import.meta.url))],
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  plugins: [{
+    name: 'panel-chat-room',
+    setup(bundler) {
+      bundler.onResolve({ filter: /^\.\/chat-room\.js$/ }, args => (args.importer.endsWith('/browser-pane.js') ? { path: 'chat-room', namespace: 'panel-test' } : null))
+      bundler.onLoad({ filter: /^chat-room$/, namespace: 'panel-test' }, () => ({
+        contents: 'export const chatRoom = { setRight() {}, hold() {}, columns: () => [] }', loader: 'js',
+      }))
+    },
+  }],
 })
 const { outputFiles: hooksFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/overlay-hooks.js', import.meta.url))],
@@ -148,6 +157,68 @@ const textOf = (node) => {
 }
 
 const { orderImportSources, siteMatchesHost } = createHarness().exports
+
+test('a leaving BotPanel does not restore a browser or change the replacement panel', () => {
+  const h = createHarness()
+  const calls = []
+  const bot = { id: 'b1', name: 'Bot' }
+  const props = {
+    pane: { id: 'b1', view: 'browser' }, leaving: true, room: 1200, overlay: false,
+    roster: { byId: { b1: bot }, roomsById: {}, browser: true },
+    actions: {
+      browserEnsure: id => calls.push(['ensure', id]),
+      browserShow() {},
+      setPanelView: view => calls.push(['view', view]),
+    },
+    useBrowserTabs: select => select({ b1: { ids: [], active: null } }),
+    useBrowserPages: select => select({}),
+  }
+  const inst = h.mount(h.exports.BotPanel, props)
+  try {
+    inst.render()
+    assert.deepEqual(calls, [], 'an already-leaving browser must not create a new tab or select details')
+    inst.render({ ...props, leaving: false })
+    assert.deepEqual(calls, [['ensure', 'b1'], ['view', 'details']], 'restoring the panel resumes browser and fallback reconciliation')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('browser, side-chat and task removals cannot retarget a leaving BotPanel', () => {
+  for (const view of ['browser', 'side', 'task']) {
+    const h = createHarness()
+    const calls = []
+    const bot = { id: 'b1', name: 'Bot', tasks: [{ id: 'task-1', title: 'Task' }] }
+    let tabs = { ids: ['tab-1'], active: 'tab-1' }
+    const props = {
+      pane: { id: 'b1', view, side: 'side-1', task: { botId: 'b1', taskId: 'task-1' } },
+      leaving: false, room: 1200, overlay: false,
+      roster: { byId: { b1: bot }, roomsById: {}, browser: true, sideChats: { b1: [{ id: 'side-1' }] } },
+      actions: {
+        browserEnsure: id => calls.push(['ensure', id]),
+        browserShow() {},
+        setPanelView: next => calls.push(['view', next]),
+        closeTask: () => calls.push(['close-task']),
+      },
+      useBrowserTabs: select => select({ b1: tabs }),
+      useBrowserPages: select => select({}),
+    }
+    const inst = h.mount(h.exports.BotPanel, props)
+    try {
+      inst.render()
+      calls.length = 0
+      tabs = { ids: [], active: null }
+      const removed = { ...props, leaving: true, roster: { ...props.roster, byId: { b1: { ...bot, tasks: [] } }, sideChats: {} } }
+      inst.render(removed)
+      assert.deepEqual(calls, [], `${view} disappearing during exit must not change the replacement panel`)
+      inst.render({ ...removed, leaving: false })
+      assert.deepEqual(calls, [['ensure', 'b1'], view === 'task' ? ['close-task'] : ['view', 'details']],
+        `${view} disappearing is reconciled when the saved panel is restored`)
+    } finally {
+      inst.unmount()
+    }
+  }
+})
 
 test('overlay coverage requires positive rectangle intersection', () => {
   const panel = { left: 10, top: 20, right: 110, bottom: 120, width: 100, height: 100 }

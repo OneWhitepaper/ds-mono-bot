@@ -9,6 +9,7 @@ import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { conversationsOf, currentConversationPart, countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
+import { inboxMessageTarget, readInboxContext } from '../inbox-context.js'
 
 export function sectionFoldWrites() {
   const saved = new Map()
@@ -30,6 +31,12 @@ export function sectionFoldWrites() {
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
 export function teamActions({ call, after, partFor, openSession, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, getSessionFacts }) {
+  let inboxWrite = Promise.resolve()
+  const writeInbox = run => {
+    const pending = inboxWrite.catch(() => {}).then(run)
+    inboxWrite = pending
+    return pending
+  }
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -371,6 +378,31 @@ export function teamActions({ call, after, partFor, openSession, roster, ui, liv
     closeConversationSearch: () => ui.set(state => ({ ...state, conversationSearch: null })),
     searchConversations: body => call('conversation-search', body),
     readConversation: body => call('conversation-read', body),
+    inboxContext: row => readInboxContext(call, roster.getSnapshot(), row),
+    openInboxMessage: (row, message) => openSession?.(partFor(row.roomId ?? row.sessionId ?? row.botId), inboxMessageTarget(row, message)),
+    inboxMarkRead: rows => writeInbox(async () => {
+      const sessions = []
+      for (const row of rows) {
+        if (!row.sessionId || sessions.some(item => item.sessionId === row.sessionId)) continue
+        let turn = row.turn
+        if (!Number.isInteger(turn)) {
+          const context = await readInboxContext(call, roster.getSnapshot(), row)
+          const latest = Math.max(-1, ...context.messages.filter(message => Number.isInteger(message.turn)).map(message => message.turn))
+          const running = row.status?.running === true || row.state === 'working'
+          turn = Math.max(-1, ...context.messages.filter(message => message.role === 'response' && Number.isInteger(message.turn)
+            && (!running || message.turn < latest)).map(message => message.turn))
+        }
+        sessions.push({ sessionId: row.sessionId, turn })
+      }
+      if (!sessions.length) return
+      await after(call('inbox-read', { sessions }))
+      for (const row of rows) {
+        if (row.botId && row.conversation?.manualUnread) await after(call('bot-conversation-update', { botId: row.botId, conversationId: row.conversation.id, manualUnread: false }))
+      }
+    }),
+    inboxMarkUnread: row => writeInbox(async () => {
+      await after(call('inbox-unread', { sessionId: row.sessionId }))
+    }),
     openConversationMemory: (botId, conversationId, title) => ui.set(state => ({ ...state, conversationMemory: { botId, conversationId, title }, menu: null })),
     closeConversationMemory: () => ui.set(state => ({ ...state, conversationMemory: null })),
     conversationMemoryView: body => call('conversation-memory-view', body),

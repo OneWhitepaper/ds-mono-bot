@@ -3,11 +3,11 @@
 // sidebar trigger beside New…, this page, the sidebar's marks and the notifications.
 // Each waiting item renders directly as one flat, actionable card in a single column
 // so the user can triage top-to-bottom without opening a second view or nesting boxes.
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { useOptionKeys } from 'deep-view/react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { Segmented } from './motion.js'
-import { useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { CheckIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { Elapsed } from './cells.js'
 import { ApprovalCard, ComputerAppApprovalCard } from './member-status.js'
@@ -20,7 +20,10 @@ import { PendingComputerHandoff } from './computer.js'
 import { WorkPauseCard } from './work-pause-card.js'
 import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
-import { currentPart, previewOf } from './text.js'
+import { currentPart } from './text.js'
+import { inboxConversations } from './inbox-model.js'
+import { filterInbox, inboxHistory, inboxOverview } from './inbox-filter.js'
+import { InboxDetail, INBOX_DETAIL_CSS } from './inbox-detail.js'
 import { t } from './i18n.js'
 import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
 
@@ -110,16 +113,16 @@ function hasOwnAction(item, bot, roster, hooks) {
 }
 
 // A card asked in a group lives in that group's chat, not in the member's own.
-function openItem(item, actions) {
+function openItem(item, actions, keepOpen = false) {
   if (item.roomId !== undefined) {
     actions.openSession(item.roomId)
-    actions.closeInbox?.()
+    if (!keepOpen || item.taskId !== undefined || item.kind === 'approval' || item.kind === 'computer' || item.kind === 'goal') actions.closeInbox?.()
     if (item.taskId !== undefined) actions.openTaskDeck?.(item.roomId, item.taskId)
     else if (item.kind === 'approval' || item.kind === 'computer') actions.openApproval?.(item.roomId)
     else if (item.kind === 'goal') actions.openGoal?.(item.roomId)
   } else if (item.botId !== undefined) {
-    actions.openSession(item.botId)
-    actions.closeInbox?.()
+    actions.openSession(item.taskId === undefined ? (item.sessionId ?? item.botId) : item.botId)
+    if (!keepOpen || item.taskId !== undefined) actions.closeInbox?.()
     if (item.taskId !== undefined) actions.openTaskDeck?.(item.botId, item.taskId)
   } else {
     actions.closeInbox?.()
@@ -135,7 +138,7 @@ function ItemAvatar({ item, bot, room, roster, size = 20 }) {
 }
 
 // The chat's own card rendered flat inside the single item surface (zero nested chrome).
-function ItemBody({ item, bot, summary, roster, actions, hooks }) {
+function ItemBody({ item, bot, summary, roster, actions, hooks, keepOpen }) {
   const [busy, setBusy] = useState(false)
   const inFlightRef = useRef(null)
   const run = (make) => {
@@ -147,7 +150,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
     inFlightRef.current = pending
     return pending
   }
-  const open = () => openItem(item, actions)
+  const open = () => openItem(item, actions, keepOpen)
   const compact = (label, onClick, disabled = false) => h('div', { className: 'bt-ib-compact' },
     h('span', { className: 'bt-ib-compact-text' }, summary),
     h('button', { type: 'button', className: 'bt-send bt-ib-btn', disabled, onClick }, t(label)))
@@ -231,7 +234,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
   }
 }
 
-function TriageCard({ item, gone, roster, actions, hooks, itemRef }) {
+function TriageCard({ item, gone, roster, actions, hooks, itemRef, keepOpen, onDetail }) {
   const bot = item.botId === undefined ? undefined : roster.byId?.[item.botId]
   const room = item.roomId === undefined ? undefined : roster.roomsById?.[item.roomId]
   const who = [bot?.name, room?.name].filter(Boolean).join(' · ')
@@ -254,14 +257,14 @@ function TriageCard({ item, gone, roster, actions, hooks, itemRef }) {
       !gone && item.at > 0 ? h(Elapsed, { at: item.at, className: 'bt-ib-time', dot: false }) : null),
     gone
       ? h('span', { className: 'bt-ib-ok' }, h(CheckIcon), t('Handled'))
-      : showOpenLink
-        ? h('button', { type: 'button', className: 'bt-ib-link', onClick: () => openItem(item, actions) },
-            t('Open in chat'), h(ChevronRightIcon))
-        : null),
+      : h('span', { className: 'bt-ib-head-actions' },
+          onDetail ? h('button', { type: 'button', className: 'bt-ib-link', onClick: onDetail }, t('Details')) : null,
+          showOpenLink ? h('button', { type: 'button', className: 'bt-ib-link', onClick: () => openItem(item, actions, keepOpen) },
+            t('Open in chat'), h(ChevronRightIcon)) : null)),
   gone
     ? h('div', { className: 'bt-ib-gone-summary' }, summary || who)
     : h('div', { className: 'bt-ib-detail' },
-        h(ItemBody, { item, bot, summary, roster, actions, hooks })))
+        h(ItemBody, { item, bot, summary, roster, actions, hooks, keepOpen })))
 }
 
 // An answered item shows a quiet Handled strip for a brief grace period before leaving
@@ -315,14 +318,46 @@ function Empty({ text }) {
     h('span', { className: 'bt-ib-empty-text' }, text))
 }
 
+const STATE_TEXT = { waiting: 'Waiting for you', working: 'Working', unread: 'Unread', finished: 'Finished' }
+
+function ConversationRow({ entry, roster, onDetail, onOpen, onRead, itemRef }) {
+  const title = entry.room ? entry.room.name : entry.title && entry.title !== 'Main conversation' && entry.title !== 'Main'
+    ? `${entry.bot?.name ?? entry.name} · ${entry.title === 'New conversation' ? t('New conversation') : entry.title}`
+    : entry.bot?.name ?? entry.name
+  return h('article', { className: 'bt-ib-row bt-ib-conversation', 'data-item-id': `reply:${entry.key ?? entry.id}` },
+    h('button', { ref: itemRef, type: 'button', className: 'bt-ib-reply-row', onClick: onDetail },
+      entry.bot ? h(BotAvatar, { bot: entry.bot, size: 28, badge: false, live: false }) : h(RoomAvatar, { room: entry.room, roster, size: 28 }),
+      h('span', { className: 'bt-ib-copy' },
+        h('span', { className: 'bt-ib-reply-head' },
+          h('span', { className: 'bt-ib-reply-top' },
+            entry.unread ? h('span', { className: 'bt-ib-unread-dot', 'aria-hidden': true }) : null,
+            h('span', { className: 'bt-ib-name' }, title)),
+          entry.at > 0 ? h(Elapsed, { at: entry.at, className: 'bt-ib-time', dot: false }) : null),
+        entry.preview ? h('span', { className: 'bt-ib-preview' }, entry.kind ? t(entry.preview) : entry.preview) : null),
+      h('span', { className: 'bt-ib-go', 'aria-hidden': true }, h(ChevronRightIcon))),
+    h('div', { className: 'bt-ib-row-foot' },
+      h('span', { className: 'bt-ib-time' }, t(entry.resolvedAt ? 'No longer waiting' : STATE_TEXT[entry.state] ?? 'Conversation')),
+      h('span', { className: 'bt-ib-head-actions' },
+        entry.unread && onRead ? h('button', { type: 'button', className: 'bt-ib-link', onClick: onRead, title: t('Mark as read'), 'aria-label': t('Mark as read') }, h(CheckIcon)) : null,
+        h('button', { type: 'button', className: 'bt-ib-link', onClick: onOpen }, t('Open in chat')))))
+}
+
 /**
  * The inbox page over the conversation column. Waiting for you: a single-column batch
  * triage list where every item is directly actionable with one click and zero nested
  * boxes. New replies: unread conversations; clicking opens the chat.
  */
-export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }) {
+export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages, embedded = false, expanded = false, onToggleExpanded, overlay = false, leaving = false }) {
   const [tab, setTab] = useState('wait')
   const [who, setWho] = useState('all')
+  const [query, setQuery] = useState('')
+  const [state, setState] = useState('all')
+  const [selected, setSelected] = useState(null)
+  const [readBusy, setReadBusy] = useState(false)
+  const [readError, setReadError] = useState('')
+  const readFlight = useRef(false)
+  const selectionRows = useRef([])
+  const [focused, setFocused] = useState(false)
   const paneRef = useRef(null)
   const refs = useRef(new Map())
 
@@ -349,44 +384,61 @@ export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, use
 
   const visible = [...items, ...gone.values()]
     .filter((item, index, all) => all.findIndex(other => other.id === item.id) === index)
-  const shown = visible.filter(item => who === 'all' || item.botId === who || item.roomId === who)
-  const sources = []
-  for (const item of visible) {
-    for (const id of [item.roomId, item.roomId === undefined ? item.botId : undefined]) {
-      if (id !== undefined && !sources.includes(id)) sources.push(id)
-    }
-  }
+  const list = (useSessions ?? useNothing)(value => value) ?? { byId: {} }
+  const statuses = (useSessionStatus ?? useNothing)(value => value)
+  const completions = (useBotCompletions ?? useNothing)(value => value)
+  const conversations = inboxConversations({ roster, list, statuses, completions })
+  const history = inboxHistory(roster)
+  const sourceRows = [...visible, ...conversations, ...history]
+  const sources = [...new Set(sourceRows.map(item => item.roomId ?? item.botId).filter(Boolean))]
   const nameOf = id => roster.byId?.[id]?.name ?? roster.roomsById?.[id]?.name ?? ''
   useEffect(() => { if (who !== 'all' && !sources.includes(who)) setWho('all') }, [sources.join('|')])
-  useEscape(() => actions.closeInbox?.())
-
-  // Conversations with replies not read yet: a Bot's own chat, or a group chat. A Bot's
-  // chat reads the window's completions (bot-completions.js leaves out exchanges the user
-  // does not see) where it has them, else the Session's own status.
-  const completedBots = (useBotCompletions ?? useNothing)(map => Object.keys(map ?? {}).filter(id => map[id] === true).sort().join('|'))
-  const statusBots = (useSessionStatus ?? useNothing)(map => (roster.bots ?? []).map(bot => currentPart(bot)).filter(id => map?.get?.(id)?.completionUnread === true).join('|'))
-  const botUnread = (useBotCompletions ? completedBots : statusBots) ?? ''
-  const roomUnread = (useSessionStatus ?? useNothing)(map => (roster.rooms ?? []).filter(room => map?.get?.(room.sessionId ?? room.id)?.completionUnread === true).map(room => room.id).join('|')) ?? ''
-  const unreadParts = new Set(botUnread.split('|').filter(Boolean))
-  const unreadRoomIds = roomUnread.split('|').filter(Boolean)
-  const roomMetaKey = (useSessions ?? useNothing)(list => unreadRoomIds.map((id) => {
-    const room = roster.roomsById?.[id]
-    if (!room) return ''
-    const part = room.sessionId ?? room.id
-    return `${id}\u0000${list?.byId?.[part]?.updatedAt ?? 0}\u0000${previewOf(list, part)}`
-  }).join('\u0001')) ?? ''
-  const roomMeta = new Map(roomMetaKey ? roomMetaKey.split('\u0001').filter(Boolean).map((entry) => {
-    const [id, at, preview] = entry.split('\u0000')
-    return [id, { at: Number(at) || 0, preview: preview ?? '' }]
-  }) : [])
-  const replies = [
-    ...(roster.bots ?? []).filter(bot => unreadParts.has(currentPart(bot))).map(bot => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
-    ...unreadRoomIds.map(id => roster.roomsById?.[id]).filter(Boolean).map((room) => {
-      const meta = roomMeta.get(room.id)
-      return { id: room.id, room, at: room.lastAt || meta?.at || 0, preview: room.preview || meta?.preview || '' }
-    }),
-  ].sort((a, b) => b.at - a.at)
-
+  useEscape(() => selected ? setSelected(null) : actions.closeInbox?.(), !leaving && (!embedded || overlay || focused), { priority: embedded ? ESCAPE_PRIORITY.PANEL : ESCAPE_PRIORITY.DIALOG })
+  const keepOpen = embedded && !overlay
+  const filters = { query, source: who, roster }
+  const shown = filterInbox(visible, filters)
+  const replies = filterInbox(conversations.filter(row => row.unread), filters).sort((a, b) => b.at - a.at)
+  const overview = inboxOverview(filterInbox(conversations, { ...filters, state }))
+  const records = filterInbox(history, filters)
+  const currentRows = tab === 'wait' ? shown : tab === 'replies' ? replies : tab === 'overview' ? overview.flatMap(([, rows]) => rows) : records
+  const keyOf = row => row.key ?? row.id
+  const selectedRow = selected ? [...conversations, ...items, ...history].find(row => keyOf(row) === keyOf(selected))
+    ?? (selected.kind && !selected.resolvedAt ? history.find(row => row.id === selected.id) : null) ?? selected : null
+  const detailRow = selectedRow ? {
+    ...selectedRow,
+    bot: selectedRow.bot ?? roster.byId?.[selectedRow.botId],
+    room: selectedRow.room ?? roster.roomsById?.[selectedRow.roomId],
+    title: selectedRow.conversation?.isMain && selectedRow.title === 'Main' ? t('Main conversation')
+      : selectedRow.title === 'New conversation' ? t('New conversation') : selectedRow.title || nameOf(selectedRow.roomId ?? selectedRow.botId),
+  } : null
+  const selectedConversation = selectedRow && conversations.find(row => row.sessionId === selectedRow.sessionId || (selectedRow.roomId && row.roomId === selectedRow.roomId))
+  if (detailRow && selectedConversation) {
+    detailRow.turn = selectedConversation.turn
+    detailRow.unread = selectedConversation.unread
+  }
+  const read = async rows => {
+    if (readFlight.current || !rows.length || !actions.inboxMarkRead) return
+    readFlight.current = true
+    setReadBusy(true)
+    setReadError('')
+    try { await actions.inboxMarkRead(rows) }
+    catch (error) { setReadError(error?.message ?? String(error)) }
+    finally { readFlight.current = false; setReadBusy(false) }
+  }
+  const openSource = (row, message) => {
+    const sessionId = message?.sessionId ?? row.sessionId ?? row.roomId ?? row.botId
+    if (message && sessionId) actions.openInboxMessage?.(row, message)
+    else if (row.kind && !row.resolvedAt) { openItem(row, actions, keepOpen); return }
+    else actions.openSession(sessionId)
+    if (!keepOpen) actions.closeInbox?.()
+  }
+  const move = step => {
+    const at = selectionRows.current.findIndex(row => keyOf(row) === keyOf(selected))
+    const next = selectionRows.current[at + step]
+    if (next) setSelected(next)
+  }
+  const selectRow = row => { selectionRows.current = currentRows; setSelected(row) }
+  const changeTab = next => { setTab(next); setSelected(null); setReadError('') }
   const sections = INBOX_SECTIONS.map(([group, title]) => {
     const rows = shown.filter(item => item.group === group).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
     return { group, title, rows }
@@ -395,13 +447,14 @@ export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, use
   // ↑ ↓ step focus across cards or replies without stealing keys handled by inner
   // widgets (charts, menus, sliders, radiogroups, form inputs).
   const onKey = (event) => {
+    if (selected) return
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
     if (step === undefined || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
     if (typeof Element !== 'undefined' && event.target instanceof Element
       && event.target.closest('input,textarea,select,[contenteditable=true],[role=menu],[role=listbox],[role=slider],[role=radiogroup]')) return
     const ids = tab === 'wait'
       ? sections.flatMap(section => section.rows).filter(item => !gone.has(item.id)).map(item => item.id)
-      : replies.map(entry => `reply:${entry.id}`)
+      : currentRows.map(entry => `reply:${keyOf(entry)}`)
     if (ids.length === 0) return
     event.preventDefault()
     const active = typeof document !== 'undefined' ? document.activeElement : null
@@ -417,73 +470,82 @@ export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, use
 
   const count = items.length
 
-  return h('div', { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
+  const segments = h(Segmented, { label: t('Inbox'), value: tab, className: 'bt-ib-seg' },
+    [['wait', 'Waiting for you', count], ['replies', 'New replies', conversations.filter(row => row.unread).length],
+      ['overview', 'Overview', 0], ['history', 'History', 0]].map(([id, label, count]) =>
+      h('button', { key: id, type: 'button', 'aria-pressed': tab === id, onClick: () => changeTab(id) },
+        t(label), count > 0 ? h('span', { className: 'bt-ib-tab-n' }, String(count)) : null)))
+  const selectedIndex = selected ? selectionRows.current.findIndex(row => keyOf(row) === keyOf(selected)) : -1
+  const renderRows = rows => h('div', { className: 'bt-ib-replies' }, rows.map(entry => h(ConversationRow, {
+    key: keyOf(entry), entry, roster, onDetail: () => selectRow(entry), onOpen: () => openSource(entry),
+    onRead: roster.readOnly || readBusy ? undefined : () => { void read([entry]) },
+    itemRef: node => { const key = `reply:${keyOf(entry)}`; if (node) refs.current.set(key, node); else refs.current.delete(key) },
+  })))
+
+  return h(embedded ? Fragment : 'div', embedded ? null : { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
     h(OptionKeyGuard),
-    h('div', { ref: paneRef, tabIndex: -1, className: 'bt-ib-page', role: 'region', 'aria-label': t('Inbox'), onKeyDown: onKey },
+    h('div', { ref: paneRef, tabIndex: -1, className: 'bt-ib-page', role: 'region', 'aria-label': t('Inbox'), onKeyDown: onKey,
+      onFocusCapture: () => setFocused(true),
+      onBlurCapture: event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) },
+    },
       h('header', { className: 'bt-ib-top', 'data-window-drag': true },
         h('div', { className: 'bt-ib-top-in' },
           h('div', { className: 'bt-ib-head-row' },
             h('div', { className: 'bt-ib-head-left' },
-              h('h1', null, t('Inbox')),
-              h(Segmented, { label: t('Inbox'), value: tab, className: 'bt-ib-seg' },
-                h('button', { type: 'button', 'aria-pressed': tab === 'wait', onClick: () => setTab('wait') },
-                  t('Waiting for you'), count > 0 ? h('span', { className: 'bt-ib-tab-n' }, String(count)) : null),
-                h('button', { type: 'button', 'aria-pressed': tab === 'replies', onClick: () => setTab('replies') },
-                  t('New replies'), replies.length > 0 ? h('span', { className: 'bt-ib-tab-n' }, String(replies.length)) : null))),
-            h('button', { type: 'button', className: 'bt-icon-btn bt-ib-close', 'aria-label': t('Close'), title: t('Close'), onClick: () => actions.closeInbox?.() }, h(CloseIcon))),
-          tab === 'wait' && sources.length > 1
-            ? h('div', { className: 'bt-ib-pills', role: 'group', 'aria-label': t('Filter by Bot or group chat') },
-                h('button', {
-                  type: 'button', className: 'bt-ib-pill', 'aria-pressed': who === 'all',
-                  onClick: () => setWho('all'),
-                }, t('All')),
-                sources.map((id) => {
-                  const sourceBot = roster.byId?.[id]
-                  const sourceRoom = roster.roomsById?.[id]
-                  return h('button', {
-                    key: id, type: 'button', className: 'bt-ib-pill', 'aria-pressed': who === id,
-                    onClick: () => setWho(current => (current === id ? 'all' : id)),
-                  },
-                  sourceBot ? h(BotAvatar, { bot: sourceBot, size: 16, badge: false, live: false })
-                    : sourceRoom ? h(RoomAvatar, { room: sourceRoom, roster, size: 16 }) : null,
-                  h('span', null, nameOf(id)))
-                }))
-            : null)),
+              h('h1', { className: 'bt-ib-title' }, embedded ? h(InboxIcon) : null, t('Inbox')),
+              embedded ? null : segments),
+            h('div', { className: 'bt-ib-head-actions' },
+              embedded && onToggleExpanded && !overlay ? h('button', {
+                type: 'button', className: 'bt-icon-btn', 'aria-label': t(expanded ? 'Minimize' : 'Expand'), title: t(expanded ? 'Minimize' : 'Expand'),
+                'aria-pressed': expanded, onClick: onToggleExpanded,
+              }, h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+                h('path', { d: expanded ? 'M12 3v5h5M3 12h5v5M12 8l5-5M8 12l-5 5' : 'M12 3h5v5M3 12v5h5M17 3l-5 5M3 17l5-5' }))) : null,
+              h('button', { type: 'button', className: 'bt-icon-btn bt-ib-close', 'aria-label': t('Close'), title: t('Close'), onClick: () => actions.closeInbox?.() }, h(CloseIcon)))),
+          embedded ? segments : null,
+          !selected ? h('div', { className: 'bt-ib-filters' },
+            h('input', { type: 'search', value: query, 'aria-label': t('Search inbox'), placeholder: t('Search inbox'), onChange: event => setQuery(event.target.value) }),
+            sources.length > 1 ? h('select', { value: who, 'aria-label': t('Filter by Bot or group chat'), onChange: event => setWho(event.target.value) },
+              h('option', { value: 'all' }, t('All sources')), sources.map(id => h('option', { key: id, value: id }, nameOf(id)))) : null,
+            tab === 'overview' ? h('select', { value: state, 'aria-label': t('Conversation status'), onChange: event => setState(event.target.value) },
+              h('option', { value: 'all' }, t('All statuses')), Object.entries(STATE_TEXT).map(([id, label]) => h('option', { key: id, value: id }, t(label)))) : null) : null,
+          !selected && tab === 'replies' && replies.length > 0 ? h('div', { className: 'bt-ib-batch' },
+            h('button', { type: 'button', className: 'bt-ib-link', disabled: readBusy || Boolean(roster.readOnly), onClick: () => { void read(replies) } }, t('Mark shown as read')),
+            h('span', { className: 'bt-ib-time' }, t('Questions and approvals stay pending.'))) : null,
+          readError ? h('p', { className: 'bt-danger bt-ib-error', role: 'alert' }, readError) : null)),
+      h('style', null, INBOX_DETAIL_CSS),
       h('div', { className: 'bt-ib-scroll' },
-        tab === 'wait'
+        detailRow ? h(InboxDetail, {
+          row: detailRow, roster, actions, onBack: () => setSelected(null), onOpen: openSource,
+          onRead: selectedConversation ? () => actions.inboxMarkRead?.([selectedConversation]) : undefined,
+          onUnread: selectedConversation ? () => actions.inboxMarkUnread?.(selectedConversation) : undefined,
+          onPrevious: selectedIndex > 0 ? () => move(-1) : undefined,
+          onNext: selectedIndex >= 0 && selectedIndex < selectionRows.current.length - 1 ? () => move(1) : undefined,
+          renderAction: item => items.some(current => current.id === item.id)
+            ? h(ItemBody, { item, bot: roster.byId?.[item.botId], summary: inboxSummary(item, t), roster, actions, hooks, keepOpen })
+            : item.kind ? h('p', { className: 'bt-note' }, t('No longer waiting')) : null,
+        }) : tab === 'wait'
           ? (shown.length === 0
-              ? h(Empty, { text: t('Nothing waits for you') })
+              ? h(Empty, { text: t(query || who !== 'all' ? 'No inbox items match your filters.' : 'Nothing waits for you') })
               : sections.map(({ group, title, rows }) => {
                   const left = rows.filter(item => !gone.has(item.id)).length
                   return h('section', { key: group, className: 'bt-ib-sec' },
                     h('h3', null,
-                      h('span', { className: 'bt-ib-dot', 'data-group': group, 'aria-hidden': true }),
-                      t(title),
+                      h('span', { className: 'bt-ib-dot', 'data-group': group, 'aria-hidden': true }), t(title),
                       left > 0 ? h('span', { className: 'bt-ib-sec-n' }, String(left)) : null),
                     h('div', { className: 'bt-ib-list' }, rows.map(item => h(TriageCard, {
-                      key: item.id, item, gone: gone.has(item.id), roster, actions, hooks,
-                      itemRef: (node) => { if (node) refs.current.set(item.id, node); else refs.current.delete(item.id) },
+                      key: item.id, item, gone: gone.has(item.id), roster, actions, hooks, keepOpen,
+                      onDetail: () => selectRow(item),
+                      itemRef: node => { if (node) refs.current.set(item.id, node); else refs.current.delete(item.id) },
                     }))))
                 }))
-          : (replies.length === 0
-              ? h(Empty, { text: t('No new replies') })
-              : h('div', { className: 'bt-ib-replies' }, replies.map(entry => h('button', {
-                  key: entry.id,
-                  ref: (node) => { const key = `reply:${entry.id}`; if (node) refs.current.set(key, node); else refs.current.delete(key) },
-                  type: 'button',
-                  className: 'bt-ib-row bt-ib-reply-row',
-                  'data-item-id': `reply:${entry.id}`,
-                  onClick: () => { actions.openSession(entry.id); actions.closeInbox?.() },
-                },
-                entry.bot ? h(BotAvatar, { bot: entry.bot, size: 36, badge: false, live: false }) : h(RoomAvatar, { room: entry.room, roster, size: 36 }),
-                h('span', { className: 'bt-ib-copy' },
-                  h('span', { className: 'bt-ib-reply-head' },
-                    h('span', { className: 'bt-ib-reply-top' },
-                      h('span', { className: 'bt-ib-unread-dot', 'aria-hidden': true }),
-                      h('span', { className: 'bt-ib-name' }, (entry.bot ?? entry.room).name)),
-                    entry.at > 0 ? h(Elapsed, { at: entry.at, className: 'bt-ib-time', dot: false }) : null),
-                  entry.preview ? h('span', { className: 'bt-ib-preview' }, entry.preview) : null),
-                h('span', { className: 'bt-ib-go', 'aria-hidden': true }, h(ChevronRightIcon)))))))))
+          : tab === 'overview'
+            ? overview.length ? overview.map(([title, rows]) => h('section', { key: title, className: 'bt-ib-sec' }, h('h3', null, t(title)), renderRows(rows)))
+              : h(Empty, { text: t('No inbox items match your filters.') })
+            : tab === 'history'
+              ? h(Fragment, null,
+                  h('p', { className: 'bt-note bt-ib-history-note' }, t('Items that stopped waiting in the last 30 days. History starts with this update.')),
+                  records.length ? renderRows(records) : h(Empty, { text: t('No history yet') }))
+              : replies.length ? renderRows(replies) : h(Empty, { text: t(query || who !== 'all' ? 'No inbox items match your filters.' : 'No new replies') }))))
 }
 
 export const INBOX_CSS = `
@@ -498,6 +560,8 @@ export const INBOX_CSS = `
 .bt-ib-top{flex:none;padding:14px 28px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
 .bt-ib-top-in{display:flex;flex-direction:column;gap:10px;max-width:680px;margin:0 auto}
 .bt-ib-head-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-ib-head-actions{display:flex;align-items:center;gap:4px;flex:none}
+.bt-ib-title{display:inline-flex;align-items:center;gap:8px}
 .bt-ib-head-left{display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap}
 .bt-ib-top h1{margin:0;font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.015em;white-space:nowrap}
 .bt-ib-close{flex:none;color:var(--bt-ink-2)}
@@ -558,5 +622,19 @@ export const INBOX_CSS = `
 .bt-ib-empty{display:flex;flex-direction:column;align-items:center;gap:12px;margin-top:108px!important;text-align:center}
 .bt-ib-empty-mark{width:48px;height:48px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-3)}
 .bt-ib-empty-text{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink-2)}
+.bt-ib-seg{max-width:100%;overflow-x:auto;scrollbar-width:thin;box-sizing:border-box}
+.bt-ib-seg button{flex:none;padding:0 8px;font-size:12px}
+.bt-ib-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.bt-ib-filters input,.bt-ib-filters select{min-width:0;min-height:32px;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);padding:4px 8px;font:inherit;font-size:12px;line-height:16px}
+.bt-ib-filters input{flex:1 1 160px}
+.bt-ib-filters select{flex:1 1 120px;max-width:100%}
+.bt-ib-filters input:focus-visible,.bt-ib-filters select:focus-visible,.bt-ib-reply-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-ib-batch{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-ib-batch .bt-ib-time{white-space:normal}
+.bt-ib-error,.bt-ib-history-note{margin:0;font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.bt-ib-conversation{overflow:hidden}
+.bt-ib-row-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px 6px 14px}
+.bt-ib-page .bt-ib-name{overflow-wrap:anywhere}
+.bt-ib-link:disabled{opacity:.5;cursor:default}
 @media (prefers-reduced-motion:reduce){.bt-ib-pill,.bt-ib-row,.bt-ib-reply-row,.bt-ib-link,.bt-ib-go{transition:none}}
 `

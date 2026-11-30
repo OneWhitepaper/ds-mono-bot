@@ -10,6 +10,8 @@ import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
 import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { inboxCoversChat } from '../../../ds-bot/src/client/inbox-state.js'
+import { watchInboxReads } from '../../../ds-bot/src/client/inbox-read-watch.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
 import { formatForgeDraft } from './agent-change-requests-api.js'
 import { hasAgentDraft, seedAgentDraft } from './agent-draft.js'
@@ -64,7 +66,7 @@ function useSelect(source, selector) {
 const setChanged = (source, value) => { if (JSON.stringify(source.getSnapshot()) !== JSON.stringify(value)) source.set(value) }
 
 export function createTeam() {
-  const store = createTeamStore({ extraUi: { rightPanel: null }, initialViewport: 1280 })
+  const store = createTeamStore({ extraUi: { rightPanel: null, inboxDocked: true, inboxOverlay: false }, initialViewport: 1280 })
   const {
     roster,
     ui,
@@ -321,7 +323,7 @@ export function createTeam() {
     onLand: target => show(target),
     reportError: (error, where) => actions.reportError?.(error, where),
   })
-  const baseActions = teamActions({ call, after, partFor, openSession: id => actions.openSession(id), getSessionFacts: id => getSessionFacts(id), roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites })
+  const baseActions = teamActions({ call, after, partFor, openSession: (id, message) => actions.openSession(id, message), getSessionFacts: id => getSessionFacts(id), roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites })
   const getSessionFacts = id => {
     const row = sessions.getSnapshot().byId[id]
     return {
@@ -479,6 +481,9 @@ export function createTeam() {
       const details = state.details ?? fallbackId
       return {
         ...state,
+        inbox: false,
+        inboxOverlay: false,
+        inboxTarget: null,
         details,
         view: 'workspace',
         renaming: false,
@@ -506,6 +511,18 @@ export function createTeam() {
       ? globalThis.dsBotApp.pickWorkspaceFolder()
       : baseActions.folderPick()),
     noteSessionTitle,
+    openInbox: () => {
+      baseActions.openInbox()
+      ui.set(state => (state.inboxOverlay ? { ...state, inboxOverlay: false } : state))
+    },
+    closeInbox: () => {
+      baseActions.closeInbox()
+      ui.set(state => (state.inboxOverlay ? { ...state, inboxOverlay: false } : state))
+    },
+    setInboxOverlay: (overlay) => ui.set((state) => {
+      const next = state.inbox === true && overlay === true
+      return state.inboxOverlay === next ? state : { ...state, inboxOverlay: next }
+    }),
     closePanel: () => {
       baseActions.closePanel()
       ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state))
@@ -518,8 +535,24 @@ export function createTeam() {
       }
     },
     toggleDetails: (id, force) => {
-      baseActions.toggleDetails(id, force)
+      const reveal = ui.getSnapshot().inbox === true
+      actions.closeInbox()
+      baseActions.toggleDetails(id, force || reveal)
       ui.set(state => (state.details === null && (state.rightPanel !== null || state.panelYield) ? { ...state, rightPanel: null, panelYield: false } : state))
+    },
+    followPanel: (id) => {
+      if (ui.getSnapshot().inbox === true) return
+      baseActions.followPanel(id)
+    },
+    showDetails: (id, tab) => { actions.closeInbox(); baseActions.showDetails(id, tab) },
+    renameBot: (id) => { actions.closeInbox(); baseActions.renameBot(id) },
+    setPanelView: (view) => { actions.closeInbox(); baseActions.setPanelView(view) },
+    openTask: (...args) => { actions.closeInbox(); baseActions.openTask(...args) },
+    openSideChat: (...args) => { actions.closeInbox(); baseActions.openSideChat(...args) },
+    newSideChat: async (...args) => {
+      const value = await baseActions.newSideChat(...args)
+      actions.closeInbox()
+      return value
     },
     selectPanel: (id) => {
       if (typeof id !== 'string' || id === '') return
@@ -566,6 +599,7 @@ export function createTeam() {
         rightPanel: null,
         newChat: null,
         inbox: false,
+        inboxOverlay: false,
         exchange: null,
         menu: null,
         palette: null,
@@ -614,18 +648,19 @@ export function createTeam() {
       lastTeamSession = id
       const next = partFor(id)
       const switched = next !== shown.getSnapshot()
-      const fromInbox = ui.getSnapshot().inbox === true
+      const fromInbox = inboxCoversChat(ui.getSnapshot()) && ui.getSnapshot().inboxDocked !== true
       show(next)
       ui.set((state) => {
         const messageJump = next === id ? messageJumpTarget(id, message) : null
+        const keepInbox = state.inbox === true && state.inboxDocked === true && !inboxCoversChat(state)
         const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
-        const rp = switched ? pruneStaleWorkspace(state.rightPanel) : state.rightPanel
+        const rp = switched && !keepInbox ? pruneStaleWorkspace(state.rightPanel) : state.rightPanel
         const foldWorkspace = switched && state.view === 'workspace' && rp === null
         if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump) return state
         return {
           ...state,
           messageJump,
-          ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
+          ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, shortcuts: false, inbox: keepInbox, inboxOverlay: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
           ...(foldWorkspace ? { view: 'details' } : {}),
           rightPanel: rp,
         }
@@ -686,6 +721,7 @@ export function createTeam() {
           groupSearch: null,
           shortcuts: false,
           inbox: false,
+          inboxOverlay: false,
           inboxTarget: fromInbox ? sessionId : null,
           pendingOpen: null,
           rightPanel: keepWorkspace ? rp : null,
@@ -1081,7 +1117,7 @@ export function createTeam() {
   // DSH's Session status and its own tool cells.
   roster.subscribe(followWork)
   work.subscribe(followWork)
-  const isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true
+  const isCovered = snap => inboxCoversChat(snap) || Boolean(snap.newChat) || snap.chatCovered === true
   let wasCovered = isCovered(ui.getSnapshot())
   ui.subscribe(() => {
     const covered = isCovered(ui.getSnapshot())
@@ -1142,6 +1178,7 @@ export function createTeam() {
       ui,
       onReconcile: sessionStore.onOutlineReconcile,
     })
+    const stopInboxReads = watchInboxReads({ roster, sessions, statuses: status, ui, actions })
     const stopFeed = feed.start()
     const stopApprovalNotices = noticeApprovals({
       work,
@@ -1172,6 +1209,7 @@ export function createTeam() {
       restartFeed = () => {}
       stopAccountExternal()
       stopBotCompletions()
+      stopInboxReads()
       resetPull()
       stopFeed()
       stopApprovalNotices()

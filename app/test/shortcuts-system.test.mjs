@@ -578,3 +578,21 @@ test('resolveActiveModal ranks releaseNotes above settings so shortcuts do not l
   )
   assert.equal(hit, null)
 })
+
+test('docked Inbox permits chat navigation shortcuts while covered Inbox remains modal', () => {
+  const { exports } = loadUi()
+  const { resolveActiveModal, matchGlobalShortcut } = exports
+  const event = { metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: 'BracketRight', key: ']', defaultPrevented: false, isComposing: false }
+  const match = ui => matchGlobalShortcut(event, {
+    modal: resolveActiveModal(ui, null),
+    capabilities: { surface: true, browser: true, inbox: true },
+  })
+  const docked = { inbox: true, inboxDocked: true, inboxOverlay: false }
+  assert.equal(resolveActiveModal(docked, null), null)
+  assert.equal(match(docked), 'next-chat')
+  assert.equal(resolveActiveModal({ ...docked, inboxOverlay: true }, null), 'inbox')
+  assert.equal(match({ ...docked, inboxOverlay: true }), null)
+  assert.equal(match({ inbox: true }), null)
+  assert.equal(resolveActiveModal({ ...docked, settings: { page: 'general' } }, null), 'settings')
+  assert.equal(resolveActiveModal({ ...docked, newChat: 'bot' }, null), 'dialog')
+})

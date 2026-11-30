@@ -31,6 +31,7 @@ import { SETTINGS_SHELL_CSS } from '../../../ds-bot/src/client/settings-shell.js
 import { SIDE_CSS } from '../../../ds-bot/src/client/side-chat.js'
 import { RETURN_CSS, SIDEBAR_CSS } from '../../../ds-bot/src/client/sidebar.js'
 import { INBOX_CSS } from '../../../ds-bot/src/client/inbox.js'
+import { INBOX_PANEL_CSS } from './inbox-panel.js'
 import { CONVERSATION_CSS, SHELL_CSS, installStyles } from '../../../ds-bot/src/client/styles.js'
 import { TASK_CSS } from '../../../ds-bot/src/client/task-board.js'
 import { ANNOTATION_CSS } from '../../../ds-bot/src/client/text-annotation.js'
@@ -100,7 +101,7 @@ for (const [tag, text] of [
   ['conversation', CONVERSATION_CSS + PASTE_CSS + OPENING_CSS + USER_MESSAGE_CSS + WIDGET_CSS + CHANGES_CSS + HANDOFF_CSS + TURN_ERROR_CSS + QUEUE_CSS + ANNOTATION_CSS],
   ['secrets', SECRET_CSS], ['connectors', CONNECTOR_CSS],
   ['models', MODEL_CSS + FOLDER_CSS + PERMISSION_CSS + BOT_SETTINGS_CSS + AGENT_CARDS_CSS + AGENT_PRESET_CSS + AVATAR_LIBRARY_CSS + GROUP_SETTINGS_CSS],
-  ['panel', BROWSER_CSS + COMPUTER_CSS + SIDE_CSS + GOAL_CSS + TASK_CSS + TASKS_CSS + LEARNING_CSS],
+  ['panel', BROWSER_CSS + COMPUTER_CSS + SIDE_CSS + GOAL_CSS + TASK_CSS + TASKS_CSS + LEARNING_CSS + INBOX_PANEL_CSS],
   ['schedules', SCHEDULE_CSS],
   ['feedback', FEEDBACK_CSS], ['privacy', PRIVACY_CSS], ['members', MEMBER_CSS],
 ]) installStyles(text, tag)

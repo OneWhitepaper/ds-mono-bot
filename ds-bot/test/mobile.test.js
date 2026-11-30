@@ -1545,7 +1545,7 @@ test('chat with steps computes thinking time from the loaded page without re-rea
   assert.equal(pageCalls, 1)
 })
 
-test('desktop approval settlement emits a live feed event and clears pending approvals on unchanged state poll', async (t) => {
+test('desktop approval settlement emits live events, persists history, and clears approvals on revised and live-only polls', async (t) => {
   const { call, ctx, rt, stop } = start()
   t.after(stop)
   const { writer, room } = await team(call)
@@ -1561,19 +1561,32 @@ test('desktop approval settlement emits a live feed event and clears pending app
   const answer = approve({ agent: { id: sessionId }, toolName: 'bash', reason: 'run tests', signal: controller.signal }, () => 'allowed-once')
   const openState = (await call('state', {})).value
   assert.equal(openState.work.approvals.length, 1)
+  const pending = openState.inbox.items.find(item => item.kind === 'approval')
+  assert.ok(pending)
 
   events.length = 0
   controller.abort()
   assert.equal(await answer, 'cancelled')
   await waitFor(() => events.some(e => e.event === 'live'))
+  const saved = await waitFor(() => JSON.parse(readFileSync(join(rt.home, 'state.json'), 'utf8')).inboxJournal?.history?.find(item => item.id === pending.id))
+  assert.equal(saved.sessionId, sessionId)
+  assert.equal(saved.roomId, room.id)
+  assert.ok(saved.resolvedAt >= pending.at)
 
   const nextState = (await call('state', { since: openState.revision, live: openState.liveKey })).value
-  assert.equal(nextState.unchanged, true)
+  assert.ok(nextState.revision > openState.revision, 'settlement history advances the persistent team revision')
   assert.notEqual(nextState.liveKey, openState.liveKey)
   assert.deepEqual(nextState.work.approvals, [])
+  assert.deepEqual(nextState.inbox.history.find(item => item.id === pending.id), saved)
+
+  const liveOnly = (await call('state', { since: nextState.revision, live: openState.liveKey })).value
+  assert.equal(liveOnly.unchanged, true)
+  assert.equal(liveOnly.liveKey, nextState.liveKey)
+  assert.deepEqual(liveOnly.work.approvals, [])
+  assert.deepEqual(liveOnly.inbox.history.find(item => item.id === pending.id), saved)
 })
 
-test('browser handoff open and settle emit live feed events and clear browserHolds on unchanged-revision state poll', async (t) => {
+test('browser handoff settlement emits live events, persists history, and clears holds on revised and live-only polls', async (t) => {
   const { call, rt, stop } = start({ browser: true })
   t.after(stop)
   const { chief } = await team(call)
@@ -1585,15 +1598,27 @@ test('browser handoff open and settle emit live feed events and clear browserHol
   await waitFor(() => events.some(e => e.event === 'live'))
   const openState = (await call('state', {})).value
   assert.equal(openState.browserHolds[chief]?.callId, 'call-1')
+  const pending = openState.inbox.items.find(item => item.id === 'handoff:call-1')
+  assert.ok(pending)
 
   events.length = 0
   rt.browserChannel.setHold(chief, null)
   await waitFor(() => events.some(e => e.event === 'live'))
+  const saved = await waitFor(() => JSON.parse(readFileSync(join(rt.home, 'state.json'), 'utf8')).inboxJournal?.history?.find(item => item.id === pending.id))
+  assert.equal(saved.botId, chief)
+  assert.ok(saved.resolvedAt >= pending.at)
 
   const nextState = (await call('state', { since: openState.revision, live: openState.liveKey })).value
-  assert.equal(nextState.unchanged, true)
+  assert.ok(nextState.revision > openState.revision, 'settlement history advances the persistent team revision')
   assert.notEqual(nextState.liveKey, openState.liveKey)
   assert.deepEqual(nextState.browserHolds, {})
+  assert.deepEqual(nextState.inbox.history.find(item => item.id === pending.id), saved)
+
+  const liveOnly = (await call('state', { since: nextState.revision, live: openState.liveKey })).value
+  assert.equal(liveOnly.unchanged, true)
+  assert.equal(liveOnly.liveKey, nextState.liveKey)
+  assert.deepEqual(liveOnly.browserHolds, {})
+  assert.deepEqual(liveOnly.inbox.history.find(item => item.id === pending.id), saved)
 })
 
 test('stage-file and stage-image enforce canonical base64, size caps, 64MB eviction, and atomic concurrent claim', async (t) => {

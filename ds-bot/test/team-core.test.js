@@ -663,6 +663,27 @@ test('team-core feed controller start/stop is idempotent across duplicate starts
   assert.deepEqual(closedCalls, [0, 1])
 })
 
+test('team-core feed keeps docked chat read and marks covered Inbox replies unread', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  store.roster.set(indexRoster({ bots: [{ id: 'b1', sessionId: 'b1', parts: ['b1'] }], rooms: [] }))
+  const sessionStore = createSessionStore({ store })
+  const feed = createFeedController({ store, sessionStore, openFeed: () => () => {} })
+  let seq = 0
+  for (const [inbox, inboxDocked, inboxOverlay, expected] of [
+    [true, true, false, false],
+    [true, true, true, true],
+    [true, false, false, true],
+    [false, true, true, false],
+  ]) {
+    sessionStore.show('b1')
+    sessionStore.setStatus('b1', { completionUnread: false })
+    store.ui.set(state => ({ ...state, inbox, inboxDocked, inboxOverlay }))
+    feed.onFeed('message', { sessionId: 'b1', item: { kind: 'bot', text: `reply ${++seq}`, seq, turn: seq, time: seq } })
+    assert.equal(sessionStore.status.getSnapshot().get('b1')?.completionUnread ?? false, expected,
+      `Inbox ${JSON.stringify({ inbox, inboxDocked, inboxOverlay })}`)
+  }
+})
+
 test('team-core update controller start/stop is idempotent, ignores stale stop, and guards null appUpdates', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })

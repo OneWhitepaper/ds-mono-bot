@@ -27,6 +27,7 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'plugins', mode: 'json', fallback: null },
   { key: 'capabilityInstallRevision', mode: 'nullable', fallback: null },
   { key: 'inbox', mode: 'json', fallback: null },
+  { key: 'botTails', mode: 'json', fallback: {} },
   { key: 'speech', mode: 'boolean', fallback: false },
   { key: 'telemetryPrompt', mode: 'boolean', fallback: false },
   { key: 'releaseNotes', mode: 'json', fallback: null },

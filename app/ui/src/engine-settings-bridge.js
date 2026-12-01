@@ -11,6 +11,8 @@ import { createRetryableLazy } from './retryable-lazy.js'
 export { createRetryableLazy }
 import {
   SETTINGS_GENERAL_ITEM_SLOT,
+  SETTINGS_GENERAL_GROUP_SLOTS,
+  SETTINGS_GENERAL_GROUP_SLOT,
   SETTINGS_SECTION_SLOT,
   SlotErrorBoundary,
   slots as defaultSlots,
@@ -145,6 +147,12 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
   const itemEntries = useSlotEntries(registry, SETTINGS_GENERAL_ITEM_SLOT)
+  const displayEntries = useSlotEntries(registry, SETTINGS_GENERAL_GROUP_SLOTS[0])
+  const interactionEntries = useSlotEntries(registry, SETTINGS_GENERAL_GROUP_SLOTS[1])
+  const notificationEntries = useSlotEntries(registry, SETTINGS_GENERAL_GROUP_SLOTS[2])
+  const dataEntries = useSlotEntries(registry, SETTINGS_GENERAL_GROUP_SLOTS[3])
+  const updateEntries = useSlotEntries(registry, SETTINGS_GENERAL_GROUP_SLOTS[4])
+  const generalGroups = useSlotEntries(registry, SETTINGS_GENERAL_GROUP_SLOT)
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const runtime = extraProps.runtime ?? pluginRuntime
   const plugins = usePlugins(runtime)
@@ -167,14 +175,22 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
     }
-    const items = itemEntries
+    const groupedItems = [displayEntries, interactionEntries, notificationEntries, dataEntries, updateEntries]
+    const generalByName = {
+      [SETTINGS_GENERAL_ITEM_SLOT]: itemEntries,
+      ...Object.fromEntries(SETTINGS_GENERAL_GROUP_SLOTS.map((name, index) => [name, groupedItems[index]])),
+      [SETTINGS_GENERAL_GROUP_SLOT]: generalGroups,
+    }
+    const seenItems = new Set()
+    const items = Object.entries(generalByName).flatMap(([slot, entries]) => entries
       .filter(entry => typeof entry.id === 'string' && entry.id !== '')
-      .map(entry => ({ id: entry.id }))
+      .map(entry => ({ id: entry.id, slot })))
+      .filter(row => { if (seenItems.has(row.id)) return false; seenItems.add(row.id); return true })
 
     const byName = {
       [SETTINGS_SECTION_SLOT]: visibleSectionEntries,
       [SETTINGS_SECTION_ICON_SLOT]: iconEntries,
-      [SETTINGS_GENERAL_ITEM_SLOT]: itemEntries,
+      ...generalByName,
       [SETTINGS_ACTION_SLOT]: actionEntries,
     }
 
@@ -218,5 +234,5 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
           renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, itemEntries, displayEntries, interactionEntries, notificationEntries, dataEntries, updateEntries, generalGroups, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onStartPresetCreator])
 }

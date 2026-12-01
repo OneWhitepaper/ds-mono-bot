@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { AGENT_SESSION_TITLE_MAX } from './constants.js'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
+import { installAgentSideSessions } from './agent-side-sessions.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -18,6 +19,19 @@ export function install(rt) {
       for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
       if (Array.isArray(agent.retiredSessions)) {
         for (const sessionId of agent.retiredSessions) retiredIndex.set(sessionId, agent.id)
+      }
+      const reachable = new Set([...(agent.sessions ?? []), ...(agent.retiredSessions ?? [])])
+      const activeSideIds = new Set((agent.sideSessions ?? []).map(item => item.id))
+      const pending = [...(agent.sideSessions ?? []), ...(agent.retiredSideSessions ?? [])].filter(item => item?.origin === 'side' && typeof item.id === 'string' && typeof item.parentSessionId === 'string')
+      for (let pass = 0; pass < pending.length; pass++) {
+        let added = false
+        for (const item of pending) {
+          if (reachable.has(item.id) || !reachable.has(item.parentSessionId)) continue
+          reachable.add(item.id)
+          if (activeSideIds.has(item.id)) sessionIndex.set(item.id, agent.id)
+          added = true
+        }
+        if (!added) break
       }
     }
   }
@@ -121,6 +135,7 @@ export function install(rt) {
     agent.sessions = agent.sessions.filter(id => id !== sessionId)
     rememberRetired(agent, sessionId)
     await rt.save()
+    rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
   }
 
   // A permanent delete by another plugin leaves a reference whose Session can never
@@ -172,7 +187,7 @@ export function install(rt) {
   async function removeAgent(agentId) {
     writeCheck()
     const agent = record(agentId)
-    const sessions = [...agent.sessions]
+    const sessions = [...agent.sessions, ...(agent.sideSessions ?? []).map(item => item.id)]
     const kept = []
     let failure
     for (const sessionId of sessions) {
@@ -192,14 +207,21 @@ export function install(rt) {
     }
     // What could not be archived stays with the Agent, so it keeps its tool
     // restriction and the removal can be retried from the same place.
+    const archivedIds = sessions.filter(id => !kept.includes(id))
     if (kept.length > 0) {
-      agent.sessions = kept
+      agent.sessions = kept.filter(id => agent.sessions.includes(id))
+      agent.retiredSideSessions = [...(agent.retiredSideSessions ?? []), ...(agent.sideSessions ?? []).filter(item => !kept.includes(item.id))]
+      agent.sideSessions = (agent.sideSessions ?? []).filter(item => kept.includes(item.id))
       await rt.save()
+      for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
       throw failure
     }
     delete state.agents[agentId]
     await rt.save()
+    for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
+
+  installAgentSideSessions(rt, { record, writeCheck, agentOf })
 
   Object.assign(rt, { agentOf, agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, removeAgent })
 }

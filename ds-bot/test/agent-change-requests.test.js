@@ -179,3 +179,98 @@ test('a changed pull request head is rejected instead of showing another commit 
   const { endpoint } = harness({ service: { changeRequestDiff: async () => ({ files: [], headSha: changed }) } })
   await assert.rejects(endpoint('diff', { sessionId: 'agent', url, headSha }), { code: 'forgePanel/stale-head' })
 })
+
+test('local branches, commit ranges and staging use the public Forge controller with stale checkout protection', async () => {
+  const observed = []
+  const part = { id: 'agent', header: { cwd: '/work/current' } }
+  const service = Object.fromEntries(['localDiff', 'diffBases', 'localCommits', 'localWrite'].map(name => [name, (...args) => {
+    observed.push([name, ...args]); return Promise.resolve({ name })
+  }]))
+  const { endpoint } = harness({ service, part })
+  const head = 'refs/heads/feature'
+  const base = 'refs/remotes/origin/main'
+  const commits = { from: 'a'.repeat(40), to: 'b'.repeat(40) }
+  await endpoint('local-diff', { sessionId: part.id, scope: { kind: 'branch', head, base, commits } })
+  await endpoint('local-bases', { sessionId: part.id, head, query: 'main' })
+  await endpoint('local-commits', { sessionId: part.id, head, base })
+  const write = { kind: 'stage', files: [{ path: 'src/main.js', digest: 'sha256:fixture' }] }
+  assert.deepEqual(await endpoint('local-write', { sessionId: part.id, directory: part.header.cwd, write }), { name: 'localWrite' })
+  assert.deepEqual(observed.map(args => args.slice(0, -1)), [
+    ['localDiff', part, { kind: 'branch', head, base, commits }],
+    ['diffBases', part, head, 'main'], ['localCommits', part, head, base], ['localWrite', part, write],
+  ])
+  await assert.rejects(endpoint('local-write', { sessionId: part.id, directory: '/work/old', write }), { code: 'forgePanel/local-stale' })
+  await assert.rejects(endpoint('local-write', { sessionId: part.id, directory: part.header.cwd, write: { kind: 'restore', files: write.files } }), { code: 'bot/invalid' })
+  await assert.rejects(endpoint('local-write', { sessionId: part.id, directory: part.header.cwd, write: { kind: 'unstage', paths: ['../outside'] } }), { code: 'bot/invalid' })
+  await assert.rejects(endpoint('local-diff', { sessionId: part.id, scope: { kind: 'branch', head: 'HEAD' } }), { code: 'bot/invalid' })
+  await assert.rejects(endpoint('local-diff', { sessionId: part.id, scope: { kind: 'staged', commits } }), { code: 'bot/invalid' })
+  assert.equal(isForgeRead('workspace-forge-local-bases'), true)
+  assert.equal(isForgeRead('workspace-forge-local-commits'), true)
+  assert.equal(isForgeRead('workspace-forge-local-write'), false)
+  const locked = harness({ service, part, readOnly: 'Read only' })
+  await assert.rejects(locked.endpoint('local-write', { sessionId: part.id, directory: part.header.cwd, write }), { code: 'bot/read-only' })
+  assert.equal(observed.length, 4)
+})
+
+test('real Forge stages exact changes, refuses stale files and compares another worktree without changing this checkout', async t => {
+  const [{ execFileSync }, { mkdtemp, writeFile, rm, realpath }, { tmpdir }, { join }, { Context }, deps, subprocess, sandbox, policy, forge, bindings, panelModule, sessionModule] = await Promise.all([
+    import('node:child_process'), import('node:fs/promises'), import('node:os'), import('node:path'), import('@deepseek-ai/cordis'),
+    import('@deepseek-ai/dsh-agent-loop-testkit'), import('@deepseek-ai/dsh-subprocess-local'), import('@deepseek-ai/dsh-sandbox'),
+    import('@deepseek-ai/dsh-sandbox-policy'), import('@deepseek-ai/dsh-experimental-forge'), import('@deepseek-ai/dsh-experimental-forge-session'),
+    import('@deepseek-ai/dsh-experimental-client-ui-forge'), import('@deepseek-ai/dsh-session'),
+  ])
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'momo-forge-public-')))
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=MoMo test', '-c', 'user.email=momo-test@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim()
+  const ctx = new Context()
+  t.after(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
+  git(root, 'init', '--initial-branch=main')
+  await writeFile(join(root, 'one.txt'), 'base\n')
+  git(root, 'add', '--', 'one.txt')
+  git(root, 'commit', '-m', 'Initial fixture')
+  git(root, 'remote', 'add', 'origin', 'https://example.invalid/momo-fixture.git')
+  git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+  const other = join(root, 'linked')
+  git(root, 'worktree', 'add', '-b', 'feature', other)
+  await writeFile(join(other, 'two.txt'), 'other worktree\n')
+  git(other, 'add', '--', 'two.txt')
+  git(other, 'commit', '-m', 'Feature fixture')
+  await writeFile(join(other, 'two.txt'), 'other worktree changed\n')
+  await deps.mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await ctx.plugin(subprocess.default)
+  class FixtureSandbox extends sandbox.SandboxProvider {
+    async confine(argv) { return { argv: [...argv], enforcement: 'full', denialSignatures: [], runnerFailureRules: [] } }
+  }
+  await ctx.plugin(FixtureSandbox)
+  await ctx.plugin(policy.default, { mode: 'workspace-write', workspaceRoot: root })
+  await ctx.plugin(forge.default)
+  await ctx.plugin(bindings.default)
+  await ctx.plugin(panelModule.default)
+  const part = ctx.sessions.create(sessionModule.SessionId('agent'), { meta: { cwd: root } })
+  const bridgeCtx = { get: name => ctx.get(name), effect: () => {}, connection: { fetch: { register: () => {} } } }
+  const rt = { ctx: bridgeCtx, load: async () => {}, readOnly: () => undefined, agentOf: id => id === part.id ? {} : undefined, resolveAgent: async () => ({ session: part }) }
+  const { endpoint } = installAgentChangeRequests(rt, true)
+  const payload = { sessionId: part.id }
+  await writeFile(join(root, 'one.txt'), 'edited\n')
+  const unstaged = await endpoint('local-diff', { ...payload, scope: 'unstaged' })
+  const file = unstaged.files.find(item => item.path === 'one.txt')
+  assert.ok(file?.digest)
+  await writeFile(join(root, 'one.txt'), 'edited again\n')
+  await assert.rejects(endpoint('local-write', { ...payload, directory: root, write: { kind: 'stage', files: [{ path: file.path, digest: file.digest }] } }), { code: 'forgePanel/local-stale' })
+  assert.equal(git(root, 'diff', '--cached', '--name-only'), '')
+  const fresh = (await endpoint('local-diff', { ...payload, scope: 'unstaged' })).files.find(item => item.path === 'one.txt')
+  await endpoint('local-write', { ...payload, directory: root, write: { kind: 'stage', files: [{ path: fresh.path, digest: fresh.digest }] } })
+  assert.equal(git(root, 'diff', '--cached', '--name-only'), 'one.txt')
+  await endpoint('local-write', { ...payload, directory: root, write: { kind: 'unstage', paths: ['one.txt'] } })
+  assert.equal(git(root, 'diff', '--cached', '--name-only'), '')
+  const bases = await endpoint('local-bases', payload)
+  assert.equal(bases.local.find(item => item.ref === 'refs/heads/feature')?.worktree, other)
+  const listed = await endpoint('local-commits', { ...payload, head: 'refs/heads/feature', base: 'refs/heads/main' })
+  assert.equal(listed.commits.length, 1)
+  const selected = await endpoint('local-diff', { ...payload, scope: { kind: 'branch', head: 'refs/heads/feature', base: 'refs/heads/main', commits: { from: listed.commits[0].sha, to: listed.commits[0].sha } } })
+  assert.equal(selected.files[0].path, 'two.txt')
+  const otherDiff = await endpoint('local-diff', { ...payload, scope: { kind: 'unstaged', head: 'refs/heads/feature' } })
+  assert.equal(otherDiff.worktree, other)
+  assert.equal(otherDiff.files[0].path, 'two.txt')
+  assert.equal(git(root, 'branch', '--show-current'), 'main')
+})

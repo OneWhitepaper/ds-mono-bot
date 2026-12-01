@@ -23,7 +23,24 @@ const frontend = harness === undefined ? undefined
 
 // The browser bundle keeps the public namespace frozen. Newer hosts register its
 // static module manifest through a helper, with the namespace as the second argument.
-function hostExports() {
+async function hostExports() {
+  const registrations = []
+  const previous = globalThis.window
+  try {
+    globalThis.window = { __ModuleLoader__: { load: entry => registrations.push(entry) } }
+    await import('@deepseek-ai/dsh-client-ui-primitives/client')
+    const entry = registrations.find(item => item.id === '@deepseek-ai/dsh-client-ui-primitives' && item.chunk === undefined)
+    if (entry !== undefined) {
+      const source = entry.factory.toString()
+      const names = [...source.matchAll(/\bexports\.([A-Za-z_$][\w$]*)\s*=/g)].map(match => match[1])
+      if (names.length > 100) return new Set(names)
+    }
+  } catch (error) {
+    if (!['ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(error?.code)) throw error
+  } finally {
+    globalThis.window = previous
+  }
+  if (frontend === undefined) return undefined
   for (const file of readdirSync(frontend).filter(name => /^index-.*\.js$/.test(name))) {
     const source = readFileSync(join(frontend, file), 'utf8')
     const binding = /"@deepseek-ai\/dsh-client-ui-primitives":(?:[\w$]+\("@deepseek-ai\/dsh-client-ui-primitives",)?([\w$]+)/.exec(source)?.[1]
@@ -56,8 +73,8 @@ function clientReads() {
   return reads
 }
 
-test('every UI primitive the client reads is one the DSH under test exports, or a listed fallback', { skip: frontend === undefined && 'no DSH web frontend in the harness' }, () => {
-  const exported = hostExports()
+test('every UI primitive the client reads is one the DSH under test exports, or a listed fallback', async () => {
+  const exported = await hostExports()
   assert.ok(exported?.size > 100, 'the primitives namespace was not found in the DSH web bundle')
   const reads = clientReads()
   assert.ok(reads.size > 0)

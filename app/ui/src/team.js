@@ -36,6 +36,7 @@ import {
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
+import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { openFeed } from './api.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 
@@ -94,6 +95,9 @@ export function createTeam() {
   let terminalNonceSeq = 0
   const agentNewInFlight = new Map()
   const pendingAgentSessions = new Map()
+  const agentSideSessions = new Map()
+  const agentSideInFlight = new Map()
+  let sideListSeq = 0
   let classicSeq = 0
   let titleVersion = 0
   const titleVersions = new Map()
@@ -191,7 +195,7 @@ export function createTeam() {
 
   const updateCtrl = createUpdateController({ call, update })
 
-  const isAgentSessionId = id => Boolean(id && (roster.getSnapshot().agentOf?.[id] !== undefined || pendingAgentSessions.has(id)))
+  const isAgentSessionId = id => Boolean(id && (roster.getSnapshot().agentOf?.[id] !== undefined || pendingAgentSessions.has(id) || agentSideSessions.has(id)))
   const latestAgentSession = (agentId) => {
     const agent = roster.getSnapshot().agentsById?.[agentId]
     const ids = [...(agent?.sessions ?? [])]
@@ -199,13 +203,26 @@ export function createTeam() {
     if (ids.length === 0) return undefined
     const list = sessions.getSnapshot().byId
     return [...ids].sort((a, b) => {
-      const diff = (list[b]?.updatedAt ?? 0) - (list[a]?.updatedAt ?? 0)
-      return diff !== 0 ? diff : ids.indexOf(b) - ids.indexOf(a)
+      const diff = activityTime(list[b]?.updatedAt) - activityTime(list[a]?.updatedAt)
+      return diff || ids.indexOf(b) - ids.indexOf(a)
     })[0]
   }
 
   const noteSessionTitle = ({ sessionId, title, seq } = {}) => {
     if (!isAgentSessionId(sessionId) || typeof title !== 'string' || title.trim() === '') return
+    const side = agentSideSessions.get(sessionId)
+    if (side) {
+      if (Number.isInteger(seq) && Number.isInteger(side.titleSeq) && seq <= side.titleSeq) return
+      const next = { ...side, title, ...(Number.isInteger(seq) ? { titleSeq: seq } : {}) }
+      agentSideSessions.set(sessionId, next)
+      ui.set(state => {
+        const tabId = `agent-side:${sessionId}`
+        return { ...state,
+          ...(state.rightPanel?.sideChats?.[tabId] ? { rightPanel: { ...state.rightPanel, sideChats: { ...state.rightPanel.sideChats, [tabId]: next } } } : {}),
+          ...(state.agentSideCatalog ? { agentSideCatalog: { ...state.agentSideCatalog, sessions: state.agentSideCatalog.sessions.map(row => row.id === sessionId ? next : row) } } : {}),
+        }
+      })
+    }
     const previous = sessions.getSnapshot().byId[sessionId]
     const ordered = Number.isInteger(seq) && seq >= 0
     if (ordered && Number.isInteger(previous?.titleSeq) && seq <= previous.titleSeq) return
@@ -236,7 +253,7 @@ export function createTeam() {
             id: item.id,
             title,
             displayTitle: title,
-            updatedAt: Math.max(prev.updatedAt ?? 0, item.updatedAt ?? 0),
+            updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
             running: item.running === true,
             blank: titleChanged ? prev.blank === true : item.blank === true && !title,
             workspaceId: item.workspaceId,
@@ -282,7 +299,7 @@ export function createTeam() {
         const target = indexed.mainBotId ?? indexed.bots?.[0]?.id
         if (target) show(partFor(target))
       }
-      pruneSessions(indexed)
+      pruneSessions({ ...indexed, agentOf: { ...indexed.agentOf, ...Object.fromEntries([...agentSideSessions].map(([id, side]) => [id, side.agentId])) } })
     },
   })
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
@@ -348,7 +365,7 @@ export function createTeam() {
 
   // Unified right sidebar workspace state: coexists with Bot/Group details, browser, side
   // chats, and tasks inside one shared `BotPanel` strip.
-  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
+  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, terminalNonce: 0 }
   const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
   const normalizePreviewPosix = (raw) => {
     if (typeof raw !== 'string' || raw === '') return ''
@@ -435,7 +452,7 @@ export function createTeam() {
   const pruneStaleWorkspace = (prev) => {
     if (!prev) return null
     const normalized = normalizeRightPanel(prev)
-    const keptTabs = normalized.tabs.filter(id => !isPreviewTabId(id) && id !== 'changes')
+    const keptTabs = normalized.tabs.filter(id => !isPreviewTabId(id) && id !== 'changes' && id !== 'trajectory' && !id.startsWith('agent-side:'))
     if (keptTabs.length === 0) return null
     const nextTab = keptTabs.includes(normalized.tab) ? normalized.tab : keptTabs[keptTabs.length - 1]
     const hadPreviews = Object.keys(normalized.previews).length > 0
@@ -462,6 +479,7 @@ export function createTeam() {
       fileFallback: null,
       revealDir: null,
       changes: null,
+      trace: null,
     }
   }
   const openWorkspaceTab = (tabId, updateFn, fallbackSubject = null) => {
@@ -576,6 +594,47 @@ export function createTeam() {
     // The full-pane overlays sit above the conversation, so opening one dismisses them.
     // Switching conversations also clears any preview/diff belonging to the previous workspace.
     isAgentSession: id => isAgentSessionId(id),
+    agentSideOwner: id => agentSideSessions.get(id),
+    refreshAgentSideChats: async (sessionId) => {
+      const owner = agentSideSessions.get(sessionId)
+      const agentId = owner?.agentId ?? roster.getSnapshot().agentOf?.[sessionId]
+      if (!agentId) return []
+      const requestSeq = ++sideListSeq
+      const result = await call('session-side-list', { sessionId })
+      const rootSessionId = result?.rootSessionId ?? owner?.rootSessionId ?? sessionId
+      const rows = (Array.isArray(result?.sessions) ? result.sessions : [])
+        .filter(row => typeof row?.id === 'string' && row.id && row.id !== rootSessionId)
+        .map(row => ({ ...row, agentId, rootSessionId }))
+      for (const row of rows) agentSideSessions.set(row.id, row)
+      if (requestSeq === sideListSeq) ui.set(state => ({ ...state, agentSideCatalog: { rootSessionId, sessions: rows } }))
+      return rows
+    },
+    openAgentSideChat: (sessionId) => {
+      const side = agentSideSessions.get(sessionId)
+      if (!side) return false
+      if (shown.getSnapshot() !== side.rootSessionId) actions.openAgentSession(side.rootSessionId)
+      const tabId = `agent-side:${sessionId}`
+      openWorkspaceTab(tabId, prev => ({ ...prev, sideChats: { ...prev.sideChats, [tabId]: side } }), side.rootSessionId)
+      return true
+    },
+    newAgentSideChat: (sessionId) => {
+      if (roster.getSnapshot().readOnly || !isAgentSessionId(sessionId)) return Promise.resolve(undefined)
+      if (agentSideInFlight.has(sessionId)) return agentSideInFlight.get(sessionId)
+      const task = (async () => {
+        const owner = agentSideSessions.get(sessionId)
+        const agentId = owner?.agentId ?? roster.getSnapshot().agentOf?.[sessionId]
+        const result = await call('session-side-create', { sessionId })
+        if (typeof result?.sessionId !== 'string' || !result.sessionId) throw new Error(t('The side conversation could not be created.'))
+        const side = { id: result.sessionId, title: result.title, createdAt: result.createdAt,
+          parentSessionId: result.parentSessionId ?? sessionId, rootSessionId: result.rootSessionId ?? owner?.rootSessionId ?? sessionId, agentId }
+        agentSideSessions.set(side.id, side)
+        if (shown.getSnapshot() === side.rootSessionId) actions.openAgentSideChat(side.id)
+        void actions.refreshAgentSideChats(sessionId).catch(error => actions.reportError(error, 'side-chat'))
+        return side
+      })().catch(error => { actions.reportError(error, 'side-chat'); return undefined }).finally(() => agentSideInFlight.delete(sessionId))
+      agentSideInFlight.set(sessionId, task)
+      return task
+    },
     setSurface: async (mode) => {
       const nextMode = mode === 'agent' ? 'agent' : 'bot'
       const prevShown = shown.getSnapshot()
@@ -636,6 +695,7 @@ export function createTeam() {
       if (targetTeam) actions.openSession(targetTeam)
     },
     openSession: (id, message) => {
+      if (agentSideSessions.has(id)) { actions.openAgentSideChat(id); return }
       if (isAgentSessionId(id)) {
         actions.openAgentSession(id)
         return
@@ -832,6 +892,10 @@ export function createTeam() {
     },
     stopAgent: (agentId, sessionId) => after(call('stop-agent', sessionId ? { agentId, sessionId } : { agentId })),
     sessionControls: sessionId => call('session-controls', { sessionId }),
+    subagentControls: context => call('session-subagent-controls', context),
+    sendSubagent: (context, text, options = {}) => call('session-subagent-send', { ...context, text, ...options }),
+    selectSubagentModel: (context, ref, reasoningEffort) => call('session-subagent-model', { ...context, ref, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}) }),
+    stopSubagent: context => call('session-subagent-stop', context),
     selectSessionModel: (sessionId, ref, effort) => after(call('session-model', {
       sessionId,
       ...(ref !== undefined ? { ref } : {}),
@@ -849,6 +913,7 @@ export function createTeam() {
       ...(extra?.files?.length ? { files: extra.files } : {}),
     })),
     sessionSkills: sessionId => call('session-skills', { sessionId }),
+    sessionPlugins: () => call('engine-plugins-list'),
     sessionFiles: (sessionId, query = '') => call('session-files', { sessionId, query }),
     answerUserQuestion: (sessionId, requestId, answers) => after(call('session-question-answer', { sessionId, requestId, answers })),
     dismissUserQuestion: (sessionId, requestId) => after(call('session-question-dismiss', { sessionId, requestId })),
@@ -937,6 +1002,15 @@ export function createTeam() {
     hasRightSidebar: () => true,
     canOpenFiles: () => true,
     canOpenTerminal: () => !roster.getSnapshot().readOnly,
+    openSessionTrace: (sessionId, target = {}) => {
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      openWorkspaceTab('trajectory', prev => ({ ...prev, trace: {
+        sessionId,
+        turn: Number.isSafeInteger(target.turn) ? target.turn : null,
+        seq: Number.isSafeInteger(target.seq) ? target.seq : null,
+        nonce: (prev.trace?.nonce ?? 0) + 1,
+      } }), sessionId)
+    },
     openFiles: () => openWorkspaceTab('files'),
     revealFolder: (input) => {
       const raw = typeof input === 'string' ? input : (typeof input?.path === 'string' ? input.path : '')
@@ -1039,6 +1113,7 @@ export function createTeam() {
               previews: nextPreviews,
               collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
               ...(targetId === 'changes' ? { changes: null } : {}),
+              ...(targetId === 'trajectory' ? { trace: null } : {}),
               ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
             }),
           }

@@ -31,7 +31,7 @@ test('every message takes the share of the column that the width setting gives',
 })
 
 test('a Bot bubble keeps room for the toolbar beside it; flat Bot text takes the flat width', () => {
-  assert.match(ruleOf('.bt-msg'), /calc\(100% - 82px\)/)
+  assert.match(ruleOf('.bt-msg'), /calc\(100% - 108px\)/)
   for (const selector of ['body[data-bt-layout=flat] .bt-msg,body[data-bt-layout=flat] .bt-astack[data-lead]>.bt-msg', 'body[data-bt-layout=flat] .bt-think']) {
     assert.match(ruleOf(selector), /max-width:calc\(var\(--bt-flat-w\) \* 100%\)/, selector)
   }

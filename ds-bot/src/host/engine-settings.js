@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { gitMarketIndexSource, isGitMarketIndexSourceAddress } from '@deepseek-ai/dsh-plugin-market-index/source'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
 import { openOsPath } from './workspace-panel.js'
+import { installRuntimeOptions } from './runtime-options.js'
 
 const MAX_OPS = 64
 const MAX_PATH_DEPTH = 16
@@ -241,7 +242,8 @@ function cleanBundle(bundle, extras = {}) {
     installed: Boolean(bundle.installed),
     optional: Boolean(bundle.optional),
     removable: Boolean(bundle.removable),
-    updatable: Boolean(bundle.updatable),
+    updatable: ['registry', 'git'].includes(bundle.update) || Boolean(bundle.updatable),
+    ...(['registry', 'git'].includes(bundle.update) ? { update: bundle.update } : {}),
     ...(typeof bundle.source === 'string' && bundle.source.trim() !== '' ? { source: bundle.source.trim() } : {}),
     ...(bundle.listedByDefault === undefined ? {} : { listedByDefault: Boolean(bundle.listedByDefault) }),
     ...(bundle.readOnlyReason === undefined ? {} : { readOnlyReason: bundle.readOnlyReason }),
@@ -290,6 +292,7 @@ function cleanPresetRow(row) {
 }
 
 export function install(rt) {
+  installRuntimeOptions(rt)
   const { ctx, state } = rt
 
   const writeCheck = () => {
@@ -297,11 +300,38 @@ export function install(rt) {
     if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
   }
 
-  async function passiveSessionMap(signal) {
+  const PASSIVE_LIST_TTL_MS = 3_000
+  let passiveCache
+  let passiveInFlight
+  let passiveEpoch = 0
+  const dropPassiveCache = () => {
+    passiveEpoch += 1
+    passiveCache = undefined
+    passiveInFlight = undefined
+  }
+  const offSaved = rt.onSaved?.(dropPassiveCache)
+  const offReleased = rt.onSessionReleased?.(dropPassiveCache)
+  const offUnarchiving = rt.onSessionUnarchiving?.(dropPassiveCache)
+  const safeEffect = (fn, label) => {
+    try {
+      if (typeof ctx.effect === 'function') ctx.effect(fn, label)
+    } catch { /* test stubs may expose a strict Proxy without `effect` */ }
+  }
+  safeEffect(() => () => {
+    offSaved?.()
+    offReleased?.()
+    offUnarchiving?.()
+    passiveEpoch += 1
+    passiveCache = undefined
+    passiveInFlight = undefined
+  }, 'ds-bot: engine-settings passive session cache')
+
+  async function fetchPassiveSessionMap() {
     const byId = new Map()
+    const timeout = AbortSignal.timeout(15_000)
     if (typeof ctx.sessionController?.list === 'function') {
       try {
-        const listed = await ctx.sessionController.list({}, signal ?? AbortSignal.timeout(15_000))
+        const listed = await ctx.sessionController.list({}, timeout)
         const items = Array.isArray(listed?.items) ? listed.items : (Array.isArray(listed) ? listed : [])
         for (const item of items) {
           const id = item?.sessionId ?? item?.id
@@ -321,7 +351,7 @@ export function install(rt) {
     const persistence = ctx.get?.('sessionPersistence')
     if (typeof persistence?.list === 'function') {
       try {
-        const snaps = await persistence.list({ signal: signal ?? AbortSignal.timeout(15_000) })
+        const snaps = await persistence.list({ signal: AbortSignal.timeout(15_000) })
         for (const snap of snaps ?? []) {
           const id = snap?.header?.id
           if (typeof id !== 'string' || id === '') continue
@@ -337,6 +367,35 @@ export function install(rt) {
       } catch { /* best-effort metadata */ }
     }
     return byId
+  }
+
+  async function passiveSessionMap(signal) {
+    if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })
+    if (passiveCache !== undefined && Date.now() - passiveCache.at < PASSIVE_LIST_TTL_MS) {
+      return passiveCache.byId
+    }
+    if (passiveInFlight === undefined) {
+      const epoch = passiveEpoch
+      const run = fetchPassiveSessionMap().then((byId) => {
+        if (passiveInFlight === run) passiveInFlight = undefined
+        if (passiveEpoch === epoch) passiveCache = { at: Date.now(), byId }
+        return byId
+      }, (error) => {
+        if (passiveInFlight === run) passiveInFlight = undefined
+        throw error
+      })
+      passiveInFlight = run
+    }
+    const pending = passiveInFlight
+    if (!signal) return pending
+    return await new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      signal.addEventListener('abort', onAbort, { once: true })
+      pending.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+        (error) => { signal.removeEventListener('abort', onAbort); reject(error) },
+      )
+    })
   }
 
   function classicWorkspaces() {
@@ -408,7 +467,7 @@ export function install(rt) {
       approvedBuilds = approval.packages
     }
     const result = await installBundle(approvedBuilds)
-    const pendingBuilds = result?.pendingBuilds
+    const pendingBuilds = result?.pendingBuilds ?? result?.result?.pendingBuilds
     if (!pendingBuilds?.length) return result
     if (buildApprovals.size >= 32) buildApprovals.delete(buildApprovals.keys().next().value)
     const buildApproval = randomUUID()
@@ -915,6 +974,9 @@ export function install(rt) {
           return view(presets.current(session))
         })
       }
+      case 'runtime-options':
+      case 'runtime-options-set':
+        return await rt.runtimeOptionsEndpoint(name, body)
       case 'settings-list': {
         const settings = settingsService()
         if (settings === undefined) return { available: false, writable: false, namespaces: [] }
@@ -1054,6 +1116,27 @@ export function install(rt) {
           }
         }
         return { available: true, running, ...(unknown ? { unknown: true } : {}) }
+      }
+      case 'plugins-update': {
+        writeCheck()
+        const pm = pluginManagerService()
+        if (typeof pm?.updateBundle !== 'function' || typeof pm?.listBundles !== 'function') throw refused('Plugin updates are unavailable on this host')
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        const version = typeof body.version === 'string' ? body.version.trim() : ''
+        const installed = (await pm.listBundles()).find(bundle => bundle.name === name)
+        if (installed === undefined || !['registry', 'git'].includes(installed.update)) throw refused('Choose an installed plugin that supports updates')
+        if (!version || version.length > 128) throw invalid('Choose an available plugin version')
+        const spec = typeof body.spec === 'string' ? body.spec.trim() : undefined
+        if (spec !== undefined && (!spec || spec.length > MAX_SPEC_LENGTH)) throw invalid('Choose a valid plugin update source')
+        return await withBuildApproval(body.buildApproval, ['update', name, version, spec], approvedBuilds => rt.withEngineBundleChange(name, true, () => pm.updateBundle(name, version, { ...(spec ? { spec } : {}), ...(approvedBuilds ? { approvedBuilds } : {}) }), signal))
+      }
+      case 'plugins-check-version': {
+        const pm = pluginManagerService()
+        if (typeof pm?.listVersions !== 'function' || typeof pm?.listBundles !== 'function') throw refused('Plugin version checks are unavailable on this host')
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        const installed = (await pm.listBundles()).find(bundle => bundle.name === name)
+        if (installed === undefined || !['registry', 'git'].includes(installed.update)) throw refused('Choose an installed plugin that supports updates')
+        return await pm.listVersions(name, {}, signal)
       }
       case 'plugins-list': {
         const pm = pluginManagerService()
@@ -1350,6 +1433,7 @@ export function install(rt) {
             || rt.pastOwners?.has?.(sessionId) === true
         if (ownedByTeam) throw refused(`Bot and group conversation segments cannot be restored into ${MOMO_AGENT_NAME}`)
         await ctx.workspaceRegistry.unarchiveSession(sessionId)
+        dropPassiveCache()
         let adoptedAgentId = null
         const ownedByAgent = rt.agentOf?.(sessionId) !== undefined
         if (!ownedByAgent && body.adopt !== false) {

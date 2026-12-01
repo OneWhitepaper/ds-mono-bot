@@ -11,6 +11,8 @@ import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { ALL_WORDS } from '../../../ds-bot/src/shared/mentions.js'
 import { PlanModeIcon } from './classic-controls.js'
+import { pluginMentionItems } from './plugin-references.js'
+import { language } from '../../../ds-bot/src/client/i18n.js'
 
 const CLASSIC_COMMAND_FACES = {
   compact: { label: 'Compact conversation', description: 'Summarize earlier messages to free context', icon: LayersIcon },
@@ -153,7 +155,7 @@ export function buildSlashCommands({ roster, sessionId, actions, query = '', age
   if (!roster?.ready || !sessionId) return []
   const room = roster.roomsById?.[sessionId]
   const bot = roster.byId?.[sessionId]
-  const isAgent = !room && !bot && roster.agentOf?.[sessionId] !== undefined
+  const isAgent = !room && !bot && (roster.agentOf?.[sessionId] !== undefined || actions?.isAgentSession?.(sessionId) === true)
   if (!room && !bot && !isAgent) return []
 
   const needle = query.trim().toLowerCase()
@@ -167,6 +169,12 @@ export function buildSlashCommands({ roster, sessionId, actions, query = '', age
     const hasRichCatalog = hostCommands.length > 0 || skills.length > 0 || files.length > 0
 
     const planActive = classicCatalog?.planActive === true
+    if (typeof actions?.newAgentSideChat === 'function' && matchesQuery(needle, '/side', t('Side chat'), t('Fork the latest completed turn into a separate conversation.'))) {
+      items.push({ key: 'cmd:side', kind: 'command', name: '/side', label: t('Side chat'),
+        description: t('Fork the latest completed turn into a separate conversation.'), icon: SideIcon,
+        ...(hasRichCatalog ? { section: t('Commands') } : {}), run: () => actions.newAgentSideChat(sessionId) })
+      seenCmds.add('side')
+    }
     for (const cmd of hostCommands) {
       if (!cmd?.name || seenCmds.has(cmd.name)) continue
       seenCmds.add(cmd.name)
@@ -402,7 +410,7 @@ export function buildSlashCommands({ roster, sessionId, actions, query = '', age
  */
 export function buildComposerMenuItems({ mode, query = '', quoted = false, roster, sessions, sessionId, actions, agentCommands = [], classicCatalog = null, onRunCommand = null }) {
   if (!roster?.ready || !sessionId) return []
-  const isAgent = !roster.byId?.[sessionId] && !roster.roomsById?.[sessionId] && roster.agentOf?.[sessionId] !== undefined
+  const isAgent = !roster.byId?.[sessionId] && !roster.roomsById?.[sessionId] && (roster.agentOf?.[sessionId] !== undefined || actions?.isAgentSession?.(sessionId) === true)
 
   if (mode === 'mention') {
     const files = Array.isArray(classicCatalog?.files) ? classicCatalog.files : []
@@ -423,7 +431,11 @@ export function buildComposerMenuItems({ mode, query = '', quoted = false, roste
         insertText: entry.kind === 'directory' ? formatted : `${formatted} `,
       })
     }
-    if (isAgent) return fileItems
+    const pluginItems = pluginMentionItems(classicCatalog?.plugins, query, language()).map(row => ({
+      ...row, key: `atplugin:${row.packageName}`, kind: 'insert', icon: BlocksIcon, section: t('Installed plugins'),
+      subtitle: [row.packageName, row.version, row.enabled ? t('Enabled') : t('Disabled'), row.location, row.description].filter(Boolean).join(' · '),
+    }))
+    if (isAgent) return [...pluginItems, ...fileItems]
     const rows = mentionRows(roster, sessionId, query) ?? []
     const memberItems = rows.map((row) => {
       // Only emit localized "@Everyone" when `mentionSpans` recognizes the word (e.g. "Everyone", "所有人");
@@ -441,7 +453,7 @@ export function buildComposerMenuItems({ mode, query = '', quoted = false, roste
         insertText: row.bot ? row.text : everyoneText,
       }
     })
-    return [...memberItems, ...fileItems]
+    return [...memberItems, ...pluginItems, ...fileItems]
   }
   if (mode === 'reference') {
     const rows = chatRows(roster, sessions, sessionId)

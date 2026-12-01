@@ -73,7 +73,7 @@ enum NativeOperation {
         case "getCapabilities", "permissionStatus", "requestPermission", "openPermissionSettings", "applicationIcons":
             return try Permissions.dispatch(method, params: params, context: context)
         case "listApps", "findApps", "getApp", "launchApp", "activate":
-            return try context.applications.dispatch(method, params: params, context: context)
+            return try await context.applications.dispatch(method, params: params, context: context)
         case "listWindows", "getState", "listActions", "getActionSchema", "invoke", "performAction", "setValue", "selectText", "show", "screenshot":
             if method == "screenshot" { return try await context.accessibility.capture(params: params, context: context) }
             return try context.accessibility.dispatch(method, params: params, context: context)

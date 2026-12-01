@@ -75,6 +75,20 @@ for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i])
 // Keys whose Simplified Chinese collides with a different Taiwan UI term:
 // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
 const DICT_OVERRIDES = {
+  'Read aloud': '朗讀',
+  'Stop reading': '停止朗讀',
+  'Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.': '在 Bot 或 Agent 模式下，點選已完成回覆旁的揚聲器即可朗讀。語音對話共用此設定。',
+  "Document preview": "文件預覽",
+  "Return to panel": "返回面板",
+  "Expand preview": "展開預覽",
+  "Present": "簡報放映",
+  "Exit fullscreen": "退出全螢幕",
+  "Fullscreen": "全螢幕",
+  "PDF compatibility preview. Use the PDF viewer to select and copy text.": "目前使用 PDF 相容預覽，可在 PDF 檢視器中選取和複製文字。",
+  "Fullscreen is unavailable. The expanded preview remains available.": "暫時無法全螢幕，仍可使用展開預覽。",
+  "Click or Shift-click cells to select a range": "點選儲存格，按住 Shift 點選可選取範圍",
+  "Copy selection": "複製選取範圍",
+  "Spreadsheet selection": "試算表選取範圍",
   Revoke: '撤銷',
 }
 

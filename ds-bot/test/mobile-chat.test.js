@@ -51,7 +51,7 @@ test('the phone breakpoint makes a card full width and its options tappable', ()
 })
 
 test('the desktop widths stay outside the phone breakpoint', () => {
-  assert.ok(SHELL_CSS.includes('.bt-msg{display:flex;flex-direction:column;align-items:flex-start;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px))}'))
+  assert.ok(SHELL_CSS.includes('.bt-msg{display:flex;flex-direction:column;align-items:flex-start;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 108px))}'))
   assert.ok(SHELL_CSS.includes('.bt-bubble{max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px))'))
   assert.ok(CONVERSATION_CSS.includes('.bt-q-inline .bt-q{margin:0;max-width:min(550px,86%);order:0}'))
 })
@@ -61,5 +61,5 @@ test('touch devices reclaim the toolbar gutter without changing the width settin
   const touch = SHELL_CSS.slice(start, SHELL_CSS.indexOf('\n}', start) + 2)
   assert.match(touch, /\.bt-bubble,\.bt-msg\{max-width:calc\(var\(--bt-msg-w\) \* 100%\)\}/)
   assert.match(touch, /\.bt-astack\[data-lead\]>\.bt-msg\{max-width:calc\(var\(--bt-msg-w\) \* \(100% - 30px\) \+ 30px\)\}/)
-  assert.doesNotMatch(touch, /82px/)
+  assert.doesNotMatch(touch, /108px/)
 })

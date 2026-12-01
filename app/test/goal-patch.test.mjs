@@ -10,6 +10,9 @@ import { GOAL_PATCH_NAME, reconcileGoal } from '../src/goal-patch.mjs'
 const upstreamPresets = fileURLToPath(new URL('presets/', import.meta.resolve('@deepseek-ai/dsh-web-app/package.json')))
 const engineDir = fileURLToPath(new URL('../engine/', import.meta.url))
 const rows = file => parseEntryYaml(readFileSync(file, 'utf8')).flatMap(patch => patch.insert ?? [])
+const pluginsOf = entries => entries.flatMap(entry => [entry, ...pluginsOf(
+  Array.isArray(entry.config) ? entry.config : entry.config?.plugins ?? [],
+)])
 
 test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and settings', () => {
   const files = readdirSync(engineDir).filter(name => name.startsWith('preset-') && name.endsWith('.patch.yml'))
@@ -17,6 +20,18 @@ test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and
   for (const file of files) {
     const desktop = rows(join(engineDir, file))
     const upstream = rows(join(upstreamPresets, file.slice('preset-'.length)))
+    // MoMo exposes both options in shared settings, with quiet todo reminders
+    // and explicit subagent interruption available in newly created sessions.
+    for (const entry of pluginsOf(desktop)) {
+      const expected = pluginsOf(upstream).find(row => row.id === entry.id)
+      if (entry.id === 'tool-subagent-control') {
+        assert.equal(entry.config.interrupt, true)
+        expected.config = { ...expected.config, interrupt: true }
+      } else if (entry.id === 'tool-todo') {
+        assert.deepEqual(entry.config.reminder, { enabled: false })
+        expected.config = { ...expected.config, reminder: { enabled: false } }
+      }
+    }
     if (file === 'preset-cordis.patch.yml') {
       const desktopPersona = desktop[0].config.plugins.find(row => row.id === 'persona')
       const upstreamPersona = upstream[0].config.plugins.find(row => row.id === 'persona')

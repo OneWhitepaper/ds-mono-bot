@@ -1345,15 +1345,25 @@ test('Chat DM renders real recorded session, show_view via WidgetCell, legacy re
     await tick()
     assert.equal(pendingCount(), 0)
 
-    // Streaming text marks session-reply live, then clears on commit.
+    // Streaming text marks session-reply live with growing len (no null flash), then clears on commit.
     fetchCtrl.latest().push('frame', { type: 'assistant-stream', frame: { type: 'start', attemptId: 'a9', revision: 1, turn: 5, step: 1, startedAfterSeq: 50 } })
     fetchCtrl.latest().push('frame', { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a9', revision: 2, index: 0, time: 6010, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
     fetchCtrl.latest().push('frame', { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a9', revision: 3, index: 1, time: 6011, chunk: { type: 'text-delta', index: 0, text: 'streaming now' } } })
     await tick()
     await tick()
     inst.render()
-    assert.ok(liveNotes.some(([, key, val]) => key === 'session-reply' && val?.text === true))
-    fetchCtrl.latest().push('frame', { type: 'event', event: { type: 'assistant/message', seq: 51, time: 6020, data: { turn: 5, step: 1, message: { content: [{ type: 'text', text: 'streaming now' }] } } } })
+    const replyNotesBefore = liveNotes.filter(([, key]) => key === 'session-reply').map(([, , val]) => val)
+    assert.deepEqual(plain(replyNotesBefore.at(-1)), { text: true, len: 'streaming now'.length })
+    fetchCtrl.latest().push('frame', { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a9', revision: 4, index: 2, time: 6015, chunk: { type: 'text-delta', index: 0, text: ' and more' } } })
+    await tick()
+    await tick()
+    inst.render()
+    const replyNotesMid = liveNotes.filter(([, key]) => key === 'session-reply').map(([, , val]) => val)
+    assert.deepEqual(plain(replyNotesMid.slice(-2)), [
+      { text: true, len: 'streaming now'.length },
+      { text: true, len: 'streaming now and more'.length },
+    ])
+    fetchCtrl.latest().push('frame', { type: 'event', event: { type: 'assistant/message', seq: 51, time: 6020, data: { turn: 5, step: 1, message: { content: [{ type: 'text', text: 'streaming now and more' }] } } } })
     await tick()
     await tick()
     inst.render()
@@ -1811,6 +1821,64 @@ test('createTeam propagates live api/apiVia on unchanged revision, wires browser
     sandbox.__testCall = async () => ({})
     fetchCtrl.reset()
   }
+})
+
+test('retry and failure Inspect buttons point to their recorded turn and event', () => {
+  const { log } = applyFrame(emptyLog(), {
+    type: 'snapshot', header: { id: 'inspect-session' }, cursor: 3, hasMore: false,
+    records: [
+      { event: { type: 'turn/start', seq: 1, data: { turn: 2 } } },
+      { event: { type: 'llm/retry', seq: 2, data: { turn: 2, retry: 1 } } },
+      { event: { type: 'turn/end', seq: 3, data: { turn: 2, reason: { kind: 'error', error: { code: 'RATE_LIMIT' } } } } },
+    ],
+  })
+  const opened = []
+  const instance = mount(SessionTranscript, { log, sessionId: 'inspect-session', classic: true,
+    roster: { bots: [], rooms: [], byId: {}, roomsById: {} },
+    actions: { openSessionTrace: (...args) => opened.push(args) },
+  })
+  try {
+    const tree = instance.render()
+    assert.ok(textOf(tree).includes('Retry scheduled'))
+    const inspect = all(tree, node => node.type === 'button' && textOf(node) === 'Inspect')
+    assert.equal(inspect.length, 2)
+    for (const button of inspect) button.props.onClick()
+    assert.deepEqual(plain(opened), [['inspect-session', { turn: 2, seq: 2 }], ['inspect-session', { turn: 2, seq: 3 }]])
+  } finally { instance.unmount() }
+})
+
+test('finished Agent replies offer shared system reading and silence it when the transcript unmounts', () => {
+  const utterances = []
+  let cancelled = 0
+  sandbox.window.speechSynthesis = { speak: value => utterances.push(value), cancel() { cancelled += 1 } }
+  sandbox.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+  const { log } = applyFrame(emptyLog(), {
+    type: 'snapshot', header: { id: 'agent-reading', cwd: '/repo' }, cursor: 3, hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'turn/start', seq: 1, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 2, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '**Read this reply**.' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'done' } } } },
+    ],
+  })
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-reading', classic: true,
+    roster: { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: { deepseekServices: { tts: 'system' } } },
+    actions: { synthesizeSpeech() { assert.fail('the system preference must not call a cloud service') } },
+  })
+  try {
+    const tree = instance.render()
+    const reader = all(tree, node => node.props?.['aria-label'] === 'Read aloud')[0]
+    assert.ok(reader)
+    assert.equal(reader.props.className, 'dsb-dsh-act-btn bt-read-aloud')
+    reader.props.onClick()
+    assert.equal(utterances[0].text, 'Read this reply.')
+    assert.equal(all(instance.render(), node => node.props?.['aria-label'] === 'Stop reading').length, 1)
+  } finally {
+    instance.unmount()
+    delete sandbox.window.speechSynthesis
+    delete sandbox.SpeechSynthesisUtterance
+  }
+  assert.ok(cancelled >= 2)
 })
 
 test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft DSH user bubbles, hover actions, and zero iMessage date separators while keeping Bot DM unchanged', async () => {

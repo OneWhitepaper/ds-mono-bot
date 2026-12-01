@@ -612,9 +612,9 @@ export function install(rt) {
     const callerTimeout = args.timeoutMs
     if (callerTimeout !== undefined && (!Number.isFinite(callerTimeout) || callerTimeout <= 0)) return next()
 
-    const def = typeof ctx.tools?.executable === 'function'
+    const def = exec.definition ?? (typeof ctx.tools?.executable === 'function'
       ? ctx.tools.executable(name, exec.agent, exec.toolSet)
-      : ctx.tools?.get?.(name, exec.agent, exec.toolSet)
+      : ctx.tools?.get?.(name, exec.agent, exec.toolSet))
     if (def === undefined) return next()
     if (!hasPromotedFormat(def)) {
       if (!formatWarned.has(name)) {

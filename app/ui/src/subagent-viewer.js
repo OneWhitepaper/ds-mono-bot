@@ -22,7 +22,7 @@ function subagentModeLabel(mode) {
 /**
  * Sticky lineage header shown above the transcript while viewing a subagent child Session.
  */
-export function SubagentLineageBar({ stack, rootLabel, running = false, onBack, onSelectDepth }) {
+export function SubagentLineageBar({ stack, rootLabel, running = false, editable = false, onBack, onSelectDepth }) {
   const active = Array.isArray(stack) && stack.length > 0
   useEffect(() => {
     if (!active || typeof window === 'undefined' || typeof onBack !== 'function') return undefined
@@ -77,7 +77,7 @@ export function SubagentLineageBar({ stack, rootLabel, running = false, onBack, 
       current?.mode && current.mode !== 'unknown'
         ? h('span', { className: 'dsb-tool-pill' }, subagentModeLabel(current.mode))
         : null,
-      h('span', { className: 'dsb-tool-pill' }, t('Read-only'))))
+      h('span', { className: 'dsb-tool-pill' }, t(editable ? 'Interactive' : 'Read-only'))))
 }
 
 /**

@@ -5,6 +5,7 @@ import { CommandPalette } from './palette.js'
 import { GroupSearch } from './group-search.js'
 import { NewChat } from './new-chat.js'
 import { InboxPane } from './inbox.js'
+import { inboxCoversChat } from './inbox-state.js'
 import { ExchangeDialog } from './exchange.js'
 import { VoiceMode } from './voice.js'
 import { SettingsDialog } from './settings-entry.js'
@@ -30,6 +31,8 @@ const useDefaultFrame = () => ({ viewport: typeof window === 'undefined' ? 0 : w
 const useDefaultSidebarPref = () => 'open'
 const useDefaultFalse = () => false
 const useDefaultNull = () => null
+
+export const coversConversation = ui => Boolean(ui.newChat) || inboxCoversChat(ui)
 
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, renderInbox, dsh, actions, workspace }) {
   const roster = useRoster(value => value)
@@ -224,7 +227,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(h(BotPanel, { pane, leaving: shown === null, room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace }), document.body)) : null,
+    }, createPortal(h(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace }), document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
@@ -232,7 +235,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     (dockedInbox ? inbox : inboxVisible) && !ui.newChat ? h(OverlayBoundary, {
       name: 'inbox', reset: 'inbox', active: inboxVisible, notify: inboxVisible,
       onDismiss: () => actions.closeInbox?.(), actions,
-    }, createPortal((dockedInbox ? renderInbox : props => h(InboxPane, props))({ paneLeft: layout.column, viewport: frameSnap.viewport, leaving: inboxLeaving, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
+    }, createPortal((dockedInbox ? renderInbox : props => h(InboxPane, props))({ paneLeft: layout.column, modal: !ui.settings && !settings, viewport: frameSnap.viewport, leaving: inboxLeaving, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
     ui.palette ? h(OverlayBoundary, {
       name: 'palette', reset: paletteToken,
       onDismiss: () => actions.closePalette?.(paletteToken), actions,

@@ -9,6 +9,8 @@ export const CHAT_NODE_SLOT = 'conversation.chat.node'
 export const RIGHT_PANE_TAB_SLOT = 'sidebar.right.pane.tab'
 export const SETTINGS_SECTION_SLOT = 'settings.section'
 export const SETTINGS_GENERAL_ITEM_SLOT = 'settings.general.item'
+export const SETTINGS_GENERAL_GROUP_SLOTS = ['display', 'interaction', 'notifications', 'data', 'updates'].map(group => `settings.general.group.${group}.item`)
+export const SETTINGS_GENERAL_GROUP_SLOT = 'settings.general.group'
 export const SHELL_OVERLAY_SLOT = 'shell.overlay'
 export const SIDEBAR_PANEL_LIST_SLOT = 'sidebar.panellist'
 export const SIDEBAR_ENTRY_SLOT = 'sidebar.entry'
@@ -25,6 +27,8 @@ const HOST_SPECS = [
   [SETTINGS_SECTION_SLOT, ROOT_LIST],
   ['settings.section.icon', Object.freeze({ ...ROOT_LIST, inline: true })],
   [SETTINGS_GENERAL_ITEM_SLOT, ROOT_LIST],
+  ...SETTINGS_GENERAL_GROUP_SLOTS.map(name => [name, ROOT_LIST]),
+  [SETTINGS_GENERAL_GROUP_SLOT, ROOT_LIST],
   ['settings.action', ROOT_LIST],
   [SHELL_OVERLAY_SLOT, ROOT_LIST],
   [SIDEBAR_PANEL_LIST_SLOT, ROOT_LIST],

@@ -1,6 +1,6 @@
 {
   "name": "ds-bot",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "MoMo bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
@@ -75,18 +75,32 @@
     "@deepseek-ai/dsh-sandbox-policy": "*",
     "@deepseek-ai/dsh-scope": "*",
     "@deepseek-ai/dsh-tools": "*",
-    "@deepseek-ai/dsh-tool-executor-native": "*",
-    "@deepseek-ai/dsh-tool-executor-ptc": "*",
+    "@deepseek-ai/dsh-tool-registry-native": "*",
+    "@deepseek-ai/dsh-tool-registry-ptc": "*",
     "@deepseek-ai/dsh-typert-protocol": "*",
     "@deepseek-ai/dsh-web": "*",
-    "@deepseek-ai/schemastery": "*"
+    "@deepseek-ai/schemastery": "*",
+    "@deepseek-ai/dsh-plugin-manager": "*"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-fs-patch": { "optional": true },
-    "@deepseek-ai/dsh-ptc-runtime": { "optional": true },
-    "@deepseek-ai/dsh-tool-executor-native": { "optional": true },
-    "@deepseek-ai/dsh-tool-executor-ptc": { "optional": true },
-    "@deepseek-ai/schemastery": { "optional": true }
+    "@deepseek-ai/dsh-fs-patch": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-ptc-runtime": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-registry-native": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-registry-ptc": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-plugin-manager": {
+      "optional": true
+    }
   },
   "dsh": {
     "client": {
@@ -104,7 +118,7 @@
     "react-dom": "19.3.1"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-plugin-market-index": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-plugin-market-index": "0.2.3-alpha.3",
     "@modelcontextprotocol/client": "2.4.0",
     "deep-view": "0.1.2",
     "imapflow": "2.9.1",

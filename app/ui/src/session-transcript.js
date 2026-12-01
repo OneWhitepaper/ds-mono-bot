@@ -113,7 +113,7 @@ function parseQuestionReply(rawText) {
   return null
 }
 
-function classifyUserMessage(event, { turn, roster, sessionId }) {
+function classifyUserMessage(event, { turn, roster, sessionId, agentCommands = false }) {
   const data = event.data ?? {}
   const source = data.source !== null && typeof data.source === 'object' ? data.source : {}
   const content = Array.isArray(data.content) ? data.content : []
@@ -129,6 +129,7 @@ function classifyUserMessage(event, { turn, roster, sessionId }) {
       time: event.time,
       turn,
       text,
+      mentionRefs: event.botMentions?.lines,
       attachments,
       rest,
       content,
@@ -189,9 +190,7 @@ function classifyUserMessage(event, { turn, roster, sessionId }) {
       text: prompts.join(' · ').slice(0, 80),
     }
   }
-  // System injections (agent-instructions, runtime-context, skill-catalog, time-context,
-  // goal) never render as user bubbles.
-  return null
+  return agentCommands ? { kind: 'context', key: `context:${event.seq}`, seq: event.seq, time: event.time, turn, source, content } : null
 }
 
 function turnEndFailure(reason) {
@@ -588,8 +587,22 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
       continue
     }
 
+    if (item.type === 'llm/retry') {
+      const turn = item.data?.turn ?? currentTurn
+      if (!hidden(turn)) rows.push({ kind: 'model-retry', key: `retry:${item.seq}`, seq: item.seq, time: item.time, turn, retry: item.data?.retry })
+      continue
+    }
+
+    if (item.type === 'system/message' || item.type === 'developer/message') {
+      if (agentCommands) {
+        const message = item.data?.message ?? item.data ?? {}
+        rows.push({ kind: 'context', key: `context:${item.seq}`, seq: item.seq, time: item.time, turn: item.data?.turn ?? currentTurn, source: message.source, content: message.content })
+      }
+      continue
+    }
+
     if (item.type === 'user/message') {
-      const row = classifyUserMessage(item, { turn: item.data?.turn ?? currentTurn, roster, sessionId })
+      const row = classifyUserMessage(item, { turn: item.data?.turn ?? currentTurn, roster, sessionId, agentCommands })
       if (row !== null) rows.push(row)
       continue
     }
@@ -628,6 +641,7 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
           turnHasStart: !Number.isInteger(turn) || startsAtZero || turnStarts.has(turn) || (minSeenTurn !== undefined && minSeenTurn < turn),
           activity,
           texts,
+          mentionRefsByText: item.botMentions?.assistant,
           images,
           streaming: false,
           thinkingLive: false,

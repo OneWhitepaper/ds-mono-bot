@@ -108,6 +108,7 @@ test('a v3 ledger upgrades without losing inboxes and keeps two Bot conversation
   seed.close()
   const raw = new DatabaseSync(path)
   raw.exec(`
+    ALTER TABLE works DROP COLUMN claimed_from_seq;
     DROP INDEX idx_works_bot_foreground;
     CREATE UNIQUE INDEX idx_works_bot_foreground ON works(bot_id)
       WHERE kind = 'foreground' AND status NOT IN ('done', 'failed', 'stopped');
@@ -131,6 +132,53 @@ test('a v3 ledger upgrades without losing inboxes and keeps two Bot conversation
   assert.equal(db.ensureForegroundWork({ botId: 'botA', logicalAddress: address, sessionId: 'ignored' }).work.workId, project.workId)
 })
 
+test('a MoMo v4 ledger adds claim watermarks without losing existing conversations', (t) => {
+  const dir = tempDir('momo-coord-v4-')
+  const path = join(dir, 'coordination.sqlite')
+  const seed = openCoordinationDb({ path })
+  const main = seed.ensureForegroundWork({ botId: 'botA', sessionId: 'main-part' }).work
+  const address = 'conversation:botA:project-a'
+  const project = seed.ensureForegroundWork({ botId: 'botA', logicalAddress: address, sessionId: 'project-part' }).work
+  seed.receiveMessage({ workId: project.workId, kind: 'request', dedupKey: 'existing-request', bodyPreview: 'Saved project input' })
+  seed.close()
+  const raw = new DatabaseSync(path)
+  raw.exec('ALTER TABLE works DROP COLUMN claimed_from_seq; PRAGMA user_version = 4;')
+  raw.close()
+  const db = openCoordinationDb({ path })
+  t.after(() => db.close())
+  assert.equal(db.schemaVersion(), SCHEMA_VERSION)
+  assert.equal(db.getForegroundWork('botA').workId, main.workId)
+  assert.equal(db.getForegroundWork('botA', address).workId, project.workId)
+  assert.deepEqual(db.listInbox(project.workId).map(message => message.bodyPreview), ['Saved project input'])
+  const claim = db.claimReady({ workId: project.workId })
+  assert.equal(claim.work.workId, project.workId)
+  assert.equal(claim.work.claimedFromSeq, 0)
+  assert.equal(claim.claimedInboxSeq, 1)
+})
+
+test('an imported upstream v4 ledger permits independent MoMo conversations', (t) => {
+  const dir = tempDir('momo-coord-import-v4-')
+  const path = join(dir, 'coordination.sqlite')
+  const seed = openCoordinationDb({ path })
+  const main = seed.ensureForegroundWork({ botId: 'botA', sessionId: 'main-part' }).work
+  seed.close()
+  const raw = new DatabaseSync(path)
+  raw.exec(`
+    DROP INDEX idx_works_bot_foreground;
+    CREATE UNIQUE INDEX idx_works_bot_foreground ON works(bot_id)
+      WHERE kind = 'foreground' AND status NOT IN ('done', 'failed', 'stopped');
+    PRAGMA user_version = 4;
+  `)
+  raw.close()
+  const db = openCoordinationDb({ path })
+  t.after(() => db.close())
+  const address = 'conversation:botA:project-a'
+  const project = db.ensureForegroundWork({ botId: 'botA', logicalAddress: address, sessionId: 'project-part' }).work
+  assert.notEqual(project.workId, main.workId)
+  assert.equal(db.getForegroundWork('botA').workId, main.workId)
+  assert.equal(db.getForegroundWork('botA', address).workId, project.workId)
+})
+
 test('legacy migration gives each open conversation its own work and return address', (t) => {
   const { db } = makeDb(t)
   db.importLegacyState({ state: {
@@ -142,9 +190,11 @@ test('legacy migration gives each open conversation its own work and return addr
       b: { id: 'b', sessionId: 'b-main' },
     },
     works: { delegated: { from: 'a', to: 'b', fromPart: 'project-old', toSession: 'b-main', state: 'need_input', goal: 'Review project A' } },
-  } })
+  }, inflight: { turns: { 'project-next': { botId: 'a', turn: 9 } } } })
   const project = db.getForegroundWork('a', 'conversation:a:project-a')
   assert.equal(project.sessionId, 'project-next')
+  assert.deepEqual(project.meta.directTurn, { sessionId: 'project-next', turn: 9 })
+  assert.equal(db.getForegroundWork('a').meta?.directTurn, undefined)
   assert.equal(db.getForegroundWork('a', 'conversation:a:archived'), undefined)
   const call = db.listCalls({ childWorkId: 'handoff:delegated' })[0]
   assert.equal(call.parentWorkId, project.workId)
@@ -436,6 +486,108 @@ test('multi-child fan-out settlement wakes parent exactly once when all required
   assert.equal(db.peekReady({ botId: 'botA' }).length, 1)
   assert.equal(db.listInbox(parent.workId, { unreadOnly: true }).length, 2)
 })
+
+test('settling the same child resolves both required calls from a parent and wakes it once', (t) => {
+  const { db } = makeDb(t)
+  const parent = db.ensureForegroundWork({ botId: 'botA' }).work
+  db.receiveMessage({ workId: parent.workId, kind: 'request' })
+  const parentClaim = db.claimReady({ workId: parent.workId })
+  const child = db.createWork({ botId: 'botB', kind: 'task' }).work
+  const callIds = ['first-call', 'second-call']
+  for (const callId of callIds) {
+    db.createCall({
+      callId,
+      parentWorkId: parent.workId,
+      childWorkId: child.workId,
+      callerBotId: 'botA',
+      calleeBotId: 'botB',
+      initialMessage: { bodyPreview: callId },
+    })
+  }
+  const yielded = db.yieldWork({
+    workId: parent.workId,
+    claimToken: parentClaim.claimToken,
+    expectedRevision: parentClaim.claimedRevision,
+    expectedInboxSeq: parentClaim.claimedInboxSeq,
+    ackThroughSeq: parentClaim.claimedInboxSeq,
+  })
+  assert.equal(yielded.work.status, 'waiting')
+
+  const settled = db.settleWork({ workId: child.workId, outcome: 'done', force: true })
+  assert.deepEqual(
+    db.listWaits({ workId: parent.workId }).map(({ targetId, status }) => [targetId, status]),
+    callIds.map(callId => [callId, 'resolved']),
+  )
+  assert.deepEqual(settled.wokenParents, [parent.workId])
+  assert.deepEqual(settled.satisfiedParents, [parent.workId])
+  const resultClaim = db.claimReady({ workId: parent.workId })
+  assert.deepEqual(resultClaim.unreadMessages.map(({ callId }) => callId), callIds)
+  assert.equal(db.claimReady({ workId: parent.workId }), undefined)
+})
+
+for (const source of ['direct result', 'child settlement', 'startup recovery']) {
+  test(`a dead child's required wait does not block ${source}`, (t) => {
+    const { db, path } = makeDb(t)
+    const parent = db.ensureForegroundWork({ botId: 'botA' }).work
+    db.receiveMessage({ workId: parent.workId, kind: 'request' })
+    const claim = db.claimReady({ workId: parent.workId })
+    const deadChild = db.createWork({ botId: 'botB', kind: 'task' }).work
+    const stale = db.addWait({
+      workId: parent.workId,
+      kind: 'call',
+      targetId: 'old-call',
+      targetWorkId: deadChild.workId,
+    }).wait
+    db.yieldWork({
+      workId: parent.workId,
+      claimToken: claim.claimToken,
+      expectedRevision: claim.claimedRevision,
+      expectedInboxSeq: claim.claimedInboxSeq,
+      ackThroughSeq: claim.claimedInboxSeq,
+    })
+    assert.equal(db.getWork(parent.workId).status, 'waiting')
+
+    if (source === 'direct result') {
+      const raw = new DatabaseSync(path, { enableForeignKeyConstraints: false })
+      try {
+        raw.prepare('DELETE FROM works WHERE work_id = ?').run(deadChild.workId)
+      } finally {
+        raw.close()
+      }
+      db.receiveMessage({ workId: parent.workId, kind: 'result', bodyPreview: 'new result', wake: true })
+    } else {
+      db.settleWork({ workId: deadChild.workId, outcome: 'failed', force: true })
+      if (source === 'child settlement') {
+        const nextChild = db.createWork({ botId: 'botB', kind: 'task' }).work
+        db.createCall({
+          parentWorkId: parent.workId,
+          childWorkId: nextChild.workId,
+          callerBotId: 'botA',
+          calleeBotId: 'botB',
+          initialMessage: { bodyPreview: 'new request' },
+        })
+        const nextClaim = db.claimReady({ workId: nextChild.workId })
+        db.settleWork({
+          workId: nextChild.workId,
+          outcome: 'done',
+          claimToken: nextClaim.claimToken,
+          expectedRevision: nextClaim.claimedRevision,
+          expectedInboxSeq: nextClaim.claimedInboxSeq,
+          summary: 'new result',
+        })
+      } else {
+        db.receiveMessage({ workId: parent.workId, kind: 'result', bodyPreview: 'new result', wake: false })
+        assert.equal(db.getWork(parent.workId).status, 'waiting')
+        db.sweepStarvedWaitingWorks()
+      }
+    }
+
+    const resultClaim = db.claimReady({ workId: parent.workId })
+    assert.deepEqual(resultClaim?.unreadMessages.map(({ bodyPreview }) => bodyPreview), ['new result'])
+    assert.equal(db.listWaits({ workId: parent.workId, status: 'open' }).length, 0)
+    assert.equal(db.listWaits({ workId: parent.workId, status: 'cancelled' })[0]?.waitId, stale.waitId)
+  })
+}
 
 test('wait graph cycle detection (2-node and 3-node call cycles), ask_back while parent waits, and ask cycle escalation', (t) => {
   const { db } = makeDb(t)

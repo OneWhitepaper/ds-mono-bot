@@ -180,6 +180,7 @@ function createHarness(Component, props = {}) {
   const fibers = new Map()
   const render = (nextProps = props) => {
     const effects = []
+    const visited = new Set()
     const expand = (node, path = '0') => {
       if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
       if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}.${i}`))
@@ -188,8 +189,14 @@ function createHarness(Component, props = {}) {
           const instance = new node.type(node.props)
           return expand(instance.render(), `${path}:cls`)
         }
-        const fiber = fibers.get(path) ?? { index: 0, slots: [] }
+        let fiber = fibers.get(path)
+        if (fiber && fiber.type !== node.type) {
+          for (const cell of fiber.slots) cell?.stop?.()
+          fiber = undefined
+        }
+        fiber ??= { type: node.type, index: 0, slots: [] }
         fibers.set(path, fiber)
+        visited.add(path)
         fiber.index = 0
         const prev = current
         current = { fiber, effects }
@@ -201,6 +208,11 @@ function createHarness(Component, props = {}) {
       return { ...node, props: { ...node.props, children } }
     }
     const tree = expand({ type: Component, props: nextProps })
+    for (const [path, fiber] of fibers) {
+      if (visited.has(path)) continue
+      for (const cell of fiber.slots) cell?.stop?.()
+      fibers.delete(path)
+    }
     for (const run of effects) run()
     return tree
   }

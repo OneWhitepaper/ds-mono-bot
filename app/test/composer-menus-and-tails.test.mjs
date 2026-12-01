@@ -24,7 +24,7 @@ const stubs = {
     export const isBotTool = () => false
   `,
   'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
-  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = props => globalThis.__testRenderModelMenu ? ({ type: "model-menu-test", props: { ...props, children: [] } }) : null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -52,6 +52,12 @@ const entryCode = `
   export { ensureLocale, installLocale } from '../ds-bot/src/client/i18n.js'
   export { createLocale } from './ui/src/locale.js'
   export { mentionSpans } from '../ds-bot/src/shared/mentions.js'
+  export { pluginMentionItems } from './ui/src/plugin-references.js'
+  export { tokenizeUserText } from './ui/src/user-text.js'
+  export { contextPresentation } from './ui/src/context-row.js'
+  export { SubagentComposer } from './ui/src/composer-area.js'
+  export { RuntimeOptionsSettings } from './ui/src/runtime-options.js'
+  export { PluginUpdates, checkPluginVersions } from './ui/src/plugin-updates.js'
 `
 
 const { outputFiles } = await build({
@@ -218,6 +224,13 @@ const {
   installLocale,
   createLocale,
   mentionSpans,
+  pluginMentionItems,
+  tokenizeUserText,
+  contextPresentation,
+  SubagentComposer,
+  RuntimeOptionsSettings,
+  PluginUpdates,
+  checkPluginVersions,
 } = mod.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -1252,4 +1265,303 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
     storageMap.clear()
     forgetKeptFiles()
   }
+})
+
+function subagentFixture({ continuable = true, readOnly = false, running = false } = {}) {
+  const calls = []
+  const context = { rootSessionId: 'root', parentSessionId: 'parent', sessionId: 'child' }
+  let current = { provider: 'sample', model: 'base', reasoningEffort: 'low' }
+  const actions = {
+    subagentControls: async own => { calls.push(['controls', plain(own)]); return { available: true, continuable, current, running } },
+    sendSubagent: async (...args) => { calls.push(['send', ...plain(args)]) },
+    stopSubagent: async own => { calls.push(['stop', plain(own)]) },
+    selectSubagentModel: async (own, ref, effort) => {
+      calls.push(['model', plain(own), ref, effort])
+      current = { provider: ref.split('/')[0], model: ref.slice(ref.indexOf('/') + 1), reasoningEffort: effort }
+    },
+    stageImage: async (...args) => { calls.push(['image', args[0], args[1], args[2]]); return { id: 'staged-child-image' } },
+    stageFile: async () => { calls.push(['unexpected-file-stage']); return { id: 'file' } },
+    speech: () => undefined, clearQuote() {}, noteLive() {}, noteSent() {},
+  }
+  const roster = { ready: true, prefs: { enterToSend: true }, bots: [], byId: {}, roomsById: {}, agentOf: { root: 'agent' }, models: [] }
+  const hooks = { useRoster: select => select(roster), useUi: select => select({}), useSessions: select => select({ ids: [], byId: {} }) }
+  const props = { rootSessionId: context.rootSessionId, entry: { sessionId: context.sessionId, parentSessionId: context.parentSessionId }, actions, hooks, readOnly, running }
+  return { calls, context, props }
+}
+
+test('a continuable child composer uses dedicated text, image, model and interrupt actions with exact lineage', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  sandbox.__testRenderModelMenu = true
+  const previousUrl = sandbox.URL
+  sandbox.URL = { createObjectURL: () => 'blob:child-image', revokeObjectURL() {} }
+  const fixture = subagentFixture({ running: true })
+  const inst = mount(SubagentComposer, fixture.props)
+  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  try {
+    assert.equal(input(inst.render()), undefined, 'the child stays locked while its authorization loads')
+    await tick()
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    assert.ok(input(tree))
+    const model = all(tree, node => node.type === 'model-menu-test')[0]
+    assert.equal(model.props.bot.model, 'sample/base')
+    model.props.onPick('other/family/model')
+    await tick()
+    await all(inst.render(), node => node.type === 'model-menu-test')[0].props.onPickEffort('high')
+    assert.deepEqual(fixture.calls.filter(call => call[0] === 'model'), [
+      ['model', fixture.context, 'other/family/model', undefined],
+      ['model', fixture.context, 'other/family/model', 'high'],
+    ])
+    tree = inst.render()
+    input(tree).props.onChange({ target: { value: 'Child follow-up', selectionStart: 15 } })
+    const file = new FakeFile(['image-bytes'], 'cat.png', { type: 'image/png' })
+    all(inst.render(), node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ target: { files: [file], value: '' } })
+    await tick()
+    all(inst.render(), node => node.props?.['aria-label'] === 'Send message')[0].props.onClick()
+    await tick()
+    assert.deepEqual(fixture.calls.find(call => call[0] === 'send'), ['send', fixture.context, 'Child follow-up', { images: ['staged-child-image'] }])
+    assert.deepEqual(fixture.calls.find(call => call[0] === 'image').slice(1), ['image/png', Buffer.from('image-bytes').toString('base64'), 'cat.png'])
+    all(inst.render(), node => node.props?.['aria-label'] === 'Stop generating')[0].props.onClick()
+    await tick()
+    assert.deepEqual(fixture.calls.find(call => call[0] === 'stop'), ['stop', fixture.context])
+  } finally {
+    inst.unmount()
+    sandbox.URL = previousUrl
+    sandbox.__testRenderModelMenu = false
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+})
+
+test('child drafts stay separate from the parent, generic files never stage, and readonly or one-shot children cannot send', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  const fixture = subagentFixture()
+  const inst = mount(SubagentComposer, fixture.props)
+  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: 'Child draft', selectionStart: 11 } })
+    tree = inst.render()
+    const file = new FakeFile(['text'], 'notes.txt', { type: 'text/plain' })
+    all(tree, node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ target: { files: [file], value: '' } })
+    await tick()
+    assert.equal(fixture.calls.some(call => call[0] === 'unexpected-file-stage'), false)
+    all(inst.render(), node => node.props?.['aria-label'] === 'Send message')[0].props.onClick()
+    await tick()
+    assert.equal(fixture.calls.some(call => call[0] === 'send'), false)
+    assert.match(textOf(inst.render()), /Subagent messages currently support images and text/)
+  } finally { inst.unmount() }
+  const draft = JSON.parse(storageMap.get(STORAGE.drafts))
+  assert.equal(draft['agent:child'].text, 'Child draft')
+  assert.equal(draft['agent:root'], undefined)
+  for (const options of [{ continuable: false, running: true }, { readOnly: true, running: true }]) {
+    const locked = subagentFixture(options)
+    const child = mount(SubagentComposer, locked.props)
+    try {
+      child.render()
+      await tick()
+      const tree = child.render()
+      assert.equal(input(tree), undefined)
+      const stop = all(tree, node => node.type === 'button' && textOf(node) === 'Stop generating')[0]
+      assert.equal(Boolean(stop), options.readOnly !== true)
+      if (stop) { stop.props.onClick(); await tick(); assert.ok(locked.calls.some(call => call[0] === 'stop')) }
+    } finally { child.unmount() }
+  }
+  storageMap.clear()
+  forgetKeptFiles()
+})
+
+test('switching child viewers cannot reuse the previous child authorization or accept its late controls response', async () => {
+  const fixture = subagentFixture()
+  let resolveOldRefresh
+  const original = fixture.props.actions.subagentControls
+  let firstControls = 0
+  fixture.props.actions.subagentControls = async context => {
+    if (context.sessionId === 'child') {
+      firstControls += 1
+      if (firstControls > 1) return new Promise(resolve => { resolveOldRefresh = resolve })
+      return original(context)
+    }
+    return { available: true, continuable: false, running: false, current: null }
+  }
+  const inst = mount(SubagentComposer, fixture.props)
+  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  try {
+    inst.render()
+    await tick()
+    assert.ok(input(inst.render()))
+    await tick()
+    assert.equal(typeof resolveOldRefresh, 'function')
+    const next = { ...fixture.props, entry: { ...fixture.props.entry, sessionId: 'one-shot-child' } }
+    assert.equal(input(inst.render(next)), undefined, 'the old child capability never enables the next composer')
+    await tick()
+    assert.equal(input(inst.render(next)), undefined)
+    resolveOldRefresh({ available: true, continuable: true, running: false, current: null })
+    await tick()
+    assert.equal(input(inst.render(next)), undefined, 'a late previous-child refresh cannot change the selected child capability')
+  } finally { inst.unmount() }
+})
+
+test('installed plugin mentions use the public canonical grammar and preserve labels, package identity and secret masking', () => {
+  const bundles = [
+    { name: '@sample/helper', installed: true, enabled: false, version: '1.2.3', sourcePath: '/plugins/helper', meta: { title: { en: 'Helper [one]', zh: '助手' }, description: 'Useful actions' } },
+    { name: '@sample/uninstalled', installed: false },
+    { name: 'invalid package', installed: true },
+  ]
+  const rows = pluginMentionItems(bundles, 'helper', 'en')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].packageName, '@sample/helper')
+  assert.equal(rows[0].version, '1.2.3')
+  const segments = tokenizeUserText(rows[0].insertText)
+  assert.equal(segments[0].kind, 'plugin')
+  assert.equal(segments[0].label, 'Helper [one]')
+  assert.equal(segments[0].packageName, '@sample/helper')
+  assert.equal(pluginMentionItems(bundles, '', 'zh')[0].title, '助手')
+  assert.equal(tokenizeUserText('@[bad](dsh-plugin:invalid package)').some(segment => segment.kind === 'plugin'), false)
+  const secret = 'sk-' + 'test1234'.repeat(5)
+  const hidden = tokenizeUserText(`@[${secret}](dsh-plugin:@sample/helper)`)
+  assert.equal(hidden.some(segment => segment.kind === 'secret'), true)
+  assert.equal(hidden.some(segment => segment.kind === 'plugin'), false)
+  const menu = buildComposerMenuItems({ mode: 'mention', roster: { ready: true, byId: {}, roomsById: {}, agentOf: { a: 'agent' } }, sessionId: 'a', classicCatalog: { plugins: bundles } })
+  assert.match(menu[0].subtitle, /1\.2\.3.*Disabled.*\/plugins\/helper/)
+})
+
+test('Agent context rows retain all public forms and unknown producers without exposing source credentials', () => {
+  for (const form of ['instructions', 'catalog', 'snapshot', 'notice', 'relay', 'recall']) {
+    const source = { kind: 'test-producer', form, apiKey: 'private-value', token: 'also-private', summary: 'A notice', sections: [{ name: 'cwd', text: '/workspace' }] }
+    const view = contextPresentation(source, [{ type: 'text', text: 'Context body' }])
+    assert.equal(view.form, form)
+    assert.equal(JSON.stringify(view).includes('private-value'), false)
+    assert.equal(view.text, 'Context body')
+  }
+  assert.equal(contextPresentation({ kind: 'future', form: 'future' }, [{ type: 'text', text: 'Opaque body' }]).form, 'opaque')
+  assert.equal(contextPresentation({ form: 'snapshot', sections: [null, {}] }, []).sections.length, 0)
+  const records = [
+    { type: 'event', event: { seq: 1, time: 1, type: 'system/message', data: { message: { source: { kind: 'system-prompt', sections: [] }, content: [{ type: 'text', text: 'System text' }] } } } },
+    { type: 'event', event: { seq: 2, time: 2, type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot', sections: [] }, content: [{ type: 'text', text: 'Runtime state' }] } } },
+  ]
+  const log = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'agent' }, cursor: 2, hasMore: false, records }).log
+  assert.equal(buildSessionRows(log, { sessionId: 'agent' }).some(row => row.kind === 'context'), false)
+  const agentRows = buildSessionRows(log, { sessionId: 'agent', agentCommands: true })
+  assert.equal(agentRows.filter(row => row.kind === 'context').length, 2)
+  assert.equal(agentRows.some(row => row.kind === 'user'), false)
+})
+
+test('Agent side conversations create once, keep the main selection and reopen without creating another fork', async () => {
+  const savedCall = sandbox.__testCall
+  const requests = []
+  const side = { id: 'side-one', title: 'Side question', parentSessionId: 'agent-main', rootSessionId: 'agent-main' }
+  sandbox.__testCall = async (endpoint, body) => {
+    requests.push([endpoint, body])
+    if (endpoint === 'state') return { bots: [], rooms: [], agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['agent-main'] }], prefs: {} }
+    if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 'agent-main', title: 'Main', blank: false }] }
+    if (endpoint === 'session-side-create') return { ...side, sessionId: side.id }
+    if (endpoint === 'session-side-list') return { rootSessionId: 'agent-main', sessions: [side] }
+    return {}
+  }
+  try {
+    const team = createTeam()
+    await team.actions.setPrefs({})
+    team.actions.openAgentSession('agent-main')
+    const first = team.actions.newAgentSideChat('agent-main')
+    const repeated = team.actions.newAgentSideChat('agent-main')
+    assert.equal(first, repeated)
+    await first
+    await tick()
+    assert.equal(team.snapshots.shown(), 'agent-main')
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-side:side-one')
+    assert.equal(team.actions.agentSideOwner('side-one').agentId, 'a1')
+    team.actions.closeWorkspaceTab('agent-side:side-one')
+    assert.equal(team.actions.openAgentSideChat('side-one'), true)
+    assert.equal(requests.filter(([endpoint]) => endpoint === 'session-side-create').length, 1)
+    assert.equal(requests.some(([endpoint]) => /archive|remove/.test(endpoint)), false)
+    assert.deepEqual(Array.from(team.snapshots.roster().agentsById.a1.sessions), ['agent-main'])
+  } finally { sandbox.__testCall = savedCall }
+})
+
+test('preset runtime options stage bounded todo changes and require explicit revision-checked Save', async () => {
+  const savedCall = sandbox.__testCall
+  const calls = []
+  let data = { available: true, writable: true, items: [
+    { id: 'standard-todo', scope: 'standard', moduleName: '@deepseek-ai/dsh-tool-todo', revision: 'r1', values: { reminder: { enabled: false, intervalSteps: 64, maxReminderChars: 16384 } } },
+    { id: 'standard-control', scope: 'standard', moduleName: '@deepseek-ai/dsh-tool-subagent-control', revision: 'r1', values: { interrupt: true } },
+  ] }
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'engine-runtime-options') return data
+    assert.equal(endpoint, 'engine-runtime-options-set')
+    calls.push(body)
+    data = { ...data, items: data.items.map(item => item.id === body.id ? { ...item, values: body.values, revision: 'r2' } : item) }
+    return data
+  }
+  const inst = mount(RuntimeOptionsSettings, { agent: true })
+  try {
+    inst.render(); await tick()
+    let tree = inst.render()
+    const switches = all(tree, node => node.props?.role === 'switch')
+    assert.equal(switches.length, 2)
+    assert.equal(switches[0].props['aria-checked'], false)
+    switches[0].props.onClick()
+    assert.equal(calls.length, 0)
+    tree = inst.render()
+    const interval = all(tree, node => node.props?.['aria-label'] === 'Reminder interval (completed steps)')[0]
+    interval.props.onChange({ target: { value: '0' } })
+    tree = inst.render()
+    assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save')[0].props.disabled, true)
+    all(tree, node => node.props?.['aria-label'] === 'Reminder interval (completed steps)')[0].props.onChange({ target: { value: '32' } })
+    tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Save')[0].props.onClick()
+    await tick()
+    assert.deepEqual(plain(calls), [{ id: 'standard-todo', expectedRevision: 'r1', values: { reminder: { enabled: true, intervalSteps: 32, maxReminderChars: 16384 } } }])
+    tree = inst.render({ agent: true, readOnly: true })
+    assert.equal(all(tree, node => node.props?.role === 'switch').every(node => node.props.disabled), true)
+  } finally { inst.unmount(); sandbox.__testCall = savedCall }
+})
+
+test('plugin refresh counts real version checks including failures and never updates packages automatically', async () => {
+  const seen = []
+  const progress = []
+  const bundles = [{ name: 'one', installed: true, update: 'registry' }, { name: 'two', installed: true, update: 'registry' }, { name: 'git', installed: true, update: 'git' }, { name: 'absent', installed: false, update: 'registry' }]
+  const result = await checkPluginVersions(bundles, async (endpoint, body) => {
+    seen.push([endpoint, body.name])
+    if (body.name === 'two') throw new Error('Network unavailable')
+    return { status: 'listed', versions: [] }
+  }, value => progress.push(plain(value)))
+  assert.deepEqual(seen, [['engine-plugins-check-version', 'one'], ['engine-plugins-check-version', 'two']])
+  assert.deepEqual(progress, [{ checked: 0, total: 2 }, { checked: 1, total: 2 }, { checked: 2, total: 2 }])
+  assert.equal(result[1].error, 'Network unavailable')
+})
+
+test('plugin update requires review and a server-issued build approval before retrying scripts', async () => {
+  const savedCall = sandbox.__testCall
+  const requests = []
+  sandbox.__testCall = async (endpoint, body) => {
+    requests.push([endpoint, body])
+    if (endpoint === 'engine-plugins-check-version') return { status: 'listed', versions: [{ version: '2.0.0', bundle: true, tags: [], prerelease: false }] }
+    assert.equal(endpoint, 'engine-plugins-update')
+    if (!body.buildApproval) return { result: { application: 'failed', pendingBuilds: ['native-addon'] }, buildApproval: 'receipt' }
+    return { result: { application: 'applied' } }
+  }
+  let updated = 0
+  const inst = mount(PluginUpdates, { bundles: [{ name: 'one', installed: true, update: 'registry' }], onUpdated: () => { updated += 1 } })
+  try {
+    let tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Check plugin updates')[0].props.onClick()
+    await tick(); tree = inst.render()
+    assert.equal(requests.some(([endpoint]) => endpoint === 'engine-plugins-update'), false)
+    all(tree, node => node.type === 'button' && textOf(node) === 'Review update')[0].props.onClick()
+    tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Confirm update')[0].props.onClick()
+    await tick(); tree = inst.render()
+    assert.match(textOf(tree), /native-addon/)
+    all(tree, node => node.type === 'button' && textOf(node) === 'Allow scripts and update')[0].props.onClick()
+    await tick()
+    assert.equal(updated, 1)
+    assert.equal(requests.filter(([endpoint]) => endpoint === 'engine-plugins-update').length, 2)
+    assert.deepEqual(plain(requests.at(-1)[1]), { name: 'one', version: '2.0.0', buildApproval: 'receipt' })
+  } finally { inst.unmount(); sandbox.__testCall = savedCall }
 })

@@ -4,7 +4,7 @@
 
 English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
-![version](https://img.shields.io/badge/version-v0.4.2-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.2-7162ed) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
+![version](https://img.shields.io/badge/version-v0.4.3-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.3-7162ed) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
 MoMo bot is an independently branded distribution of the open-source DS Bot project, built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), available as a standalone desktop app or as a DSH plugin. It turns DSH into a team of long-lived bots that you create, talk to and work with.
 
@@ -16,13 +16,13 @@ MoMo bot is an independently branded distribution of the open-source DS Bot proj
 
 **Desktop app (Windows, macOS, Linux)**
 
-The desktop app bundles the DSH `0.2.3-alpha.2` prerelease, so you do not need to install DSH first. Download the package for your system from [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest), open it, and configure a model in Settings (it can also copy your existing bot team from DSH).
+The desktop app bundles the DSH `0.2.3-alpha.3` prerelease, so you do not need to install DSH first. Download the package for your system from [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest), open it, and configure a model in Settings (it can also copy your existing bot team from DSH).
 
 If your OS warns about an unsigned app: on Windows select **More info** → **Run anyway**; on macOS open **System Settings** → **Privacy & Security** and select **Open Anyway**.
 
 **As a plugin in DSH**
 
-This checkout targets the DSH `0.2.3-alpha.2` prerelease. First install it and configure at least one model in it. MoMo bot uses the models from DSH.
+This checkout targets the DSH `0.2.3-alpha.3` prerelease. First install it and configure at least one model in it. MoMo bot uses the models from DSH.
 
 - **DSH Desktop**: Build the plugin archive from this checkout and add that local archive in **Plugins → Add plugin**. The npm package named `ds-bot` belongs to the upstream product and is not the MoMo distribution.
 - **DSH Web** (needs Node.js `24.22.3` or newer 24.x, or `26.13.1` or later, and pnpm):
@@ -34,8 +34,8 @@ npm ci --prefix link
 npm ci --prefix ds-bot
 npm run build --prefix ds-bot
 plugin_archive="$(cd ds-bot && npm pack --silent)"
-npx @deepseek-ai/dsh@0.2.3-alpha.2 plugin --profile web add "./ds-bot/$plugin_archive"
-npx @deepseek-ai/dsh@0.2.3-alpha.2 web
+npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add "./ds-bot/$plugin_archive"
+npx @deepseek-ai/dsh@0.2.3-alpha.3 web
 ```
 
 **Docker (NAS, Linux server)**
@@ -44,7 +44,7 @@ See [`docker/README.md`](docker/README.md).
 
 **Optional code-mode executor (experimental)**
 
-An opt-in code executor is available as `ds-bot/code-mode` (DSH **0.2.2-rc.1 or newer**; off by default so older hosts and default Bots are unaffected). Enable `config.codeMode.enabled: true` on the active profile's `bot` (`ds-bot`) row, restart the engine, and optionally enable `tool-fs`'s `applyPatch: true` in the agent preset for multi-file patches. See [code-mode setup and limits](docs/plans/2026-11-18-code-mode.md).
+An opt-in code executor is available as `ds-bot/code-mode` for the pinned DSH **0.2.3-alpha.3** runtime (off by default). Enable `config.codeMode.enabled: true` on the active profile's `bot` (`ds-bot`) row, restart the engine, and optionally enable `tool-fs`'s `applyPatch: true` in the agent preset for multi-file patches. See [code-mode setup and limits](docs/plans/2026-11-18-code-mode.md).
 
 ## Setup
 
@@ -86,7 +86,9 @@ Each bot can have its own working folder and permission preset — just tell the
 
 ### MoMo agent
 
-In the desktop app, open **Settings → General → Mode → MoMo agent mode** to work in separate sessions. Select **New session** to start one, or **Back to MoMo bot** to return to the team. MoMo agent runs on DeepSeek Harness and groups sessions by workspace. In its sidebar, **Plugins** opens Engine settings and experimental features, **Automations** manages scheduled instructions and delivery history, and **More** opens plugin discovery or a Creator session. Agent chat supports `/goal` and `/plan`, session permissions, and local dictation after voice setup.
+In the desktop app, open **Settings → General → Mode → MoMo agent mode** to work in separate sessions. Select **New session** to start one, or **Back to MoMo bot** to return to the team. MoMo agent runs on DeepSeek Harness and groups sessions by workspace. The sidebar provides **Scheduled tasks** and **Add project workspace**; plugins, engine configuration and **Skills & MCP** use the shared Settings pages in both modes. Agent chat supports `/goal`, `/plan`, a persistent `/side` session in the right panel, session permissions, and dictation after voice setup. Subagent chats support follow-ups, images, model/thinking selection and stopping where the child session permits them.
+
+Finished replies in both desktop modes have **Read aloud** controls. **Trajectory** and error **Inspect** open a read-only event panel without changing the current chat or draft. The Git panel supports stage/unstage and branch, commit-range and linked-worktree comparisons. Office uses MoMo's themed document preview with fullscreen and spreadsheet selection/copy. Native GPU Office, experimental Timeline and LiveShare frontends require services from DSH's own desktop/Web shell and are not fully mounted in MoMo; see the [upgrade coverage and availability record](docs/plans/2026-12-01-upstream-compatibility.md).
 
 ### Main bot
 

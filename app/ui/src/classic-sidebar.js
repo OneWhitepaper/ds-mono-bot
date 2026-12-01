@@ -8,6 +8,7 @@ import { ArchiveIcon, BlocksIcon, ClockIcon, DotsIcon, FolderIcon, PencilIcon, P
 import { SPRING_POP } from '../../../ds-bot/src/client/motion.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
+import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 
 const heroMotion = { '--dsb-brand-motion-ms': `${SPRING_POP.duration}ms`, '--dsb-brand-motion-curve': SPRING_POP.easing }
 const sessionLabel = session => (!session.blank && session.title && session.title.trim() !== '' ? session.title : t('New session'))
@@ -139,7 +140,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
       order,
       blank,
       title: blank ? '' : (row?.displayTitle || row?.title || ''),
-      at: row?.updatedAt ?? 0,
+      at: activityTime(row?.updatedAt),
       running: row?.running === true,
       active: !page && (row?.retainedBy?.mainView ?? 0) > 0,
       workspaceId: row?.workspaceId || '',

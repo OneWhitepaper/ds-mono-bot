@@ -62,6 +62,29 @@ test('whitespace variants stay separate bubbles', () => {
   assert.deepEqual(bubbles.map(bubble => bubble.props.index), [0, 1, 2])
 })
 
+test('finished Bot bubbles offer the shared reader with the saved voice and full-message loader', () => {
+  const find = (node, name) => {
+    if (!node || typeof node !== 'object') return undefined
+    if (node.type?.name === name) return node
+    for (const child of node.children ?? []) { const found = find(child, name); if (found) return found }
+    return undefined
+  }
+  const prefs = { deepseekServices: { tts: 'deepseek', voice: 'tide' } }
+  const whole = { length: 100, load: async () => ({ text: 'Full reply.', whole: true }) }
+  const renderTools = streaming => {
+    const stack = Bubbles({ texts: ['Preview'], roster: { ...roster, prefs }, selfId: 'b', actions: {}, sessionId: 'b', whole, streaming })
+    const bubble = find(stack, 'Bubble')
+    const tools = find(bubble.type(bubble.props), 'MessageTools')
+    return tools ? tools.type(tools.props) : null
+  }
+  const reader = find(renderTools(false), 'ReadAloudButton')
+  assert.ok(reader)
+  assert.equal(reader.props.prefs, prefs)
+  assert.equal(reader.props.load, whole.load)
+  assert.equal(reader.props.sessionId, 'b')
+  assert.equal(find(renderTools(true), 'ReadAloudButton'), undefined)
+})
+
 test('a Bot\'s messages in a row are one block', () => {
   const items = [
     { kind: 'user', text: 'hi', time: MINUTE },

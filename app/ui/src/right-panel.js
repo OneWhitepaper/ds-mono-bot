@@ -6,11 +6,12 @@ import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, FileIcon, FolderIcon, SearchIcon, SideIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { ChangesReview } from './changes-review.js'
 import { FilePreview } from './file-preview.js'
+import { SessionTrace } from './session-trace.js'
 import { defaultSlots, RIGHT_PANE_TAB_SLOT, SlotErrorBoundary, useSlotEntries } from './slots.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 const WorkspaceTerminal = createRetryableLazy(
@@ -24,6 +25,7 @@ const RefreshIcon = () => h('svg', {
 }, h('path', { d: 'M15.5 10a5.5 5.5 0 1 1-1.6-3.9' }), h('path', { d: 'M15.5 3.5v3.5H12' }))
 
 const AgentChangeRequestsPanel = lazy(() => import('./agent-change-requests.js').then(mod => ({ default: mod.AgentChangeRequestsPanel })))
+const AgentSideChat = lazy(() => import('./chat.js').then(mod => ({ default: mod.Chat })))
 const OpenExternalIcon = () => h('svg', {
   width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
@@ -156,6 +158,13 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
     } else if (id === 'terminal') {
       seen.add(id)
       tabs.push({ id: 'terminal', label: t('Terminal'), icon: TerminalIcon, closable: true })
+    } else if (id === 'trajectory' && panel?.trace?.sessionId) {
+      seen.add(id)
+      tabs.push({ id, label: t('Trajectory'), icon: SearchIcon, closable: true })
+    } else if (id.startsWith('agent-side:') && panel?.sideChats?.[id]?.id) {
+      const side = panel.sideChats[id]
+      seen.add(id)
+      tabs.push({ id, label: side.title || t('Side chat'), title: side.title || t('Side chat'), icon: SideIcon, closable: true })
     } else if (pluginById.has(id)) {
       seen.add(id)
       const plugin = pluginById.get(id)
@@ -253,7 +262,8 @@ function TreeBranch({
       },
       h('span', { className: 'dsb-ft-chev', 'data-open': isOpen || undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
       h('span', { className: 'dsb-ft-ico', 'aria-hidden': true }, h(FolderIcon)),
-      h('span', { className: 'dsb-ft-name', title: path }, entry.name),
+      h('span', { className: 'dsb-ft-name', title: entry.linked ? `${path} · ${t('Linked folder')}` : path }, entry.name),
+      entry.linked ? h('span', { className: 'dsb-ft-meta', title: t('Linked folder') }, '↗') : null,
       loadingDirs.has(path) ? h('span', { className: 'dsb-ft-meta' }, '…') : null))
       if (isOpen && childRows.length > 0) rows.push(...childRows)
       if (isOpen && truncatedDirs?.has(path)) {
@@ -1474,6 +1484,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const hasChanges = openSet.has('changes') && Boolean(changes)
   const hasTerminal = openSet.has('terminal')
   const hasForge = openSet.has('forge')
+  const hasTrace = openSet.has('trajectory') && Boolean(panel?.trace?.sessionId)
 
   const pluginTabs = useMemo(() => resolvePluginTabs(pluginEntries), [pluginEntries])
   const pluginById = useMemo(() => new Map(pluginTabs.map(tab => [tab.id, tab])), [pluginTabs])
@@ -1483,6 +1494,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     ? (hasFiles ? 'files' : openIds.find(id => !isPreviewTabId(id) || previewEntries.some(e => e.id === id)) ?? null)
     : rawTab
   const activePlugin = pluginById.get(activeTab) ?? null
+  const activeSide = activeTab?.startsWith('agent-side:') ? panel?.sideChats?.[activeTab] : null
   const selectedFilePath = activePreview?.path ?? panel?.file ?? null
 
   const openWorkspaceFile = useCallback((path) => {
@@ -1759,6 +1771,13 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   if (!panel && mountedPlugins.length === 0) return null
 
   return h('div', { className: 'dsb-ws-body' },
+    hasTrace ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'trajectory' },
+      h(SessionTrace, { sessionId: panel.trace.sessionId, target: panel.trace, feed, readOnly, visible: visible && activeTab === 'trajectory' })) : null,
+    activeSide && visible ? h('div', { className: 'dsb-ws-pane dsb-side-conversation', 'data-agent-side-session': activeSide.id },
+      h('div', { className: 'bt-note dsb-side-conversation-note' }, t('Side conversation'), ' · ', t('The source conversation stays unchanged.'),
+        !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void actions.newAgentSideChat?.(activeSide.id) } }, t('New side conversation')) : null),
+      h(Suspense, { fallback: h('div', { role: 'status' }, t('Loading…')) },
+        h(AgentSideChat, { key: activeSide.id, sessionId: activeSide.id, team, registry, classic: true, agentIdOverride: activeSide.agentId }))) : null,
     hasFiles
       ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'files' },
         h(FileTree, {

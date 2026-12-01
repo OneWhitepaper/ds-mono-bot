@@ -4,7 +4,7 @@
 
 [English](README.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
 
-![版本](https://img.shields.io/badge/版本-v0.4.2-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.2-7162ed) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
+![版本](https://img.shields.io/badge/版本-v0.4.3-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.3-7162ed) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
 
 MoMo bot 是在 DS Bot 开源代码基础上定制的独立品牌发行版，基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
 
@@ -17,13 +17,13 @@ MoMo bot 是在 DS Bot 开源代码基础上定制的独立品牌发行版，基
 
 **桌面应用（Windows、macOS、Linux）**
 
-桌面应用自带 DSH `0.2.3-alpha.2` 预发布版，不需要先装 DSH。直接在 [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
+桌面应用自带 DSH `0.2.3-alpha.3` 预发布版，不需要先装 DSH。直接在 [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
 
 如果安装或打开时提示未签名拦截：Windows 点 **更多信息** → **仍要运行**；macOS 在 **系统设置** → **隐私与安全性** 里点 **仍要打开**。
 
 **作为 DSH 插件**
 
-当前代码面向 DSH `0.2.3-alpha.2` 预发布版。先装好该版本，并在 DSH 里配好至少一个模型。MoMo bot 直接使用 DSH 里的模型。
+当前代码面向 DSH `0.2.3-alpha.3` 预发布版。先装好该版本，并在 DSH 里配好至少一个模型。MoMo bot 直接使用 DSH 里的模型。
 
 - **DSH Desktop**：从本仓库源码构建插件包，在侧栏 **插件 → 添加插件** 中安装该本地归档。npm 上的 `ds-bot` 属于上游产品，不是 MoMo 发行版。
 - **DSH Web**（需要 Node.js `24.22.3` 及以上的 24.x，或 `26.13.1` 及以上版本，以及 pnpm）：
@@ -35,8 +35,8 @@ npm ci --prefix link
 npm ci --prefix ds-bot
 npm run build --prefix ds-bot
 plugin_archive="$(cd ds-bot && npm pack --silent)"
-npx @deepseek-ai/dsh@0.2.3-alpha.2 plugin --profile web add "./ds-bot/$plugin_archive"
-npx @deepseek-ai/dsh@0.2.3-alpha.2 web
+npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add "./ds-bot/$plugin_archive"
+npx @deepseek-ai/dsh@0.2.3-alpha.3 web
 ```
 
 **Docker（NAS、Linux 服务器）**
@@ -45,7 +45,7 @@ npx @deepseek-ai/dsh@0.2.3-alpha.2 web
 
 **可选代码执行器（实验性）**
 
-可选代码执行器通过 `ds-bot/code-mode` 提供（要求 DSH **0.2.2-rc.1 或更新版本**，默认关闭，不影响旧版宿主和默认 Bot）。在当前 profile 的 `bot`（`ds-bot`）行中设置 `config.codeMode.enabled: true` 并重启 engine，多文件补丁可同时在 agent 预设中开启 `tool-fs` 的 `applyPatch: true`。参见[配置和限制](docs/plans/2026-11-18-code-mode.md)。
+可选代码执行器通过 `ds-bot/code-mode` 提供，适配本发行版固定的 DSH **0.2.3-alpha.3** 运行时，默认关闭。在当前 profile 的 `bot`（`ds-bot`）行中设置 `config.codeMode.enabled: true` 并重启 engine，多文件补丁可同时在 agent 预设中开启 `tool-fs` 的 `applyPatch: true`。参见[配置和限制](docs/plans/2026-11-18-code-mode.md)。
 
 ## 配置
 
@@ -87,7 +87,9 @@ npx @deepseek-ai/dsh@0.2.3-alpha.2 web
 
 ### MoMo agent
 
-在桌面应用的**设置 → 通用 → 模式 → MoMo agent 模式**中切换过去，即可使用独立会话。点**新会话**可以另开一段对话，点**返回 MoMo bot**可以回到原团队。MoMo agent 由 DeepSeek Harness 驱动，会话按工作区分组。侧栏的 **插件** 管理引擎配置和实验功能，**自动化任务** 管理定时指令及投递历史，**更多** 可浏览插件或新建创造模式会话。Agent 会话支持 `/goal`、`/plan`、会话权限和完成语音设置后的本机听写。
+在桌面应用的**设置 → 通用 → 模式 → MoMo agent 模式**中切换过去，即可使用独立会话。点**新会话**可以另开一段对话，点**返回 MoMo bot**可以回到原团队。MoMo agent 由 DeepSeek Harness 驱动，会话按工作区分组。侧栏提供**定时任务**和**添加项目工作区**，插件、引擎配置和**技能与 MCP**统一放在两种模式共用的设置页面。Agent 会话支持 `/goal`、`/plan`、右侧面板中的持久 `/side` 会话、会话权限和完成语音设置后的听写。允许继续输入的子代理会话支持追问、图片、模型与思考强度选择和停止操作。
+
+桌面端两种模式的已完成回复都提供**朗读**按钮。**会话轨迹**及错误的**检查**入口打开只读事件面板，保留当前聊天和草稿。Git 面板支持暂存、取消暂存，以及分支、提交区间和关联工作树比较。Office 使用跟随 MoMo 主题的文档预览，支持全屏和表格选区复制。原生 GPU Office、实验性 Timeline 和 LiveShare 界面依赖 DSH 自身桌面/Web 外壳的服务，目前未完整接入 MoMo，详见[升级覆盖与可用性记录](docs/plans/2026-12-01-upstream-compatibility.md)。
 
 ### Main Bot
 

@@ -8,12 +8,23 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { install as installComputer } from '../src/host/computer/index.js'
 import { output } from '../src/host/tools.js'
+import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 
 const tick = (ms = 10) => new Promise(resolve => setTimeout(resolve, ms))
 
-async function bootHarness({ enabled = true, externalProvider = false, delayedTool = false } = {}) {
+async function bootHarness({ enabled = true, externalProvider = false, delayedTool = false, ptc = false } = {}) {
   const root = new Context()
-  await mountAgentLoopTestDependencies(root)
+  if (ptc) {
+    class ComputerPtcRuntime extends PtcRuntime {
+      language = 'typescript'
+      isolation = 'test'
+      programFormat = 'function-body'
+      resolve(request) { return { ...request, cwd: process.cwd(), timeoutMs: 120_000 } }
+      async run() { throw new Error('This prompt-only test must not execute programs') }
+    }
+    await root.plugin(ComputerPtcRuntime)
+  }
+  await mountAgentLoopTestDependencies(root, { tools: { mode: ptc ? 'ptc' : 'native' } })
 
   const seen = []
   class MockAdapter extends LlmAdapter {
@@ -233,6 +244,28 @@ test('off bots and plain sessions on our provider stay masked when computer tool
   assert.deepEqual(plainTurn.tools, [])
   assert.doesNotMatch(plainTurn.sessionSystem, /USE MACOS CUA/)
   assert.doesNotMatch(plainTurn.sessionSystem, /## Using the computer/)
+})
+
+test('a program-only root hides late computer bindings for an off Bot and restores them when enabled', async (t) => {
+  const { root, rt, state, mountGate, toolGate, runTurn } = await bootHarness({ enabled: true, delayedTool: true, ptc: true })
+  t.after(async () => root.fiber.dispose())
+  mountGate.resolve()
+  await tick(30)
+  state.bots['bot-ptc'] = { id: 'bot-ptc', name: 'BotPtc', computer: { level: 'off' } }
+  await rt.save()
+  const agent = await root.agentLoop.create(SessionId('bot-ptc'), { provider: 'mock', model: 'm' })
+  toolGate.resolve()
+  await tick(30)
+  assert.deepEqual(root.tools.getAll().map(tool => tool.name), ['run_code'])
+  const denied = await runTurn(agent)
+  assert.deepEqual(denied.tools, ['run_code'])
+  assert.doesNotMatch(denied.system, /\bcua:/)
+  assert.doesNotMatch(denied.sessionSystem, /USE MACOS CUA/)
+  await rt.computerEndpoint('set-level', { botId: 'bot-ptc', level: 'background' })
+  const allowed = await runTurn(agent)
+  assert.deepEqual(allowed.tools, ['run_code'])
+  assert.match(allowed.system, /\bcua:/)
+  assert.match(allowed.sessionSystem, /USE MACOS CUA/)
 })
 
 test('disposing a superseded agent does not strip computer tools from its replacement', async (t) => {

@@ -533,7 +533,7 @@ test('paintMode syncs data-ds-dark-theme and html[data-ds-theme-source] for Elec
   const indexHtml = readFileSync(fileURLToPath(new URL('../ui/index.html', import.meta.url)), 'utf8')
   assert.match(materialCss, /body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-frame/)
   assert.match(materialCss, /body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-side/)
-  assert.match(materialCss, /body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-main,\s*body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.bt-panel/s)
+  assert.match(materialCss, /html:not\(\[data-fullscreen\]\) body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-main,\s*html:not\(\[data-fullscreen\]\) body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.bt-panel/s)
   assert.doesNotMatch(materialCss, /_frame|_sidebarCol|_centerCol|_rightbarCol|\.dsb-rightbar\b/)
   assert.match(preloadSrc, /querySelector\('\.bt-panel, div\[class\*="_rightbarCol"\]'\)/)
   assert.match(indexHtml, /img-src 'self' data: blob: https: http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/)
@@ -932,15 +932,15 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'feedback.js': 'export const ErrorToast = () => null',
     'header.js': 'export const HeaderPill = () => null',
     'i18n.js': 'export const t = s => s',
-    'icons.js': 'export const DiffIcon = () => null; export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
+    'icons.js': 'export const DiffIcon = () => null; export const SearchIcon = () => null; export const SideIcon = () => null; export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
     'inks.js': 'export const inkText = () => ""; export const paintCss = () => ""',
     'learning-card.js': 'export const PendingLearning = () => null',
     'mark.js': 'export const lookOf = () => ({ color: "blue", icon: "", image: "" })',
     'model-menu.js': 'export const DeepSeekSignIn = () => null',
     'motion.js': 'export const useLinger = (v) => [v, false]',
-    'overlays.js': 'export const Overlays = () => null',
+    'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
-    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }',
+    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useInert = () => {}',
     'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
     'styles.js': 'export const installStyles = () => {}',
     'text.js': 'export const MENTION_ORIGIN = "https://bot.mention.invalid/"',
@@ -959,7 +959,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'shortcuts.js': 'export const ShortcutsDialog = () => null; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
     'shortcuts-model.js': 'export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
-    'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const slots = {}; export const useSlotEntries = () => []',
+    'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const SlotErrorBoundary = ({ children }) => children; export const slots = {}; export const useSlotEntries = () => []',
     'team.js': 'export const createTeam = () => globalThis.__testTeam',
     'agent-automations.js': 'export const AgentAutomationsPage = () => null',
     'agent-workspace-dialog.js': 'export const AgentWorkspaceDialog = () => null',
@@ -1082,6 +1082,8 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       openNewChat() {},
       openPalette() {},
       openAgentSession() {},
+      isAgentSession() { return false },
+      refreshAgentSideChats: async () => [],
       newAgentSession() {},
       addAgent() {},
       closeShortcuts() {},

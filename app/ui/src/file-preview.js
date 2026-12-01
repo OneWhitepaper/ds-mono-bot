@@ -9,6 +9,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, CopyIcon, DownloadIcon, FileIcon } from '../../../ds-bot/src/client/icons.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
+import { OfficePreview, spreadsheetSelectionText } from './office-preview.js'
 
 const MAX_TABLE_ROWS = 500
 const MAX_TABLE_COLS = 64
@@ -777,6 +778,7 @@ function SpreadsheetPreview({ file }) {
   const [copiedCell, setCopiedCell] = useState(false)
   const tabRefs = useRef([])
   const copyTimer = useRef(0)
+  const grid = useRef(null)
 
   useEffect(() => {
     setSheetIdx(initialIndex)
@@ -838,18 +840,39 @@ function SpreadsheetPreview({ file }) {
   ].filter(Boolean)
 
   const activeCell = selected && rows[selected.r] ? rows[selected.r][selected.c] ?? null : null
-  const activeRef = selected ? `${colIndexToLetters(selected.c)}${selected.r + 1}` : ''
+  const firstRef = selected ? `${colIndexToLetters(selected.anchorC ?? selected.c)}${(selected.anchorR ?? selected.r) + 1}` : ''
+  const lastRef = selected ? `${colIndexToLetters(selected.c)}${selected.r + 1}` : ''
+  const activeRef = firstRef === lastRef ? firstRef : `${firstRef}:${lastRef}`
   const activeText = activeCell ? (activeCell.f ? `${activeCell.f}  →  ${activeCell.v}` : activeCell.v) : ''
 
   const copySelected = () => {
-    if (!activeCell) return
-    const text = activeCell.v ?? ''
+    if (!selected) return
+    const text = spreadsheetSelectionText(rows, selected)
     void writeClipboard(text).then((ok) => {
       if (!ok) return
       setCopiedCell(true)
       if (copyTimer.current) clearTimeout(copyTimer.current)
       copyTimer.current = setTimeout(() => { copyTimer.current = 0; setCopiedCell(false) }, 1200)
     })
+  }
+
+  const selectCell = (r, c, extend = false) => {
+    setSelected(current => ({ r, c, anchorR: extend && current ? current.anchorR ?? current.r : r, anchorC: extend && current ? current.anchorC ?? current.c : c }))
+    setCopiedCell(false)
+  }
+  const onGridKeyDown = event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && selected) {
+      event.preventDefault()
+      copySelected()
+      return
+    }
+    const delta = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[event.key]
+    if (!delta || !rows.length || !colCount) return
+    event.preventDefault()
+    const r = Math.min(rows.length - 1, Math.max(0, (selected?.r ?? 0) + delta[0]))
+    const c = Math.min(colCount - 1, Math.max(0, (selected?.c ?? 0) + delta[1]))
+    selectCell(r, c, event.shiftKey)
+    grid.current?.querySelector?.(`[data-cell="${r}:${c}"]`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }
 
   const onTabKeyDown = (event) => {
@@ -866,7 +889,7 @@ function SpreadsheetPreview({ file }) {
     tabRefs.current[next]?.focus?.()
   }
 
-  return h('div', { className: 'dsb-pv-xlsx' },
+  return h(OfficePreview, { file }, h('div', { className: 'dsb-pv-xlsx' },
     h('div', { className: 'dsb-pv-formula-bar' },
       h('span', { className: 'dsb-pv-cell-ref' }, activeRef || `${totalRowsLabel} × ${sheet.totalCols ?? colCount}`),
       h('span', { className: 'dsb-pv-cell-val', title: activeText },
@@ -874,12 +897,12 @@ function SpreadsheetPreview({ file }) {
           ? (activeCell?.f
             ? h('span', null, h('code', { className: 'dsb-pv-formula-expr' }, activeCell.f), activeCell.v !== activeCell.f ? ` = ${activeCell.v}` : '')
             : (activeCell?.v ?? ''))
-          : t('Click a cell to inspect')),
-      activeCell ? h('button', {
+          : t('Click or Shift-click cells to select a range')),
+      selected ? h('button', {
         type: 'button',
         className: 'bt-icon-btn dsb-pv-copy',
-        'aria-label': copiedCell ? t('Copied') : t('Copy'),
-        title: copiedCell ? t('Copied') : t('Copy'),
+        'aria-label': copiedCell ? t('Copied') : t('Copy selection'),
+        title: copiedCell ? t('Copied') : t('Copy selection'),
         onClick: copySelected,
       }, copiedCell ? h(CheckIcon) : h(CopyIcon)) : null),
     truncationParts.length > 0
@@ -890,8 +913,8 @@ function SpreadsheetPreview({ file }) {
       : null,
     rows.length === 0 || colCount === 0
       ? h('div', { className: 'dsb-rp-empty' }, t('Empty sheet'))
-      : h('div', { className: 'dsb-pv-table-wrap dsb-pv-sheet-wrap' },
-        h('table', { className: 'dsb-pv-table dsb-pv-sheet' },
+      : h('div', { ref: grid, className: 'dsb-pv-table-wrap dsb-pv-sheet-wrap', tabIndex: 0, 'aria-label': t('Spreadsheet selection'), onKeyDown: onGridKeyDown },
+        h('table', { className: 'dsb-pv-table dsb-pv-sheet', role: 'grid' },
           h('thead', null, h('tr', null,
             h('th', { className: 'dsb-pv-rn dsb-pv-sheet-corner', 'aria-hidden': true }, ''),
             colHeaders.map((letter, cIdx) => h('th', {
@@ -910,6 +933,8 @@ function SpreadsheetPreview({ file }) {
               const span = mergeLayout.spans.get(key)
               const cell = row?.[cIdx] ?? null
               const isSelected = selected?.r === rIdx && selected?.c === cIdx
+              const inRange = selected && rIdx >= Math.min(selected.anchorR ?? selected.r, selected.r) && rIdx <= Math.max(selected.anchorR ?? selected.r, selected.r)
+                && cIdx >= Math.min(selected.anchorC ?? selected.c, selected.c) && cIdx <= Math.max(selected.anchorC ?? selected.c, selected.c)
               const cls = [
                 'dsb-pv-sheet-cell',
                 cell?.num ? 'is-num' : '',
@@ -922,8 +947,12 @@ function SpreadsheetPreview({ file }) {
                 rowSpan: span?.rowSpan,
                 colSpan: span?.colSpan,
                 'data-selected': isSelected ? '' : undefined,
+                'data-in-range': inRange ? '' : undefined,
+                'data-cell': key,
+                role: 'gridcell',
+                'aria-selected': Boolean(inRange),
                 title: cell?.f ? `${cell.f}\n${cell.v}` : (cell?.v || undefined),
-                onClick: () => setSelected({ r: rIdx, c: cIdx }),
+                onClick: event => { selectCell(rIdx, cIdx, event?.shiftKey); grid.current?.focus?.({ preventScroll: true }) },
               }, cell?.v ?? '')
             })))))),
     h('div', {
@@ -942,7 +971,7 @@ function SpreadsheetPreview({ file }) {
       tabIndex: idx === safeIdx ? 0 : -1,
       'data-hidden-sheet': entry.state && entry.state !== 'visible' ? '' : undefined,
       onClick: () => { setSheetIdx(idx); setSelected(null) },
-    }, entry.name))))
+    }, entry.name)))))
 }
 
 function stepZoom(steps, current, delta) {
@@ -994,7 +1023,7 @@ function PdfPreview({ file }) {
     ? `${file.name.replace(/\.[^.]+$/, '')}.pdf`
     : file.name
   const frameSrc = blobUrl ? (zoom === 100 ? blobUrl : `${blobUrl}#zoom=${zoom}`) : null
-  return h('div', { className: 'dsb-pv-pdf-wrap' },
+  return h(OfficePreview, { file }, h('div', { className: 'dsb-pv-pdf-wrap' },
     h('div', { className: 'dsb-pv-banner dsb-pv-pdf-bar' },
       h('div', { className: 'dsb-pv-pdf-left' },
         file.convertedFrom ? h('span', null, t('Converted from {ext}', { ext: file.convertedFrom.toUpperCase() })) : null,
@@ -1004,7 +1033,7 @@ function PdfPreview({ file }) {
       blobUrl ? h(ZoomControls, { zoom, steps: PDF_ZOOM_STEPS, onChange: setZoom, allowFit: false }) : null),
     frameSrc
       ? h('iframe', { key: `${blobUrl}:${zoom}`, className: 'dsb-pv-frame', src: frameSrc, title: file.name, 'data-zoom': zoom })
-      : h('div', { className: 'dsb-rp-empty' }, t('Preview unavailable in this environment')))
+      : h('div', { className: 'dsb-rp-empty' }, t('Preview unavailable in this environment'))))
 }
 
 function ImagePreview({ file }) {

@@ -213,7 +213,7 @@ test('workspace-list keeps the first 500 sorted entries of a large folder', asyn
   assert.equal(list.entries.at(-1).name, 'f-496.txt')
 })
 
-test('workspace-list leaves out folder junctions inside and outside the workspace', async (t) => {
+test('workspace browser follows folder links while keeping cycles, protected data and write scope closed', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'dsb-wp-jn-'))
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-wp-jn-out-'))
   const dshHome = mkdtempSync(join(tmpdir(), 'dsb-wp-dsh-'))
@@ -229,13 +229,26 @@ test('workspace-list leaves out folder junctions inside and outside the workspac
   symlinkSync(join(workDir, 'inside'), join(workDir, 'inside-junction'), 'junction')
   symlinkSync(outsideDir, join(workDir, 'outside-junction'), 'junction')
   symlinkSync(join(workDir, 'inside'), join(workDir, 'inside', 'loop-junction'), 'junction')
+  symlinkSync(dshHome, join(workDir, 'private-data'), 'junction')
 
   const { rt } = createRuntime(workDir, { dshHome })
   const root = await rt.workspaceEndpoint('list', { sessionId: 'b1', path: '' })
-  assert.deepEqual(root.entries.map(e => [e.name, e.path, e.kind]), [['inside', 'inside', 'dir']])
+  assert.deepEqual(root.entries.map(e => [e.name, e.path, e.kind]), [
+    ['inside', 'inside', 'dir'], ['inside-junction', 'inside-junction', 'dir'], ['outside-junction', 'outside-junction', 'dir'],
+  ])
   const inside = await rt.workspaceEndpoint('list', { sessionId: 'b1', path: 'inside' })
   assert.deepEqual(inside.entries.map(e => [e.name, e.path, e.kind]), [['a.txt', 'inside/a.txt', 'file']])
-  await assert.rejects(() => rt.workspaceEndpoint('list', { sessionId: 'b1', path: 'outside-junction' }), { code: 'bot/refused' })
+  const linked = await rt.workspaceEndpoint('list', { sessionId: 'b1', path: 'outside-junction' })
+  assert.equal(linked.path, 'outside-junction')
+  assert.deepEqual(linked.entries.map(e => e.path), ['outside-junction/secret.txt'])
+  const preview = await rt.workspaceEndpoint('read', { sessionId: 'b1', path: linked.entries[0].path })
+  assert.equal(preview.path, 'outside-junction/secret.txt')
+  assert.equal(preview.text, 'secret')
+  await assert.rejects(() => rt.workspaceEndpoint('list', { sessionId: 'b1', path: 'inside/loop-junction' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: '../secret.txt' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('list', { sessionId: 'b1', path: 'private-data' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('open', { sessionId: 'b1', path: 'outside-junction' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.resolveWorkspaceTarget({ sessionId: 'b1', path: linked.entries[0].path }), { code: 'bot/refused' })
 })
 
 test('resolveWorkspaceRoot resolves rolled-over Bot segments, live working_directory subfolders, and refuses inData roots', async (t) => {

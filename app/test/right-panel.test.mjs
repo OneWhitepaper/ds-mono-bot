@@ -5,8 +5,10 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const stubs = {
+  'chat.js': 'export const Chat = () => null\n',
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
+  'trace-api.js': 'export const openSessionFollow = (...args) => globalThis.__openTrace(...args)\n',
   'primitives.js': `
     export const MarkdownText = ({ text }) => ({ type: 'markdown', props: { text, children: [text] } })
     export const writeClipboard = async (value) => { globalThis.__copied.push(value); return true }
@@ -63,12 +65,15 @@ const stubs = {
 
 const entryCode = `
   export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice } from './ui/src/file-preview.js'
+  export { OfficePreview, spreadsheetSelectionText } from './ui/src/office-preview.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
   export { ChangesReview } from './ui/src/changes-review.js'
   export { RightPanel, WorkspacePaneBody, buildWorkspaceTabs, buildWorkspacePluginMenuItems } from './ui/src/right-panel.js'
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, RIGHT_PANE_TAB_SLOT } from './ui/src/slots.js'
   export { createTeam } from './ui/src/team.js'
+  export { SessionTrace, SessionTraceView } from './ui/src/session-trace.js'
+  export { AgentLocalCheckout } from './ui/src/agent-change-requests.js'
 `
 
 const { outputFiles } = await build({
@@ -86,6 +91,9 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'right-panel-stubs',
     setup(bundler) {
+      bundler.onResolve({ filter: /^\.\/chat\.js$/ }, () => ({ path: 'chat.js', namespace: 'rp-stub' }))
+      bundler.onResolve({ filter: /^\.\/api\.js$/ }, args => args.importer.endsWith('/session-trace.js') ? ({ path: 'trace-api.js', namespace: 'rp-stub' }) : null)
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, args => ({ path: fileURLToPath(import.meta.resolve(args.path)) }))
       bundler.onResolve({ filter: /^@xterm\/(xterm|addon-fit)$/ }, args => ({ path: args.path, namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /(src\/client\/(cells|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
@@ -129,7 +137,7 @@ const react = {
       return null
     }
   },
-  createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.length === 1 && typeof children[0] === 'function' ? children[0] : children } }),
   useState(initial) {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
@@ -169,6 +177,7 @@ const sandbox = {
   module: mod,
   exports: mod.exports,
   __testCall: async () => ({}),
+  __openTrace: () => ({ close() {}, reopen() {} }),
   __copied: [],
   __xterms: [],
   __fitSize: { cols: 88, rows: 26 },
@@ -233,6 +242,8 @@ const {
   FilePreview,
   HtmlPreviewFrame,
   HtmlPreviewNotice,
+  OfficePreview,
+  spreadsheetSelectionText,
   createLocalLineEditor,
   createTerminalKeyHandler,
   estimateTerminalDimensions,
@@ -248,6 +259,9 @@ const {
   createSlotRegistry,
   RIGHT_PANE_TAB_SLOT,
   createTeam,
+  SessionTrace,
+  SessionTraceView,
+  AgentLocalCheckout,
 } = mod.exports
 
 const makeHostEl = (tag) => {
@@ -260,6 +274,9 @@ const makeHostEl = (tag) => {
     clientWidth: 240,
     scrollLeft: 0,
     listeners,
+    contains(element) { return element === this },
+    querySelectorAll() { return [] },
+    focus() {},
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set())
       listeners.get(type).add(fn)
@@ -342,6 +359,206 @@ const textOf = (node) => {
 }
 const plain = v => JSON.parse(JSON.stringify(v))
 const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('trajectory filters original recorded events and keeps source semantics with masked details', () => {
+  const log = { events: [
+    { type: 'system/message', seq: 1, data: { turn: 1, message: { source: { kind: 'skills', form: 'catalog' }, content: [{ type: 'text', text: 'Skill directory.' }] } } },
+    { type: 'tool/call', seq: 2, data: { turn: 1, name: 'search', apiKey: 'private-key' } },
+    { type: 'llm/retry', seq: 3, data: { turn: 1, retry: 1 } },
+  ] }
+  const inst = mount(SessionTraceView, { log, target: { seq: 3, nonce: 1 } })
+  try {
+    let tree = inst.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-trace-event').length, 3)
+    assert.equal(all(tree, n => n.props?.['data-selected'] === '')[0]?.props['data-trace-seq'], 3)
+    assert.equal(all(tree, n => n.props?.['data-context-form'] === 'catalog').length, 1)
+    assert.ok(textOf(tree).includes('Skill directory.'))
+    assert.equal(textOf(tree).includes('private-key'), false)
+    all(tree, n => n.type === 'select')[0].props.onChange({ target: { value: 'errors' } })
+    tree = inst.render()
+    assert.deepEqual(all(tree, n => n.props?.className === 'dsb-trace-event').map(n => n.props['data-trace-seq']), [3])
+    all(tree, n => n.type === 'input')[0].props.onChange({ target: { value: 'search' } })
+    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-trace-event').length, 0)
+    inst.render({ log, target: { seq: 2, nonce: 2 } })
+    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-trace-event').length, 3, 'a new Inspect target resets filters')
+  } finally { inst.unmount() }
+})
+
+test('trajectory follows public durable events, reloads gaps, and cancels pages when its session changes', async () => {
+  const handles = []
+  const listeners = new Set()
+  const feed = { on(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
+  sandbox.__openTrace = (options, receive) => {
+    const handle = { options, receive, closed: false, reopened: 0, close() { this.closed = true }, reopen() { this.reopened += 1 } }
+    handles.push(handle)
+    return handle
+  }
+  const pages = []
+  sandbox.__testCall = (endpoint, body, signal) => {
+    assert.equal(endpoint, 'session-page')
+    return new Promise(resolve => pages.push({ body, signal, resolve }))
+  }
+  const inst = mount(SessionTrace, { sessionId: 's1', feed, readOnly: true })
+  const snapshot = (id, seq) => ({ type: 'snapshot', header: { id }, cursor: seq, hasMore: true, records: [{ event: { type: 'request/header', seq, data: { turn: seq } } }] })
+  try {
+    inst.render()
+    handles[0].receive('frame', snapshot('s1', 5))
+    let tree = inst.render()
+    assert.equal(handles[0].options.after(), 5)
+    handles[0].receive('frame', { type: 'assistant-stream', frame: { revision: 9 } })
+    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-trace-event').length, 1)
+    handles[0].receive('frame', { type: 'event', event: { type: 'llm/retry', seq: 7, data: { turn: 5 } } })
+    assert.equal(handles[0].reopened, 1)
+    assert.equal(handles[0].options.after(), undefined)
+    handles[0].receive('frame', snapshot('s1', 7))
+    for (const listener of listeners) listener('revision', {})
+    assert.equal(handles[0].reopened, 2)
+    assert.equal(handles[0].options.after(), undefined, 'read-only changes request an authoritative opening')
+    handles[0].receive('frame', snapshot('s1', 7))
+    tree = inst.render()
+    all(tree, n => n.type === 'button' && textOf(n) === 'Load earlier')[0].props.onClick()
+    assert.equal(pages.length, 1)
+    assert.equal(pages[0].body.sessionId, 's1')
+    inst.render({ sessionId: 's2', feed, readOnly: true })
+    assert.equal(handles[0].closed, true)
+    assert.equal(pages[0].signal.aborted, true)
+    pages[0].resolve({ records: [{ event: { type: 'tool/call', seq: 6, data: { name: 'old-session' } } }], hasMore: false })
+    handles[0].receive('frame', snapshot('s1', 99))
+    handles[1].receive('frame', snapshot('s2', 10))
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(all(tree, n => n.props?.className === 'dsb-trace-event').map(n => n.props['data-trace-seq']), [10])
+    handles[1].receive('error', { message: 'private-error-details' })
+    tree = inst.render()
+    assert.equal(textOf(tree).includes('private-error-details'), false)
+    all(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0].props.onClick()
+    assert.equal(handles[1].reopened, 1)
+    assert.equal(handles[1].options.after(), undefined)
+  } finally {
+    inst.unmount()
+    assert.equal(handles.at(-1).closed, true)
+    assert.equal(listeners.size, 0)
+    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
+    sandbox.__testCall = async () => ({})
+  }
+})
+
+test('opening trajectory preserves the selected chat and removes its tab on close or navigation', async () => {
+  const calls = []
+  sandbox.__testCall = async endpoint => {
+    calls.push(endpoint)
+    return endpoint === 'state' ? { revision: 1, bots: [{ id: 'b1', name: 'Alpha', sessions: ['s1'] }, { id: 'b2', name: 'Beta', sessions: ['s2'] }], rooms: [], agents: [] } : {}
+  }
+  const team = createTeam()
+  await team.actions.refreshLocale()
+  team.actions.openSession('b1')
+  const before = team.snapshots.shown()
+  const beforeCalls = calls.length
+  team.actions.openSessionTrace('s1', { turn: 4, seq: 20, raw: 'not-stored' })
+  assert.equal(team.snapshots.shown(), before)
+  assert.equal(calls.length, beforeCalls, 'Inspect does not send, navigate, or edit the session')
+  let panel = team.snapshots.ui().rightPanel
+  assert.deepEqual(plain(panel.trace), { sessionId: 's1', turn: 4, seq: 20, nonce: 1 })
+  assert.equal(buildWorkspaceTabs(panel)[0].label, 'Trajectory')
+  team.actions.openFiles()
+  team.actions.closeWorkspaceTab('trajectory')
+  assert.equal(team.snapshots.ui().rightPanel.trace, null)
+  team.actions.openSessionTrace('s1')
+  team.actions.openSession('b2')
+  panel = team.snapshots.ui().rightPanel
+  assert.equal(panel.trace, null)
+  assert.deepEqual(plain(panel.tabs), ['files'])
+  sandbox.__testCall = async () => ({})
+})
+
+test('Inspect pages toward an older event and stops when the exact target arrives', async () => {
+  let receive
+  sandbox.__openTrace = (_options, onEvent) => { receive = onEvent; return { close() {}, reopen() {} } }
+  const reads = []
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    reads.push(body.beforeSeq)
+    return { records: [{ event: { type: 'llm/retry', seq: 4, data: { turn: 1 } } }], hasMore: false }
+  }
+  const inst = mount(SessionTrace, { sessionId: 's1', target: { seq: 4, nonce: 1 } })
+  try {
+    inst.render()
+    receive('frame', { type: 'snapshot', header: { id: 's1' }, cursor: 5, hasMore: true, records: [{ event: { type: 'turn/end', seq: 5, data: { turn: 2 } } }] })
+    inst.render()
+    await tick()
+    const tree = inst.render()
+    assert.deepEqual(reads, [5])
+    assert.equal(all(tree, node => node.props?.['data-selected'] === '')[0]?.props['data-trace-seq'], 4)
+    inst.render()
+    assert.deepEqual(reads, [5])
+  } finally {
+    inst.unmount()
+    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
+    sandbox.__testCall = async () => ({})
+  }
+})
+
+test('Forge local checkout stages seen files, recovers stale reads and offers commit ranges in another worktree without write controls', async () => {
+  const calls = []
+  let stale = true
+  const feature = { ref: 'refs/heads/feature', name: 'feature', worktree: '/repo-linked' }
+  const commits = [{ sha: 'a'.repeat(40), title: 'First change' }, { sha: 'b'.repeat(40), title: 'Second change' }]
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push([endpoint, plain(body)])
+    if (endpoint === 'workspace-forge-local-bases') return { automatic: { name: 'main' }, local: body.head ? [] : [feature], remote: [] }
+    if (endpoint === 'workspace-forge-local-commits') return { commits, truncated: false }
+    if (endpoint === 'workspace-forge-local-diff') return { files: [{ path: 'src/main.js', previousPath: null, digest: 'seen-file', additions: 1, deletions: 0, hunks: [] }] }
+    if (endpoint === 'workspace-forge-local-write') {
+      if (stale) throw Object.assign(new Error('The file changed. Refresh and try again.'), { code: 'forgePanel/local-stale' })
+      return { undo: 'c'.repeat(40) }
+    }
+    return {}
+  }
+  const props = { sessionId: 'agent', revision: 0, readOnly: false, state: { directory: '/repo', checkout: { state: 'ready', checkout: { root: '/repo', branch: 'main', commit: '123abcd' } } } }
+  const inst = mount(AgentLocalCheckout, props)
+  const field = (tree, title) => all(tree, node => node.type === 'label' && textOf(node).startsWith(title))[0]
+  const select = (tree, title, value) => all(field(tree, title), node => node.type === 'select')[0].props.onChange({ target: { value } })
+  try {
+    inst.render(); await tick()
+    let tree = inst.render()
+    select(tree, 'Local comparison', 'unstaged')
+    inst.render(); await tick(); tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Stage selected file')[0].props.onClick()
+    await tick(); tree = inst.render()
+    assert.match(textOf(tree), /The file changed\. Refresh and try again\./)
+    stale = false
+    all(tree, node => node.type === 'button' && textOf(node) === 'Refresh changes')[0].props.onClick()
+    inst.render(); await tick(); tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Stage selected file')[0].props.onClick()
+    await tick(); inst.render(); await tick(); tree = inst.render()
+    assert.deepEqual(calls.filter(([name]) => name === 'workspace-forge-local-write').at(-1)[1], {
+      sessionId: 'agent', directory: '/repo', write: { kind: 'stage', files: [{ path: 'src/main.js', digest: 'seen-file' }] },
+    })
+    select(tree, 'Local comparison', 'staged')
+    inst.render(); await tick(); tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Unstage selected file')[0].props.onClick()
+    await tick()
+    assert.deepEqual(calls.filter(([name]) => name === 'workspace-forge-local-write').at(-1)[1].write, { kind: 'unstage', paths: ['src/main.js'] })
+    inst.render(); await tick(); tree = inst.render()
+    select(tree, 'Read branch or worktree', feature.ref)
+    inst.render(); await tick(); tree = inst.render()
+    assert.equal(all(tree, node => node.type === 'button' && /^(?:Stage|Unstage)/.test(textOf(node))).length, 0)
+    assert.match(textOf(tree), /Reading another worktree/)
+    select(tree, 'Local comparison', 'branch')
+    inst.render(); await tick(); tree = inst.render()
+    select(tree, 'First commit', commits[0].sha)
+    inst.render(); await tick(); tree = inst.render()
+    select(tree, 'Last commit', commits[1].sha)
+    inst.render(); await tick(); tree = inst.render()
+    const scope = calls.filter(([name]) => name === 'workspace-forge-local-diff').at(-1)[1].scope
+    assert.deepEqual(scope, { kind: 'branch', head: feature.ref, base: null, commits: { from: commits[0].sha, to: commits[1].sha } })
+    select(tree, 'Read branch or worktree', '')
+    tree = inst.render()
+    select(tree, 'Local comparison', 'staged')
+    inst.render({ ...props, readOnly: true }); await tick()
+    assert.equal(all(inst.render(), node => node.type === 'button' && /^(?:Stage|Unstage)/.test(textOf(node))).length, 0)
+  } finally { inst.unmount() }
+})
 
 test('parseDelimitedTable handles quoted commas, escaped quotes, empty records, CRLF, TSV, and exact row caps', () => {
   const csv = '\uFEFF"Name","Note"\r\n"Alice, Jr.","Says ""hi"""\r\nBob,Plain\r\n'
@@ -448,6 +665,49 @@ test('FilePreview renders Markdown, CSV table, strictly sandboxed HTML, PDF (Off
     pdf.unmount()
   }
   assert.equal(revokedUrls.length, 1, 'PDF blob URL must be revoked on unmount')
+})
+
+test('Office preview expands, presents slides, and reports fullscreen fallback without losing the document', async () => {
+  const view = mount(({ file }) => react.createElement(OfficePreview, { file }, 'PDF content'), { file: { kind: 'pdf', name: 'slides.pptx', path: '/work/slides.pptx', convertedFrom: '.pptx' } })
+  try {
+    let tree = view.render()
+    assert.match(textOf(tree), /PDF compatibility preview/)
+    assert.ok(all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Present').length)
+    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Expand preview')[0].props.onClick()
+    tree = view.render()
+    assert.equal(all(tree, node => node.props?.role === 'dialog' && node.props?.['aria-modal'] === true).length, 1)
+    assert.match(textOf(tree), /PDF content/)
+    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Present')[0].props.onClick()
+    await Promise.resolve()
+    tree = view.render()
+    assert.match(textOf(tree), /Fullscreen is unavailable/)
+    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Return to panel')[0].props.onClick()
+    tree = view.render()
+    assert.equal(all(tree, node => node.props?.role === 'dialog').length, 0)
+    assert.match(textOf(tree), /PDF content/)
+  } finally { view.unmount() }
+})
+
+test('spreadsheet selection copies a rectangular range with lossless tabular escaping', async () => {
+  const rows = [[{ v: 'one' }, { v: 'a\tb' }], [{ v: 'three' }, { v: 'line\n"two"' }]]
+  assert.equal(spreadsheetSelectionText(rows, { anchorR: 1, anchorC: 1, r: 0, c: 0 }), 'one\t"a\tb"\nthree\t"line\n""two"""')
+  const view = mount(FilePreview, { file: { kind: 'spreadsheet', path: '/work/sheet.xlsx', name: 'sheet.xlsx', sheets: [{ name: 'Data', rows, colCount: 2 }] } })
+  try {
+    let tree = view.render()
+    const cells = all(tree, node => node.props?.role === 'gridcell')
+    cells[0].props.onClick()
+    tree = view.render()
+    all(tree, node => node.props?.role === 'gridcell')[3].props.onClick({ shiftKey: true })
+    tree = view.render()
+    assert.equal(all(tree, node => node.props?.role === 'gridcell' && node.props?.['aria-selected']).length, 4)
+    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Copy selection')[0].props.onClick()
+    await Promise.resolve()
+    assert.equal(sandbox.__copied.at(-1), 'one\t"a\tb"\nthree\t"line\n""two"""')
+    const grid = all(tree, node => node.props?.className === 'dsb-pv-table-wrap dsb-pv-sheet-wrap')[0]
+    grid.props.onKeyDown({ key: 'ArrowLeft', shiftKey: true, preventDefault() {} })
+    tree = view.render()
+    assert.equal(all(tree, node => node.props?.role === 'gridcell' && node.props?.['aria-selected']).length, 2)
+  } finally { view.unmount() }
 })
 
 test('HtmlPreviewFrame keeps the iframe isolated and the blocked notice outside it without a DOM parser', () => {

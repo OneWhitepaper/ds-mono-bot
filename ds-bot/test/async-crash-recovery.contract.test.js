@@ -32,7 +32,7 @@ import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { install as installCoordDb, openCoordinationDb } from '../src/host/coordination-db.js'
@@ -1705,6 +1705,7 @@ if (process.env.DSB_CRASH_WORKER === '1') {
       const calls = readLog(home, 'llm-invocations.jsonl')
       assert.equal(calls.length, 1)
       assert.equal(calls[0].phase, 'recover')
+      assert.deepEqual(calls[0].userTexts, ['Execute B2b claimed-before-user-message once'])
 
       const db = openCoordinationDb({ home, readonly: true })
       try {

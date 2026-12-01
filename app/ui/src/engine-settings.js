@@ -4,6 +4,8 @@
 import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { RuntimeOptionsSettings } from './runtime-options.js'
+import { PluginUpdates } from './plugin-updates.js'
 import { Switch } from '../../../ds-bot/src/client/bot-settings.js'
 import { MAIN_LOOK } from '../../../ds-bot/src/client/characters.js'
 import { hostText, language, t } from '../../../ds-bot/src/client/i18n.js'
@@ -185,6 +187,20 @@ const BUILTIN_CONFIG_GROUPS = [
     icon: SlidersIcon,
     namespaces: ['agent-loop'],
   },
+  {
+    id: 'forge',
+    titleKey: 'Code review',
+    description: 'Configure GitHub and GitLab hosts used by the review panel.',
+    icon: CodeIcon,
+    namespaces: ['forge-github', 'forge-gitlab'],
+  },
+  {
+    id: 'text-to-speech',
+    titleKey: 'Read aloud',
+    description: 'Inspect the speech provider and choose the saved voice.',
+    icon: SlidersIcon,
+    namespaces: ['text-to-speech'],
+  },
 ]
 
 // Subagents stay off by policy in Bot mode, and are exposed only in Classic Agent mode.
@@ -275,6 +291,8 @@ const ENGINE_FIELD_LABELS = {
   maxActiveSubagents: 'Max active subagents',
   enabled: 'Enabled',
   defaultProvider: 'Default provider',
+  voice: 'Voice',
+  hosts: 'Hosts',
   defaultPreset: 'Default preset',
   provider: 'Provider',
   reasoningEffort: 'Reasoning effort',
@@ -2287,6 +2305,12 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
   const storedMaxActive = limitsEntry?.descriptor?.value?.maxActiveSubagents
   const baseMaxActive = readPath(limitsEntry?.descriptor?.base, ['maxActiveSubagents']) ?? 8
   const storedEnabled = modelEntry?.descriptor?.value?.enabled === true
+  const modelSchema = modelEntry?.descriptor?.schema
+  const modelSchemaRoot = modelSchema ? resolveRef(modelSchema.refs, modelSchema.uid ?? modelSchema)?.node : null
+  const hasDefaultModel = Boolean(modelEntry && (Object.hasOwn(modelSchemaRoot?.dict ?? {}, 'defaultModel') || Object.hasOwn(modelEntry.descriptor.value ?? {}, 'defaultModel')))
+  const rawDefaultModel = modelEntry?.descriptor?.value?.defaultModel
+  const storedDefaultModel = normalizeStoredRoutes([rawDefaultModel])[0]
+  const storedDefaultKey = storedDefaultModel ? routeKeyOf(storedDefaultModel) : rawDefaultModel === undefined ? '' : '__invalid__'
   const storedRoutes = useMemo(
     () => normalizeStoredRoutes(modelEntry?.descriptor?.value?.allowedModels),
     [modelEntry],
@@ -2350,6 +2374,7 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
   const selectionEnabled = hasOv('subagent-model-selection-settings:enabled')
     ? overrides['subagent-model-selection-settings:enabled']
     : storedEnabled
+  const defaultModelKey = hasOv('subagent-model-selection-settings:defaultModelKey') ? overrides['subagent-model-selection-settings:defaultModelKey'] : storedDefaultKey
   const selectedKeys = hasOv('subagent-model-selection-settings:selectedKeys')
     ? overrides['subagent-model-selection-settings:selectedKeys']
     : storedRouteKeys
@@ -2383,10 +2408,10 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
   }, [])
 
   useEffect(() => {
-    if (modelEntry && selectionEnabled && catalog.status === 'idle') {
+    if (modelEntry && (selectionEnabled || hasDefaultModel) && catalog.status === 'idle') {
       void loadCatalog()
     }
-  }, [modelEntry, selectionEnabled, catalog.status, loadCatalog])
+  }, [modelEntry, selectionEnabled, hasDefaultModel, catalog.status, loadCatalog])
 
   const depthCheck = limitsEntry ? validateNumberText(maxDepthText, { min: 0, integer: true }) : { ok: true, empty: true }
   const activeCheck = limitsEntry ? validateNumberText(maxActiveText, { min: 1, integer: true }) : { ok: true, empty: true }
@@ -2395,6 +2420,7 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
     const map = new Map()
     const unavailableMap = new Map()
     for (const route of storedRoutes) unavailableMap.set(routeKeyOf(route), route)
+    if (storedDefaultModel) unavailableMap.set(storedDefaultKey, storedDefaultModel)
     for (const [key, route] of retainedUnavailable) {
       if (!unavailableMap.has(key)) unavailableMap.set(key, route)
     }
@@ -2432,7 +2458,7 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
       grouped.push({ id: '__unavailable__', title: t('Saved but currently unavailable'), rows: unavailable, unavailable: true })
     }
     return { groupsWithRows: grouped, routeByKey: map }
-  }, [catalog.groups, storedRoutes, retainedUnavailable])
+  }, [catalog.groups, storedRoutes, storedDefaultKey, retainedUnavailable])
 
   const nextRoutes = useMemo(() => {
     const out = []
@@ -2444,7 +2470,7 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
   }, [selectedKeys, routeByKey])
 
   const missingSelection = Boolean(modelEntry && selectionEnabled && nextRoutes.length === 0)
-  const invalid = !depthCheck.ok || !activeCheck.ok || missingSelection || (needsModelRepair && !repairModels && selectionEnabled)
+  const invalid = defaultModelKey === '__invalid__' || !depthCheck.ok || !activeCheck.ok || missingSelection || (needsModelRepair && !repairModels && selectionEnabled)
 
   const pendingByNs = []
   if (limitsEntry) {
@@ -2476,6 +2502,10 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
 
   if (modelEntry) {
     const ops = []
+    if (hasDefaultModel && defaultModelKey !== storedDefaultKey) {
+      if (defaultModelKey === '') ops.push({ op: 'unset', path: ['defaultModel'] })
+      else if (routeByKey.has(defaultModelKey)) ops.push({ op: 'set', path: ['defaultModel'], value: routeByKey.get(defaultModelKey) })
+    }
     if (selectionEnabled !== storedEnabled) ops.push({ op: 'set', path: ['enabled'], value: selectionEnabled })
     if (!sameRouteLists(nextRoutes, storedRoutes) || repairModels) ops.push({ op: 'set', path: ['allowedModels'], value: nextRoutes })
     if (ops.length > 0) {
@@ -2636,6 +2666,19 @@ function SubagentDetailForm({ entries, disabled, readOnly = false, writable = tr
             }))),
         !activeCheck.ok ? h('div', { className: 'dsb-engine-field-err', role: 'alert' }, activeCheck.error) : null)) : null,
     modelEntry ? h(EngineSection, { title: t('Subagent models') },
+      hasDefaultModel ? h(EngineRow, { label: t('Default subagent model'), hint: t('Applies to the next delegation when no model is requested.') },
+        h(SelectMenu, {
+          value: defaultModelKey,
+          'aria-label': t('Default subagent model'),
+          disabled: disabled || saving || catalog.status === 'loading',
+          options: [
+            { value: '', label: t('Inherit the parent model') },
+            ...(defaultModelKey === '__invalid__' ? [{ value: '__invalid__', label: t('The saved model is invalid.') }] : []),
+            ...groupsWithRows.flatMap(group => group.rows.map(row => ({ value: row.key, label: `${row.routeLabel}${row.available ? '' : ` · ${t('Currently unavailable')}`}` }))),
+          ],
+          onChange: value => setField('subagent-model-selection-settings:defaultModelKey', value),
+        })) : null,
+
       h('div', { className: 'dsb-engine-field-wrap' },
         h(EngineRow, { label: t('Allow agents to choose models for subagents') },
           h(Switch, {
@@ -3408,6 +3451,12 @@ export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, o
           }),
         h('div', { className: 'dsb-diag-inventory', 'data-diagnostic-item': 'inventory' },
           h(PluginInventorySection, { activeLang })),
+        settingsData?.documentPath ? h(EngineRow, { label: t('Configuration') },
+          h('button', {
+            type: 'button', className: 'bt-soft bt-soft-sm',
+            disabled: cfgDisabled,
+            onClick: () => { void openConfigFile() },
+          }, t('Open config file'))) : null,
         extraContent) : null))
 }
 
@@ -3446,7 +3495,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const uiPlugins = usePlugins(runtime)
   const targetView = subTarget === 'discover' && agent ? 'discover'
     : shared && (subTarget === 'bot' || subTarget === 'bot-browser') ? 'bot' : 'installed'
-  const detailTarget = targetView === 'installed' && subTarget !== 'installed' ? normalizeDetailTarget(subTarget, surfaceMode) : ''
+  const requestedBundle = typeof subTarget === 'string' && subTarget.startsWith('bundle:') ? subTarget.slice(7) : ''
+  const detailTarget = targetView === 'installed' && subTarget !== 'installed' && !requestedBundle ? normalizeDetailTarget(subTarget, surfaceMode) : ''
   const [view, setView] = useState(targetView)
   const [marketRefresh, setMarketRefresh] = useState(0)
   const [data, setData] = useState(() => pluginsCache)
@@ -3477,6 +3527,13 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     setView(targetView)
     setDetailId(detailTarget)
   }, [targetView, detailTarget, navigationKey, jump])
+
+  useEffect(() => {
+    if (!requestedBundle || loading || view !== 'installed' || detailId || typeof document === 'undefined') return
+    const row = [...(document.querySelectorAll?.('[data-plugin-bundle]') ?? [])].find(node => node.dataset.pluginBundle === requestedBundle)
+    row?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+    row?.focus?.({ preventScroll: true })
+  }, [requestedBundle, loading, data, view, detailId, jump])
 
   useEffect(() => {
     if (installOpen && !detailId && view === 'installed') installInput.current?.focus({ preventScroll: true })
@@ -3835,7 +3892,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
 
   const actions = h('div', { className: 'dsb-agent-page-actions' },
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busyKey), onClick: () => {
-      void load(); setMarketRefresh(value => value + 1)
+      void load().then(() => setMarketRefresh(value => value + 1))
     } }, t('Refresh')),
     !readOnly && view === 'installed' && !detailId && data?.available !== false
       ? h(AddPluginControls, { disabled: Boolean(busyKey), expanded: installOpen, onOpen: openInstall,
@@ -3948,7 +4005,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const dshWebOnly = !core && bundle.clientSurface === 'dsh-web-only'
     const hasDesktopUi = !core && (bundle.clientSurface === 'ds-bot' || bundle.clientSurface === 'both')
     const errorText = bundleErrorDetail(bundle)
-    return h('div', { key: bundle.name, className: 'dsb-plug-row', 'data-plugin-bundle': bundle.name },
+    return h('div', { key: bundle.name, className: 'dsb-plug-row', 'data-plugin-bundle': bundle.name,
+      'data-plugin-jump': requestedBundle === bundle.name ? '' : undefined, tabIndex: requestedBundle === bundle.name ? -1 : undefined },
       h(PluginIconBox, {
         src: core ? null : bundle.meta?.icon,
         accent: core,
@@ -4196,6 +4254,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
 
   return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' }, heading, navigation, scopeNote,
     h(StatusAlert, { error, notice }),
+    h(RuntimeOptionsSettings, { readOnly: readOnly || Boolean(busyKey), agent, refresh: marketRefresh }),
+    h(PluginUpdates, { bundles: data?.bundles ?? [], readOnly, disabled: Boolean(busyKey) && busyKey !== 'updates', refresh: marketRefresh,
+      onBusyChange: value => setBusyKey(value ? 'updates' : ''), onUpdated: async () => { await load(); void reloadExternalUiPlugins(runtime) } }),
     runtimeSection,
     agent ? h(Fragment, null, installOpen ? installedSection : null, builtInSection, experimentalSection,
       installOpen ? null : installedSection, configurationSection(t('Other built-in settings'), otherConfig))

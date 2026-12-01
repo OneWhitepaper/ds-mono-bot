@@ -108,6 +108,7 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
               },
             },
           }),
+      page: async () => ({ records: [], hasMore: false }),
       selectModel: async (request) => {
         attempts.push(request)
         if (lost.has(request.sessionId)) throw Object.assign(new Error(`session "${request.sessionId}" not found`), { code: 'session/not-found' })

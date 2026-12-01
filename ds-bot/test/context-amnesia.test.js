@@ -252,7 +252,7 @@ test('idle writeCheckpoint preserves reasoning effort on attempt 1, retries with
     { role: 'system', content: [{ type: 'text', text: 'sys' }] },
     { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'Current time: 10:00' }] },
     { role: 'user', content: [{ type: 'text', text: `Fix bug in auth\n${'Earlier detailed trace. '.repeat(400)}` }] },
-    { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'read_file', arguments: { path: 'src/auth.js' } }] },
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'read_file', arguments: '{"path":"src/auth.js"}' }] },
     { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'auth.js body' }] },
     { role: 'assistant', content: [{ type: 'text', text: `Options are A (cache) and B (refresh).\n${'Long analysis output. '.repeat(400)}` }] },
     { role: 'user', content: [{ type: 'text', text: 'Also check config.js' }] },
@@ -279,8 +279,9 @@ test('idle writeCheckpoint preserves reasoning effort on attempt 1, retries with
     { seq: 7, time: 1600, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Also check config.js' }] } },
     { seq: 8, time: 1700, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'config.js is clean.' }] } } },
   ]
+  let measurement = { totalTokens: 85_000 }
   const ctx = fakeContext({
-    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: 85_000 }) } },
+    services: { compaction, tokenMeter: { ...meter, measure: () => measurement } },
   })
   Object.assign(ctx, {
     llm: {
@@ -349,6 +350,18 @@ test('idle writeCheckpoint preserves reasoning effort on attempt 1, retries with
   assert.match(text, /read_file\(src\/auth\.js\) -> ok/)
   assert.match(text, /bash\(curl -H "Bearer \[REDACTED\]" https:\/\/api\.test\) -> error: 401 failed with \[REDACTED\]/)
   assert.doesNotMatch(text, /SUPER_SECRET_999/, 'tool trail must redact secrets')
+
+  const messages = agent.session.deriveMessages()
+  const nodes = messages.map((message, seq) => ({ seq, tokens: meter.estimateMessage(message) }))
+  const shadowedTokens = frozenInputMessages.reduce((total, message, index) => total + (message.role === 'system' ? 0 : nodes[index].tokens), 0)
+  const lines = await rt.contextRuntime.linesForSession(agent.session)
+  measurement = { totalTokens: lines.check - 240 + shadowedTokens, nodes }
+  replies.push({ text: 'Keep the requested authentication changes and verify config.js. '.repeat(1000) })
+  await originalNow.call(compaction, agent, new AbortController().signal)
+  const constrained = checkpoints[1].summary[0].text
+  const checkpointTokens = meter.estimateMessage(createUserMessage({ content: [{ type: 'text', text: constrained }] }))
+  assert.ok(checkpointTokens <= 128, 'the summary, verbatim tail and tool trail together must fit below check after retaining the static prefix')
+  assert.ok(constrained.length > 0)
 })
 
 test('model-switch compaction retries target route with trimmed transcript when target overflows on full history', async (t) => {

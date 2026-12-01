@@ -1092,7 +1092,7 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
       execute: async () => 'ok',
     })
   }
-  host.ctx.tools.schemas = agent => root.tools.schemas(agent)
+  host.ctx.tools.schemas = agent => root.tools.getAll(agent)
 
   const seenBySession = new Map()
   class Adapter extends LlmAdapter {
@@ -1308,7 +1308,7 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
     execute: async () => 'ok',
   })
   let schemaReads = 0
-  host.ctx.tools.schemas = (agent) => { schemaReads += 1; return root.tools.schemas(agent) }
+  host.ctx.tools.schemas = (agent) => { schemaReads += 1; return root.tools.getAll(agent) }
   let localCliNotifications = 0
   rt.notifyLocalAgentToolsChanged = () => { localCliNotifications += 1 }
   root.on('tools/change', () => {
@@ -1346,7 +1346,7 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
   await created({ agent: agentA })
   await created({ agent: agentB })
 
-  const namesOf = (agent) => root.tools.schemas(agent).map(s => s.name)
+  const namesOf = (agent) => root.tools.getAll(agent).map(s => s.name)
   assert.equal(namesOf(agentA).includes('mail_search'), true)
   assert.equal(namesOf(agentA).includes('mail_send'), true)
   assert.equal(namesOf(agentA).includes('mcp__notion__search'), true)

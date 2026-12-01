@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolBatchExecutionError, defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import { fakeContext } from './fake-ctx.js'
 
-const missingExecutors = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-tool-executor-ptc'].filter(name => {
+const missingRegistries = ['@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-tool-registry-ptc'].filter(name => {
   try {
     import.meta.resolve(name)
     return false
@@ -19,15 +20,14 @@ const missingExecutors = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai
     return true
   }
 })
-const skip = missingExecutors.length > 0 && `code-mode requires DSH >= 0.2.2-rc.1; host lacks ${missingExecutors.join(', ')}`
+const skip = missingRegistries.length > 0 && `code-mode requires DSH >= 0.2.3-alpha.3; host lacks ${missingRegistries.join(', ')}`
 const test = (name, fn) => nodeTest(name, { skip }, fn)
 const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
-const [{ PtcRuntime }, { NativeToolExecutor }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
-  ? [{}, {}, {}, {}, {}]
+const [{ PtcRuntime }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
+  ? [{}, {}, {}, {}]
   : await Promise.all([
     import('@deepseek-ai/dsh-ptc-runtime'),
-    import('@deepseek-ai/dsh-tool-executor-native'),
-    import('@deepseek-ai/dsh-tool-executor-ptc'),
+    import('@deepseek-ai/dsh-tool-registry-ptc'),
     import('../src/host/code-mode.js'),
     import('../code-mode.js'),
   ])
@@ -43,13 +43,13 @@ nodeTest('the code-mode entry loads or reports its minimum host and missing pack
     return
   }
   await assert.rejects(import('../code-mode.js'), error => {
-    assert.match(error.message, /code-mode requires DSH >= 0\.2\.2-rc\.1/)
-    for (const name of missingExecutors) assert.ok(error.message.includes(name))
+    assert.match(error.message, /code-mode requires DSH >= 0\.2\.3-alpha\.3/)
+    for (const name of missingRegistries) assert.ok(error.message.includes(name))
     assert.notEqual(error.code, 'ERR_MODULE_NOT_FOUND')
     return true
   })
   const plugin = await import('../plugin.js')
-  await assert.rejects(plugin.apply({}, { codeMode: { enabled: true } }), /code-mode requires DSH >= 0\.2\.2-rc\.1/)
+  await assert.rejects(plugin.apply({}, { codeMode: { enabled: true } }), /code-mode requires DSH >= 0\.2\.3-alpha\.3/)
 })
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))
@@ -72,26 +72,42 @@ const TestRuntime = PtcRuntime && class TestRuntime extends PtcRuntime {
   }
 }
 
-async function boot(t, config, dependencies) {
+async function boot(t, config, dependencies, mount = true) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx, dependencies)
   await ctx.plugin(TestRuntime)
   await provideWorkingDirectoryFixture(ctx)
-  const executor = new CodeModeExecutor(ctx, config)
   const events = []
-  const agent = { ctx, session: { id: 'code-mode-test', header: { cwd: process.cwd() }, append(type, data) { const event = { seq: events.length, type, data }; events.push(event); return event } } }
-  const register = (name, execute = async () => 'ok', options = {}) => ctx.tools.register(defineTool({
-    name, description: name, parameters: {},
-    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    execute,
-  }), options)
-  const run = (calls, options = {}) => executor.execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal, ...options })
+  const agent = { session: { id: 'code-mode-test', header: { cwd: process.cwd() }, append(type, data) { const event = { seq: events.length, type, data }; events.push(event); return event } } }
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  let executor
+  await scope.ctx.plugin({ inject: codeMode.inject, apply(child) {
+    executor = new CodeModeExecutor(child, config)
+    if (mount) executor.mountRoot()
+  } })
+  const register = (name, execute = async () => 'ok', options = {}) => {
+    const tool = defineTool({
+      name, description: name, parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute,
+    })
+    if (options.when) {
+      const conditional = new AgentToolRegistry()
+      conditional.register(tool)
+      conditional.set(agent, options.when({ agent, modelSelection: {} }) ? [name] : [])
+      return ctx.tools.include(conditional)
+    }
+    return ctx.tools.register(tool)
+  }
+  const run = (calls, options = {}) => ctx.tools.execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal, ...options })
   return { ctx, executor, events, agent, register, run }
 }
 
 const call = (name, args = {}, id = name) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) })
-// The public alpha.2 executor exposes printed output; completion values stay inside the runtime.
+// The public alpha.3 registry exposes printed output; completion values stay inside the runtime.
 const program = code => call('run_code', { code: `const result = await (async () => { ${code} })(); if (result !== undefined) console.log(result)`, description: 'Test code mode' })
 const content = result => result.results[0].result.content.map(block => block.text ?? '').join('\n')
 
@@ -126,8 +142,8 @@ test('missing PTC runtime starts the team with a logged, user-visible fallback d
 })
 
 test('the Bot switch scopes code-mode to owned Bot Agents and restores native execution on removal or unload', async t => {
-  const { ctx, agent, register } = await boot(t)
-  const fallback = ctx.tools.selectExecutor(agent)
+  const { ctx, agent, register } = await boot(t, undefined, undefined, false)
+  const fallback = ctx.tools.get('run_code', agent)
   const owned = new Set([agent.session.id])
   const botScope = createScope(ctx, agent)
   agent.ctx = botScope.ctx
@@ -153,17 +169,17 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   await fiber
   assert.doesNotThrow(() => rt.scopeCodeMode(undefined))
   rt.scopeCodeMode(outsider)
-  assert.equal(ctx.tools.selectExecutor(outsider), fallback)
-  assert.equal(ctx.tools.selectExecutor(agent), fallback)
+  assert.equal(ctx.tools.get('run_code', outsider), fallback)
+  assert.equal(ctx.tools.get('run_code', agent), fallback)
   // Relay-only group room sessions stay on the ordinary native executor.
   rt.scopeCodeMode(groupRoom)
-  assert.equal(ctx.tools.selectExecutor(groupRoom), fallback)
+  assert.equal(ctx.tools.get('run_code', groupRoom), fallback)
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
-  const executor = ctx.tools.selectExecutor(agent)
+  assert.ok(rt.codeModeRegistryFor(agent) instanceof CodeModeExecutor)
+  const executor = rt.codeModeRegistryFor(agent)
   rt.scopeCodeMode(agent)
-  assert.equal(ctx.tools.selectExecutor(agent), executor)
-  assert.equal(ctx.tools.selectExecutor(undefined), fallback)
+  assert.equal(rt.codeModeRegistryFor(agent), executor)
+  assert.equal(ctx.tools.get('run_code'), fallback)
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
   assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['read', 'run_code'])
   owned.add('missing-scope')
@@ -172,7 +188,7 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   // Losing Bot ownership restores native execution on the same live Session.
   owned.clear()
   await rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.equal(ctx.tools.get('run_code', agent), undefined)
   const nativePrompt = await ctx.systemPrompt.assemble({ scope: agent })
   assert.deepEqual(nativePrompt.tools.map(tool => tool.name), ['read'])
   assert.equal(nativePrompt.sections.some(section => section.name === 'tools:code-mode'), false)
@@ -181,10 +197,10 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   // Re-acquiring Bot ownership re-mounts CodeModeExecutor on the same live Session.
   owned.add(agent.session.id)
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(rt.codeModeRegistryFor(agent) instanceof CodeModeExecutor)
   // Unloading the plugin restores native execution on the same live Session.
   await fiber.dispose()
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.equal(ctx.tools.get('run_code', agent), undefined)
   const afterUnload = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
   assert.equal(content(afterUnload), 'ok')
   assert.equal(rt.scopeCodeMode, undefined)
@@ -192,13 +208,13 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   const reloaded = mount()
   await reloaded
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(rt.codeModeRegistryFor(agent) instanceof CodeModeExecutor)
   await reloaded.dispose()
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.equal(ctx.tools.get('run_code', agent), undefined)
 })
 
 test('replacement Agents before disposal and delayed old agent/disposed events preserve the newer scope', async t => {
-  const { ctx, register } = await boot(t)
+  const { ctx, register } = await boot(t, undefined, undefined, false)
   register('read')
   const makeAgent = (id) => {
     const agent = { session: { id } }
@@ -220,20 +236,20 @@ test('replacement Agents before disposal and delayed old agent/disposed events p
   await fiber
   t.after(() => fiber.dispose())
   rt.scopeCodeMode(oldAgent)
-  assert.ok(ctx.tools.selectExecutor(oldAgent) instanceof CodeModeExecutor)
+  assert.ok(rt.codeModeRegistryFor(oldAgent) instanceof CodeModeExecutor)
   // A newer Agent for the same Session replaces the old scope without throwing.
   assert.doesNotThrow(() => rt.scopeCodeMode(newAgent))
-  const newExec = ctx.tools.selectExecutor(newAgent)
+  const newExec = rt.codeModeRegistryFor(newAgent)
   assert.ok(newExec instanceof CodeModeExecutor)
   // Delayed disposal of the old Agent must not tear down the newer Agent's scope.
   ctx.emit('agent/disposed', { agent: oldAgent })
-  assert.equal(ctx.tools.selectExecutor(newAgent), newExec)
+  assert.equal(rt.codeModeRegistryFor(newAgent), newExec)
   // Disposing the current Agent cleans up its scope without error.
   ctx.emit('agent/disposed', { agent: newAgent })
 })
 
 test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoids unhandled rejections', async t => {
-  const { ctx, register } = await boot(t)
+  const { ctx, register } = await boot(t, undefined, undefined, false)
   register('read')
   const agent = { session: { id: 'bot-dispose-fail' } }
   const agentScope = createScope(ctx, agent)
@@ -250,13 +266,14 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   const plugin = {
     ...codeMode,
     apply(scopeCtx, config, options) {
-      codeMode.apply(scopeCtx, config, options)
+      const registry = codeMode.apply(scopeCtx, config, options)
       const origDispose = scopeCtx.fiber.dispose.bind(scopeCtx.fiber)
       scopeCtx.fiber.dispose = async () => {
         disposeCalled = true
         await origDispose()
         throw new Error('dispose boom')
       }
+      return registry
     },
   }
   const fiber = ctx.plugin({
@@ -274,7 +291,7 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   await fiber
   t.after(() => fiber.dispose())
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(rt.codeModeRegistryFor(agent) instanceof CodeModeExecutor)
   // Fire-and-forget release (as in sync / hideBotUnusedTools) must not produce an unhandled rejection.
   owned.clear()
   void rt.scopeCodeMode(agent)
@@ -282,7 +299,7 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   assert.equal(disposeCalled, true)
   assert.equal(unhandled.length, 0)
   assert.ok(warnings.some(msg => msg.includes('dispose boom')))
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.equal(ctx.tools.get('run_code', agent), undefined)
 })
 
 test('plugin.js mounts code-mode when ptcRuntime arrives asynchronously and keeps the team alive if ptcRuntime disposes', async t => {
@@ -326,30 +343,33 @@ test('plugin.js mounts code-mode when ptcRuntime arrives asynchronously and keep
     method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }),
   }))).json()
   assert.equal((await checkTeam()).ok, true)
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof NativeToolExecutor)
+  assert.equal(root.tools.get('run_code', botAgent), undefined)
   // Late async activation of ptcRuntime mounts code-mode automatically.
   const ptcFiber = root.plugin(TestRuntime)
   await ptcFiber
-  for (let i = 0; i < 50 && !(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor); i++) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor)
+  for (let i = 0; i < 50 && root.tools.get('run_code', botAgent) === undefined; i++) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(root.tools.get('run_code', botAgent)?.name, 'run_code')
   // Disposing ptcRuntime unmounts only code-mode and restores native execution without tearing down the team.
   await ptcFiber.dispose()
   assert.equal((await checkTeam()).ok, true, 'Bot team API must remain operational when ptcRuntime disposes')
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof NativeToolExecutor)
+  assert.equal(root.tools.get('run_code', botAgent), undefined)
   const res = await root.tools.execute({ calls: [call('read')], agent: botAgent, signal: new AbortController().signal })
   assert.equal(content(res), 'ok')
 })
 
 test('hideBotUnusedTools isolates scopeCodeMode errors without aborting team tool scoping or masks', async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-isolate-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, mainBotIds: ['a'],
     bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },
     rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
   }))
-  const ctx = fakeContext({ services: { tools: {}, systemPrompt: {} } })
-  t.after(() => ctx.dispose())
+  ctx = fakeContext({ services: { tools: {}, systemPrompt: {} } })
   ctx.tools.schemas = () => [{ name: 'ask_user_question' }]
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
@@ -384,41 +404,29 @@ test('hideBotUnusedTools isolates scopeCodeMode errors without aborting team too
   assert.ok(restricted.includes('ask_user_question'), 'hidden tools must still be restricted')
 })
 
-test('hybrid describes all native tools plus run_code; code-only describes only run_code', async t => {
+test('hybrid registers native entries plus run_code; code-only registers only run_code', async t => {
   const hybrid = await boot(t)
-  assert.deepEqual(hybrid.executor.describe(definitions).schemas.map(tool => tool.name), [...fixture.map(tool => tool.name), 'run_code'])
   const only = await boot(t, { mode: 'code-only' })
-  assert.deepEqual(only.executor.describe(definitions).schemas.map(tool => tool.name), ['run_code'])
-  assert.equal(only.executor.describe([]).schemas[0].name, 'run_code')
-  assert.ok(!hybrid.executor.sections.some(section => section.name === 'tools:ptc-only'))
+  for (const tool of fixture) { hybrid.register(tool.name); only.register(tool.name) }
+  assert.deepEqual(hybrid.ctx.tools.getAll(hybrid.agent).map(tool => tool.name), [...fixture.map(tool => tool.name), 'run_code'])
+  assert.deepEqual(only.ctx.tools.getAll(only.agent).map(tool => tool.name), ['run_code'])
   assert.deepEqual(Config({}), { mode: 'hybrid', maxResultChars: 8000 })
   for (const config of [{ mode: 'wrong' }, { maxResultChars: 0 }, { maxResultChars: 255 }, { maxResultChars: 1.5 }]) assert.throws(() => Config(config))
 })
 
-test('hybrid preserves hidden registered names for toolOrder without exposing their schemas', async t => {
+test('hybrid preserves inactive and restricted names for toolOrder without exposing schemas', async t => {
   const { ctx, agent, register } = await boot(t, {}, { systemPrompt: { toolOrder: ['restricted', 'inactive', 'run_code', '<unlisted-tools>'] } })
   register('read')
   register('restricted')
   register('inactive', undefined, { when: () => false })
-  const scope = createScope(ctx, agent)
-  t.after(() => scope.dispose())
-  await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
-  await scope.ctx.plugin({ inject: ['tools'], apply(ctx) { ctx.tools.restrict({ deny: ['restricted'] }) } })
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
-  const assembled = await ctx.systemPrompt.assemble({ scope: agent, toolSet })
+  await agent.ctx.plugin({ inject: ['tools'], apply(child) { child.tools.restrict({ deny: ['restricted'] }) } })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const assembled = await ctx.systemPrompt.assemble({ scope: agent, toolStep })
   assert.deepEqual(assembled.tools.map(tool => tool.name), ['run_code', 'read'])
 })
 
-test('hybrid unions explicit knownNames from both composed executors', async t => {
-  const { executor } = await boot(t)
-  executor.native.describe = () => ({ schemas: [], knownNames: ['hidden', 'shared'] })
-  executor.program.describe = () => ({ schemas: [], knownNames: ['run_code', 'shared'] })
-  assert.deepEqual(executor.describe([]).knownNames, ['hidden', 'shared', 'run_code'])
-})
-
-test('an unselected hybrid executor does not make run_code a known native tool', async t => {
-  const { ctx, agent } = await boot(t, {}, { systemPrompt: { toolOrder: ['run_code', '<unlisted-tools>'] } })
+test('an unmounted hybrid registry does not register run_code in the native root', async t => {
+  const { ctx, agent } = await boot(t, {}, { systemPrompt: { toolOrder: ['run_code', '<unlisted-tools>'] } }, false)
   await assert.rejects(ctx.systemPrompt.assemble({ scope: agent }), /toolOrder lists unregistered tool "run_code"/)
 })
 
@@ -471,7 +479,7 @@ test('code-only SDK preserves whitespace inside enum values, constants and quote
 
 test('both mounted executors assemble only the compact SDK, without stock PTC sections or instructions', async t => {
   for (const mode of ['hybrid', 'code-only']) {
-    const { ctx, agent, register } = await boot(t)
+    const { ctx, agent, register } = await boot(t, undefined, undefined, false)
     register('read')
     const scope = createScope(ctx, agent)
     t.after(() => scope.dispose())
@@ -520,10 +528,9 @@ test('program bindings exclude native-only tools, respect step admission and obs
   let calls = 0
   register('message_bot', async () => { calls++; return 'sent' })
   register('read', async () => { calls++; return 'read' }, { when: () => false })
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
+  const toolStep = ToolStep.capture(ctx.tools, agent)
   assert.match(content(await run([program('return await tools.message_bot({})')])), /not a function/)
-  assert.match(content(await run([program('return await tools.read({})')], { toolSet })), /not a function/)
+  assert.match(content(await run([program('return await tools.read({})')], { toolStep })), /not a function/)
   const cancelled = await run([call('message_bot'), program('return await tools.message_bot({})')], { signal: AbortSignal.abort() })
   assert.ok(cancelled.results.every(item => item.result.isError))
   assert.equal(calls, 0)
@@ -576,33 +583,20 @@ test('pre-dispatch denials and post-policy replacements are capped without bypas
   assert.deepEqual(await run([]), { results: [], additionalContexts: [], concluded: false })
 })
 
-test('execute enforces RangeError, unwraps ToolBatchExecutionError without double-wrapping, and leaves no dangling tool/call', async t => {
-  const { executor, events, run } = await boot(t)
-  // Invalid maxParallelToolCalls throws bare RangeError before any tool/call is logged.
+test('the shared pipeline validates concurrency before logging and pins declared program bindings', async t => {
+  const { ctx, agent, executor, events, register, run } = await boot(t)
   await assert.rejects(run([program('return 1')], { maxParallelToolCalls: 0 }), error => error instanceof RangeError)
   await assert.rejects(run([], { maxParallelToolCalls: -1 }), error => error instanceof RangeError)
-  assert.equal(events.length, 0, 'pre-validation failure must not leave a dangling tool/call')
-
-  // Sub-executor ToolBatchExecutionError is single-wrapped with the original root cause.
-  const rootCause = new Error('scheduler exploded')
-  executor.program.execute = async () => {
-    throw new ToolBatchExecutionError(rootCause, { results: [], additionalContexts: [], concluded: false })
-  }
-  await assert.rejects(run([program('return 1')]), error => {
-    assert.ok(error instanceof ToolBatchExecutionError)
-    assert.equal(error.cause, rootCause, 'must unwrap inner ToolBatchExecutionError.cause instead of double-wrapping')
-    return true
-  })
-
-  // Unexpected non-ToolBatchExecutionError with zero progress preserves error type and closes its tool/call.
-  const beforeCalls = events.filter(event => event.type === 'tool/call').length
-  const beforeResults = events.filter(event => event.type === 'tool/result').length
-  const unexpected = new TypeError('unexpected pre-dispatch failure')
-  executor.program.execute = async () => { throw unexpected }
-  await assert.rejects(run([program('return 1')]), error => error === unexpected)
-  const addedCalls = events.filter(event => event.type === 'tool/call').length - beforeCalls
-  const addedResults = events.filter(event => event.type === 'tool/result').length - beforeResults
-  assert.equal(addedCalls, addedResults, 'every appended tool/call must have a matching tool/result')
+  assert.equal(events.length, 0)
+  const remove = register('read', async () => 'first')
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  await ctx.systemPrompt.assemble({ scope: agent, toolStep })
+  assert.equal(executor.program.bindings(agent, toolStep).find(tool => tool.name === 'read')?.name, 'read')
+  remove()
+  register('read', async () => 'replacement')
+  assert.match(content(await run([program('return await tools.read({})')], { toolStep })), /unknown tool|not available|not a function/i)
+  assert.equal(content(await run([program('return await tools.read({})')])), 'replacement')
+  assert.equal(events.filter(event => event.type === 'tool/call').length, events.filter(event => event.type === 'tool/result').length)
 })
 
 test('capResultText clamps tiny budgets, withoutDescriptions cleans prefixItems/$defs, and code-only filters hidden tools', async t => {
@@ -621,7 +615,7 @@ test('capResultText clamps tiny budgets, withoutDescriptions cleans prefixItems/
   assert.ok(!sdk.includes('SECRET_PREFIX_DESC'))
 
   // code-only with filterTools omits hidden tools from both SDK text and program bindings.
-  const { ctx, agent, register } = await boot(t)
+  const { ctx, agent, register } = await boot(t, undefined, undefined, false)
   register('read', async () => 'ok')
   register('subagent', async () => 'hidden')
   register('create_bot', async () => 'admin-only')
@@ -712,11 +706,14 @@ test('real @deepseek-ai/dsh-ptc-runtime-node executes programs and honors privac
     output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: value }] },
     execute: async args => `content:${args.file_path}`,
   }))
-  const executor = new CodeModeExecutor(ctx, { mode: 'hybrid' })
   const session = ctx.sessions.create('a', { meta: { cwd: teamDir } })
-  const agent = { id: 'a', ctx, session }
+  const agent = { id: 'a', session }
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
   // 1. Real NodePtcRuntime runs TypeScript program and calls nested tool cleanly.
-  const ok = await executor.execute({
+  const ok = await ctx.tools.execute({
     calls: [program("const text = await tools.read({ file_path: 'open.txt' }); return text.toUpperCase()")],
     agent,
     log: { turn: 1, step: 1 },
@@ -726,7 +723,7 @@ test('real @deepseek-ai/dsh-ptc-runtime-node executes programs and honors privac
   assert.match(content(ok), /^CONTENT:OPEN\.TXT(?:\s+File sandbox enforcement is partial on this host\.)?\s*$/)
 
   // 2. Direct node:fs read of a private Bot's file inside run_code is blocked by privacy.js before execution.
-  const blockedDirect = await executor.execute({
+  const blockedDirect = await ctx.tools.execute({
     calls: [program(`const fs = await import('node:fs'); return fs.readFileSync(${JSON.stringify(join(diaryDir, 'secret.txt'))}, 'utf8')`)],
     agent,
     log: { turn: 1, step: 2 },
@@ -737,7 +734,7 @@ test('real @deepseek-ai/dsh-ptc-runtime-node executes programs and honors privac
   assert.ok(!content(blockedDirect).includes('top-secret-diary-entry'))
 
   // 3. Nested tools.read of a private Bot's file via obfuscated path is still blocked by privacy.js on nested dispatch.
-  const blockedNested = await executor.execute({
+  const blockedNested = await ctx.tools.execute({
     calls: [program(`const p = [${JSON.stringify(diaryDir.slice(0, -3))}, ${JSON.stringify(diaryDir.slice(-3))}, '/secret.txt'].join(''); return await tools.read({ file_path: p })`)],
     agent,
     log: { turn: 1, step: 3 },

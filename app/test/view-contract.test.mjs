@@ -33,6 +33,7 @@ const PLUGIN_ACTION_ALLOWLIST = {
   hasPluginMic: 'Desktop-only composer capability check; plugin mode inspects ctx.get("remote.speech") via actions.speech.',
   openFile: 'Desktop-only right-panel preview opener; plugin mode receives openFile from DSH slot props.',
   openShortcuts: 'Desktop-only ShortcutsDialog opener; plugin mode registers into DSH’s own shortcut catalog.',
+  openSessionTrace: 'Optional MoMo Desktop trajectory panel opener; shared menus check its presence. DSH Web does not mount MoMo’s SessionTrace frontend, so the standalone plugin omits both the action and entry.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; neither host puts it on actions.',
   revealFolder: 'Desktop-only right-panel file-tree reveal; plugin mode uses DSH’s sidebarRight.',
 }

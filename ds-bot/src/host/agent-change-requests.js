@@ -6,8 +6,8 @@ const KEEPALIVE_MS = 20_000
 const MAX_QUEUED = 16
 const READ_TIMEOUT_MS = 35_000
 const WORKTREE_TIMEOUT_MS = 120_000
-const READS = new Set(['refresh', 'local-diff', 'checks', 'review', 'diff', 'worktree-bases'])
-const WRITES = new Set(['track', 'untrack', 'worktree-request', 'worktree-cancel', 'worktree-stop', 'worktree-retry', 'worktree-restore', 'worktree-continue'])
+const READS = new Set(['refresh', 'local-diff', 'local-bases', 'local-commits', 'checks', 'review', 'diff', 'worktree-bases'])
+const WRITES = new Set(['local-write', 'track', 'untrack', 'worktree-request', 'worktree-cancel', 'worktree-stop', 'worktree-retry', 'worktree-restore', 'worktree-continue'])
 const SESSION_ID = /^[\w-]{1,128}$/
 const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 const SCOPES = new Set(['branch', 'uncommitted', 'unstaged', 'staged'])
@@ -31,9 +31,48 @@ function requestUrl(url) {
   return url
 }
 
+function branchRef(value) {
+  if (value == null) return null
+  if (typeof value !== 'string' || value.length > 1024 || !/^refs\/(?:heads|remotes)\/\S+$/u.test(value) || /\p{Cc}/u.test(value)) {
+    throw invalid('Choose a full local or remote branch reference.')
+  }
+  return value
+}
+
 function sourceOf(scope) {
-  if (!SCOPES.has(scope)) throw invalid('Choose a local comparison.')
-  return scope === 'branch' ? { kind: scope, base: null, commits: null } : { kind: scope }
+  const selected = typeof scope === 'string' ? { kind: scope } : scope
+  if (selected === null || typeof selected !== 'object' || !SCOPES.has(selected.kind)) throw invalid('Choose a local comparison.')
+  const head = branchRef(selected.head)
+  const result = { kind: selected.kind, ...(head ? { head } : {}) }
+  if (selected.kind !== 'branch') {
+    if (selected.base != null || selected.commits != null) throw invalid('Only branch comparisons can select a base or commits.')
+    return result
+  }
+  const base = branchRef(selected.base)
+  const commits = selected.commits ?? null
+  if (commits !== null && (typeof commits !== 'object' || typeof commits.from !== 'string' || typeof commits.to !== 'string'
+    || !HEAD_SHA.test(commits.from) || !HEAD_SHA.test(commits.to))) {
+    throw invalid('Choose a consecutive range of listed commits.')
+  }
+  return { ...result, base, commits: commits === null ? null : { from: commits.from, to: commits.to } }
+}
+
+function localWriteOf(write) {
+  const pathOf = path => {
+    if (typeof path !== 'string' || !path || path.length > 4096 || /\p{Cc}/u.test(path) || path.startsWith('/') || path.startsWith('\\')
+      || /^[a-z]:/i.test(path) || path.split(/[\\/]/u).some(part => part === '..')) throw invalid('Choose a file inside the current checkout.')
+    return path
+  }
+  if (write?.kind === 'stage' && Array.isArray(write.files) && write.files.length > 0 && write.files.length <= 500) {
+    return { kind: 'stage', files: write.files.map(file => {
+      if (typeof file?.digest !== 'string' || !file.digest || file.digest.length > 256 || /\p{Cc}/u.test(file.digest)) throw invalid('Refresh the file changes before staging.')
+      return { path: pathOf(file.path), digest: file.digest }
+    }) }
+  }
+  if (write?.kind === 'unstage' && Array.isArray(write.paths) && write.paths.length > 0 && write.paths.length <= 500) {
+    return { kind: 'unstage', paths: write.paths.map(pathOf) }
+  }
+  throw invalid('Choose files to stage or unstage.')
 }
 
 function worktreeRequest(body) {
@@ -72,9 +111,12 @@ export function installAgentChangeRequests(rt, desktop = process.env.DS_BOT_APP 
     const timeout = AbortSignal.timeout(write ? WORKTREE_TIMEOUT_MS : READ_TIMEOUT_MS)
     const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout
     const scope = name === 'local-diff' ? sourceOf(body.scope) : null
+    const localWrite = name === 'local-write' ? localWriteOf(body.write) : null
+    const head = name === 'local-bases' || name === 'local-commits' ? branchRef(body.head) : null
+    const base = name === 'local-commits' ? branchRef(body.base) : null
     const worktree = name === 'worktree-request' ? worktreeRequest(body) : null
     const query = body.query ?? ''
-    if (name === 'worktree-bases' && (typeof query !== 'string' || query.length > 256 || /\p{Cc}/u.test(query))) {
+    if ((name === 'worktree-bases' || name === 'local-bases') && (typeof query !== 'string' || query.length > 256 || /\p{Cc}/u.test(query))) {
       throw invalid('Enter valid branch search text.')
     }
     if (name === 'worktree-retry' && typeof body.fetch !== 'boolean') throw invalid('Choose how to retry creating the worktree.')
@@ -86,11 +128,24 @@ export function installAgentChangeRequests(rt, desktop = process.env.DS_BOT_APP 
       if (typeof headSha !== 'string' || !HEAD_SHA.test(headSha)) throw invalid('A change request head commit is required.')
     }
     const { session, panel } = await targetOf(body.sessionId, signal)
+    if (write) {
+      const reason = rt.readOnly?.()
+      if (reason != null) throw failure('bot/read-only', reason)
+    }
     switch (name) {
       case 'refresh':
         await panel.refresh(session.id, signal)
         return true
       case 'local-diff': return panel.localDiff(session, scope, signal)
+      case 'local-bases': return panel.diffBases(session, head, query, signal)
+      case 'local-commits': return panel.localCommits(session, head, base, signal)
+      case 'local-write': {
+        const directory = ctx.get?.('workingDirectory')?.get?.(session) ?? session.header?.cwd
+        if (typeof body.directory !== 'string' || !body.directory || directory !== body.directory) {
+          throw failure('forgePanel/local-stale', 'The session checkout changed. Refresh and try again.')
+        }
+        return panel.localWrite(session, localWrite, signal)
+      }
       case 'checks': return panel.changeRequestChecks(session, url, headSha, signal)
       case 'review': return panel.changeRequestReview(session, url, headSha, body.fresh === true, signal)
       case 'diff': {

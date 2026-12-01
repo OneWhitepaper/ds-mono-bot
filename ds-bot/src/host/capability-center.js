@@ -103,8 +103,12 @@ export function install(rt) {
     let toolNames
     if (agent) {
       try {
-        if (typeof tools?.definitions === 'function') {
-          const definitions = await tools.definitions(agent)
+        const ownedRegistry = rt.codeModeRegistryFor?.(agent)
+        const enumerate = ownedRegistry ? () => ownedRegistry.native.getAll(agent)
+          : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+            : typeof tools?.definitions === 'function' ? () => tools.definitions(agent) : undefined
+        if (enumerate) {
+          const definitions = await enumerate()
           toolNames = definitions.map(item => item?.name).filter(name => knownId(name)
             && (typeof tools.executable !== 'function' || tools.executable(name, agent) !== undefined)).slice(0, MAX_ITEMS)
         } else incomplete('The selected conversation tool catalog is unavailable.')

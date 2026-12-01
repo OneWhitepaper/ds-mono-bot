@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CloseIcon, DiffIcon } from '../../../ds-bot/src/client/icons.js'
@@ -70,6 +70,22 @@ function useForgeRead(operation, sessionId, url, headSha, scope, revision, versi
   return null
 }
 
+function useForgeLocalRead(operation, sessionId, selection, revision) {
+  const key = JSON.stringify([operation, sessionId, selection, revision])
+  const [request, setRequest] = useState(null)
+  useEffect(() => {
+    if (!operation) return undefined
+    const controller = new AbortController()
+    const [, id, body] = JSON.parse(key)
+    void call(`workspace-forge-${operation}`, { sessionId: id, ...body }, controller.signal).then(
+      value => { if (!controller.signal.aborted) setRequest({ key, value }) },
+      error => { if (!controller.signal.aborted) setRequest({ key, error }) },
+    )
+    return () => controller.abort()
+  }, [operation, key])
+  return request?.key === key ? request : null
+}
+
 function DiffLines({ file, onAddToDraft }) {
   const [limit, setLimit] = useState(DIFF_CHUNK)
   const [selection, setSelection] = useState(null)
@@ -133,7 +149,7 @@ function DiffLines({ file, onAddToDraft }) {
       h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: !suggestion.trim() }, t('Add suggestion to draft')))) : null)
 }
 
-function Diff({ result, onAddToDraft }) {
+function Diff({ result, onAddToDraft, onWrite, writePending }) {
   const [path, setPath] = useState(null)
   const files = result.files ?? []
   const selected = files.find(file => file.path === path) ?? files[0]
@@ -146,6 +162,9 @@ function Diff({ result, onAddToDraft }) {
         files.map(file => h('option', { key: file.path, value: file.path }, `${file.path} (+${file.additions} −${file.deletions})`))))
       : h(Message, null, t('No changed files')),
     selected?.previousPath ? h('p', { className: 'dsb-forge-note' }, t('Renamed from {path}', { path: selected.previousPath })) : null,
+    selected && onWrite ? h('div', { className: 'dsb-forge-controls' },
+      action(onWrite.kind === 'stage' ? 'Stage selected file' : 'Unstage selected file', () => onWrite.run([selected]), { disabled: writePending }),
+      files.length > 1 ? action(onWrite.kind === 'stage' ? 'Stage all files' : 'Unstage all files', () => onWrite.run(files), { disabled: writePending }) : null) : null,
     selected ? h(DiffLines, { key: `${selected.path}:${selected.digest ?? ''}`, file: selected, onAddToDraft }) : null)
 }
 
@@ -295,18 +314,61 @@ function WorktreeActions({ state, sessionId, readOnly }) {
         h('div', { className: 'dsb-forge-controls' }, act('Restore worktree', 'restore'), act('Continue in original checkout', 'continue'))) : null))
 }
 
-function LocalCheckout({ state, sessionId, revision, readOnly, onAddToDraft }) {
+export function AgentLocalCheckout({ state, sessionId, revision, readOnly, onAddToDraft }) {
   const [scope, setScope] = useState(null)
+  const [head, setHead] = useState('')
+  const [base, setBase] = useState('')
+  const [commitFrom, setCommitFrom] = useState('')
+  const [commitTo, setCommitTo] = useState('')
   const [retry, setRetry] = useState(0)
+  const [writing, setWriting] = useState(false)
+  const [writeProblem, setWriteProblem] = useState(null)
+  const writeSignal = useRef(null)
+  useEffect(() => () => writeSignal.current?.abort(), [])
   const { checkout, worktree } = state
+  const ready = checkout?.state === 'ready'
+  const localRevision = JSON.stringify([revision, retry, checkout?.checkout?.commit, state.local])
+  const headOptions = useForgeLocalRead(ready ? 'local-bases' : null, sessionId, {}, localRevision)
+  const baseOptions = useForgeLocalRead(ready && scope === 'branch' && head ? 'local-bases' : null, sessionId, { head }, localRevision)
+  const commitOptions = useForgeLocalRead(ready && scope === 'branch' ? 'local-commits' : null, sessionId, { head: head || null, base: base || null }, localRevision)
+  const branches = [...(headOptions?.value?.local ?? []), ...(headOptions?.value?.remote ?? [])]
+  const selectedHead = branches.find(branch => branch.ref === head)
+  const bases = head ? baseOptions : headOptions
+  const baseBranches = [...(bases?.value?.local ?? []), ...(bases?.value?.remote ?? [])]
+  const commits = commitOptions?.value?.commits ?? []
+  const range = useMemo(() => commitFrom && commitTo ? { from: commitFrom, to: commitTo } : null, [commitFrom, commitTo])
+  const comparison = useMemo(() => scope === 'branch'
+    ? { kind: scope, ...(head ? { head } : {}), base: base || null, commits: range }
+    : { kind: scope, ...(head ? { head } : {}) }, [scope, head, base, range])
   const operation = checkout?.state === 'ready' && scope ? 'local-diff' : null
-  const request = useForgeRead(operation, sessionId, null, null, scope, revision + retry, null)
+  const request = useForgeRead(operation, sessionId, null, null, comparison, localRevision, null)
   const inspection = checkout?.checkout
   const created = worktree?.created
   const worktreeKind = worktree?.missing ? 'Worktree folder is missing'
     : worktree?.waiting || worktree?.creation ? 'Waiting for worktree'
       : inspection?.linked || created ? 'Linked worktree' : null
   const path = inspection?.root ?? state.directory
+  const resetRange = () => { setCommitFrom(''); setCommitTo('') }
+  const writeKind = !readOnly && !head && (scope === 'unstaged' || scope === 'staged') ? scope === 'unstaged' ? 'stage' : 'unstage' : null
+  const write = async files => {
+    if (!writeKind || writeSignal.current) return
+    const controller = new AbortController()
+    writeSignal.current = controller
+    setWriting(true)
+    setWriteProblem(null)
+    try {
+      const selection = writeKind === 'stage'
+        ? { kind: 'stage', files: files.map(file => ({ path: file.path, digest: file.digest })) }
+        : { kind: 'unstage', paths: [...new Set(files.flatMap(file => [file.previousPath, file.path]).filter(Boolean))] }
+      await call('workspace-forge-local-write', { sessionId, directory: state.directory, write: selection }, controller.signal)
+      if (!controller.signal.aborted) setRetry(value => value + 1)
+    } catch (error) {
+      if (!controller.signal.aborted) setWriteProblem(error)
+    } finally {
+      writeSignal.current = null
+      if (!controller.signal.aborted) setWriting(false)
+    }
+  }
   return h('section', { className: 'dsb-forge-section' },
     h('h3', null, t('Local checkout')),
     path ? h('p', { className: 'dsb-forge-path', title: path }, path) : null,
@@ -319,12 +381,44 @@ function LocalCheckout({ state, sessionId, revision, readOnly, onAddToDraft }) {
     created?.path && created.path !== path ? h('p', { className: 'dsb-forge-path', title: created.path }, created.path) : null,
     h(WorktreeActions, { state, sessionId, readOnly }),
     checkout?.state === 'ready' ? h('div', { className: 'dsb-forge-detail' },
+      h('label', { className: 'dsb-forge-field' }, t('Read branch or worktree'),
+        h('select', { className: 'bt-select', value: head, disabled: writing, onChange: event => {
+          const chosen = event.target.value
+          setHead(chosen); setBase(''); resetRange(); setWriteProblem(null)
+          if (chosen && !branches.find(branch => branch.ref === chosen)?.worktree) setScope('branch')
+        } }, h('option', { value: '' }, t('Current checkout')),
+        branches.map(branch => h('option', { key: branch.ref, value: branch.ref }, `${branch.name}${branch.worktree ? ` · ${t('Linked worktree')}` : ''}`)))),
+      headOptions?.error ? h(Message, { error: true }, hostText(headOptions.error.message)) : null,
+      head ? h(Message, null, selectedHead?.worktree ? t('Reading another worktree. Staging remains available in its own session.') : t('Reading branch commits without switching the current checkout.')) : null,
       h('label', { className: 'dsb-forge-field' }, t('Local comparison'),
-        h('select', { className: 'bt-select', value: scope ?? '', onChange: event => setScope(event.target.value || null) },
+        h('select', { className: 'bt-select', value: scope ?? '', disabled: writing, onChange: event => { setScope(event.target.value || null); resetRange(); setWriteProblem(null) } },
           h('option', { value: '' }, t('Choose a local comparison.')),
-          SCOPES.map(([value, label]) => h('option', { key: value, value }, t(label))))),
+          SCOPES.map(([value, label]) => h('option', { key: value, value, disabled: Boolean(head && !selectedHead?.worktree && value !== 'branch') }, t(label))))),
+      scope === 'branch' ? h('div', { className: 'dsb-forge-detail' },
+        h('label', { className: 'dsb-forge-field' }, t('Comparison base'),
+          h('select', { className: 'bt-select', value: base, disabled: writing, onChange: event => { setBase(event.target.value); resetRange() } },
+            h('option', { value: '' }, bases?.value?.automatic?.name ?? t('Automatic fork point')),
+            baseBranches.map(branch => h('option', { key: branch.ref, value: branch.ref }, branch.name)))),
+        bases?.error ? h(Message, { error: true }, hostText(bases.error.message)) : null,
+        commitOptions?.error ? h(Message, { error: true }, hostText(commitOptions.error.message)) : null,
+        commits.length ? h('div', { className: 'dsb-forge-detail' },
+          h('label', { className: 'dsb-forge-field' }, t('First commit'),
+            h('select', { className: 'bt-select', value: commitFrom, disabled: writing, onChange: event => {
+              const chosen = event.target.value
+              setCommitFrom(chosen); setCommitTo(chosen)
+            } }, h('option', { value: '' }, t('All commits and working changes')),
+            commits.map(commit => h('option', { key: commit.sha, value: commit.sha }, `${commit.sha.slice(0, 8)} · ${commit.title}`)))),
+          commitFrom ? h('label', { className: 'dsb-forge-field' }, t('Last commit'),
+            h('select', { className: 'bt-select', value: commitTo, disabled: writing, onChange: event => setCommitTo(event.target.value) },
+              commits.slice(Math.max(0, commits.findIndex(commit => commit.sha === commitFrom))).map(commit => h('option', { key: commit.sha, value: commit.sha }, `${commit.sha.slice(0, 8)} · ${commit.title}`)))) : null,
+          commitOptions?.value?.truncated ? h(Message, null, t('Only the most recent commits are listed.')) : null) : null) : null,
+      writeProblem ? h('div', { className: 'dsb-forge-detail' }, h(Message, { error: true }, hostText(writeProblem.message)),
+        action('Refresh changes', () => { setWriteProblem(null); setRetry(value => value + 1) }, { disabled: writing })) : null,
       operation ? h(ReadResult, { request, onRetry: () => setRetry(value => value + 1) }, result => h(Diff, { key: scope, result,
-        onAddToDraft: onAddToDraft ? detail => onAddToDraft({ ...detail, sessionId, checkout: inspection,
+        onWrite: writeKind ? { kind: writeKind, run: files => void write(files) } : undefined, writePending: writing,
+        onAddToDraft: onAddToDraft ? detail => onAddToDraft({ ...detail, sessionId, checkout: head
+          ? { ...inspection, branch: selectedHead?.name ?? head, commit: range?.to ?? commitOptions?.value?.headSha ?? null, root: result.worktree ?? inspection?.root }
+          : inspection,
           scope: t(SCOPES.find(([id]) => id === scope)[1]), base: result.base }) : undefined,
       })) : null) : null)
 }
@@ -476,7 +570,7 @@ function Panel({ sessionId, actions, onOpenPlugins, onClose, onAddToDraft, readO
         onOpenPlugins ? action('Open Plugins', onOpenPlugins) : null)
         : problem ? h('div', { className: 'dsb-forge-section' }, h(Message, { error: true }, hostText(problem.message)), action('Retry', () => setReconnect(value => value + 1))) : null,
       !state && !problem ? h('div', { className: 'dsb-forge-section' }, h(Message, null, t('Loading…'))) : null,
-      state && !problem ? h(LocalCheckout, { key: state.directory ?? '', state, sessionId, revision, readOnly, onAddToDraft: saveDraft }) : null,
+      state && !problem ? h(AgentLocalCheckout, { key: state.directory ?? '', state, sessionId, revision, readOnly, onAddToDraft: saveDraft }) : null,
       state && !problem ? h(ChangeRequests, { state, sessionId, revision, actions, readOnly, onAddToDraft: saveDraft }) : null))
 }
 

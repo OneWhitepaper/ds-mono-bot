@@ -66,9 +66,6 @@
     - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
 
-    - id: cordis-inspect-providers
-      name: '@deepseek-ai/dsh-tool-cordis/host'
-
     # Session projections read by MoMo bot's own UI and sidebar.
     - id: session-stats
       name: '@deepseek-ai/dsh-session-stats'

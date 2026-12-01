@@ -231,7 +231,11 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
     }
   }
 
-  if (boundTurnSummary !== undefined) return boundTurnSummary
+  // Alpha.3 restores a pre-step claim after an interrupted turn. The new queued
+  // occurrence owns this key again; the earlier unconsumed abort is historical.
+  const restoredClaim = boundTurnSummary?.status === 'aborted'
+    && boundTurnSummary.consumed === false && state === 'queued'
+  if (boundTurnSummary !== undefined && !restoredClaim) return boundTurnSummary
 
   if (currentTurn !== undefined && (targetTurn === currentTurn || wantedTurn === currentTurn)) {
     const assistantText = currentAssistantTexts.join('\n\n').trim() || undefined
@@ -717,6 +721,19 @@ export function install(rt) {
     return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
   }
 
+  async function restoreInterruptedDelivery(sessionId, query, status) {
+    const interrupted = status?.turnEndKind === 'interrupted'
+      || status?.cancelCause === 'interrupted' || status?.cancelCause === 'disposed'
+    if (status?.status !== 'aborted' || status.consumed !== false || !interrupted
+      || status.toolCalls > 0 || status.interruptedTools?.length > 0
+      || typeof query?.idempotencyKey !== 'string' || typeof rt.resolveAgent !== 'function') return status
+    // Resume may restore an unopened claim to the durable inbox. Inspect that
+    // restoration before coordination discards the original key and retries it.
+    await rt.ensureCapabilities?.(sessionId)
+    await rt.resolveAgent(sessionId)
+    return queryDeliveryStatus(sessionId, query)
+  }
+
   function formatInboxBatch(work, unreadMessages) {
     const parts = []
     for (const msg of unreadMessages) {
@@ -1115,6 +1132,19 @@ export function install(rt) {
   }
 
   // Normalized turn lifecycle handler invoked by `turns.js`.
+  const removeSettledDelivery = (sessionId, workId) => {
+    // turn/end is a session notification: defer writes until its append has
+    // finished. alpha.3 restores unopened claims before that notification.
+    queueMicrotask(() => {
+      if (disposed) return
+      const agent = ctx.get?.('agents')?.get?.(sessionId)
+      if (typeof agent?.inbox?.remove !== 'function') return
+      for (const message of [...(agent.inbox.nextStep ?? []), ...(agent.inbox.nextTurn ?? [])]) {
+        if (message.source?.coordWorkId === workId) agent.inbox.remove(message.id)
+      }
+    })
+  }
+
   function notifyTurnLifecycle(event) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
@@ -1295,8 +1325,10 @@ export function install(rt) {
           resultMeta: buildResultMeta('failed', event.text, failure),
         })
         if (res.settled) {
+          removeSettledDelivery(sessionId, active.workId)
           emitWorkSettled({ outcome: 'failed', ...res })
           wokenAfterFailure.push(...(res.wokenParents ?? []), ...(res.wokenAskers ?? []))
+          if (work.parentWorkId) wokenAfterFailure.push(work.parentWorkId)
         }
         // When a blocking provider/quota error hits a Bot (e.g. LOCAL_AGENT_QUOTA, AUTH),
         // fail its other queued non-foreground works cleanly instead of dispatching them into
@@ -1313,8 +1345,10 @@ export function install(rt) {
               resultMeta: buildResultMeta('failed', '', failure),
             })
             if (qRes.settled) {
+              removeSettledDelivery(sessionId, queued.workId)
               emitWorkSettled({ outcome: 'failed', ...qRes })
               wokenAfterFailure.push(...(qRes.wokenParents ?? []), ...(qRes.wokenAskers ?? []))
+              if (queued.parentWorkId) wokenAfterFailure.push(queued.parentWorkId)
             }
           }
         }
@@ -1596,6 +1630,21 @@ export function install(rt) {
         return { status: 'error', error }
       }
     }
+    // Prefer point observation (`observeSession`) over `readSession`: DSH's `readSession`
+    // runs a full persistence corpus `list()` preflight before reading one Session.
+    if (typeof query?.observeSession === 'function') {
+      let obs
+      try {
+        obs = await query.observeSession(sessionId, { projectionMode: 'none', signal })
+        const events = Array.isArray(obs?.events) ? [...obs.events] : []
+        return preferLiveIfNewer({ status: 'ok', events })
+      } catch (error) {
+        if (isMissingSessionError(error) || isNotFoundSessionError(error)) return preferLiveIfNewer({ status: 'not_found', events: [] })
+        return { status: 'error', error }
+      } finally {
+        try { obs?.[Symbol.dispose]?.() } catch {}
+      }
+    }
     if (typeof query?.readSession === 'function') {
       try {
         const seen = await query.readSession(sessionId)
@@ -1659,6 +1708,7 @@ export function install(rt) {
     dispatchNote,
     moveSilentNotes,
     queryDeliveryStatus,
+    restoreInterruptedDelivery,
     readSessionEvidence,
     registerPromptGate,
     yieldToolTurn,

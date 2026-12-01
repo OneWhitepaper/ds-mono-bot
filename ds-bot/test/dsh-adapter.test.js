@@ -269,6 +269,24 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(canceled.consumed, false)
   })
 
+  it('D2 prefers the restored unopened claim to its earlier interrupted turn', () => {
+    const message = { id: 'claimed', source: { idempotencyKey: 'original-delivery' } }
+    const events = [
+      { seq: 0, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [message] } },
+      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'claimed' } },
+      { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } },
+    ]
+    const query = { idempotencyKey: 'original-delivery' }
+    assert.equal(inspectDeliveryStatusFromEvents(events, query).status, 'aborted')
+    events.push({ seq: 4, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [message] } })
+    const restored = inspectDeliveryStatusFromEvents(events, query)
+    assert.equal(restored.status, 'queued')
+    assert.equal(restored.consumed, false)
+    assert.equal(restored.messageId, 'claimed')
+    assert.equal(restored.idempotencyKey, 'original-delivery')
+  })
+
   it('D2 native deliveryStatus uses flat { sessionId, ...query }, disposes observeSession, and propagates I/O errors', async () => {
     const home = makeHome()
     const seenReqs = []
@@ -751,6 +769,145 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(fgAgent.followups.length, 1)
     assert.match(fgAgent.followups[0].msg.content[0].text, /Finished before crash/)
     assert.deepEqual(ctx.disposedObservations, ['sess-task-cold'])
+    ctx.dispose()
+  })
+
+  it('startup queues continuations for interrupted chats and tasks without replaying stopped turns or uncertain tools', async () => {
+    const disposed = { kind: 'aborted', reason: { kind: 'disposed' } }
+    const userTurn = (reason, steps = []) => [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'user/message', data: { source: { kind: 'user' } } },
+      ...steps,
+      ...(reason === undefined ? [] : [{ type: 'turn/end', data: { turn: 1, reason } }]),
+    ]
+    const history = new Map([
+      ['chat', userTurn(undefined)],
+      ['stopped', userTurn({ kind: 'aborted', reason: { kind: 'user' } })],
+      ['uncertain', userTurn(disposed, [{ type: 'tool/call', data: { callId: 'write', name: 'write_file' } }])],
+      ['task', [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'user/message', data: { source: { kind: SOURCE_KIND, idempotencyKey: 'task-open' } } },
+        { type: 'turn/end', data: { turn: 1, reason: disposed } },
+      ]],
+    ])
+    const ctx = makeFakeCtx({ sessionEvents: history })
+    ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const bots = Object.fromEntries(['chat', 'stopped', 'uncertain'].map(id => [id, { id, sessionId: id }]))
+    const rt = {
+      ctx,
+      home: makeHome(),
+      state: { bots, rooms: {} },
+      load: async () => {},
+      readOnly: () => undefined,
+      chatOf: id => bots[id]?.sessionId,
+      async *eventsBackwards(id) { yield* [...history.get(id)].reverse() },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+    installResume(rt)
+    rt.kickScheduler = async () => {}
+    const db = rt.coordDb
+    for (const botId of Object.keys(bots)) {
+      db.ensureForegroundWork({ botId, sessionId: botId })
+      db.noteForegroundTurn(botId, botId, 1)
+    }
+    const { work: task } = db.createWork({ kind: 'task', botId: 'chat', sessionId: 'task' })
+    db.recordDirectDeliveryAttempt({ workId: task.workId, sessionId: 'task', idempotencyKey: 'task-open' })
+
+    await rt.adoptLiveWork()
+    await rt.adoptLiveWork()
+
+    for (const work of [db.getForegroundWork('chat'), db.getWork(task.workId)]) {
+      assert.equal(work.status, 'queued')
+      const inbox = db.listInbox(work.workId, { unreadOnly: true })
+      assert.equal(inbox.length, 1)
+      assert.equal(inbox[0].payload.role, 'resume')
+      assert.match(inbox[0].payload.text, /last turn stopped before it finished/)
+    }
+    for (const id of ['stopped', 'uncertain']) {
+      assert.equal(db.getForegroundWork(id).status, 'idle')
+    }
+    assert.equal(db.getForegroundWork('chat').meta?.directTurn, undefined)
+    ctx.dispose()
+  })
+
+  it('direct user turns are tracked independently for active Bot conversations and never for archived or old parts', async () => {
+    const ctx = makeFakeCtx()
+    ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const listeners = []
+    const register = ctx.on
+    ctx.on = (name, listener) => { if (name === 'session/event') listeners.push(listener); return register(name, listener) }
+    const bot = { id: 'bot', sessionId: 'main', workDir: '/team', conversations: [
+      { id: 'project', sessionId: 'project-current', workDir: '/project', segments: [{ sessionId: 'project-old' }] },
+      { id: 'archive', sessionId: 'archived-current', archived: true },
+    ] }
+    const rt = { ctx, home: makeHome(), state: { bots: { bot }, rooms: {} }, live: new Map(),
+      load: async () => {}, readOnly: () => undefined, chatOf: () => 'main' }
+    installCoordDb(rt)
+    installResume(rt)
+    const emit = (sessionId, type, data) => { for (const listener of listeners) listener({ id: sessionId }, { type, data }) }
+    for (const [sessionId, turn] of [['main', 1], ['project-current', 2], ['project-old', 3], ['archived-current', 4]]) {
+      rt.live.set(sessionId, { turn })
+      emit(sessionId, 'user/message', { source: { kind: 'user' } })
+    }
+    const db = rt.coordDb
+    assert.deepEqual(db.getForegroundWork('bot').meta.directTurn, { sessionId: 'main', turn: 1 })
+    const project = db.getForegroundWork('bot', 'conversation:bot:project')
+    assert.deepEqual(project.meta.directTurn, { sessionId: 'project-current', turn: 2 })
+    assert.equal(project.sessionId, 'project-current')
+    assert.equal(project.workspaceDir, '/project')
+    assert.equal(db.getForegroundWork('bot', 'conversation:bot:archive'), undefined)
+    emit('project-current', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'disposed' } } })
+    assert.ok(db.getForegroundWork('bot', 'conversation:bot:project').meta.directTurn)
+    emit('project-current', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+    assert.equal(db.getForegroundWork('bot', 'conversation:bot:project').meta.directTurn, undefined)
+    assert.ok(db.getForegroundWork('bot').meta.directTurn)
+    ctx.dispose()
+  })
+
+  it('startup resumes the exact active conversation once and skips archived, replaced and newly archived parts', async () => {
+    const history = new Map(['main', 'project', 'archived', 'old-part', 'during-read'].map(id => [id, [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'user/message', data: { source: { kind: 'user' } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'disposed' } } } },
+    ]]))
+    const ctx = makeFakeCtx({ sessionEvents: history })
+    ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const bot = { id: 'bot', sessionId: 'main', conversations: [
+      { id: 'project', sessionId: 'project' },
+      { id: 'archive', sessionId: 'archived', archived: true },
+      { id: 'moved', sessionId: 'replacement', segments: [{ sessionId: 'old-part' }] },
+      { id: 'racing', sessionId: 'during-read' },
+    ] }
+    const rt = { ctx, home: makeHome(), state: { bots: { bot }, rooms: {} }, load: async () => {}, readOnly: () => undefined,
+      chatOf: () => 'main', async *eventsBackwards(id) {
+        if (id === 'during-read') bot.conversations.find(conversation => conversation.id === 'racing').archived = true
+        yield* [...(history.get(id) ?? [])].reverse()
+      } }
+    installCoordDb(rt); installAdapter(rt); installResume(rt)
+    rt.kickScheduler = async () => {}
+    const db = rt.coordDb
+    for (const [logicalAddress, sessionId] of [['foreground:bot', 'main'], ['conversation:bot:project', 'project'],
+      ['conversation:bot:archive', 'archived'], ['conversation:bot:moved', 'old-part'], ['conversation:bot:racing', 'during-read']]) {
+      db.ensureForegroundWork({ botId: 'bot', logicalAddress, sessionId })
+      db.noteForegroundTurn('bot', sessionId, 1, { logicalAddress })
+    }
+    await rt.adoptLiveWork()
+    await rt.adoptLiveWork()
+    for (const address of ['foreground:bot', 'conversation:bot:project']) {
+      const work = db.getForegroundWork('bot', address)
+      assert.equal(work.status, 'queued')
+      const inbox = db.listInbox(work.workId, { unreadOnly: true })
+      assert.equal(inbox.length, 1)
+      assert.equal(inbox[0].payload.role, 'resume')
+      assert.equal(work.meta?.directTurn, undefined)
+    }
+    for (const address of ['conversation:bot:archive', 'conversation:bot:moved', 'conversation:bot:racing']) {
+      const work = db.getForegroundWork('bot', address)
+      assert.equal(db.listInbox(work.workId).length, 0)
+    }
+    assert.equal(db.getForegroundWork('bot', 'conversation:bot:project').sessionId, 'project')
+    assert.equal(db.getForegroundWork('bot', 'conversation:bot:moved').sessionId, 'replacement')
     ctx.dispose()
   })
 

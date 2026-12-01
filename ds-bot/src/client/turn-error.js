@@ -211,8 +211,12 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     const timer = setTimeout(() => { setJoining(null); actions.showDetails?.(sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
   }, [joining, signedIn, listed])
+  const inspect = typeof actions.openSessionTrace === 'function'
+    ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSessionTrace(sessionId, { turn: data.turn, seq: data.seq }) }, t('Inspect'))
+    : null
   const settled = () => h('div', { className: 'bt-fail', 'data-settled': '', role: 'status' },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
+    inspect ? h('div', { className: 'bt-fail-actions' }, inspect) : null,
     h(TechnicalDetails, { facts }))
   if (!current) return settled()
   const official = provider === OFFICIAL
@@ -269,6 +273,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const row = retryFirst
     ? [retryButton(true), ...fixes.map(fix => button(fix, false))]
     : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null]
+  if (inspect) row.push(inspect)
   // With nothing to do here the card reads as one a later turn moved past.
   if (!row.some(Boolean)) return settled()
   return h('div', { className: 'bt-fail', role: 'status' },

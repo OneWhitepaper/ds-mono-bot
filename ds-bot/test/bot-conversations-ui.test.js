@@ -65,6 +65,16 @@ const roster = indexRoster({ bots: [{ id: 'bot', name: 'Writer', sessionId: 'mai
   { id: 'old', botId: 'bot', title: 'Old work', sessionId: 'old-1', archived: true },
 ] }], rooms: [] })
 
+test('a conversation trajectory remains readable in read-only mode and uses its current part', () => {
+  const opened = []
+  const tree = ConversationMenu({ menu: { id: 'project', botId: 'bot' }, roster: { ...roster, readOnly: true }, actions: { closeMenu() {}, openSessionTrace: id => opened.push(id) } })
+  const trajectory = all(tree, node => node.type === 'button' && text(node) === 'Trajectory')[0]
+  assert.ok(trajectory)
+  assert.equal(trajectory.props.disabled, false)
+  trajectory.props.onClick()
+  assert.deepEqual(opened, ['project-2'])
+})
+
 test('each Bot lists independent conversations, selects their current parts and can reveal archives', () => {
   const opened = []
   const actions = { openConversation: (...args) => opened.push(args), newBotConversation: id => opened.push(['new', id]) }

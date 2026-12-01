@@ -5,11 +5,13 @@
 //   3. File and folder references (`@path`, `@"quoted"`, explicit paths)
 import { createElement as h, Fragment, useMemo } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { EyeIcon, HideIcon } from '../../../ds-bot/src/client/icons.js'
+import { BlocksIcon, EyeIcon, HideIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { userTextParts } from '../../../ds-bot/src/client/user-message.js'
 import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../../../ds-bot/src/shared/secret-mask.js'
+import { sliceMentionRefs } from '../../../ds-bot/src/shared/mentions.js'
 import { extractUserFileRefs, FileRefChip } from './file-references.js'
+import { nextPluginMention } from './plugin-references.js'
 
 const URL_HOST_TAIL_RE = /^@[^\s"'`<>()[\]{}]+/
 
@@ -19,7 +21,7 @@ const URL_HOST_TAIL_RE = /^@[^\s"'`<>()[\]{}]+/
  * When `fullText` is provided (e.g. for folded messages), secret detection runs on `fullText`
  * and projects onto `text`, preventing fold cuts from unmasking credentials or changing keys.
  */
-export function tokenizeUserText(text, { bots = [], detectFiles = true, fullText = null } = {}) {
+export function tokenizeUserText(text, { bots = [], detectFiles = true, fullText = null, time, mentionRefs } = {}) {
   if (typeof text !== 'string' || text === '') return []
   const secrets = typeof fullText === 'string' && fullText !== text
     ? projectSecretsToSlice(fullText, text)
@@ -38,33 +40,43 @@ export function tokenizeUserText(text, { bots = [], detectFiles = true, fullText
         if (rest === '') return
       }
     }
-    const mentionParts = bots.length > 0 ? userTextParts(rest, bots) : [{ text: rest }]
-    for (const part of mentionParts) {
-      if (part.bot) {
-        segments.push({ kind: 'mention', bot: part.bot, label: part.label })
-        continue
-      }
-      if (!detectFiles) {
-        if (part.text !== '') segments.push({ kind: 'text', text: part.text })
-        continue
-      }
-      const refs = extractUserFileRefs(part.text)
-      if (refs.length === 0) {
-        if (part.text !== '') segments.push({ kind: 'text', text: part.text })
-        continue
-      }
-      let refCursor = 0
-      for (const ref of refs) {
-        if (ref.start > refCursor) {
-          segments.push({ kind: 'text', text: part.text.slice(refCursor, ref.start) })
+    const offset = cursor + chunk.length - rest.length
+    const pushPlain = (plain, start) => {
+      const mentionParts = bots.length > 0 ? userTextParts(plain, bots, undefined, time, sliceMentionRefs(mentionRefs, start, start + plain.length)) : [{ text: plain }]
+      for (const part of mentionParts) {
+        if (part.bot) {
+          segments.push({ kind: 'mention', bot: part.bot, label: part.label })
+          continue
         }
-        segments.push({ kind: 'file', raw: ref.raw, target: ref.target })
-        refCursor = ref.end
-      }
-      if (refCursor < part.text.length) {
-        segments.push({ kind: 'text', text: part.text.slice(refCursor) })
+        if (!detectFiles) {
+          if (part.text !== '') segments.push({ kind: 'text', text: part.text })
+          continue
+        }
+        const refs = extractUserFileRefs(part.text)
+        if (refs.length === 0) {
+          if (part.text !== '') segments.push({ kind: 'text', text: part.text })
+          continue
+        }
+        let refCursor = 0
+        for (const ref of refs) {
+          if (ref.start > refCursor) {
+            segments.push({ kind: 'text', text: part.text.slice(refCursor, ref.start) })
+          }
+          segments.push({ kind: 'file', raw: ref.raw, target: ref.target })
+          refCursor = ref.end
+        }
+        if (refCursor < part.text.length) {
+          segments.push({ kind: 'text', text: part.text.slice(refCursor) })
+        }
       }
     }
+    let position = 0
+    for (let plugin = nextPluginMention(rest); plugin; plugin = nextPluginMention(rest, position)) {
+      pushPlain(rest.slice(position, plugin.start), offset + position)
+      segments.push({ kind: 'plugin', packageName: plugin.packageName, label: plugin.label })
+      position = plugin.end
+    }
+    pushPlain(rest.slice(position), offset + position)
   }
 
   let prevKind = null
@@ -121,18 +133,21 @@ function SecretSpan({ span, revealed, interactive, onToggle }) {
 export function UserMessageText({
   text,
   fullText = null,
+  time,
+  mentionRefs,
   bots = [],
   revealedSecrets = null,
   onToggleSecret,
   onOpenBot,
+  onOpenPlugin,
   onOpenFile,
   onRevealFolder,
   interactive = true,
 }) {
   const canOpenFiles = interactive && (typeof onOpenFile === 'function' || typeof onRevealFolder === 'function')
   const segments = useMemo(
-    () => tokenizeUserText(text ?? '', { bots, detectFiles: canOpenFiles, fullText }),
-    [text, fullText, bots, canOpenFiles],
+    () => tokenizeUserText(text ?? '', { bots, detectFiles: canOpenFiles, fullText, time, mentionRefs }),
+    [text, fullText, bots, canOpenFiles, time, mentionRefs],
   )
   return segments.map((seg, index) => {
     if (seg.kind === 'secret') {
@@ -157,6 +172,12 @@ export function UserMessageText({
         title: `@${seg.bot.name}`,
         onClick: () => onOpenBot(seg.bot.id),
       }, h(BotMark, { bot: seg.bot, size: 16 }), seg.label)
+    }
+    if (seg.kind === 'plugin') {
+      return h(interactive && typeof onOpenPlugin === 'function' ? 'button' : 'span', {
+        key: `p:${index}`, className: 'bt-umention', title: seg.packageName,
+        ...(interactive && typeof onOpenPlugin === 'function' ? { type: 'button', onClick: () => onOpenPlugin(seg.packageName) } : {}),
+      }, h(BlocksIcon), seg.label)
     }
     if (seg.kind === 'file') {
       return h(FileRefChip, {

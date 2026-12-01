@@ -19,9 +19,23 @@ const packageDir = name => dirname(fileURLToPath(import.meta.resolve(`@deepseek-
 const assets = join(packageDir('dsh-web-frontend'), 'dist', 'assets')
 const frontendSource = readdirSync(assets).filter(file => file.endsWith('.js')).map(file => readFileSync(join(assets, file), 'utf8')).join('\n')
 const markdownLiteral = frontendSource.match(/"src\/markdown\/MarkdownText\.module\.css":\{text:\w+=>("(?:[^"\\]|\\.)*")/)?.[1]
+const primitiveSheets = []
+const previousWindow = globalThis.window
+try {
+  globalThis.window = { __ModuleLoader__: { load(entry) {
+    const sheets = entry.meta?.()?.stylesheets ?? {}
+    for (const [name, sheet] of Object.entries(sheets)) {
+      if (name.endsWith('/markdown/MarkdownText.module.css')) primitiveSheets.push(sheet.text({}))
+    }
+  } } }
+  await import('@deepseek-ai/dsh-client-ui-primitives/client')
+} finally {
+  globalThis.window = previousWindow
+}
 const frontendCss = [
   ...readdirSync(assets).filter(file => file.endsWith('.css')).map(file => readFileSync(join(assets, file), 'utf8')),
   ...(markdownLiteral ? [JSON.parse(markdownLiteral)] : []),
+  ...primitiveSheets,
 ].join('\n')
 const themeSource = readFileSync(join(packageDir('dsh-client-ui-theme'), 'lib', 'client.js'), 'utf8')
 // Published builds expose styles as string variables or ModuleLoader sheet entries.

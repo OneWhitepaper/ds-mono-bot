@@ -226,6 +226,32 @@ function createHarness() {
   return { exports: sandbox.module.exports, sandbox, mount, all, textOf, makeBlock, winListeners }
 }
 
+test('document tools and recorded office aliases retain operation labels and file preview actions', () => {
+  const h = createHarness()
+  const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  const dispose = registerBuiltinToolViews(registry)
+  try {
+    for (const prefix of ['document', 'office']) {
+      for (const [operation, label] of [['render', 'Render document'], ['convert', 'Convert document'], ['recalculate', 'Recalculate spreadsheet']]) {
+        const opened = []
+        const inst = h.mount(ToolCallCard, {
+          registry, cwd: '/ws', openFile: path => opened.push(path),
+          block: h.makeBlock(`${prefix}_${operation}`, { input: '/ws/sheet.xlsx' }, { meta: { path: '/ws/sheet.xlsx' }, content: [{ type: 'text', text: 'Done' }] }),
+        })
+        try {
+          const tree = inst.render()
+          assert.match(h.textOf(tree), new RegExp(label))
+          const button = h.all(tree, node => node.type === 'button' && node.props?.className === 'dsb-tool-action')[0]
+          assert.ok(button, `${prefix}_${operation} keeps Preview`)
+          button.props.onClick()
+          assert.deepEqual(opened, ['/ws/sheet.xlsx'])
+        } finally { inst.unmount() }
+      }
+    }
+  } finally { dispose() }
+})
+
 test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
   const h = createHarness()
   const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard, parseOfficeCliCommand, officePreviewTarget } = h.exports

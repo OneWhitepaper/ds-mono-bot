@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { visibleClassicSessions } from '../../ds-bot/src/client/shortcuts-model.js'
 
 const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
@@ -1169,6 +1170,23 @@ test('matchProviderId auto-matches major model providers from provider name or m
   assert.equal(dsSvg.props.viewBox, '-0.5 -3.56 24.16 24.16')
 })
 
+test('ClassicSidebar and its shortcuts agree on the order of untimed sessions', () => {
+  const { mod } = loadMod()
+  const ids = ['older', 'invalid', 'newer', 'empty', 'negative', 'tie']
+  const roster = { agents: [{ id: 'a1', sessions: ids }] }
+  const byId = {
+    older: { updatedAt: 10 }, invalid: { updatedAt: Number.NaN }, newer: { updatedAt: 30 },
+    negative: { updatedAt: -1 }, tie: { updatedAt: 30 },
+  }
+  const sidebar = renderTree(mod.ClassicSidebar, {
+    wide: true, actions: {}, useRoster: pick => pick(roster), useSessions: pick => pick({ ids, byId }),
+    useSessionStatus: pick => pick(new Map()), useUi: pick => pick({}),
+  })
+  const rows = findAll(sidebar, n => n.props?.role === 'listitem').map(n => n.props['data-session-id'])
+  assert.deepEqual(rows, ['tie', 'newer', 'older', 'negative', 'empty', 'invalid'])
+  assert.deepEqual(visibleClassicSessions(roster, byId).map(entry => entry.id), rows)
+})
+
 test('ClassicSidebar exposes a New session row and hover Rename/Archive; ClassicHeader stays quiet on blank sessions and offers menu on named ones', () => {
   const { mod } = loadMod()
   const openedMenus = []
@@ -2258,4 +2276,27 @@ test('ui-plugin-loader serializes full refresh behind in-flight targeted retry a
   assert.equal(runtime.getSnapshot().length, 0)
 
   mod.resetExternalUiPluginsForTest()
+})
+
+test('General bridge aggregates alpha.3 grouped rows and renders each row through its owning slot', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const Row = ({ label }) => ({ type: 'general-row', props: { children: [label] } })
+  const rows = [
+    ['settings.general.item', 'language'],
+    ['settings.general.group.display.item', 'appearance'],
+    ['settings.general.group.interaction.item', 'shortcuts'],
+    ['settings.general.group.notifications.item', 'notifications'],
+    ['settings.general.group.data.item', 'session-log-deepseek'],
+    ['settings.general.group.updates.item', 'release-check'],
+  ]
+  for (const [name, id] of rows) slots.register({ name, id, inject: () => ({ label: id }) }, Row)
+  slots.register({ name: 'settings.general.group.display.item', id: 'language' }, () => null)
+  const Probe = () => {
+    const bridge = mod.useDshSettingsBridge(slots)
+    assert.deepEqual(Array.from(bridge.items, item => [item.slot, item.id]), rows)
+    return { type: 'probe', props: { children: bridge.items.map(item => bridge.renderSlot(item.slot, {}, { only: item.id })) } }
+  }
+  const rendered = renderTree(Probe)
+  assert.deepEqual(findAll(rendered, node => node.type === 'general-row').map(node => node.props.children[0]), rows.map(([, id]) => id))
 })

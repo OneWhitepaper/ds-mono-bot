@@ -40,22 +40,23 @@ const walk = (node, match, out = []) => {
 const classes = node => String(node.props?.className ?? '').split(' ')
 
 // Run one level down into the sidebar agent row's own elements.
-function sidebar(wide, name = 'DSH Agent', showAgents = true) {
-  const agent = { id: 'agent', name, sessions: ['session'], createdAt: 3 }
+function sidebar(wide, name = 'DSH Agent', showAgents = true, byId = { session: {} }) {
+  const ids = Object.keys(byId)
+  const agent = { id: 'agent', name, sessions: ids, createdAt: 3 }
   const roster = { bots: [], rooms: [], agents: [agent], byId: {}, roomsById: {}, ready: true }
   const actions = Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'toggleSidebar'].map(name => [name, () => {}]))
   // The column's own preference decides rail or open; the viewport stays at 1280.
   const tree = TeamSidebar({
     actions, showAgents, useSidebarPref: () => (wide ? 'open' : 'rail'),
     useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
-    useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
+    useSessions: pick => pick({ ids, byId }), useUpdate: () => ({}),
     useSessionStatus: pick => pick(new Map()),
   })
   return tree
 }
 
-function agentRow(wide, name = 'DSH Agent') {
-  const [row] = walk(sidebar(wide, name), node => node.type?.name === 'AgentRow')
+function agentRow(wide, name = 'DSH Agent', byId) {
+  const [row] = walk(sidebar(wide, name, true, byId), node => node.type?.name === 'AgentRow')
   assert.ok(row !== undefined, 'the sidebar draws the MoMo agent row')
   return row.type(row.props)
 }
@@ -93,4 +94,15 @@ test('desktop Bot mode omits ordinary Agent rows in the open column and avatar r
     assert.deepEqual(walk(tree, node => node.type?.name === 'AgentRow'), [])
     assert.deepEqual(walk(tree, node => node.props?.['data-agent-id']), [])
   }
+})
+
+test('the Agent row sorts valid activity before untimed sessions', () => {
+  const root = agentRow(true, 'DSH Agent', {
+    older: { updatedAt: 10 },
+    invalid: { updatedAt: Number.NaN },
+    negative: { updatedAt: -1 },
+    newer: { updatedAt: 30 },
+  })
+  const rows = walk(root, node => node.type?.name === 'AgentSessionRow')
+  assert.deepEqual(rows.map(row => row.props.session.id), ['newer', 'older', 'invalid', 'negative'])
 })

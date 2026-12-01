@@ -1,8 +1,6 @@
 import z from '@deepseek-ai/schemastery'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
-import { PtcExecutor, jsonSchemaToTs } from '@deepseek-ai/dsh-tool-executor-ptc'
-import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { ToolBatchExecutionError } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
+import { PtcToolRegistry, jsonSchemaToTs } from '@deepseek-ai/dsh-tool-registry-ptc'
 
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt', 'ptcRuntime']
@@ -95,122 +93,72 @@ function capContent(content, maxChars) {
   })
 }
 
-export class CodeModeExecutor {
+export class CodeModeRegistry {
   constructor(ctx, config = {}, options = {}) {
     this.ctx = ctx
     this.config = Config(config)
     this.filterTools = typeof options.filterTools === 'function' ? options.filterTools : undefined
     if (ctx.ptcRuntime.language !== 'typescript') throw new Error('MoMo code-mode requires a TypeScript PTC runtime')
-    this.native = new NativeToolExecutor(ctx)
-    this.program = new PtcExecutor(ctx)
-    if (this.config.mode === 'hybrid') ctx.systemPrompt.tools(({ scope }) => {
-      const program = ctx.tools.selectExecutor(scope) === this ? this.program.describe([]) : { schemas: [] }
-      return { schemas: [], knownNames: program.knownNames ?? program.schemas.map(schema => schema.name) }
+    this.native = new NativeToolRegistry('MoMo code-mode')
+    this.program = new PtcToolRegistry(ctx, {
+      name: 'run_code',
+      description: 'Run a TypeScript program using the program-only tools SDK. Print a concise summary with inspect or console.log, not raw results.',
     })
-    this.sections = [{
-      name: 'tools:code-mode',
-      order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
-      interpolate: false,
-      text: tools => renderCompactSdk(this.filterTools ? this.filterTools(tools) : tools, this.config.mode, ctx.ptcRuntime.programFormat),
-    }]
+    this.program.include({
+      get: (name, scope) => this.bindings(scope).find(tool => tool.name === name),
+      getAll: scope => this.bindings(scope),
+    })
+    // Wrap our program entry through the public ToolDefinition contract, keeping
+    // runtime-owned dynamic schema getters and every dispatch/policy callback.
+    const entry = this.program.get('run_code')
+    this.entry = Object.defineProperties({}, {
+      ...Object.getOwnPropertyDescriptors(entry),
+      finalizeContent: { enumerable: true, value: (_exec, result) => capContent(result.content, this.config.maxResultChars) },
+    })
   }
 
-  describe(tools) {
-    const program = this.program.describe(tools)
-    const programSchemas = program.schemas.map(schema => ({
-      ...schema,
-      description: 'Run a TypeScript program using the program-only tools SDK. Print a concise summary with console.log, not raw results. ' + this.ctx.ptcRuntime.executionInstructions,
-    }))
-    const programNames = program.knownNames ?? programSchemas.map(schema => schema.name)
-    if (this.config.mode === 'code-only') return { schemas: programSchemas, knownNames: programNames }
-    const native = this.native.describe(tools)
-    return {
-      schemas: [...native.schemas, ...programSchemas],
-      ...(native.knownNames === undefined ? {} : { knownNames: [...new Set([...native.knownNames, ...programNames])] }),
-    }
+  bindings(scope) {
+    let tools = this.native.getAll(scope).map(tool => this.native.get(tool.name, scope)).filter(Boolean)
+    if (this.config.mode === 'hybrid') tools = tools.filter(isProgramTool)
+    return this.filterTools ? this.filterTools(tools) : tools
   }
 
-  programToolSet(input, { hybrid = true } = {}) {
-    const tools = this.ctx.tools
-    const filterTools = this.filterTools
-    return {
-      dispose() {},
-      view(scope) {
-        if (scope !== input.agent) return new Map()
-        const admitted = input.toolSet?.view(scope) ?? new Map(tools.definitions(scope)
-          .filter(tool => tools.executable(tool.name, scope) === tool).map(tool => [tool.name, tool]))
-        let entries = [...admitted]
-        if (hybrid) entries = entries.filter(([, tool]) => isProgramTool(tool))
-        if (filterTools !== undefined) {
-          const allowed = new Set(filterTools(entries.map(([, tool]) => tool)).map(tool => tool.name))
-          entries = entries.filter(([name]) => allowed.has(name))
-        }
-        return new Map(entries)
-      },
-    }
+  register(tool) { return this.native.register(tool) }
+  include(registry) { return this.native.include(registry) }
+
+  get(name, scope) {
+    if (name === 'run_code') return this.entry
+    return this.config.mode === 'hybrid' ? this.native.get(name, scope) : undefined
   }
 
-  async execute(input) {
-    if (input.maxParallelToolCalls !== undefined && (!Number.isInteger(input.maxParallelToolCalls) || input.maxParallelToolCalls < 1)) {
-      throw new RangeError('maxParallelToolCalls must be a positive integer')
-    }
-    const combined = { results: [], additionalContexts: [], concluded: false }
-    const collect = (batch, program, callSeq) => {
-      for (const item of batch.results) {
-        const result = program ? { ...item.result, content: capContent(item.result.content, this.config.maxResultChars) } : item.result
-        if (program && input.log) {
-          input.agent.session.append('tool/result', {
-            ...input.log,
-            message: createToolResultMessage({ callId: item.callId, content: result.content, isError: result.isError }),
-            ...(result.error?.info ? { error: result.error.info } : {}),
-            ...(result.meta === undefined ? {} : { meta: result.meta }),
-          }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
-        }
-        combined.results.push({ ...item, result })
-      }
-      combined.additionalContexts.push(...batch.additionalContexts)
-      combined.concluded ||= batch.concluded
-    }
-    for (let offset = 0; offset < input.calls.length;) {
-      const program = this.config.mode === 'code-only' || input.calls[offset].name === 'run_code'
-      let end = offset + 1
-      if (!program) while (end < input.calls.length && input.calls[end].name !== 'run_code') end++
-      const toolSet = program && (this.config.mode === 'hybrid' || this.filterTools !== undefined)
-        ? this.programToolSet(input, { hybrid: this.config.mode === 'hybrid' })
-        : input.toolSet
-      const block = input.calls[offset]
-      // Own only program root logging (mirroring DSH's BatchSettlement event shape) so the cap
-      // also covers pre-dispatch denials.
-      let callSeq
-      try {
-        if (program && input.log) callSeq = input.agent.session.append('tool/call', {
-          ...input.log, callId: block.id, name: block.name, arguments: block.arguments,
-        }).seq
-        const result = await (program ? this.program : this.native).execute({ ...input, calls: input.calls.slice(offset, end), toolSet, ...(program ? { log: undefined } : {}) })
-        collect(result, program, callSeq)
-      } catch (error) {
-        const isBatchError = error instanceof ToolBatchExecutionError
-        if (isBatchError) collect(error.partial, program, callSeq)
-        const cause = isBatchError ? error.cause : error
-        if (!isBatchError && program && input.log && callSeq !== undefined && !combined.results.some(item => item.callId === block.id)) {
-          const message = cause instanceof Error ? cause.message : String(cause)
-          input.agent.session.append('tool/result', {
-            ...input.log,
-            message: createToolResultMessage({ callId: block.id, content: [{ type: 'text', text: capResultText(`Error: ${message}`, this.config.maxResultChars) }], isError: true }),
-          }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
-        }
-        const hasProgress = combined.results.length > 0 || combined.additionalContexts.length > 0 || combined.concluded
-        if (!isBatchError && !hasProgress && !input.signal?.aborted) throw cause
-        throw new ToolBatchExecutionError(cause, combined)
-      }
-      offset = end
-    }
-    return combined
+  getAll(scope) {
+    return this.config.mode === 'hybrid' ? [...this.native.getAll(scope), this.entry] : [this.entry]
+  }
+
+  mountRoot() {
+    const registry = this
+    return this.ctx.effect(function* () {
+      yield registry.ctx.tools.setRoot(registry)
+      yield registry.ctx.systemPrompt.section({
+        name: 'tools:code-mode',
+        order: registry.ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
+        interpolate: false,
+        text: ({ scope, toolStep }) => {
+          const active = toolStep ? toolStep.declares(registry.entry) : registry.ctx.tools.get('run_code', scope) === registry.entry
+          return active ? renderCompactSdk(registry.program.bindings(scope, toolStep), registry.config.mode, registry.ctx.ptcRuntime.programFormat) : ''
+        },
+      })
+    }, 'momo-code-mode.root')
   }
 }
 
-export const createFallbackExecutor = ctx => new NativeToolExecutor(ctx)
+// Keep MoMo's optional plugin exports stable while implementing DSH's registry contract.
+export const CodeModeExecutor = CodeModeRegistry
+export const createFallbackRegistry = () => new NativeToolRegistry('MoMo native fallback')
+export const createFallbackExecutor = createFallbackRegistry
 
 export function apply(ctx, config, options) {
-  ctx.tools.setExecutor(new CodeModeExecutor(ctx, config, options))
+  const registry = new CodeModeRegistry(ctx, config, options)
+  registry.mountRoot()
+  return registry
 }

@@ -1,3 +1,4 @@
+import './office-preview.css'
 import { Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AGENT_CARDS_CSS } from '../../../ds-bot/src/client/agent-cards.js'

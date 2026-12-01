@@ -103,12 +103,14 @@ const byRole = (tree, role) => find(tree, node => node.props?.role === role)
 const named = (tree, name) => find(tree, node => node.props?.['aria-label'] === name)
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function setup({ enabled = false, allowedModels = [], models = [], writable = true } = {}) {
-  let descriptor = { ns: namespace, revision: 3, value: { enabled, allowedModels },
+function setup({ enabled = false, allowedModels = [], models = [], writable = true, supportsDefault = false, defaultModel, graphSchema = false } = {}) {
+  let descriptor = { ns: namespace, revision: 3, value: { enabled, allowedModels, ...(defaultModel !== undefined ? { defaultModel } : {}) },
     schema: { type: 'object', dict: {
       enabled: { type: 'boolean' },
       allowedModels: { type: 'array', inner: { type: 'object' } },
+      ...(supportsDefault ? { defaultModel: { type: 'object' } } : {}),
     } } }
+  if (graphSchema) descriptor = { ...descriptor, schema: { uid: 1, refs: { 1: descriptor.schema } } }
   const mutations = []
   const render = mount(async (endpoint, body) => {
     if (endpoint === 'engine-plugins-list') return { available: true, plugins: [], bundles: [] }
@@ -121,7 +123,10 @@ function setup({ enabled = false, allowedModels = [], models = [], writable = tr
       const request = JSON.parse(JSON.stringify(body))
       mutations.push(request)
       descriptor = { ...descriptor, revision: revision + 1, value: { ...value } }
-      for (const op of request.ops) descriptor.value[op.path[0]] = op.value
+      for (const op of request.ops) {
+        if (op.op === 'unset') delete descriptor.value[op.path[0]]
+        else descriptor.value[op.path[0]] = op.value
+      }
       return descriptor
     }
     assert.fail(`Unexpected endpoint ${endpoint}`)
@@ -215,4 +220,51 @@ test('a malformed saved allowlist is kept until the user explicitly stages and s
   save(render()).props.onClick()
   await flush()
   assert.deepEqual(mutations, [{ ns: namespace, expectedRevision: 3, ops: [{ op: 'set', path: ['allowedModels'], value: [] }] }])
+})
+
+test('the default subagent model saves an exact route independently of the allowlist switch', async () => {
+  const { loaded, render, mutations } = setup({ supportsDefault: true, models: [model] })
+  const tree = await loaded()
+  const select = named(tree, 'Default subagent model')
+  assert.ok(select)
+  select.props.onChange(select.props.options.find(option => option.label.includes('custom/family/model')).value)
+  assert.deepEqual(mutations, [])
+  save(render()).props.onClick()
+  await flush()
+  assert.deepEqual(mutations, [{ ns: namespace, expectedRevision: 3, ops: [{ op: 'set', path: ['defaultModel'], value: { provider: 'custom', model: 'family/model' } }] }])
+})
+
+test('the default model picker resolves the published graph-shaped settings schema', async () => {
+  const { loaded, render, mutations } = setup({ supportsDefault: true, graphSchema: true, models: [model] })
+  const tree = await loaded()
+  const select = named(tree, 'Default subagent model')
+  assert.ok(select)
+  select.props.onChange(select.props.options.find(option => option.label.includes('custom/family/model')).value)
+  save(render()).props.onClick()
+  await flush()
+  assert.deepEqual(mutations[0].ops, [{ op: 'set', path: ['defaultModel'], value: { provider: 'custom', model: 'family/model' } }])
+})
+
+test('an unavailable default remains selected and inherit removes only the default override', async () => {
+  const { loaded, render, mutations } = setup({ supportsDefault: true, defaultModel: { provider: 'retired', model: 'old' }, models: [model] })
+  const tree = await loaded()
+  const select = named(tree, 'Default subagent model')
+  assert.equal(select.props.value, 'retired\0old')
+  assert.ok(select.props.options.some(option => option.value === 'retired\0old'))
+  select.props.onChange('')
+  save(render()).props.onClick()
+  await flush()
+  assert.deepEqual(mutations[0].ops, [{ op: 'unset', path: ['defaultModel'] }])
+})
+
+test('a malformed default requires an explicit replacement and read-only blocks the picker', async () => {
+  const malformed = setup({ supportsDefault: true, defaultModel: { provider: 'broken' }, models: [model] })
+  let tree = await malformed.loaded()
+  assert.equal(named(tree, 'Default subagent model').props.value, '__invalid__')
+  assert.equal(save(tree)?.props.disabled, true)
+  named(tree, 'Default subagent model').props.onChange('')
+  tree = malformed.render()
+  assert.equal(save(tree)?.props.disabled, false)
+  const locked = setup({ supportsDefault: true, models: [model], writable: false })
+  assert.equal(named(await locked.loaded(), 'Default subagent model').props.disabled, true)
 })

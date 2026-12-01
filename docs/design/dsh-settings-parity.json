@@ -69,38 +69,12 @@
       "status": "excluded",
       "reason": "DSH Web settings modal close chrome; DS Bot Desktop owns SettingsDialog's header and close control."
     },
-    "settings.general.item::(no-id)::dsh-client-ui-settings-session-log": {
-      "status": "excluded",
-      "reason": "MoMo privacy policy keeps session-log upload disabled. The original MoMo privacy page explains that conversation content and telemetry are not uploaded; an upstream upload toggle would contradict that behavior."
-    },
     "settings.general.item::appearance::dsh-client-ui-theme": {
       "status": "implemented",
       "anchor": {
         "file": "ds-bot/src/client/appearance-page.js",
         "pattern": "export function AppearancePage"
       }
-    },
-    "settings.general.item::composer-enter::dsh-client-ui-conversation": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/settings.js",
-        "pattern": "Enter sends message"
-      }
-    },
-    "settings.general.item::current-version::dsh-client-ui-settings-general": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/about.js",
-        "pattern": "export function AboutPage"
-      }
-    },
-    "settings.general.item::desktop-update-channel::dsh-client-ui-settings-general": {
-      "status": "excluded",
-      "reason": "DS Bot Desktop ships its own signed updater under Settings -> About rather than DSH Desktop's separate release channel."
-    },
-    "settings.general.item::developer-tools::dsh-client-ui-settings-general": {
-      "status": "excluded",
-      "reason": "DS Bot Desktop exposes DevTools via F12 / Ctrl+Shift+I and diagnostics under Settings -> About rather than a DSH Desktop General toggle."
     },
     "settings.general.item::font-size::dsh-client-ui-theme": {
       "status": "implemented",
@@ -114,38 +88,6 @@
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
         "pattern": "export function LanguageGeneralItem"
-      }
-    },
-    "settings.general.item::link-opening::dsh-client-ui-chat": {
-      "status": "excluded",
-      "reason": "DS Bot Desktop always opens external links via Electron's safe shell.openExternal handler rather than a browser-tab preference."
-    },
-    "settings.general.item::performance-usage::dsh-client-ui-chat": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/usage-page.js",
-        "pattern": "export function UsagePage"
-      }
-    },
-    "settings.general.item::permission::dsh-client-ui-permission-presets": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/approval-settings.js",
-        "pattern": "export function ApprovalSettings"
-      }
-    },
-    "settings.general.item::shortcuts::dsh-client-ui-shortcuts": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/shortcuts-page.js",
-        "pattern": "export function ShortcutsPage"
-      }
-    },
-    "settings.general.item::transcript-view::dsh-client-ui-chat": {
-      "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/appearance-page.js",
-        "pattern": "DENSITY_LABELS"
       }
     },
     "settings.header::(no-id)::dsh-client-ui-settings-general": {
@@ -223,14 +165,6 @@
       "status": "excluded",
       "reason": "DSH Web settings trigger button chrome; replaced by DS Bot Desktop's sidebar Settings button and Cmd/Ctrl+, shortcut."
     },
-    "settings.general.item::action-cards::dsh-client-ui-action-cards": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/native-agent-controls.js",
-        "pattern": "export function NativeAgentDock"
-      },
-      "note": "MoMo renders native Agent action, plan and goal controls through its own components."
-    },
     "settings.notice::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
@@ -253,6 +187,126 @@
     "settings.section::remote-connection::dsh-client-remote-connection": {
       "status": "excluded",
       "reason": "The DSH Web remote-host client settings are replaced by MoMo Desktop own local engine and Phone pairing; no pre-existing MoMo remote-host preference is removed."
+    },
+    "settings.general.group.data.item::(no-id)::dsh-client-ui-settings-session-log": {
+      "status": "excluded",
+      "reason": "MoMo privacy policy keeps session-log upload disabled. The original MoMo privacy page explains that conversation content and telemetry are not uploaded; an upstream upload toggle would contradict that behavior."
+    },
+    "settings.general.group.display.item::developer-tools::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop exposes DevTools via F12 / Ctrl+Shift+I and diagnostics under Settings -> About rather than a DSH Desktop General toggle."
+    },
+    "settings.general.group.display.item::performance-usage::dsh-client-ui-chat": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/usage-page.js",
+        "pattern": "export function UsagePage"
+      }
+    },
+    "settings.general.group.display.item::permission::dsh-client-ui-permission-presets": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/approval-settings.js",
+        "pattern": "export function ApprovalSettings"
+      }
+    },
+    "settings.general.group.display.item::transcript-view::dsh-client-ui-chat": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/appearance-page.js",
+        "pattern": "DENSITY_LABELS"
+      }
+    },
+    "settings.general.group.display.item::action-cards::dsh-client-ui-action-cards": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/native-agent-controls.js",
+        "pattern": "export function NativeAgentDock"
+      },
+      "note": "MoMo renders native Agent action, plan and goal controls through its own components."
+    },
+    "settings.general.group.interaction.item::composer-enter::dsh-client-ui-conversation": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/settings.js",
+        "pattern": "Enter sends message"
+      }
+    },
+    "settings.general.group.interaction.item::link-opening::dsh-client-ui-chat": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop always opens external links via Electron's safe shell.openExternal handler rather than a browser-tab preference."
+    },
+    "settings.general.group.interaction.item::shortcuts::dsh-client-ui-shortcuts": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/shortcuts-page.js",
+        "pattern": "export function ShortcutsPage"
+      }
+    },
+    "settings.general.group.updates.item::current-version::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "anchor": {
+        "file": "ds-bot/src/client/about.js",
+        "pattern": "export function AboutPage"
+      }
+    },
+    "settings.general.group.updates.item::desktop-update-channel::dsh-client-ui-settings-general": {
+      "status": "excluded",
+      "reason": "DS Bot Desktop ships its own signed updater under Settings -> About rather than DSH Desktop's separate release channel."
+    },
+    "settings.general.group::data::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "location": "Settings -> General and existing Appearance / About pages",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+      },
+      "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
+    },
+    "settings.general.group::display::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "location": "Settings -> General and existing Appearance / About pages",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+      },
+      "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
+    },
+    "settings.general.group::general::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "location": "Settings -> General and existing Appearance / About pages",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+      },
+      "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
+    },
+    "settings.general.group::interaction::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "location": "Settings -> General and existing Appearance / About pages",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+      },
+      "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
+    },
+    "settings.general.group::notifications::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "location": "Settings -> General and existing Appearance / About pages",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+      },
+      "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
+    },
+    "settings.general.group::updates::dsh-client-ui-settings-general": {
+      "status": "implemented",
+      "location": "Settings -> General and existing Appearance / About pages",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+      },
+      "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     }
   },
   "schemaFields": {
@@ -880,6 +934,249 @@
         "pattern": "function buildDiagnosticConfigItems"
       },
       "note": "Timeline runtime configuration uses the public settings namespace and staged diagnostics form, including config-file editing for compound fields when the optional namespace is loaded. MoMo Agent keeps its own goal and plan controls."
+    },
+    "dsh-experimental-forge-github::briefBatchSize": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::ghCommand": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::hosts": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "'forge-github'"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "function buildDiagnosticConfigItems"
+        }
+      ],
+      "note": "Explicit settings group includes this live field even when the upstream provider opts out of automatic settings pages; changes use the public settings mutation API."
+    },
+    "dsh-experimental-forge-github::maxCommits": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::maxOutputBytes": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::maxReviewThreads": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::maxViewedFiles": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::maxViewerItems": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::snapshotBatchSize": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-experimental-forge-github::timeoutMs": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::glabCommand": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::hosts": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "'forge-gitlab'"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "function buildDiagnosticConfigItems"
+        }
+      ],
+      "note": "Explicit settings group includes this live field even when the upstream provider opts out of automatic settings pages; changes use the public settings mutation API."
+    },
+    "dsh-forge-gitlab::maxCachedVersionBytes": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::maxCommits": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::maxConcurrentRequests": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::maxOutputBytes": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::maxReviewThreads": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::statusBatchSize": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-forge-gitlab::timeoutMs": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-text-to-speech::defaultProvider": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Open configuration file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ],
+      "note": "Upstream exposes this composition field only in the profile configuration, not the live settings form. MoMo keeps the existing profile editor entry; live host/voice preferences are editable in the corresponding diagnostics group."
+    },
+    "dsh-text-to-speech::voice": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "'text-to-speech'"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "function buildDiagnosticConfigItems"
+        }
+      ],
+      "note": "Explicit settings group includes this live field even when the upstream provider opts out of automatic settings pages; changes use the public settings mutation API."
     }
   },
   "excludedSchemaPackages": {

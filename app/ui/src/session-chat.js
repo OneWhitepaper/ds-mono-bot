@@ -19,6 +19,7 @@ import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { noHover } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
 import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
+import { ReadAloudButton } from '../../../ds-bot/src/client/read-aloud-button.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { clockLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
@@ -33,6 +34,7 @@ import { ImageLightbox } from './image-lightbox.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
 import { buildSessionRowParts, extractTurnFacts } from './session-transcript.js'
+import { ContextRow } from './context-row.js'
 import { CHAT_NODE_SLOT, SlotOutlet, slots as defaultSlots } from './slots.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { UserMessageText, copyableUserText } from './user-text.js'
@@ -676,7 +678,7 @@ export function UserAttachments({ attachments, sessionId, parent, mode, ancestor
 // the history behind it. Roster, actions, bot, hooks and thinkingAt keep their object
 // identity across stream chunks, which is what the memo relies on.
 const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors, roster, actions, classic = false, onOpenFile, onRevealFolder }) {
-  const { shown, folded, control } = useFold(row.text ?? '', { markdown: false })
+  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs })
   const container = useRef(null)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
@@ -712,10 +714,13 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const body = h(UserMessageText, {
     text: shown,
     fullText: row.text ?? '',
+    time: row.time,
+    mentionRefs: shownMentionRefs,
     bots,
     revealedSecrets,
     onToggleSecret: toggleSecret,
     onOpenBot: actions?.openSession,
+    onOpenPlugin: packageName => actions?.openSettings?.('plugins', `bundle:${packageName}`),
     onOpenFile,
     onRevealFolder,
   })
@@ -987,6 +992,7 @@ const AssistantRow = memo(function AssistantRow({
       hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
       !row.streaming ? h('div', { className: 'dsb-dsh-asst-actions' },
         hasTexts ? h(CopyTextButton, { text: combinedText, className: 'dsb-dsh-act-btn' }) : null,
+        hasTexts ? h(ReadAloudButton, { text: combinedText, prefs: roster.prefs, actions, sessionId, className: 'dsb-dsh-act-btn' }) : null,
         showFeedback ? h(ClassicFeedbackActions, {
           messageId: row.messageId,
           item: feedbackItem,
@@ -1025,6 +1031,8 @@ const AssistantRow = memo(function AssistantRow({
       lang,
       fold: FOLD_HUGE,
       time: flat || row.streaming || hasImages ? undefined : row.time,
+      mentionTime: row.time,
+      mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,
     })) : null,
     imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
@@ -1037,7 +1045,7 @@ const AssistantRow = memo(function AssistantRow({
 const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, useRoster, useTurnClock, actions }) {
   if (typeof useRoster === 'function' && typeof useTurnClock === 'function') {
     return h(FailureCell, {
-      node: { data: { ...row.error, turn: row.turn } },
+      node: { data: { ...row.error, turn: row.turn, seq: row.seq } },
       sessionId,
       useRoster,
       useTurnClock,
@@ -1048,7 +1056,9 @@ const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, useRoster
   const text = failureText(code, { name: bot?.name ?? t('This Bot'), provider: t('The model service') })
   const title = code === 'AUTH' ? code : (row.error?.message || code || undefined)
   return h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', title },
-    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)))
+    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
+    typeof actions?.openSessionTrace === 'function' ? h('div', { className: 'bt-fail-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSessionTrace(sessionId, { turn: row.turn, seq: row.seq }) }, t('Inspect'))) : null)
 })
 
 
@@ -1312,6 +1322,9 @@ function renderTranscriptRows({
 
     const renderDefault = () => {
       switch (row.kind) {
+        case 'context': return h(ContextRow, { row })
+        case 'model-retry': return h('div', { className: 'bt-event' }, t('Retry scheduled'), row.retry ? ` · #${row.retry}` : '',
+          typeof actions?.openSessionTrace === 'function' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSessionTrace(sessionId, { turn: row.turn, seq: row.seq }) }, t('Inspect')) : null)
         case 'user': return h(UserRow, { row, sessionId, parent, mode, ancestors, roster, actions, lang, classic, onOpenFile: openSessionFile, onRevealFolder: revealSessionFolder })
         case 'answer': return h(AnsweredReply, { node: { data: row.data } })
         case 'assistant': {
@@ -1554,13 +1567,16 @@ export function SessionTranscript({
     () => (Array.isArray(roster?.bots) ? mentionableBots(roster, sessionId) : []),
     [roster, sessionId],
   )
-  const renderEarlierUserText = useCallback(({ text, fullText, revealedSecrets, onToggleSecret }) => h(UserMessageText, {
+  const renderEarlierUserText = useCallback(({ text, fullText, time, mentionRefs, revealedSecrets, onToggleSecret }) => h(UserMessageText, {
     text,
     fullText,
+    time,
+    mentionRefs,
     bots: earlierMentionBots,
     revealedSecrets,
     onToggleSecret,
     onOpenBot: actions?.openSession,
+    onOpenPlugin: packageName => actions?.openSettings?.('plugins', `bundle:${packageName}`),
     onOpenFile: openSessionFile,
     onRevealFolder: revealSessionFolder,
   }), [earlierMentionBots, actions, openSessionFile, revealSessionFolder])

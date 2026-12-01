@@ -117,7 +117,7 @@ export function ServicesForm({ status, selection, busy, saved, asrBusy, speechAv
             label: t('Image and document reading'), on: prefs.ocr === true, disabled: readOnly || busy || !ready,
             onChange: on => save({ ocr: on }),
           }))),
-      h(Row, { label: t('Read replies aloud'), tour: 'svc-tts' },
+      h(Row, { label: t('Read replies aloud'), tour: 'svc-tts', hint: t('Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.') },
         h('div', { className: 'bt-svc-actions' },
           ttsView.state !== 'off' ? h(Pill, { state: ttsView.state, text: ttsView.text }) : null,
           h(Choice, {

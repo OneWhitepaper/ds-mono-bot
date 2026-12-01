@@ -138,6 +138,16 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
 }
 const labels = list => list.filter(entry => !entry.node.props.className?.includes('bt-fail-copy')).map(entry => entry.label)
 
+test('Inspect opens a read-only trajectory for the exact failed turn and event', () => {
+  const view = cell({ code: 'RATE_LIMIT' })
+  const opened = []
+  view.actions.openSessionTrace = (...args) => opened.push(args)
+  const inspect = view.buttons(view.render()).find(button => button.label === 'Inspect')
+  assert.ok(inspect)
+  inspect.node.props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [['chief-part', { turn: 3, seq: 9 }]])
+})
+
 test('a missing key offers the key first, the sign-in and another model, but no retry while the host holds it', () => {
   const side = cell({ code: 'MISSING_CREDENTIAL', message: 'llm-deepseek: no API key for provider route', blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', at: 1 } })
   const tree = side.render()

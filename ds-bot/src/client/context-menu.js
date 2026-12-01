@@ -4,7 +4,7 @@ import { isMuted, toggleMuted } from './notifications.js'
 import { inkFill } from './inks.js'
 import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
-import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SignOutIcon } from './icons.js'
+import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SearchIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
@@ -108,6 +108,7 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
       bot && isMainBot && mainCount > 1 ? [t('Remove Main Bot role'), StarLineIcon, () => actions.setMain(bot.id, false)] : null,
     ],
     [
+      typeof actions.openSessionTrace === 'function' && bot ? [t('Trajectory'), SearchIcon, () => actions.openSessionTrace(currentPart(bot))] : null,
       [t('Copy conversation as Markdown'), CopyIcon, () => {
         const part = bot ? currentPart(bot) : menu.id
         const transcript = transcriptOf(sessionsRef.current, part, bot?.name ?? room?.name ?? t('Bot'), roster.exchangeTurns?.[part])
@@ -255,13 +256,14 @@ function AgentMenu({ menu, roster, actions, leaving }) {
         ],
       ].filter(group => group.length > 0)
     : [
+        typeof actions.openSessionTrace === 'function' ? [[t('Trajectory'), SearchIcon, () => actions.openSessionTrace(menu.id)]] : [],
         [
           [t('Rename'), PencilIcon, () => actions.beginAgentRename(menu.id)],
         ],
         [
           [t('Archive'), TrashIcon, () => actions.archiveAgentSession(agent.id, menu.id), true],
         ],
-      ]
+      ].filter(group => group.length > 0)
   return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': menu.kind === 'agent' ? momoAgentName(agent.name) : t('Session actions'), style: place, 'data-leaving': leaving || undefined },
     groups.map((group, index) => h(Fragment, { key: index },
       index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,

@@ -1,4 +1,4 @@
-/* MoMo bot start window. Geometry in DIP of the 720 x 540 window content (40 px band on top). */
+/* MoMo bot start window. Geometry in DIP of the 720 x 540 window content (52 px band on top). */
 /* tokens */
 /* Generated from src/desktop-theme.mjs and the plugin theme helpers by scripts/start-assets.mjs; do not edit. */
 :root{color-scheme:light dark;--bt-main:#fdfaff;--bt-card:#fffdfd;--bt-ink:#2e203b;--bt-ink-2:color-mix(in srgb,var(--bt-ink) 70%,transparent);--bt-line:rgba(46,32,59,0.08);--bt-line-2:rgba(46,32,59,0.15);--bt-hover:rgba(119,119,119,.09);--bt-accent:#6942b0;--bt-accent-ink:#ffffff;--bt-ink-deepseek:#6942b0;--bt-green:#00c972;--bt-danger:#e02135}
@@ -35,7 +35,7 @@ html:not([data-start]) body>:not(.band){visibility:hidden}
 p,h1,h2,ol,ul{margin:0;padding:0}
 code{font-family:var(--mono);font-size:inherit}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.band{position:fixed;inset:0 0 auto;height:40px;-webkit-app-region:drag;app-region:drag}
+.band{position:fixed;inset:0 0 auto;height:52px;-webkit-app-region:drag;app-region:drag}
 html[data-frame=system] .band{display:none}
 
 /* stage: everything that moves when a card needs the sheet */

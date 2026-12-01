@@ -737,9 +737,35 @@ export function install(rt) {
     return realTarget
   }
 
-  // One listing row for a folder entry, or undefined when the entry is gone, escapes the
-  // workspace, is protected data, is neither a file nor a folder, or is a folder symlink.
-  const listEntry = async (realRoot, dirPath, entry) => {
+  // The local browser can follow an explicit folder link without adding its
+  // target to an Agent's write scope, terminal cwd or host path resolver.
+  const resolveBrowseTarget = async (realRoot, inputPath = '') => {
+    if (typeof inputPath !== 'string' || inputPath.includes('\0')) throw invalid('Invalid file path')
+    const lexical = resolve(realRoot, inputPath)
+    if (!withinRoot(lexical, realRoot)) throw refused('Path is outside the active workspace')
+    const parts = relative(realRoot, lexical).split(sep).filter(Boolean)
+    if (parts.length > 64) throw invalid('Folder link nesting is too deep')
+    const ancestors = new Set([realRoot])
+    const roots = [realRoot]
+    let current = realRoot
+    let target = realRoot
+    for (const part of parts) {
+      current = join(current, part)
+      try { target = await realpath(current) } catch { throw notFound('File or folder not found') }
+      if (await isProtectedData(target)) throw refused('Path is inside protected data')
+      const info = await stat(target)
+      if (info.isDirectory()) {
+        if (ancestors.has(target)) throw refused('Folder link contains a cycle')
+        ancestors.add(target)
+        if (!roots.some(root => withinRoot(target, root))) roots.push(target)
+      } else if (!roots.some(root => withinRoot(target, root))) {
+        throw refused('Path is outside the active workspace')
+      }
+    }
+    return { lexical, target, ancestors, roots }
+  }
+
+  const listEntry = async (realRoot, dirPath, entry, browse) => {
     const full = join(dirPath, entry.name)
     let realEntry
     try {
@@ -747,7 +773,7 @@ export function install(rt) {
     } catch {
       return undefined
     }
-    if (!withinRoot(realEntry, realRoot) || await isProtectedData(realEntry)) return undefined
+    if (await isProtectedData(realEntry)) return undefined
     let info
     try {
       info = await stat(realEntry)
@@ -756,8 +782,8 @@ export function install(rt) {
     }
     const kind = info.isDirectory() ? 'dir' : info.isFile() ? 'file' : null
     if (kind === null) return undefined
-    // Skip directory symlinks to prevent cyclic trees and duplicate branch identities.
-    if (entry.isSymbolicLink() && kind === 'dir') return undefined
+    if (kind === 'dir' && browse.ancestors.has(realEntry)) return undefined
+    if (kind === 'file' && !browse.roots.some(root => withinRoot(realEntry, root))) return undefined
     return {
       name: entry.name,
       path: toPosixRel(realRoot, full),
@@ -765,6 +791,7 @@ export function install(rt) {
       size: kind === 'file' ? info.size : 0,
       mtimeMs: Math.round(info.mtimeMs),
       ext: kind === 'file' ? extname(entry.name).toLowerCase() : '',
+      ...(entry.isSymbolicLink() ? { linked: true } : {}),
     }
   }
 
@@ -1155,8 +1182,9 @@ export function install(rt) {
     }
 
     if (name === 'list') {
-      const dirPath = await resolveSafeTarget(realRoot, body.path ?? '')
-      const dirInfo = await stat(dirPath)
+      const browse = await resolveBrowseTarget(realRoot, body.path ?? '')
+      const dirPath = browse.lexical
+      const dirInfo = await stat(browse.target)
       if (!dirInfo.isDirectory()) throw invalid('Path is not a folder')
       const includeHidden = body.includeHidden === true
       const rawEntries = await readdir(dirPath, { withFileTypes: true })
@@ -1169,7 +1197,7 @@ export function install(rt) {
       const inspector = async () => {
         while (next < visible.length) {
           const at = next++
-          inspected[at] = await listEntry(realRoot, dirPath, visible[at])
+          inspected[at] = await listEntry(realRoot, dirPath, visible[at], browse)
         }
       }
       await Promise.all(Array.from({ length: Math.min(PARALLEL_LIST_INSPECTS, visible.length) }, inspector))
@@ -1228,10 +1256,11 @@ export function install(rt) {
 
     if (name === 'read') {
       if (typeof body.path !== 'string' || body.path === '') throw invalid('A file path is required')
-      const target = await resolveSafeTarget(realRoot, body.path)
+      const browse = await resolveBrowseTarget(realRoot, body.path)
+      const target = browse.target
       const info = await stat(target)
       const fileName = basename(target) || basename(realRoot) || realRoot
-      const relPath = toPosixRel(realRoot, target)
+      const relPath = toPosixRel(realRoot, browse.lexical)
       if (info.isDirectory()) return { kind: 'dir', name: fileName, path: relPath, root: realRoot }
       if (!info.isFile()) throw invalid('Path is not a file')
       const ext = extname(fileName).toLowerCase()

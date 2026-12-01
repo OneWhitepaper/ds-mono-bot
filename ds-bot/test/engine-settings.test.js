@@ -8,7 +8,7 @@ import * as PluginManagerTools from '@deepseek-ai/dsh-plugin-manager/tools'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import Schema from '@deepseek-ai/schemastery'
 import { install as installChannel } from '../src/host/channel.js'
@@ -681,6 +681,49 @@ test('direct plugin install binds build approval to the source, registry and ena
   assert.equal((await install(consent)).error.code, 'bot/refused')
 })
 
+test('plugin version checks and updates retain the public update result and bind nested build approval to its target', async () => {
+  const requests = []
+  const versions = { latest: '2.0.0', versions: ['2.0.0', '1.0.0'] }
+  const pluginManager = {
+    async listBundles() {
+      return [{ name: '@example/bundle', version: '1.0.0', update: 'registry', rows: [] }, { name: '@example/local', update: 'none' }]
+    },
+    async listVersions(name, options, signal) {
+      requests.push(['versions', name, options, signal])
+      return versions
+    },
+    async updateBundle(name, version, options) {
+      requests.push(['update', name, version, options])
+      return {
+        from: '1.0.0', to: version, step: 'install',
+        result: options.approvedBuilds ? { application: 'applied' } : { application: 'failed', pendingBuilds: ['fixture-native'] },
+        restore: { application: 'applied', stage: 'restore' },
+      }
+    },
+  }
+  const { rt } = makeHarness({ services: { pluginManager } })
+  const listed = await rt.channelCall('engine-plugins-list', {})
+  assert.equal(listed.value.bundles[0].update, 'registry')
+  assert.equal(listed.value.bundles[0].updatable, true)
+  const checked = await rt.channelCall('engine-plugins-check-version', { name: '@example/bundle' })
+  assert.deepEqual(checked.value, versions)
+  assert.deepEqual(requests[0].slice(0, 3), ['versions', '@example/bundle', {}])
+  assert.equal((await rt.channelCall('engine-plugins-check-version', { name: '@example/local' })).error.code, 'bot/refused')
+  const target = { name: '@example/bundle', version: '2.0.0', spec: '@example/bundle@2.0.0' }
+  const initial = await rt.channelCall('engine-plugins-update', { ...target, approvedBuilds: ['unexpected'] })
+  assert.equal(initial.value.result.application, 'failed')
+  assert.deepEqual(initial.value.restore, { application: 'applied', stage: 'restore' })
+  assert.equal(typeof initial.value.buildApproval, 'string')
+  assert.deepEqual(requests[1], ['update', target.name, target.version, { spec: target.spec }])
+  const consent = { ...target, buildApproval: initial.value.buildApproval }
+  assert.equal((await rt.channelCall('engine-plugins-update', { ...consent, version: '3.0.0' })).error.code, 'bot/refused')
+  const updated = await rt.channelCall('engine-plugins-update', consent)
+  assert.equal(updated.value.result.application, 'applied')
+  assert.deepEqual(requests[2], ['update', target.name, target.version, { spec: target.spec, approvedBuilds: ['fixture-native'] }])
+  assert.equal((await rt.channelCall('engine-plugins-update', consent)).error.code, 'bot/refused')
+  assert.equal((await rt.channelCall('engine-plugins-update', { ...target, name: '@example/local' })).error.code, 'bot/refused')
+})
+
 test('Auto review may be selected only in an ordinary session and cannot be disabled while a saved session uses it', async () => {
   const bundleName = '@deepseek-ai/dsh-experimental-auto-review'
   const session = { id: 'owned', header: {} }
@@ -753,8 +796,8 @@ test('Harness tool calls cannot disable, remove, or replace Auto review', async 
     { action: 'set_plugin', target: entryId, enabled: false },
     { action: 'set_bundle', target: bundleName, enabled: false },
     { action: 'remove_bundle', target: bundleName },
-    { action: 'set_version_exemption', target: `${bundleName}@0.2.3-alpha.2`, runtimeVersion: '0.2.3-alpha.2', enabled: false },
-    { action: 'install_bundle', target: `${bundleName}@0.2.3-alpha.2` },
+    { action: 'set_version_exemption', target: `${bundleName}@0.2.3-alpha.3`, runtimeVersion: '0.2.3-alpha.3', enabled: false },
+    { action: 'install_bundle', target: `${bundleName}@0.2.3-alpha.3` },
   ]) {
     const result = await run(args)
     assert.equal(result.isError, true, args.action)

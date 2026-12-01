@@ -458,6 +458,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
   const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
   const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
+  const [classicPlugins, setClassicPlugins] = useState(EMPTY_LIST)
   const [stopping, setStopping] = useState(false)
   const lastEscAt = useRef(0)
   useEffect(() => { lastEscAt.current = 0 }, [sessionId, running])
@@ -1187,13 +1188,24 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     return () => { fileQuerySeq.current += 1 }
   }, [isAgentChat, sessionId, trigger?.kind, trigger?.query, actions])
 
+  useEffect(() => {
+    if (trigger?.kind !== 'mention' || typeof actions?.sessionPlugins !== 'function') return undefined
+    let alive = true
+    setClassicPlugins(EMPTY_LIST)
+    void Promise.resolve(actions.sessionPlugins()).then(result => {
+      if (alive) setClassicPlugins(Array.isArray(result?.bundles) ? result.bundles : EMPTY_LIST)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [sessionId, trigger?.kind, actions])
+
   const planActive = Boolean(classicControls?.plan && (classicControls.plan.pending ? !classicControls.plan.active : classicControls.plan.active))
   const classicCatalog = useMemo(() => ({
     commands: isAgentChat ? classicCommands : EMPTY_LIST,
     skills: classicSkills,
     files: classicFiles,
+    plugins: classicPlugins,
     planActive,
-  }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
+  }), [isAgentChat, classicCommands, classicSkills, classicFiles, classicPlugins, planActive])
 
   const menuItems = useMemo(() => (trigger
     ? buildComposerMenuItems({
@@ -1258,6 +1270,16 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     const originChatId = chatId
     const originChatKey = chatKey
     const originSessionId = sessionId
+    if (isAgentChat && items.length === 0 && value.toLowerCase() === '/side' && typeof actions?.newAgentSideChat === 'function') {
+      const side = await actions.newAgentSideChat(originSessionId)
+      if (side && mountedRef.current && chatKeyRef.current === originChatKey && textRef.current.trim() === value) {
+        textRef.current = ''
+        setText('')
+        setCaret(0)
+        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+      }
+      return
+    }
     // In Bot & group chats, submitting a bare local slash command (e.g. `/goal`, `/side`,
     // `/scheduled-task`, `/details`, `/shortcuts`) executes its action directly instead of
     // sending the literal slash text to the Bot.
@@ -1732,7 +1754,9 @@ export const ComposerArea = memo(function ComposerArea({
       onWithdraw,
     }) : null,
     viewingSubagent
-      ? h(MemoSubagentReadOnlyBar, { onBack: popSubagent })
+      ? isClassic && typeof actions.subagentControls === 'function'
+        ? h(SubagentComposer, { key: viewingSubagent.sessionId, rootSessionId: activeSessionId, entry: viewingSubagent, actions, hooks, feed, readOnly, running: dmWriting, onBack: popSubagent })
+        : h(MemoSubagentReadOnlyBar, { onBack: popSubagent })
       : h(Composer, {
         sessionId: activeSessionId,
         disabled: locked,
@@ -1753,6 +1777,70 @@ export const ComposerArea = memo(function ComposerArea({
         useRescuedDrafts: hooks.useRescuedDrafts,
       }))
 })
+
+export function SubagentComposer({ rootSessionId, entry, actions, hooks, feed, readOnly = false, running = false, onBack }) {
+  const context = useMemo(() => ({ rootSessionId, parentSessionId: entry.parentSessionId, sessionId: entry.sessionId }), [rootSessionId, entry.parentSessionId, entry.sessionId])
+  const contextKey = JSON.stringify([rootSessionId, entry.parentSessionId, entry.sessionId])
+  const contextRef = useRef(contextKey)
+  contextRef.current = contextKey
+  const [controlState, setControlState] = useState(null)
+  const info = controlState?.contextKey === contextKey ? controlState.value : null
+  const setInfo = value => {
+    if (contextRef.current === contextKey) setControlState({ contextKey, value })
+  }
+  const [error, setError] = useState('')
+  const addFilesRef = useRef()
+  const withdrawRef = useRef()
+  const insertQuoteRef = useRef()
+  const normalize = value => ({ model: value?.current ? { ref: `${value.current.provider}/${value.current.model}`, effort: value.current.reasoningEffort } : undefined })
+  const childActions = useMemo(() => ({
+    ...actions,
+    isAgentSession: () => false,
+    newAgentSideChat: undefined,
+    sessionCommands: undefined,
+    runSessionCommand: undefined,
+    sessionSkills: undefined,
+    sessionFiles: undefined,
+    openFiles: undefined,
+    newTerminal: undefined,
+    canOpenTerminal: () => false,
+    stageFile: async () => { throw new Error(t('Subagent messages currently support images and text.')) },
+    sessionControls: async () => {
+      const value = await actions.subagentControls(context)
+      setInfo(value)
+      return normalize(value)
+    },
+    selectSessionModel: async (_sessionId, ref, effort) => {
+      await actions.selectSubagentModel(context, ref, effort)
+      const value = await actions.subagentControls(context)
+      setInfo(value)
+      return normalize(value)
+    },
+  }), [actions, context])
+  useEffect(() => {
+    let stopped = false
+    setError('')
+    void actions.subagentControls(context).then(value => { if (!stopped) { setInfo(value); setError('') } }, failure => { if (!stopped) setError(failure?.message ?? String(failure)) })
+    return () => { stopped = true }
+  }, [actions, context])
+  const stop = async () => { await actions.stopSubagent(context) }
+  const editable = info?.available === true && info.continuable === true && !readOnly
+  return h(Fragment, null,
+    error ? h('p', { className: 'dsb-composer-error', role: 'alert' }, error) : null,
+    editable ? h(Composer, {
+      sessionId: entry.sessionId, placeholder: t('Message subagent'), disabled: false, running: running || info.running === true,
+      onSend: async (text, items, options = {}) => {
+        if (items.some(item => !item.isImage)) throw new Error(t('Subagent messages currently support images and text.'))
+        const staged = await stageAttachmentItems(items, childActions)
+        await actions.sendSubagent(context, text, { ...(staged.images.length ? { images: staged.images } : {}), ...(options.mode === 'steer' ? { mode: 'steer' } : {}) })
+      },
+      onStop: stop, addFilesRef, withdrawRef, insertQuoteRef, actions: childActions, feed,
+      useUi: hooks.useUi, useRoster: hooks.useRoster, useWork: hooks.useWork, useSessions: hooks.useSessions,
+      useRescuedDrafts: hooks.useRescuedDrafts,
+    }) : h(Fragment, null,
+      h(MemoSubagentReadOnlyBar, { onBack }),
+      !readOnly && info?.available && (running || info.running) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', onClick: () => { void stop().catch(failure => setError(failure?.message ?? String(failure))) } }, t('Stop generating')) : null))
+}
 
 function AgentGoalDock({ sessionId, feed, readOnly }) {
   const controls = useNativeAgentControls(sessionId, feed)

@@ -5,15 +5,15 @@ import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { HeaderPill } from '../../../ds-bot/src/client/header.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { DiffIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
+import { DiffIcon, SearchIcon, SidebarIcon, SideIcon } from '../../../ds-bot/src/client/icons.js'
 import { inkText, paintCss } from '../../../ds-bot/src/client/inks.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { lookOf } from '../../../ds-bot/src/client/mark.js'
 import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
-import { Overlays } from '../../../ds-bot/src/client/overlays.js'
+import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
-import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
 import { installStyles } from '../../../ds-bot/src/client/styles.js'
 import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
@@ -35,7 +35,7 @@ import { WorkspacePaneBody, buildWorkspacePluginMenuItems, buildWorkspaceTabs } 
 import { ShortcutsDialog, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
-import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
+import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, SlotErrorBoundary, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
 import { uiRecovery } from './ui-recovery.js'
@@ -287,7 +287,11 @@ export function App() {
   const settingsOpen = hooks.useUi(state => Boolean(state.settings))
   const paletteOpen = hooks.useUi(state => Boolean(state.palette))
   const panelOpen = hooks.useUi(state => Boolean(state.details))
+  const conversationCovered = hooks.useUi(coversConversation)
+  const mainRef = useRef(null)
+  useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
+  const sideCatalog = hooks.useUi(state => state.agentSideCatalog)
   const readOnly = hooks.useRoster(value => Boolean(value.readOnly))
   const rosterReady = hooks.useRoster(value => Boolean(value.ready))
   const registryVersion = hooks.useRegistry(value => value)
@@ -356,6 +360,10 @@ export function App() {
     onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
   })
   const inClassicMode = surfaceMode === 'agent'
+  useEffect(() => {
+    if (!inClassicMode || !shown || !rosterReady || !actions.isAgentSession(shown)) return
+    void actions.refreshAgentSideChats(shown).catch(error => actions.reportError(error, 'side-chat'))
+  }, [inClassicMode, shown, rosterReady, actions])
   useEffect(() => { if (!inClassicMode || readOnly) setWorkspaceEditor(null) }, [inClassicMode, readOnly])
   const page = inClassicMode ? agentPage : null
   const classicHidden = inClassicMode && !isNarrow && sidebarPref === 'hidden'
@@ -825,8 +833,15 @@ export function App() {
     [rightPanel, rightPluginEntries, localeVersion],
   )
   const workspacePluginMenuItems = useMemo(
-    () => buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId)),
-    [rightPluginEntries, actions, localeVersion],
+    () => [
+      ...(shown && typeof actions.openSessionTrace === 'function' ? [{ key: 'trajectory', icon: SearchIcon, label: t('Trajectory'), onPick: () => actions.openSessionTrace(shown) }] : []),
+      ...(inClassicMode && shown && actions.isAgentSession(shown) ? [
+        ...(!readOnly ? [{ key: 'new-agent-side', icon: SideIcon, label: t('New side conversation'), onPick: () => { void actions.newAgentSideChat(shown) } }] : []),
+        ...(sideCatalog?.rootSessionId === shown ? sideCatalog.sessions.map(side => ({ key: `agent-side:${side.id}`, icon: SideIcon, label: side.title || t('Side chat'), onPick: () => actions.openAgentSideChat(side.id) })) : []),
+      ] : []),
+      ...buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId)),
+    ],
+    [rightPluginEntries, actions, localeVersion, inClassicMode, shown, readOnly, sideCatalog],
   )
   useEffect(() => {
     if (terminalFocusNonce > 0 && rightPanel?.tab !== 'terminal') {
@@ -916,7 +931,7 @@ export function App() {
       renderFooterActions: wide => h(SidebarFooterActions, { wide }),
     }),
   // The unified right panel makes room by giving `[data-bt-center]` a right margin.
-  h('main', { className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent || page ? '' : undefined },
+  h('main', { ref: mainRef, className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent || page ? '' : undefined, 'aria-hidden': conversationCovered || undefined },
     h('div', { className: 'dsb-band' }),
     h(ConnectionBanner, { useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed }),
     isNarrow && !drawerOpen ? h('button', {

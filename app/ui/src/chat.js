@@ -228,7 +228,7 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
 // One conversation in the main view, split into `Transcript` (subscribes to the live
 // streaming session log) and `ComposerArea` (composer, docks, and queue, isolated from
 // streaming frames so streaming tokens never re-render the input or docks).
-export function Chat({ sessionId, team, registry, classic = false, onViewingSubagentChange }) {
+export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, onViewingSubagentChange }) {
   const { actions, hooks, chat: feed } = team
   const roster = hooks.useRoster(value => value)
   const bot = roster.byId[sessionId]
@@ -237,7 +237,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   // Always follow the Bot's current segment (parts may roll over mid-conversation).
   const conversation = conversationFor(roster, sessionId)
   const activeSessionId = isRoom ? sessionId : (bot ? currentConversationPart(roster, sessionId) : sessionId)
-  const agentId = !isRoom && !bot ? (roster.agentOf?.[activeSessionId] ?? roster.agentOf?.[sessionId]) : undefined
+  const agentId = !isRoom && !bot ? (agentIdOverride ?? roster.agentOf?.[activeSessionId] ?? roster.agentOf?.[sessionId]) : undefined
   const isAgent = agentId !== undefined
   const isClassic = Boolean(classic || isAgent)
   const name = bot?.name ?? room?.name ?? (isClassic ? momoAgentName(roster.agentsById?.[agentId]?.name) : '')

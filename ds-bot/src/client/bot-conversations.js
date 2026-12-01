@@ -84,13 +84,14 @@ export function ConversationMenu({ menu, roster, actions, innerRef, place, leavi
     !conversation.isMain ? [conversation.pinned ? t('Unpin') : t('Pin'), PinIcon, () => change({ pinned: !conversation.pinned })] : null,
     [conversation.manualUnread ? t('Mark as read') : t('Mark as Unread'), UnreadIcon, () => change({ manualUnread: !conversation.manualUnread })],
     [t('Search this conversation'), SearchIcon, () => actions.openConversationSearch({ botId: bot.id, conversationId: conversation.id })],
+    typeof actions.openSessionTrace === 'function' ? [t('Trajectory'), SearchIcon, () => actions.openSessionTrace(conversation.sessionId)] : null,
     [t('Conversation notes'), PencilIcon, () => actions.openConversationMemory(bot.id, conversation.id, titleOf(conversation, bot))],
     [t('Branch into a new conversation'), CopyIcon, () => actions.newBotConversation(bot.id, { fromSessionId: conversation.sessionId })],
     !conversation.isMain ? [conversation.archived ? t('Restore conversation') : t('Archive conversation'), ArchiveIcon, () => setConversationArchived(actions, bot, conversation, !conversation.archived)] : null,
   ].filter(Boolean)
   return h('div', { ref: innerRef, className: 'bt-menu', role: 'menu', 'aria-label': t('Conversation actions'), style: place, 'data-leaving': leaving || undefined },
     items.map(([label, Icon, run]) => h('button', {
-      key: label, type: 'button', role: 'menuitem', disabled: Boolean(roster.readOnly) && ![t('Search this conversation'), t('Conversation notes')].includes(label),
+      key: label, type: 'button', role: 'menuitem', disabled: Boolean(roster.readOnly) && ![t('Search this conversation'), t('Conversation notes'), t('Trajectory')].includes(label),
       onClick: () => { actions.closeMenu(); void Promise.resolve(run()).catch(error => actions.reportError(error, 'conversation')) },
     }, h(Icon), h('span', { className: 'bt-menu-label' }, label))))
 }

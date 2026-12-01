@@ -347,7 +347,7 @@ function ConversationRow({ entry, roster, onDetail, onOpen, onRead, itemRef }) {
  * triage list where every item is directly actionable with one click and zero nested
  * boxes. New replies: unread conversations; clicking opens the chat.
  */
-export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages, embedded = false, expanded = false, onToggleExpanded, overlay = false, leaving = false }) {
+export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages, embedded = false, expanded = false, onToggleExpanded, overlay = false, leaving = false }) {
   const [tab, setTab] = useState('wait')
   const [who, setWho] = useState('all')
   const [query, setQuery] = useState('')
@@ -484,7 +484,7 @@ export function InboxPane({ paneLeft, roster, actions, useSessions, useWork, use
 
   return h(embedded ? Fragment : 'div', embedded ? null : { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
     h(OptionKeyGuard),
-    h('div', { ref: paneRef, tabIndex: -1, className: 'bt-ib-page', role: 'region', 'aria-label': t('Inbox'), onKeyDown: onKey,
+    h('div', { ref: paneRef, tabIndex: -1, className: 'bt-ib-page', role: embedded ? 'region' : 'dialog', 'aria-modal': !embedded && modal || undefined, 'aria-label': t('Inbox'), onKeyDown: onKey,
       onFocusCapture: () => setFocused(true),
       onBlurCapture: event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) },
     },

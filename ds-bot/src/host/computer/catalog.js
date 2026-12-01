@@ -88,6 +88,13 @@ export const DRIVER_REFUSED = new Set([
   'set_agent_cursor_enabled', 'set_agent_cursor_motion', 'set_agent_cursor_theme',
 ])
 
+// A PTC root exposes only its program entry. Deny accepts future tool names, so
+// these known provider bindings can be masked before that root publishes its SDK.
+export const COMPUTER_TOOL_NAMES = Object.freeze(['cua', ...[...new Set([
+  ...DRIVER_OBSERVE, ...DRIVER_BACKGROUND, ...DRIVER_REFUSED,
+  'bring_to_front', 'move_cursor', 'escalate_session',
+])].map(name => `${DRIVER_PREFIX}${name}`)])
+
 // The kind a level admits. 'off' sees nothing.
 export const LEVELS = ['off', 'view', 'background', 'foreground']
 export function levelAllows(level, kind) {

@@ -152,13 +152,21 @@ credentials, the user's DSH home or the running desktop app's data:
   **246 passed**; locale parity **14 passed**; independent runtime review
   validated the schema and multi-conversation recovery fixes.
 - Mocked Electron walkthrough verified the MoMo Bot, Inbox, animated brand
-  controls, read-aloud action availability, side navigation and the Bot
-  trajectory panel; browser console/page errors were empty. Test processes and
-  mock data are isolated under a temporary directory and have been stopped.
+  controls, read-aloud action availability, side navigation, Agent `/side`
+  composer and the Bot trajectory panel; browser console/page errors were empty.
+  A screenshot confirmed MoMo theme placement. Fullscreen CSS state switched
+  body/sidebar from transparent material to opaque theme colors and restored on
+  exit. Mock data remains isolated under a temporary directory.
+- Docker release/dev defaults, Compose and example environment now pin
+  alpha.3. All three Compose configuration checks passed. Both image builds
+  were attempted twice but Docker Hub authorization/DNS connectivity timed out
+  before source steps; Docker image runtime tests could not run on this host.
+  No test containers or volumes were created.
 
-The worktree remains in the requested upstream merge for review; no release,
-push, PR or notarized distribution was produced. The build verified the signed
-helper, not a newly notarized end-user app bundle.
+The upstream merge is committed locally as `758288732`. No release, push, PR or
+notarized distribution was produced. The build verified the signed helper,
+not a newly notarized end-user app bundle. The development desktop was restarted
+with its existing isolated MoMo locations and showed the team window.
 
 ## Availability boundaries
 

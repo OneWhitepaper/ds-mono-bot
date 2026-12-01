@@ -3,7 +3,7 @@ name: PR Merge Guard
 # Dedicated merge-guard workflow isolated from comment/review events so a skipped run on
 # issue_comment or pull_request_review can never satisfy or shadow branch protection.
 # Publishes commit status "PR merge guard" (distinct from job name "Evaluate merge guard")
-# on each open PR head SHA, and refreshes open dev PRs whenever Milestones change.
+# on each open PR head SHA, and refreshes open development/default-branch PRs on Milestone changes.
 
 on:
   pull_request_target:
@@ -32,10 +32,34 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-      - name: Checkout trusted guard script and dev version
+      - name: Resolve trusted guard source
+        id: guard-source
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            let branch = 'dev';
+            let source;
+            try {
+              source = await github.rest.repos.getBranch({ owner, repo, branch });
+            } catch (error) {
+              if (error?.status !== 404) throw error;
+              const { data: repository } = await github.rest.repos.get({ owner, repo });
+              branch = repository.default_branch;
+              if (typeof branch !== 'string' || !branch) throw new Error('Repository default branch is missing.');
+              source = await github.rest.repos.getBranch({ owner, repo, branch });
+            }
+            const sha = source.data.commit?.sha;
+            if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) {
+              throw new Error('Trusted guard source did not resolve to a commit SHA.');
+            }
+            core.setOutput('branch', branch);
+            core.setOutput('sha', sha);
+            core.info(`Using trusted guard from ${owner}/${repo}:${branch} at ${sha}.`);
+      - name: Checkout trusted guard script and version
         uses: actions/checkout@v4
         with:
-          ref: dev
+          ref: ${{ steps.guard-source.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
@@ -44,6 +68,8 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Evaluate needs-product-ok and future Milestone guards
         uses: actions/github-script@v7
+        env:
+          GUARD_SOURCE_BRANCH: ${{ steps.guard-source.outputs.branch }}
         with:
           script: |
             const fs = require('node:fs');
@@ -51,10 +77,11 @@ jobs:
             const { pathToFileURL } = require('node:url');
 
             const { owner, repo } = context.repo;
+            const guardBranch = process.env.GUARD_SOURCE_BRANCH;
             const guardPath = path.resolve('scripts/check-release-milestone.mjs');
             const pkgPath = path.resolve('ds-bot/package.json');
             if (!fs.existsSync(guardPath) || !fs.existsSync(pkgPath)) {
-              core.warning('PR Merge Guard skipped: guard script or ds-bot/package.json not yet present on dev.');
+              core.warning(`PR Merge Guard skipped: guard script or ds-bot/package.json not yet present on ${guardBranch}.`);
               return;
             }
 
@@ -88,20 +115,20 @@ jobs:
             }
 
             if (context.eventName === 'milestone') {
-              const openDevPrs = await github.paginate(github.rest.pulls.list, {
+              const openPrs = await github.paginate(github.rest.pulls.list, {
                 owner,
                 repo,
                 state: 'open',
-                base: 'dev',
+                base: guardBranch,
                 per_page: 100,
               });
               const summaryLines = [
-                `### Milestone event (\`${context.payload.action}\`: \`${context.payload.milestone?.title || ''}\`) — refreshed ${openDevPrs.length} open \`dev\` PR(s)`,
-                `- **Current \`dev\` version**: \`v${currentVersion}\``,
+                `### Milestone event (\`${context.payload.action}\`: \`${context.payload.milestone?.title || ''}\`) — refreshed ${openPrs.length} open \`${guardBranch}\` PR(s)`,
+                `- **Current \`${guardBranch}\` version**: \`v${currentVersion}\``,
               ];
-              for (const pr of openDevPrs) {
+              for (const pr of openPrs) {
                 const verdict = evaluatePrMergeGuard({
-                  baseRef: String(pr.base?.ref || 'dev'),
+                  baseRef: String(pr.base?.ref || guardBranch),
                   labels: Array.isArray(pr.labels) ? pr.labels : [],
                   prMilestoneTitle: pr.milestone?.title ?? null,
                   currentVersion,
@@ -115,7 +142,7 @@ jobs:
               if (process.env.GITHUB_STEP_SUMMARY) {
                 fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summaryLines.join('\n')}\n`);
               }
-              core.info(`Refreshed PR merge guard status for ${openDevPrs.length} open dev PR(s).`);
+              core.info(`Refreshed PR merge guard status for ${openPrs.length} open ${guardBranch} PR(s).`);
               return;
             }
 
@@ -145,7 +172,7 @@ jobs:
             const summaryLines = [
               `### PR #${prNumber} merge guard`,
               `- **Base branch**: \`${livePr.base?.ref || ''}\``,
-              `- **Current \`dev\` version**: \`v${currentVersion}\``,
+              `- **Current \`${guardBranch}\` version**: \`v${currentVersion}\``,
               `- **Active \`dev\` Milestone**: ${verdict.activeMilestone ? `\`${verdict.activeMilestone}\`` : '_none_'}`,
               `- **PR Milestone**: ${verdict.prMilestone ? `\`${verdict.prMilestone}\`` : '_none_'}`,
               `- **Result**: ${verdict.ok ? 'PASS' : 'BLOCKED'}`,

@@ -19,7 +19,7 @@ const MUST = 'must fix'
 const KEEP = 'can stay'
 
 const SELF = 'scripts/scan.mjs'
-const PLACEHOLDER = /mock|test|fake|dummy|example|placeholder|should-not|xxx|your|<|\$\{|redact|sample/i
+const PLACEHOLDER = /mock|test|fake|dummy|example|fixture|placeholder|should-not|xxx|your|<|\$\{|redact|sample/i
 const VENDORS = /\b(qwen|minimax|stepfun|kimi|moonshot|zhipu|glm|mimo|anthropic|claude|openai|gemini|mistral|xai|zai)\b/i
 // Files that define the look (characters, inks, logos, themes). Vendor names there are
 // brand references; elsewhere they name model routes and can stay.
@@ -72,7 +72,8 @@ const TEXT_RULES = [
   { id: 'old-package-name', level: MUST, re: /\bdsh-bot\b/g, legacyOk: true },
   { id: 'legacy-name-in-migration', level: KEEP, re: /\bdsh-bot\b|DeepSeek Bot\b/gi, onlyLegacy: true, summary: true },
   // Drafts and local-only material.
-  { id: 'draft-marker', level: MUST, re: /TBD\(|DRAFT for|草稿/g },
+  // Conversation drafts are a feature; document draft headings and labels block publication.
+  { id: 'draft-marker', level: MUST, re: /TBD\(|DRAFT for|^\s*(?:#{1,6}\s+)?草稿(?=\s|[:：]|$)|[【\[]草稿[】\]]/g },
   { id: 'not-public-path-in-docs', level: MUST, re: new RegExp(NOT_PUBLIC.source, 'g'), files: /\.md$/ },
   { id: 'not-public-path-in-code', level: KEEP, re: new RegExp(NOT_PUBLIC.source, 'g'), notFiles: /\.md$/ },
   { id: 'public-ip', level: KEEP, re: /\b(?!(127|10|0)\.)(?!192\.168\.)(?!172\.(1[6-9]|2\d|3[01])\.)(?!192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|169\.254\.)(\d{1,3}\.){3}\d{1,3}\b/g, unless: /version|v\d|@\d/i },

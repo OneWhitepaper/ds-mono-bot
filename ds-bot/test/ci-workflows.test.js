@@ -36,6 +36,115 @@ function loadWorkflow(filename) {
   return parseYaml(readFileSync(join(WORKFLOWS_DIR, filename), 'utf8'))
 }
 
+describe('trusted PR merge guard source', () => {
+  const devSha = 'a'.repeat(40)
+  const defaultSha = 'b'.repeat(40)
+
+  async function selectSource({ eventName = 'pull_request_target', dev, defaultBranch = 'main', fallback = defaultSha, repositoryError } = {}) {
+    const workflow = loadWorkflow('pr-merge-guard.yml')
+    const steps = workflow.jobs['evaluate-merge-guard'].steps
+    const selection = steps.find(step => step.id === 'guard-source')
+    assert.ok(selection?.with?.script, 'guard must resolve a trusted repository branch before checkout')
+    const output = {}
+    const requests = []
+    const github = { rest: { repos: {
+      async getBranch({ owner, repo, branch }) {
+        assert.equal(owner, 'maintainer')
+        assert.equal(repo, 'momo')
+        requests.push(branch)
+        const result = branch === 'dev' ? dev : fallback
+        if (result instanceof Error) throw result
+        return { data: { commit: { sha: result } } }
+      },
+      async get() {
+        if (repositoryError) throw repositoryError
+        return { data: { default_branch: defaultBranch } }
+      },
+    } } }
+    const context = {
+      repo: { owner: 'maintainer', repo: 'momo' },
+      eventName,
+      payload: { pull_request: { head: { ref: 'untrusted-head', sha: 'c'.repeat(40), repo: { full_name: 'attacker/fork' } } } },
+    }
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+    const run = new AsyncFunction('github', 'context', 'core', selection.with.script)
+    try {
+      await run(github, context, { setOutput: (name, value) => { output[name] = value }, info: () => {} })
+      const checkout = steps.find(step => String(step.uses ?? '').startsWith('actions/checkout@'))
+      assert.equal(checkout.with.ref, '${{ steps.guard-source.outputs.sha }}')
+      assert.equal(checkout.with['persist-credentials'], false)
+      return { output, requests }
+    } catch (error) {
+      assert.deepEqual(output, {}, 'failed source selection must not publish a checkout ref')
+      throw error
+    }
+  }
+
+  const apiError = status => Object.assign(new Error('GitHub request failed'), { status })
+
+  for (const eventName of ['pull_request_target', 'milestone']) {
+    it(`${eventName}: pins the repository dev SHA and ignores the PR head`, async () => {
+      const result = await selectSource({ eventName, dev: devSha })
+      assert.deepEqual(result, { output: { branch: 'dev', sha: devSha }, requests: ['dev'] })
+    })
+
+    it(`${eventName}: pins the repository default branch when dev does not exist`, async () => {
+      const result = await selectSource({ eventName, dev: apiError(404), defaultBranch: 'release-base' })
+      assert.deepEqual(result, { output: { branch: 'release-base', sha: defaultSha }, requests: ['dev', 'release-base'] })
+    })
+  }
+
+  it('does not fall back after an authorization error reading dev', async () => {
+    await assert.rejects(selectSource({ dev: apiError(403) }), { status: 403 })
+  })
+
+  it('fails closed when repository metadata or the fallback branch cannot be read', async () => {
+    await assert.rejects(selectSource({ dev: apiError(404), repositoryError: apiError(500) }), { status: 500 })
+    await assert.rejects(selectSource({ dev: apiError(404), fallback: apiError(403) }), { status: 403 })
+  })
+
+  it('rejects a non-commit ref returned for a trusted branch', async () => {
+    await assert.rejects(selectSource({ dev: 'refs/pull/7/head' }), /commit SHA/iu)
+  })
+
+  for (const branch of ['dev', 'main']) {
+    it(`milestone refresh publishes the guard status for open ${branch} PRs`, async () => {
+      const workflow = loadWorkflow('pr-merge-guard.yml')
+      const evaluation = workflow.jobs['evaluate-merge-guard'].steps.find(step => step.name === 'Evaluate needs-product-ok and future Milestone guards')
+      assert.equal(evaluation.env.GUARD_SOURCE_BRANCH, '${{ steps.guard-source.outputs.branch }}')
+      const listMilestones = () => {}
+      const listPrs = () => {}
+      const statuses = []
+      const github = {
+        rest: {
+          issues: { listMilestones },
+          pulls: { list: listPrs },
+          repos: { createCommitStatus: async status => { statuses.push(status) } },
+        },
+        async paginate(method, options) {
+          if (method === listMilestones) return []
+          assert.equal(method, listPrs)
+          return options.base === branch ? [{ number: 7, base: { ref: branch }, head: { sha: devSha }, labels: [] }] : []
+        },
+      }
+      const guardRequire = name => name === 'node:path' ? { resolve: value => resolve(REPO_ROOT, value) } : harnessRequire(name)
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+      const run = new AsyncFunction('github', 'context', 'core', 'require', 'process', evaluation.with.script)
+      await run(github, {
+        repo: { owner: 'maintainer', repo: 'momo' },
+        eventName: 'milestone',
+        payload: { action: 'edited', milestone: { title: 'v9.0.0' } },
+        serverUrl: 'https://github.com',
+        runId: 1,
+      }, { info: () => {}, warning: message => { throw new Error(message) } }, guardRequire, { env: { GUARD_SOURCE_BRANCH: branch } })
+      assert.equal(statuses.length, 1)
+      assert.equal(statuses[0].sha, devSha)
+      assert.equal(statuses[0].context, 'PR merge guard')
+      assert.equal(statuses[0].state, 'success')
+    })
+  }
+})
+
 function walkFiles(dir, predicate) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -235,7 +344,7 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(guardJob, 'pr-merge-guard.yml must define evaluate-merge-guard job')
     assert.notEqual(guardJob.name, 'PR merge guard', 'job name must differ from commit status context')
     assert.equal(guardJob.permissions?.statuses, 'write')
-    const guardScript = guardJob.steps.find((s) => s.with?.script)?.with?.script || ''
+    const guardScript = guardJob.steps.find((s) => s.name === 'Evaluate needs-product-ok and future Milestone guards')?.with?.script || ''
     assert.match(guardScript, /evaluatePrMergeGuard/u)
     assert.match(guardScript, /createCommitStatus/u)
     assert.match(guardScript, /context: 'PR merge guard'/u)

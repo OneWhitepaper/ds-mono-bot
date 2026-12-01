@@ -63,7 +63,7 @@ that every row has already passed verification.
 | Pending-message loss fix | Pinned agent loop; interrupted Bot turn restoration tests |
 | Completed steps during thinking | Transcript/step state handling |
 | False repeated-call warnings | Pinned loop plus Bot wait/delegation semantics |
-| Lower sandbox permissions | Pinned runtime; retain MoMo workspace/permission picker policy |
+| Lower sandbox permissions | Pinned runtime; retain MoMo workspace and permission picker policy |
 | Statistics/context positioning | Existing popovers remain anchored while streaming |
 | Subagent sidebar selection | Preserve parent selection without treating sidechat as a subagent |
 | Linux CLI version timeout | Pinned SDK and local-agent startup checks |
@@ -190,3 +190,52 @@ and must remain visible in release communication:
   feed; these existing limitations are not newly implemented alpha.3 parity.
 - Reply reading uses MoMo's configured System/DeepSeek speech path. The
   optional upstream PCM prebuffer and failed-segment resume UI are not mounted.
+
+## CI follow-up
+
+The first main-branch CI run exposed three gaps in local validation:
+
+- A shared frontend regression bundled Desktop source without resolving its
+  public plugin-mention grammar from the pinned harness. The test bundler now
+  uses that harness entry, with an isolated-source regression that has no
+  Desktop dependencies beside it.
+- Linux installation checks still used the previous executable and package
+  names. They now use MoMo's configured identity, including update and uninstall
+  checks. Windows updater waits use the MoMo updater directory, and iOS build
+  commands derive the generated project name from Expo's public configuration API.
+- The scanner treated normal conversation-draft documentation and explicitly
+  named credential fixtures as unpublished or secret material. It now recognizes
+  explicit document draft labels and fixture values while retaining credential
+  checks inside test and migration files. Credential-shaped masking inputs are
+  assembled at runtime without changing their bytes or assertions; legacy
+  workspace aliases remain scoped to the team's saved workspace.
+
+- The merge guard now resolves an immutable commit from this repository's `dev`
+  branch, falling back to its default branch only when `dev` does not exist.
+  It never executes the pull request's version of the guard. The initial PR
+  retains the old base-branch workflow until this fix reaches `main`.
+- Windows fixtures now use native canonical paths, platform-aware module
+  matching and the production extra-directory authorization normalizer.
+  Unix socket/uid and POSIX executable-mode integrations remain active on Unix
+  systems; portable path and identity rejection tests still run on Windows.
+  Local-plugin validation waits for both npm probes before returning a failure,
+  so callers can safely clean up their directories on Windows. For declared
+  package bins it also accepts npm's removal of a single CR from the shebang
+  line; all body bytes, ordinary files and executable modes still must match.
+
+Local follow-up checks passed: 7,302 plugin tests, 1,285 Desktop tests, generated
+client consistency, lint, Desktop build, nine scanner regressions and a clean
+source-export scan with no blocking findings. The shared frontend regression
+also passed in a disposable source export without Desktop dependencies. Remote
+cross-platform packaging and Docker verification must be checked separately.
+
+The macOS CI job verifies the frontend, Desktop tests and real Swift helper
+without Apple credentials. Signed distribution, installation and update checks
+run only after an explicit `MOMO_SIGNED_PACKAGE_CI=1` repository variable and a
+successful signing preflight; otherwise its GitHub summary marks those checks
+as unverified. Enabling them requires provisioning a trusted runner Keychain
+with the MoMo Developer ID Application certificate and an authenticated
+notarytool profile named by the `MOMO_NOTARY_PROFILE` repository variable.
+`MOMO_SIGNING_IDENTITY` may select the expected certificate name. The workflow
+does not import Apple credentials. Release signing, helper identity checks and
+notarization remain mandatory for distribution.

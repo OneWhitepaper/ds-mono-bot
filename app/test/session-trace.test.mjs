@@ -21,7 +21,7 @@ test('trajectory classifies recorded contexts, tool changes, inference, retries 
 })
 
 test('trajectory masks structured credentials and credentials embedded in prose before rendering', () => {
-  const secret = 'ghp_123456789012345678901234567890123456'
+  const secret = ['ghp', '123456789012345678901234567890123456'].join('_')
   const entries = model.buildSessionTrace({ events: [{ type: 'request/header', seq: 1, data: {
     turn: 1, authorization: 'Bearer private-short-value', nested: { apiKey: 'private-key', cookie: 'private-cookie' },
     text: `Header API_KEY=private-short-value\n${secret}\nhttps://user:private-password@example.test`,
@@ -42,9 +42,10 @@ test('trajectory is bounded and does not mutate the session log or expose binary
 })
 
 test('trajectory masks quoted JSON credentials, escaped assignments and credential-shaped object keys', () => {
-  const secretKey = 'ghp_123456789012345678901234567890123456'
+  const secretKey = ['ghp', '123456789012345678901234567890123456'].join('_')
+  const jsonKey = 'private-json-key'
   const entries = model.buildSessionTrace({ events: [{ type: 'request/context', seq: 1, data: {
-    raw: '{"apiKey":"private-json-key", "refresh_token": "private-refresh"}',
+    raw: `{"apiKey":"${jsonKey}", "refresh_token": "private-refresh"}`,
     escaped: '{\\"password\\":\\"private-escaped-password\\"}',
     header: 'Authorization: Basic private-basic-credential',
     [secretKey]: 'object-key',

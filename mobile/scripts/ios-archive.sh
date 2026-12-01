@@ -9,7 +9,7 @@
 #   APPLE_API_ISSUER       the key's issuer id (UUID)
 #   DS_BOT_IOS_BUILD_NUMBER optional build number; increase for a repeat upload
 #
-#   sh scripts/ios-archive.sh            archive and export build/export/DSBot.ipa
+#   sh scripts/ios-archive.sh            archive and export build/export/MoMobot.ipa
 #   sh scripts/ios-archive.sh --upload   export, then upload the .ipa to App Store Connect
 #
 # What to prepare (account, App ID, App Store Connect record, API key) and the failure
@@ -45,6 +45,7 @@ done
 echo "ios-archive: generating the iOS project"
 npx expo prebuild --platform ios --no-install
 (cd ios && pod install)
+project="$(node -p "require('@expo/config-plugins').IOSConfig.XcodeUtils.getProjectName('.')")"
 
 # Automatic signing creates the App Store profile from the API key; the method says
 # App Store Connect (TestFlight), and the team comes from the environment.
@@ -63,9 +64,9 @@ cat > ios/build/ExportOptions.plist <<PLIST
 PLIST
 
 echo "ios-archive: archiving (automatic signing with the App Store Connect key)"
-xcodebuild -workspace ios/DSBot.xcworkspace -scheme DSBot -configuration Release \
+xcodebuild -workspace "ios/$project.xcworkspace" -scheme "$project" -configuration Release \
   -destination 'generic/platform=iOS' \
-  -archivePath ios/build/DSBot.xcarchive \
+  -archivePath "ios/build/$project.xcarchive" \
   -allowProvisioningUpdates \
   -authenticationKeyPath "$APPLE_API_KEY" \
   -authenticationKeyID "$APPLE_API_KEY_ID" \
@@ -75,7 +76,7 @@ xcodebuild -workspace ios/DSBot.xcworkspace -scheme DSBot -configuration Release
 echo "ios-archive: exporting the .ipa"
 rm -rf ios/build/export
 xcodebuild -exportArchive \
-  -archivePath ios/build/DSBot.xcarchive \
+  -archivePath "ios/build/$project.xcarchive" \
   -exportPath ios/build/export \
   -exportOptionsPlist ios/build/ExportOptions.plist \
   -allowProvisioningUpdates \

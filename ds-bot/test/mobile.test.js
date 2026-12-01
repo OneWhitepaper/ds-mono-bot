@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -1328,12 +1328,14 @@ test('markdown-image blocks images under sensitive runtime folders even when gra
   const sensitive = join(root, '.ds-bot')
   mkdirSync(sensitive, { recursive: true })
   writeFileSync(join(sensitive, 'plot.png'), 'runtime image')
-  const previousHome = process.env.HOME
-  process.env.HOME = root
+  const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const previousHome = process.env[homeKey]
+  process.env[homeKey] = root
   t.after(() => {
-    if (previousHome === undefined) delete process.env.HOME
-    else process.env.HOME = previousHome
+    if (previousHome === undefined) delete process.env[homeKey]
+    else process.env[homeKey] = previousHome
   })
+  assert.equal(homedir(), root, 'the sensitive-directory fixture must use the platform home directory')
   rt.state.bots[chief].extraDirs = [sensitive]
   const image = await call('markdown-image', { sessionId: rt.chatOf(chief), path: join(sensitive, 'plot.png') })
   assert.deepEqual([image.ok, image.error?.code], [false, 'bot/forbidden'])

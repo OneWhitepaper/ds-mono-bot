@@ -557,11 +557,13 @@ jobs:
           foreach ($file in $kept) { if (-not (Test-Path $file)) { throw "The uninstaller removed $file" } }
 
   app-package-macos:
-    name: Desktop app package (macOS ${{ matrix.arch }})
+    name: macOS source and helper verification (${{ matrix.arch }})
     needs: changes
     if: needs.changes.outputs.app_package_full == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      MOMO_NOTARY_PROFILE: ${{ vars.MOMO_NOTARY_PROFILE }}
     strategy:
       fail-fast: false
       matrix:
@@ -605,8 +607,25 @@ jobs:
       - name: Run desktop app unit tests (macOS)
         if: matrix.arch == 'arm64'
         run: npm test
+      - name: Build the macOS frontend
+        run: npm run build
+      - name: Test and build the native MoMo helper
+        working-directory: app/native/momo-computer-use
+        run: |
+          swift test
+          swift build --configuration release
+      # Signed package checks need a trusted runner with a provisioned MoMo Developer ID
+      # certificate and notarytool profile. PR verification never imports Apple credentials.
+      - name: Check signed distribution prerequisites
+        id: mac-signing
+        run: node scripts/check-macos-ci-signing.mjs
+        env:
+          MOMO_SIGNED_PACKAGE_CI: ${{ vars.MOMO_SIGNED_PACKAGE_CI }}
+          CSC_NAME: ${{ vars.MOMO_SIGNING_IDENTITY }}
       - run: node scripts/seed-electron-checksums.mjs
+        if: steps.mac-signing.outputs.ready == 'true'
       - name: Restore the locked runtime archives
+        if: steps.mac-signing.outputs.ready == 'true'
         id: runtime-cache
         uses: actions/cache/restore@v4
         with:
@@ -615,19 +634,19 @@ jobs:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
+        if: steps.mac-signing.outputs.ready == 'true'
         env:
-          # Ad-hoc identity '-' uses no certificate or secret, so PR signing is safe; otherwise electron-builder skips signing and leaves an unsealed bundle.
           CSC_FOR_PULL_REQUEST: 'true'
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
       # Saved as soon as the build is done, so a later check that fails does not drop the downloads.
       - name: Save the locked runtime archives
-        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.mac-signing.outputs.ready == 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.downloads.outputs.cache-hit != 'true'
+        if: steps.mac-signing.outputs.ready == 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -635,6 +654,7 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Install from the zip and check
+        if: steps.mac-signing.outputs.ready == 'true'
         run: |
           zip="dist-pack/MoMo-Bot-$(node -p "require('./package.json').version")-mac-${{ matrix.arch }}.zip"
           test -f "$zip"
@@ -651,7 +671,7 @@ jobs:
       # (and full runs). The installed app downloads the new zip, verifies SHA-256 + codesign,
       # and replaces /Applications/MoMo bot.app atomically as it quits.
       - name: Build the next version
-        if: needs.changes.outputs.app_update == 'true'
+        if: steps.mac-signing.outputs.ready == 'true' && needs.changes.outputs.app_update == 'true'
         run: |
           next="$(node -p "const [a, b, c] = require('./package.json').version.split(/[.-]/u); [a, b, Number(c) + 1].join('.')")"
           echo "NEXT_VERSION=$next" >> "$GITHUB_ENV"
@@ -660,7 +680,7 @@ jobs:
           CSC_FOR_PULL_REQUEST: 'true'
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
       - name: The installed app takes the update
-        if: needs.changes.outputs.app_update == 'true'
+        if: steps.mac-signing.outputs.ready == 'true' && needs.changes.outputs.app_update == 'true'
         run: |
           app="/Applications/MoMo bot.app"
           exe="$app/Contents/MacOS/MoMo bot"

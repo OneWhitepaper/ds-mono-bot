@@ -210,8 +210,30 @@ The first main-branch CI run exposed three gaps in local validation:
   assembled at runtime without changing their bytes or assertions; legacy
   workspace aliases remain scoped to the team's saved workspace.
 
-Local follow-up checks passed: 7,293 plugin tests, 1,277 Desktop tests, generated
+- The merge guard now resolves an immutable commit from this repository's `dev`
+  branch, falling back to its default branch only when `dev` does not exist.
+  It never executes the pull request's version of the guard. The initial PR
+  retains the old base-branch workflow until this fix reaches `main`.
+- Windows fixtures now use native canonical paths, platform-aware module
+  matching and the production extra-directory authorization normalizer.
+  Unix socket/uid and POSIX executable-mode integrations remain active on Unix
+  systems; portable path and identity rejection tests still run on Windows.
+  Local-plugin validation waits for both npm probes before returning a failure,
+  so callers can safely clean up their directories on Windows.
+
+Local follow-up checks passed: 7,302 plugin tests, 1,283 Desktop tests, generated
 client consistency, lint, Desktop build, nine scanner regressions and a clean
 source-export scan with no blocking findings. The shared frontend regression
 also passed in a disposable source export without Desktop dependencies. Remote
 cross-platform packaging and Docker verification must be checked separately.
+
+The macOS CI job verifies the frontend, Desktop tests and real Swift helper
+without Apple credentials. Signed distribution, installation and update checks
+run only after an explicit `MOMO_SIGNED_PACKAGE_CI=1` repository variable and a
+successful signing preflight; otherwise its GitHub summary marks those checks
+as unverified. Enabling them requires provisioning a trusted runner Keychain
+with the MoMo Developer ID Application certificate and an authenticated
+notarytool profile named by the `MOMO_NOTARY_PROFILE` repository variable.
+`MOMO_SIGNING_IDENTITY` may select the expected certificate name. The workflow
+does not import Apple credentials. Release signing, helper identity checks and
+notarization remain mandatory for distribution.

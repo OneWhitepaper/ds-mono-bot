@@ -52,7 +52,7 @@ function fixture({ name = 'DS Bot', workspaceId = 'team', teamId = 'team', regis
 }
 
 test('default team workspace names display the MoMo default workspace label without renaming saved metadata', () => {
-  for (const name of ['DS Bot', 'DeepSeek Bot', 'MoMo bot']) {
+  for (const name of ['DS Bot', 'DeepSeek Bot', 'MoMo bot']) { // Include legacy saved workspace names.
     for (const registered of [true, false]) {
       const view = fixture({ name, registered })
       assert.equal(text(view.group), 'MoMo default workspace')
@@ -71,7 +71,7 @@ test('custom and unrelated workspace names remain unchanged even when they match
   for (const options of [
     { name: 'Design lab' },
     { name: 'DS Bot', workspaceId: 'other' },
-    { name: 'DeepSeek Bot', workspaceId: 'other' },
+    { name: 'DeepSeek Bot', workspaceId: 'other' }, // A legacy brand in a custom name remains user data.
     { name: 'MoMo bot', workspaceId: 'other' },
     { name: 'DS Bot research' },
     { name: 'DS Bot', teamId: null },

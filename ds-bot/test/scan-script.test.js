@@ -110,6 +110,46 @@ test('scan.mjs passes on a clean archive and allows an exact copy of the checkou
   assert.deepEqual(mustFixIds(rootRes.findings, '.scan-extra'), [])
 })
 
+test('scan.mjs permits conversation draft documentation but rejects explicit draft labels', () => {
+  const repo = tempDir('ds-bot-scan-drafts-')
+  writeMinimalRepo(repo)
+  const draft = ['草', '稿'].join('')
+  writeFileSync(join(repo, 'README.zh.md'), `# 会话\n每个会话独立保留${draft}，发送失败也不清空${draft}。\n`)
+  const clean = runScan(REAL_SCANNER, repo)
+  assert.equal(clean.status, 0, clean.stdout)
+
+  const labels = [`# ${draft}`, `【${draft}】 internal notes`, ['DRAFT', 'for internal review'].join(' '), ['TBD', '(release)'].join('')]
+  writeFileSync(join(repo, 'notes.md'), labels.join('\n'))
+  const marked = runScan(REAL_SCANNER, repo)
+  assert.equal(marked.status, 1)
+  assert.equal(mustFixIds(marked.findings, 'notes.md').filter(id => id === 'draft-marker').length, labels.length)
+})
+
+test('scan.mjs still checks credential-shaped values inside regression tests and legacy code', () => {
+  const repo = tempDir('ds-bot-scan-fixture-secrets-')
+  writeMinimalRepo(repo)
+  mkdirSync(join(repo, 'app', 'test'), { recursive: true })
+  const file = 'app/test/legacy-credentials.test.mjs'
+  writeFileSync(join(repo, file), `const credential = '${syntheticToken()}'\n`)
+  const result = runScan(REAL_SCANNER, repo)
+  assert.equal(result.status, 1)
+  assert.ok(mustFixIds(result.findings, file).includes('secret-github'))
+})
+
+test('scan.mjs recognizes explicitly named credential fixtures without exempting their files', () => {
+  const repo = tempDir('ds-bot-scan-placeholders-')
+  writeMinimalRepo(repo)
+  const file = 'credential-fixtures.js'
+  writeFileSync(join(repo, file), "const config = { API_KEY: 'fixture-inline-env' }\n")
+  const clean = runScan(REAL_SCANNER, repo)
+  assert.equal(clean.status, 0, clean.stdout)
+
+  writeFileSync(join(repo, file), `const credential = '${syntheticToken()}'\n`)
+  const marked = runScan(REAL_SCANNER, repo)
+  assert.equal(marked.status, 1)
+  assert.ok(mustFixIds(marked.findings, file).includes('secret-github'))
+})
+
 test('scan.mjs fails closed on a rogue .scan-extra outside a checkout and scans its contents', () => {
   const { work, repo } = initMinimalGitRepo()
   const exported = join(work, 'rogue-outside')

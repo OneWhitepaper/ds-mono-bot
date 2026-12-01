@@ -31,7 +31,7 @@ test('a silent update keeps its rollback and executable under the MoMo identity'
   assert.ok(include.includes(`!define DSB_LEGACY_EXECUTABLE "${PRODUCT_NAME}.exe"`))
   assert.ok(include.includes('!define DSB_ROLLBACK "$LOCALAPPDATA\\momobot-updater\\rollback"'))
   assert.ok(include.includes('!define DSB_ROLLBACK_STAGING "$LOCALAPPDATA\\momobot-updater\\rollback-staging"'))
-  assert.doesNotMatch(include, /dsbot-updater|DeepSeek Bot\.exe|DS Bot\.exe/u)
+  assert.doesNotMatch(include, /dsbot-updater|DeepSeek Bot\.exe|DS Bot\.exe/u, 'legacy installer names must stay absent')
   assert.match(body, /StrCpy \$R8 "\$\{APP_EXECUTABLE_FILENAME\}"\s+\$\{IfNot\} \$\{FileExists\} "\$INSTDIR\\\$R8"\s+StrCpy \$R8 "\$\{DSB_LEGACY_EXECUTABLE\}"/)
   assert.match(body, /\$\{AndIf\} \$\{FileExists\} "\$INSTDIR\\\$R8"/)
   assert.match(body, /IfFileExists "\$\{DSB_ROLLBACK_STAGING\}\\\$R8" 0 rollbackBackupFailed/)

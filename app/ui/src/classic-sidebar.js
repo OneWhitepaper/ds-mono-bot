@@ -12,7 +12,7 @@ import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 
 const heroMotion = { '--dsb-brand-motion-ms': `${SPRING_POP.duration}ms`, '--dsb-brand-motion-curve': SPRING_POP.easing }
 const sessionLabel = session => (!session.blank && session.title && session.title.trim() !== '' ? session.title : t('New session'))
-const teamWorkspaceNames = new Set(['DS Bot', 'DeepSeek Bot', 'MoMo bot'])
+const legacyTeamWorkspaceNames = new Set(['DS Bot', 'DeepSeek Bot', 'MoMo bot'])
 
 function folderBaseName(cwd) {
   if (typeof cwd !== 'string') return ''
@@ -183,7 +183,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
       }, h(PencilIcon)))
   }
 
-  const workspaceName = (id, name) => id && id === roster.workspaceId && teamWorkspaceNames.has(name) ? t('MoMo default workspace') : name
+  const workspaceName = (id, name) => id && id === roster.workspaceId && legacyTeamWorkspaceNames.has(name) ? t('MoMo default workspace') : name
   const workspaceList = JSON.parse(workspacesKey)
   const byWorkspace = new Map(workspaceList.map(ws => [ws.id, { ...ws, name: workspaceName(ws.id, ws.name), sessions: [] }]))
   for (const session of sessions) {

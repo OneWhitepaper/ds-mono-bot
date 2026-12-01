@@ -219,9 +219,11 @@ The first main-branch CI run exposed three gaps in local validation:
   Unix socket/uid and POSIX executable-mode integrations remain active on Unix
   systems; portable path and identity rejection tests still run on Windows.
   Local-plugin validation waits for both npm probes before returning a failure,
-  so callers can safely clean up their directories on Windows.
+  so callers can safely clean up their directories on Windows. For declared
+  package bins it also accepts npm's removal of a single CR from the shebang
+  line; all body bytes, ordinary files and executable modes still must match.
 
-Local follow-up checks passed: 7,302 plugin tests, 1,283 Desktop tests, generated
+Local follow-up checks passed: 7,302 plugin tests, 1,285 Desktop tests, generated
 client consistency, lint, Desktop build, nine scanner regressions and a clean
 source-export scan with no blocking findings. The shared frontend regression
 also passed in a disposable source export without Desktop dependencies. Remote

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -81,5 +82,42 @@ test('failed packaging waits for the other package-file probe to finish', async 
 test('copied CLI executable bits must match the source package', { skip: process.platform === 'win32' }, async t => {
   const { app, source } = fixture(t)
   chmodSync(join(source, 'index.js'), 0o755)
+  await assert.rejects(checkLocalPlugin(app), /stale \(index\.js\)/u)
+})
+
+test('npm-installed CLI shebang normalization keeps the copied plugin current while body changes remain stale', async t => {
+  const { app, source, installed } = fixture(t)
+  const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+  manifest.bin = { 'momo-fixture': './bin/cli.mjs' }
+  manifest.files.push('bin/')
+  writeFileSync(join(source, 'package.json'), JSON.stringify(manifest))
+  mkdirSync(join(source, 'bin'))
+  const content = '#!/usr/bin/env node\r\nconsole.log("MoMo fixture")\r\n'
+  writeFileSync(join(source, 'bin', 'cli.mjs'), content)
+  chmodSync(join(source, 'bin', 'cli.mjs'), 0o755)
+  rmSync(installed, { recursive: true, force: true })
+  const args = ['install', '--install-links', '--ignore-scripts', '--offline', '--no-audit', '--no-fund']
+  const npm = process.env.npm_execpath
+  execFileSync(npm ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm', npm ? [npm, ...args] : args, {
+    cwd: app,
+    shell: !npm && process.platform === 'win32',
+    stdio: 'pipe',
+  })
+  assert.equal(readFileSync(join(installed, 'bin', 'cli.mjs'), 'utf8'), '#!/usr/bin/env node\nconsole.log("MoMo fixture")\r\n')
+  await checkLocalPlugin(app)
+
+  for (const stale of [
+    '#!/usr/bin/env node\nconsole.log("MoMo fixture")\n',
+    '#!/usr/bin/env node\nconsole.log("changed fixture")\r\n',
+  ]) {
+    writeFileSync(join(installed, 'bin', 'cli.mjs'), stale)
+    await assert.rejects(checkLocalPlugin(app), /stale \(bin\/cli\.mjs\)/u)
+  }
+})
+
+test('shebang normalization is not accepted for files outside the declared package bins', async t => {
+  const { app, source, installed } = fixture(t)
+  writeFileSync(join(source, 'index.js'), '#!/usr/bin/env node\r\nexport const current = true\r\n')
+  writeFileSync(join(installed, 'index.js'), '#!/usr/bin/env node\nexport const current = true\r\n')
   await assert.rejects(checkLocalPlugin(app), /stale \(index\.js\)/u)
 })

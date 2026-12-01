@@ -92,7 +92,7 @@ const { outputFiles } = await build({
     name: 'right-panel-stubs',
     setup(bundler) {
       bundler.onResolve({ filter: /^\.\/chat\.js$/ }, () => ({ path: 'chat.js', namespace: 'rp-stub' }))
-      bundler.onResolve({ filter: /^\.\/api\.js$/ }, args => args.importer.endsWith('/session-trace.js') ? ({ path: 'trace-api.js', namespace: 'rp-stub' }) : null)
+      bundler.onResolve({ filter: /^\.\/api\.js$/ }, args => args.importer.replaceAll('\\', '/').endsWith('/session-trace.js') ? ({ path: 'trace-api.js', namespace: 'rp-stub' }) : null)
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, args => ({ path: fileURLToPath(import.meta.resolve(args.path)) }))
       bundler.onResolve({ filter: /^@xterm\/(xterm|addon-fit)$/ }, args => ({ path: args.path, namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /(src\/client\/(cells|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {

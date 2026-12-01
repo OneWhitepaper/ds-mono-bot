@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createDecipheriv } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { test } from 'node:test'
@@ -623,7 +623,7 @@ test('IM outbound delivers private and group workspace images, blocks traversal/
   writeFileSync(join(extraDir, 'extra.png'), PNG)
   writeFileSync(join(privateDir, 'secret.pdf'), Buffer.from('%PDF-1.4 private'))
   writeFileSync(join(sensitiveDir, 'secret.pdf'), Buffer.from('%PDF-1.4 data'))
-  rt.state.bots.a.extraDirs = [realpathSync(extraDir)]
+  rt.state.bots.a.extraDirs = await rt.cleanExtraDirs([extraDir])
   rt.state.bots.privatebot = { id: 'privatebot', name: 'Closed', role: 'Secret', sessionId: 'privatebot', workDir: privateDir, private: true, createdAt: 3 }
   const warnings = []
   const originalWarn = rt.warn

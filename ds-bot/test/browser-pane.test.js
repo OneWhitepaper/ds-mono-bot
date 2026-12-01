@@ -12,7 +12,7 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'panel-chat-room',
     setup(bundler) {
-      bundler.onResolve({ filter: /^\.\/chat-room\.js$/ }, args => (args.importer.endsWith('/browser-pane.js') ? { path: 'chat-room', namespace: 'panel-test' } : null))
+      bundler.onResolve({ filter: /^\.\/chat-room\.js$/ }, args => (args.importer.replaceAll('\\', '/').endsWith('/browser-pane.js') ? { path: 'chat-room', namespace: 'panel-test' } : null))
       bundler.onLoad({ filter: /^chat-room$/, namespace: 'panel-test' }, () => ({
         contents: 'export const chatRoom = { setRight() {}, hold() {}, columns: () => [] }', loader: 'js',
       }))

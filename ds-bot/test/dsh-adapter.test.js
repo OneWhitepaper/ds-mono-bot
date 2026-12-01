@@ -2,7 +2,7 @@ import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { install as installCoordDb } from '../src/host/coordination-db.js'
 import { install as installAdapter, inspectDeliveryStatusFromEvents } from '../src/host/dsh-adapter.js'
 import { install as installResume } from '../src/host/resume.js'
@@ -855,7 +855,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     const project = db.getForegroundWork('bot', 'conversation:bot:project')
     assert.deepEqual(project.meta.directTurn, { sessionId: 'project-current', turn: 2 })
     assert.equal(project.sessionId, 'project-current')
-    assert.equal(project.workspaceDir, '/project')
+    assert.equal(project.workspaceDir, resolve('/project'))
     assert.equal(db.getForegroundWork('bot', 'conversation:bot:archive'), undefined)
     emit('project-current', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'disposed' } } })
     assert.ok(db.getForegroundWork('bot', 'conversation:bot:project').meta.directTurn)

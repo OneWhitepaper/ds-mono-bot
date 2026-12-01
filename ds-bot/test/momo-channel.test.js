@@ -4,7 +4,7 @@ import { NativeClient } from '@deepseek-ai/dsh-cua/native-client'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { createMomoChannel, momoSocketPath } from '../src/host/computer/momo-channel.js'
 import { createMomoBackend } from '../src/host/computer/momo-provider.js'
@@ -15,6 +15,7 @@ const limits = {
   axTimeoutMs: 500, maxRequestBytes: 1024, maxResponseBytes: 4096, graceMs: 1000,
   textEventIntervalMs: 0, maxClickHoldMs: 5000,
 }
+const unixSocketOnly = { skip: process.platform === 'win32' && 'The macOS helper transport requires Unix sockets and POSIX ownership' }
 
 function readLine(socket) {
   return new Promise((resolve, reject) => {
@@ -31,7 +32,7 @@ function readLine(socket) {
   })
 }
 
-test('MoMo channel validates the helper handshake and isolates one Agent connection', async () => {
+test('MoMo channel validates the helper handshake and isolates one Agent connection', unixSocketOnly, async () => {
   const root = await mkdtemp('/tmp/mc-')
   const helper = join(root, 'native-helper')
   await writeFile(helper, 'fixture helper')
@@ -77,7 +78,7 @@ test('MoMo channel validates the helper handshake and isolates one Agent connect
   }
 })
 
-test('MoMo channel rejects a mismatched helper runtime identity before exposing a connection', async () => {
+test('MoMo channel rejects a mismatched helper runtime identity before exposing a connection', unixSocketOnly, async () => {
   const root = await mkdtemp('/tmp/mc-')
   const helper = join(root, 'native-helper')
   await writeFile(helper, 'fixture helper')
@@ -99,12 +100,14 @@ test('MoMo channel rejects a mismatched helper runtime identity before exposing 
 })
 
 test('MoMo socket paths stay short enough for macOS Unix sockets', () => {
-  const socket = momoSocketPath('/tmp/momo-cua-test', 'a'.repeat(64), 501)
+  const root = join('/tmp', 'momo-cua-test')
+  const socket = momoSocketPath(root, 'a'.repeat(64), 501)
   assert.ok(Buffer.byteLength(socket) < 104, `${socket} must fit sockaddr_un.sun_path`)
-  assert.match(socket, /^\/tmp\/momo-cua-test\/\d+\.[a-f0-9]{64}\.sock$/u)
+  assert.equal(dirname(socket), root)
+  assert.equal(basename(socket), `501.${'a'.repeat(64)}.sock`)
 })
 
-test('MoMo channel explains when the native helper refuses an untrusted Host', async () => {
+test('MoMo channel explains when the native helper refuses an untrusted Host', unixSocketOnly, async () => {
   const root = await mkdtemp('/tmp/mca-')
   const helperPath = join(root, 'helper')
   await writeFile(helperPath, 'native authentication fixture')
@@ -125,7 +128,7 @@ test('MoMo channel explains when the native helper refuses an untrusted Host', a
   }
 })
 
-test('MoMo provider forwards shared CUA defaults and custom native limits across NativeClientConfig', async () => {
+test('MoMo provider forwards shared CUA defaults and custom native limits across NativeClientConfig', unixSocketOnly, async () => {
   const root = await mkdtemp('/tmp/mcp-')
   const executableDirectory = join(root, 'MoMo Computer Use.app', 'Contents', 'MacOS')
   await mkdir(executableDirectory, { recursive: true })
@@ -160,7 +163,7 @@ test('MoMo provider forwards shared CUA defaults and custom native limits across
   }
 })
 
-test('MoMo channel preserves public NativeClient cancellation and permits a fresh operation afterward', async () => {
+test('MoMo channel preserves public NativeClient cancellation and permits a fresh operation afterward', unixSocketOnly, async () => {
   const root = await mkdtemp('/tmp/mcn-')
   const helperPath = join(root, 'helper')
   await writeFile(helperPath, 'native client cancellation fixture')

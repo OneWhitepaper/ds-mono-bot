@@ -9,6 +9,7 @@ const APP = 'MoMo Computer Use.app'
 const executableOf = bundle => join(bundle, 'Contents', 'MacOS', 'momo-computer-use')
 const copy = (a, b) => cp(a, b, { recursive: true })
 const verify = () => 'TEAM123456'
+const posixBundleOnly = { skip: process.platform === 'win32' && 'The macOS helper cache requires POSIX executable and private-directory modes' }
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'momo-helper-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -19,7 +20,7 @@ async function fixture(t) {
   return { bundle, home: join(root, 'private-cache'), copy, verify }
 }
 
-test('MoMo helper is copied outside its app and valid generations are reused', async t => {
+test('MoMo helper is copied outside its app and valid generations are reused', posixBundleOnly, async t => {
   const args = await fixture(t)
   let copies = 0
   const copying = async (a, b) => { copies++; await copy(a, b) }
@@ -32,7 +33,7 @@ test('MoMo helper is copied outside its app and valid generations are reused', a
   assert.equal((await lstat(args.home)).mode & 0o777, 0o700)
 })
 
-test('modified cached resources are repaired without deleting existing generations', async t => {
+test('modified cached resources are repaired without deleting existing generations', posixBundleOnly, async t => {
   const args = await fixture(t)
   const first = await prepareMomoComputerHelper(args)
   await writeFile(first, 'tampered')
@@ -48,7 +49,7 @@ test('modified cached resources are repaired without deleting existing generatio
   assert.equal((await readdir(args.home)).length, 3)
 })
 
-test('concurrent first installs revalidate and reuse the winning generation', async t => {
+test('concurrent first installs revalidate and reuse the winning generation', posixBundleOnly, async t => {
   const args = await fixture(t)
   let arrivals = 0
   const both = Promise.withResolvers()
@@ -66,7 +67,7 @@ test('concurrent first installs revalidate and reuse the winning generation', as
   assert.equal((await readdir(args.home)).length, 1, 'the losing staging copy is removed')
 })
 
-test('concurrent repairs preserve every installed valid generation', async t => {
+test('concurrent repairs preserve every installed valid generation', posixBundleOnly, async t => {
   const args = await fixture(t)
   const first = await prepareMomoComputerHelper(args)
   await writeFile(first, 'damaged')

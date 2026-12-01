@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { open as openFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { approvedRealDirectory, drainFileHandle, openFileWithinRoot, readFileWithinRoot } from '../src/host/safe-file.js'
 
 const fixture = (t, name) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), `dsb-safe-file-${name}-`)))
+  // Match fs.promises.realpath, including Windows 8.3 ancestor expansion.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `dsb-safe-file-${name}-`)))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
   return root
 }
@@ -136,10 +137,7 @@ test('approvedRealDirectory and reads tolerate a case-only spelling of a real wo
   // realpath reports the on-disk casing. The entry itself is verified by lstat
   // and inode, so a case-only difference must not be read as an escape.
   const disk = await realpath(workspace)
-  const swapped = workspace.split('/').map((segment) => {
-    if (segment !== 'WorkSpace') return segment
-    return 'WORKSPACE'
-  }).join('/')
+  const swapped = join(dirname(workspace), 'WORKSPACE')
   const spelledRoot = await realpath(swapped).catch(() => undefined)
   if (spelledRoot !== disk) {
     t.skip('this volume is case-sensitive')

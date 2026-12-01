@@ -213,7 +213,7 @@ test('local branches, commit ranges and staging use the public Forge controller 
 })
 
 test('real Forge stages exact changes, refuses stale files and compares another worktree without changing this checkout', async t => {
-  const [{ execFileSync }, { mkdtemp, writeFile, rm, realpath }, { tmpdir }, { join }, { Context }, deps, subprocess, sandbox, policy, forge, bindings, panelModule, sessionModule] = await Promise.all([
+  const [{ execFileSync }, { mkdtemp, writeFile, rm, realpath }, { tmpdir }, { join, normalize }, { Context }, deps, subprocess, sandbox, policy, forge, bindings, panelModule, sessionModule] = await Promise.all([
     import('node:child_process'), import('node:fs/promises'), import('node:os'), import('node:path'), import('@deepseek-ai/cordis'),
     import('@deepseek-ai/dsh-agent-loop-testkit'), import('@deepseek-ai/dsh-subprocess-local'), import('@deepseek-ai/dsh-sandbox'),
     import('@deepseek-ai/dsh-sandbox-policy'), import('@deepseek-ai/dsh-experimental-forge'), import('@deepseek-ai/dsh-experimental-forge-session'),
@@ -264,13 +264,13 @@ test('real Forge stages exact changes, refuses stale files and compares another 
   await endpoint('local-write', { ...payload, directory: root, write: { kind: 'unstage', paths: ['one.txt'] } })
   assert.equal(git(root, 'diff', '--cached', '--name-only'), '')
   const bases = await endpoint('local-bases', payload)
-  assert.equal(bases.local.find(item => item.ref === 'refs/heads/feature')?.worktree, other)
+  assert.equal(normalize(bases.local.find(item => item.ref === 'refs/heads/feature')?.worktree), other)
   const listed = await endpoint('local-commits', { ...payload, head: 'refs/heads/feature', base: 'refs/heads/main' })
   assert.equal(listed.commits.length, 1)
   const selected = await endpoint('local-diff', { ...payload, scope: { kind: 'branch', head: 'refs/heads/feature', base: 'refs/heads/main', commits: { from: listed.commits[0].sha, to: listed.commits[0].sha } } })
   assert.equal(selected.files[0].path, 'two.txt')
   const otherDiff = await endpoint('local-diff', { ...payload, scope: { kind: 'unstaged', head: 'refs/heads/feature' } })
-  assert.equal(otherDiff.worktree, other)
+  assert.equal(normalize(otherDiff.worktree), other)
   assert.equal(otherDiff.files[0].path, 'two.txt')
   assert.equal(git(root, 'branch', '--show-current'), 'main')
 })

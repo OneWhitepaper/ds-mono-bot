@@ -28,7 +28,12 @@ export async function checkLocalPlugin(appDir) {
   let sourceFiles, installedFiles
   try {
     // Let npm apply its files, exports and ignore rules rather than maintaining a second list.
-    ;[sourceFiles, installedFiles] = await Promise.all([packageFiles(source), packageFiles(installed)])
+    // A failed probe must not leave npm running in a directory the caller may clean up.
+    const [sourceResult, installedResult] = await Promise.allSettled([packageFiles(source), packageFiles(installed)])
+    if (sourceResult.status === 'rejected') throw sourceResult.reason
+    if (installedResult.status === 'rejected') throw installedResult.reason
+    sourceFiles = sourceResult.value
+    installedFiles = installedResult.value
   } catch (error) {
     throw new Error(`Could not verify the local ds-bot dependency. ${refresh}`, { cause: error })
   }

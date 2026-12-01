@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { COMMON_GUIDANCE } from '@deepseek-ai/dsh-cua/guidance'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply, Config, createMomoBackend, inject, name } from '../src/host/computer/momo-provider.js'
+
+const helperPath = join(tmpdir(), 'MoMo Computer Use.app', 'Contents', 'MacOS', 'momo-cua-native')
 
 test('MoMo provider uses the public CUA config and mounts its macOS services', () => {
   assert.equal(name, 'momo-cua')
@@ -11,8 +15,8 @@ test('MoMo provider uses the public CUA config and mounts its macOS services', (
 })
 
 test('MoMo backend advertises the operations implemented by its native helper', () => {
-  const backend = createMomoBackend({ helperPath: '/Applications/MoMo Computer Use.app/Contents/MacOS/momo-cua-native' })
-  assert.equal(backend.helperPath, '/Applications/MoMo Computer Use.app/Contents/MacOS/momo-cua-native')
+  const backend = createMomoBackend({ helperPath })
+  assert.equal(backend.helperPath, helperPath)
   assert.equal(backend.capabilities.platform, 'macos')
   assert.equal(backend.capabilities.appLevelAccessibility, true)
   assert.deepEqual(backend.capabilities.keyboard, ['app'])
@@ -29,7 +33,7 @@ test('MoMo backend advertises the operations implemented by its native helper', 
 })
 
 test('MoMo permission guidance is localized and branded', () => {
-  const backend = createMomoBackend({ helperPath: '/Applications/MoMo Computer Use.app/Contents/MacOS/momo-cua-native' })
+  const backend = createMomoBackend({ helperPath })
   const english = backend.permissionParameters('requestPermission', 'accessibility', 'en-US')
   const chinese = backend.permissionParameters('requestPermission', 'screenRecording', 'zh-CN')
   const settings = backend.permissionParameters('openPermissionSettings', 'accessibility', 'en')
@@ -47,5 +51,5 @@ test('MoMo permission guidance is localized and branded', () => {
 test('MoMo backend requires the helper inside the signed app bundle', () => {
   assert.throws(() => createMomoBackend({}), /absolute helperPath/u)
   assert.throws(() => createMomoBackend({ helperPath: 'momo-cua-native' }), /absolute helperPath/u)
-  assert.throws(() => createMomoBackend({ helperPath: '/tmp/momo-cua-native' }), /absolute helperPath/u)
+  assert.throws(() => createMomoBackend({ helperPath: join(tmpdir(), 'momo-cua-native') }), /absolute helperPath/u)
 })

@@ -70,8 +70,8 @@ test('warnings are kept, cleaned, written to the log, and read back after a rest
   assert.equal(second.code, 'RATE_LIMIT')
 
   const report = await rt.diagnostics.report({ client: { surface: 'Web', language: 'zh-CN', userAgent: 'Test/1' }, clientErrors: [{ time: 1, text: 'state: HTTP 502' }] })
-  assert.equal(report.issuesUrl, 'https://github.com/Fei-Craft/DS-Bot/issues/new')
-  assert.match(report.markdown, /\| DS Bot \| \d+\.\d+\.\d+ \|/)
+  assert.equal(report.issuesUrl, 'https://github.com/OneWhitepaper/ds-mono-bot/issues/new')
+  assert.match(report.markdown, /\| MoMo bot \| \d+\.\d+\.\d+ \|/)
   assert.match(report.markdown, /\| Surface \| Web \|/)
   assert.match(report.markdown, /\| Models \| deepseek\/deepseek-chat \|/)
   assert.match(report.markdown, /WARN host \[EACCES\] state write failed/)
@@ -190,7 +190,7 @@ test('reportMarkdown says when nothing went wrong', () => {
   assert.doesNotMatch(text, /DSH \|/)
 })
 
-test('errorCode tells refusals from DS Bot faults', () => {
+test('errorCode tells refusals from MoMo bot faults', () => {
   assert.equal(errorCode(new Error('Unknown Bot')), 'bot/refused')
   assert.equal(errorCode(new TypeError('x is undefined')), 'bot/internal')
   assert.equal(errorCode(Object.assign(new Error('no'), { code: 'ENOENT' })), 'bot/internal')
@@ -436,22 +436,60 @@ test('a turn refused for not being a model endpoint refuses that route', () => {
   assert.equal(calls.length, 1)
 })
 
+// #1937: the first sign that a Session's selection names a provider with no adapter is
+// a turn that fails before its request leaves. The Bot's model is applied again there,
+// which rewrites the selection, so the next turn can run.
+test('a turn refused for a Session with no adapter applies the Bot model again', () => {
+  const { rt, emit } = turnsHost()
+  const calls = []
+  rt.reapplyModel = async (bot, sessionId) => { calls.push([bot?.id, sessionId]) }
+  const session = { id: 'b', requestHeader: () => ({ config: { provider: 'gone', model: 'x' } }) }
+  emit('b', 'turn/start', { turn: 1 }, session)
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'NO_ADAPTER', message: 'no adapter registered for provider "gone"' } } }, session)
+  assert.deepEqual(calls, [['b', 'b']])
+  // A model DSH no longer serves is the same kind of failure.
+  emit('b', 'turn/start', { turn: 2 }, session)
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'error', error: { code: 'UNKNOWN_MODEL', message: 'unknown model' } } }, session)
+  assert.deepEqual(calls, [['b', 'b'], ['b', 'b']])
+  // An ordinary failure takes no such path.
+  emit('b', 'turn/start', { turn: 3 }, session)
+  emit('b', 'turn/end', { turn: 3, reason: failed }, session)
+  assert.equal(calls.length, 2)
+  // A group's own Session heals its selection with force too.
+  const room = { id: 'r1', members: ['b'] }
+  const roomCalls = []
+  rt.roomOf = id => (id === 'r1' ? room : undefined)
+  rt.selectRoomSession = async (sessionId, target, options) => { roomCalls.push([sessionId, target?.id, options?.force]) }
+  const roomSession = { id: 'r1', requestHeader: () => ({ config: { provider: 'gone', model: 'x' } }) }
+  emit('r1', 'turn/start', { turn: 1 }, roomSession)
+  emit('r1', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'NO_ADAPTER', message: 'no adapter registered for provider "gone"' } } }, roomSession)
+  assert.deepEqual(roomCalls, [['r1', 'r1', true]])
+})
+
+test('a turn start retries a model that failed to apply before it', () => {
+  const { rt, emit } = turnsHost()
+  const calls = []
+  rt.retryModel = async botId => { calls.push(botId) }
+  emit('b', 'turn/start', { turn: 1 })
+  assert.deepEqual(calls, ['b'])
+})
+
 test('issueUrl fills the issue form, keeps the versions when the errors are too long, and falls back to the clipboard', async () => {
   const { issueUrl } = await import('../src/client/diagnostics.js')
-  const base = 'https://github.com/Fei-Craft/DS-Bot/issues/new'
-  const short = issueUrl(base, { what: 'Writer failed\nin the group', diagnostics: '| DS Bot | 0.1.0 |' })
+  const base = 'https://github.com/OneWhitepaper/ds-mono-bot/issues/new'
+  const short = issueUrl(base, { what: 'Writer failed\nin the group', diagnostics: '| MoMo bot | 0.1.0 |' })
   assert.equal(short.inline, true)
   const params = new URL(short.url).searchParams
   assert.equal(params.get('template'), 'bug.yml')
   assert.equal(params.get('title'), 'Writer failed')
   assert.equal(params.get('what'), 'Writer failed\nin the group')
-  assert.equal(params.get('diagnostics'), '| DS Bot | 0.1.0 |')
+  assert.equal(params.get('diagnostics'), '| MoMo bot | 0.1.0 |')
   const long = issueUrl(base, { diagnostics: '错误'.repeat(2000) })
   assert.equal(long.inline, false)
   assert.ok(long.url.length < 7000)
   assert.match(new URL(long.url).searchParams.get('diagnostics'), /clipboard/)
   assert.equal(new URL(long.url).searchParams.has('title'), false)
-  const table = '| | |\n|---|---|\n| DS Bot | 0.1.2 |\n| DSH | 0.2.0 |'
+  const table = '| | |\n|---|---|\n| MoMo bot | 0.1.2 |\n| DSH | 0.2.0 |'
   const errors = issueUrl(base, { what: 'Writer failed', diagnostics: `${table}\n\nRecent host errors:\n${'错误'.repeat(2000)}` })
   assert.equal(errors.inline, false)
   assert.ok(errors.url.length < 7000)

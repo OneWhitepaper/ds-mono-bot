@@ -4,7 +4,7 @@ Instructions for AI coding agents that work on this repository. Human contributo
 
 ## What this project is
 
-DS Bot is a team of long-lived Bots, built on DeepSeek Harness (DSH). It has two parts:
+MoMo bot is a team of long-lived Bots, built on DeepSeek Harness (DSH). It has two parts:
 
 - `ds-bot/`: the Bot features, written as a DSH plugin. The plugin runs in DSH Desktop, in DSH Web and in the desktop app.
 - `app/`: the desktop app for Windows, macOS and Linux. It runs a pinned DSH with the `ds-bot` plugin, in its own profile and its own `DSH_HOME`, and imports an existing team from the user's DSH.
@@ -21,13 +21,13 @@ The Bot team:
 
 1. **Build on DSH; never patch it.** Bot features use the documented plugin APIs. The desktop app starts DSH only through its documented entry points (`@deepseek-ai/dsh/profile-boot`, the `dsh` CLI). Never patch DeepSeek Harness or depend on files inside a DSH install. If something is missing in DSH, stop and say so; do not work around it with a patch.
 2. **No secrets.** Never write, print or commit API keys, tokens, cookies or `DSH_HOME` contents. Use the mock model (`ds-bot/dev/mock-llm.mjs`) for tests; it needs no key.
-3. **Only original material.** Do not copy code, text, icons, logos or graphics from other products or websites. Code under a license compatible with Apache 2.0 is the only exception: say where it comes from and add its notice to the `NOTICE` file. This rule is about DS Bot's own interface. To name a third-party product that DS Bot connects to (for example the agent CLI a Bot runs on), use that product's official logo, and list it in `NOTICE` with its source and owner.
+3. **Only original material.** Do not copy code, text, icons, logos or graphics from other products or websites. Code under a license compatible with Apache 2.0 is the only exception: say where it comes from and add its notice to the `NOTICE` file. This rule is about MoMo bot's own interface. To name a third-party product that MoMo bot connects to (for example the agent CLI a Bot runs on), use that product's official logo, and list it in `NOTICE` with its source and owner.
 4. **`client.js` is generated.** Change `ds-bot/src/client/`, then run `npm run build` and commit both files. Never edit `client.js` by hand.
 5. **Do not touch the user's own DSH data.** The desktop app keeps its data in its own `DSH_HOME`; its import only reads `~/.dsh` and never writes there. The test bench keeps its data in `.dsh-test-<name>/`. Never point a test at `~/.dsh`, at the desktop app's data or at a DSH that the user runs.
 
 ## Commands
 
-Run in `ds-bot/`. The unit tests and the linter load the `@deepseek-ai/*` packages from `dev/harness/`, which `npm run harness` installs from npm at the DSH version in `dev/harness/package.json`. `DSH_HARNESS` points them at another install or at a DeepSeek Harness checkout instead. The test bench needs a checkout at `../deepseek-harness` (or `DSH_HARNESS`), at the DSH version in the README.
+Run in `ds-bot/`. The unit tests and the linter load the `@deepseek-ai/*` packages from `dev/harness/`, which `npm run harness` installs reproducibly from the committed `dev/harness/package-lock.json` at the DSH version in `dev/harness/package.json`. `DSH_HARNESS` points them at another install or at a DeepSeek Harness checkout instead. The test bench needs a checkout at `../deepseek-harness` (or `DSH_HARNESS`), at the DSH version in the README.
 
 ```sh
 npm ci                                 # the plugin's packages and its build tool (esbuild)
@@ -54,7 +54,15 @@ The full workflow is in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-work). The part
   - Write `Agent: <Agent> (<Model>)` in the PR body (for example, `Agent: Antigravity (Gemini 4 Neon)` or `Agent: Claude Code (Claude Opus 5.5)`).
   - Always add the matching `agent/*` label (`agent/antigravity`, `agent/claude-code`, `agent/codex`, `agent/devin`, `agent/dsbot`, or `agent/other`).
   - If a target release version has been decided (for example `v0.3.9` or `v0.4.0`), attach the matching GitHub Milestone.
-  - Still keep the human requester as the git commit author without `Co-authored-by`.
+  - Still keep the human requester as the git commit author without an AI `Co-authored-by`.
+- When a PR fixes or implements a substantive external issue or accepted Discussion idea (clear reproduction, root-cause trace, or accepted design/feature proposal—not a one-line wish or a self-filed issue):
+  - At maintainer discretion (and unless the reporter opted out), credit them at the end of the implementing commit—or, if the branch is already pushed, on the merge commit into `dev` rather than amending or force-pushing—using their GitHub noreply address fetched via `gh api users/<login> --jq '"\(.id)+\(.login)@users.noreply.github.com"'`:
+    ```text
+    Fixes #<number>
+    Reported-by: @<login>
+    Co-authored-by: <login> <noreply-address>
+    ```
+  - Use `Idea-by: @<login>` for accepted feature ideas. Never put a personal email in commit history, and mention the planned credit in the issue before merging when practical so the author can opt out.
 - When completing an independent review on a pull request:
   - Post a structured comment (or review) on the PR starting with:
     ```
@@ -82,5 +90,5 @@ The full workflow is in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-work). The part
 - Follow the code around your change. Keep functions small and names plain.
 - Write a comment only when the reason is not clear from the code: a hidden constraint, an invariant, a workaround. Do not describe what the code does.
 - Commit messages in English, imperative subject, the reason in the body. Keep commits small.
-- The person who asked for the change is the commit author. Do not set an AI agent or bot as author or committer, and do not add `Co-authored-by` lines for one.
+- The person who asked for the change is the commit author. Do not set an AI agent or bot as author or committer, and do not add `Co-authored-by` lines for one. Human authors of substantive external issues or accepted ideas may be credited via `Co-authored-by` using their GitHub noreply address (see [CONTRIBUTING.md](CONTRIBUTING.md#issue-co-author-credit)).
 - User-facing text in the plugin is English. Keep the README and README.zh.md in step when you change one of them.

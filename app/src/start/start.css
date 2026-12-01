@@ -1,8 +1,8 @@
-/* DS Bot start window. Geometry in DIP of the 720 x 540 window content (40 px band on top). */
+/* MoMo bot start window. Geometry in DIP of the 720 x 540 window content (52 px band on top). */
 /* tokens */
-/* Generated from the DeepSeek theme in ds-bot/src/client/themes.js, inks.js and styles.js by scripts/start-assets.mjs; do not edit. */
-:root{color-scheme:light dark;--bt-main:#fcfcfc;--bt-card:#ffffff;--bt-ink:#141414;--bt-ink-2:rgba(20,20,20,0.6);--bt-line:rgba(20,20,20,0.08);--bt-line-2:rgba(20,20,20,0.15);--bt-hover:rgba(119,119,119,.09);--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-ink-deepseek:#4D6BFE;--bt-green:#00c972;--bt-danger:#e02135}
-@media (prefers-color-scheme:dark){:root{--bt-main:#141414;--bt-card:#1f1f1f;--bt-ink:#f2f2f2;--bt-ink-2:rgba(242,242,242,0.6);--bt-line:rgba(242,242,242,0.08);--bt-line-2:rgba(242,242,242,0.15);--bt-hover:rgba(160,160,160,.12);--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-ink-deepseek:#6A84FF}}
+/* Generated from src/desktop-theme.mjs and the plugin theme helpers by scripts/start-assets.mjs; do not edit. */
+:root{color-scheme:light dark;--bt-main:#fdfaff;--bt-card:#fffdfd;--bt-ink:#2e203b;--bt-ink-2:color-mix(in srgb,var(--bt-ink) 70%,transparent);--bt-line:rgba(46,32,59,0.08);--bt-line-2:rgba(46,32,59,0.15);--bt-hover:rgba(119,119,119,.09);--bt-accent:#6942b0;--bt-accent-ink:#ffffff;--bt-ink-deepseek:#6942b0;--bt-green:#00c972;--bt-danger:#e02135}
+@media (prefers-color-scheme:dark){:root{--bt-main:#1b1624;--bt-card:#2c2338;--bt-ink:#f4edf8;--bt-ink-2:color-mix(in srgb,var(--bt-ink) 70%,transparent);--bt-line:rgba(244,237,248,0.08);--bt-line-2:rgba(244,237,248,0.15);--bt-hover:rgba(160,160,160,.12);--bt-accent:#c6a0ff;--bt-accent-ink:#141414;--bt-ink-deepseek:#c6a0ff}}
 /* /tokens */
 :root{--font:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--mono:ui-monospace,Consolas,monospace;--u:1.12px}
 /* springs */
@@ -35,7 +35,7 @@ html:not([data-start]) body>:not(.band){visibility:hidden}
 p,h1,h2,ol,ul{margin:0;padding:0}
 code{font-family:var(--mono);font-size:inherit}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.band{position:fixed;inset:0 0 auto;height:40px;-webkit-app-region:drag;app-region:drag}
+.band{position:fixed;inset:0 0 auto;height:52px;-webkit-app-region:drag;app-region:drag}
 html[data-frame=system] .band{display:none}
 
 /* stage: everything that moves when a card needs the sheet */
@@ -55,13 +55,13 @@ html[data-up] .voice{translate:0 -108px}
 
 /* The pond: the ring, the water, the lane, the whale's hit box and the effects, as one block.
    The whale floats in the middle of a ring of three arcs, one per stage: centre (360, 210),
-   radius 106; the waterline is its chord at y 242; the whale is 112 px. When a card needs the
+   radius 106; the cat artwork is 112 px. When a card needs the
    sheet, the pond shrinks to .62 and rises with the stage (start.js shift()), so the ring ends
    above the card. */
 .pond{position:absolute;inset:0;pointer-events:none;transform-origin:360px 210px}
 html[data-up] .pond{translate:0 -60px;scale:.62}
-.lane{position:absolute;left:48px;top:102px;width:624px;height:140px;overflow:clip;pointer-events:none}
-.whale-x{position:absolute;left:256px;top:43px;width:112px;height:112px}
+.lane{position:absolute;left:48px;top:102px;width:624px;height:180px;overflow:clip;pointer-events:none}
+.whale-x{position:absolute;left:256px;top:34px;width:112px;height:112px}
 /* The whale's flight to the Main Bot at the hand-off (whale.js leap): window-wide and above the
    stage, so neither the lane's clip at the waterline nor the stage holds it. */
 .flight{position:fixed;inset:0;overflow:visible;pointer-events:none}
@@ -69,22 +69,31 @@ html[data-up] .pond{translate:0 -60px;scale:.62}
 /* .whale-gaze scales only for the breath at rest (whale.js), around the same pivot. */
 .whale-gaze,.whale,.whale-move,.whale-loop{transform-origin:49.95% 79%}
 .whale-gaze{translate:calc(var(--gx,0) * 4.6 * var(--u)) calc(var(--gy,0) * 2.3 * var(--u));transition:translate .18s ease-out}
-.whale-svg{display:block;width:100%;height:100%;overflow:visible;forced-color-adjust:none}
-#tail{transform-box:view-box;transform-origin:27.9px 61.1px}
-.bt-eye,#eye-pair,#gaze{transform-box:fill-box;transform-origin:center}
-#gaze{transform:translate(calc(var(--gx,0) * 12%),calc(var(--gy,0) * 11%));transition:transform .18s ease-out}
-.whale-hit{position:absolute;left:290px;top:140px;width:140px;height:108px;border-radius:50%;pointer-events:auto}
+.momo-start-cat{display:block;width:100%;height:100%;overflow:visible;forced-color-adjust:none}
+.momo-start-cat .bt-momo-tail{transform-box:view-box;transform-origin:0 0;--bt-tail-arc:3.5deg;animation:bt-tail-sway 3.8s ease-in-out infinite}
+.momo-start-cat .bt-eye{transform-box:fill-box;transform-origin:center;animation:bt-blink-idle 5s linear infinite}
+html[data-whale=working] .momo-start-cat .bt-momo-tail{--bt-tail-arc:6deg;animation-duration:1.6s}
+html[data-whale=searching] .momo-start-cat .bt-momo-tail{--bt-tail-arc:7deg;animation-duration:1.6s}
+html[data-whale=pondering] .momo-start-cat .bt-momo-tail{--bt-tail-arc:4deg;animation-duration:3.2s}
+html[data-whale=sending] .momo-start-cat .bt-momo-tail{--bt-tail-arc:9deg;animation-duration:1.1s}
+html[data-tier=quiet] .momo-start-cat :is(.bt-eye,.bt-momo-tail){animation:none}
+/* mascot motion */
+/* Generated from ds-bot/src/client/styles.js by scripts/start-assets.mjs; do not edit. */
+@keyframes bt-tail-sway{0%,100%{transform:rotate(0)}25%{transform:rotate(var(--bt-tail-arc,5deg))}75%{transform:rotate(calc(var(--bt-tail-arc,5deg) * -1))}}
+@keyframes bt-blink-idle{0%,29.6%,35%,69.2%,74.6%,100%{transform:scaleY(1)}32.2%,71.8%{transform:scaleY(.03)}33.8%,73.4%{transform:scaleY(1.06)}}
+/* /mascot motion */
+.whale-hit{position:absolute;left:290px;top:130px;width:140px;height:131px;border-radius:50%;pointer-events:auto}
 .fx{position:absolute;inset:0;pointer-events:none}
-.ripple{position:absolute;left:326px;top:236px;width:68px;height:12px;box-sizing:border-box;border:1.5px solid var(--bt-line-2);border-radius:50%;opacity:0}
+.ripple{position:absolute;left:326px;top:258px;width:68px;height:12px;box-sizing:border-box;border:1.5px solid var(--bt-line-2);border-radius:50%;opacity:0}
 /* The spout: the plume is a template that whale.js clones for each spout, with its drops. */
-.spout{position:absolute;left:61%;top:21%;width:0;height:0;pointer-events:none}
+.spout{position:absolute;left:86%;top:32%;width:0;height:0;pointer-events:none}
 .plume{position:absolute;left:-24px;top:-44px;width:48px;height:48px;overflow:visible;transform-origin:50% 100%}
 .plume path{fill:none;stroke:color-mix(in srgb,var(--bt-ink-deepseek) 70%,transparent);stroke-width:4;stroke-linecap:round;stroke-dasharray:1 1;stroke-dashoffset:1}
 .drop{position:absolute;left:-2.75px;top:-2.75px;width:5.5px;height:5.5px;border-radius:50%;background:color-mix(in srgb,var(--bt-ink-deepseek) 70%,transparent);pointer-events:none}
 
 /* The ring is the progress: one arc per stage, 120 degrees each from the top, clockwise, 10
    degrees apart. Pending: a faint line. Active (whale.js, after 250 ms pending): tinted, with a
-   light running along it, slower while the whale ponders. Done: drawn in the whale's blue,
+   light running along it, slower on a long wait. Done: drawn in the theme accent,
    clockwise. Failed: red. The waterline is only the surface the whale rests on, soft at both
    ends. */
 .ring{position:absolute;left:250px;top:100px;width:220px;height:220px;overflow:visible}
@@ -115,7 +124,7 @@ html[data-ring=closed] .ring-full{stroke-dashoffset:0;opacity:1}
 html[data-ring=closed] .ring{animation:bt-ring-pulse .5s cubic-bezier(.3,.7,.4,1)}
 @keyframes bt-ring-pulse{0%,100%{scale:1}40%{scale:1.035}}
 html[data-resume] :is(.arc-fill,.ring-full){transition:none}
-.water{position:absolute;left:260px;top:242px;width:200px;height:1px;background:linear-gradient(90deg,transparent,var(--bt-line-2) 18% 82%,transparent)}
+.water{position:absolute;left:260px;top:264px;width:200px;height:1px;background:linear-gradient(90deg,transparent,var(--bt-line-2) 18% 82%,transparent)}
 /* Stage props: in front of the whale, on the waterline, the work of the stage that is running:
    a folder whose pages riffle (data), two gears turning on a pulse (engine), the team popping up
    (team). Each shows only while its arc is active, so a stage done before it turns active shows
@@ -163,8 +172,6 @@ html[data-whale=pondering] .gear-big{animation-duration:4s}
 html[data-whale=pondering] .gear-small{animation-duration:2.667s}
 
 .track{list-style:none}
-html[data-shimmer] .voice[data-on]>span{color:transparent;background:linear-gradient(90deg,var(--bt-ink) 0 40%,var(--bt-ink-2) 50%,var(--bt-ink) 60% 100%) 0 0/300% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s steps(60) infinite}
-@keyframes bt-shimmer{from{background-position:100% 0}to{background-position:0 0}}
 
 /* The hint row: a short drive's grey note, or the log button. It sits where the sheet is, so it
    goes while a card is up; the empty sheet lets clicks through to it. */
@@ -265,13 +272,9 @@ html[data-held] *{animation-play-state:paused!important}
 @keyframes bt-enter-first{from{transform:translateY(96px) rotate(-12deg)}}
 @keyframes bt-enter-later{from{transform:translateY(84px)}}
 @keyframes bt-ring-draw{from{stroke-dashoffset:101}}
-@keyframes bt-wake{0%{transform:scaleY(.05)}60%{transform:scaleY(1.06)}}
-@keyframes bt-flick-in{0%,100%{transform:none}35%{transform:rotate(-10deg)}70%{transform:rotate(8deg)}}
 @keyframes bt-ripple-scale{from{scale:.5}to{scale:1.6}}
 @keyframes bt-ripple-fade{from{opacity:.9}to{opacity:0}}
 html[data-start=first]:not([data-resume],[data-entered]) .whale-move{animation:bt-enter-first var(--spring-stretch-ms) var(--spring-stretch) backwards}
-html[data-start=first]:not([data-resume],[data-entered]) .bt-eye{animation:bt-wake .16s ease-out .36s backwards}
-html[data-start=first]:not([data-resume],[data-entered],[data-tier=quiet]) #tail{animation:bt-flick-in .4s ease-in-out .3s}
 html[data-start=first]:not([data-resume],[data-settled],[data-tier=quiet]) .ripple{animation:bt-ripple-scale var(--spring-shape-ms) var(--spring-shape) .12s backwards,bt-ripple-fade .56s linear .12s}
 html[data-start=first]:not([data-resume],[data-settled]) .voice{animation:bt-veil .22s ease-out .16s backwards}
 html:not([data-resume],[data-settled]) .water{animation:bt-veil .22s ease-out .22s backwards}
@@ -280,50 +283,36 @@ html[data-start=first]:not([data-resume],[data-settled]) .place{animation:bt-vei
 html:is([data-start=later],[data-start=moving]):not([data-resume],[data-entered]) .whale-move{animation:bt-enter-later var(--spring-tap-ms) var(--spring-tap) backwards}
 html:is([data-start=later],[data-start=moving]):not([data-resume],[data-settled]) .voice{animation:bt-veil .22s ease-out .06s backwards}
 
-/* state loops, keyed on data-whale and data-tail; plugin keyframes (styles.js:84-105) in px via --u */
+/* Whole mascot poses while a stage runs. */
 html[data-whale=searching] .whale-loop{animation:bt-seek 1s ease-in-out infinite}
-html[data-whale=searching] #eye-pair{animation:bt-scan 1.6s ease-in-out infinite}
 html[data-whale=working] .whale-loop{animation:bt-bob 1.6s ease-in-out infinite}
-html[data-whale=working] .bt-eye{animation:bt-blink 2.4s ease-in-out infinite}
 html[data-whale=pondering] .whale-loop{animation:bt-ponder 2.2s ease-in-out infinite}
-html[data-whale=pondering] .bt-eye{animation:bt-squint 2.2s ease-in-out infinite}
 html[data-whale=sending] .whale-loop{animation:bt-dash 1.1s cubic-bezier(.4,0,.2,1) infinite}
-html[data-tail=beat]:not([data-tier=quiet]) #tail{animation:bt-tail-beat 1.1s ease-in-out -.55s infinite alternate}
-html[data-tail=dash]:not([data-tier=quiet]) #tail{animation:bt-tail-dash .55s ease-in-out -.275s infinite alternate}
 @keyframes bt-seek{0%,100%{transform:rotate(-4deg)}50%{transform:translateY(calc(-2.9 * var(--u))) rotate(-1deg)}}
-@keyframes bt-scan{0%,100%{transform:translateX(-12%)}50%{transform:translateX(12%)}}
 @keyframes bt-bob{0%,100%{transform:none}30%{transform:translateY(calc(-2.3 * var(--u))) rotate(-5deg)}65%{transform:rotate(4deg)}}
-@keyframes bt-blink{0%,42%,50%,100%{transform:none}46%{transform:scaleY(.03)}48%{transform:scaleY(1.06)}}
 @keyframes bt-ponder{0%,100%{transform:rotate(4deg)}50%{transform:translateY(calc(-1.7 * var(--u))) rotate(7deg)}}
-@keyframes bt-squint{0%,100%{transform:translate(0,-4%) scaleY(.7)}50%{transform:translate(5%,-5%) scaleY(.78)}}
 @keyframes bt-dash{0%,100%{transform:none}35%{transform:translateX(calc(8.3 * var(--u))) rotate(7deg)}55%{transform:translateX(calc(-1.8 * var(--u))) rotate(-3deg)}}
-@keyframes bt-tail-beat{from{transform:rotate(-5deg)}to{transform:rotate(5deg)}}
-@keyframes bt-tail-dash{from{transform:rotate(-8deg)}to{transform:rotate(8deg)}}
 
 /* hand-off: window-level content fades */
 html[data-exit~=caption] .caption,html[data-exit~=all] :is(.voice,.water,.ring,.props,.spout,.sheet,.place){opacity:0;transition:opacity .16s}
 html[data-hidden] *{animation-play-state:paused!important}
 
-/* reduced motion (ui-standard 9.6, styles.js:106): static whale, fades only */
-:root[data-eyes=squint] .bt-eye{transform:translate(0,-4%) scaleY(.7)}
-:root[data-eyes=heavy] .bt-eye{transform:translateY(1.5px) scaleY(.55)}
-:root[data-eyes=happy] .bt-eye{transform:scaleY(0)}
-:root[data-eyes=happy] .bt-eye-happy{opacity:1}
+/* Reduced motion keeps the cat still. */
 @media (prefers-reduced-motion:reduce){
 :root{--bt-fx-blur-6:none}
-:root :is(.whale-x,.whale-gaze,.whale,.whale-move,.whale-loop,#tail,#gaze,#eye-pair,.bt-eye,.bt-eye-happy,.ripple,.stage){animation:none!important;transition:none!important}
+:root :is(.whale-x,.whale-gaze,.whale,.whale-move,.whale-loop,.ripple,.stage){animation:none!important;transition:none!important}
+:root .momo-start-cat *{animation:none!important;transition:none!important}
 :root :is(.voice,.water,.place,.arc-base,.arc-glow,.ring,.props,.props *){animation:none!important}
 :root .props>g{scale:none!important;transition:opacity .12s!important}
 :root :is(.arc-fill,.ring-full){transition-duration:.12s!important}
-:root .voice>span{animation:none!important;background:none!important;color:var(--bt-ink)!important}
 :root :is(.voice,.caption>*,.card,.miss,.banner,.log,.confirm,.models,.more,[data-u]){filter:none!important;scale:none!important;transition-property:opacity!important;transition-duration:.12s!important;transition-delay:0s!important}
 :root .disclose svg{transition:none!important}
 :root .btn:active{scale:none}
 :root[data-exit~=lane] .lane{opacity:0;transition:opacity .12s}
 }
 :root[data-effects=reduced],:root[data-effects=off]{--bt-fx-blur-6:none}
-:root:is([data-effects=reduced],[data-effects=off]) .voice>span{animation:none!important;background:none!important;color:var(--bt-ink)!important}
-:root:is([data-effects=reduced],[data-effects=off]) :is(.arc-glow,.page,.gear-big,.gear-small,[data-p=engine],.box-moving,.mate),:root:is([data-effects=reduced],[data-effects=off])[data-whale] :is(.whale-loop,#eye-pair,.bt-eye),:root:is([data-effects=reduced],[data-effects=off])[data-tail] #tail{animation:none!important}
+:root:is([data-effects=reduced],[data-effects=off]) :is(.arc-glow,.page,.gear-big,.gear-small,[data-p=engine],.box-moving,.mate),:root:is([data-effects=reduced],[data-effects=off])[data-whale] .whale-loop{animation:none!important}
+:root:is([data-effects=reduced],[data-effects=off]) .momo-start-cat *{animation:none!important;transition:none!important}
 :root[data-effects=off] :is(*,::before,::after){animation:none!important;transition:none!important}
 :root[data-effects=off] .props>g,:root[data-effects=off] .btn:active{scale:none!important}
 :root[data-effects=off] :is(.voice,.caption>*,.card,.miss,.banner,.log,.confirm,.models,.more,[data-u]){filter:none!important;scale:none!important}

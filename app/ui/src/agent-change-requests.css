@@ -1,0 +1,47 @@
+.dsb-forge{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;font:13px/18px var(--bt-font);color:var(--bt-ink)}
+.dsb-forge-header{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 12px;border-bottom:1px solid var(--bt-line)}
+.dsb-forge-header>svg{width:16px;height:16px;flex:none;color:var(--bt-ink-2)}
+.dsb-forge-header h2{flex:1;min-width:0;font-size:13px;font-weight:600}
+.dsb-forge-header button{flex:none}
+.dsb-forge-draft-status>span{position:absolute;z-index:1;inset-block-start:52px;inset-inline-end:16px;padding:3px 9px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-green);font-size:12px;pointer-events:none}
+.dsb-forge-content{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1}
+.dsb-forge-section{display:grid;justify-items:start;gap:8px;padding:12px 16px;border-bottom:1px solid var(--bt-line)}
+.dsb-forge-section h3,.dsb-forge-section p{margin:0}
+.dsb-forge-section h3{font-size:13px;font-weight:600}
+.dsb-forge-detail{display:grid;justify-items:start;gap:8px;min-width:0;width:100%}
+.dsb-forge-note,.dsb-forge-error{color:var(--bt-ink-2);font-size:12px;line-height:16px;overflow-wrap:anywhere}
+.dsb-forge-error{color:var(--bt-danger)}
+.dsb-forge-path{max-width:100%;color:var(--bt-ink-2);font:12px/16px var(--bt-mono);overflow-wrap:anywhere;user-select:text}
+.dsb-forge-branch,.dsb-forge-row,.dsb-forge-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.dsb-forge-row{width:100%;justify-content:space-between}
+.dsb-forge-branch code{color:var(--bt-ink-2);font:12px/16px var(--bt-mono)}
+.dsb-forge-field{display:grid;gap:4px;width:100%;max-width:100%;min-width:0;color:var(--bt-ink-2);font-size:12px}
+.dsb-forge-field select{width:100%;min-width:0;color:var(--bt-ink)}
+.dsb-forge-controls button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--bt-accent);color:var(--bt-accent)}
+.dsb-forge-title,.dsb-forge-list li{overflow-wrap:anywhere}
+.dsb-forge a{color:var(--bt-accent);text-underline-offset:2px}
+.dsb-forge-status{border-radius:8px;padding:2px 6px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px;flex:none}
+.dsb-forge-status[data-status=success],.dsb-forge-status[data-status=merged]{color:var(--bt-green)}
+.dsb-forge-status[data-status=failure]{color:var(--bt-danger)}
+.dsb-forge-list{margin:0;padding:0;list-style:none;width:100%}
+.dsb-forge-list li{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--bt-line)}
+.dsb-forge-list small,.dsb-forge-thread small{display:block;color:var(--bt-ink-3);font-size:11px}
+.dsb-forge-thread{border:1px solid var(--bt-line);border-radius:8px;width:100%;min-width:0}
+.dsb-forge-thread summary{min-height:28px;padding:5px 8px;cursor:pointer;font:12px/18px var(--bt-mono);overflow-wrap:anywhere}
+.dsb-forge-thread small{display:inline;margin-inline-start:6px;font-family:var(--bt-font)}
+.dsb-forge-comment{display:grid;gap:8px;min-width:0;padding:8px;border-top:1px solid var(--bt-line)}
+.dsb-forge-comment-body{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;user-select:text}
+.dsb-forge-code-block{width:100%;min-width:0;max-height:400px;overflow:auto;border:1px solid var(--bt-line);border-radius:8px;overscroll-behavior:contain}
+.dsb-forge-code{margin:0;font:12px/18px var(--bt-mono);min-width:max-content;user-select:text}
+.dsb-forge-code-row{display:grid;grid-template-columns:6ch 6ch 1fr;align-items:center;min-height:22px}
+.dsb-forge-code-text{padding:0 8px;white-space:pre}
+.dsb-forge-line-num{appearance:none;min-width:0;margin:0;padding:2px 4px;border:0;background:transparent;color:var(--bt-ink-2);font:inherit;text-align:right;user-select:none}
+button.dsb-forge-line-num{cursor:pointer;border-radius:4px}
+button.dsb-forge-line-num:hover{background:var(--bt-hover)}
+button.dsb-forge-line-num:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+button.dsb-forge-line-num[aria-pressed=true]{background:var(--bt-accent);color:var(--bt-accent-ink)}
+.dsb-forge-code-block>button{margin:8px}
+.dsb-forge-suggestion{box-sizing:border-box;padding:8px;border:1px solid var(--bt-line);border-radius:8px}
+.dsb-forge-suggestion textarea{min-height:64px;max-height:180px;padding:6px;resize:vertical;font-family:var(--bt-font);line-height:1.4}
+
+.dsb-forge-suggestion .bt-send:hover:not(:disabled){filter:brightness(1.08)}

@@ -138,6 +138,31 @@ test('the appearance and the themes of your own are saved with the team', async 
   assert.equal(after.theme, undefined)
 })
 
+
+test('a paired device cannot change computer-window appearance fields', async (t) => {
+  const { rt, call } = team(t)
+  assert.equal((await call('set-prefs', { appearance: { css: 'body{--x:red}', material: false, mode: 'dark', uiFont: 'Inter', codeFont: 'Menlo', fontSize: 16, lineHeight: 1.8, radius: 40 } })).ok, true)
+  const before = (await call('state', {})).value.prefs.appearance
+  assert.deepEqual(before, { css: 'body{--x:red}', material: false, mode: 'dark', uiFont: 'Inter', codeFont: 'Menlo', fontSize: 16, lineHeight: 1.8, radius: 40 })
+
+  for (const appearance of [{ css: 'body{display:none}' }, { css: null }, { material: true }, { mode: 'light' }, { uiFont: 'Arial' }, { codeFont: 'Courier' }, { fontSize: 12 }, { lineHeight: 1.4 }]) {
+    const answer = await rt.channelCall('set-prefs', { appearance }, undefined, true)
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.code, 'bot/refused')
+    assert.match(answer.error.message, /only be changed on this computer/)
+  }
+  assert.deepEqual((await call('state', {})).value.prefs.appearance, before)
+
+  // Team-facing appearance fields still work for the same remote caller.
+  const answer = await rt.channelCall('set-prefs', { appearance: { radius: 60, density: 'compact' } }, undefined, true)
+  assert.equal(answer.ok, true)
+  const after = (await call('state', {})).value.prefs.appearance
+  assert.equal(after.radius, 60)
+  assert.equal(after.density, 'compact')
+  assert.equal(after.css, before.css)
+  assert.equal(after.material, false)
+})
+
 test('a change refused after a wait leaves a save that landed during the wait', async (t) => {
   const { rt, call } = team(t)
   let refuse
@@ -151,6 +176,33 @@ test('a change refused after a wait leaves a save that landed during the wait', 
   assert.equal(prefs.theme, 'mono')
   assert.equal(prefs.accent, undefined)
   assert.equal(prefs.defaultBotModel, undefined)
+})
+
+test('usageModelColors persists known inks and hex overrides, rejects invalid entries, and clears cleanly', async (t) => {
+  const { call } = team(t)
+  const saved = await call('set-prefs', { usageModelColors: { 'deepseek/deepseek-chat': 'rose', 'custom/gpt-5': '#12ab34' } })
+  assert.equal(saved.ok, true)
+  assert.deepEqual((await call('state', {})).value.prefs.usageModelColors, {
+    'deepseek/deepseek-chat': 'rose',
+    'custom/gpt-5': '#12ab34',
+  })
+  // Refused values leave existing entries untouched.
+  assert.equal((await call('set-prefs', { usageModelColors: { 'deepseek/deepseek-chat': 'not-a-color' } })).ok, false)
+  assert.equal((await call('set-prefs', { usageModelColors: { constructor: 'rose' } })).ok, false)
+  assert.equal((await call('set-prefs', { usageModelColors: ['rose'] })).ok, false)
+  assert.deepEqual((await call('state', {})).value.prefs.usageModelColors, {
+    'deepseek/deepseek-chat': 'rose',
+    'custom/gpt-5': '#12ab34',
+  })
+  // Single-key clear and full reset.
+  assert.equal((await call('set-prefs', { usageModelColors: { 'custom/gpt-5': null } })).ok, true)
+  assert.deepEqual((await call('state', {})).value.prefs.usageModelColors, { 'deepseek/deepseek-chat': 'rose' })
+  // Entry-count cap blocks unbounded payloads.
+  const oversized = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`m/model-${i}`, 'rose']))
+  assert.equal((await call('set-prefs', { usageModelColors: oversized })).ok, false)
+  assert.deepEqual((await call('state', {})).value.prefs.usageModelColors, { 'deepseek/deepseek-chat': 'rose' })
+  assert.equal((await call('set-prefs', { usageModelColors: null })).ok, true)
+  assert.equal((await call('state', {})).value.prefs.usageModelColors, undefined)
 })
 
 test('a background picture is checked, kept once and read back by its id', async (t) => {
@@ -202,13 +254,14 @@ test('a chat can have its own background, and pictures nothing uses are removed 
 
 test('the page stylesheet follows the appearance, and safe appearance drops the background and the user stylesheet', async () => {
   const { appearanceCss, backgroundPaint, leaveSafeAppearance, watchSafeAppearance, safeAppearance } = await import('../src/client/appearance.js')
+  const { dshAppearanceCss } = await import('../src/client/appearance-dsh.js')
   const { themesOf } = await import('../src/client/themes.js')
   const theme = themesOf({}).deepseek
   const appearance = { radius: 50, density: 'compact', fontSize: 16, uiFont: 'Inter', background: { kind: 'image', image: 'b'.repeat(64), blur: 8, dim: 30, surface: 80 }, css: '.x{color:red}' }
   const css = appearanceCss({ appearance, theme, pictureUrl: () => 'blob:picture', fonts: true })
   assert.match(css, /--bt-r:0\.5/)
   assert.match(css, /--bt-fs:1\.142/)
-  assert.match(css, /--dsh-content-font-size:16px/)
+  assert.match(css, /--bt-content-fs:16px/)
   assert.match(css, /font-family:"Inter",-apple-system/)
   assert.match(css, /html body \.bt-row\{min-height:44px/)
   assert.match(css, /url\("blob:picture"\) center\/cover no-repeat/)
@@ -219,19 +272,23 @@ test('the page stylesheet follows the appearance, and safe appearance drops the 
   assert.match(css, /html body\{--bt-pane:transparent;--bt-wash:rgba\(252,252,252,0\.8\);--bt-skin-main:rgba\(252,252,252,0\.94\);--bt-skin-sidebar:rgba\(247,247,247,0\.4\);--bt-skin-card:rgba\(255,255,255,0\.94\)\}/)
   assert.match(css, /html body::after\{[^}]*background:linear-gradient\(rgba\(252,252,252,0\.8\),rgba\(252,252,252,0\.8\)\),linear-gradient\(rgba\(255,255,255,0\.3\)/)
   assert.match(css, /html body\[data-ds-dark-theme\]::after\{background:linear-gradient\(rgba\(20,20,20,0\.8\)/)
-  assert.ok(css.endsWith('.x{color:red}'))
-  // In DSH the font size is DSH's setting; the fonts go through DSH's own font variables too.
+  // The user stylesheet never joins the generated sheet's text: it reaches the page only
+  // through the sanitized constructed stylesheet (theme-css.js, covered in theme-css.test).
+  assert.doesNotMatch(css, /color:red/)
+  // In DSH the font size is DSH's setting; the plugin bridge mirrors fonts onto DSH's own font variables.
   const inDsh = appearanceCss({ appearance, theme })
   assert.doesNotMatch(inDsh, /--bt-fs/)
-  assert.match(inDsh, /--dsh-font-family-text:"Inter"/)
+  assert.match(inDsh, /--bt-reply-font:"Inter"/)
   assert.match(inDsh, /font-family:"Inter",-apple-system/)
-  // DS Bot's own surfaces read its own font variables, in DSH and in the desktop window
+  assert.match(dshAppearanceCss({ appearance }), /--dsh-font-family-text:"Inter"/)
+  assert.match(dshAppearanceCss({ appearance, fonts: true }), /--dsh-content-font-size:16px/)
+  // MoMo bot's own surfaces read its own font variables, in DSH and in the desktop window
   // alike (where no DSH stylesheet sets DSH's).
   for (const sheet of [css, inDsh]) assert.match(sheet, /html body\{[^}]*--bt-font:"Inter",-apple-system/)
   const coded = appearanceCss({ appearance: { codeFont: 'JetBrains Mono' }, theme })
   assert.match(coded, /--bt-mono:"JetBrains Mono",ui-monospace/)
-  assert.match(coded, /--dsh-font-family-code:"JetBrains Mono"/)
-  // Code that DS Bot and the desktop window draw reads --bt-mono, not a stack of its own: a
+  assert.match(dshAppearanceCss({ appearance: { codeFont: 'JetBrains Mono' } }), /--dsh-font-family-code:"JetBrains Mono"/)
+  // Code that MoMo bot and the desktop window draw reads --bt-mono, not a stack of its own: a
   // stronger rule with fixed fonts would keep the chosen code font out.
   const { readFileSync } = await import('node:fs')
   const sheets = ['../../app/ui/src/app.css', '../src/client/learning-card.js', '../src/client/secret-card.js'].map(path => readFileSync(new URL(path, import.meta.url), 'utf8'))
@@ -301,6 +358,79 @@ test('a background is let through only once it is painted: a picture loading or 
   assert.equal(backgroundShown({ appearance: { background: { kind: 'color', color: '#112233' } } }), true)
 })
 
+test('pictureUrl decodes data URLs into blob URLs without calling fetch and notifies all waiters', async (t) => {
+  const { pictureUrl } = await import('../src/client/appearance.js')
+  const origFetch = globalThis.fetch
+  const origCreate = URL.createObjectURL
+  let fetchCalls = 0
+  let createdBlob = null
+  globalThis.fetch = async () => {
+    fetchCalls += 1
+    throw new TypeError('Failed to fetch')
+  }
+  URL.createObjectURL = (blob) => {
+    createdBlob = blob
+    return 'blob:decoded-png'
+  }
+  t.after(() => {
+    globalThis.fetch = origFetch
+    URL.createObjectURL = origCreate
+  })
+
+  let resolveCall
+  let apiCalls = 0
+  const call = (endpoint, payload) => {
+    assert.equal(endpoint, 'background-picture')
+    assert.equal(payload.id, '1'.repeat(64))
+    apiCalls += 1
+    return new Promise((resolve) => { resolveCall = resolve })
+  }
+
+  let firstLoaded = 0
+  let secondLoaded = 0
+  assert.equal(pictureUrl('1'.repeat(64), call, () => { firstLoaded += 1 }), undefined)
+  assert.equal(pictureUrl('1'.repeat(64), call, () => { secondLoaded += 1 }), undefined)
+  assert.equal(apiCalls, 1)
+
+  resolveCall({ id: '1'.repeat(64), mime: 'image/png', image: PNG })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(fetchCalls, 0)
+  assert.equal(firstLoaded, 1)
+  assert.equal(secondLoaded, 1)
+  assert.equal(pictureUrl('1'.repeat(64), call, () => {}), 'blob:decoded-png')
+  assert.ok(createdBlob instanceof Blob)
+  assert.equal(createdBlob.type, 'image/png')
+  const expected = Buffer.from(PNG.slice(PNG.indexOf(',') + 1), 'base64')
+  assert.deepEqual(Buffer.from(await createdBlob.arrayBuffer()), expected)
+
+  // A throwing waiter does not cancel other waiters, clear the cached URL, or cause an unhandled rejection.
+  let resolveThrow
+  const throwCall = () => new Promise((resolve) => { resolveThrow = resolve })
+  let survivorLoaded = 0
+  let unhandled = 0
+  const onUnhandled = () => { unhandled += 1 }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+  assert.equal(pictureUrl('3'.repeat(64), throwCall, () => { throw new Error('repaint failed') }), undefined)
+  assert.equal(pictureUrl('3'.repeat(64), throwCall, () => { survivorLoaded += 1 }), undefined)
+  resolveThrow({ id: '3'.repeat(64), mime: 'image/png', image: PNG })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(survivorLoaded, 1)
+  assert.equal(pictureUrl('3'.repeat(64), throwCall, () => {}), 'blob:decoded-png')
+  assert.equal(unhandled, 0)
+
+  // Missing or invalid data URLs mark failure and do not re-fetch within the retry window.
+  let badCalls = 0
+  let badLoaded = 0
+  const badCall = async () => { badCalls += 1; return { id: '2'.repeat(64), image: 'https://example.invalid/bg.png' } }
+  assert.equal(pictureUrl('2'.repeat(64), badCall, () => { badLoaded += 1 }), undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(badLoaded, 0)
+  assert.equal(pictureUrl('2'.repeat(64), badCall, () => { badLoaded += 1 }), undefined)
+  assert.equal(badCalls, 1)
+})
+
 test('font names are written quoted, one by one, and a comment opener is refused', async () => {
   const { fontStack } = await import('../src/shared/appearance.js')
   assert.equal(fontStack('"LXGW WenKai", Inter , sans-serif'), '"LXGW WenKai","Inter",sans-serif')
@@ -309,7 +439,7 @@ test('font names are written quoted, one by one, and a comment opener is refused
   assert.throws(() => patchAppearance({}, { codeFont: 'Bar */' }), AppearanceError)
 })
 
-test('corners and text sizes in DS Bot stylesheets follow the appearance; circles and pills keep their shape', async () => {
+test('corners and text sizes in MoMo bot stylesheets follow the appearance; circles and pills keep their shape', async () => {
   const { scaleCss } = await import('../src/client/css-scale.js')
   const out = scaleCss('.a{border-radius:12px;font-size:13px;line-height:18px}.b{border-radius:50%}.c{border-radius:999px}.d{border-radius:16px 16px 0 0}.f{font:13px/1 x;max-width:600px}')
   assert.equal(out, '.a{border-radius:calc(12px*var(--bt-r,1));font-size:calc(13px*var(--bt-fs,1));line-height:calc(18px*var(--bt-fs,1))}.b{border-radius:50%}.c{border-radius:999px}.d{border-radius:calc(16px*var(--bt-r,1)) calc(16px*var(--bt-r,1)) 0 0}.f{font:13px/1 x;max-width:600px}')
@@ -403,7 +533,8 @@ test('the background and text move the surfaces from where they sat, also across
 test('the Appearance page words are its own, not a word from another page that reads differently', async () => {
   const { readFileSync } = await import('node:fs')
   const page = readFileSync(new URL('../src/client/appearance-page.js', import.meta.url), 'utf8')
-  const { DICTIONARY } = await import('../src/client/i18n.js')
+  const { DICTIONARY, loadAllLocales } = await import('../src/client/i18n.js')
+  await loadAllLocales()
   // Computer use's "Background", mail's "From" and "To", and the "Light" of an amount.
   for (const word of ['Background', 'From', 'To', 'Light']) {
     assert.doesNotMatch(page, new RegExp(`t\\('${word}'\\)|, '${word}'\\]`), word)

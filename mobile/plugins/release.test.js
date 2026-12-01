@@ -38,19 +38,22 @@ test('versionCode grows with the version, and a pre-release stays below its rele
   assert.throws(() => versionCode('0.3'), /cannot make/)
 })
 
-test('applyArchs preserves debug architectures while enabling uncompressed 16KB packaging', () => {
+test('applyArchs preserves debug architectures while enabling uncompressed 16KB packaging and Gradle tuning', () => {
   const existing = [
     { type: 'property', key: 'reactNativeArchitectures', value: 'armeabi-v7a,arm64-v8a,x86,x86_64' },
     { type: 'property', key: 'expo.useLegacyPackaging', value: 'true' },
+    { type: 'property', key: 'org.gradle.jvmargs', value: '-Xmx2048m -XX:MaxMetaspaceSize=512m' },
   ]
   assert.deepEqual(applyArchs(existing), [
     { type: 'property', key: 'reactNativeArchitectures', value: 'armeabi-v7a,arm64-v8a,x86,x86_64' },
     { type: 'property', key: 'expo.useLegacyPackaging', value: 'false' },
+    { type: 'property', key: 'org.gradle.jvmargs', value: '-Xmx4096m -XX:MaxMetaspaceSize=1024m' },
     { type: 'property', key: 'android.experimental.disableCompileSdkChecks', value: 'true' },
   ])
   assert.deepEqual(applyArchs([]), [
     { type: 'property', key: 'expo.useLegacyPackaging', value: 'false' },
     { type: 'property', key: 'android.experimental.disableCompileSdkChecks', value: 'true' },
+    { type: 'property', key: 'org.gradle.jvmargs', value: '-Xmx4096m -XX:MaxMetaspaceSize=1024m' },
   ])
 })
 
@@ -62,12 +65,12 @@ test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declare
   assert.equal(buildProps?.android?.targetSdkVersion, 36)
   assert.equal(buildProps?.android?.compileSdkVersion, 36)
   assert.ok(buildProps.android.compileSdkVersion <= buildProps.android.targetSdkVersion)
-  assert.match(buildProps.android.extraProguardRules, /io\.github\.fei2411\.dsbot\.system\.\*\*/)
+  assert.match(buildProps.android.extraProguardRules, /io\.github\.onewhitepaper\.momobot\.system\.\*\*/)
 })
 
 test('android-native plugin patches MainApplication and AndroidManifest idempotently', () => {
   const sampleMain = [
-    'package io.github.fei2411.dsbot',
+    'package io.github.onewhitepaper.momobot',
     '',
     'import com.facebook.react.PackageList',
     '',
@@ -78,7 +81,7 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
     '',
   ].join('\n')
   const patched = patchMainApplication(sampleMain)
-  assert.match(patched, /import io\.github\.fei2411\.dsbot\.system\.DsBotAndroidPackage/)
+  assert.match(patched, /import io\.github\.onewhitepaper\.momobot\.system\.DsBotAndroidPackage/)
   assert.match(patched, /add\(DsBotAndroidPackage\(\)\)/)
   assert.equal(patchMainApplication(patched), patched)
   assert.throws(() => patchMainApplication('class Broken {}'), /package declaration/)

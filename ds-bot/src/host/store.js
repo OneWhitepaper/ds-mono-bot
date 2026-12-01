@@ -9,8 +9,10 @@ import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_
 import { replaceFile } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
-import { isActiveTask } from './threads.js'
+import { conversationOfPart, isActiveTask } from './threads.js'
+import { normalizeConversations } from './conversations.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
+import { cleanSemver } from '../shared/semver.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
 // outside (a request body, a tool argument, a name a model gives) go through this, so
@@ -35,10 +37,11 @@ export function segmentNoteFile(sessionId) {
 export function install(rt) {
   const { ctx, home, statePath } = rt
 
-  /** @type {{version:1, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, revision:number}} */
-  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, closedCards: {}, prefs: {}, switching: {}, revision: 0 }
+  /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
+  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
   let loaded = null
   let storeReady = false
+  let hadPersistedTeam = false
   let writing = Promise.resolve()
   const { warn } = rt
   const sessionIdOf = id => (typeof id === 'string' && id !== '' ? id : undefined)
@@ -152,6 +155,7 @@ export function install(rt) {
     for (const bot of Object.values(state.bots ?? {})) {
       if (bot === null || typeof bot !== 'object') continue
       pushList(bot.segments)
+      for (const conversation of Array.isArray(bot.conversations) ? bot.conversations : []) pushList(conversation?.segments)
       for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
         pushList(task?.inheritedSegments)
         pushList(task?.segments)
@@ -251,7 +255,7 @@ export function install(rt) {
     }
   }
   const readOnly = () => {
-    if (stuck !== undefined) return `The Bot team file ${statePath} could not be read (${stuck}). DS Bot does not change it; fix or move the file and reload.`
+    if (stuck !== undefined) return `The Bot team file ${statePath} could not be read (${stuck}). MoMo bot does not change it; fix or move the file and reload.`
     if (holder === undefined) return undefined
     const where = holder.pid ? `pid ${holder.pid}${holder.host ? ` on ${holder.host}` : ''}` : 'unknown process'
     return `The Bot team in ${home} is open in another dsh (Web or Desktop, ${where}). This window shows the team but cannot change it; close the other one and reload.`
@@ -293,7 +297,7 @@ export function install(rt) {
       stuck = undefined
       return parsed
     }
-    stuck = 'saved by a newer DS Bot; update DS Bot'
+    stuck = 'saved by a newer MoMo bot; update MoMo bot'
     return undefined
   }
 
@@ -302,11 +306,29 @@ export function install(rt) {
   const adopt = (parsed) => {
     lockEpoch += 1
     noteCache.clear()
+    hadPersistedTeam = parsed !== null && parsed !== undefined && (
+      Object.keys(parsed.bots ?? {}).length > 0
+      || Object.keys(parsed.rooms ?? {}).length > 0
+      || Object.keys(parsed.agents ?? {}).length > 0
+      || (typeof parsed.workspaceId === 'string' && parsed.workspaceId !== '')
+    )
     const hadCapabilities = parsed !== null && parsed !== undefined && Object.hasOwn(parsed, 'capabilities')
     for (const key of Object.keys(state)) delete state[key]
     Object.assign(state, JSON.parse(EMPTY), parsed ?? {})
+    let migrated = !hadCapabilities
+    if (state.lastSeenVersion !== undefined) {
+      const cleanVersion = cleanSemver(state.lastSeenVersion)
+      if (cleanVersion === null) {
+        delete state.lastSeenVersion
+        migrated = true
+      } else if (cleanVersion !== state.lastSeenVersion) {
+        state.lastSeenVersion = cleanVersion
+        migrated = true
+      }
+    }
     if (!Array.isArray(state.exchanges)) state.exchanges = []
     state.prefs ??= {}
+    if (state.contextParts === null || typeof state.contextParts !== 'object' || Array.isArray(state.contextParts)) state.contextParts = {}
     // Teams saved before the DSH Agent existed carry no `agents`; corrupt values reset.
     if (state.agents === null || typeof state.agents !== 'object' || Array.isArray(state.agents)) state.agents = {}
     // `computer` is the computer-use switch; absent or corrupt means off.
@@ -330,7 +352,6 @@ export function install(rt) {
         ? `builtin:${legacyActive}`
         : legacyActive
     }
-    let migrated = !hadCapabilities
     if (state.capabilities === null || typeof state.capabilities !== 'object' || Array.isArray(state.capabilities)) {
       state.capabilities = { items: {} }
       migrated = true
@@ -361,9 +382,37 @@ export function install(rt) {
         bot.color = currentColor(bot.color)
         migrated = true
       }
+      if (normalizeConversations(bot)) migrated = true
+      // `bot.agentPreset` is a preset id; a corrupt value is dropped so the Bot falls
+      // back to the standard default rather than failing every Session.
+      if (bot.agentPreset !== undefined && (typeof bot.agentPreset !== 'string' || bot.agentPreset.trim() === '')) {
+        delete bot.agentPreset
+        migrated = true
+      }
+      // `bot.agentPresetDefault` marks a pick the user cleared to the default; it only
+      // means anything without an explicit id, and anything but true is corrupt.
+      if (bot.agentPresetDefault !== undefined && (bot.agentPresetDefault !== true || typeof bot.agentPreset === 'string')) {
+        delete bot.agentPresetDefault
+        migrated = true
+      }
+      if (bot.agentPresetDefaultPending !== undefined && (bot.agentPresetDefault !== true
+        || !Array.isArray(bot.agentPresetDefaultPending)
+        || bot.agentPresetDefaultPending.some(id => typeof id !== 'string' || id === ''))) {
+        delete bot.agentPresetDefaultPending
+        migrated = true
+      }
       // `bot.computer` holds the computer-use level and Always-grant apps; corrupt values reset.
       if (bot.computer !== undefined && (bot.computer === null || typeof bot.computer !== 'object' || Array.isArray(bot.computer))) delete bot.computer
       else if (bot.computer !== undefined && (bot.computer.apps === null || typeof bot.computer.apps !== 'object' || Array.isArray(bot.computer.apps))) delete bot.computer.apps
+      else if (bot.computer?.apps !== undefined) {
+        for (const [key, entry] of Object.entries(bot.computer.apps)) {
+          if (key.trim() === '' || entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+            delete bot.computer.apps[key]
+            migrated = true
+          }
+        }
+        if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
+      }
       // LEGACY: Bots saved with a lab ran on that lab's default model; the model they
       // last ran on becomes their own, so dropping the lab changes nothing for them.
       if ('lab' in bot) {
@@ -400,6 +449,10 @@ export function install(rt) {
       if (entry === null || typeof entry !== 'object') continue
       const currentSid = sessionIdOf(entry.sessionId) ?? sessionIdOf(entry.id) ?? id
       if (currentSid !== undefined) liveTeamSessions.add(currentSid)
+      for (const conversation of entry.conversations ?? []) {
+        liveTeamSessions.add(conversation.sessionId)
+        for (const segment of conversation.segments ?? []) liveTeamSessions.add(segment.sessionId)
+      }
       for (const task of Array.isArray(entry.tasks) ? entry.tasks : []) {
         const taskSid = sessionIdOf(task?.sessionId)
         if (taskSid !== undefined) liveTeamSessions.add(taskSid)
@@ -484,14 +537,13 @@ export function install(rt) {
         delete entry.sectionId
       }
     }
-    // Teams from before the whale was stored at setup: their first Bot, while still a
-    // Main Bot, gets it once wherever it has no look of its own. After that the whale is
-    // an ordinary look the user can change, and it never passes to another Bot.
+    // Keep the legacy marker: only a missing setup look is backfilled, while saved
+    // characters and photos remain the user's choices.
     if (state.whaleStored !== true) {
       const first = Object.values(state.bots).reduce((best, bot) => (best === undefined || (bot.createdAt ?? 0) < (best.createdAt ?? 0) ? bot : best), undefined)
       if (first !== undefined && state.mainBotIds.includes(first.id)) {
-        if (!first.avatar?.shape && !first.avatar?.image) first.avatar = { ...first.avatar, shape: 'whale' }
-        if (!first.color) first.color = 'deepseek'
+        if (!first.avatar?.shape && !first.avatar?.image) first.avatar = { ...first.avatar, shape: 'momo-cat' }
+        if (!first.color) first.color = 'violet'
       }
       state.whaleStored = true
       if (first !== undefined) migrated = true
@@ -524,6 +576,7 @@ export function install(rt) {
     }
     if (state.views === null || typeof state.views !== 'object' || Array.isArray(state.views)) state.views = {}
     if (state.closedCards === null || typeof state.closedCards !== 'object' || Array.isArray(state.closedCards)) state.closedCards = {}
+    if (state.closedCardSeqs === null || typeof state.closedCardSeqs !== 'object' || Array.isArray(state.closedCardSeqs)) state.closedCardSeqs = {}
     // LEGACY: v0.3.2 kept closed dock views here, pinning them above the composer.
     if ('closedViews' in state) {
       delete state.closedViews
@@ -602,7 +655,9 @@ export function install(rt) {
   }
 
   const hasLoaded = () => storeReady
+  const hasExistingTeamData = () => hadPersistedTeam
   const notifyStoreSync = () => {
+    rt.refreshCoordDb?.()
     rt.onStoreSync?.()
     rt.syncDeepseekTools?.()
     rt.onApiStoreSync?.()
@@ -791,6 +846,9 @@ export function install(rt) {
         if ((foldedOpenParts || storageMigrated) && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped) {
           void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
         }
+        if (!stopped && stuck === undefined) {
+          void rt.adoptLiveWork?.({ lazy: true }).catch(error => warn('ds-bot: adopting work after lock takeover failed: %s', error))
+        }
         return
       }
     } else if (!lockBroken && !lock.owns()) {
@@ -844,20 +902,44 @@ export function install(rt) {
     return warnReadOnly()
   }
 
+  const adoptedSaveError = () => Object.assign(
+    new Error('This host cannot save the Bot team: external team state replaced the pending change'),
+    { code: 'ELOCKLOST' },
+  )
+
   let queued
-  const save = ({ required = false } = {}) => {
+  const save = ({ required = false, stage, commit } = {}) => {
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
     if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    // If reclaiming the lock or an earlier check queued an external-state adoption,
+    // a required save's pre-adopt mutation is superseded and must never report success
+    // by riding the write of the adopted state (#2576).
+    if (required && adopting !== undefined) {
+      const rejectSuperseded = () => {
+        const ro = readOnly()
+        if (ro !== undefined) throw new Error(`This host cannot save the Bot team: ${ro}`)
+        throw adoptedSaveError()
+      }
+      return adopting.then(rejectSuperseded, rejectSuperseded)
+    }
+    const epoch = lockEpoch
+    const settle = result => {
+      if (result?.skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
+      if (required && (lockEpoch !== epoch || result?.epoch !== epoch)) throw adoptedSaveError()
+    }
+    // Transactional saves serialize on `writing` with their own dedicated write step,
+    // never joining or letting concurrent `save()` calls coalesce onto uncommitted state.
+    if (typeof stage === 'function' || typeof commit === 'function') {
+      queued = undefined
+      const job = queueWrite({ stage, commit, expectedEpoch: required ? epoch : undefined })
+      return job.then(settle)
+    }
     // A save made while another waits in the queue joins it: that write takes its
     // snapshot when it runs, so it already holds this caller's change.
     const joined = queued !== undefined
-    const epoch = lockEpoch
     queued ??= queueWrite()
-    const settle = skipped => {
-      if (skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${skipped}`)
-    }
     // A caller that joined would have had a write of its own, so a shared write
     // that failed (e.g. a rename blocked on Windows) gets one more try for it. Not
     // once an adopt replaced or is about to replace the state: that state lacks the
@@ -869,25 +951,47 @@ export function install(rt) {
       return queued.then(settle)
     })
   }
-  const queueWrite = () => {
+  const queueWrite = ({ stage, commit, expectedEpoch } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       // Re-check writability once the queued write runs: an adopt queued before
-      // it may have made this host read-only (e.g. a file a newer DS Bot wrote).
+      // it may have made this host read-only (e.g. a file a newer MoMo bot wrote).
       if (stuck !== undefined || holder !== undefined) {
         warnReadOnly()
-        return readOnly()
+        return { skipped: readOnly(), epoch: lockEpoch }
+      }
+      if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
+        throw adoptedSaveError()
       }
       // The snapshot is taken here, so a save made while an adopt was pending
-      // writes the adopted state, not the stale one it had.
+      // writes the adopted state, not the stale one it had. For transactional
+      // writes, stage -> snapshot -> revert happens synchronously before any I/O
+      // so concurrent readers and queued saves never observe uncommitted edits.
       const epoch = lockEpoch
-      state.revision += 1
-      if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
-      const snapshot = JSON.stringify(state)
+      let snapshot
+      if (typeof stage === 'function') {
+        const prevRevision = state.revision
+        const prevExchanges = state.exchanges
+        const revert = stage()
+        try {
+          state.revision = prevRevision + 1
+          if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
+          snapshot = JSON.stringify(state)
+        } finally {
+          state.revision = prevRevision
+          state.exchanges = prevExchanges
+          revert?.()
+        }
+      } else {
+        state.revision += 1
+        if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
+        snapshot = JSON.stringify(state)
+      }
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
+          if (lockEpoch !== epoch) throw adoptedSaveError()
           if (lockBroken) return
           const owned = lock.owns()
           // An outside edit under this host's lock goes through the adopt step
@@ -909,11 +1013,18 @@ export function install(rt) {
         await writeFile(temp, snapshot, { encoding: 'utf8', flush: true })
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
+        if (typeof stage === 'function' || typeof commit === 'function') {
+          state.revision += 1
+          if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
+          commit?.()
+          indexSessions()
+        }
         seen = stamp()
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
+        return { epoch }
       } catch (error) {
         await unlink(temp).catch(() => {})
         throw error
@@ -961,15 +1072,38 @@ export function install(rt) {
   // archived and stay readable.
   /** @type {Map<string, string>} */
   const chatOwners = new Map()
-  /** @type {Map<string, {botId:string, taskId:string}>} */
+  /** @type {Map<string, {botId:string, taskId:string, roomId?:string, preservePrefix?:boolean}>} */
   const taskOwners = new Map()
+  /** @type {Map<string, string>} */
+  const cacheAffinityRoots = new Map()
+  const cacheAffinityOf = (id) => {
+    const sid = sessionIdOf(id)
+    if (sid === undefined) return undefined
+    return cacheAffinityRoots.get(sid)
+  }
+  const setCacheAffinity = (id, rootId) => {
+    const sid = sessionIdOf(id)
+    if (sid === undefined) return
+    const resolved = cacheAffinityOf(rootId) ?? sessionIdOf(rootId)
+    if (resolved === undefined || resolved === sid) cacheAffinityRoots.delete(sid)
+    else cacheAffinityRoots.set(sid, resolved)
+  }
+  const forgetCacheAffinity = (id) => {
+    const sid = sessionIdOf(id)
+    if (sid !== undefined) cacheAffinityRoots.delete(sid)
+  }
   /** @type {Map<string, {botId:string, roomId:string}>} */
   const groupOwners = new Map()
   /** @type {Map<string, string>} */
   const roomOwners = new Map()
   /** @type {Map<string, {botId?:string, roomId?:string}>} */
   const pastOwners = new Map()
-  const chatOf = botId => sessionIdOf(botOf(botId)?.sessionId) ?? botId
+  const chatOf = (botId, conversationId) => {
+    const bot = botOf(botId)
+    if (conversationId === undefined || conversationId === botId || conversationId === bot?.sessionId
+      || (bot?.segments ?? []).some(part => part.sessionId === conversationId)) return sessionIdOf(bot?.sessionId) ?? botId
+    return conversationOfPart(bot, conversationId)?.sessionId
+  }
   const sessionOfRoom = room => (room === undefined ? undefined : sessionIdOf(room.sessionId) ?? room.id)
   // DSH turns away every step of an archived Session and every task aimed at it, so a
   // Session the team speaks from now leaves the archive: an earlier open of an old part
@@ -998,6 +1132,7 @@ export function install(rt) {
   const indexSessions = () => {
     chatOwners.clear()
     taskOwners.clear()
+    cacheAffinityRoots.clear()
     groupOwners.clear()
     roomOwners.clear()
     pastOwners.clear()
@@ -1013,17 +1148,35 @@ export function install(rt) {
       if (botId === undefined) continue
       indexPast(bot.segments, { botId })
       const currentSid = chatOf(botId)
-      if (sessionIdOf(currentSid) !== undefined) chatOwners.set(currentSid, botId)
+      if (sessionIdOf(currentSid) !== undefined) {
+        chatOwners.set(currentSid, botId)
+        if (sessionIdOf(bot.cacheAffinitySessionId) === currentSid) setCacheAffinity(currentSid, bot.cacheAffinityId)
+      }
+      for (const conversation of bot.conversations ?? []) {
+        const owner = { botId, conversationId: conversation.id }
+        indexPast(conversation.segments, owner)
+        if (conversation.archived) pastOwners.set(conversation.sessionId, owner)
+        else chatOwners.set(conversation.sessionId, botId)
+        if (sessionIdOf(conversation.cacheAffinitySessionId) === conversation.sessionId) setCacheAffinity(conversation.sessionId, conversation.cacheAffinityId)
+      }
       // Background tasks keep their own stable records. Only
       // active tasks stay in chatOwners/taskOwners; settled tasks move to pastOwners
       // so folder/engine/model sweeps do not wake them again.
       for (const task of bot.tasks ?? []) {
         const taskSid = sessionIdOf(task?.sessionId)
-        const roomMeta = typeof task?.roomId === 'string' && task.roomId !== '' ? { roomId: task.roomId } : {}
+        const roomMeta = typeof task?.roomId === 'string' && task.roomId !== '' ? { roomId: task.roomId }
+          : typeof task?.conversationId === 'string' && task.conversationId !== '' ? { conversationId: task.conversationId } : {}
         if (taskSid !== undefined) {
           if (isActiveTask(task)) {
             chatOwners.set(taskSid, botId)
-            taskOwners.set(taskSid, { botId, taskId: task.id, ...roomMeta })
+            const preservePrefix = sessionIdOf(task?.forkedPrefixSessionId) === taskSid
+              || (task?.forkedPrefixSessionId === undefined
+                && task?.origin === 'fg-handoff'
+                && (task?.segments?.length ?? 0) === 0)
+            taskOwners.set(taskSid, { botId, taskId: task.id, ...roomMeta, ...(preservePrefix ? { preservePrefix: true } : {}) })
+            if (preservePrefix && sessionIdOf(task?.cacheAffinityId) !== undefined) {
+              setCacheAffinity(taskSid, task.cacheAffinityId)
+            }
           } else {
             pastOwners.set(taskSid, { botId, ...roomMeta })
           }
@@ -1055,9 +1208,21 @@ export function install(rt) {
   const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
   // A Session where the Bot speaks now, as opposed to an archived segment.
   const isBotSession = id => chatOwners.has(id) || groupOwners.has(id)
+  // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,
+  // hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
+  const isTeamSession = id => typeof id === 'string' && id !== '' && (
+    chatOwners.has(id)
+    || taskOwners.has(id)
+    || groupOwners.has(id)
+    || roomOwners.has(id)
+    || pastOwners.has(id)
+    || botOf(id) !== undefined
+    || roomOf(id) !== undefined
+  )
   const roomsOf = botId => (botId === undefined ? [] : Object.values(state.rooms).filter(room => Array.isArray(room?.members) && room.members.includes(botId)))
   const groupSessionsOf = botId => Object.values(state.rooms).map(room => room.sessions?.[botId]).filter(Boolean)
   const dropGroupSession = (room, botId) => {
+    rt.clearGroupPresented?.(room.id, botId)
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
     const sessionId = room.sessions?.[botId]
     if (sessionId !== undefined) {
@@ -1082,6 +1247,7 @@ export function install(rt) {
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
+    if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)
     rt.cancelApprovals?.(sessionId)
     rt.renewMemory?.(sessionId)
@@ -1131,18 +1297,31 @@ export function install(rt) {
   // answered by a message) stays in the chat, read-only: by the Session where it
   // was asked, its call id and how it closed. A card answered on the card shows
   // on its reply message.
-  const closeCard = (sessionId, card, outcome) => {
+  const closeCard = (sessionId, card, outcome, input) => {
+    rt.resolveUserQuestionWait?.({
+      sessionId,
+      kind: card?.view !== undefined ? 'view' : 'question',
+      cardId: card?.id,
+      status: outcome === 'replied' ? 'resolved' : 'cancelled',
+      resolution: { outcome },
+    })
+    rt.onApiCardClosed?.(sessionId, card, input)
     if (typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
+    if (typeof card.callSeq === 'number' && Number.isInteger(card.callSeq)) {
+      state.closedCardSeqs ??= {}
+      state.closedCardSeqs[target] = { ...own(state.closedCardSeqs, target), [`${card.callId}@${card.callSeq}`]: outcome }
+    }
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
+    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
-    botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession,
-    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
+    botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
+    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners, indexSessions,
+    cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
   })
 }
@@ -1173,7 +1352,8 @@ export function migrateLocalRoutes(state) {
     return at <= 0 ? undefined : { provider: ref.slice(0, at), model: ref.slice(at + 1) }
   }
   const sessionsOf = (bot) => {
-    const ids = [bot.id, bot.sessionId, ...(bot.segments ?? []).map(segment => segment?.sessionId)]
+    const ids = [bot.id, bot.sessionId, ...(bot.segments ?? []).map(segment => segment?.sessionId),
+      ...(bot.conversations ?? []).flatMap(conversation => [conversation.sessionId, ...(conversation.segments ?? []).map(segment => segment?.sessionId)])]
     for (const room of Object.values(state.rooms ?? {})) {
       ids.push(room?.sessions?.[bot.id], ...(room?.segments?.[bot.id] ?? []).map(segment => segment?.sessionId))
     }

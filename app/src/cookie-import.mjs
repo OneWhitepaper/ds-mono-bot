@@ -485,16 +485,16 @@ export async function applyImportToTargets({ keyOrKeys, id, options, store, appl
   const seenKeys = new Set()
   for (const key of rawKeys) {
     if (typeof key !== 'string' || !key.startsWith('bot:') || key.length > 4096 || key.slice(4).trim().length === 0) {
-      throw new Error('DS Bot: a Bot storage key is required')
+      throw new Error('MoMo bot: a Bot storage key is required')
     }
     if (!seenKeys.has(key)) {
       seenKeys.add(key)
       keys.push(key)
     }
   }
-  if (keys.length === 0) throw new Error('DS Bot: a Bot storage key is required')
+  if (keys.length === 0) throw new Error('MoMo bot: a Bot storage key is required')
   const pending = store.take(typeof id === 'string' ? id : '')
-  if (!pending) throw new Error('DS Bot: this import is no longer pending')
+  if (!pending) throw new Error('MoMo bot: this import is no longer pending')
   const sites = Array.isArray(options?.sites) ? options.sites.map(String) : undefined
   const persistSession = options?.persistSession === true
 

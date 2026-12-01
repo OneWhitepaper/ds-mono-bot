@@ -252,7 +252,7 @@ test('idle writeCheckpoint preserves reasoning effort on attempt 1, retries with
     { role: 'system', content: [{ type: 'text', text: 'sys' }] },
     { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'Current time: 10:00' }] },
     { role: 'user', content: [{ type: 'text', text: `Fix bug in auth\n${'Earlier detailed trace. '.repeat(400)}` }] },
-    { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'read_file', arguments: { path: 'src/auth.js' } }] },
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'read_file', arguments: '{"path":"src/auth.js"}' }] },
     { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'auth.js body' }] },
     { role: 'assistant', content: [{ type: 'text', text: `Options are A (cache) and B (refresh).\n${'Long analysis output. '.repeat(400)}` }] },
     { role: 'user', content: [{ type: 'text', text: 'Also check config.js' }] },
@@ -279,8 +279,9 @@ test('idle writeCheckpoint preserves reasoning effort on attempt 1, retries with
     { seq: 7, time: 1600, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Also check config.js' }] } },
     { seq: 8, time: 1700, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'config.js is clean.' }] } } },
   ]
+  let measurement = { totalTokens: 85_000 }
   const ctx = fakeContext({
-    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: 85_000 }) } },
+    services: { compaction, tokenMeter: { ...meter, measure: () => measurement } },
   })
   Object.assign(ctx, {
     llm: {
@@ -349,6 +350,18 @@ test('idle writeCheckpoint preserves reasoning effort on attempt 1, retries with
   assert.match(text, /read_file\(src\/auth\.js\) -> ok/)
   assert.match(text, /bash\(curl -H "Bearer \[REDACTED\]" https:\/\/api\.test\) -> error: 401 failed with \[REDACTED\]/)
   assert.doesNotMatch(text, /SUPER_SECRET_999/, 'tool trail must redact secrets')
+
+  const messages = agent.session.deriveMessages()
+  const nodes = messages.map((message, seq) => ({ seq, tokens: meter.estimateMessage(message) }))
+  const shadowedTokens = frozenInputMessages.reduce((total, message, index) => total + (message.role === 'system' ? 0 : nodes[index].tokens), 0)
+  const lines = await rt.contextRuntime.linesForSession(agent.session)
+  measurement = { totalTokens: lines.check - 240 + shadowedTokens, nodes }
+  replies.push({ text: 'Keep the requested authentication changes and verify config.js. '.repeat(1000) })
+  await originalNow.call(compaction, agent, new AbortController().signal)
+  const constrained = checkpoints[1].summary[0].text
+  const checkpointTokens = meter.estimateMessage(createUserMessage({ content: [{ type: 'text', text: constrained }] }))
+  assert.ok(checkpointTokens <= 128, 'the summary, verbatim tail and tool trail together must fit below check after retaining the static prefix')
+  assert.ok(constrained.length > 0)
 })
 
 test('model-switch compaction retries target route with trimmed transcript when target overflows on full history', async (t) => {
@@ -929,34 +942,36 @@ test('freshMemoryView rebuilds current authorized memory snapshot and advances s
 
   const memSection = ctx.sections.get('bot-memory')
   assert.ok(memSection, 'bot-memory section must be registered')
-  const frozenBefore = memSection.text({ agent: { id: 'b2' } })
-  assert.match(frozenBefore, /Deploy to staging/)
+  const staticBefore = memSection.text({ agent: { id: 'b2' } })
+  assert.match(staticBefore, /^# Your memory\n/)
+  const preSteps = ctx.listeners.get('agent/pre-step') ?? []
+  const runPreSteps = async (decision, history = []) => {
+    let idx = 0
+    const next = async () => (idx < preSteps.length ? preSteps[idx++]({ agent: { id: 'b2', session: { deriveMessages: () => history } }, signal: new AbortController().signal }, next) : decision)
+    return next()
+  }
+  const initialDecision = await runPreSteps({ kind: 'continue', messages: [createUserMessage({ content: [{ type: 'text', text: 'start' }], source: { kind: 'user' } })] })
+  const ownSnap = initialDecision.messages.find(m => m.source?.kind === 'ds-bot-own-memory')
+  assert.ok(ownSnap, 'part-opening own memory snapshot must be injected')
+  assert.match(ownSnap.content[0].text, /Deploy to staging/)
 
   // Delete "Deploy to staging" and add a new memory entry via the real memory API.
   await rt.memoryEndpoint('memory-forget', { botId: 'b2', scope: 'own', text: 'Deploy to staging' })
   await rt.memoryAdd({ botId: 'b2', scope: 'own', text: 'Always run lint' })
-  // Before refresh, frozen sectionFor still holds the old snapshot (prefix-cache invariant).
-  assert.match(memSection.text({ agent: { id: 'b2' } }), /Deploy to staging/)
+  // System prompt stays byte-identical across memory changes (prefix-cache invariant).
+  assert.equal(memSection.text({ agent: { id: 'b2' } }), staticBefore)
 
-  // Refresh for CLI replay: returns previous + current authorized view without deleted entry,
-  // and updates frozen snapshot so future turns stay consistent.
+  // Refresh for CLI replay: returns current authorized view without deleted entry,
+  // and advances watermark so subsequent edits still deliver as deltas.
   const view = rt.freshMemoryView('b2')
   assert.ok(view, 'freshMemoryView must return current snapshot')
-  assert.equal(view.previous, frozenBefore)
   assert.doesNotMatch(view.own, /Deploy to staging/, 'freshMemoryView must not contain deleted entry')
   assert.match(view.own, /Always run lint/, 'freshMemoryView must include latest memory entry')
-  assert.doesNotMatch(memSection.text({ agent: { id: 'b2' } }), /Deploy to staging/, 'subsequent sectionFor must use refreshed snapshot')
 
   // Any memory edit AFTER freshMemoryView must still be delivered as a delta on the next turn.
   await new Promise(r => setTimeout(r, 15))
   await rt.memoryAdd({ botId: 'b2', scope: 'own', text: 'Use pnpm workspaces' })
-  const preSteps = ctx.listeners.get('agent/pre-step') ?? []
-  const runPreSteps = async (decision) => {
-    let idx = 0
-    const next = async () => (idx < preSteps.length ? preSteps[idx++]({ agent: { id: 'b2', session: { deriveMessages: () => [] } }, signal: new AbortController().signal }, next) : decision)
-    return next()
-  }
-  const decision = await runPreSteps({ kind: 'continue', messages: [createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })] })
+  const decision = await runPreSteps({ kind: 'continue', messages: [createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })] }, [ownSnap])
   const delta = decision.messages.find(m => m.source?.kind === 'ds-bot-memory-update')
   assert.ok(delta, 'memory edit after freshMemoryView must still emit a memory-update delta')
   assert.match(delta.content[0].text, /Use pnpm workspaces/)

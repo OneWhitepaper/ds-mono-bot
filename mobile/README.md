@@ -1,8 +1,8 @@
-# DS Bot mobile
+# MoMo bot mobile
 
-The DS Bot app for iOS and Android, also exportable as a browser app. It controls the Bot team that runs on your computer; model execution and Bot tools stay on that host. The client UI and encrypted-link endpoint run on the phone or browser. The design is in [docs/plans/2026-10-24-mobile-app.md](../docs/plans/2026-10-24-mobile-app.md).
+The MoMo bot app for iOS and Android, also exportable as a browser app. It controls the Bot team that runs on your computer; model execution and Bot tools stay on that host. The client UI and encrypted-link endpoint run on the phone or browser. The design is in [docs/plans/2026-10-24-mobile-app.md](../docs/plans/2026-10-24-mobile-app.md).
 
-Pair the app with your computer by scanning the QR code in DS Bot's Settings → Phone. The encrypted link to the computer is in [../link](../link); run `npm ci` there too before you build.
+Pair the app with your computer by scanning the QR code in MoMo bot's Settings → Phone. The encrypted link to the computer is in [../link](../link); run `npm ci` there too before you build.
 
 Use **Edit Bot** to rename a Bot or change its avatar, including Chief, the initial Main Bot. **Group settings** lets you upload or remove a group photo when the connected host supports group avatars.
 

@@ -25,6 +25,8 @@ const effect = (make, deps) => {
 const react = {
   Fragment: 'fragment',
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  createContext: value => ({ value }),
+  useContext: context => context.value,
   useState: (initial) => {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
@@ -157,4 +159,36 @@ test('Shift+Enter and IME confirmation keep their default behavior', async () =>
     assert.equal(event.prevented, false)
     assert.deepEqual(calls.send, [])
   }
+})
+
+test('recipient hover tracks real pointer movement and ignores stationary coordinates', () => {
+  const bots = [
+    { id: 'chief', name: 'Chief', role: 'main' },
+    { id: 'worker', name: 'Worker', role: 'helper' },
+    { id: 'coder', name: 'Coder', role: 'dev' },
+  ]
+  const roster = { ready: true, prefs: {}, bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])), roomsById: {}, agents: [] }
+  const actions = { closeOverlay() {}, openSession() {}, setFlags: async () => {}, send: async () => {} }
+  const view = mount({ mode: 'new', roster, actions })
+  const selectedIndex = () => options(view.render()).findIndex(row => row.props['aria-selected'] === true)
+
+  assert.equal(selectedIndex(), 0)
+  // Real pointer move updates the active row immediately.
+  let rows = options(view.render())
+  assert.equal(rows[2].props.onMouseEnter, undefined)
+  rows[2].props.onMouseMove({ clientX: 360, clientY: 160 })
+  assert.equal(selectedIndex(), 2)
+
+  // Moving with the keyboard advances active; a stationary-coordinate mousemove on an
+  // older row (e.g. rows scrolling under a resting cursor) must not hijack selection back.
+  const input = all(view.render(), child => child.type === 'input')[0]
+  input.props.onKeyDown({ key: 'ArrowDown', nativeEvent: { isComposing: false }, preventDefault() {} })
+  assert.equal(selectedIndex(), 3)
+  rows = options(view.render())
+  rows[2].props.onMouseMove({ clientX: 360, clientY: 160 })
+  assert.equal(selectedIndex(), 3)
+
+  // Once the pointer actually moves, tracking resumes.
+  rows[1].props.onMouseMove({ clientX: 360, clientY: 120 })
+  assert.equal(selectedIndex(), 1)
 })

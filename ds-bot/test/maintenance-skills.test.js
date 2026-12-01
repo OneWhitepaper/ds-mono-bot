@@ -48,7 +48,7 @@ test('maintenanceProvider lists ds-bot-maintenance and ds-bot-plugin-dev with bu
   assert.deepEqual(items.map((item) => item.name), ['ds-bot-maintenance', 'ds-bot-plugin-dev'])
 
   const [maintenance, pluginDev] = items
-  assert.match(maintenance.description, /Diagnose, inspect, update, back up, migrate, or repair DS Bot/)
+  assert.match(maintenance.description, /Diagnose, inspect, update, back up, migrate, or repair MoMo bot/)
   assert.match(pluginDev.description, /plugins, MCP servers, reusable skills, capability packs/)
 
   for (const item of items) {

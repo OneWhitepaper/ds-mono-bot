@@ -2,12 +2,13 @@
 // back to it, and a window that is gone for good is built anew and talks to the Host that
 // runs. The Electron parts are test doubles: no display, no DSH, no data of the user.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { before, test } from 'node:test'
-import { paths, state } from './helpers/fake-electron.mjs'
+import { runInNewContext } from 'node:vm'
+import { paths, session, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
-import { handOff, startApp, startWindows, teamWindows, trayMenu, waitFor, window } from './helpers/app-harness.mjs'
+import { handOff, startApp, startState, startWindows, teamWindows, trayMenu, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -17,8 +18,15 @@ before(async () => { await startApp() })
 test('the app starts with a window and a tray', async () => {
   await waitFor(() => window() !== undefined, 'open the window')
   await waitFor(() => state.tray !== undefined, 'build the tray')
-  assert.equal(state.tray.tooltip, 'DS Bot')
+  assert.equal(state.tray.tooltip, 'MoMo bot')
   assert.equal(state.quits, 0, 'the app goes on')
+})
+
+test('the mac Host receives the MoMo helper bundle and private persistent home', { skip: process.platform !== 'darwin' }, async () => {
+  await waitFor(() => hostState.envs.some(env => env.DS_BOT_APP === '1'), 'start the app Host')
+  const env = hostState.envs.find(env => env.DS_BOT_APP === '1')
+  assert.equal(env.DS_BOT_MOMO_COMPUTER_BUNDLE, join(paths.resources, 'momo-computer-use', 'MoMo Computer Use.app'))
+  assert.equal(env.DS_BOT_COMPUTER_HELPER_HOME, join(paths.userData, 'computer-use'))
 })
 
 test('places saved before the free space at the start was kept keep it from this start on', async () => {
@@ -38,6 +46,86 @@ test('the first window trades the launch URL for the Host\'s cookie', async () =
   await handOff()
 })
 
+test('only the team window can ask for a plugin archive or source folder', async () => {
+  hostState.release()
+  await waitFor(() => window()?.loaded.some(url => url.startsWith('http://127.0.0.1:')), 'load the team view')
+  const win = window()
+  win.webContents.mainFrame.url = win.url
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  const pick = state.ipc.get('ds-bot:plugin-pick-source')
+  assert.equal(typeof pick, 'function')
+  const beforePicks = state.pickers.length
+  await assert.rejects(pick({ ...event, senderFrame: { url: win.url } }, 'archive'), /unknown page/)
+  await assert.rejects(pick(event, 'save'), /invalid plugin source/i)
+  assert.equal(state.pickers.length, beforePicks)
+  const path = join(paths.downloads, 'fixture with spaces.tgz')
+  writeFileSync(path, '')
+  state.openAnswer = { canceled: false, filePaths: [path] }
+  try {
+    assert.equal(await pick(event, 'archive'), path)
+    assert.equal(state.pickers.at(-1).mode, 'file')
+    const nonArchive = join(paths.downloads, 'not-a-package.txt')
+    writeFileSync(nonArchive, '')
+    state.openAnswer = { canceled: false, filePaths: [nonArchive] }
+    await assert.rejects(pick(event, 'archive'), /\.tgz/)
+    state.openAnswer = { canceled: false, filePaths: [paths.downloads] }
+    assert.equal(await pick(event, 'folder'), paths.downloads)
+    assert.equal(state.pickers.at(-1).mode, 'folder')
+    state.openAnswer = { canceled: true }
+    assert.equal(await pick(event, 'archive'), undefined)
+  } finally { delete state.openAnswer }
+})
+
+test('only the team page can choose a workspace folder, and cancellation changes nothing', async () => {
+  const win = window()
+  win.webContents.mainFrame.url = win.url
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  const pick = state.ipc.get('ds-bot:workspace-pick-folder')
+  assert.equal(typeof pick, 'function')
+  const beforePicks = state.pickers.length
+  await assert.rejects(pick({ ...event, senderFrame: { url: win.url } }), /unknown page/)
+  await assert.rejects(pick({ ...event, sender: startWindows()[0].webContents }), /unknown page/)
+  const trustedUrl = event.senderFrame.url
+  event.senderFrame.url = 'https://example.invalid/'
+  try { await assert.rejects(pick(event), /unknown page/) }
+  finally { event.senderFrame.url = trustedUrl }
+  assert.equal(state.pickers.length, beforePicks, 'an untrusted caller cannot open the picker')
+
+  const path = join(paths.downloads, 'project with spaces')
+  state.openAnswer = { canceled: false, filePaths: [path] }
+  try {
+    assert.equal(await pick(event), path)
+    assert.equal(state.pickers.at(-1).mode, 'folder')
+    assert.equal(state.pickers.at(-1).title, 'Choose a project workspace folder')
+    state.openAnswer = { canceled: true }
+    assert.equal(await pick(event), undefined)
+  } finally { delete state.openAnswer }
+})
+
+test('the preload exposes workspace folder selection only to its own team page', async () => {
+  const source = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
+  const origin = 'http://127.0.0.1:43117'
+  const load = pageOrigin => {
+    const exposed = {}
+    const calls = []
+    runInNewContext(source, {
+      process: { argv: ['electron', `--ds-bot-origin=${origin}`] },
+      location: { origin: pageOrigin, href: `${pageOrigin}/` },
+      document: { readyState: 'loading' },
+      window: { addEventListener() {} },
+      require: () => ({
+        contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value } },
+        ipcRenderer: { on() {}, invoke: async (...args) => { calls.push(args); return '/picked/project' } },
+      }),
+    })
+    return { exposed, calls }
+  }
+  const own = load(origin)
+  assert.equal(await own.exposed.dsBotApp.pickWorkspaceFolder(), '/picked/project')
+  assert.deepEqual(own.calls, [['ds-bot:workspace-pick-folder']])
+  assert.equal(load('https://example.invalid').exposed.dsBotApp, undefined)
+})
+
 test('a window that is gone for good is built anew and talks to the same Host', async () => {
   const first = window()
   first.destroy()
@@ -47,6 +135,12 @@ test('a window that is gone for good is built anew and talks to the same Host', 
   await waitFor(() => second.loaded.some(url => url.startsWith('http://127.0.0.1:')), 'reach the Host')
   assert.equal(second.loaded.filter(url => url.includes('token=')).length, 0, 'the token is not used again')
   assert.equal(hostState.starts, 1, 'no second Host was started')
+
+  second.webContents.mainFrame.url = second.url
+  const details = { requestingUrl: second.url, isMainFrame: true, securityOrigin: new URL(second.url).origin, mediaTypes: ['audio'] }
+  const request = contents => new Promise(resolve => session.defaultSession.requestPermission(contents, 'media', resolve, details))
+  assert.equal(await request(first.webContents), false, 'the old window cannot use media')
+  assert.equal(await request(second.webContents), true, 'the session policy recognizes the replacement team window')
 })
 
 test('closing the window hides it; the app goes on', async () => {
@@ -64,6 +158,124 @@ test('the tray opens the window again', async () => {
   trayMenu()[0].click()
   await waitFor(() => win.visible === true, 'show the window')
   assert.equal(win.focused > 0, true, 'the window has the focus')
+})
+
+test('open-in-app and start-drag delegate containment to the Host IPC even after renderer spoofs team-workspace to /', async () => {
+  const win = window()
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  // Renderer spoofs `places.workspace` to root `/`.
+  state.ipc.get('ds-bot:team-workspace')(event, '/')
+
+  const hostRequests = []
+  hostState.onSend = (msg, reply) => {
+    if (msg?.type !== 'ds-bot:workspace-resolve-target') return
+    hostRequests.push(msg)
+    if (msg.path === 'ok.txt') {
+      reply({
+        type: 'ds-bot:workspace-resolve-target-response',
+        id: msg.id,
+        result: { root: '/real-ws', target: '/real-ws/ok.txt', dir: '/real-ws', isDirectory: false },
+      })
+      return
+    }
+    reply({
+      type: 'ds-bot:workspace-resolve-target-response',
+      id: msg.id,
+      error: { message: 'Path is outside the active workspace', code: 'bot/refused' },
+    })
+  }
+  try {
+    // 1. Spoofed open-in-app-open to `/etc/hosts` MUST route to Host and reject.
+    const listRes = await state.ipc.get('ds-bot:open-in-app-list')(event, { sessionId: 'b1', path: '' })
+    const anyAppId = listRes.apps[0]?.id ?? 'finder'
+    await assert.rejects(
+      () => state.ipc.get('ds-bot:open-in-app-open')(event, anyAppId, { sessionId: '', path: '/etc/hosts', dirPath: '/' }),
+      /outside the active workspace/i,
+    )
+    assert.ok(hostRequests.some(r => r.path === '/etc/hosts'), 'open-in-app-open must ask Host over private IPC')
+
+    // 2. Spoofed start-drag to `/etc/hosts` MUST NOT start native drag; Host-approved target DOES start drag with Host canonical path.
+    win.webContents.drags.length = 0
+    state.ipc.get('ds-bot:start-drag')(event, { sessionId: '', path: '/etc/hosts' })
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(win.webContents.drags.length, 0, 'start-drag must refuse Host-rejected path even after team-workspace spoof')
+
+    state.ipc.get('ds-bot:start-drag')(event, { sessionId: 'b1', path: 'ok.txt' })
+    await waitFor(() => win.webContents.drags.length === 1, 'start-drag invokes webContents.startDrag with Host canonical path')
+    assert.equal(win.webContents.drags[0].file, '/real-ws/ok.txt')
+
+    // 3. When workspace is an ancestor of `userData` (e.g. `$HOME`), files outside `userData` MUST be allowed,
+    //    while files inside `userData` and directory targets enclosing `userData` MUST still be rejected.
+    // The Host replies with canonical (realpath) targets, so the fixture must too: on macOS the
+    // temp folder lives under the `/var` -> `/private/var` symlink.
+    const ancestorRoot = realpathSync(paths.root) // parent of `paths.userData`
+    const realUserData = realpathSync(paths.userData)
+    const siblingFile = join(ancestorRoot, 'home-note.txt')
+    const insideUserData = join(realUserData, 'locations.json')
+    // An app id that is never installed: the guard must reject before app lookup, and a broken
+    // guard then fails with "not installed" instead of launching a real app on the test machine.
+    const neverInstalled = 'ds-bot-test-never-installed'
+    hostState.onSend = (msg, reply) => {
+      if (msg?.type !== 'ds-bot:workspace-resolve-target') return
+      if (msg.path === 'home-note.txt') {
+        reply({
+          type: 'ds-bot:workspace-resolve-target-response',
+          id: msg.id,
+          result: { root: ancestorRoot, target: siblingFile, dir: ancestorRoot, isDirectory: false },
+        })
+        return
+      }
+      if (msg.path === 'inside-ud') {
+        reply({
+          type: 'ds-bot:workspace-resolve-target-response',
+          id: msg.id,
+          result: { root: ancestorRoot, target: insideUserData, dir: realUserData, isDirectory: false },
+        })
+        return
+      }
+      if (msg.path === '') {
+        reply({
+          type: 'ds-bot:workspace-resolve-target-response',
+          id: msg.id,
+          result: { root: ancestorRoot, target: ancestorRoot, dir: ancestorRoot, isDirectory: true },
+        })
+      }
+    }
+    win.webContents.drags.length = 0
+    state.ipc.get('ds-bot:start-drag')(event, { sessionId: 'b1', path: 'home-note.txt' })
+    await waitFor(() => win.webContents.drags.length === 1, 'file in ancestor of userData ($HOME) must be allowed for drag/open')
+    assert.equal(win.webContents.drags[0].file, siblingFile)
+
+    await assert.rejects(
+      () => state.ipc.get('ds-bot:open-in-app-open')(event, neverInstalled, { sessionId: 'b1', path: 'inside-ud' }),
+      /protected data/i,
+    )
+    await assert.rejects(
+      () => state.ipc.get('ds-bot:open-in-app-open')(event, neverInstalled, { sessionId: 'b1', path: '' }),
+      /protected data/i,
+    )
+  } finally {
+    hostState.onSend = null
+  }
+})
+
+test('a runtime Host crash forgets the dead host before Retry so tray Open does not reconnect to it', async () => {
+  const current = window()
+  const beforeCount = teamWindows().length
+  hostState.crash(new Error('The DSH Host stopped (exit null, signal SIGKILL)'))
+  await waitFor(() => startState()?.view === 'failed', 'show the runtime failure page')
+  assert.equal(startState().failure.reason, 'engine')
+  assert.equal(startState().failure.running, true)
+  assert.equal(startState().phase, 'engine')
+  assert.deepEqual(startState().done, ['data'])
+  assert.equal(current.visible, false, 'the team window hides on runtime stop')
+  // Destroy the hidden team window and click tray Open before clicking Retry:
+  // forgetHost() cleared bootstrap/hostReady immediately in fail(), so no new
+  // team window is rebuilt or connected against the dead Host.
+  current.destroy()
+  trayMenu()[0].click()
+  await new Promise(resolve => { setTimeout(resolve, 50) })
+  assert.equal(teamWindows().length, beforeCount, 'must not rebuild a team window against a dead Host')
 })
 
 test('the tray quit ends the app and stops the Host', async () => {

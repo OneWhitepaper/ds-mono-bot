@@ -18,7 +18,7 @@ Connectors provide user-managed OAuth, API-key, or custom MCP integrations share
   - When `readOnly` is enabled on a connector, the gateway filters `tools/list` to `readOnlyHint === true` and rejects write `tools/call` and JSON-RPC batch requests with JSON-RPC `-32600`.
   - Upstream HTTP `401` triggers token refresh; unrecoverable auth failure returns `-32001` (`needs-sign-in`).
 - **OAuth Flows (`oauth.js`):**
-  - Supports OAuth metadata discovery, Dynamic Client Registration (DCR), Client ID Metadata Document (`CIMD_CLIENT_ID = 'https://dsbot.app/oauth/client.json'`), fixed loopback callback port `38517`, and GitHub device flow (`deviceBegin` / `devicePoll`).
+  - Supports OAuth metadata discovery, Dynamic Client Registration (DCR), an explicitly configured Client ID Metadata Document (`DS_BOT_OAUTH_CLIENT_METADATA_URL`; none by default), fixed loopback callback port `38517`, and GitHub device flow (`deviceBegin` / `devicePoll`).
   - `invalid_grant` transitions the connector to `needs-sign-in`.
 
 ## Official DSH Documentation & Runtime Contract Lookup
@@ -37,7 +37,7 @@ Before introducing or calling Cordis services, events, slots, or plugin lifecycl
 - **Injected Tools Priority:** When an environment provides development index extensions (such as `dsh-dev-index`), check `ctx.tools` for registered inspection tools:
   - `dsh_docs`: Call with `action: 'search'` (parameters: `query`, `language: 'zh' | 'en' | 'all'`, `limit`), followed by `action: 'fetch'` with `id`, `offset`, and `revision` to paginate clean Markdown without HTML tags.
   - `dsh_plugins`: Call with `action: 'search'` to explore npm or catalog registries, `action: 'fetch_npm'` to pin specific semver versions, or `action: 'fetch_github'` (leveraging local `gh` CLI credentials) to inspect repository metadata and pin exact `github:owner/repo#commit` references. These tools are strictly read-only; installing or deleting plugins remains an explicit user action handled through DSH plugin management (`dsh plugin --profile <profile> add ...`).
-- **Session Preset Differences:** DS Bot sessions default to `{ agentPreset: 'standard' }` in `src/host/roster.js`. Prompt injection rules specific to Creator presets (`'cordis'`) do not automatically execute in DS Bot sessions. When `dsh_docs` is not mounted on `ctx.tools`, fetch `https://deepseek-harness.github.io/deepseek-harness/llms.txt` using `web_fetch`, identify the exact `<id>.md` path, and fetch that Markdown URL directly. Avoid HTML scraping or guessing unindexed URLs.
+- **Session Preset Differences:** MoMo bot sessions default to `{ agentPreset: 'standard' }` in `src/host/roster.js`. Prompt injection rules specific to Creator presets (`'cordis'`) do not automatically execute in MoMo bot sessions. When `dsh_docs` is not mounted on `ctx.tools`, fetch `https://deepseek-harness.github.io/deepseek-harness/llms.txt` using `web_fetch`, identify the exact `<id>.md` path, and fetch that Markdown URL directly. Avoid HTML scraping or guessing unindexed URLs.
 
 ### Version Alignment (`dsh-v*` Tags & Local Typings)
 
@@ -51,7 +51,7 @@ Before introducing or calling Cordis services, events, slots, or plugin lifecycl
   - `cordis_inspect_list`: Lists available services, events, slots, tools, and config entries on either `platform: 'host'` or `platform: 'client'`.
   - `cordis_inspect_query`: Retrieves detailed schemas by specifying `platform`, `provider`, `method`, and `input`.
 - In DSH, these inspection tools pair with Creator preset skills from `@deepseek-ai/dsh-agent-preset/skills` (including `cordis-plugin-development` and `cordis-composition-reference`).
-- Note that `cordis_inspect_*` tools are not exposed by default in DS Bot's `'standard'` session preset unless loaded from a Creator session or configured in the profile. Never fabricate inspection query method names, and never confuse query methods with callable business `Service` instances.
+- Note that `cordis_inspect_*` tools are not exposed by default in MoMo bot's `'standard'` session preset unless loaded from a Creator session or configured in the profile. Never fabricate inspection query method names, and never confuse query methods with callable business `Service` instances.
 
 ## Standalone DSH Plugin Packaging
 
@@ -94,7 +94,10 @@ When registering a bundled skill provider (modeled on `ds-bot/src/host/maintenan
 - **Never claim reserved identifiers:** Do not claim Cordis plugin ID `'bot'`, route prefixes `local-*` or `local-acp-*`, or connector IDs in `CONNECTOR_IDS` (such as `'github'`, `'mail'`, and catalog connectors).
 - **Never edit live profile files:** NEVER mutate live `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`, `package.json`, or `bot/state.json`.
 
-### 5. Desktop App Profile & Offline Install
+### 5. Desktop App Profile, UI/Theme Plugins & Offline Install
 
-- The Desktop App owns profile `'ds-bot'` (`app/src/profile.mjs`), where `claimBundles(dir)` places `BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-experimental-voice-input-bundle', 'ds-bot']` first and preserves user-added plugins afterward.
+- The desktop app owns the `ds-bot` profile (`app/src/profile.mjs`). It keeps `@deepseek-ai/dsh-base`, `dsbot-engine`, and `ds-bot` first and preserves user-selected bundles afterward. New profiles enable the optional voice input bundle.
+
+- DSH Web frontend entries (`dsh.client`, `@deepseek-ai/dsh-client-ui-theme`, `--dsw-*` skins) do not mount in the Desktop App's own frontend (`app/ui/`). Host tools and custom `cordis.patch.yml` plugins still run and appear in **Settings → Plugins → Engine plugins**.
+- For Desktop UI extensions or custom skins, use **Settings → Appearance** (custom themes / VS Code theme import / `--bt-*` CSS), drop a `manifest.json` (theme JSON or ESM `entry`) into `<DSH_HOME>/ui-plugins/<name>/`, or declare `"dsBot": { "ui": ... }` in an enabled bundle's `package.json`.
 - To install a standalone DSH plugin: obtain user confirmation, stop the DSH host cleanly, run `dsh plugin --profile <profile> add <package-or-tarball>`, verify peer resolution with `pnpm why @deepseek-ai/` and `npx ds-bot doctor --home <DSH_HOME>`, then restart DSH.

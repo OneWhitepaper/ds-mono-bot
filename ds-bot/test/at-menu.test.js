@@ -76,3 +76,13 @@ test('the chats join only the menu that "+" opened, and a pick inserts a session
   assert.deepEqual(bots.onPick({ candidate: mentions[1] }), { text: '@King ' })
   assert.deepEqual(await bots.candidates({ sessionId: 'plain' }, { query: '' }), [])
 })
+
+test('chat references include another conversation of the same Bot and exclude all team history from plain Sessions', () => {
+  const independent = indexRoster({ bots: [{ id: 'bot', name: 'Writer', sessionId: 'main', conversations: [
+    { id: 'bot', botId: 'bot', title: 'Main conversation', sessionId: 'main', isMain: true },
+    { id: 'project', botId: 'bot', title: 'Project', sessionId: 'project-2', parts: ['project-1'] },
+  ] }], rooms: [] })
+  const list = { ids: ['bot', 'main', 'project', 'project-1', 'project-2', 'plain'], byId: Object.fromEntries(['bot', 'main', 'project', 'project-1', 'project-2', 'plain'].map(id => [id, { id }])) }
+  assert.deepEqual(chatRows(independent, list, 'main').map(row => [row.sessionId, row.label]), [['project-2', 'Writer · Project'], ['plain', 'plain']])
+  assert.deepEqual(chatRows(independent, list, 'project-1').map(row => row.sessionId), ['main', 'plain'])
+})

@@ -1,4 +1,4 @@
-package io.github.fei2411.dsbot.system
+package io.github.onewhitepaper.momobot.system
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -15,8 +15,8 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import io.github.fei2411.dsbot.MainActivity
-import io.github.fei2411.dsbot.R
+import io.github.onewhitepaper.momobot.MainActivity
+import io.github.onewhitepaper.momobot.R
 import java.util.Locale
 import java.util.UUID
 
@@ -129,7 +129,7 @@ object DsBotNotifyHelper {
 
     val channelId = if (channel == "needs_you") CHANNEL_NEEDS_YOU else CHANNEL_REPLIES
     val uriBuilder = Uri.Builder()
-      .scheme("dsbot")
+      .scheme("momobot")
       .authority("open")
       .appendQueryParameter("kind", targetKind)
     if (targetId.isNotEmpty()) uriBuilder.appendQueryParameter("id", targetId)
@@ -171,19 +171,6 @@ object DsBotNotifyHelper {
     val nm = NotificationManagerCompat.from(context)
     nm.cancel(tag, 1)
     nm.cancel(tag, 2)
-  }
-
-  fun cancelAllNotices(context: Context) {
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      for (active in manager.activeNotifications) {
-        if (active.id != BG_NOTIFICATION_ID) {
-          manager.cancel(active.tag, active.id)
-        }
-      }
-    } else {
-      manager.cancelAll()
-    }
   }
 
   fun schedulePeriodicSync(context: Context, enabled: Boolean): Boolean {

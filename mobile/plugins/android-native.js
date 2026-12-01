@@ -1,4 +1,4 @@
-// Expo config plugin that installs DS Bot's Android native modules (in-app APK
+// Expo config plugin that installs MoMo bot's Android native modules (in-app APK
 // updater with streaming SHA-256 verification and FileProvider handoff, plus
 // native notification channels, Foreground Service, JobScheduler sync, and
 // UnifiedPush v2 connector) without affecting iOS or Web builds.
@@ -6,7 +6,7 @@ const { copyFileSync, mkdirSync } = require('node:fs')
 const { join } = require('node:path')
 const { withAndroidManifest, withDangerousMod, withMainApplication } = require('expo/config-plugins')
 
-const SYSTEM_PKG = 'io.github.fei2411.dsbot.system'
+const SYSTEM_PKG = 'io.github.onewhitepaper.momobot.system'
 const PACKAGE_IMPORT = `import ${SYSTEM_PKG}.DsBotAndroidPackage`
 const PACKAGE_ADD = '          add(DsBotAndroidPackage())'
 

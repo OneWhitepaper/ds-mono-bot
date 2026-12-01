@@ -549,7 +549,7 @@ test('#1812 DraftKeeper flushes on beforeunload and visibilitychange (hidden) an
 
 test('#1812 ComposerPlus skips [role="listbox"] on normal typing and enforces real enter-steer contract', async () => {
   const dom = new JSDOM(
-    '<!doctype html><body><div data-composer-card><div contenteditable="true" id="ed"></div><button id="plus"></button></div></body>',
+    '<!doctype html><body><div data-bt-composer><div data-bt-composer-input contenteditable="true" id="ed"></div><button id="plus"></button></div></body>',
     { url: 'http://localhost/' },
   )
   const { window } = dom
@@ -818,9 +818,9 @@ test('cells.js TOOL_ROSTER_FIELDS includes connectors and MailToolCell updates l
 // -------------------------------------------------------------------------
 // header.js: remounted [data-conversation-scroll] still receives scroll updates
 
-test('header.js useTranscriptView rebinds and processes scroll events after [data-conversation-scroll] remounts', async () => {
+test('header.js useTranscriptView rebinds and processes scroll events after [data-bt-scroll] remounts', async () => {
   const dom = new JSDOM(
-    '<!doctype html><body><div id="s1" data-conversation-scroll><div data-chat-following-tail></div></div></body>',
+    '<!doctype html><body><div id="s1" data-bt-scroll data-bt-following-tail="true"></div></body>',
     { url: 'http://localhost/' },
   )
   const { window } = dom
@@ -859,14 +859,11 @@ test('header.js useTranscriptView rebinds and processes scroll events after [dat
   other.dispatchEvent(new window.Event('scroll', { bubbles: true }))
   assert.equal(rafs.length, 0, 'unrelated scroll while watched is connected must be ignored')
 
-  // Disconnect s1 and mount a replacement [data-conversation-scroll] that is unpinned.
+  // Disconnect s1 and mount a replacement [data-bt-scroll] that is unpinned.
   s1.remove()
   const s2 = document.createElement('div')
-  s2.setAttribute('data-conversation-scroll', '')
-  const slot = document.createElement('div')
-  slot.className = '_toBottomSlot_1'
-  slot.appendChild(document.createElement('button'))
-  s2.appendChild(slot)
+  s2.setAttribute('data-bt-scroll', '')
+  s2.setAttribute('data-bt-following-tail', 'false')
   s2.getBoundingClientRect = () => ({ left: 100, top: 50, right: 900, bottom: 700, width: 800, height: 650 })
   document.body.appendChild(s2)
 
@@ -884,10 +881,10 @@ test('header.js useTranscriptView rebinds and processes scroll events after [dat
 // activity-row.js: findHost ownerDocument invalidation + 0-height placeholder contract
 
 test('#1970 activity-row findHost caches connected running slot, refreshes on disconnect and on document swap', async () => {
-  const dom1 = new JSDOM('<!doctype html><div data-chat-flow><div data-chat-running></div></div>')
-  const dom2 = new JSDOM('<!doctype html><div data-chat-flow id="flow2"><div data-chat-running></div></div>')
-  const flow1 = dom1.window.document.querySelector('[data-chat-flow]')
-  const slot1 = dom1.window.document.querySelector('[data-chat-running]')
+  const dom1 = new JSDOM('<!doctype html><div data-bt-flow><div data-bt-running></div></div>')
+  const dom2 = new JSDOM('<!doctype html><div data-bt-flow id="flow2"><div data-bt-running></div></div>')
+  const flow1 = dom1.window.document.querySelector('[data-bt-flow]')
+  const slot1 = dom1.window.document.querySelector('[data-bt-running]')
   const flow2 = dom2.window.document.getElementById('flow2')
   let queries1 = 0
   const origQuery1 = dom1.window.document.querySelector.bind(dom1.window.document)
@@ -917,20 +914,20 @@ test('#1970 activity-row findHost caches connected running slot, refreshes on di
 })
 
 test('activity-row useRowEntrances does NOT mark 0-height placeholders seen during initial 800ms window', async () => {
-  const dom = new JSDOM('<!doctype html><body><div data-chat-flow id="flow"></div></body>', { url: 'http://localhost/' })
+  const dom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"></div></body>', { url: 'http://localhost/' })
   const { window } = dom
   const { document } = window
   const flow = document.getElementById('flow')
 
   const row1 = document.createElement('div')
-  row1.setAttribute('data-chat-flow-key', 'r1')
+  row1.setAttribute('data-bt-flow-key', 'r1')
   Object.defineProperty(row1, 'offsetHeight', { configurable: true, get: () => 40 })
   flow.appendChild(row1)
 
   let placeholderHeight = 0
   const placeholder = document.createElement('div')
-  placeholder.setAttribute('data-chat-flow-key', 'r2')
-  placeholder.dataset.chatFlowKind = 'assistant-step'
+  placeholder.setAttribute('data-bt-flow-key', 'r2')
+  placeholder.dataset.btFlowKind = 'assistant-step'
   Object.defineProperty(placeholder, 'offsetHeight', { configurable: true, get: () => placeholderHeight })
   flow.appendChild(placeholder)
 
@@ -1603,10 +1600,12 @@ test('skin.js reuses a single 1x1 canvas with willReadFrequently, guards null co
   assert.equal(removed, 0)
 })
 
-test('mark.js shares global gaze hub, deduplicates --bt-gx/--bt-gy, and sameRoomAvatar checks resolved members, +N count, and image fallback', async () => {
+test('mark.js shares one pointer listener and one observer across marks, skips a repeated pointer position, and sameRoomAvatar checks resolved members, +N count, and image fallback', async () => {
   const winListeners = new Map()
   let observers = 0
   const dom = new JSDOM('<!doctype html><body></body>')
+  // A page in view: JSDOM reports itself hidden unless told otherwise.
+  Object.defineProperty(dom.window.document, 'hidden', { value: false })
   const fakeWin = Object.assign(Object.create(dom.window), {
     addEventListener: (type, fn) => {
       if (!winListeners.has(type)) winListeners.set(type, new Set())
@@ -1618,48 +1617,56 @@ test('mark.js shares global gaze hub, deduplicates --bt-gx/--bt-gy, and sameRoom
     MutationObserver: class { constructor() { observers += 1 } observe() {} disconnect() {} },
   })
   const rafs = []
-  const writes = []
-  const mkNode = () => ({
-    isConnected: true,
-    getBoundingClientRect: () => ({ left: 100, top: 100, width: 36, height: 36 }),
-    style: {
-      setProperty: (k, v) => { writes.push([k, v]) },
-      removeProperty: () => {},
-    },
-  })
-  let refCount = 0
+  let measured = 0
+  const nodes = []
+  const mkNode = () => {
+    const node = {
+      isConnected: true,
+      dataset: {},
+      getBoundingClientRect: () => { measured += 1; return { left: 100, top: 100, width: 36, height: 36 } },
+      style: { setProperty() {}, removeProperty() {} },
+    }
+    nodes.push(node)
+    return node
+  }
   const { exports, flushEffects, unmount } = await loadClientModule('mark.js', {
     window: fakeWin,
     document: dom.window.document,
     MutationObserver: fakeWin.MutationObserver,
     IntersectionObserver: fakeWin.IntersectionObserver,
+    performance,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
     requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length },
     cancelAnimationFrame: () => {},
   }, {
     memo: (comp, compare) => Object.assign(props => comp(props), { compare }),
-    useRef: (init) => {
-      const idx = refCount++
-      if (init === null && idx % 2 === 0) return { current: mkNode() }
-      return { current: init }
-    },
+    // The mark's element ref is the one made with null.
+    useRef: init => ({ current: init === null ? mkNode() : init }),
   })
   for (let k = 0; k < 5; k += 1) {
     exports.BotMark({ bot: { id: `b${k}`, name: `B${k}`, color: 'blue', avatar: { shape: 'whale' } }, size: 36, gaze: true })
   }
   flushEffects()
 
+  // Every mark shares the live clock's listeners: one for the pointer, one observer of
+  // the motion settings.
   assert.equal(winListeners.get('pointermove')?.size ?? 0, 1)
   assert.equal(observers, 1)
 
   const move = [...winListeners.get('pointermove')][0]
   move({ clientX: 220, clientY: 160 })
   while (rafs.length > 0) rafs.shift()()
-  const firstCount = writes.length
-  assert.ok(firstCount > 0)
+  assert.equal(measured, 5)
+  // In mark radii from the middle: (220 - 118) / 18 across, (160 - 118) / 18 down.
+  for (const node of nodes) assert.deepEqual({ ...node.__btLive.engine.gazeTarget }, { x: 102 / 18, y: 42 / 18 })
 
+  // The same position again measures nothing.
   move({ clientX: 220, clientY: 160 })
   while (rafs.length > 0) rafs.shift()()
-  assert.equal(writes.length, firstCount)
+  assert.equal(measured, 5)
 
   // Verify RoomAvatar comparator on resolved visible slots, +N count, and image fallback.
   const cmp = exports.RoomAvatar.compare
@@ -1682,7 +1689,7 @@ test('mark.js shares global gaze hub, deduplicates --bt-gx/--bt-gy, and sameRoom
 
 test('reading.js invalidates cachedHeadings when a cached heading is disconnected', async () => {
   const dom = new JSDOM(
-    '<!doctype html><body><div data-conversation-scroll id="sc"><div id="box"><h2>Old Title</h2><p>Body</p><h2>Second</h2></div></div></body>',
+    '<!doctype html><body><div data-bt-scroll id="sc"><div id="box"><h2>Old Title</h2><p>Body</p><h2>Second</h2></div></div></body>',
     { url: 'http://localhost/' },
   )
   const { window } = dom
@@ -1893,6 +1900,43 @@ test('notifications.js matches real preload.cjs onOpenSession (returns undefined
   mod2.flushEffects()
   mod2.unmount()
   assert.equal(openUnsubscribed, 1, 'optional unsubscribe returned by onOpenSession must be called on unmount')
+})
+
+test('secondary notification clicks target the actual session and a covered active chat can notify', async () => {
+  const notices = []
+  const badges = []
+  const mod = await loadClientModule('notifications.js', {
+    window: { addEventListener() {}, dsBotApp: { notify: value => { notices.push(value) }, setBadge: count => { badges.push(count) } } },
+    document: { hasFocus: () => true, visibilityState: 'visible' },
+    localStorage: makeStorage(),
+  })
+  let status = new Map([['project-2', {}]])
+  let completions = {}
+  const roster = { ready: true, bots: [{ id: 'bot', name: 'MoMo', conversations: [{ id: 'project', sessionId: 'project-2', title: 'Work' }] }], rooms: [] }
+  const props = {
+    useSessions: pick => pick({ byId: { 'project-2': { id: 'project-2', retainedBy: { mainView: 1 } } } }),
+    useSessionStatus: pick => pick(status),
+    useRoster: pick => pick(roster),
+    useBotCompletions: pick => pick(completions),
+    actions: {}, covered: true,
+  }
+  mod.exports.NotificationWatcher(props)
+  mod.flushEffects()
+  assert.equal(notices.length, 0)
+  status = new Map([['project-2', { completionUnread: true }]])
+  completions = { 'project-2': true }
+  mod.resetRender()
+  mod.exports.NotificationWatcher(props)
+  mod.flushEffects()
+  assert.deepEqual(JSON.parse(JSON.stringify(notices)), [{ sessionId: 'project-2', title: 'MoMo · Work', body: 'A new reply is waiting' }])
+  assert.deepEqual(badges, [0, 1])
+  mod.exports.changeNotify({ mute: { id: 'bot', on: true } })
+  status = new Map([['project-2', { pendingInteraction: { id: 'question' } }]])
+  mod.resetRender()
+  mod.exports.NotificationWatcher(props)
+  mod.flushEffects()
+  assert.equal(notices.length, 1, 'the owning Bot mute also silences its secondary conversation')
+  mod.unmount()
 })
 
 test('LRU helpers and client caches enforce upper bounds (markupCache, maskCache, turnClock)', () => {

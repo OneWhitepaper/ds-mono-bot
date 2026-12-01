@@ -87,7 +87,10 @@ function varsOf(snap) {
   const card = snap.card ?? {}
   const update = snap.update ?? {}
   const vars = { ...card }
-  if (snap.view === 'failed' || snap.view === 'viewFailed') vars.reason = snap.failure?.reason ?? 'other'
+  if (snap.view === 'failed' || snap.view === 'viewFailed') {
+    vars.reason = snap.failure?.reason ?? 'other'
+    vars.lead = snap.failure?.running && vars.reason === 'engine' ? 'stopped' : vars.reason
+  }
   if ((card.kind === 'importFailed' || card.kind === 'moveFailed') && card.reason) vars.reason = say(`reason.copy.${card.reason}`)
   if (card.kind === 'newerUpdating') vars.p = card.percent ?? 0
   if (update.version) Object.assign(vars, { version: update.version, p: update.percent ?? 0, a: update.received ?? 0, b: update.total ?? 0 })
@@ -105,6 +108,7 @@ const FADE_MS = 160
 // key/text: the line chosen (on screen, or coming in once the old one has faded out).
 const v = { key: '', text: '', swap: 0 }
 function voiceWant() {
+  if (s.view === 'failed' && s.failure?.running) return 'voice.stopped'
   return VOICES[s.view] ?? ''
 }
 function speak() {
@@ -124,7 +128,7 @@ function put() {
   v.swap = 0
   voiceText.textContent = v.text
   voiceEl.toggleAttribute('data-on', Boolean(v.text))
-  if (v.key === 'voice.failed' || v.key === 'voice.viewFailed') announce(v.text)
+  if (v.key === 'voice.failed' || v.key === 'voice.stopped' || v.key === 'voice.viewFailed') announce(v.text)
 }
 
 // ---- the hint row ----
@@ -134,9 +138,6 @@ function hintWant() {
   if (s.view !== 'boot' && s.view !== 'moving') return ['', {}]
   return [s.hint && bootMs() < 10000 ? 'hint.space' : '', { ...s.hint }]
 }
-let shimmerReady = false
-if (!first) setTimeout(() => { shimmerReady = true; if (s) shimmer() }, resume ? 0 : 1000)
-const shimmer = () => root.toggleAttribute('data-shimmer', root.dataset.effects !== 'reduced' && root.dataset.effects !== 'off' && shimmerReady && (s.view === 'boot' || s.view === 'moving'))
 // The main process's boot clock: ms at the wall time `at`, paused while a card waits on the user.
 const bootMs = () => { const c = s?.clock; if (!c) return 0; return c.running ? c.ms + Math.max(0, Date.now() - c.at) : c.ms }
 let tick = 0
@@ -498,10 +499,8 @@ function apply(next) {
   const effects = next.effects ?? 'full'
   if (root.dataset.effects !== effects) root.dataset.effects = effects
   // Linux draws a system title bar, so the page has no band of its own.
-  if (next.frame === 'system') root.dataset.frame = 'system'
-  else delete root.dataset.frame
+  root.dataset.frame = next.frame === 'system' ? 'system' : 'band'
   root.dataset.view = next.view
-  shimmer()
   placeUI(next.place)
   const name = blockFor(next)
   // The import card comes once the data folder's arc has filled (start-window §6).

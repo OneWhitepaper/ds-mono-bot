@@ -686,13 +686,19 @@ test('loadOrCreateSalt recovers from 0-byte and truncated .salt files via atomic
 
 test('host restart restores unexpired delivery=file redactions and sweep removes expired entries from memory', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-restart-redaction-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  let run1
+  let run2
+  t.after(async () => {
+    await run2?.ctx.dispose()
+    await run1?.ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
   const activeSecret = fresh()
   const expiredSecret = fresh()
   const nonSfSecret = fresh()
 
   // First runtime writes a delivery=file secret, plus an expired sf- file and a non-sf file.
-  const run1 = start({ home })
+  run1 = start({ home })
   const saved = await run1.tool('request_secret', { name: 'DEPLOY_KEY', purpose: 'temp', delivery: 'file', value: activeSecret }, 'b2')
   const match = saved.text.match(/private temporary file \(0600\): ([^\s]+) \(expires/)
   assert.ok(match)
@@ -706,14 +712,13 @@ test('host restart restores unexpired delivery=file redactions and sweep removes
   await run1.ctx.dispose()
 
   // Second runtime starts on the SAME home directory (simulating host restart).
-  const run2 = start({ home })
-  t.after(async () => { await run2.ctx.dispose() })
+  run2 = start({ home })
   await run2.rt.load()
   await run2.rt.loadSecrets()
 
   // Unexpired sf-*.secret is restored into redactor (both direct redactSecrets and tools/execute).
   assert.equal(run2.rt.redactSecrets(`leak=${activeSecret}`), 'leak=[secret:DEPLOY_KEY]')
-  const execute = run2.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = run2.listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   const toolRes = await execute({ name: 'bash', agent: { id: 'b2', session: { header: { id: 'b2' } } } }, async () => ({
     isError: false,
     value: { stdout: `out=${activeSecret}` },

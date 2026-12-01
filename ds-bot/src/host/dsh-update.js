@@ -1,4 +1,4 @@
-// DSH updates: a released DS Bot may name the DSH release it was verified
+// DSH updates: a released MoMo bot may name the DSH release it was verified
 // against (`dsBot.verifiedDsh` in package.json); a release that names none
 // offers nothing. The newest released bot wins: offering that version and
 // nothing newer keeps the update path away from DSH releases we have not
@@ -11,8 +11,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
-  CHECK_TTL_MS, cleanVersion, encodeName, fetchJson, installSpecOf,
-  newer, registryPlan, repoSlug, sourceOf,
+  CHECK_TTL_MS, cleanVersion, fetchJson, newer, repoSlug,
 } from './update.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -74,18 +73,9 @@ export function install(rt) {
   const installKind = () =>
     typeof ctx.get?.('profileContext')?.packageManager?.command === 'string' ? 'app' : 'npm'
 
-  // The newest released DS Bot's `dsBot` block, through the same channel the bot
-  // itself updates from: its registry, or the public repo's latest release.
-  async function releasedDeclaration(source) {
-    if (source.kind === 'registry') {
-      for (const registry of await registryPlan(config, ctx.get?.('pluginManager'))) {
-        try {
-          const manifest = await fetchJson(`${registry}${encodeName(PKG.name)}/latest`)
-          if (manifest?.dsBot?.verifiedDsh) return manifest.dsBot
-        } catch { /* unreachable or not published there: ask the next one */ }
-      }
-      return null
-    }
+  // Only the owner distribution declares which DSH it has verified. The
+  // inherited npm package name must never select this fork's engine version.
+  async function releasedDeclaration() {
     const repo = repoSlug()
     if (!repo) return null
     try {
@@ -106,7 +96,7 @@ export function install(rt) {
       // The release the running package itself verified stays the floor: a bot
       // older than its own declaration has nothing newer to offer.
       const declared = inApp ? [] : [{ verifiedDsh: PKG.dsBot?.verifiedDsh }]
-      const released = inApp ? null : await releasedDeclaration(sourceOf(await installSpecOf(ctx)))
+      const released = inApp ? null : await releasedDeclaration()
       if (released) declared.push(released)
       const newestDeclared = declared
         .filter(entry => cleanVersion(entry.verifiedDsh))

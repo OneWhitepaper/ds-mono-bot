@@ -56,6 +56,25 @@ test('a cloud provider without preparation is usable; a missing provider is not'
   assert.equal((await speechCatalog({ catalog: async () => ({ ok: true, value: gone }) })).usable, false)
 })
 
+test('local dictation selects an installed local provider without changing the shared speech preference', async () => {
+  const cloud = { id: 'deepseek-asr', location: 'cloud', languages: ['en'] }
+  const local = { id: 'sensevoice-local', location: 'host-local', languages: ['auto', 'zh'], preparation: { phase: 'ready' } }
+  const value = catalog('ready', { providers: [cloud, local], selection: { providerId: cloud.id, language: 'en' } })
+  const speech = { catalog: async () => ({ ok: true, value }) }
+  const view = await speechCatalog(speech, { localOnly: true })
+  assert.equal(view.usable, true)
+  assert.deepEqual(view.catalog.providers, [local])
+  const requests = []
+  await transcribeWave({ transcribe: async request => {
+    requests.push(request)
+    return { ok: true, value: { text: 'local' } }
+  } }, view.catalog, new Uint8Array([1]))
+  assert.deepEqual(requests, [{ audioBase64: 'AQ==', providerId: local.id, language: 'auto' }])
+  assert.equal((await speechCatalog(speech)).catalog.selection.providerId, cloud.id)
+  assert.equal((await speechCatalog(speech, { localOnly: true, providerId: cloud.id })).usable, false)
+  assert.equal((await speechCatalog({ catalog: async () => ({ ok: true, value: { ...value, providers: [cloud] } }) }, { localOnly: true })).usable, false)
+})
+
 test('requestPreparation is false on a refused request and on a throw', async () => {
   let asked = 0
   const speech = { prepare: async () => { asked += 1; return { ok: true } } }

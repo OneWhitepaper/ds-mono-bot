@@ -49,7 +49,7 @@ async function fakeFeishu() {
         const uppercase = params.AppID === 'cli_a1' && params.AppSecret === 'sec'
           && params.appId === undefined && params.appSecret === undefined
         if (!uppercase || req.headers.authorization !== undefined
-          || req.headers.locale !== 'zh' || req.headers['user-agent'] !== 'DS-Bot') {
+          || req.headers.locale !== 'zh' || req.headers['user-agent'] !== 'MoMo-bot') {
           json(res, { code: 10003, msg: 'invalid discovery request' })
           return
         }
@@ -198,7 +198,7 @@ test('the fake refuses the old path, lowercase discovery fields and an object Op
   const post = async (path, body) => {
     const response = await fetch(`${fake.api}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', locale: 'zh', 'user-agent': 'DS-Bot' },
+      headers: { 'content-type': 'application/json', locale: 'zh', 'user-agent': 'MoMo-bot' },
       body: JSON.stringify(body),
     })
     return { response, body: await response.json().catch(() => undefined) }
@@ -220,7 +220,7 @@ test('a ping gets a pong, a p2p is direct, a group counts only with a mention, d
   const endpoint = await until(() => fake.calls.find(call => call.path === '/callback/ws/endpoint'))
   assert.equal(endpoint.auth, undefined)
   assert.equal(endpoint.locale, 'zh')
-  assert.equal(endpoint.userAgent, 'DS-Bot')
+  assert.equal(endpoint.userAgent, 'MoMo-bot')
   assert.deepEqual(endpoint.params, { AppID: 'cli_a1', AppSecret: 'sec' })
   // The ping sent on connect gets a pong back.
   await until(() => fake.frames.some(({ frame }) => frame.method === 0 && frame.headers.some(h => h.key === 'type' && h.value === 'pong')))

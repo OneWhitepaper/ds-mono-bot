@@ -29,6 +29,8 @@ export class JsonRpcPeer {
       const call = this.pending.get(message.id)
       if (call === undefined) return
       this.pending.delete(message.id)
+      // Runs before any later message: the caller sees the reply in arrival order.
+      try { call.onReply?.(message.result, message.error) } catch { /* the reply still settles */ }
       if (message.error !== undefined) call.reject(Object.assign(new Error(rpcErrorText(message.error.message)), { code: message.error.code, data: message.error.data }))
       else call.resolve(message.result)
       return
@@ -47,12 +49,13 @@ export class JsonRpcPeer {
     try { this.notificationHandler?.(message.method, message.params, message) } catch { /* one bad notice is dropped */ }
   }
 
-  request(method, params, { signal, timeout = 120_000 } = {}) {
+  request(method, params, { signal, timeout = 120_000, onReply } = {}) {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
     const id = ++this.nextId
     return new Promise((resolve, reject) => {
       let timer
       const call = {
+        onReply,
         resolve: (value) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve(value) },
         reject: (error) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); reject(error) },
       }
@@ -80,7 +83,7 @@ export class JsonRpcPeer {
 // Feeds stdout into a peer line by line; resolves when the process ends.
 export function wireProcess(child, peer) {
   // A write that meets a process on its way out fails with EPIPE. Its exit already
-  // ends what waits on it; an unheard stream error would take DS Bot down.
+  // ends what waits on it; an unheard stream error would take MoMo bot down.
   child.stdin.on('error', () => {})
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', lineSplitter(line => peer.handleLine(line)))

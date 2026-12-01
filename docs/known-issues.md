@@ -2,6 +2,26 @@
 
 English | [中文](known-issues.zh.md)
 
+## A Bot session will not open after upgrading from DS Bot 0.4.1 or 0.4.2
+
+If the session fails with `tool/result is outside an open turn`, an older version may have pruned a tool result after closing its turn ([#2649](https://github.com/Fei-Craft/DS-Bot/issues/2649)). To recover the history:
+
+1. Quit DS Bot and any DSH instances using the same data folder.
+2. Create a new empty folder outside any DSH installation or npm project, and open a terminal in that folder. With Node.js 24 or later, run the command below there so npm does not reuse a locally installed `ds-bot`:
+
+   ```sh
+   npm exec --legacy-peer-deps --package=ds-bot \
+     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     -- ds-bot repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
+   ```
+
+   This installs the listed DSH libraries only for offline repair, without changing your installed plugin or DSH. Use the raw log path reported in the error and a new output path. The command validates the repaired copy without modifying the original. It refuses ordinary out-of-turn results and other damage it cannot repair safely.
+3. Keep the original somewhere outside the session store as a backup. Put the repaired copy at the original path, with the original filename. If the session has a cached projection, move its JSON file in `storages/session_projcache/sessions/` aside as well so DSH rebuilds it. Then restart DS Bot.
+
 ## "@Name" shows as a file in a message that is not sent yet
 
 **Where:** your own message while it waits: just after you press Send, or while it waits in the queue for a Bot that is busy.
@@ -14,29 +34,29 @@ English | [中文](known-issues.zh.md)
 | `@Anvil你看下` (no space after the name) | a file "Anvil你看下" |
 | `@Anvil，帮我查` (punctuation after the name) | a file "Anvil，帮我查" |
 
-**What is not affected:** who answers. DS Bot reads "@Name" by its own rule, so the Bot you named is called. When the message is sent, it shows the Bot's mark and name as usual.
+**What is not affected:** who answers. MoMo bot reads "@Name" by its own rule, so the Bot you named is called. When the message is sent, it shows the Bot's mark and name as usual.
 
 **Tip:** put a space after the name (`@Anvil 你看下`). Then a name without a space shows as the Bot while it waits, too.
 
 **Why:** DeepSeek Harness draws these waiting rows itself and reads "@" up to the next space. A plugin cannot change how they are drawn yet.
 
-## DS Bot does not load: "disabling profile plugin row "bot""
+## MoMo bot does not load: "disabling profile plugin row "bot""
 
-**Where:** DSH Web (or Desktop) starts, but DS Bot is not there. The log has this line:
+**Where:** DSH Web (or Desktop) starts, but MoMo bot is not there. The log has this line:
 
 ```text
 dsh: disabling profile plugin row "bot": its declared peer dependencies cannot be validated: Cannot read properties of undefined (reading 'startsWith')
 ```
 
-Installing another version of DS Bot does not help.
+Installing another version of MoMo bot does not help.
 
-**Why:** before it loads a plugin, DeepSeek Harness checks each plugin row of the profile. This message means a row has the id `bot` but no package name. DS Bot adds its own row with the name `ds-bot`, so the row without a name most likely comes from a file in the profile folder, such as an override `- id: bot` in `cordis.patch.yml` that no longer matches DS Bot's row. We could not reproduce this, so we do not know yet how such a row is left behind.
+**Why:** before it loads a plugin, DeepSeek Harness checks each plugin row of the profile. This message means a row has the id `bot` but no package name. MoMo bot adds its own row with the name `ds-bot`, so the row without a name most likely comes from a file in the profile folder, such as an override `- id: bot` in `cordis.patch.yml` that no longer matches MoMo bot's row. We could not reproduce this, so we do not know yet how such a row is left behind.
 
 **What to do:** the profile folder is `~/.dsh/profiles/web/` (Windows: `C:\Users\<user>\.dsh\profiles\web\`), or `profiles/web/` in `DSH_HOME` when it is set. For Desktop, use `profiles/desktop/` instead.
 
 1. Quit DSH.
 2. Open `cordis.patch.yml` in the profile folder. Look for a row with `id: bot` that has no `name: ds-bot` line, and remove that row. Keep a copy of the file first.
-3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add DS Bot again: `npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`.
+3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add MoMo bot again: `npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`.
 4. Start DSH again.
 
 To see where the row comes from, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
@@ -55,7 +75,7 @@ The error code is `WEB_PROVIDER_CONFIGURED_MISSING`.
 
 The standalone desktop app reconciles this selector on its next launch when its own base bundles supply a `web` row (`app/src/search-patch.mjs`). Restart the app first. The manual recovery below is for plugin hosts, or when no usable base selection exists.
 
-**Why:** DS Bot's `cordis.patch.yml` sets the `web` row's `searchProvider` to `auto` whether or not the `web-search-auto` row is on, and DeepSeek Harness does not fall back to another provider when the one it names is missing.
+**Why:** MoMo bot's `cordis.patch.yml` sets the `web` row's `searchProvider` to `auto` whether or not the `web-search-auto` row is on, and DeepSeek Harness does not fall back to another provider when the one it names is missing.
 
 **What to do:** the profile folder is the same as in the entry above.
 
@@ -77,7 +97,7 @@ The standalone desktop app reconciles this selector on its next launch when its 
 
 To check the result, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
 
-See also [Web search](../ds-bot/README.md#web-search) in the plugin README and issue [#128](https://github.com/Fei-Craft/DS-Bot/issues/128).
+See also [Web search](../ds-bot/README.md#web-search) in the plugin README and issue [#128](https://github.com/OneWhitepaper/ds-mono-bot/issues/128).
 
 ## Linux: "GLIBC_2.27 not found" loading libghostty-vt.so
 
@@ -87,7 +107,7 @@ See also [Web search](../ds-bot/README.md#web-search) in the plugin README and i
 libghostty-vt.so: GLIBC_2.27 not found
 ```
 
-**Why:** DeepSeek Harness ships native libraries, including `libghostty-vt.so`, built against newer glibc symbols than CentOS 7 provides. DS Bot is a plugin and cannot rebuild DSH's libraries, so there is no glibc-2.17 build to install. Check your version with `ldd --version`.
+**Why:** DeepSeek Harness ships native libraries, including `libghostty-vt.so`, built against newer glibc symbols than CentOS 7 provides. MoMo bot is a plugin and cannot rebuild DSH's libraries, so there is no glibc-2.17 build to install. Check your version with `ldd --version`.
 
 **What to do:** run the Docker image instead — the container has its own, newer glibc, so the host's glibc no longer decides. See [`docker/`](../docker/README.md): build or pull the image, publish the port, and open the UI from any browser on the LAN. Keep these points in mind:
 

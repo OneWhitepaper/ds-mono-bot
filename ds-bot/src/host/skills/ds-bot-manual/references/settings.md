@@ -23,8 +23,8 @@ Open **Settings** from the sidebar. Settings opens on **Overview** and groups do
 | Tools → Capabilities | Shared MCP servers, skills and feature packs (Always / Catalog / Off per Bot) | User or Bot; local commands require user approval |
 | Tools → Secrets | Credentials, scope and optional encryption at rest | User; Bot can request credentials securely |
 | Usage | Token usage by time, Bot and model | User reads |
-| About DS Bot | Application version, updates and links | User reads |
-| About DS Bot → Feedback | Report a problem and export diagnostics | User |
+| About MoMo bot | Application version, updates and links | User reads |
+| About MoMo bot → Feedback | Report a problem and export diagnostics | User |
 
 ## Bot configuration map
 

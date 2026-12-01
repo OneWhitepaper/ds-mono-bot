@@ -6,14 +6,44 @@
 // The executable defaults to the one that `npm run pack` or `npm run dist` writes into dist-pack/.
 import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
 import { hostExecutable } from '../src/host-process.mjs'
-import { mockKeychainArgs } from '../src/legacy.mjs'
+import { APP_ID, APPLE_TEAM_ID, COMPUTER_USE_BUNDLE_ID, mockKeychainArgs } from '../src/legacy.mjs'
+import { collectMacAppExecutables, deriveMachOUuid, formatUuid, readMachOUuids } from './macho-uuid.mjs'
+
+const EXPECTED_MAC_HELPER_SUFFIXES = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
+
+function verifyMacMachOUuids(executablePath) {
+  const productFilename = basename(executablePath)
+  const appPath = resolve(executablePath, '..', '..', '..')
+  const targets = collectMacAppExecutables(appPath, productFilename)
+  const foundIds = new Set(targets.map(target => target.binaryId))
+  const expectedIds = [
+    `Contents/MacOS/${productFilename}`,
+    ...EXPECTED_MAC_HELPER_SUFFIXES.map(suffix => `Contents/Frameworks/${productFilename}${suffix}.app/Contents/MacOS/${productFilename}${suffix}`),
+  ]
+  const missingHelpers = expectedIds.filter(id => !foundIds.has(id))
+  if (missingHelpers.length > 0) {
+    throw new Error(`missing expected macOS executables: ${missingHelpers.join(', ')}`)
+  }
+  const verified = []
+  for (const { filePath, binaryId } of targets) {
+    const slices = readMachOUuids(readFileSync(filePath))
+    for (const slice of slices) {
+      const expected = formatUuid(deriveMachOUuid({ appId: APP_ID, binaryId, cpuType: slice.cpuType, cpuSubType: slice.cpuSubType }))
+      if (slice.uuidString !== expected) {
+        throw new Error(`${binaryId} LC_UUID is ${slice.uuidString}, expected ${expected}`)
+      }
+      verified.push(`${binaryId}=${slice.uuidString}`)
+    }
+  }
+  return verified
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const [given, shotFile] = process.argv.slice(2)
@@ -21,11 +51,11 @@ const executable = given || packedExecutable()
 
 function packedExecutable() {
   const out = join(root, 'dist-pack')
-  if (process.platform === 'win32') return join(out, 'win-unpacked', 'DS Bot.exe')
+  if (process.platform === 'win32') return join(out, 'win-unpacked', 'MoMo bot.exe')
   // executableName in electron-builder.yml.
-  if (process.platform === 'linux') return join(out, 'linux-unpacked', 'dsbot')
+  if (process.platform === 'linux') return join(out, 'linux-unpacked', 'momobot')
   const dir = ['mac-arm64', 'mac'].find(name => existsSync(join(out, name))) ?? 'mac'
-  return join(out, dir, 'DS Bot.app', 'Contents', 'MacOS', 'DS Bot')
+  return join(out, dir, 'MoMo bot.app', 'Contents', 'MacOS', 'MoMo bot')
 }
 
 if (!existsSync(executable)) {
@@ -48,21 +78,45 @@ if (!existsSync(executable)) {
     join(unpacked, 'node_modules', 'ds-bot', 'office.js'),
   ]
   const missing = required.filter((entry) => !existsSync(join(resources, entry)))
-  // macOS carries the signed "DSH Computer Use" helper outside the asar, in a
-  // hash-named folder; find it by its name rather than the changing hash.
+  // The native helper has its own MoMo identity and Developer ID signature.
   if (process.platform === 'darwin') {
-    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin')
-    const dirs = existsSync(rootDir) ? readdirSync(rootDir) : []
-    const helper = dirs.flatMap(dir => {
-      const here = join(rootDir, dir)
-      return existsSync(here) ? readdirSync(here).map(hash => join(here, hash, 'DSH Computer Use.app')) : []
-    }).find(entry => existsSync(entry))
-    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
+    const helper = join(resources, 'momo-computer-use', 'MoMo Computer Use.app')
+    const native = join(helper, 'Contents', 'MacOS', 'momo-computer-use')
+    const icon = join(helper, 'Contents', 'Resources', 'MoMoComputerUse.icns')
+    for (const entry of [helper, native, icon]) if (!existsSync(entry)) missing.push(relative(resources, entry))
+    if (existsSync(native) && existsSync(icon)) checkMomoHelperSignature(helper)
   }
   if (missing.length > 0) {
     console.error(`check-packed: FAILED: missing from ${resources}:\n  ${missing.join('\n  ')}`)
     process.exit(1)
   }
+  if (process.platform === 'darwin') {
+    try {
+      const verified = verifyMacMachOUuids(executable)
+      console.log(`check-packed: macOS LC_UUID verified on ${String(verified.length)} slice(s) (${verified.join(', ')})`)
+    } catch (error) {
+      console.error(`check-packed: FAILED: ${error instanceof Error ? error.message : String(error)}`)
+      process.exit(1)
+    }
+  }
+}
+
+function checkMomoHelperSignature(bundle) {
+  const bundleId = COMPUTER_USE_BUNDLE_ID
+  const plist = join(bundle, 'Contents', 'Info.plist')
+  const identifier = spawnSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { encoding: 'utf8' })
+  const name = spawnSync('/usr/bin/plutil', ['-extract', 'CFBundleDisplayName', 'raw', '-o', '-', plist], { encoding: 'utf8' })
+  const requirement = `anchor apple generic and identifier "${bundleId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "${APPLE_TEAM_ID}"`
+  const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', '-R=' + requirement, bundle], { encoding: 'utf8' })
+  const details = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=4', bundle], { encoding: 'utf8' })
+  if (identifier.error || identifier.status !== 0 || identifier.stdout.trim() !== bundleId
+    || name.error || name.status !== 0 || name.stdout.trim() !== 'MoMo Computer Use'
+    || verified.error || verified.status !== 0 || details.error || details.status !== 0
+    || !details.stderr.split('\n').includes(`TeamIdentifier=${APPLE_TEAM_ID}`)
+    || !/^Authority=Developer ID Application:/mu.test(details.stderr)) {
+    throw new Error(`the packaged MoMo Computer Use helper has an invalid bundle identity or Developer ID signature: ${verified.stderr ?? ''}`)
+  }
+  console.log('check-packed: MoMo Computer Use bundle identity, cat icon and Developer ID signature verified')
 }
 
 const work = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'ds-bot-packed-')))
@@ -404,10 +458,23 @@ async function chat(cdp) {
   }
   const main = await evaluate("fetch('api/bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'state', payload: {} }) }).then(r => r.json()).then(r => r.value.mainBotId)")
   await evaluate(`document.querySelector(${JSON.stringify(`[data-bot-id="${main}"]`)}).click()`)
-  await until("document.querySelector('.bt-model-chip:not(.bt-model-chip-quiet)')", 'the model choice')
-  await evaluate("document.querySelector('.bt-model-chip:not(.bt-model-chip-quiet)').click()")
-  // The mock model's greeting for a new team.
-  await until(text('先让团队帮你做哪块'), 'the greeting')
+  await until("document.querySelector('.bt-model-chip[aria-label]')", 'the model choice')
+  // Wait for a real model chip: setup actions share the chip class while the catalog is
+  // still loading, but only model choices carry an aria-label. The chip is rebound while the
+  // first team state arrives, so retry while the unchosen chip is still there.
+  const greeting = text('先让团队帮你做哪块')
+  const greetingDeadline = Date.now() + 120_000
+  let modelClicks = 0
+  let nextModelClick = 0
+  for (;;) {
+    if (await evaluate(`(async () => Boolean(await (${greeting})))()`)) break
+    if (Date.now() >= greetingDeadline) throw new Error(`timed out waiting for the greeting after ${modelClicks} model-choice click(s)`)
+    if (Date.now() >= nextModelClick && await evaluate("(() => { const chip = document.querySelector('.bt-model-chip[aria-label]:not(:disabled)'); if (chip === null || chip.disabled) return false; chip.click(); return true })()")) {
+      modelClicks += 1
+      nextModelClick = Date.now() + 5_000
+    }
+    await sleep(250)
+  }
   // Click the composer through the input pipeline. A bare focus() is not enough where no window
   // manager gives the window focus (xvfb in CI): the text and the Enter would go nowhere.
   const box = "[...document.querySelectorAll('[role=textbox][contenteditable=true], textarea')].at(-1)"
@@ -565,7 +632,7 @@ async function checkComputerHelper(evaluate, until) {
   await evaluate(call('computer-set-enabled', { enabled: true }))
   await until(`${provider}.then(provider => provider.state !== 'loading')`, 'the computer-use provider error')
   const failure = await evaluate(provider)
-  if (failure.state !== 'error' || !failure.message.startsWith('Could not prepare the macOS computer-use helper:')) {
+  if (failure.state !== 'error' || !failure.message.startsWith('Could not prepare the MoMo Computer Use helper:')) {
     throw new Error(`expected the helper preparation error: ${JSON.stringify(failure)}`)
   }
   rmSync(helperHome)
@@ -573,16 +640,19 @@ async function checkComputerHelper(evaluate, until) {
   if (retry?.provider?.state !== 'ready') {
     throw new Error(`the computer-use provider could not retry: ${JSON.stringify(retry?.provider)}`)
   }
-  console.log('check-packed: retry prepared the computer-use helper outside the app')
+  console.log('check-packed: retry prepared MoMo Computer Use outside the app')
 
-  // The hosted macOS 26 Intel runner hangs in IconServices when the DSH helper starts.
+  // Avoid the hosted macOS 26 Intel runner's IconServices startup hang.
   if (process.arch === 'x64' && process.env.GITHUB_ACTIONS === 'true') {
     console.log('check-packed: skipping the native permission query on the hosted Intel runner')
   } else {
     const status = await evaluate(call('computer-system-status'))
-    if (typeof status?.accessibility !== 'boolean' || !status?.helper?.path?.startsWith(helperHome + '/')) {
+    if (typeof status?.accessibility !== 'boolean' || typeof status?.screenRecording !== 'boolean'
+      || status?.helper?.name !== 'MoMo Computer Use' || !status?.helper?.path?.startsWith(helperHome + '/')
+      || !status.helper.path.endsWith('/MoMo Computer Use.app')) {
       throw new Error(`the computer-use helper did not answer from outside the app: ${JSON.stringify(status)}`)
     }
+    checkMomoHelperSignature(status.helper.path)
     console.log(`check-packed: the computer-use helper answers from ${status.helper.path}`)
   }
   await evaluate(call('computer-set-enabled', { enabled: false }))
@@ -605,8 +675,9 @@ try {
   Object.assign(env, {
     DS_BOT_HOME: join(work, 'home'), DS_BOT_SHELL_DATA: join(work, 'shell'),
     DEEPSEEK_BASE_URL: modelUrl, DEEPSEEK_API_KEY: 'mock-key',
+    DS_BOT_TELEMETRY_DISABLED: '1',
   })
-  // Never touch the host macOS login keychain with an ad-hoc temporary copy of DS Bot.app.
+  // Never touch the host macOS login keychain with an ad-hoc temporary copy of MoMo bot.app.
   const macArgs = mockKeychainArgs()
   const app = spawn(packedApp, [...macArgs, `--remote-debugging-port=${String(port)}`, `--inspect=127.0.0.1:${String(mainPort)}`], { stdio: 'inherit', env })
   children.push(app)
@@ -677,7 +748,14 @@ try {
   console.log('check-packed: passed')
 } catch (error) {
   failed = true
-  console.error(`check-packed: FAILED: ${error instanceof Error ? error.message : String(error)}`)
+  let detail = error instanceof Error ? error.message : String(error)
+  try {
+    if (existsSync(join(work, 'mock.log'))) {
+      const log = readFileSync(join(work, 'mock.log'), 'utf8')
+      detail += `; mock model log tail: ${log.length === 0 ? '<empty>' : log.slice(-4000)}`
+    } else detail += '; mock model log: <missing>'
+  } catch {}
+  console.error(`check-packed: FAILED: ${detail}`)
 }
 stopChildren()
 await sleep(500)

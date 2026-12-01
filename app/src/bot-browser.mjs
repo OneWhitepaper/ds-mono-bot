@@ -39,7 +39,7 @@ export function requestAllowed(value, origin) {
 }
 
 const keyOf = (key) => {
-  if (typeof key !== 'string' || key.length === 0 || key.length > KEY_MAX) throw new Error('DS Bot: a browser storage key is required')
+  if (typeof key !== 'string' || key.length === 0 || key.length > KEY_MAX) throw new Error('MoMo bot: a browser storage key is required')
   return key
 }
 
@@ -50,13 +50,20 @@ export class BotBrowserGuests {
   #downloadHandlers = new Map()
 
   /**
-   * @param {{ session: any, origin: () => string | undefined, devTools: boolean }} options - Electron's
+   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null }} options - Electron's
    * `session` module, the Host's loopback origin, which guests cannot reach, and whether guests open DevTools.
    */
-  constructor({ session, origin, devTools }) {
+  constructor({ session, origin, devTools, configureSession, onProxyLogin }) {
     this.session = session
     this.origin = origin
     this.devTools = devTools
+    this.configureSession = configureSession
+    this.onProxyLogin = onProxyLogin
+  }
+
+  /** Re-apply proxy configuration to every already-configured Bot browser partition. */
+  async applyProxy(apply) {
+    await Promise.allSettled([...this.#configured].map(partition => Promise.resolve(apply(this.session.fromPartition(partition)))))
   }
 
   /** One guest in the key's partition: an opaque lease and the partition approved for it. */
@@ -85,10 +92,10 @@ export class BotBrowserGuests {
 
   /** Close a lease's guest; its partition's storage stays. */
   async release(owner, id) {
-    if (typeof id !== 'string') throw new Error('DS Bot: invalid browser lease')
+    if (typeof id !== 'string') throw new Error('MoMo bot: invalid browser lease')
     const lease = this.#leases.get(id)
     if (lease === undefined) return
-    if (lease.owner !== owner) throw new Error('DS Bot: the browser lease belongs to another window')
+    if (lease.owner !== owner) throw new Error('MoMo bot: the browser lease belongs to another window')
     this.#leases.delete(id)
     const guest = lease.guest
     if (guest !== undefined && !guest.isDestroyed()) {
@@ -163,7 +170,12 @@ export class BotBrowserGuests {
         if (event.isMainFrame && !allowedNavigation(event.url, this.origin())) event.preventDefault()
       })
       guest.on('will-attach-webview', (event) => { event.preventDefault() })
-      guest.on('login', (event, _details, _authInfo, callback) => { event.preventDefault(); callback() })
+      guest.on('login', (event, details, authInfo, callback) => {
+        event.preventDefault()
+        const creds = authInfo?.isProxy ? this.onProxyLogin?.(details, authInfo) : null
+        if (creds) callback(creds.username, creds.password)
+        else callback()
+      })
     })
     const releaseAll = () => {
       for (const [id, lease] of this.#leases) {
@@ -188,5 +200,6 @@ export class BotBrowserGuests {
       else event.preventDefault()
     })
     storage.webRequest.onBeforeRequest((details, callback) => { callback({ cancel: !requestAllowed(details.url, this.origin()) }) })
+    void Promise.resolve(this.configureSession?.(storage)).catch(() => {})
   }
 }

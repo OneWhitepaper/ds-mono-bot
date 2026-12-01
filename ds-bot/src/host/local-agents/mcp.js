@@ -4,37 +4,31 @@
 // DSH tool call and answers here once the result arrives.
 import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { plainToolSchema } from '../tool-schema.js'
 
 const PROTOCOL_VERSION = '2025-03-26'
 const KEEPALIVE_MS = 20_000
 
 // Several CLIs refuse schemas with unions, refs or const, so every schema is
-// flattened to plain JSON Schema before tools/list.
+// flattened to plain JSON Schema before tools/list — the same normalization the
+// provider side uses, so no array type union survives either way (#2261).
 export function flattenSchema(node) {
   if (node === null || typeof node !== 'object') return node
   if (Array.isArray(node)) return node.map(flattenSchema)
-  const out = {}
-  for (const [key, value] of Object.entries(node)) {
-    if (key === '$ref' || key === '$defs' || key === 'definitions' || key === 'const') continue
-    if (key === 'oneOf' || key === 'anyOf' || key === 'allOf') {
-      const branches = Array.isArray(value) ? value : []
-      const first = branches.find(branch => branch?.type !== 'null')
-      if (first !== undefined) Object.assign(out, flattenSchema(first))
-      continue
-    }
-    out[key] = flattenSchema(value)
-  }
-  return out
+  return plainToolSchema(node)
 }
 
 export class LoopbackMcp {
   // onCall(name, args) -> Promise<{text, isError}> runs while the adapter waits
   // for the DSH result; it resolves when the tool call settles.
-  constructor(tools, onCall) {
+  constructor(tools, onCall, { onToolsListed, onStreamsEmpty } = {}) {
     this.token = randomBytes(32).toString('hex')
     this.tools = tools
     this.onCall = onCall
+    this.onToolsListed = onToolsListed
+    this.onStreamsEmpty = onStreamsEmpty
     this.calls = new Map()
+    this.streams = new Set()
     this.server = createServer((request, response) => void this.serve(request, response).catch(() => {
       if (!response.headersSent) response.writeHead(500)
       response.end()
@@ -56,8 +50,27 @@ export class LoopbackMcp {
     this.calls.clear()
   }
 
+  // Notify connected MCP clients (Streamable HTTP GET SSE streams) that the
+  // Bot's scoped team tool list changed so they refresh tools/list without restart.
+  // Returns the number of open SSE streams that received the notification.
+  notifyToolsChanged() {
+    const payload = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`
+    let notified = 0
+    for (const stream of [...this.streams]) {
+      try {
+        stream.response.write(payload)
+        notified += 1
+      } catch {
+        stream.close()
+      }
+    }
+    return notified
+  }
+
   close() {
     this.failAll(new Error('the session closed'))
+    for (const stream of [...this.streams]) stream.close()
+    this.streams.clear()
     this.server.close()
     this.server.closeIdleConnections?.()
     const timer = setTimeout(() => this.server.closeAllConnections?.(), 50)
@@ -65,11 +78,42 @@ export class LoopbackMcp {
     this.server.once('close', () => clearTimeout(timer))
   }
 
+  serveStream(response) {
+    response.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    })
+    response.flushHeaders?.()
+    let closed = false
+    const stream = {
+      response,
+      close: () => {
+        if (closed) return
+        closed = true
+        clearInterval(timer)
+        this.streams.delete(stream)
+        if (this.streams.size === 0) this.onStreamsEmpty?.()
+        try { response.end() } catch {}
+      },
+    }
+    const timer = setInterval(() => {
+      try { response.write(': keepalive\n\n') } catch { stream.close() }
+    }, KEEPALIVE_MS)
+    timer.unref?.()
+    response.on('close', stream.close)
+    this.streams.add(stream)
+  }
+
   async serve(request, response) {
     const auth = request.headers.authorization
     if (auth !== `Bearer ${this.token}`) {
       response.writeHead(401, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+      return
+    }
+    if (request.method === 'GET') {
+      this.serveStream(response)
       return
     }
     if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
@@ -93,11 +137,14 @@ export class LoopbackMcp {
   answer({ id, method, params }) {
     switch (method) {
       case 'initialize':
-        return { jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: 'ds-bot', version: '1' } } }
+        return { jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'ds-bot', version: '1' } } }
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
-      case 'tools/list':
-        return { jsonrpc: '2.0', id, result: { tools: this.tools().map(tool => ({ name: tool.name, description: tool.description ?? '', inputSchema: flattenSchema(tool.parameters ?? { type: 'object', properties: {} }) })) } }
+      case 'tools/list': {
+        const listed = this.tools()
+        this.onToolsListed?.(listed)
+        return { jsonrpc: '2.0', id, result: { tools: listed.map(tool => ({ name: tool.name, description: tool.description ?? '', inputSchema: flattenSchema(tool.parameters ?? { type: 'object', properties: {} }) })) } }
+      }
       default:
         return { jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${method}` } }
     }

@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
+const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 const stubs = {
   'cells.js': `
@@ -13,6 +14,8 @@ const stubs = {
     export const ThinkingRow = ({ text }) => ({ type: 'thinking', props: { text, children: [text] } })
     export const EarlierParts = () => null
     export const PartLine = () => null
+    export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
+    export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
     export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })
     export const Shimmer = () => null
     export const Elapsed = () => null
@@ -21,7 +24,7 @@ const stubs = {
     export const isBotTool = () => false
   `,
   'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
-  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = props => globalThis.__testRenderModelMenu ? ({ type: "model-menu-test", props: { ...props, children: [] } }) : null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -35,7 +38,9 @@ const stubs = {
 const entryCode = `
   export { activeComposerTrigger, applyTriggerText, buildSlashCommands, buildComposerMenuItems, ComposerMenu } from './ui/src/composer-menus.js'
   export { foregroundApprovalsOf, ApprovalDock } from './ui/src/approval-dock.js'
+  export { NativeAgentDock, planModeActive } from './ui/src/native-agent-controls.js'
   export { matchGlobalShortcut, ShortcutsDialog } from './ui/src/shortcuts.js'
+  export { AgentWorkspaceDialog } from './ui/src/agent-workspace-dialog.js'
   export { extractTurnFacts, buildSessionRows } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
@@ -44,9 +49,15 @@ const entryCode = `
   export { forgetKeptFiles } from '../ds-bot/src/client/draft-keep.js'
   export { STORAGE } from '../ds-bot/src/client/storage.js'
   export { PASTE_LIMIT } from '../ds-bot/src/client/paste-card.js'
-  export { installLocale } from '../ds-bot/src/client/i18n.js'
+  export { ensureLocale, installLocale } from '../ds-bot/src/client/i18n.js'
   export { createLocale } from './ui/src/locale.js'
   export { mentionSpans } from '../ds-bot/src/shared/mentions.js'
+  export { pluginMentionItems } from './ui/src/plugin-references.js'
+  export { tokenizeUserText } from './ui/src/user-text.js'
+  export { contextPresentation } from './ui/src/context-row.js'
+  export { SubagentComposer } from './ui/src/composer-area.js'
+  export { RuntimeOptionsSettings } from './ui/src/runtime-options.js'
+  export { PluginUpdates, checkPluginVersions } from './ui/src/plugin-updates.js'
 `
 
 const { outputFiles } = await build({
@@ -66,6 +77,7 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
+      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'chunk2-stub' }
@@ -102,9 +114,11 @@ class TestComponent {
   constructor(props) { this.props = props; this.state = {} }
   setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } }
 }
+const MEMO_TYPE = Symbol.for('react.memo')
 const react = {
   Component: TestComponent,
   Fragment: 'fragment',
+  memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
   useState: (initial) => {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
@@ -191,8 +205,11 @@ const {
   buildComposerMenuItems,
   foregroundApprovalsOf,
   ApprovalDock,
+  NativeAgentDock,
+  planModeActive,
   matchGlobalShortcut,
   ShortcutsDialog,
+  AgentWorkspaceDialog,
   extractTurnFacts,
   buildSessionRows,
   SessionTranscript,
@@ -203,28 +220,39 @@ const {
   forgetKeptFiles,
   STORAGE,
   PASTE_LIMIT,
+  ensureLocale,
   installLocale,
   createLocale,
   mentionSpans,
+  pluginMentionItems,
+  tokenizeUserText,
+  contextPresentation,
+  SubagentComposer,
+  RuntimeOptionsSettings,
+  PluginUpdates,
+  checkPluginVersions,
 } = mod.exports
+
+const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
 
 const expand = (node, path = 'root') => {
   if (Array.isArray(node)) return node.map((child, idx) => expand(child, `${path}[${child?.props?.key ?? idx}]`))
   if (!node || typeof node !== 'object') return node
-  if (typeof node.type === 'function') {
-    const id = `${path}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+  const fn = resolveType(node.type)
+  if (typeof fn === 'function') {
+    const id = `${path}/${fn.name || 'fn'}:${node.props?.key ?? ''}`
     let bucket = current.fibers.get(id)
     if (!bucket) { bucket = { slots: [], index: 0 }; current.fibers.set(id, bucket) }
     bucket.index = 0
     const prev = current.fiber
     current.fiber = bucket
     try {
-      if (node.type.prototype instanceof TestComponent) {
-        const cell = slot(() => ({ inst: new node.type(node.props) }))
+      if (fn.prototype instanceof TestComponent) {
+        const cell = slot(() => ({ inst: new fn(node.props) }))
         cell.inst.props = node.props
         return expand(cell.inst.render(), id)
       }
-      return expand(node.type(node.props), id)
+      return expand(fn(node.props), id)
     } finally {
       current.fiber = prev
     }
@@ -293,7 +321,7 @@ test('activeComposerTrigger and applyTriggerText parse @ mentions and leading / 
   assert.equal(applyTriggerText('Ask @Wr, please', beforeComma, '@Writer ').text, 'Ask @Writer , please')
 })
 
-test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / slash commands', () => {
+test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / slash commands', async () => {
   const ran = []
   const roster = {
     ready: true,
@@ -324,6 +352,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   // emit canonical "@everyone " so `mentionSpans` routes to every member while Chinese keeps "@所有人 ".
   const roomMentions = buildComposerMenuItems({ mode: 'mention', query: '', roster, sessionId: 'r1', actions })
   assert.deepEqual(plain(roomMentions.map(i => i.title)), ['Chief', 'Writer', 'Everyone'])
+  await ensureLocale('fr')
   const stopFr = installLocale(createLocale('fr'))
   try {
     const frRoom = buildComposerMenuItems({ mode: 'mention', query: '', roster, sessionId: 'r1', actions })
@@ -333,6 +362,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   } finally {
     stopFr()
   }
+  await ensureLocale('zh')
   const stopZh = installLocale(createLocale('zh'))
   try {
     const zhRoom = buildComposerMenuItems({ mode: 'mention', query: '', roster, sessionId: 'r1', actions })
@@ -368,10 +398,108 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   })
   assert.deepEqual(plain(agentCmds.map(c => c.code)), ['/files', '/terminal', '/shortcuts'])
   assert.equal(agentCmds.every(c => typeof c.subtitle === 'string' && c.subtitle.trim().length > 0), true)
+  const capable = { mode: 'command', roster: agentRoster, actions, agentCommands: ['goal', 'plan'] }
+  const native = buildComposerMenuItems({ ...capable, sessionId: 'a-s1' }).filter(c => c.kind === 'insert')
+  assert.deepEqual(plain(native.map(c => c.insertText)), ['/goal ', '/plan '])
+  assert.equal(buildComposerMenuItems({ ...capable, sessionId: 'b1' }).some(c => c.kind === 'insert'), false)
+  assert.equal(buildComposerMenuItems({ ...capable, sessionId: 'r1' }).find(c => c.code === '/goal').kind, 'command')
   roomCmds.find(c => c.code === '/goal').run()
   roomCmds.find(c => c.code === '/scheduled-task').run()
   roomCmds.find(c => c.code === '/shortcuts').run()
   assert.deepEqual(plain(ran), [['goal', 'r1'], ['settings', 'schedules', 'room:r1'], ['shortcuts']])
+})
+
+test('ordinary agent transcripts replay native command output and follow the committed plan projection', () => {
+  const log = {
+    ...emptyLog(), projections: { asOfSeq: 2, values: { plan: { active: true } } },
+    events: [
+      { seq: 1, type: 'command/run', data: { commandId: 'p', name: 'plan' } },
+      { seq: 2, type: 'command/done', data: { commandId: 'p', kind: 'success', text: 'Plan mode on.' } },
+    ],
+  }
+  assert.equal(planModeActive(log), true)
+  assert.equal(planModeActive({ ...log, events: [...log.events, { seq: 3, type: 'plan/mode', data: { active: false } }] }), false)
+  assert.equal(buildSessionRows(log).some(row => row.kind === 'native-command'), false)
+  assert.deepEqual(plain(buildSessionRows(log, { agentCommands: true }).map(row => [row.kind, row.name, row.text])), [
+    ['native-command', 'plan', 'Plan mode on.'],
+  ])
+})
+
+test('the desktop plan dock distinguishes dismissal, revision feedback, and approval', async () => {
+  const sent = []
+  const controls = {
+    commands: ['plan'], goal: null, review: { id: 'review', detail: '# Mock plan' },
+    answerReview: async (...args) => sent.push(args),
+  }
+  const dock = mount(NativeAgentDock, { controls, log: emptyLog() })
+  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  try {
+    let tree = dock.render()
+    assert.match(textOf(tree), /# Mock plan/)
+    all(tree, node => node.type === 'textarea')[0].props.onChange({ target: { value: 'Add a regression test' } })
+    tree = dock.render()
+    assert.equal(button(tree, 'Approve').props.disabled, true)
+    button(tree, 'Keep planning').props.onClick()
+    await tick()
+    tree = dock.render()
+    button(tree, 'Dismiss').props.onClick()
+    await tick()
+    tree = dock.render()
+    all(tree, node => node.type === 'textarea')[0].props.onChange({ target: { value: '' } })
+    button(dock.render(), 'Approve').props.onClick()
+    await tick()
+    assert.deepEqual(sent, [['review', 'revise', 'Add a regression test'], ['review', 'dismiss', undefined], ['review', 'approve', undefined]])
+  } finally { dock.unmount() }
+})
+
+test('the MoMo agent composer dispatches native commands without sending an optimistic chat message', async () => {
+  const sessionId = 'native-ui-agent'
+  const calls = []
+  const send = []
+  const ui = new Set()
+  const roster = { ready: true, speech: false, bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {},
+    agentOf: { [sessionId]: 'owner' }, agentsById: { owner: { name: 'MoMo agent' } } }
+  const team = {
+    actions: { speech: () => undefined, sessionCommands: async () => ({ commands: [{ name: 'goal', input: 'objective' }] }), runSessionCommand: async (id, line) => { calls.push(['session-command-run', { sessionId: id, line }]); return { matched: true, result: { kind: 'success' } } }, noteSent() {}, noteLive() {}, clearQuote() {}, send: async (...args) => send.push(args) },
+    hooks: { useRoster: select => select(roster), useUi: select => select({}),
+      useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()) },
+    chat: { on: fn => { ui.add(fn); return () => ui.delete(fn) } },
+  }
+  const savedCall = sandbox.__testCall
+  sandbox.__testCall = async (endpoint, payload) => {
+    if (endpoint === 'agent-controls-state') return { commands: ['goal', 'plan'], goal: null, review: null }
+    if (endpoint === 'agent-controls-command') calls.push([endpoint, payload])
+    return true
+  }
+  const chat = mount(Chat, { sessionId, team })
+  const input = tree => all(tree, node => node.props?.['data-bt-composer-input'] !== undefined)[0]
+  try {
+    chat.render()
+    await tick()
+    let tree = chat.render()
+    input(tree).props.onChange({ target: { value: '/go', selectionStart: 3 } })
+    tree = chat.render()
+    await tick()
+    tree = chat.render()
+    all(tree, node => node.props?.className === 'dsb-cmenu-row')[0].props.onClick()
+    assert.equal(input(chat.render()).props.value, '/goal ')
+    input(chat.render()).props.onChange({ target: { value: '/goal Walk through the fixtures', selectionStart: 31 } })
+    all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
+    await tick()
+    tree = chat.render()
+    assert.deepEqual(plain(calls), [['session-command-run', { sessionId, line: '/goal Walk through the fixtures' }]])
+    assert.deepEqual(send, [])
+    assert.equal(all(tree, node => node.props?.className === 'dsb-pending').length, 0)
+    input(tree).props.onChange({ target: { value: '/planner is a tool name', selectionStart: 23 } })
+    all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
+    await tick()
+    assert.deepEqual(send, [[sessionId, '/planner is a tool name']])
+  } finally {
+    chat.unmount()
+    sandbox.__testCall = savedCall
+    storageMap.clear()
+    forgetKeptFiles()
+  }
 })
 
 test('ApprovalDock shows only foreground DM approvals and dispatches allow/reject with error handling', async () => {
@@ -478,6 +606,372 @@ test('matchGlobalShortcut and ShortcutsDialog respect platform, IME, settings Cm
   }
 })
 
+test('the workspace dialog stages native folder selections and cancellation without adding a workspace', async () => {
+  const added = []
+  const saved = []
+  let picked = 0
+  let resolvePick
+  const actions = {
+    folders: async () => ({ picker: 'native', folders: [] }),
+    folderPick: () => { picked += 1; return new Promise(resolve => { resolvePick = resolve }) },
+    addAgentWorkspace: async path => { added.push(path); return { id: 'new-workspace' } },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  const picker = tree => all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: '/typed/path' } })
+    tree = inst.render()
+    picker(tree).props.onClick()
+    picker(tree).props.onClick()
+    assert.equal(picked, 1, 'opening the native picker twice before a render must open it once')
+    assert.equal(picker(inst.render()).props.disabled, true)
+    resolvePick('/picked/project')
+    await tick()
+    tree = inst.render()
+    assert.equal(input(tree).props.value, '/picked/project')
+    assert.deepEqual(added, [], 'choosing a folder fills the field and waits for explicit submission')
+    assert.deepEqual(saved, [])
+
+    picker(tree).props.onClick()
+    resolvePick(null)
+    await tick()
+    tree = inst.render()
+    assert.equal(input(tree).props.value, '/picked/project', 'cancelling preserves the current draft')
+    assert.equal(picker(tree).props.disabled, false)
+    assert.deepEqual(added, [])
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog stages a known folder until the user submits it', async () => {
+  const added = []
+  const saved = []
+  const actions = {
+    folders: async () => ({ picker: null, folders: [{ title: 'MoMo project', path: '/known/momo' }] }),
+    addAgentWorkspace: async path => { added.push(path); return { id: 'known-workspace' } },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
+  try {
+    inst.render()
+    await tick()
+    const folder = all(inst.render(), node => node.type === 'button' && node.props.title === '/known/momo')[0]
+    assert.match(textOf(folder), /MoMo project/)
+    folder.props.onClick()
+    const tree = inst.render()
+    assert.equal(all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0].props.value, '/known/momo')
+    assert.deepEqual(added, [])
+    assert.deepEqual(saved, [])
+    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(added, ['/known/momo'])
+    assert.deepEqual(saved, [{ id: 'known-workspace' }])
+  } finally { inst.unmount() }
+})
+
+test('a native folder picker finishing after the workspace dialog unmounts cannot add a workspace', async () => {
+  const added = []
+  const saved = []
+  let resolvePick
+  const actions = {
+    folders: async () => ({ picker: 'native', folders: [] }),
+    folderPick: () => new Promise(resolve => { resolvePick = resolve }),
+    addAgentWorkspace: async path => added.push(path),
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
+  inst.render()
+  await tick()
+  all(inst.render(), node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0].props.onClick()
+  inst.unmount()
+  resolvePick('/late/project')
+  await tick()
+  assert.deepEqual(added, [])
+  assert.deepEqual(saved, [])
+})
+
+test('the workspace dialog trims explicit submissions and guards pending additions before a render', async () => {
+  const added = []
+  const saved = []
+  let closed = 0
+  let resolveAdd
+  const result = { id: 'new-workspace', path: '/projects/momo' }
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    addAgentWorkspace: path => { added.push(path); return new Promise(resolve => { resolveAdd = resolve }) },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded: value => saved.push(value) })
+  try {
+    let tree = inst.render()
+    let prevented = 0
+    const submit = () => ({ preventDefault() { prevented += 1 } })
+    all(tree, node => node.type === 'form')[0].props.onSubmit(submit())
+    assert.deepEqual(added, [], 'an empty path cannot create a workspace')
+    all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0].props.onChange({ target: { value: '  /projects/momo \t' } })
+    tree = inst.render()
+    const form = all(tree, node => node.type === 'form')[0]
+    form.props.onSubmit(submit())
+    form.props.onSubmit(submit())
+    assert.deepEqual(added, ['/projects/momo'])
+    assert.equal(prevented, 3)
+    assert.deepEqual(saved, [], 'onAdded waits for the server to finish')
+    const pending = inst.render()
+    assert.equal(all(pending, node => node.type === 'button' && node.props.type === 'submit')[0].props.disabled, true)
+    resolveAdd(result)
+    await tick()
+    assert.deepEqual(saved, [result])
+    assert.equal(closed, 0, 'the parent handles closing after receiving the added workspace')
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog keeps a failed path editable and retries after an inline error', async () => {
+  const attempted = []
+  const saved = []
+  let closed = 0
+  const result = { id: 'retried-workspace' }
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    addAgentWorkspace: async path => {
+      attempted.push(path)
+      if (attempted.length === 1) throw new Error('The folder does not exist')
+      return result
+    },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded: value => saved.push(value) })
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  try {
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: ' /missing/project ' } })
+    all(inst.render(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    tree = inst.render()
+    assert.match(textOf(all(tree, node => node.props.role === 'alert')), /The folder does not exist/)
+    assert.equal(input(tree).props.value, ' /missing/project ')
+    assert.equal(input(tree).props.disabled, false)
+    assert.equal(closed, 0)
+    assert.deepEqual(saved, [])
+    input(tree).props.onChange({ target: { value: '/existing/project' } })
+    all(inst.render(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(attempted, ['/missing/project', '/existing/project'])
+    assert.deepEqual(saved, [result])
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog blocks IME confirmation and read-only submissions and folder picking', async () => {
+  const calls = []
+  const actions = {
+    folders: async () => ({ picker: 'native', folders: [] }),
+    folderPick: async () => { calls.push('pick'); return '/picked' },
+    addAgentWorkspace: async path => { calls.push(['add', path]); return { id: 'unexpected' } },
+  }
+  const props = { actions, onClose() {}, onAdded() {} }
+  const inst = mount(AgentWorkspaceDialog, props)
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: '/projects/momo' } })
+    tree = inst.render()
+    let prevented = 0
+    for (const nativeEvent of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+      all(tree, node => node.type === 'form')[0].props.onKeyDown({ key: 'Enter', nativeEvent, preventDefault() { prevented += 1 } })
+    }
+    assert.equal(prevented, 2, 'IME confirmation must prevent the form default submission')
+    assert.deepEqual(calls, [])
+
+    tree = inst.render({ ...props, readOnly: true })
+    const picker = all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0]
+    assert.equal(input(tree).props.disabled, true)
+    assert.equal(picker.props.disabled, true)
+    assert.equal(all(tree, node => node.type === 'button' && node.props.type === 'submit')[0].props.disabled, true)
+    picker.props.onClick()
+    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(calls, [], 'handlers also enforce read-only while a path is already staged')
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog browses folders inline and stages the chosen path before adding', async () => {
+  const listed = []
+  const added = []
+  let resolveList
+  const actions = {
+    folders: async () => ({ picker: 'browse', folders: [] }),
+    folderList: path => { listed.push(path); return new Promise(resolve => { resolveList = resolve }) },
+    addAgentWorkspace: async path => { added.push(path); return { id: 'browsed-workspace' } },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded() {} })
+  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node).trim() === label)[0]
+  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: '/projects' } })
+    tree = inst.render()
+    const browse = button(tree, 'Browse folders…')
+    browse.props.onClick()
+    browse.props.onClick()
+    assert.deepEqual(listed, ['/projects'], 'a pending listing ignores a second browse request before render')
+    resolveList({ path: '/projects', crumbs: [{ path: '/', name: '/' }, { path: '/projects', name: 'projects' }], entries: [{ path: '/projects/momo', name: 'momo', hidden: false }] })
+    await tick()
+    tree = inst.render()
+    assert.match(textOf(tree), /momo/)
+    button(tree, 'momo').props.onClick()
+    assert.deepEqual(listed, ['/projects', '/projects/momo'])
+    resolveList({ path: '/projects/momo', crumbs: [{ path: '/', name: '/' }, { path: '/projects', name: 'projects' }, { path: '/projects/momo', name: 'momo' }], entries: [] })
+    await tick()
+    tree = inst.render()
+    button(tree, 'Use this folder').props.onClick()
+    tree = inst.render()
+    assert.equal(input(tree).props.value, '/projects/momo')
+    assert.deepEqual(added, [], 'browsing only stages the folder until the user submits the dialog')
+    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(added, ['/projects/momo'])
+  } finally { inst.unmount() }
+})
+
+test('the workspace dialog portals to the body and supports Escape and Cancel without adding', async () => {
+  const added = []
+  let closed = 0
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    addAgentWorkspace: async path => added.push(path),
+  }
+  const oldActive = sandbox.document.activeElement
+  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded() {} })
+  portalTargets.length = 0
+  field.focused = false
+  try {
+    const tree = inst.render()
+    assert.equal(portalTargets.includes(sandbox.document.body), true)
+    assert.equal(all(tree, node => node.props.role === 'dialog' && node.props['aria-modal'] === true).length, 1)
+    const input = all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+    assert.equal(field.focused || input.props.autoFocus === true, true, 'the folder field receives initial focus')
+    for (const fn of winListeners.get('keydown') ?? []) fn({ key: 'Escape', defaultPrevented: false })
+    assert.equal(closed, 1)
+    all(tree, node => node.type === 'button' && textOf(node).trim() === 'Cancel')[0].props.onClick()
+    assert.equal(closed, 2)
+    assert.deepEqual(added, [])
+  } finally {
+    inst.unmount()
+    sandbox.document.activeElement = oldActive
+  }
+})
+
+test('the workspace dialog restores escaped focus after picking while respecting pending and desktop cards', async () => {
+  const listeners = new Set()
+  const document = sandbox.document
+  const original = {
+    addEventListener: document.addEventListener, removeEventListener: document.removeEventListener,
+    querySelector: document.querySelector, activeElement: document.activeElement,
+  }
+  let cardOpen = false
+  let resolvePick
+  let unmounted = false
+  document.addEventListener = (type, fn) => { if (type === 'focusin') listeners.add(fn) }
+  document.removeEventListener = (type, fn) => { if (type === 'focusin') listeners.delete(fn) }
+  document.querySelector = selector => cardOpen && selector === '.dsb-card-layer:not([data-leaving])' ? {} : null
+  document.activeElement = { outside: true }
+  const inst = mount(AgentWorkspaceDialog, {
+    actions: {
+      folders: async () => ({ picker: 'native', folders: [] }),
+      folderPick: () => new Promise(resolve => { resolvePick = resolve }),
+    }, onClose() {}, onAdded() {},
+  })
+  const focusOutside = () => {
+    field.focused = false
+    for (const fn of listeners) fn({ target: document.activeElement })
+    return field.focused
+  }
+  try {
+    inst.render()
+    await tick()
+    const tree = inst.render()
+    assert.equal(listeners.size, 1)
+    all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0].props.onClick()
+    assert.equal(focusOutside(), false, 'the pending native picker can take focus')
+    resolvePick('/picked/project')
+    await tick()
+    inst.render()
+    assert.equal(focusOutside(), true, 'focus escaping after the picker closes returns to the folder field')
+    cardOpen = true
+    assert.equal(focusOutside(), false, 'an active desktop card can keep focus')
+    cardOpen = false
+    assert.equal(focusOutside(), true, 'the dialog keeps focus again after the desktop card closes')
+    inst.unmount()
+    unmounted = true
+    assert.equal(listeners.size, 0, 'unmount removes the focus keeper')
+  } finally {
+    if (!unmounted) inst.unmount()
+    Object.assign(document, original)
+  }
+})
+
+test('desktop folder actions prefer the native bridge and preserve known API folders', async () => {
+  const calls = []
+  let picked = 0
+  const originalCall = sandbox.__testCall
+  const originalApp = sandbox.dsBotApp
+  const info = { team: '/team', picker: 'browse', folders: [{ title: 'Known project', path: '/known/project' }] }
+  sandbox.__testCall = async endpoint => { calls.push(endpoint); return info }
+  sandbox.dsBotApp = { pickWorkspaceFolder: async () => { picked += 1; return '/native/project' } }
+  try {
+    const { actions } = createTeam()
+    assert.deepEqual(plain(await actions.folders()), { ...info, picker: 'native' })
+    assert.equal(info.picker, 'browse', 'advertising the native picker must preserve the API response')
+    assert.equal(await actions.folderPick(), '/native/project')
+    assert.equal(picked, 1)
+    assert.deepEqual(calls, ['folders'], 'the native bridge replaces the API folder-pick request')
+  } finally {
+    sandbox.__testCall = originalCall
+    sandbox.dsBotApp = originalApp
+  }
+})
+
+test('cancelling the native workspace picker does not fall back to the API picker', async () => {
+  const calls = []
+  let selected
+  let picked = 0
+  const originalCall = sandbox.__testCall
+  const originalApp = sandbox.dsBotApp
+  sandbox.__testCall = async endpoint => { calls.push(endpoint); return '/unexpected/fallback' }
+  sandbox.dsBotApp = { pickWorkspaceFolder: async () => { picked += 1; return selected } }
+  try {
+    const { actions } = createTeam()
+    for (selected of [undefined, null]) assert.equal(await actions.folderPick(), selected)
+    assert.equal(picked, 2)
+    assert.deepEqual(calls, [], 'undefined and null are cancellation results, not missing bridge capability')
+  } finally {
+    sandbox.__testCall = originalCall
+    sandbox.dsBotApp = originalApp
+  }
+})
+
+test('folder actions use the existing API when the desktop picker bridge is absent', async () => {
+  const calls = []
+  const originalCall = sandbox.__testCall
+  const originalApp = sandbox.dsBotApp
+  const info = { team: '/team', picker: 'browse', folders: [{ title: 'API project', path: '/api/project' }] }
+  sandbox.__testCall = async endpoint => { calls.push(endpoint); return endpoint === 'folders' ? info : '/api/selected' }
+  try {
+    for (const app of [undefined, {}]) {
+      sandbox.dsBotApp = app
+      const { actions } = createTeam()
+      assert.deepEqual(plain(await actions.folders()), info)
+      assert.equal(await actions.folderPick(), '/api/selected')
+    }
+    assert.deepEqual(calls, ['folders', 'folder-pick', 'folders', 'folder-pick'])
+  } finally {
+    sandbox.__testCall = originalCall
+    sandbox.dsBotApp = originalApp
+  }
+})
+
 test('extractTurnFacts, turn-tail BtwTurnTail/LearningTurnTail, deliverables SaveFileAction, and createTeam turnFacts/watchTurns wire end-to-end', async () => {
   const calls = []
   sandbox.__testCall = async (endpoint, body) => {
@@ -520,6 +1014,13 @@ test('extractTurnFacts, turn-tail BtwTurnTail/LearningTurnTail, deliverables Sav
     assert.equal(facts.openTurn, 2)
     assert.deepEqual(plain(facts.turns.get(1)), { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 4, time: 1020 } })
     assert.deepEqual(plain(facts.turns.get(2)), { turn: 2, status: 'open', start: { seq: 5, time: 2000 } })
+    assert.deepEqual(plain(facts.userMessages), [])
+
+    const withUserFacts = extractTurnFacts([
+      { seq: 0, time: 990, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Generate Q4 report' }] } },
+      ...log.events,
+    ], { roster: { exchangeTurns: { b1: [99] } }, sessionId: 'b1' })
+    assert.deepEqual(plain(withUserFacts.userMessages), [{ seq: 0, text: 'Generate Q4 report', time: 990 }])
 
     // Hidden internal exchange turns are excluded so learning proposals never strand on a hidden turn.
     const hiddenFacts = extractTurnFacts([
@@ -643,7 +1144,7 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
   const first = mount(Chat, { sessionId: 'b1', team })
   try {
     let tree = first.render()
-    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-composer-input'] !== undefined)[0]
+    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] !== undefined)[0]
     ta.props.onChange({ target: { value: 'draft text', selectionStart: 10 } })
     const longText = 'x'.repeat(PASTE_LIMIT + 50)
     let prevented = false
@@ -764,4 +1265,303 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
     storageMap.clear()
     forgetKeptFiles()
   }
+})
+
+function subagentFixture({ continuable = true, readOnly = false, running = false } = {}) {
+  const calls = []
+  const context = { rootSessionId: 'root', parentSessionId: 'parent', sessionId: 'child' }
+  let current = { provider: 'sample', model: 'base', reasoningEffort: 'low' }
+  const actions = {
+    subagentControls: async own => { calls.push(['controls', plain(own)]); return { available: true, continuable, current, running } },
+    sendSubagent: async (...args) => { calls.push(['send', ...plain(args)]) },
+    stopSubagent: async own => { calls.push(['stop', plain(own)]) },
+    selectSubagentModel: async (own, ref, effort) => {
+      calls.push(['model', plain(own), ref, effort])
+      current = { provider: ref.split('/')[0], model: ref.slice(ref.indexOf('/') + 1), reasoningEffort: effort }
+    },
+    stageImage: async (...args) => { calls.push(['image', args[0], args[1], args[2]]); return { id: 'staged-child-image' } },
+    stageFile: async () => { calls.push(['unexpected-file-stage']); return { id: 'file' } },
+    speech: () => undefined, clearQuote() {}, noteLive() {}, noteSent() {},
+  }
+  const roster = { ready: true, prefs: { enterToSend: true }, bots: [], byId: {}, roomsById: {}, agentOf: { root: 'agent' }, models: [] }
+  const hooks = { useRoster: select => select(roster), useUi: select => select({}), useSessions: select => select({ ids: [], byId: {} }) }
+  const props = { rootSessionId: context.rootSessionId, entry: { sessionId: context.sessionId, parentSessionId: context.parentSessionId }, actions, hooks, readOnly, running }
+  return { calls, context, props }
+}
+
+test('a continuable child composer uses dedicated text, image, model and interrupt actions with exact lineage', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  sandbox.__testRenderModelMenu = true
+  const previousUrl = sandbox.URL
+  sandbox.URL = { createObjectURL: () => 'blob:child-image', revokeObjectURL() {} }
+  const fixture = subagentFixture({ running: true })
+  const inst = mount(SubagentComposer, fixture.props)
+  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  try {
+    assert.equal(input(inst.render()), undefined, 'the child stays locked while its authorization loads')
+    await tick()
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    assert.ok(input(tree))
+    const model = all(tree, node => node.type === 'model-menu-test')[0]
+    assert.equal(model.props.bot.model, 'sample/base')
+    model.props.onPick('other/family/model')
+    await tick()
+    await all(inst.render(), node => node.type === 'model-menu-test')[0].props.onPickEffort('high')
+    assert.deepEqual(fixture.calls.filter(call => call[0] === 'model'), [
+      ['model', fixture.context, 'other/family/model', undefined],
+      ['model', fixture.context, 'other/family/model', 'high'],
+    ])
+    tree = inst.render()
+    input(tree).props.onChange({ target: { value: 'Child follow-up', selectionStart: 15 } })
+    const file = new FakeFile(['image-bytes'], 'cat.png', { type: 'image/png' })
+    all(inst.render(), node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ target: { files: [file], value: '' } })
+    await tick()
+    all(inst.render(), node => node.props?.['aria-label'] === 'Send message')[0].props.onClick()
+    await tick()
+    assert.deepEqual(fixture.calls.find(call => call[0] === 'send'), ['send', fixture.context, 'Child follow-up', { images: ['staged-child-image'] }])
+    assert.deepEqual(fixture.calls.find(call => call[0] === 'image').slice(1), ['image/png', Buffer.from('image-bytes').toString('base64'), 'cat.png'])
+    all(inst.render(), node => node.props?.['aria-label'] === 'Stop generating')[0].props.onClick()
+    await tick()
+    assert.deepEqual(fixture.calls.find(call => call[0] === 'stop'), ['stop', fixture.context])
+  } finally {
+    inst.unmount()
+    sandbox.URL = previousUrl
+    sandbox.__testRenderModelMenu = false
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+})
+
+test('child drafts stay separate from the parent, generic files never stage, and readonly or one-shot children cannot send', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  const fixture = subagentFixture()
+  const inst = mount(SubagentComposer, fixture.props)
+  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    input(tree).props.onChange({ target: { value: 'Child draft', selectionStart: 11 } })
+    tree = inst.render()
+    const file = new FakeFile(['text'], 'notes.txt', { type: 'text/plain' })
+    all(tree, node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ target: { files: [file], value: '' } })
+    await tick()
+    assert.equal(fixture.calls.some(call => call[0] === 'unexpected-file-stage'), false)
+    all(inst.render(), node => node.props?.['aria-label'] === 'Send message')[0].props.onClick()
+    await tick()
+    assert.equal(fixture.calls.some(call => call[0] === 'send'), false)
+    assert.match(textOf(inst.render()), /Subagent messages currently support images and text/)
+  } finally { inst.unmount() }
+  const draft = JSON.parse(storageMap.get(STORAGE.drafts))
+  assert.equal(draft['agent:child'].text, 'Child draft')
+  assert.equal(draft['agent:root'], undefined)
+  for (const options of [{ continuable: false, running: true }, { readOnly: true, running: true }]) {
+    const locked = subagentFixture(options)
+    const child = mount(SubagentComposer, locked.props)
+    try {
+      child.render()
+      await tick()
+      const tree = child.render()
+      assert.equal(input(tree), undefined)
+      const stop = all(tree, node => node.type === 'button' && textOf(node) === 'Stop generating')[0]
+      assert.equal(Boolean(stop), options.readOnly !== true)
+      if (stop) { stop.props.onClick(); await tick(); assert.ok(locked.calls.some(call => call[0] === 'stop')) }
+    } finally { child.unmount() }
+  }
+  storageMap.clear()
+  forgetKeptFiles()
+})
+
+test('switching child viewers cannot reuse the previous child authorization or accept its late controls response', async () => {
+  const fixture = subagentFixture()
+  let resolveOldRefresh
+  const original = fixture.props.actions.subagentControls
+  let firstControls = 0
+  fixture.props.actions.subagentControls = async context => {
+    if (context.sessionId === 'child') {
+      firstControls += 1
+      if (firstControls > 1) return new Promise(resolve => { resolveOldRefresh = resolve })
+      return original(context)
+    }
+    return { available: true, continuable: false, running: false, current: null }
+  }
+  const inst = mount(SubagentComposer, fixture.props)
+  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  try {
+    inst.render()
+    await tick()
+    assert.ok(input(inst.render()))
+    await tick()
+    assert.equal(typeof resolveOldRefresh, 'function')
+    const next = { ...fixture.props, entry: { ...fixture.props.entry, sessionId: 'one-shot-child' } }
+    assert.equal(input(inst.render(next)), undefined, 'the old child capability never enables the next composer')
+    await tick()
+    assert.equal(input(inst.render(next)), undefined)
+    resolveOldRefresh({ available: true, continuable: true, running: false, current: null })
+    await tick()
+    assert.equal(input(inst.render(next)), undefined, 'a late previous-child refresh cannot change the selected child capability')
+  } finally { inst.unmount() }
+})
+
+test('installed plugin mentions use the public canonical grammar and preserve labels, package identity and secret masking', () => {
+  const bundles = [
+    { name: '@sample/helper', installed: true, enabled: false, version: '1.2.3', sourcePath: '/plugins/helper', meta: { title: { en: 'Helper [one]', zh: '助手' }, description: 'Useful actions' } },
+    { name: '@sample/uninstalled', installed: false },
+    { name: 'invalid package', installed: true },
+  ]
+  const rows = pluginMentionItems(bundles, 'helper', 'en')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].packageName, '@sample/helper')
+  assert.equal(rows[0].version, '1.2.3')
+  const segments = tokenizeUserText(rows[0].insertText)
+  assert.equal(segments[0].kind, 'plugin')
+  assert.equal(segments[0].label, 'Helper [one]')
+  assert.equal(segments[0].packageName, '@sample/helper')
+  assert.equal(pluginMentionItems(bundles, '', 'zh')[0].title, '助手')
+  assert.equal(tokenizeUserText('@[bad](dsh-plugin:invalid package)').some(segment => segment.kind === 'plugin'), false)
+  const secret = 'sk-' + 'test1234'.repeat(5)
+  const hidden = tokenizeUserText(`@[${secret}](dsh-plugin:@sample/helper)`)
+  assert.equal(hidden.some(segment => segment.kind === 'secret'), true)
+  assert.equal(hidden.some(segment => segment.kind === 'plugin'), false)
+  const menu = buildComposerMenuItems({ mode: 'mention', roster: { ready: true, byId: {}, roomsById: {}, agentOf: { a: 'agent' } }, sessionId: 'a', classicCatalog: { plugins: bundles } })
+  assert.match(menu[0].subtitle, /1\.2\.3.*Disabled.*\/plugins\/helper/)
+})
+
+test('Agent context rows retain all public forms and unknown producers without exposing source credentials', () => {
+  for (const form of ['instructions', 'catalog', 'snapshot', 'notice', 'relay', 'recall']) {
+    const source = { kind: 'test-producer', form, apiKey: 'private-value', token: 'also-private', summary: 'A notice', sections: [{ name: 'cwd', text: '/workspace' }] }
+    const view = contextPresentation(source, [{ type: 'text', text: 'Context body' }])
+    assert.equal(view.form, form)
+    assert.equal(JSON.stringify(view).includes('private-value'), false)
+    assert.equal(view.text, 'Context body')
+  }
+  assert.equal(contextPresentation({ kind: 'future', form: 'future' }, [{ type: 'text', text: 'Opaque body' }]).form, 'opaque')
+  assert.equal(contextPresentation({ form: 'snapshot', sections: [null, {}] }, []).sections.length, 0)
+  const records = [
+    { type: 'event', event: { seq: 1, time: 1, type: 'system/message', data: { message: { source: { kind: 'system-prompt', sections: [] }, content: [{ type: 'text', text: 'System text' }] } } } },
+    { type: 'event', event: { seq: 2, time: 2, type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot', sections: [] }, content: [{ type: 'text', text: 'Runtime state' }] } } },
+  ]
+  const log = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'agent' }, cursor: 2, hasMore: false, records }).log
+  assert.equal(buildSessionRows(log, { sessionId: 'agent' }).some(row => row.kind === 'context'), false)
+  const agentRows = buildSessionRows(log, { sessionId: 'agent', agentCommands: true })
+  assert.equal(agentRows.filter(row => row.kind === 'context').length, 2)
+  assert.equal(agentRows.some(row => row.kind === 'user'), false)
+})
+
+test('Agent side conversations create once, keep the main selection and reopen without creating another fork', async () => {
+  const savedCall = sandbox.__testCall
+  const requests = []
+  const side = { id: 'side-one', title: 'Side question', parentSessionId: 'agent-main', rootSessionId: 'agent-main' }
+  sandbox.__testCall = async (endpoint, body) => {
+    requests.push([endpoint, body])
+    if (endpoint === 'state') return { bots: [], rooms: [], agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['agent-main'] }], prefs: {} }
+    if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 'agent-main', title: 'Main', blank: false }] }
+    if (endpoint === 'session-side-create') return { ...side, sessionId: side.id }
+    if (endpoint === 'session-side-list') return { rootSessionId: 'agent-main', sessions: [side] }
+    return {}
+  }
+  try {
+    const team = createTeam()
+    await team.actions.setPrefs({})
+    team.actions.openAgentSession('agent-main')
+    const first = team.actions.newAgentSideChat('agent-main')
+    const repeated = team.actions.newAgentSideChat('agent-main')
+    assert.equal(first, repeated)
+    await first
+    await tick()
+    assert.equal(team.snapshots.shown(), 'agent-main')
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-side:side-one')
+    assert.equal(team.actions.agentSideOwner('side-one').agentId, 'a1')
+    team.actions.closeWorkspaceTab('agent-side:side-one')
+    assert.equal(team.actions.openAgentSideChat('side-one'), true)
+    assert.equal(requests.filter(([endpoint]) => endpoint === 'session-side-create').length, 1)
+    assert.equal(requests.some(([endpoint]) => /archive|remove/.test(endpoint)), false)
+    assert.deepEqual(Array.from(team.snapshots.roster().agentsById.a1.sessions), ['agent-main'])
+  } finally { sandbox.__testCall = savedCall }
+})
+
+test('preset runtime options stage bounded todo changes and require explicit revision-checked Save', async () => {
+  const savedCall = sandbox.__testCall
+  const calls = []
+  let data = { available: true, writable: true, items: [
+    { id: 'standard-todo', scope: 'standard', moduleName: '@deepseek-ai/dsh-tool-todo', revision: 'r1', values: { reminder: { enabled: false, intervalSteps: 64, maxReminderChars: 16384 } } },
+    { id: 'standard-control', scope: 'standard', moduleName: '@deepseek-ai/dsh-tool-subagent-control', revision: 'r1', values: { interrupt: true } },
+  ] }
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'engine-runtime-options') return data
+    assert.equal(endpoint, 'engine-runtime-options-set')
+    calls.push(body)
+    data = { ...data, items: data.items.map(item => item.id === body.id ? { ...item, values: body.values, revision: 'r2' } : item) }
+    return data
+  }
+  const inst = mount(RuntimeOptionsSettings, { agent: true })
+  try {
+    inst.render(); await tick()
+    let tree = inst.render()
+    const switches = all(tree, node => node.props?.role === 'switch')
+    assert.equal(switches.length, 2)
+    assert.equal(switches[0].props['aria-checked'], false)
+    switches[0].props.onClick()
+    assert.equal(calls.length, 0)
+    tree = inst.render()
+    const interval = all(tree, node => node.props?.['aria-label'] === 'Reminder interval (completed steps)')[0]
+    interval.props.onChange({ target: { value: '0' } })
+    tree = inst.render()
+    assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save')[0].props.disabled, true)
+    all(tree, node => node.props?.['aria-label'] === 'Reminder interval (completed steps)')[0].props.onChange({ target: { value: '32' } })
+    tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Save')[0].props.onClick()
+    await tick()
+    assert.deepEqual(plain(calls), [{ id: 'standard-todo', expectedRevision: 'r1', values: { reminder: { enabled: true, intervalSteps: 32, maxReminderChars: 16384 } } }])
+    tree = inst.render({ agent: true, readOnly: true })
+    assert.equal(all(tree, node => node.props?.role === 'switch').every(node => node.props.disabled), true)
+  } finally { inst.unmount(); sandbox.__testCall = savedCall }
+})
+
+test('plugin refresh counts real version checks including failures and never updates packages automatically', async () => {
+  const seen = []
+  const progress = []
+  const bundles = [{ name: 'one', installed: true, update: 'registry' }, { name: 'two', installed: true, update: 'registry' }, { name: 'git', installed: true, update: 'git' }, { name: 'absent', installed: false, update: 'registry' }]
+  const result = await checkPluginVersions(bundles, async (endpoint, body) => {
+    seen.push([endpoint, body.name])
+    if (body.name === 'two') throw new Error('Network unavailable')
+    return { status: 'listed', versions: [] }
+  }, value => progress.push(plain(value)))
+  assert.deepEqual(seen, [['engine-plugins-check-version', 'one'], ['engine-plugins-check-version', 'two']])
+  assert.deepEqual(progress, [{ checked: 0, total: 2 }, { checked: 1, total: 2 }, { checked: 2, total: 2 }])
+  assert.equal(result[1].error, 'Network unavailable')
+})
+
+test('plugin update requires review and a server-issued build approval before retrying scripts', async () => {
+  const savedCall = sandbox.__testCall
+  const requests = []
+  sandbox.__testCall = async (endpoint, body) => {
+    requests.push([endpoint, body])
+    if (endpoint === 'engine-plugins-check-version') return { status: 'listed', versions: [{ version: '2.0.0', bundle: true, tags: [], prerelease: false }] }
+    assert.equal(endpoint, 'engine-plugins-update')
+    if (!body.buildApproval) return { result: { application: 'failed', pendingBuilds: ['native-addon'] }, buildApproval: 'receipt' }
+    return { result: { application: 'applied' } }
+  }
+  let updated = 0
+  const inst = mount(PluginUpdates, { bundles: [{ name: 'one', installed: true, update: 'registry' }], onUpdated: () => { updated += 1 } })
+  try {
+    let tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Check plugin updates')[0].props.onClick()
+    await tick(); tree = inst.render()
+    assert.equal(requests.some(([endpoint]) => endpoint === 'engine-plugins-update'), false)
+    all(tree, node => node.type === 'button' && textOf(node) === 'Review update')[0].props.onClick()
+    tree = inst.render()
+    all(tree, node => node.type === 'button' && textOf(node) === 'Confirm update')[0].props.onClick()
+    await tick(); tree = inst.render()
+    assert.match(textOf(tree), /native-addon/)
+    all(tree, node => node.type === 'button' && textOf(node) === 'Allow scripts and update')[0].props.onClick()
+    await tick()
+    assert.equal(updated, 1)
+    assert.equal(requests.filter(([endpoint]) => endpoint === 'engine-plugins-update').length, 2)
+    assert.deepEqual(plain(requests.at(-1)[1]), { name: 'one', version: '2.0.0', buildApproval: 'receipt' })
+  } finally { inst.unmount(); sandbox.__testCall = savedCall }
 })

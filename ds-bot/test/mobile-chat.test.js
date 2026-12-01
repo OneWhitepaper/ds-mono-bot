@@ -9,7 +9,7 @@ import { build } from 'esbuild'
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { CONVERSATION_CSS, SHELL_CSS } from './src/client/styles.js'",
+    contents: "export { CONVERSATION_CSS, SHELL_CSS } from './src/client/styles.js'\nexport { DSH_CONVERSATION_CSS } from './src/client/styles-dsh.js'",
     resolveDir: plugin,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -17,7 +17,7 @@ const { outputFiles } = await build({
 })
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, () => ({}))
-const { CONVERSATION_CSS, SHELL_CSS } = loaded.exports
+const { CONVERSATION_CSS, DSH_CONVERSATION_CSS, SHELL_CSS } = loaded.exports
 
 // The phone rules live in one width breakpoint, so both a Bot chat and a group's
 // chat flow get them, and the desktop shares stay as they are.
@@ -38,8 +38,9 @@ const phone = (() => {
 
 test('the phone breakpoint gives the chat flow the width of the screen', () => {
   assert.match(phone, /\.bt-msg,\.bt-astack\[data-lead\]>\.bt-msg\{max-width:100%\}/)
-  assert.match(phone, /\.bt-bubble,\[data-chat-flow\] \[class\*="_bubble"\]\{max-width:100%;overflow-wrap:anywhere;word-break:break-word\}/)
-  assert.match(CONVERSATION_CSS, /\[data-chat-flow\] :is\(pre,table\)\{max-width:100%;overflow-x:auto\}/)
+  assert.match(phone, /\.bt-bubble\{max-width:100%;overflow-wrap:anywhere;word-break:break-word\}/)
+  assert.match(DSH_CONVERSATION_CSS, /\[data-chat-flow\] \[class\*="_bubble"\]\{max-width:100%;overflow-wrap:anywhere;word-break:break-word\}/)
+  assert.match(CONVERSATION_CSS, /\[data-bt-flow\] :is\(pre,table\)\{max-width:100%;overflow-x:auto\}/)
 })
 
 test('the phone breakpoint makes a card full width and its options tappable', () => {
@@ -50,7 +51,7 @@ test('the phone breakpoint makes a card full width and its options tappable', ()
 })
 
 test('the desktop widths stay outside the phone breakpoint', () => {
-  assert.ok(SHELL_CSS.includes('.bt-msg{display:flex;flex-direction:column;align-items:flex-start;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px))}'))
+  assert.ok(SHELL_CSS.includes('.bt-msg{display:flex;flex-direction:column;align-items:flex-start;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 108px))}'))
   assert.ok(SHELL_CSS.includes('.bt-bubble{max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px))'))
   assert.ok(CONVERSATION_CSS.includes('.bt-q-inline .bt-q{margin:0;max-width:min(550px,86%);order:0}'))
 })
@@ -60,5 +61,5 @@ test('touch devices reclaim the toolbar gutter without changing the width settin
   const touch = SHELL_CSS.slice(start, SHELL_CSS.indexOf('\n}', start) + 2)
   assert.match(touch, /\.bt-bubble,\.bt-msg\{max-width:calc\(var\(--bt-msg-w\) \* 100%\)\}/)
   assert.match(touch, /\.bt-astack\[data-lead\]>\.bt-msg\{max-width:calc\(var\(--bt-msg-w\) \* \(100% - 30px\) \+ 30px\)\}/)
-  assert.doesNotMatch(touch, /82px/)
+  assert.doesNotMatch(touch, /108px/)
 })

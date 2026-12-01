@@ -5,7 +5,7 @@ Use this reference before upgrading any deployment, repairing a broken install w
 ## Version Compatibility & Update Metadata
 
 - Check `verifiedDsh` and `minBot` compatibility metadata between `ds-bot` and the running `@deepseek-ai/dsh` version before upgrading either side independently.
-- Desktop App tracks updater metadata via `latest.yml` / `latest-linux.yml` and host DSH runtime checks via `update.json` (`Settings > About DS Bot`).
+- Desktop App tracks updater metadata via `latest.yml` / `latest-linux.yml` and host DSH runtime checks via `update.json` (`Settings > About MoMo bot`).
 
 ### Official DSH Documentation & Version Verification
 
@@ -28,8 +28,8 @@ Use this reference before upgrading any deployment, repairing a broken install w
 
 ### 2. Desktop App (`DS_BOT_APP=1`)
 
-1. Use `Settings > About DS Bot` to check for updates (`latest.yml` / `latest-linux.yml`) or install the signed release package for your OS.
-2. Inspect `Settings > General > Locations` to verify active `DSH_HOME` (`~/.ds-bot` or `$DS_BOT_HOME`), workspace (`~/DS Bot`), and shell data root in `DS_BOT_SHELL_DATA` (`%APPDATA%\DS Bot` on Windows).
+1. Use `Settings > About MoMo bot` to check for updates (`latest.yml` / `latest-linux.yml`) or install the signed release package for your OS.
+2. Inspect `Settings > General > Locations` to verify active `DSH_HOME` (saved data directory, `$DS_BOT_HOME`, or new-install default `~/.momo-bot`), workspace (saved directory or new-install default `~/MoMo bot`), and shell data root in `DS_BOT_SHELL_DATA` (`%APPDATA%\MoMo bot` on Windows). Existing teams continue using their saved data and workspace directories.
 3. If an update leaves broken profile dependencies or stale lock state, quit the Desktop App completely first, check `logs/main.log` (`main.1.log`, `main.2.log`), then run `npx ds-bot doctor --home <DSH_HOME>`.
 
 ### 3. Source Checkout

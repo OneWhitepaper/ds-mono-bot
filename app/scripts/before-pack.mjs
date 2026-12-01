@@ -4,6 +4,9 @@
 import { Arch } from 'electron-builder'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { buildComputerHelper } from './build-computer-helper.mjs'
+import { checkLocalPlugin } from './check-local-plugin.mjs'
+import { notarizeMacApp } from './notarize-macos.mjs'
 import { preparePrimaryRuntime, runtimeTarget } from './prepare-runtime.mjs'
 
 const WHERE = {
@@ -41,7 +44,12 @@ export function officeRuntimeRequest(context) {
   }
 }
 
-export async function beforePack(context, prepare = preparePrimaryRuntime, exists = existsSync) {
+export async function beforePack(context, prepare = preparePrimaryRuntime, exists = existsSync, {
+  buildHelper = buildComputerHelper,
+  notarizeHelper = notarizeMacApp,
+  checkPlugin = checkLocalPlugin,
+  env = process.env,
+} = {}) {
   const targets = []
   for (const archToNames of context.packager?.packagerOptions?.targets?.values() ?? [])
     for (const arch of archToNames.keys()) targets.push(Arch[arch])
@@ -51,5 +59,18 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   if (typeof appDir === 'string' && !exists(join(appDir, 'ui', 'dist', 'index.html'))) {
     throw new Error('The built frontend (ui/dist/index.html) is missing. Run `npm run build` before packaging.')
   }
-  await prepare(officeRuntimeRequest(context))
+  await checkPlugin(appDir)
+  const runtime = officeRuntimeRequest(context)
+  if (context.electronPlatformName === 'darwin') {
+    if (env.MOMO_SKIP_NOTARIZATION !== '1' && !env.MOMO_NOTARY_PROFILE?.trim()) {
+      throw new Error('Apple notarization is not configured. Set MOMO_NOTARY_PROFILE to an existing notarytool Keychain profile name.')
+    }
+    const { bundle } = await buildHelper({ platform: 'darwin', arch: Arch[context.arch], version: runtime.version })
+    if (env.MOMO_SKIP_NOTARIZATION === '1') {
+      console.warn('MoMo bot: skipping helper notarization by explicit MOMO_SKIP_NOTARIZATION=1; this app is not ready for distribution.')
+    } else {
+      await notarizeHelper(bundle, { profile: env.MOMO_NOTARY_PROFILE })
+    }
+  }
+  await prepare(runtime)
 }

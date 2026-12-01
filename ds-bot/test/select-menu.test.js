@@ -443,6 +443,54 @@ test('SelectMenu handles Arrow/Home/End/Tab keyboard focus, click-outside, and o
   })
 })
 
+test('SelectMenu can follow a settings pane scroll until its trigger leaves the pane', async () => {
+  const code = await loadBundle()
+  await withWindow(async ({ dispatch }) => {
+    const harness = makeHarness()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    let top = 140
+    const anchor = {
+      getBoundingClientRect: () => ({ left: 200, right: 380, top, bottom: top + 32, width: 180, height: 32 }),
+    }
+    const pane = {
+      contains: node => node === anchor,
+      getBoundingClientRect: () => ({ top: 80, bottom: 640 }),
+    }
+    const render = () => {
+      let trigger, menu
+      harness.render(harness.React.createElement(mod.exports.SelectMenu, {
+        followScroll: true,
+        'aria-label': 'Search provider',
+        value: '',
+        options: [{ value: '', label: 'Default' }, { value: 'http', label: 'HTTP' }],
+      }), tree => {
+        trigger = findAll(tree, n => n.props?.['aria-haspopup'] === 'listbox')[0]
+        trigger.props.ref.current = anchor
+        menu = findAll(tree, n => n.props?.role === 'listbox')[0]
+      })
+      return { trigger, menu }
+    }
+    render().trigger.props.onClick({ detail: 1 })
+    const { menu } = render()
+    assert.equal(menu.props.style.top, 176)
+
+    top = 110
+    dispatch('scroll', { target: pane })
+    render()
+    const scrolled = render()
+    assert.equal(scrolled.trigger.props['aria-expanded'], true)
+    assert.equal(scrolled.menu.props.style.top, 146)
+
+    top = 36
+    dispatch('scroll', { target: pane })
+    assert.equal(render().trigger.props['aria-expanded'], false)
+    harness.unmount()
+  })
+})
+
 test('snapListMaxHeight and revealInBox keep scrollable compact Month dropdown aligned to whole rows', async () => {
   const code = await loadBundle()
   await withWindow(async () => {

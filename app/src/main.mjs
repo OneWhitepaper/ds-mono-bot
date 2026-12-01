@@ -5,24 +5,30 @@
 // the team window hides it; the tray brings it back and its Quit ends the app (shell.mjs). Only
 // what the start window and the tray need is imported up front; the rest loads once the start
 // window is up (docs/plans/2026-10-26-start-window.md §11).
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { createChatGPTBridge } from './chatgpt-bridge.mjs'
+import { createProxyBridge } from './proxy-bridge.mjs'
+import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfig, writeProxyPrefs } from './proxy-prefs.mjs'
+import { createWebFetchBridge } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { release } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { canonicalExecPath } from './canonical-path.mjs'
 import { disk } from './copy-tree.mjs'
+import { MOMO_DESKTOP_THEME } from './desktop-theme.mjs'
 import { configureIdentity } from './legacy.mjs'
 import { hostPort } from './host-port.mjs'
 import { captureStdio, LogFile } from './logs.mjs'
+import { installMediaPermissions } from './media-permissions.mjs'
+import { locationsFile, readSavedLocations } from './locations.mjs'
 import { Pickers } from './picker-host.mjs'
 import { currentRootOf, driveOf, formatBytes, freeSpace, isEmptyTree, pickFrom, placeOf, rootOf, runningLow } from './place.mjs'
 import { createShell, SHELL_TEXT } from './shell.mjs'
@@ -32,7 +38,12 @@ import { langOf } from './start/text.mjs'
 import { createDeferredPrompt } from './update-prompt.mjs'
 import { installSocketTosGuard } from 'ds-bot/socket-tos-guard'
 import { CAPTION_HEIGHT, cssColor, frameOptions, framelessOn, keepVibrancy, materialOf, nativeThemeSource } from './window-frame.mjs'
+import { deferMaximizeOnShow, isAllowedWindowTitle, readWindowBounds, resolveRestoredBounds, watchWindowBounds, WINDOW_BOUNDS_FILE } from './window-bounds.mjs'
+import { pickPreferredLanguageTag } from './locale-match.mjs'
+import { subframeNavigationAllowed } from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
+import { matchForwardedShortcut } from './shortcut-match.mjs'
+import { detectInstalledApps, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
 
 installSocketTosGuard()
 
@@ -41,6 +52,7 @@ const { rm } = disk.promises
 const IPC = {
   caption: 'ds-bot:caption-colors', nativeTheme: 'ds-bot:native-theme', fullscreen: 'ds-bot:fullscreen',
   dataLocation: 'ds-bot:data-location', moveData: 'ds-bot:move-data', teamWorkspace: 'ds-bot:team-workspace',
+  pluginPickSource: 'ds-bot:plugin-pick-source', workspacePickFolder: 'ds-bot:workspace-pick-folder',
   ready: 'ds-bot:ready', handoffReady: 'ds-bot:handoff-ready', motion: 'ds-bot:motion', effects: 'ds-bot:effects',
   card: 'ds-bot:app-card', cardShown: 'ds-bot:app-card-shown', cardAnswer: 'ds-bot:app-card-answer',
   browserAcquire: 'ds-bot:browser-acquire', browserRelease: 'ds-bot:browser-release', browserForget: 'ds-bot:browser-forget',
@@ -61,6 +73,11 @@ const IPC = {
   appUpdateChanged: 'ds-bot:app-update-changed',
   idleSeconds: 'ds-bot:idle-seconds', computer: 'ds-bot:computer', computerAction: 'ds-bot:computer-action', computerCursor: 'ds-bot:computer-cursor',
   notify: 'ds-bot:notify', notifyStatus: 'ds-bot:notify-status', badge: 'ds-bot:badge', openSession: 'ds-bot:open-session',
+  syncShortcuts: 'ds-bot:sync-shortcuts', shortcut: 'ds-bot:shortcut',
+  openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
+  startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  systemLanguage: 'ds-bot:system-language',
+  proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
 // A cookie export larger than this is not a cookie export.
 const IMPORT_FILE_MAX = 32 * 1024 * 1024
@@ -91,12 +108,28 @@ const material = materialOf(process.platform, release())
 configureIdentity(app)
 if (process.env.DS_BOT_SHELL_DATA) app.setPath('userData', process.env.DS_BOT_SHELL_DATA)
 const frameFile = join(app.getPath('userData'), 'start-frame.json')
+const windowBoundsFile = join(app.getPath('userData'), WINDOW_BOUNDS_FILE)
+let cachedSavedBounds
+const savedMainBounds = ({ refresh = false } = {}) => {
+  if (refresh || cachedSavedBounds === undefined) {
+    cachedSavedBounds = resolveRestoredBounds(
+      readWindowBounds(windowBoundsFile),
+      screen.getAllDisplays(),
+      { primary: screen.getPrimaryDisplay() },
+    ) ?? null
+  }
+  return cachedSavedBounds ?? undefined
+}
+const preferredSystemLanguage = () => pickPreferredLanguageTag(
+  app.getPreferredSystemLanguages?.(),
+  app.getLocale?.() || '',
+)
 
 // Loaded once the start window is up (loadModules).
 let BotBrowserGuests, partitionOf, BotViews, isBotId, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
-let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, PROFILE, ImportFlow
-let watchReleases, watchUpdates, RELEASE_PAGE, readAutoUpdate, writeAutoUpdate, getDshRuntimeVersion, electronUpdater
+let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
+let watchReleases, watchUpdates, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readAutoUpdate, writeAutoUpdate, getDshRuntimeVersion, electronUpdater
 
 let mainWindow
 // Settles once the hidden team window exists.
@@ -107,6 +140,75 @@ let logs
 let rawOutput
 let host
 let chatgpt
+let webFetch
+let proxyBridge
+let appFetch
+let proxyPrefs
+let proxyChromiumAuth = null
+const proxyAuthTriedAt = new Map()
+let cachedEnvProxy = { key: null, value: null }
+let updaterLoginBound = false
+const proxyPrefsFile = () => join(app.getPath('userData'), 'proxy-prefs.json')
+const currentProxyPrefs = () => (proxyPrefs ??= readProxyPrefs(proxyPrefsFile()))
+const routedFetch = (...args) => (appFetch ?? globalThis.fetch)(...args)
+
+function getCachedEnvProxy() {
+  const envFile = places?.dataDir ? join(places.dataDir, '.env') : undefined
+  let statKey = 'none'
+  if (envFile) {
+    try {
+      const info = statSync(envFile)
+      statKey = `${envFile}:${String(info.mtimeMs)}:${String(info.size)}`
+    } catch {
+      statKey = `${envFile}:missing`
+    }
+  }
+  if (cachedEnvProxy.key === statKey && cachedEnvProxy.value !== null) return cachedEnvProxy.value
+  const value = readEnvProxyConfig(process.env, envFile)
+  cachedEnvProxy = { key: statKey, value }
+  return value
+}
+
+function isActiveCustomProxyAuth(authInfo) {
+  return Boolean(authInfo?.isProxy && proxyChromiumAuth
+    && stripBrackets(authInfo.host) === proxyChromiumAuth.host
+    && Number(authInfo.port) === proxyChromiumAuth.port)
+}
+
+/** Match active custom proxy credentials with a 2 s retry guard so bad credentials cannot loop. */
+function resolveProxyLogin(details, authInfo) {
+  if (!isActiveCustomProxyAuth(authInfo)) return null
+  const key = `${authInfo.host}:${String(authInfo.port)}:${details?.url ?? ''}`
+  const now = Date.now()
+  const prev = proxyAuthTriedAt.get(key)
+  if (prev !== undefined && now - prev < 2_000) return null
+  proxyAuthTriedAt.set(key, now)
+  if (proxyAuthTriedAt.size > 64) {
+    for (const [k, ts] of proxyAuthTriedAt) {
+      if (now - ts >= 2_000) proxyAuthTriedAt.delete(k)
+    }
+  }
+  return { username: proxyChromiumAuth.username, password: proxyChromiumAuth.password }
+}
+
+async function applySessionProxy(ses) {
+  if (!ses?.setProxy) return
+  const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
+  proxyChromiumAuth = auth
+  await ses.setProxy(config)
+}
+
+async function applyProxyToAllSessions() {
+  const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
+  proxyChromiumAuth = auth
+  proxyAuthTriedAt.clear()
+  const updaterSession = session.fromPartition?.('electron-updater', { cache: false })
+  await Promise.allSettled([
+    Promise.resolve(session.defaultSession?.setProxy?.(config)),
+    Promise.resolve(updaterSession?.setProxy?.(config)),
+    browserGuests ? browserGuests.applyProxy(ses => ses?.setProxy?.(config)) : Promise.resolve(),
+  ])
+}
 // The Host's loopback origin, which the window loads.
 let origin
 let port
@@ -144,6 +246,8 @@ let attempt = 0
 let bootAbort = new AbortController()
 // The Host answered and the window may talk to it without the launch URL.
 let hostReady = false
+// Stops the active did-fail-load listener attached by onReload() on the team window.
+let stopReloadWatch
 // The Host's launch URL: the first window trades it for the Host's cookie.
 let launchUrl
 // The first load of the Host, which mints that cookie. It ends when the first load came
@@ -157,9 +261,12 @@ let downloadsBound = false
 // Quitting during the first run's import (its card or its copy) or a data move waits for it to
 // stop at a safe point, so that it leaves no half team and no temporary copy.
 let copying
+let relaunching = false
 const copyAbort = new AbortController()
+let modulesLoading
 let browserGuests
 let botViews
+let activeShortcuts = []
 let cookieImports
 const cachedImportSources = new Map()
 const activeLiveImports = new Map()
@@ -167,9 +274,9 @@ let liveImportSeq = 0
 // The app's own folder and file picker, on the page of the window that asks (picker-host.mjs).
 const pickers = new Pickers({ ipcMain, getPath: name => app.getPath(name) })
 
-// The team window and the tray: closing the window hides it, the tray is the way back to it and
-// the tray's Quit is the one ordinary way out. Until the hand-off the start window is the one
-// showing, and the way back leads there.
+// The team window and the tray: closing the window hides it, the tray is the way back to it,
+// and quitting goes through the tray (or macOS's application menu Quit / ⌘Q). Until the hand-off
+// the start window is the one showing, and the way back leads there.
 const shell = createShell({
   electron: { app, Menu, Tray, powerMonitor },
   platform: process.platform,
@@ -198,8 +305,15 @@ const shell = createShell({
   // Without a tray the close asks whether the app should end; unasked, the window minimizes.
   fallback: { show: options => boxInWindow(options, options.cancelId) },
 })
+app.on('login', (event, _webContents, details, authInfo, callback) => {
+  if (!isActiveCustomProxyAuth(authInfo)) return
+  event.preventDefault()
+  const creds = resolveProxyLogin(details, authInfo)
+  if (creds) callback(creds.username, creds.password)
+  else callback()
+})
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
-app.once('will-quit', () => { shell.dispose(); botViews?.dispose(); updates?.stop(); void chatgpt?.close() })
+app.once('will-quit', () => { shell.dispose(); botViews?.dispose(); updates?.stop(); webFetch?.close(); void chatgpt?.close(); void proxyBridge?.close() })
 
 // A packaged app started through an 8.3 short path or a junction restarts once on the
 // canonical path: the lock below and every path the Host sees then agree with the long
@@ -214,7 +328,8 @@ if (canonical !== undefined) {
   logs = new LogFile({ dir: join(app.getPath('userData'), 'logs') })
   rawOutput = captureStdio(logs)
   app.once('will-quit', () => { logs.flush() })
-  console.log(`DS Bot ${app.getVersion()} (${process.platform} ${process.arch}), Electron ${process.versions.electron}`)
+  console.log(`MoMo bot ${app.getVersion()} (${process.platform} ${process.arch}), Electron ${process.versions.electron}`)
+  const bannerAt = Date.now()
   startWindow = new StartWindow({
     electron: { BrowserWindow, ipcMain, screen, shell: electronShell, clipboard, nativeTheme, systemPreferences },
     // 〔保存日志…〕 on the start window's failure cards.
@@ -224,8 +339,40 @@ if (canonical !== undefined) {
     // On Windows the locale is known only once the app is ready.
     lang: () => langOf(app.getLocale()), motion: readStartFrame(frameFile).motion, effects: readStartFrame(frameFile).effects,
     version: app.getVersion(), program: [dirname(process.execPath), process.resourcesPath, app.getAppPath()], log: logs, mainWindow: () => mainWindow,
+    savedBounds: savedMainBounds,
     onRetry: () => { retry().catch(fail) },
-    onReload: () => { mainWindow?.webContents.reload() },
+    onReload: () => {
+      stopReloadWatch?.()
+      stopReloadWatch = undefined
+      const win = mainWindow
+      if (win === undefined || win.isDestroyed()) return
+      const mine = attempt
+      if (hostReady && win.webContents.getURL().startsWith(`${origin}/`)) {
+        const wc = win.webContents
+        const done = () => {
+          if (stopReloadWatch === done) stopReloadWatch = undefined
+          wc.removeListener?.('did-fail-load', onFail)
+          wc.removeListener?.('did-finish-load', done)
+          wc.removeListener?.('did-stop-loading', done)
+        }
+        const onFail = (_event, errorCode, errorDescription, _url, isMainFrame) => {
+          if (isMainFrame === false || errorCode === -3) return
+          done()
+          if (mine === attempt && !stopping) {
+            startWindow.teamViewFailed(new Error(`ERR_LOAD_${String(errorCode)}: ${errorDescription || 'reload failed'}`))
+          }
+        }
+        stopReloadWatch = done
+        wc.on?.('did-fail-load', onFail)
+        wc.once?.('did-finish-load', done)
+        wc.once?.('did-stop-loading', done)
+        wc.reload()
+        return
+      }
+      void connectHost(win).catch((error) => {
+        if (mine === attempt && !stopping && !isAbortedLoad(error)) startWindow.teamViewFailed(error)
+      })
+    },
     // Closing the start window before the hand-off quits: there is no team window yet to stay in
     // the tray with.
     onClose: () => { app.quit() },
@@ -272,7 +419,46 @@ if (canonical !== undefined) {
     if (stopping) { void (hostStop ?? Promise.resolve()).then(() => { app.quit() }); return }
     void stopHost().then(() => { app.quit() })
   })
-  app.whenReady().then(async () => { shell.install(); await start() }).catch(fail)
+  app.whenReady().then(async () => {
+    startupStep('whenReady', bannerAt)
+    const trayAt = Date.now()
+    shell.install()
+    startupStep('shell.install', trayAt)
+    await start()
+  }).catch(fail)
+}
+
+const startupStep = (step, since) => {
+  console.log(`MoMo bot: startup: ${step} took ${String(Date.now() - since)} ms`)
+}
+
+const isAbortedLoad = error => error?.code === 'ERR_ABORTED' || error?.errno === -3
+
+function ensureChatGPT() {
+  if (!chatgpt) {
+    chatgpt = createChatGPTBridge({
+      getSignIn: async () => {
+        const since = Date.now()
+        const signIn = await createChatGPTSignIn({
+          userData: app.getPath('userData'),
+          safeStorage,
+          mockKeychain: process.platform === 'darwin' && Boolean(app.commandLine?.hasSwitch('use-mock-keychain')),
+          fetch: routedFetch,
+          onChange: status => host?.send({ type: 'chatgpt:changed', status }),
+        })
+        console.log(`MoMo bot: chatgpt: signIn init took ${String(Date.now() - since)} ms`)
+        return signIn
+      },
+      getRelay: async (signIn) => {
+        const since = Date.now()
+        const relay = await createChatGPTRelay({ signIn, fetch: routedFetch })
+        console.log(`MoMo bot: chatgpt: relay init took ${String(Date.now() - since)} ms`)
+        return relay
+      },
+      openExternal: url => electronShell.openExternal(url),
+    })
+  }
+  return chatgpt
 }
 
 function stopHost() {
@@ -282,37 +468,76 @@ function stopHost() {
 }
 
 // A throwaway run (DS_BOT_HOME) asks nothing and shows what a later start shows.
-const startKind = () => (process.env.DS_BOT_HOME || existsSync(join(app.getPath('userData'), 'locations.json')) ? 'later' : 'first')
+function startKind() {
+  if (process.env.DS_BOT_HOME) return 'later'
+  try {
+    return readSavedLocations(locationsFile(app.getPath('userData'))) ? 'later' : 'first'
+  } catch {
+    // Let boot report a read error through the start window instead of treating it as a first run.
+    return 'later'
+  }
+}
 
 async function start() {
+  const menuAt = Date.now()
   setMenu()
   nativeTheme.themeSource = readStartFrame(frameFile).themeSource
   // A packaged app has the icon in its bundle; Electron's own run shows Electron's.
   if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(iconFile)
+  startupStep('setMenu', menuAt)
   await prepare()
   run()
 }
 
 // What the boot needs; a retry after a failure here does what is still missing.
 async function prepare() {
-  if (!chatgpt) {
-    const signIn = await createChatGPTSignIn({ userData: app.getPath('userData'), safeStorage,
-      mockKeychain: process.platform === 'darwin' && Boolean(app.commandLine?.hasSwitch('use-mock-keychain')),
-      onChange: status => host?.send({ type: 'chatgpt:changed', status }),
-    })
-    const relay = await createChatGPTRelay({ signIn })
-    chatgpt = createChatGPTBridge({ signIn, relay, openExternal: url => electronShell.openExternal(url) })
-  }
-  // Before the windows: the team window's page is told the Host's origin.
-  if (port === undefined) {
-    port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
-    origin = `http://127.0.0.1:${String(port)}`
-  }
+  // Open the start window first so nothing async (port checks, dynamic imports, or OS keychain
+  // access) blocks the first paint (#2415, #2436). ChatGPT sign-in initializes lazily on first use.
+  const openAt = Date.now()
   startWindow.open(startKind())
-  if (browserGuests === undefined) {
-    await loadModules()
-    handleIpc()
+  startupStep('startWindow.open', openAt)
+  if (!webFetch) {
+    webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applySessionProxy, onProxyLogin: resolveProxyLogin })
   }
+  const proxyWork = proxyBridge === undefined
+    ? (async () => {
+        const proxyAt = Date.now()
+        proxyPrefs = readProxyPrefs(proxyPrefsFile())
+        await applyProxyToAllSessions().catch((error) => { console.error('MoMo bot: proxy session setup failed:', error) })
+        proxyBridge = await createProxyBridge({
+          getPrefs: () => currentProxyPrefs(),
+          resolveSystemProxy: url => session.defaultSession.resolveProxy(url),
+          getEnvProxy: getCachedEnvProxy,
+          log: console,
+        })
+        appFetch = proxyBridge.createFetch()
+        startupStep('proxyBridge', proxyAt)
+      })()
+    : Promise.resolve()
+  // Before the team window: its preload is told the Host's origin.
+  const portWork = port === undefined
+    ? (async () => {
+        const portAt = Date.now()
+        port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
+        origin = `http://127.0.0.1:${String(port)}`
+        installMediaPermissions({ storage: session.defaultSession, appOrigin: () => origin,
+          windowContents: () => mainWindow?.webContents, systemPreferences, platform: process.platform,
+          geolocationDisabled: process.platform === 'darwin' && app.commandLine.hasSwitch('disable-geolocation') })
+        startupStep('hostPort', portAt)
+      })()
+    : Promise.resolve()
+  const modulesWork = (modulesLoading ??= (async () => {
+    const modulesAt = Date.now()
+    await loadModules()
+    startupStep('loadModules', modulesAt)
+    const ipcAt = Date.now()
+    handleIpc()
+    startupStep('handleIpc', ipcAt)
+  })().catch((error) => {
+    modulesLoading = undefined
+    throw error
+  }))
+  await Promise.all([proxyWork, portWork, modulesWork])
   // The team window is made once the start window has painted, already on its final rect, and
   // made again when it is gone for good (a cancelled shutdown kept the app without one), so
   // that the next engine has a window to load into.
@@ -320,11 +545,11 @@ async function prepare() {
 }
 
 async function loadModules() {
-  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, updatePrefsModule, boot, updater] = await Promise.all([
+  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, macUpdaterModule, updatePrefsModule, boot, updater] = await Promise.all([
     import('./bot-browser.mjs'), import('./bot-views.mjs'), import('./browser-sources.mjs'), import('./cookie-import.mjs'),
     import('./cookie-parse.mjs'), import('./downloads.mjs'), import('./first-run.mjs'), import('./host-process.mjs'),
     import('./import.mjs'), import('./import-flow.mjs'), import('./move-data.mjs'), import('./profile.mjs'), import('./updates.mjs'),
-    import('./update-prefs.mjs'), import('@deepseek-ai/dsh-app-boot'), import('electron-updater'),
+    import('./mac-updater.mjs'), import('./update-prefs.mjs'), import('@deepseek-ai/dsh-app-boot'), import('electron-updater'),
   ])
   ;({ BotBrowserGuests, partitionOf } = browser)
   ;({ BotViews, isBotId } = views)
@@ -337,16 +562,33 @@ async function loadModules() {
   ;({ copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome } = imports)
   ;({ ImportFlow } = flows)
   ;({ copyData, copyReason, moveProblem } = moves)
-  ;({ BUNDLES, CHECK_PROFILE, PROFILE } = profile)
+  ;({ BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES } = profile)
   ;({ watchReleases, watchUpdates, RELEASE_PAGE } = updatesModule)
+  ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
   ;({ readAutoUpdate, writeAutoUpdate } = updatePrefsModule)
   ;({ getDshRuntimeVersion } = boot)
   electronUpdater = updater.default
-  browserGuests = new BotBrowserGuests({ session, origin: () => origin, devTools: !app.isPackaged })
+  browserGuests = new BotBrowserGuests({
+    session,
+    origin: () => origin,
+    devTools: !app.isPackaged,
+    configureSession: applySessionProxy,
+    onProxyLogin: resolveProxyLogin,
+  })
   botViews = new BotViews({
     window: () => mainWindow, WebContentsView, guests: browserGuests, origin: () => origin, devTools: !app.isPackaged,
     statePath: join(app.getPath('userData'), 'bot-views.json'),
     onChange: state => mainWindow?.webContents.send(IPC.browserViewChanged, state),
+    onProxyLogin: resolveProxyLogin,
+    onInputShortcut: (input) => {
+      const id = matchForwardedShortcut(input, activeShortcuts, process.platform)
+      if (!id) return false
+      // Return keyboard focus from the child Bot WebContentsView to the app window so
+      // opened palettes, settings, or the composer accept typing immediately.
+      mainWindow?.webContents.focus()
+      mainWindow?.webContents.send(IPC.shortcut, id)
+      return true
+    },
   })
   cookieImports = new CookieImports()
 }
@@ -380,6 +622,8 @@ async function retry() {
 // The handshake of the Host that goes: a window rebuilt before the next engine answers must not
 // load against a Host that is stopped, nor take its cookie for the new one's.
 function forgetHost() {
+  stopReloadWatch?.()
+  stopReloadWatch = undefined
   hostReady = false
   bootstrap = undefined
 }
@@ -443,7 +687,7 @@ async function boot(mine) {
     setPlaces({ dataDir: where.dataDir, workspace: where.workspace })
     importOffer = where.offer
     if (first) startWindow.explain(explainOf({ offered: importOffer !== undefined, team: teamIn(where.dataDir) }))
-    else tellLowSpace(where.freeAtStart)
+    else if (importOffer === undefined) tellLowSpace(where.freeAtStart)
   }
   // Also the check that the data folder can be written.
   mkdirSync(profileDir(), { recursive: true })
@@ -464,7 +708,10 @@ async function boot(mine) {
   bootstrap = win.loadURL(engine.url).then(() => {
     if (mine === attempt) hostReady = true
     return true
-  }).catch(() => false)
+  }).catch((error) => {
+    if (mine === attempt && !stopping && !isAbortedLoad(error)) startWindow.teamViewFailed(error)
+    return false
+  })
 }
 
 function setPlaces(next) {
@@ -530,7 +777,7 @@ async function pickAndPlace() {
     return
   }
   if (root.reason !== undefined) {
-    console.log(`DS Bot: the place ${root.at} cannot be used (${root.reason})`)
+    console.log(`MoMo bot: the place ${root.at} cannot be used (${root.reason})`)
     proposed = undefined
     startWindow.card({ kind: 'rejected', reason: root.reason, path: root.at })
     return
@@ -573,7 +820,7 @@ async function startOver(root) {
     if (stopping || mine !== attempt) return
     setPlaces({ dataDir: root.dataDir, workspace: root.workspace })
     saveLocations(places)
-    console.log(`DS Bot: the data goes to ${places.dataDir}`)
+    console.log(`MoMo bot: the data goes to ${places.dataDir}`)
   } finally {
     restarting = false
   }
@@ -595,33 +842,36 @@ async function removeMade() {
 const profileDir = () => join(places.dataDir, 'profiles', PROFILE)
 const pnpmEntry = () => join(app.getAppPath(), 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
 const runtimeDir = () => app.isPackaged ? process.resourcesPath : join(here, '..', 'build', 'runtime')
+const computerHelperEnv = () => process.platform === 'darwin' ? {
+  DS_BOT_MOMO_COMPUTER_BUNDLE: join(app.isPackaged ? process.resourcesPath : join(here, '..', 'build'), 'momo-computer-use', 'MoMo Computer Use.app'),
+  DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use'),
+} : {}
 const hostOutput = (stream, chunk) => {
   logs.write('engine', chunk)
-  rawOutput[stream](/token=/iu.test(chunk) ? logs.redact(chunk) : chunk)
+  rawOutput[stream](/token=|(?::\/\/[^/\s"'<>@]+@)/iu.test(chunk) ? logs.redact(chunk) : chunk)
 }
 
-function dshTelemetryEnv(dataDir) {
-  if (process.env.DSH_TELEMETRY_DISABLED !== undefined) return {}
-  try {
-    const saved = JSON.parse(readFileSync(join(dataDir, 'bot', 'telemetry.json'), 'utf8'))
-    if (saved?.dshFeedbackTelemetry === true) return {}
-  } catch { /* default off until the user explicitly opts in */ }
-  return { DSH_TELEMETRY_DISABLED: '1' }
-}
+// This distribution never enables inherited product or engine reporting.
+const privateTelemetryEnv = () => ({ DSH_TELEMETRY_DISABLED: '1', DS_BOT_TELEMETRY_DISABLED: '1' })
 
 function newHost() {
   // A Host of an attempt that a retry has replaced no longer stands for the start.
   const mine = attempt
+  const baseEnv = { ...process.env, ...privateTelemetryEnv(), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_APP_VERSION: app.getVersion(), DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...computerHelperEnv(), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) }
+  const env = proxyBridge ? proxyBridge.applyHostEnv(baseEnv) : baseEnv
   const child = new HostProcess({
     entry: join(here, 'host.mjs'),
     cwd: profileDir(),
-    env: { ...process.env, ...dshTelemetryEnv(places.dataDir), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...(app.isPackaged && process.platform === 'darwin' ? { DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use') } : {}), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) },
+    env,
     pnpm: pnpmEntry(),
     onFailure: (error) => { if (mine === attempt) void fail(error) },
     output: hostOutput,
     redactOutput: false,
   })
-  child.onMessage(message => { chatgpt?.handle(message, response => child.send(response)) })
+  child.onMessage(message => {
+    if (message?.type === 'ds-bot:chatgpt') ensureChatGPT().handle(message, response => child.send(response))
+    webFetch?.handle(message, response => child.send(response))
+  })
   return child
 }
 
@@ -629,7 +879,7 @@ function newHost() {
 function newCheck(home, list) {
   const cwd = join(home, 'profiles', CHECK_PROFILE)
   mkdirSync(cwd, { recursive: true })
-  return new HostProcess({ entry: join(here, 'host.mjs'), cwd, env: { ...process.env, DSH_HOME: home, DS_BOT_PORT: '0', DS_BOT_CHECK: list, DS_BOT_RUNTIME_DIR: runtimeDir() }, pnpm: pnpmEntry(), onFailure: () => {}, output: hostOutput, redactOutput: false })
+  return new HostProcess({ entry: join(here, 'host.mjs'), cwd, env: { ...process.env, ...privateTelemetryEnv(), DSH_HOME: home, DS_BOT_PORT: '0', DS_BOT_CHECK: list, DS_BOT_RUNTIME_DIR: runtimeDir() }, pnpm: pnpmEntry(), onFailure: () => {}, output: hostOutput, redactOutput: false })
 }
 
 /**
@@ -655,16 +905,22 @@ async function startEngine(mine) {
   // taken has nothing left out.
   if (warm === undefined) {
     await restoreSessions(places.dataDir).then(({ copied, newer }) => {
-      if (copied.length > 0) console.log(`DS Bot: copied ${copied.join(', ')}, which the import left out`)
-      if (newer.length > 0) console.warn(`DS Bot: this DSH cannot read ${newer.join(', ')}, which the import left out`)
-    }, (error) => { console.error('DS Bot: the Sessions the import left out were not copied:', error) })
+      if (copied.length > 0) console.log(`MoMo bot: copied ${copied.join(', ')}, which the import left out`)
+      if (newer.length > 0) console.warn(`MoMo bot: this DSH cannot read ${newer.join(', ')}, which the import left out`)
+    }, (error) => { console.error('MoMo bot: the Sessions the import left out were not copied:', error) })
   }
   if (!shadowedAsked) {
-    const { shadowedBundles, removeShadowed } = await import('./profile-shadow.mjs')
-    const shadowed = shadowedBundles(profileDir(), BUNDLES)
+    const { formatShadowedNames, removeShadowed, shadowedBundles } = await import('./profile-shadow.mjs')
+    const runtimeVersion = (() => { try { return getDshRuntimeVersion?.() } catch { return undefined } })()
+    const shadowed = shadowedBundles(profileDir(), BUNDLES, {
+      retiredNames: RETIRED_BUNDLES,
+      installAnchor: INSTALL_ANCHOR,
+      runtimeVersion,
+    })
     if (shadowed.length > 0 && mine === attempt) {
-      const names = shadowed.map(({ name, version }) => `${name} ${version}`).join(', ')
-      console.warn(`DS Bot: the profile carries its own ${names}, which shadows the bundled copy`)
+      const fullNames = shadowed.map(({ name, version }) => `${name} ${version}`).join(', ')
+      const names = formatShadowedNames(shadowed)
+      console.warn(`MoMo bot: the profile carries its own ${fullNames}, which shadows the bundled copy`)
       if (await askCard({ kind: 'shadowed', names }) === 'remove' && mine === attempt) {
         // A failed removal stops the start with the reason, and the next try asks again.
         await removeShadowed(profileDir(), shadowed.map(entry => entry.name)).catch((error) => {
@@ -727,7 +983,7 @@ async function importStep(mine) {
         if (host === warm) host = undefined
         if (mine === attempt) startWindow.engineDown()
       },
-      copy: options => importTeam({ from: offer.from, to: where.dataDir, workspace: where.workspace, dsh: getDshRuntimeVersion(), ...options }),
+      copy: options => importTeam({ from: offer.from, to: where.dataDir, workspace: where.workspace, dsh: getDshRuntimeVersion(), currentVersion: app.getVersion(), ...options }),
       reasonOf: copyReason,
       progress: setProgress,
       lang: lang(),
@@ -752,7 +1008,7 @@ async function importStep(mine) {
   if (result.outcome === 'copied') {
     startWindow.done('import')
     const { summary } = result
-    console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}`)
+    console.log(`MoMo bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}`)
     // The team lives here now; moving it is Settings' job (the data move).
     startWindow.place(undefined)
     return {}
@@ -774,7 +1030,7 @@ async function importElsewhere(signal) {
     const root = rootOf(picked, { dshHome: userDshHome(), program: app.isPackaged ? programFolder() : undefined, current: places })
     if (root.same) return false
     if (root.reason !== undefined) {
-      console.log(`DS Bot: the place ${root.at} cannot be used (${root.reason})`)
+      console.log(`MoMo bot: the place ${root.at} cannot be used (${root.reason})`)
       if (await askCard({ kind: 'rejected', reason: root.reason, path: root.at }, { signal }) === 'pick') continue
       return false
     }
@@ -852,6 +1108,10 @@ function handleIpc() {
     computerIndicator.dispose()
     computerCursor.dispose()
   })
+  ipcMain.handle(IPC.systemLanguage, (event) => {
+    if (!fromWindow(event)) return ''
+    return preferredSystemLanguage()
+  })
   ipcMain.on(IPC.ready, (event, report) => { if (fromWindow(event)) startWindow.ready(report) })
   // It has drawn the whale the start window hands over: the windows cross-fade.
   ipcMain.on(IPC.handoffReady, (event) => { if (fromWindow(event)) startWindow.teamReady() })
@@ -867,6 +1127,19 @@ function handleIpc() {
   })
   ipcMain.on(IPC.motion, (event, tier) => { if (fromWindow(event)) writeStartFrame(frameFile, { motion: tier }) })
   ipcMain.on(IPC.effects, (event, tier) => { if (fromWindow(event)) writeStartFrame(frameFile, { effects: tier }) })
+  ipcMain.on(IPC.syncShortcuts, (event, bindings) => {
+    if (!fromWindow(event) || !Array.isArray(bindings)) return
+    activeShortcuts = bindings.slice(0, 64).filter(entry =>
+      entry && typeof entry === 'object' && typeof entry.id === 'string' && typeof entry.code === 'string',
+    ).map(entry => ({
+      id: entry.id,
+      code: entry.code,
+      mod: entry.mod === true,
+      ctrl: entry.ctrl === true,
+      alt: entry.alt === true,
+      shift: entry.shift === true,
+    }))
+  })
   ipcMain.handle(IPC.dataLocation, (event) => {
     assertWindow(event)
     return { path: places.dataDir, fixed }
@@ -874,6 +1147,21 @@ function handleIpc() {
   ipcMain.handle(IPC.moveData, (event, workspace) => {
     assertWindow(event)
     return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
+  })
+  ipcMain.handle(IPC.pluginPickSource, async (event, kind) => {
+    assertWindow(event)
+    if (kind !== 'archive' && kind !== 'folder') throw new Error('Invalid plugin source')
+    const archive = kind === 'archive'
+    const title = tx(archive ? 'dialog.pickPluginArchive' : 'dialog.pickPluginFolder')
+    const path = await askPicker(mainWindow, archive
+      ? { mode: 'file', title, start: knownFolder('downloads'), extensions: ['tgz'] }
+      : { mode: 'folder', title })
+    if (archive && path !== undefined && !/\.tgz$/i.test(path)) throw new Error(`${title} (.tgz)`)
+    return path
+  })
+  ipcMain.handle(IPC.workspacePickFolder, async (event) => {
+    assertWindow(event)
+    return await askPicker(mainWindow, { mode: 'folder', title: tx('dialog.pickWorkspace') })
   })
   // ds-bot's Bot browsers: one webview per lease, in the storage of the Bot's key.
   ipcMain.handle(IPC.browserAcquire, (event, key) => {
@@ -1018,7 +1306,7 @@ function handleIpc() {
           }
         }
       }
-      if (!source) throw new Error('DS Bot: an unknown browser profile')
+      if (!source) throw new Error('MoMo bot: an unknown browser profile')
       let outcome
       try {
         outcome = await importFromBrowser(source, { close: close === true, signal: controller.signal })
@@ -1132,7 +1420,7 @@ function handleIpc() {
   })
   ipcMain.handle(IPC.appUpdateAuto, (event, enabled) => {
     assertWindow(event)
-    if (typeof enabled !== 'boolean') throw new Error('DS Bot: autoUpdate must be a boolean')
+    if (typeof enabled !== 'boolean') throw new Error('MoMo bot: autoUpdate must be a boolean')
     if (updates === undefined) return null
     writeAutoUpdate(updatePrefsFile(), enabled)
     if (!enabled) {
@@ -1141,11 +1429,190 @@ function handleIpc() {
     }
     return updates.setAutoUpdate(enabled)
   })
+  ipcMain.handle(IPC.proxyGet, (event) => {
+    assertWindow(event)
+    return currentProxyPrefs()
+  })
+  ipcMain.handle(IPC.proxySet, async (event, next) => {
+    assertWindow(event)
+    const saved = writeProxyPrefs(proxyPrefsFile(), next)
+    proxyPrefs = saved
+    await applyProxyToAllSessions()
+    return saved
+  })
   // The plugin keeps the team workspace; the app remembers it for its own checks.
   ipcMain.on(IPC.teamWorkspace, (event, path) => {
     if (fixed || !fromWindow(event) || typeof path !== 'string' || !isAbsolute(path)) return
     places = { ...places, workspace: path }
     saveLocations(places)
+  })
+  // "Open in app", FileTree drag-out, and preview image copy / save-as.
+  const openInAppStore = new OpenInAppStore(join(app.getPath('userData'), 'open-in-app-defaults.json'))
+  let nextWorkspaceResolveId = 0
+  const normalizeWorkspaceTargetRequest = (target, dirPath) => {
+    if (target !== null && typeof target === 'object') {
+      return {
+        sessionId: typeof target.sessionId === 'string' ? target.sessionId : '',
+        path: typeof target.path === 'string' ? target.path : '',
+        dirPath: typeof target.dirPath === 'string' ? target.dirPath : (typeof dirPath === 'string' ? dirPath : ''),
+        expectedRoot: typeof target.expectedRoot === 'string' ? target.expectedRoot : '',
+      }
+    }
+    return {
+      sessionId: '',
+      path: typeof target === 'string' ? target : '',
+      dirPath: typeof dirPath === 'string' ? dirPath : '',
+      expectedRoot: '',
+    }
+  }
+  const assertNotUserData = (candidate, { isDirectory = true } = {}) => {
+    if (typeof candidate !== 'string' || !candidate) return
+    const rawUserData = app.getPath('userData')
+    if (!rawUserData) return
+    let realUserData
+    try { realUserData = realpathSync(resolve(rawUserData)) } catch { realUserData = resolve(rawUserData) }
+    if (withinRoot(candidate, realUserData)) {
+      throw new Error('Path is inside protected data')
+    }
+    if (isDirectory && withinRoot(realUserData, candidate)) {
+      throw new Error('Path is inside protected data')
+    }
+  }
+  // Delegate workspace containment and realpath resolution exclusively to the Host over the
+  // private parent-child Node IPC pipe so renderer-reported `places.workspace` is never trusted.
+  const resolveHostWorkspaceTarget = (payload, { allowAncestorDir = false } = {}) => new Promise((resolveReq, rejectReq) => {
+    const activeHost = host
+    if (!activeHost) {
+      rejectReq(new Error('Host is not ready'))
+      return
+    }
+    const id = `ws-resolve-${Date.now()}-${++nextWorkspaceResolveId}`
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      off?.()
+    }
+    const off = activeHost.onMessage((message) => {
+      if (settled || message?.type !== 'ds-bot:workspace-resolve-target-response' || message.id !== id) return
+      settled = true
+      cleanup()
+      if (message.error) {
+        rejectReq(Object.assign(new Error(String(message.error.message || 'Path is outside the active workspace')), { code: message.error.code }))
+        return
+      }
+      const res = message.result
+      if (!res || typeof res.target !== 'string' || !isAbsolute(res.target) || typeof res.dir !== 'string' || !isAbsolute(res.dir)) {
+        rejectReq(new Error('Path is outside the active workspace'))
+        return
+      }
+      try {
+        // Ancestor-enclosing check applies only to directory targets that will actually be opened/dragged:
+        // when the workspace is `$HOME` (an ancestor of `userData`), files outside `userData` remain allowed.
+        assertNotUserData(res.target, { isDirectory: !allowAncestorDir && res.isDirectory !== false })
+        assertNotUserData(res.dir, { isDirectory: false })
+      } catch (err) {
+        rejectReq(err)
+        return
+      }
+      resolveReq(res)
+    })
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectReq(new Error('Timed out resolving workspace target'))
+    }, 5_000)
+    timer.unref?.()
+    try {
+      activeHost.send({ type: 'ds-bot:workspace-resolve-target', id, ...payload })
+    } catch (err) {
+      if (!settled) {
+        settled = true
+        cleanup()
+        rejectReq(err)
+      }
+    }
+  })
+  const MAX_IMAGE_IPC_BYTES = 16 * 1024 * 1024
+  const decodeImageBase64 = (raw) => {
+    if (typeof raw !== 'string' || raw === '') return null
+    const maxLen = Math.ceil(MAX_IMAGE_IPC_BYTES / 3) * 4 + 4
+    if (raw.length > maxLen) return null
+    const buf = Buffer.from(raw, 'base64')
+    if (buf.length === 0 || buf.length > MAX_IMAGE_IPC_BYTES) return null
+    return buf
+  }
+  ipcMain.handle(IPC.openInAppList, async (event, target) => {
+    assertWindow(event)
+    const detected = detectInstalledApps()
+    const req = normalizeWorkspaceTargetRequest(target)
+    let safeDir = null
+    if (req.sessionId || req.path) {
+      try {
+        const resolved = await resolveHostWorkspaceTarget(req, { allowAncestorDir: true })
+        safeDir = resolved.dir
+      } catch {
+        safeDir = null
+      }
+    }
+    const defaultId = safeDir ? openInAppStore.getDefault(safeDir) : null
+    const validDefault = detected.some(entry => entry.id === defaultId) ? defaultId : (detected[0]?.id ?? null)
+    return {
+      apps: detected.map(({ id, name, category }) => ({ id, name, category })),
+      defaultId: validDefault,
+    }
+  })
+  ipcMain.handle(IPC.openInAppOpen, async (event, appId, target, dirPath) => {
+    assertWindow(event)
+    const req = normalizeWorkspaceTargetRequest(target, dirPath)
+    if (typeof appId !== 'string' || !appId || (!req.path && !req.sessionId)) {
+      throw new Error('Invalid app or target path')
+    }
+    const resolved = await resolveHostWorkspaceTarget(req)
+    const detected = detectInstalledApps()
+    const chosen = detected.find(entry => entry.id === appId)
+    if (!chosen) throw new Error(`App is not installed: ${appId}`)
+    await openInExternalApp(chosen, resolved.target, { isDirectory: resolved.isDirectory })
+    if (resolved.dir) openInAppStore.setDefault(resolved.dir, chosen.id)
+    return { ok: true, defaultId: chosen.id }
+  })
+  ipcMain.on(IPC.startDrag, (event, target) => {
+    if (!fromWindow(event)) return
+    const req = normalizeWorkspaceTargetRequest(target)
+    if (!req.path && !req.sessionId) return
+    void resolveHostWorkspaceTarget(req).then((resolved) => {
+      if (event.sender.isDestroyed()) return
+      const icon = nativeImage.createFromPath(iconFile).resize({ width: 24, height: 24 })
+      event.sender.startDrag({ file: resolved.target, icon })
+    }).catch(() => {})
+  })
+  ipcMain.handle(IPC.copyImage, async (event, base64) => {
+    assertWindow(event)
+    const buf = decodeImageBase64(base64)
+    if (!buf) return { ok: false, error: 'invalid-image' }
+    const img = nativeImage.createFromBuffer(buf)
+    if (img.isEmpty()) return { ok: false, error: 'unsupported-image' }
+    if (typeof clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+      const png = img.toPNG()
+      const blob = new Blob([png], { type: 'image/png' })
+      await clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      return { ok: true }
+    }
+    if (typeof clipboard.writeImage === 'function') {
+      clipboard.writeImage(img)
+      return { ok: true }
+    }
+    return { ok: false, error: 'unsupported-clipboard' }
+  })
+  ipcMain.handle(IPC.saveImage, async (event, base64, name) => {
+    assertWindow(event)
+    const buf = decodeImageBase64(base64)
+    if (!buf) return { ok: false, error: 'invalid-image' }
+    const safeName = basename(String(name || 'image.png')).replace(/[\x00-\x1f\x7f]/g, '').trim() || 'image.png'
+    const picked = await askPicker(mainWindow, { mode: 'save', title: tx('dialog.saveAs'), start: knownFolder('downloads'), name: safeName })
+    if (picked === undefined) return { ok: false, canceled: true }
+    await writeFile(picked, buf)
+    return { ok: true, path: picked }
   })
   if (process.platform === 'win32') {
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color
@@ -1182,14 +1649,14 @@ async function checkTeam(where, signal, onProgress) {
     try {
       signal.throwIfAborted()
       const { unreadable } = await check.start()
-      if (unreadable.length > 0) console.warn(`DS Bot: this DSH cannot read ${unreadable.join(', ')}`)
+      if (unreadable.length > 0) console.warn(`MoMo bot: this DSH cannot read ${unreadable.join(', ')}`)
       return unreadable.length
     } finally {
       signal.removeEventListener('abort', stop)
       await check.stop()
     }
   } catch (error) {
-    if (!signal.aborted) console.error('DS Bot: the chats were not checked before the copy:', error)
+    if (!signal.aborted) console.error('MoMo bot: the chats were not checked before the copy:', error)
     return 0
   } finally {
     await rm(home, { recursive: true, force: true, maxRetries: 5 }).catch((error) => { console.error(error) })
@@ -1235,7 +1702,7 @@ async function pickMove() {
 function moveCard(to) {
   const reason = moveReason(to)
   if (reason !== undefined) {
-    console.log(`DS Bot: the data cannot move to ${to} (${reason})`)
+    console.log(`MoMo bot: the data cannot move to ${to} (${reason})`)
     startWindow.card({ kind: 'rejected', reason, path: to })
     return
   }
@@ -1323,7 +1790,7 @@ async function runMove(to, workspace) {
     const reason = moveReason(to, workspace)
     if (reason !== undefined) {
       await askCard({ ...stay, why: 'place', place: reason, path: to }, { signal })
-      if (!signal.aborted) app.relaunch()
+      if (!signal.aborted) { relaunching = true; app.relaunch() }
       return
     }
     // Another DSH on the same data would go on writing while the copy is made.
@@ -1332,7 +1799,7 @@ async function runMove(to, workspace) {
       const answer = await askCard({ ...stay, why: 'inUse' }, { signal, settle: until(() => !teamInUse(from), free.signal) })
       free.abort()
       if (answer !== 'settled') {
-        if (!signal.aborted) app.relaunch()
+        if (!signal.aborted) { relaunching = true; app.relaunch() }
         return
       }
       startWindow.card(undefined)
@@ -1362,6 +1829,7 @@ async function runMove(to, workspace) {
         setProgress(-1)
       }
     }
+    relaunching = true
     app.relaunch()
   })()
   await copying
@@ -1371,16 +1839,36 @@ async function runMove(to, workspace) {
 
 const updatePrefsFile = () => join(app.getPath('userData'), 'update-prefs.json')
 
-// Windows and a Linux AppImage update themselves; macOS and a Linux deb ask to download the new
-// version. Throwaway runs check only a given feed and never ask.
+// Windows, writable macOS .app bundles and Linux AppImages update themselves; read-only or
+// translocated macOS installs and Linux debs ask to download the new version. Throwaway runs
+// check only a given feed and never ask.
 function startUpdates() {
   const feed = process.env.DS_BOT_UPDATE_URL || undefined
   const throwaway = Boolean(process.env.DS_BOT_HOME)
   if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
   const autoUpdate = readAutoUpdate(updatePrefsFile())
   if (process.platform === 'darwin') {
+    const bundle = resolveMacAppBundle(process.execPath)
+    if (bundle.eligible) {
+      const macUpdater = createMacUpdater({
+        current: app.getVersion(),
+        arch: process.arch,
+        appPath: bundle.appPath,
+        stagingRoot: join(app.getPath('userData'), 'mac-updates'),
+        logFile: join(app.getPath('userData'), 'logs', 'mac-updater.log'),
+        fetch: routedFetch,
+        quit: () => { app.quit() },
+        onWillQuit: (fn) => { app.once('will-quit', fn) },
+        shouldInstallOnQuit: () => !relaunching && !shell.isSessionEnding(),
+      })
+      return watchUpdates({
+        updater: macUpdater, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
+        beforeInstall: () => { shell.beginQuit(); return stopHost() },
+      })
+    }
+    console.log(`MoMo bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
     return watchReleases({
-      current: app.getVersion(), arch: process.arch, feed, autoUpdate, ask: throwaway ? undefined : (version) => downloadPrompt.prompt(version), open: url => electronShell.openExternal(url),
+      current: app.getVersion(), arch: process.arch, feed, fetch: routedFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
     })
   }
   // electron-updater's Linux updater works only from inside an AppImage (APPIMAGE is set there);
@@ -1389,15 +1877,22 @@ function startUpdates() {
   if (process.platform === 'linux' && process.env.APPIMAGE === undefined) {
     const debArch = { x64: 'amd64', arm64: 'arm64' }[process.arch] ?? process.arch
     return watchReleases({
-      current: app.getVersion(), arch: process.arch, feed, autoUpdate, ask: throwaway ? undefined : (version) => downloadPrompt.prompt(version), open: url => electronShell.openExternal(url),
-      asset: version => `DS-Bot-${version}-linux-${debArch}.deb`,
+      current: app.getVersion(), arch: process.arch, feed, fetch: routedFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      asset: version => `MoMo-Bot-${version}-linux-${debArch}.deb`,
     })
   }
   if (process.platform === 'win32' || process.platform === 'linux') {
+    if (!updaterLoginBound && typeof electronUpdater?.autoUpdater?.on === 'function') {
+      updaterLoginBound = true
+      electronUpdater.autoUpdater.on('login', (authInfo, callback) => {
+        const creds = resolveProxyLogin(undefined, authInfo)
+        if (creds) callback(creds.username, creds.password)
+      })
+    }
     // The update ends the app: the window closes for good, and the Host stops before the
     // installer replaces its files.
     return watchUpdates({
-      updater: electronUpdater.autoUpdater, feed, autoUpdate, ask: throwaway ? undefined : (version) => restartPrompt.prompt(version),
+      updater: electronUpdater.autoUpdater, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
       beforeInstall: () => { shell.beginQuit(); return stopHost() },
     })
   }
@@ -1414,16 +1909,21 @@ function windowShown() {
 // question on it would go with it. After a failed start, fail() takes the update over.
 const afterHandoff = async () => { await startWindow.teamShown; return !failed }
 
-// An update question that the page cannot show counts as 「以后再说」: the update installs at the
-// next quit, and the About row still offers it.
-async function askRestartNow(version) {
-  if (failed || updates?.state()?.autoUpdate === false || !await afterHandoff() || updates?.state()?.autoUpdate === false) return false
-  return await askInWindow({ message: tx('dialog.update.ready', { version }), detail: tx('dialog.update.readyDetail'), buttons: [{ label: tx('btn.restart'), primary: true }, { label: tx('btn.notNowRestart') }], cancel: 1 }) === 0
+function updateDetail(base, info) {
+  const notes = typeof info?.notes === 'string' ? info.notes.trim() : ''
+  return notes ? `${base}\n\n${notes}` : base
 }
 
-async function askDownloadNow(version) {
+// An update question that the page cannot show counts as 「以后再说」: the update installs at the
+// next quit, and the About row still offers it.
+async function askRestartNow(version, info) {
   if (failed || updates?.state()?.autoUpdate === false || !await afterHandoff() || updates?.state()?.autoUpdate === false) return false
-  return await askInWindow({ message: tx('dialog.update.available', { version }), detail: tx('dialog.update.availableDetail'), buttons: [{ label: tx('btn.download'), primary: true }, { label: tx('btn.notNowDownload') }], cancel: 1 }) === 0
+  return await askInWindow({ message: tx('dialog.update.ready', { version }), detail: updateDetail(tx('dialog.update.readyDetail'), info), buttons: [{ label: tx('btn.restart'), primary: true }, { label: tx('btn.notNowRestart') }], cancel: 1 }) === 0
+}
+
+async function askDownloadNow(version, info) {
+  if (failed || updates?.state()?.autoUpdate === false || !await afterHandoff() || updates?.state()?.autoUpdate === false) return false
+  return await askInWindow({ message: tx('dialog.update.available', { version }), detail: updateDetail(tx('dialog.update.availableDetail'), info), buttons: [{ label: tx('btn.download'), primary: true }, { label: tx('btn.notNowDownload') }], cancel: 1 }) === 0
 }
 
 // The cards that the team window shows, by id, until they have their answer.
@@ -1485,7 +1985,7 @@ async function boxInWindow(options, unasked) {
  * when the page cannot show it. The Bot browser views are drawn above the page and would cover
  * it, so they wait, as for a card.
  * @param {any} win
- * @param {{ mode: 'folder' | 'file' | 'save', title: string, start?: string, name?: string }} request
+ * @param {{ mode: 'folder' | 'file' | 'save', title: string, start?: string, name?: string, extensions?: string[] }} request
  * @returns {Promise<string | null | undefined>}
  */
 async function pickOn(win, request) {
@@ -1535,19 +2035,25 @@ async function flushDeferredUpdate() {
 
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
 function createWindow() {
-  const dark = nativeTheme.shouldUseDarkColors
+  const rebuilt = startWindow.revealed
+  const savedBounds = savedMainBounds({ refresh: rebuilt })
+  const colorsOf = () => MOMO_DESKTOP_THEME[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
+  const colors = colorsOf()
   const frameless = framelessOn(process.platform)
-  const sidebarFill = () => (nativeTheme.shouldUseDarkColors ? '#1b1b1c' : '#f9fafb')
+  const sidebarFill = () => colorsOf().sidebar
+  const initialBounds = savedBounds
+    ? { x: savedBounds.x, y: savedBounds.y, width: savedBounds.width, height: savedBounds.height }
+    : startWindow.mainBounds()
   const win = new BrowserWindow({
     // The window never squeezes the chat: RAIL_WIDTH + MIN_CHAT from ds-bot's
     // src/client/frame-layout.js is the avatar rail plus the smallest chat column.
-    ...startWindow.mainBounds(), minWidth: 508, minHeight: 480,
-    title: 'DS Bot', show: false, icon: windowIcon,
-    backgroundColor: material ? '#00000000' : dark ? '#1b1b1c' : '#ffffff',
+    ...initialBounds, minWidth: 508, minHeight: 480,
+    title: 'MoMo bot', show: false, icon: windowIcon,
+    backgroundColor: material ? '#00000000' : colors.bg,
     // Frameless as in DSH Desktop: the window controls overlay the page's band. On Windows the
     // caption buttons keep the sidebar's colors until the page sends the colors of the surface
     // under them.
-    ...frameOptions(process.platform, material, { color: sidebarFill(), symbolColor: dark ? '#f9fafb' : '#0f1115' }),
+    ...frameOptions(process.platform, material, { color: sidebarFill(), symbolColor: colors.text }),
     webPreferences: {
       preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, webviewTag: true,
       additionalArguments: [`--ds-bot-origin=${origin}`, ...(frameless ? [`--ds-bot-caption=${String(CAPTION_HEIGHT)}`, ...(material ? [`--ds-bot-material=${material}`] : [])] : [])],
@@ -1555,11 +2061,28 @@ function createWindow() {
   })
   if (material === 'vibrancy') keepVibrancy(win, sidebarFill)
   mainWindow = win
-  startWindow.placeMain(win)
+  if (!rebuilt) startWindow.placeMain(win)
+  else win.setBounds(initialBounds)
+  let rebuiltReady = !(rebuilt && savedBounds?.maximized === true)
+  const boundsWatcher = watchWindowBounds(win, {
+    file: windowBoundsFile,
+    initial: savedBounds,
+    ready: () => (rebuilt ? rebuiltReady : startWindow.boundsReady),
+    onSave: (next) => { cachedSavedBounds = next },
+  })
+  const flushBounds = () => { boundsWatcher.flush() }
+  app.on('before-quit', flushBounds)
+  if (rebuilt && savedBounds?.maximized === true) {
+    deferMaximizeOnShow(win, () => { rebuiltReady = true })
+  }
   // No ready-to-show here: the first window shows at the hand-off (start-window.mjs), a window
   // built anew when the shell opens it.
-  win.on('page-title-updated', (event) => { event.preventDefault() })
+  win.on('page-title-updated', (event, title) => {
+    if (!isAllowedWindowTitle(title)) event.preventDefault()
+  })
   win.on('closed', () => {
+    app.off('before-quit', flushBounds)
+    boundsWatcher.dispose()
     if (mainWindow !== win) return
     mainWindow = undefined
     // The Bot browsers' tabs belonged to this window; they wait for the next one.
@@ -1581,6 +2104,13 @@ function createWindow() {
       getPath: name => app.getPath(name),
     }))
   }
+  const sendSystemLanguage = () => {
+    if (win !== mainWindow || win.isDestroyed() || contents.isDestroyed()) return
+    const tag = preferredSystemLanguage()
+    if (tag) contents.send(IPC.systemLanguage, tag)
+  }
+  win.on('focus', sendSystemLanguage)
+  contents.on('did-finish-load', sendSystemLanguage)
   if (frameless) {
     // Fullscreen hides the window controls, and the page drops its band meanwhile. A reload
     // registers the page's listener again, so the state goes out after every load too.
@@ -1622,6 +2152,10 @@ function createWindow() {
     }
     child.webContents.on('will-navigate', away)
     child.webContents.on('will-redirect', away)
+  })
+  contents.on('will-frame-navigate', (details) => {
+    if (details.isMainFrame || subframeNavigationAllowed(details.url, origin)) return
+    details.preventDefault()
   })
   contents.on('will-navigate', (event, url) => {
     if (url.startsWith(`${origin}/`)) return
@@ -1720,28 +2254,25 @@ function trayImage() {
 
 function setMenu() {
   if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return }
-  const t = shellText()
-  // The application menu of macOS, without its Quit: the tray's Quit is the one ordinary way
-  // out. Only when the tray is not there does the menu carry one, so that the app can still
-  // be ended.
-  const items = [
-    { role: 'about' },
-    { type: 'separator' },
-    { role: 'services' },
-    { type: 'separator' },
-    { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
-  ]
-  if (!shell.hasTray()) {
-    items.push({ type: 'separator' }, { label: t.quit, click: () => { shell.quit() } })
-  }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: app.name, submenu: items },
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
     { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
   ]))
 }
 
-// The tray's and the menu's copy, in the app's language. On Windows the locale is known only once
-// the app is ready.
+// The tray's copy, in the app's language. On Windows the locale is known only once the app is
+// ready.
 function shellText() {
   return SHELL_TEXT[langOf(app.getLocale())]
 }
@@ -1749,7 +2280,7 @@ function shellText() {
 function assertWindow(event) {
   const contents = mainWindow?.webContents
   if (contents === undefined || event.sender !== contents || event.senderFrame !== contents.mainFrame
-    || !event.senderFrame.url.startsWith(`${origin}/`)) throw new Error('DS Bot: rejected IPC from an unknown page')
+    || !event.senderFrame.url.startsWith(`${origin}/`)) throw new Error('MoMo bot: rejected IPC from an unknown page')
 }
 
 function fromWindow(event) {
@@ -1766,6 +2297,7 @@ async function fail(error) {
   console.error(error)
   if (failed || stopping) return
   failed = true
+  forgetHost()
   const mine = attempt
   startWindow.fail(error, startKind())
   // The failure page takes the place of a card that waited.

@@ -1,4 +1,4 @@
-// The system tray: the way back to a hidden window and the one ordinary way out.
+// The system tray: the way back to a hidden window and an explicit Quit entry.
 
 /**
  * @param {{
@@ -55,7 +55,7 @@ export function createTray({ Tray, Menu, platform, image, tooltip, open, quit, c
     dispose() {
       if (disposed) return
       disposed = true
-      try { tray.destroy() } catch (error) { log.warn(`DS Bot: the tray icon did not go away: ${error instanceof Error ? error.message : String(error)}`) }
+      try { tray.destroy() } catch (error) { log.warn(`MoMo bot: the tray icon did not go away: ${error instanceof Error ? error.message : String(error)}`) }
     },
   }
 }

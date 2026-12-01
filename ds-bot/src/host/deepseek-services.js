@@ -80,7 +80,7 @@ export function install(rt) {
       // is the only credential an independent service could mean — unless the env
       // points the route elsewhere: then a DEEPSEEK_API_KEY set for that env is the
       // gateway's key under the official name.
-      if (envOrigin !== undefined && envOrigin !== OFFICIAL_ORIGIN) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
+      if (envOrigin !== undefined && envOrigin !== OFFICIAL_ORIGIN) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; MoMo bot cannot tell that key from the official DeepSeek API key` }
       return { ref: DEFAULT_REF }
     }
     const section = ctx.get?.('settings')?.describe?.({ redactSecrets: true })?.find(section => section.ns === entry.settingsNs)
@@ -108,7 +108,7 @@ export function install(rt) {
     // resolves DEEPSEEK_API_KEY. Only when both names coincide would the other
     // server's key go out under the official name, so that combination is refused.
     if (ref === DEFAULT_REF) {
-      return { blocked: `the DeepSeek model route points at another endpoint and stores its key as ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
+      return { blocked: `the DeepSeek model route points at another endpoint and stores its key as ${DEFAULT_REF}; MoMo bot cannot tell that key from the official DeepSeek API key` }
     }
     return { ref: DEFAULT_REF }
   }
@@ -116,7 +116,7 @@ export function install(rt) {
   // A plain-string ref rides the credentials seam the same way providers.js' set does.
   async function describeKey() {
     const route = keyRoute()
-    if (route.blocked !== undefined) return { ref: DEFAULT_REF, configured: false, reason: `DS Bot cannot tell the DeepSeek key from another server's: ${route.blocked}. These services stay off until the DeepSeek model route points at api.deepseek.com or its key uses another credential name.` }
+    if (route.blocked !== undefined) return { ref: DEFAULT_REF, configured: false, reason: `MoMo bot cannot tell the DeepSeek key from another server's: ${route.blocked}. These services stay off until the DeepSeek model route points at api.deepseek.com or its key uses another credential name.` }
     const creds = credentials()
     if (creds === undefined) return { ref: route.ref, configured: false, reason: 'This DSH has no credential store.' }
     const info = await creds.describe(route.ref).catch(() => undefined)
@@ -266,6 +266,20 @@ export function install(rt) {
       return { ref: DEFAULT_REF, configured: false }
     })
   }
+  let asrRefreshTimer
+  const cancelAsrRefresh = () => {
+    clearTimeout(asrRefreshTimer)
+    asrRefreshTimer = undefined
+  }
+  const scheduleAsrRefresh = () => {
+    if (lifetime.signal.aborted || asrRefreshTimer !== undefined) return
+    asrRefreshTimer = setTimeout(() => {
+      asrRefreshTimer = undefined
+      void refreshAsrKey()
+    }, 100)
+    asrRefreshTimer.unref?.()
+  }
+  lifetime.signal.addEventListener('abort', cancelAsrRefresh, { once: true })
 
   async function transcribe(input, signal) {
     const audio = input?.audio
@@ -331,15 +345,16 @@ export function install(rt) {
       async cancel() {},
     },
     async transcribe(input, signal) {
-      if (asrReady !== true) await refreshAsrKey()
       if (asrReady !== true) {
-        const key = await describeKey()
-        throw new Error(key.reason ?? `DeepSeek speech recognition needs the DeepSeek API key (${key.ref}); set it under Settings → Models.`)
+        const key = await refreshAsrKey()
+        if (asrReady !== true && key.configured !== true) {
+          throw new Error(key.reason ?? `DeepSeek speech recognition needs the DeepSeek API key (${key.ref}); set it under Settings → Models.`)
+        }
       }
       return transcribe(input, signal)
     },
   }
-  void refreshAsrKey()
+  scheduleAsrRefresh()
 
   const mountAsr = (sub) => {
     sub.effect(() => {
@@ -348,7 +363,7 @@ export function install(rt) {
         const service = ctx.get?.('speechToText') ?? ctx.speechToText
         unregister = service.register(asrProvider)
         asrRegistration = 'registered'
-        void refreshAsrKey()
+        scheduleAsrRefresh()
       } catch (error) {
         asrRegistration = `another provider already answers as ${ASR_PROVIDER_ID}: ${error?.message ?? error}`
       }
@@ -356,12 +371,13 @@ export function install(rt) {
       // (baseURL/apiKeyEnv may move the effective endpoint), and on the provider
       // directory changing — each can change what the key means.
       const offs = [
-        ctx.on?.('credentials/reference-updated', () => void refreshAsrKey()),
-        ctx.on?.('settings/document-updated', () => void refreshAsrKey()),
-        ctx.on?.('llm/adapters-updated', () => void refreshAsrKey()),
+        ctx.on?.('credentials/reference-updated', scheduleAsrRefresh),
+        ctx.on?.('settings/document-updated', scheduleAsrRefresh),
+        ctx.on?.('llm/adapters-updated', scheduleAsrRefresh),
       ]
       return async () => {
         asrRegistration = 'pending'
+        cancelAsrRefresh()
         for (const off of offs) off?.()
         if (unregister !== undefined) await unregister()
       }
@@ -381,7 +397,7 @@ export function install(rt) {
   const TTS_VOICES = VOICES
   async function synthesize(body, signal) {
     const prefs = servicePrefs(rt)
-    if (prefs.tts !== 'deepseek') throw unavailable('DeepSeek text-to-speech is off. Turn it on in DS Bot settings.')
+    if (prefs.tts !== 'deepseek') throw unavailable('DeepSeek text-to-speech is off. Turn it on in MoMo bot settings.')
     const text = typeof body?.text === 'string' ? body.text : ''
     if (text.trim() === '') throw invalid('Give the text to read')
     const voice = body?.voice === undefined ? prefs.voice : String(body.voice)
@@ -567,7 +583,7 @@ export function install(rt) {
 
   async function ocrDocument(args, exec) {
     const prefs = servicePrefs(rt)
-    if (prefs.ocr !== true) throw unavailable('DeepSeek document recognition is off. Ask the user to turn it on in DS Bot settings.')
+    if (prefs.ocr !== true) throw unavailable('DeepSeek document recognition is off. Ask the user to turn it on in MoMo bot settings.')
     const purpose = args.purpose === undefined ? 'text_recognition' : String(args.purpose)
     if (!PURPOSES.includes(purpose)) throw invalid(`purpose must be ${PURPOSES.join(' or ')}`)
     // Snapshot privacy ownership before the long OCR network request, so deleting
@@ -610,7 +626,7 @@ export function install(rt) {
   // Agent scopes; unit tests that only install this module fall back to push/splice.
   const readDocument = defineTool({
     name: 'read_document',
-    description: 'Read the text of a document or scanned file — PDF, Word, PowerPoint, or an image of a page — with DeepSeek\'s document recognition (a paid call on your DeepSeek API key, enabled in DS Bot settings). Give exactly one of path or attachment_id. The text comes back page by page; a long result is also written to a file you can read.',
+    description: 'Read the text of a document or scanned file — PDF, Word, PowerPoint, or an image of a page — with DeepSeek\'s document recognition (a paid call on your DeepSeek API key, enabled in MoMo bot settings). Give exactly one of path or attachment_id. The text comes back page by page; a long result is also written to a file you can read.',
     parameters: {
       path: { type: 'string', description: 'Path of a file in your working folder; a relative path starts in that folder. For an uploaded file or image, use attachment_id' },
       attachment_id: { type: 'string', description: 'attachmentId of a file or image uploaded to this conversation; the only way to read an upload with this tool' },

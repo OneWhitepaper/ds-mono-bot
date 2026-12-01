@@ -14,7 +14,7 @@ const Tick = ({ on }) => h('span', { className: 'bt-model-tick', 'aria-hidden': 
 // gets the chosen path, or '' for that default. `team` is the menu for the team workspace
 // itself, which has no default. `adding` picks one more extra folder: it has no default
 // and no saved value.
-export function FolderMenu({ value, group = false, team = false, adding = false, actions, run, onPick, wide = false, disabled = false }) {
+export function FolderMenu({ value, group = false, team = false, adding = false, actions, run, onPick, wide = false, disabled = false, label, renderTrigger }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu()
   const [info, setInfo] = useState(null)
   const [view, setView] = useState('list')
@@ -81,17 +81,19 @@ export function FolderMenu({ value, group = false, team = false, adding = false,
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
     h('button', { type: 'button', className: 'bt-folder-use', onClick: () => choose(listing.path) }, t('Use this folder'))) : null
   const shownView = view === 'type' ? typeView : view === 'browse' && browseView ? browseView : listView
+  const trigger = {
+    ref: button, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': isOpen, onClick: toggle, disabled,
+    'aria-label': label ?? (adding ? t('Add an extra folder') : team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: value ?? fallback })),
+  }
   return h(Fragment, null,
-    h('button', {
-      ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': wide || undefined,
-      'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': adding ? t('Add an extra folder') : team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: value ?? fallback }),
-      title: value, onClick: toggle, disabled,
+    renderTrigger ? renderTrigger(trigger) : h('button', {
+      ...trigger, className: 'bt-model-trigger', 'data-wide': wide || undefined, title: value,
     },
     h('span', { className: 'bt-model-copy' },
       h('span', { className: 'bt-model-name' }, adding ? t('Add folder') : value ? folderName(value) : fallback),
       value ? h('span', { className: 'bt-model-provider' }, value) : null),
     h(Caret)),
-    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': adding ? t('Extra folders') : team ? t('Team workspace') : t('Working folder'), style: shownPlace, 'data-leaving': leaving || undefined },
+    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': label ?? (adding ? t('Extra folders') : team ? t('Team workspace') : t('Working folder')), style: shownPlace, 'data-leaving': leaving || undefined, inert: leaving || undefined },
       shownView,
       problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), document.body) : null)
 }

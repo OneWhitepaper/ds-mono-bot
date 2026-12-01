@@ -37,11 +37,17 @@ test('approval context reads full group messages through the ledger interface', 
   const room = { id: 'r', name: 'Ops', members: [], sessions: {}, log: [], seq: 0 }
   rt.state.rooms.r = room
   const text = 'Report context. '.repeat(200) + 'Send only to Alice.'
-  rt.logRoom(room, { who: 'User', text })
+  // The write path carries the original message's identity: the review binds
+  // the ledger line to its source event, never to lookalike text.
+  rt.logRoom(room, { who: 'User', text, messageId: 'm-1', eventSeq: 41, eventSession: rt.sessionOfRoom(room) })
   rt.resolveAgent = async id => ({ session: { id }, inbox: { nextStep: [], nextTurn: [] } })
-  rt.eventsBackwards = async function* () { yield { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } } }
+  rt.eventsBackwards = async function* () {
+    yield { type: 'user/message', seq: 41, data: { id: 'm-1', source: { kind: 'user' }, content: [{ type: 'text', text }] } }
+  }
   const context = await reviewContext(rt, { roomId: 'r' })
-  assert.deepEqual(context, [{ source: 'user', text }])
+  assert.deepEqual(context.filter(line => line.source !== 'snapshot'), [
+    { source: 'user', text, id: 'u41' },
+  ])
 })
 
 // Listeners run in registration order; the team tools are not in this list
@@ -52,8 +58,17 @@ test('apply registers listeners and effects in a fixed order', (t) => {
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
+    'on workspace/session-archived',
+    'on workspace/session-unarchiving',
+    'effect ds-bot: session lifecycle',
+    'effect ds-bot: coordination db',
     'effect ds-bot: ledger',
-    'effect ds-bot: coordination store',
+    'on session/event',
+    'on agent/pre-step',
+    'effect ds-bot: dsh adapter',
+    'on agent/pre-step (prepend)',
+    'on agent/assistant-stream',
+    'on session/event',
     'on agent/request-error (prepend)',
     'on llm/adapters-updated',
     'on credentials/reference-updated',
@@ -74,7 +89,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/assistant-stream',
     'on session/event',
     'effect ds-bot: lost hand-offs',
-    'on agent/pre-step',
+    'effect ds-bot: requests dedup cache',
+    'on session/event',
+    'effect ds-bot: conversation titles',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
@@ -98,6 +115,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: deepseek services',
     'effect ds-bot: chat index',
     'effect ds-bot: group rounds',
+    'on session/event',
     'effect ds-bot: group step lines',
     'on llm/stream',
     'on agent/created',
@@ -112,10 +130,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/execute',
     'on approval/request (prepend)',
     'effect ds-bot: extra folders section',
-    'prompt bot-extra-folders 642',
-    'on agent/inbox/discarded',
+    'prompt bot-extra-folders 10315',
+    'effect ds-bot: resume lifecycle',
     'on session/event',
-    'effect ds-bot: resume interrupted turns',
     'effect ds-bot: memory recovery',
     'effect ds-bot: memory section',
     'prompt bot-memory 10320',
@@ -124,6 +141,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: memory review',
     'effect ds-bot: memory tidy',
+    'on agent/pre-step',
     'effect ds-bot: Bot compaction',
     'on agent/created',
     'effect ds-bot: wake parts that wait for their run mode',
@@ -164,8 +182,17 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'effect ds-bot: learning',
     'on agent/disposed',
+    'on agent/created',
+    'on agent/disposed',
+    'on session/event',
+    'effect ds-bot: installed capabilities',
+    'on agent/created',
+    'on agent/disposed',
+    'effect ds-bot: capability install tools',
     'on tools/pre-execute',
     'on tools/execute',
+    'on agent/inbox/inserted',
+    'on agent/status',
     'on agent/created',
     'on agent/disposed',
     'on tools/change',
@@ -173,18 +200,23 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/pre-execute',
     'on tools/execute',
     'on session/event',
+    'on llm/stream',
     'effect ds-bot: computer use section',
     'prompt computer-use:ds-bot 0',
     'effect ds-bot: computer use',
+    'effect ds-bot: inbox',
+    'on llm/stream',
     'effect ds-bot: usage ledger',
     'on llm/stream',
+    'on session/event',
     'effect ds-bot: update check',
     'effect ds-bot: dsh update install',
     'on session-telemetry/record',
     'on session/event',
-    'effect ds-bot: telemetry',
-    'on session/event',
     'effect ds-bot: mobile room signals',
+    'on user-questions/request (prepend)',
+    'on session/event',
+    'effect ds-bot: session controls',
     'on agent/status',
     'on agent/disposed',
     'on session/event',
@@ -192,18 +224,52 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: live feed route',
     'route GET /api/bot/feed',
     'effect ds-bot: live feed',
+    'effect ds-bot: font route ds-bot-serif-latin.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-latin.woff2',
+    'effect ds-bot: font route ds-bot-serif-latin-italic.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-latin-italic.woff2',
+    'effect ds-bot: font route ds-bot-serif-sc-medium.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-sc-medium.woff2',
+    'effect ds-bot: font route ds-bot-serif-sc-bold.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-sc-bold.woff2',
     'effect ds-bot: session follow route',
     'route GET /api/bot/session',
     'effect ds-bot: session follows',
+    'effect ds-bot: background jobs',
+    'effect ds-bot: engine-settings passive session cache',
+    'on tools/execute',
     'on session/event',
     'effect ds-bot: im',
     'effect ds-bot: external API gateway',
     'effect ds-bot: phone link',
+    'on agent/inbox/discarded',
+    'on agent/disposed',
     'effect ds-bot: api route',
     'route POST /api/bot',
     'effect ds-bot: load state',
     'effect ds-bot: local agents',
   ])
+})
+
+test('the capability center channel allows inspection but blocks writes in a read-only team', async t => {
+  const { call, stop, rt } = start()
+  t.after(stop)
+  await rt.load()
+  rt.readOnly = () => 'The team is open elsewhere.'
+  const seen = []
+  rt.capabilityCenterEndpoint = async (action, body, signal, meta) => {
+    seen.push({ action, body, signal, meta })
+    return { action }
+  }
+  assert.deepEqual(await call('capability-center-list', {}), { ok: true, value: { action: 'list' } })
+  assert.deepEqual(await call('capability-center-read', { id: 'capability:test' }), { ok: true, value: { action: 'read' } })
+  assert.deepEqual(seen.map(item => item.action), ['list', 'read'])
+  assert.equal(seen[0].meta.remote, false)
+  for (const action of ['save', 'toggle', 'delete', 'probe', 'restart']) {
+    const result = await call(`capability-center-mcp-${action}`, { id: 'native-mcp:test' })
+    assert.equal(result.error.code, 'bot/read-only')
+  }
+  assert.equal(seen.length, 2)
 })
 
 test('the client channel answers from the saved state', async (t) => {
@@ -221,12 +287,12 @@ test('the client channel answers from the saved state', async (t) => {
     questions: {},
   })
   t.after(stop)
-  // A team saved before the whale was stored gets it on its first Main Bot when loaded.
+  // A team without a stored setup look gets the MoMo cat on its first Main Bot when loaded.
   // A team saved with labs keeps the model each Bot last ran on and loses the lab.
   const loaded = (await call('state')).value
   const [chief, writer] = ['m1', 'b2'].map(id => loaded.bots.find(bot => bot.id === id))
   assert.deepEqual(loaded.mainBotIds, ['m1'])
-  assert.deepEqual([chief.model, chief.color, chief.avatar?.shape], ['ollama/deepseek-v4.1-flash', 'deepseek', 'whale'])
+  assert.deepEqual([chief.model, chief.color, chief.avatar?.shape], ['ollama/deepseek-v4.1-flash', 'violet', 'momo-cat'])
   assert.deepEqual([writer.role, writer.model, writer.color, writer.avatar, writer.instructions], ['写作', undefined, undefined, undefined, 'Kimi-style long reads'])
   const saved = (await call('state')).value.bots
   assert.equal(saved.some(bot => 'lab' in bot), false)
@@ -352,7 +418,7 @@ test('a custom agent keeps the local agents adapter live after install', async (
 })
 
 // Local-agent routes have their own prefix (#1059): a Bot on DSH's own OpenCode
-// provider stays there, and DS Bot never registers a name another provider has.
+// provider stays there, and MoMo bot never registers a name another provider has.
 test('a Bot on DSH\'s opencode provider is not taken for a local agent', async (t) => {
   const bot = { id: 'b1', name: 'Zen', model: 'opencode/glm-5', appliedModel: 'opencode/glm-5' }
   const { ctx, stop, rt } = start({ version: 1, bots: { b1: bot }, localAgents: { custom: [], sessions: {} } })
@@ -361,7 +427,7 @@ test('a Bot on DSH\'s opencode provider is not taken for a local agent', async (
   assert.equal(rt.state.bots.b1.model, 'opencode/glm-5')
   assert.equal(rt.isLocalAgentRef('opencode/glm-5'), false)
   const routes = (ctx.adapters ?? []).flatMap(entry => entry.routes)
-  assert.ok(!routes.includes('opencode'), 'DS Bot does not register the name DSH\'s provider uses')
+  assert.ok(!routes.includes('opencode'), 'MoMo bot does not register the name DSH\'s provider uses')
 })
 
 test('a Bot saved on an old local-agent route moves to the prefixed one', async (t) => {

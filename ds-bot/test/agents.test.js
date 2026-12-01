@@ -104,12 +104,12 @@ const TEAM = {
   questions: {},
 }
 
-test('add-agent creates one record with a first Session in the DS Bot workspace', async (t) => {
+test('add-agent creates one record with a first Session in the MoMo bot workspace', async (t) => {
   const { call, stop, created } = start(TEAM)
   t.after(stop)
   await call('state', {})
   const agent = (await call('add-agent')).value
-  assert.equal(agent.name, 'DSH Agent')
+  assert.equal(agent.name, 'MoMo agent')
   assert.equal(agent.sessions.length, 1)
   const view = (await call('state', {})).value
   assert.deepEqual(view.agents.map(entry => entry.id), [agent.id])
@@ -118,7 +118,18 @@ test('add-agent creates one record with a first Session in the DS Bot workspace'
   assert.equal(created.at(-1).workspaceId, workspaceId)
 })
 
-test('agent-chat pages the newest Session of the DSH Agent and refuses an unknown one', async (t) => {
+for (const [savedName, publicName] of [['DSH Agent', 'MoMo agent'], ['Research desk', 'Research desk']]) {
+  test(`agent state projects ${savedName} as ${publicName} without changing the saved record`, async (t) => {
+    const agent = { id: 'a1', name: savedName, sessions: ['s1'], createdAt: 5 }
+    const { call, stop, home } = start({ ...TEAM, agents: { [agent.id]: agent } })
+    t.after(stop)
+    const view = (await call('state', {})).value
+    assert.deepEqual(view.agents, [{ ...agent, name: publicName }])
+    assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents[agent.id], agent)
+  })
+}
+
+test('agent-chat pages the newest Session of MoMo agent and refuses an unknown one', async (t) => {
   const { call, stop, ctx } = start(TEAM)
   t.after(stop)
   const pages = []
@@ -158,14 +169,14 @@ test('a running DSH Agent shows in the work view, and stop-agent cancels its tur
   assert.deepEqual(rt.agentWorkView(), {})
 })
 
-test('a team holds at most one DSH Agent', async (t) => {
+test('a team holds at most one MoMo agent', async (t) => {
   const { call, stop } = start(TEAM)
   t.after(stop)
   await call('state', {})
   assert.equal((await call('add-agent')).ok, true)
   const again = await call('add-agent')
   assert.equal(again.ok, false)
-  assert.equal(again.error.message, 'The team already has a DSH Agent')
+  assert.equal(again.error.message, 'The team already has a MoMo agent')
 })
 
 test('agent-session appends Sessions; agent-archive removes one and archives it', async (t) => {
@@ -425,7 +436,7 @@ test('agent-adopt takes an unowned Session and refuses team-owned ones', async (
   assert.equal((await call('agent-adopt', { agentId: agent.id, sessionId: 'fresh' })).ok, true)
   // A Bot's Session and an unknown Agent are refused.
   assert.equal((await call('agent-adopt', { agentId: agent.id, sessionId: 'm1' })).ok, false)
-  assert.equal((await call('agent-adopt', { agentId: 'none', sessionId: 'fresh2' })).error.message, 'Unknown DSH Agent')
+  assert.equal((await call('agent-adopt', { agentId: 'none', sessionId: 'fresh2' })).error.message, 'Unknown MoMo agent')
 })
 
 test('a Bot Session gets the team tools in its own scope; a DSH Agent Session gets none', async (t) => {
@@ -450,10 +461,9 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   // (keeping create_group), delete_group, group_relay, and catalog pack tools.
   const prunedForGrouplessMain = new Set(['read_browser', 'read_document', 'group_relay', 'delete_group', ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS])
   assert.deepEqual(scoped.filter(entry => entry.sessionId === 'm1').map(entry => entry.name).sort(),
-    [...TEAM_TOOLS].filter(name => !prunedForGrouplessMain.has(name)).sort())
+    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), 'capability_install', 'capability_install_status'].sort())
   assert.equal(restricted.length, 0)
-  // An Agent Session is a plain dsh conversation: nothing is scoped onto it and
-  // nothing is masked, because the team tools never reach the global layer.
+  // Ordinary Agent sessions get the common installer, while team tools remain Bot-only.
   const agent = (await call('add-agent')).value
   createdAgents({
     agent: {
@@ -469,5 +479,5 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   })
   await flush()
   assert.equal(restricted.length, 0)
-  assert.equal(scoped.some(entry => entry.sessionId === agent.sessions[0]), false)
+  assert.deepEqual(scoped.filter(entry => entry.sessionId === agent.sessions[0]).map(entry => entry.name).sort(), ['capability_install', 'capability_install_status'])
 })

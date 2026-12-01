@@ -1,18 +1,17 @@
 // Writes the generated blocks of the start page in src/start from the plugin's client modules
 // in ../ds-bot (read only, as scripts/icon.mjs does):
-// - start.html, between <!-- whale --> markers: the Main Bot's whale from characterMarkup('whale',
-//   'deepseek'), cut at the tail stock into two copies so the tail can move on its own. The mask
-//   is st-eyes, the clips st-tail-cut and st-torso-cut; the fill stays var(--bt-ink-deepseek).
-// - start.css, between /* tokens */ markers: the DeepSeek theme's light and dark colors.
+// - start.css, between /* tokens */ markers: the desktop MoMo theme's light and dark colors.
 // - start.css, between /* springs */ markers: motion.js's springs as linear() curves.
-// - ../page-card.css, between the same two markers: the same colors and springs, scoped to the
-//   card that the team window shows in place of a message box, so that the page's own are kept.
+// - ../page-card.css, between the same two markers: fallback colors for pages without a team
+//   theme, and springs for every card. The team window's cards inherit its saved appearance.
+// - start.html and local WebP layers: the same complete cat used in the desktop interface.
 // Usage: node scripts/start-assets.mjs [--check]   (--check exits 1 when a block is stale and
 // writes nothing)
-import { readFileSync, writeFileSync } from 'node:fs'
-import { CHARACTERS, characterMarkup, MASK_ID } from '../../ds-bot/src/client/characters.js'
-import { INKS } from '../../ds-bot/src/client/inks.js'
-import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { themeCss } from '../../ds-bot/src/client/themes.js'
+import { MOMO_CAT } from '../../ds-bot/src/client/momo-cat.js'
+import { MOMO_CAT_ART } from '../../ds-bot/src/client/momo-cat-art.js'
+import { MOMO_DESKTOP_THEME, MOMO_SECONDARY_INK } from '../src/desktop-theme.mjs'
 
 const client = new URL('../../ds-bot/src/client/', import.meta.url)
 const page = new URL('../src/start/', import.meta.url)
@@ -23,60 +22,32 @@ const BASE_TOKENS = ['--bt-green', '--bt-danger']
 const SPRINGS = ['shape', 'tap', 'pop', 'stretch', 'list']
 // The layer of the team window's card (preload.cjs).
 const CARD_SCOPE = '.dsb-card-layer'
+const CARD_FALLBACK_SCOPE = `body:not([data-bt-theme]) ${CARD_SCOPE}`
+const catImages = [
+  ['momo-cat-body.webp', MOMO_CAT_ART.body],
+  ['momo-cat-tail.webp', MOMO_CAT_ART.tail.image],
+  ...MOMO_CAT_ART.eyes.map((eye, index) => [`momo-cat-eye-${index}.webp`, eye.image]),
+]
 
-// Wraps the one self-closing element that starts with `start` in <g id>.
-function wrap(markup, id, start) {
-  const at = markup.indexOf(start)
-  if (at < 0 || markup.indexOf(start, at + 1) >= 0) throw new Error(`${id}: expected exactly one match`)
-  const stop = markup.indexOf('/>', at) + 2
-  return `${markup.slice(0, at)}<g id="${id}">${markup.slice(at, stop)}</g>${markup.slice(stop)}`
-}
-function group(markup, start) {
-  const at = markup.indexOf(start)
-  const tags = /<g[\s>]|<\/g>/gu
-  tags.lastIndex = at
-  let depth = 0
-  for (let match = tags.exec(markup); match !== null; match = tags.exec(markup)) {
-    depth += match[0] === '</g>' ? -1 : 1
-    if (depth === 0) return markup.slice(at, match.index + 4)
-  }
-  throw new Error('unclosed group')
+function mascot() {
+  let artwork = MOMO_CAT.artwork.replaceAll('%MASK%', 'momo-start-')
+  for (const [name, source] of catImages) artwork = artwork.replaceAll(source, name)
+  return [
+    '<!-- Generated from the shared MoMo cat by scripts/start-assets.mjs; do not edit. -->',
+    `<svg class="momo-start-cat" viewBox="0 0 100 100" width="112" height="112" aria-hidden="true">${artwork}</svg>`,
+  ]
 }
 
-function rig() {
-  const whale = CHARACTERS.whale
-  const raw = characterMarkup('whale', 'deepseek').replaceAll(MASK_ID, 'st-eyes')
-  if (!raw.includes('fill="var(--bt-ink-deepseek)"')) throw new Error('the whale no longer fills with var(--bt-ink-deepseek)')
-  const mask = raw.slice(raw.indexOf('<mask'), raw.indexOf('</mask>') + 7)
-    .replace('<g class="bt-gaze">', '<g id="gaze" class="bt-gaze">')
-    .replace('<g class="bt-eyes" fill="#000">', '<g id="eye-pair" class="bt-eyes" fill="#000">')
-  // The start whale keeps the highlight layer and the stronger shade it was designed
-  // with; the runtime characters draw the body without them.
-  let layers = `<g fill-rule="evenodd"><path d="${whale.body}" fill="var(--bt-ink-deepseek)"/>`
-    + (whale.paints ?? []).map(([d, fill, opacity]) => `<path d="${d}" fill="${fill}" fill-opacity="${opacity}"/>`).join('')
-    + `<path d="${whale.shade}" fill="#000" fill-opacity=".14"/>`
-    + `<path d="${whale.light}" fill="#fff" fill-opacity=".16"/></g>`
-  layers = wrap(layers, 'w-body', `<path d="${whale.body}"`)
-  layers = wrap(layers, 'w-belly', `<path d="${whale.paints[0][0]}"`)
-  layers = wrap(layers, 'w-shade', `<path d="${whale.shade}"`)
-  layers = wrap(layers, 'w-light', `<path d="${whale.light}"`)
-  layers = layers.replace('<g fill-rule="evenodd">', '<g id="whale-layers" fill-rule="evenodd">')
-  // The cut runs from the notch behind the upper fluke down through the bottom contour at the
-  // pivot (27.9, 61.1), where the tail turns. The tail copy reaches 4 units past the cut under
-  // the torso, so tipping the flukes opens no gap; at rest the two copies draw the plain whale.
-  const top = [32.45, 52.05]
-  const bottom = [23.35, 70.15]
-  const pivot = [27.9, 61.1]
-  const length = Math.hypot(bottom[0] - top[0], bottom[1] - top[1])
-  const normal = [-(bottom[1] - top[1]) / length, (bottom[0] - top[0]) / length]
-  const notch = [top[0] - normal[0] * 4, top[1] - normal[1] * 4].map(n => n.toFixed(2))
-  const tailCut = `M-100 -100H${top[0]}V${top[1]}L${notch[0]} ${notch[1]}L${pivot[0]} ${pivot[1]}L${bottom[0]} ${bottom[1]}L${bottom[0]} 200H-100Z`
-  const torsoCut = `M${top[0]} -100H200V200H-100V${bottom[1]}H${bottom[0]}L${top[0]} ${top[1]}Z`
-  return `<svg class="whale-svg" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><defs>${mask}`
-    + `<clipPath id="st-tail-cut" clipPathUnits="userSpaceOnUse"><path d="${tailCut}"/></clipPath>`
-    + `<clipPath id="st-torso-cut" clipPathUnits="userSpaceOnUse"><path d="${torsoCut}"/></clipPath>${layers}</defs>`
-    + '<g class="bt-b"><g mask="url(#st-eyes)"><g id="tail"><use href="#whale-layers" clip-path="url(#st-tail-cut)"/></g>'
-    + '<g id="torso"><use href="#whale-layers" clip-path="url(#st-torso-cut)"/></g></g></g></svg>'
+function mascotMotion() {
+  const css = readFileSync(new URL('styles.js', client), 'utf8')
+  return [
+    '/* Generated from ds-bot/src/client/styles.js by scripts/start-assets.mjs; do not edit. */',
+    ...['bt-tail-sway', 'bt-blink-idle'].map(name => {
+      const line = css.split(/\r?\n/u).find(value => value.startsWith(`@keyframes ${name}{`))
+      if (!line) throw new Error(`styles.js no longer defines ${name}`)
+      return line
+    }),
+  ]
 }
 
 const rules = css => [...css.matchAll(/\{([^}]*)\}/gu)].map(([, body]) => new Map(body.split(';').filter(Boolean).map(item => item.split(/:(.*)/su).slice(0, 2))))
@@ -94,26 +65,31 @@ function pick(vars, names, from) {
 }
 
 function tokens(scope = ':root') {
-  const [light, dark] = rules(themeCss(allThemes().deepseek))
+  const [light, dark] = rules(themeCss(MOMO_DESKTOP_THEME))
+  for (const mode of [light, dark]) mode.set('--bt-ink-2', MOMO_SECONDARY_INK)
   const base = readFileSync(new URL('styles.js', client), 'utf8').match(/^body\{(--bt-[^}]*)\}$/mu)
   if (!base) throw new Error('styles.js: the base body rule was not found')
-  const [ink, inkDark] = INKS.deepseek
+  const { light: { accent: ink }, dark: { accent: inkDark } } = MOMO_DESKTOP_THEME
   return [
-    '/* Generated from the DeepSeek theme in ds-bot/src/client/themes.js, inks.js and styles.js by scripts/start-assets.mjs; do not edit. */',
+    '/* Generated from src/desktop-theme.mjs and the plugin theme helpers by scripts/start-assets.mjs; do not edit. */',
     `${scope}{color-scheme:light dark;${pick(light, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${ink};${pick(rules(`{${base[1]}}`)[0], BASE_TOKENS, 'styles.js')}}`,
     `@media (prefers-color-scheme:dark){${scope}{${pick(dark, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${inkDark}}}`,
   ]
 }
 
 // motion.js imports React for its hooks; its springs are plain arithmetic, so the module runs
-// here with the React names stubbed out.
+// here with the React names stubbed out and its own modules imported from their files.
 async function motion() {
   const source = readFileSync(new URL('motion.js', client), 'utf8')
   const imports = source.match(/^import .*$/gmu) ?? []
-  const react = imports.length === 1 ? imports[0].match(/^import \{([^}]*)\} from 'react'\r?$/u) : null
-  if (!react) throw new Error('motion.js: expected its only import to be from react')
-  const stub = `const {${react[1].replaceAll(' as ', ': ')}} = {}`
-  return import(`data:text/javascript,${encodeURIComponent(source.replace(imports[0], stub))}`)
+  const react = imports.map(line => line.match(/^import \{([^}]*)\} from 'react'\r?$/u)).filter(Boolean)
+  const others = imports.filter(line => !/from 'react'\r?$/u.test(line))
+  if (react.length !== 1 || !others.every(line => / from '\.\/[\w-]+\.js'\r?$/u.test(line))) {
+    throw new Error('motion.js: expected one import from react and the rest from ./ modules')
+  }
+  let code = source.replace(react[0][0], `const {${react[0][1].replaceAll(' as ', ': ')}} = {}`)
+  for (const line of others) code = code.replace(line, line.replace(/'\.\/([\w-]+\.js)'/u, (_, file) => `'${new URL(file, client).href}'`))
+  return import(`data:text/javascript,${encodeURIComponent(code)}`)
 }
 
 async function springs(scope = ':root') {
@@ -142,9 +118,9 @@ function between(text, open, close, block) {
 }
 
 const files = {
-  'start.html': html => between(html, '<!-- whale -->', '<!-- /whale -->', rig()),
-  'start.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens()), '/* springs */', '/* /springs */', await springs()),
-  '../page-card.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens(CARD_SCOPE)), '/* springs */', '/* /springs */', await springs(CARD_SCOPE)),
+  'start.html': async html => between(html, '<!-- mascot -->', '<!-- /mascot -->', mascot()),
+  'start.css': async css => between(between(between(css, '/* tokens */', '/* /tokens */', tokens()), '/* springs */', '/* /springs */', await springs()), '/* mascot motion */', '/* /mascot motion */', mascotMotion()),
+  '../page-card.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens(CARD_FALLBACK_SCOPE)), '/* springs */', '/* /springs */', await springs(CARD_SCOPE)),
 }
 const check = process.argv.includes('--check')
 const stale = []
@@ -155,6 +131,15 @@ for (const [name, generate] of Object.entries(files)) {
   if (next === text) continue
   stale.push(name)
   if (!check) writeFileSync(file, next)
+}
+for (const [name, source] of catImages) {
+  const file = new URL(name, page)
+  const encoded = /^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/u.exec(source)
+  if (!encoded) throw new Error(`MoMo cat layer ${name} is not a WebP image`)
+  const image = Buffer.from(encoded[1], 'base64')
+  if (existsSync(file) && image.equals(readFileSync(file))) continue
+  stale.push(name)
+  if (!check) writeFileSync(file, image)
 }
 if (check && stale.length) {
   console.error(`start page: stale generated blocks in ${stale.join(', ')}; run node scripts/start-assets.mjs`)

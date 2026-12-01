@@ -1,4 +1,4 @@
-// Every DS Bot stylesheet goes through installStyles (styles.js), so the corner and text
+// Every MoMo bot stylesheet goes through installStyles (styles.js), so the corner and text
 // sizes written there in px follow the appearance without each module knowing about it:
 // `--bt-r` scales corners and `--bt-fs` scales text. Unset, both are 1 and nothing moves.
 // Circles (50%) and pills (999px) keep their shape. Running it twice changes nothing.

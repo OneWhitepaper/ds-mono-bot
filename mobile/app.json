@@ -1,24 +1,29 @@
 {
   "expo": {
-    "name": "DS Bot",
-    "slug": "dsbot",
+    "name": "MoMo bot",
+    "slug": "momobot",
     "web": {
       "bundler": "metro",
       "output": "single",
-      "name": "DS Bot",
-      "shortName": "DS Bot",
+      "name": "MoMo bot",
+      "shortName": "MoMo bot",
       "themeColor": "#fcfcfc",
       "favicon": "./assets/icon.png"
     },
-    "experiments": { "baseUrl": "/web" },
+    "experiments": {
+      "baseUrl": "/web"
+    },
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "io.github.fei2411.dsbot",
+      "bundleIdentifier": "io.github.onewhitepaper.momobot",
       "infoPlist": {
-        "CFBundleLocalizations": ["en", "zh-Hans"],
+        "CFBundleLocalizations": [
+          "en",
+          "zh-Hans"
+        ],
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -30,18 +35,18 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "io.github.fei2411.dsbot",
+      "package": "io.github.onewhitepaper.momobot",
       "permissions": [
         "android.permission.POST_NOTIFICATIONS"
       ]
     },
-    "scheme": "dsbot",
+    "scheme": "momobot",
     "plugins": [
       "expo-secure-store",
       [
         "expo-camera",
         {
-          "cameraPermission": "DS Bot uses the camera to scan the pairing code that your computer shows.",
+          "cameraPermission": "MoMo bot uses the camera to scan the pairing code that your computer shows.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
@@ -54,7 +59,7 @@
           "android": {
             "compileSdkVersion": 36,
             "targetSdkVersion": 36,
-            "extraProguardRules": "-keep class com.google.mlkit.** { *; }\n-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }\n-keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }\n-keep class com.google.android.odml.** { *; }\n-keep class io.github.fei2411.dsbot.system.** { *; }"
+            "extraProguardRules": "-keep class com.google.mlkit.** { *; }\n-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }\n-keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }\n-keep class com.google.android.odml.** { *; }\n-keep class io.github.onewhitepaper.momobot.system.** { *; }"
           }
         }
       ]

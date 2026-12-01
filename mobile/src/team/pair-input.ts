@@ -1,5 +1,15 @@
 import { parsePairingUri } from '../../../link/src/index.ts'
 
+export function isPairingDeepLink(input: string | null | undefined): boolean {
+  if (typeof input !== 'string') return false
+  try {
+    const url = new URL(input)
+    return ['momobot:', 'dsbot:'].includes(url.protocol) && url.host === 'pair'
+  } catch {
+    return false
+  }
+}
+
 export function parsePairingInput(input: string) {
   try {
     const text = input.trim()
@@ -7,7 +17,7 @@ export function parsePairingInput(input: string) {
     const browserLink = (url.protocol === 'https:' || url.protocol === 'http:') && url.hash.startsWith('#pair=')
     return parsePairingUri(browserLink ? decodeURIComponent(url.hash.slice('#pair='.length)) : text)
   } catch {
-    throw new Error('This is not a DS Bot pairing code.')
+    throw new Error('This is not a MoMo bot pairing code.')
   }
 }
 

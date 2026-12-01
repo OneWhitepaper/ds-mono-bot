@@ -1,6 +1,6 @@
-# DS Bot Plugin & Extension Development Reference
+# MoMo bot Plugin & Extension Development Reference
 
-Machine-oriented engineering reference for extending **DS Bot** across all supported layers: live Bot-authored capabilities, team-wide connectors, custom local agent CLIs, standalone DeepSeek Harness (DSH) plugins, and core `ds-bot` secondary development.
+Machine-oriented engineering reference for extending **MoMo bot** across all supported layers: live Bot-authored capabilities, team-wide connectors, custom local agent CLIs, standalone DeepSeek Harness (DSH) plugins, and core `ds-bot` secondary development.
 
 - **Bundled runtime skill:** [`ds-bot/src/host/skills/ds-bot-plugin-dev/SKILL.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/SKILL.md) with progressive-disclosure references:
   - [`capabilities-and-mcp.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/references/capabilities-and-mcp.md)
@@ -22,7 +22,7 @@ Choose the narrowest layer whose scope, lifecycle, and approval model satisfy th
 | **2. Team Connectors** | Built-in catalog & `connector-add` (`connectors/`) | Team-wide upstream; per-Bot `offFor` mask | Live hot-reconcile via loopback gateway | User signs in / saves secret (`request_connector` or Settings); optional `readOnly` gate | `state.connectors` in `state.json`; credentials in `secrets.json` | OAuth 2.0 / API-key SaaS MCPs (GitHub, Mail, Slack, Notion, custom HTTP/stdio) shared across Bots |
 | **3. Standalone DSH Plugins** | Cordis plugin in `profiles/<profile>` (`plugin.js`) | Host / DSH profile wide | Requires DSH restart / profile reload | Explicit profile package install (`dsh plugin --profile <p> add ...`) or bundle claim | `<DSH_HOME>/profiles/<profile>/` (`package.json`, `node_modules`) | Cross-cutting DSH services (`web`, `skills`, browser tools, UI views) usable alongside or outside `ds-bot` |
 | **4. Custom Local Agent CLIs** | `local-acp-<id>` (`local-agents/`) | Any Bot routed to that CLI | Immediate via `local-agent-add`; active next turn | User-configured executable; `cleanEnv` strips host env; `approve_agent_action` gates host actions | `state.localAgents.custom` in `state.json` | Delegating a Bot's turns to an external ACP CLI binary while keeping `rt.teamTools` |
-| **5. Core `ds-bot` Modules** | Checkout edits (`ds-bot/index.js`, `src/host/`, `src/client/`) | Entire DS Bot runtime & UI | Requires `npm run build` (client) & restart | `install.test.js`, `style-debt.test.js`, `lint`, smoke bench, `scan.mjs` | Git checkout (`ds-bot/`) | New `/api/bot` endpoints, SSE feed events, IM adapters, core team tools, or built-in UI |
+| **5. Core `ds-bot` Modules** | Checkout edits (`ds-bot/index.js`, `src/host/`, `src/client/`) | Entire MoMo bot runtime & UI | Requires `npm run build` (client) & restart | `install.test.js`, `style-debt.test.js`, `lint`, smoke bench, `scan.mjs` | Git checkout (`ds-bot/`) | New `/api/bot` endpoints, SSE feed events, IM adapters, core team tools, or built-in UI |
 
 Hard rule: **never patch DeepSeek Harness (`@deepseek-ai/dsh*`)**. Build strictly on documented DSH plugin APIs, Cordis services, and `@deepseek-ai/dsh/profile-boot`.
 
@@ -140,7 +140,7 @@ Implemented in [`connectors/index.js`](../ds-bot/src/host/connectors/index.js), 
 
 | Auth Step / Gate | Mechanism & Fallback Chain | Failure / Enforcement Code |
 | :--- | :--- | :--- |
-| **OAuth client resolution** | Catalog client -> stored client -> CIMD (`CIMD_CLIENT_ID = 'https://dsbot.app/oauth/client.json'`, requires port `38517`) -> DCR (`registration_endpoint`) | Falls back to `'needs-client'` (manual client entry via `connector-client`) |
+| **OAuth client resolution** | Catalog client -> stored client -> CIMD (only with an explicitly configured `DS_BOT_OAUTH_CLIENT_METADATA_URL`, requires port `38517`) -> DCR (`registration_endpoint`) | Falls back to `'needs-client'` (manual client entry via `connector-client`) |
 | **Upstream `401` handling** | Gateway refreshes OAuth token once and replays request | `invalid_grant` transitions state to `'needs-sign-in'` and returns JSON-RPC `-32001` |
 | **`readOnly: true` gate** | Gateway caches `annotations.readOnlyHint === true` from `tools/list`; strips write tools from listings | Direct `tools/call` (including JSON-RPC batches) on non-readonly tools fails with `-32600` |
 | **Per-Bot `offFor` mask** | `tools.restrict` hides `mcp__<id>__*` (or `mail_*`), reapplied on `tools/change` (`reapplyToolMasks`) | Excluded Bots neither see nor execute masked connector tools |
@@ -168,14 +168,14 @@ Machine and contributor workflows that develop or maintain standalone DSH plugin
     - `dsh_docs`: supports `action: 'search'` (queries `llms.txt` with parameters `query`, `language: 'zh' | 'en' | 'all'`, and `limit`) and `action: 'fetch'` (retrieves document content by `id` using `offset` and `revision` for paging through long texts).
     - `dsh_plugins`: supports `action: 'search'` across the DSH catalog or npm registry, `action: 'fetch_npm'` to resolve and lock an exact npm semver version, and `action: 'fetch_github'` (using the local `gh` CLI or GitHub API) to inspect repository metadata and pin an exact commit hash for `github:owner/repo#commit` package identifiers.
     - **Read-only boundary:** Both tools are strictly read-only. Package installation, updating, or uninstallation remains restricted to `@deepseek-ai/dsh-plugin-manager` or explicit CLI invocation (`dsh plugin --profile <profile> add ...`), gated by user consent.
-  - **Preset scoping & fallback chain:** DS Bot Bot sessions are initialized with `{ agentPreset: 'standard' }` by `ds-bot/src/host/roster.js`. The built-in Creator reminder in `dsh-dev-index` activates only under the `'cordis'` Creator preset (`CREATOR_PRESET_ID`). When `dsh_docs` is present in the profile, its tools register on `ctx.tools`. In stock DS Bot Desktop App environments or profiles without `dsh_docs`, callers must fall back to standard `web_fetch`:
+  - **Preset scoping & fallback chain:** MoMo bot Bot sessions are initialized with `{ agentPreset: 'standard' }` by `ds-bot/src/host/roster.js`. The built-in Creator reminder in `dsh-dev-index` activates only under the `'cordis'` Creator preset (`CREATOR_PRESET_ID`). When `dsh_docs` is present in the profile, its tools register on `ctx.tools`. In stock MoMo bot Desktop App environments or profiles without `dsh_docs`, callers must fall back to standard `web_fetch`:
     1. Fetch `https://deepseek-harness.github.io/deepseek-harness/llms.txt` to find matching document identifiers.
     2. Fetch the corresponding raw Markdown at `https://deepseek-harness.github.io/deepseek-harness/<id>.md`.
 
 - **Runtime Contract Inspection (`cordis_inspect_*`):**
   - **Schema inspection tools:** The `@deepseek-ai/dsh-tool-cordis` package registers read-only inspection tools `cordis_inspect_list` and `cordis_inspect_query` (`platform: 'host' | 'client'`, `provider`, `method`, `input`). These tools inspect live runtime definitions and schemas for Cordis `Service`, `Event`, `Slot`, `Tool`, and `Config`.
   - **Creator preset skills:** In DSH, these inspection tools are paired with specialized Creator preset (`'cordis'`) skills from `@deepseek-ai/dsh-agent-preset/skills`: `cordis-plugin-development`, `cordis-composition-reference`, `editing-cordis-compositions`, and `agent-experience`.
-  - **Session scope caveat:** These tools are not mounted by default within DS Bot's `'standard'` preset unless invoked from a Creator session or explicitly attached to the profile. Furthermore, inspect query methods return schema structures only and are never callable business Services.
+  - **Session scope caveat:** These tools are not mounted by default within MoMo bot's `'standard'` preset unless invoked from a Creator session or explicitly attached to the profile. Furthermore, inspect query methods return schema structures only and are never callable business Services.
   - **Type verification:** Always verify observed runtime contracts against the local TypeScript declarations (`.d.ts` files under `dev/harness/` or the profile's `node_modules/@deepseek-ai/`).
 
 - **Version Alignment & `dsh-v*` Git Tags:**
@@ -246,9 +246,36 @@ ctx.inject?.({ skills: null }, (sub) => {
 | Deployment Mode | How Standalone Plugins Are Installed / Preserved | Verification Command |
 | :--- | :--- | :--- |
 | **DSH Desktop / Web** | `dsh plugin --profile <profile> add <pkg-or-dir>` | `npx ds-bot doctor` |
-| **Desktop App (`app/src/profile.mjs`)** | Profile `PROFILE = 'ds-bot'`; `claimBundles(dir)` writes core `BUNDLES` first and keeps user-installed bundles afterward across restarts | `npx ds-bot doctor` |
+| **Desktop App (`app/src/profile.mjs`)** | Profile `PROFILE = 'ds-bot'`; `claimBundles(dir)` writes core `BUNDLES` (`@deepseek-ai/dsh-base`, `dsbot-engine`, `@deepseek-ai/dsh-experimental-voice-input-bundle`, `ds-bot`) first and keeps user-installed bundles afterward across restarts | `npx ds-bot doctor` |
 | **Windows source (`start.ps1`)** | Hashes package files via `.source-launcher.sha256` and refreshes links via `app/` `install-links` | `npx ds-bot doctor` |
 | **Docker** | `/data/profiles/web` is seeded from `/opt/dsh-template` on first boot only; install extras inside the container with `dsh plugin --profile web add ...` | `npx ds-bot doctor` (`--fix`) |
+
+### 4.5 Desktop App UI & Theme Plugins (`<DSH_HOME>/ui-plugins/` & `dsBot.ui`)
+
+In the standalone Desktop App (`dsbot-engine` + `app/ui/`), DSH Web frontend bundles (`@deepseek-ai/dsh-web-app`, `dsh.client`) are not mounted:
+
+- **Host-side DSH plugins and custom `cordis.patch.yml` entries** still run in the engine and appear under **Settings → Plugins → Engine plugins** (bundles under **Installed plugins**, standalone patch entries under **Custom profile plugins**). Bundles that only ship `dsh.client` UI are explicitly labeled **DSH Web UI only**; bundles skipped due to a DSH version mismatch show their incompatibility details and a confirmation-gated **Allow for this version** exemption control.
+- **Desktop themes and UI plugins** load from two authenticated, root-confined sources served by `dsbot-engine` at `/api/ui-plugins/manifest` and `/api/ui-plugins/files/<id>/<path>`:
+  1. **Drop-in folder:** `<DSH_HOME>/ui-plugins/<name>/manifest.json` (or `package.json`), opened via **Settings → Plugins → Engine plugins → Window plugins → Open folder** and hot-reloaded via **Reload**.
+  2. **Enabled profile bundle:** add `"dsBot": { "ui": "./ui/index.js" }` or `"dsBot": { "ui": { "entry": "./ui/index.js", "theme": "./theme.json", "pages": ["chat"] } }` to the bundle's `package.json`.
+- **Theme-only manifest (`<DSH_HOME>/ui-plugins/my-skin/manifest.json`):**
+
+```json
+{
+  "id": "my-skin",
+  "name": "My Skin",
+  "theme": {
+    "id": "my-skin",
+    "label": "My Skin",
+    "light": { "bg": "#fcfcfc", "sidebar": "#f4f6fa", "bubble": "#edf0f7", "card": "#ffffff", "text": "#141414", "user": "#1e3a8a", "userText": "#ffffff", "accent": "#4d6bfe" },
+    "dark": { "bg": "#12151f", "sidebar": "#181c28", "bubble": "#212738", "card": "#1b2030", "text": "#eef2fb", "user": "#3b6fd8", "userText": "#ffffff", "accent": "#6699ff" },
+    "css": ".bt-bubble { letter-spacing: 0.01em; }"
+  }
+}
+```
+
+- **ESM UI plugin (`entry: "./index.js"`):** exports `apply(ctx)` (or `default(ctx)`). `ctx` provides `ctx.slot(spec, Component)` (compatible slots: `tool.call.toolview`, `conversation.chat.node`, `sidebar.right.pane.tab`, `settings.section`, `settings.general.item`, `shell.overlay`), `ctx.theme(id, themeDef)`, `ctx.shape(id, shapeDef)`, `ctx.style(cssText)` (CSSOM-sanitized and auto-disposed), `ctx.get('react')`, `ctx.get('slots')`, and `ctx.effect(fn)`.
+- **Migrating DSH Web skins:** DSH Web theme plugins targeting `--dsw-*` tokens or `@deepseek-ai/dsh-client-ui-theme` do not mount in Desktop. Move color/background/font/CSS customizations into **Settings → Appearance** (supports custom themes, VS Code theme import, and `--bt-*` CSS) or package them as a `<DSH_HOME>/ui-plugins/<name>/` theme plugin above. Users who depend on full DSH Web frontend plugins can also run `ds-bot` inside DSH Desktop / DSH Web.
 
 ---
 
@@ -262,7 +289,7 @@ Implemented in [`local-agents/index.js`](../ds-bot/src/host/local-agents/index.j
 - **Control endpoints (`POST /api/bot`):** `local-agents`, `local-agent-refresh`, `local-agent-models`, `local-agent-add`, `local-agent-update`, and `local-agent-remove` (adapter receives `presetFor`, `cwdFor`, `probeCwd`, and `toolsFor` scoped via `rt.localAgentTools`).
 - **Permission preset mapping (`MODES` via `acpMode` / `cliMode`):**
 
-| DS Bot Preset | ACP Session Modes (`acpMode`) | Claude (`cliMode`) | Codex (`cliMode`) |
+| MoMo bot Preset | ACP Session Modes (`acpMode`) | Claude (`cliMode`) | Codex (`cliMode`) |
 | :--- | :--- | :--- | :--- |
 | `'read-only'` | `['ask', 'plan', 'read-only', 'readonly']` | `'plan'` | `'read-only'` |
 | `'workspace-write'` | `['accept-edits', 'accept_edits', 'acceptEdits']` | `'acceptEdits'` | `'workspace-write'` |

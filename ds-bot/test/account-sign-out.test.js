@@ -189,21 +189,48 @@ test('Sign in to DeepSeek shows only while the account plugin says signed out', 
 })
 
 // #452: the Connect plugins button left the Bot footer; the account menu that
-// stays keeps the way into the connectors and the automation panel.
-test('the account menu opens the connectors and the automation panel', () => {
+// stays keeps the way into connectors and scheduled-task settings.
+test('the account menu opens connectors and scheduled-task settings without a host panel API', () => {
   const calls = []
-  const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), selectPanel: id => calls.push(id) } })
+  const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), openSettings: id => calls.push(id) } })
   const menu = side.open()
   side.item(menu, 'Connectors').props.onClick()
   side.item(menu, 'Scheduled tasks').props.onClick()
   assert.deepEqual(calls, ['connectors', 'schedules'])
 })
 
-test('the account menu switches to classic Agent mode, and only where the surface can switch', () => {
+test('the account menu falls back to Settings schedules when selectPanel is absent and reports synchronous throws', () => {
   const calls = []
-  const side = launcher({ actions: { setSurface: mode => calls.push(mode) } })
-  side.item(side.open(), 'Classic Agent mode').props.onClick()
-  assert.deepEqual(calls, ['agent'])
+  const errors = []
+  const side = launcher({
+    actions: {
+      openSettings: (page) => calls.push(page),
+      openConnectors: () => { throw new Error('boom') },
+      reportError: (err, where) => errors.push([err.message, where]),
+    },
+  })
+  const menu = side.open()
+  side.item(menu, 'Scheduled tasks').props.onClick()
+  side.item(menu, 'Connectors').props.onClick()
+  assert.deepEqual(calls, ['schedules'])
+  assert.deepEqual(errors, [['boom', 'menu']])
+})
+
+test('the account menu leaves switching to MoMo agent to its visible footer button', () => {
+  const side = launcher({ actions: { setSurface: () => { throw new Error('the menu must not switch surfaces') } } })
+  assert.equal(side.item(side.open(), 'MoMo agent mode'), undefined)
   const plain = launcher()
-  assert.equal(plain.item(plain.open(), 'Classic Agent mode'), undefined)
+  assert.equal(plain.item(plain.open(), 'MoMo agent mode'), undefined)
+})
+
+test('the account menu offers Plugins only when the host can navigate there', () => {
+  const absent = launcher()
+  assert.equal(absent.item(absent.open(), 'Plugins'), undefined)
+  const unavailable = launcher({ actions: { hasPlugins: () => false, openPlugins: () => { throw new Error('no plugin page') } } })
+  assert.equal(unavailable.item(unavailable.open(), 'Plugins'), undefined)
+})
+
+test('Plugins stays in the Settings navigation without duplicating the account menu', () => {
+  const side = launcher({ actions: { hasPlugins: () => true, openPlugins: () => {} } })
+  assert.equal(side.item(side.open(), 'Plugins'), undefined)
 })

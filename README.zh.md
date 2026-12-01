@@ -1,49 +1,51 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg"><img src="docs/images/logo.svg" alt="DS Bot" width="260"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg"><img src="docs/images/logo.svg" alt="MoMo bot" width="260"></picture></p>
 
-# DS Bot
+# MoMo bot
 
 [English](README.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
 
-![版本](https://img.shields.io/badge/版本-v0.3.10-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
+![版本](https://img.shields.io/badge/版本-v0.4.3-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.3-7162ed) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
 
-DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
+MoMo bot 是在 DS Bot 开源代码基础上定制的独立品牌发行版，基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
 
-## 赞助
 
-<table>
-<tr>
-<td width="180" align="center"><a href="https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=readme&campaign_id=dsbot&ad_group_id=readme"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/sponsors/modelgo-dark.svg"><img src="docs/images/sponsors/modelgo.svg" alt="ModelGo" width="150"></picture></a></td>
-<td>ModelGo 是一个稳定、高效的企业级 AI API 聚合平台，一个 API Key 即可调用 Claude、OpenAI、Gemini、DeepSeek 等主流 AI 模型。当前注册即享 6 折 deepseek v4.1 flash。<br>另为 DS-Bot 用户提供专属福利：注册即送 $0.5 额度，完成首次 API 调用再送 $2，充值赠金最高至 $10！立即体验：<a href="https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=readme&campaign_id=dsbot&ad_group_id=readme">ModelGo 官网</a></td>
-</tr>
-</table>
+![MoMo bot 桌面端示例团队概览](docs/images/momo-desktop.png)
 
-<h2></h2>
-
-![和 Chief 说一句话，它就把 bot 和群聊建好](docs/images/team.zh.png)
+*当前 MoMo bot 桌面端的示例团队界面。*
 
 ## 安装
 
 **桌面应用（Windows、macOS、Linux）**
 
-桌面应用自带 DSH `0.2.3-alpha.2` 预发布版，不需要先装 DSH。直接在 [Releases](https://github.com/Fei-Craft/DS-Bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
+桌面应用自带 DSH `0.2.3-alpha.3` 预发布版，不需要先装 DSH。直接在 [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
 
 如果安装或打开时提示未签名拦截：Windows 点 **更多信息** → **仍要运行**；macOS 在 **系统设置** → **隐私与安全性** 里点 **仍要打开**。
 
 **作为 DSH 插件**
 
-当前代码面向 DSH `0.2.3-alpha.2` 预发布版。先装好该版本，并在 DSH 里配好至少一个模型。DS Bot 直接使用 DSH 里的模型。
+当前代码面向 DSH `0.2.3-alpha.3` 预发布版。先装好该版本，并在 DSH 里配好至少一个模型。MoMo bot 直接使用 DSH 里的模型。
 
-- **DSH Desktop**：侧栏点 **插件** → **添加插件**，包名填 `ds-bot`（在中国大陆，安装源选 **中国大陆镜像源**），点 **安装** 并 **立即启用**。
+- **DSH Desktop**：从本仓库源码构建插件包，在侧栏 **插件 → 添加插件** 中安装该本地归档。npm 上的 `ds-bot` 属于上游产品，不是 MoMo 发行版。
 - **DSH Web**（需要 Node.js `24.22.3` 及以上的 24.x，或 `26.13.1` 及以上版本，以及 pnpm）：
 
 ```sh
-npx @deepseek-ai/dsh@0.2.3-alpha.2 plugin --profile web add ds-bot
-npx @deepseek-ai/dsh@0.2.3-alpha.2 web
+git clone https://github.com/OneWhitepaper/ds-mono-bot.git
+cd ds-mono-bot
+npm ci --prefix link
+npm ci --prefix ds-bot
+npm run build --prefix ds-bot
+plugin_archive="$(cd ds-bot && npm pack --silent)"
+npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add "./ds-bot/$plugin_archive"
+npx @deepseek-ai/dsh@0.2.3-alpha.3 web
 ```
 
 **Docker（NAS、Linux 服务器）**
 
 见 [`docker/README.md`](docker/README.md)。
+
+**可选代码执行器（实验性）**
+
+可选代码执行器通过 `ds-bot/code-mode` 提供，适配本发行版固定的 DSH **0.2.3-alpha.3** 运行时，默认关闭。在当前 profile 的 `bot`（`ds-bot`）行中设置 `config.codeMode.enabled: true` 并重启 engine，多文件补丁可同时在 agent 预设中开启 `tool-fs` 的 `applyPatch: true`。参见[配置和限制](docs/plans/2026-11-18-code-mode.md)。
 
 ## 配置
 
@@ -55,12 +57,13 @@ npx @deepseek-ai/dsh@0.2.3-alpha.2 web
 - **模型**：服务商 · 本地智能体 · Bot 模型 · DeepSeek 服务
 - **团队**：Bot · 群聊 · 定时任务
 - **连接**：连接器 · IM · 手机 · API
-- **工具**：电脑操控 · 浏览器 · 能力 · 密钥
-- **用量**与**关于 DS Bot**（含**反馈**）
+- **技能与 MCP**：技能 · MCP 服务 · 能力包
+- **工具**：电脑操控 · 浏览器 · 密钥
+- **用量**与**关于 MoMo bot**（含**反馈**）
 
-在独立桌面应用中，可以用 ChatGPT 套餐为 Bot 提供模型，无需 OpenAI API 密钥。在**设置 → 模型 → 服务商**展开 **OpenAI**（或通过**添加服务商 → 常用服务商**选择它），然后选择**使用 ChatGPT 登录**。这需要系统提供的安全存储。如何启用套餐用量并选择模型，见[模型说明](ds-bot/README.md#models)。
+在独立桌面应用中，可以用 ChatGPT 套餐为 Bot 提供模型，无需 OpenAI API 密钥。在**设置 → 模型 → 服务商**打开 **OpenAI**（或在**添加服务商**里选择它），然后选择**使用 ChatGPT 登录**。这需要系统提供的安全存储。如何启用套餐用量并选择模型，见[模型说明](ds-bot/README.md#models)。
 
-> **网页搜索提示**：DS Bot 会把 `auto` 搜索 provider 选为整个 profile 的后端。禁用 `web-search-auto` 时，须同时为该 profile 指定另一个已注册的搜索 provider。详见[网页搜索说明](ds-bot/README.md#web-search)和[恢复步骤](docs/known-issues.zh.md#关掉web-search-auto后所有会话的网页搜索都失败)。
+> **网页搜索提示**：MoMo bot 会把 `auto` 搜索 provider 选为整个 profile 的后端。禁用 `web-search-auto` 时，须同时为该 profile 指定另一个已注册的搜索 provider。详见[网页搜索说明](ds-bot/README.md#web-search)和[恢复步骤](docs/known-issues.zh.md#关掉web-search-auto后所有会话的网页搜索都失败)。
 
 ## 功能
 
@@ -68,21 +71,25 @@ npx @deepseek-ai/dsh@0.2.3-alpha.2 web
 
 无需安装 App，也能在浏览器里使用手机端界面。在电脑上打开 **设置 → 手机**，开启手机访问并显示配对码，然后选择 **Open in a browser** 或 **Copy browser link**；也可以在网页里粘贴配对链接。浏览器作为一台额外设备，经已有的端到端加密链路配对；在电脑的已配对设备列表里移除即可撤销访问。
 
-中转服务器需要部署网页构建：在 `mobile/` 运行 `npm ci && npm run export:web`，启动[中转服务器](link/README.md)时把 `DSBOT_LINK_WEB_DIR` 设为 `mobile/dist` 的绝对路径。localhost 以外使用 HTTPS/WSS。`relay.dsbot.app` 完成这项部署后，默认服务器的浏览器链接才能使用。浏览器存储由 IndexedDB 中不可导出的密钥进行 AES-GCM 加密，但浏览器仍运行服务器提供的网页，请只使用可信的服务器。敏感操作需要改用手机 App 或电脑；网页没有后台通知。详见[设计与安全限制](docs/plans/2026-11-17-web-remote.md)。
+中转服务器需要部署网页构建：在 `mobile/` 运行 `npm ci && npm run export:web`，启动[中转服务器](link/README.md)时把 `DSBOT_LINK_WEB_DIR` 设为 `mobile/dist` 的绝对路径。localhost 以外使用 HTTPS/WSS。本发行版不预设公共中继；请自行部署可信服务器，并在手机设置中明确填写地址。浏览器存储由 IndexedDB 中不可导出的密钥进行 AES-GCM 加密，但浏览器仍运行服务器提供的网页，请只使用可信的服务器。敏感操作需要改用手机 App 或电脑；网页没有后台通知。详见[设计与安全限制](docs/plans/2026-11-17-web-remote.md)。
 
 ### 本地 API 与 MCP
 
 本机的其他智能体（Claude Desktop、Cursor、Codex、Antigravity 或你自己的脚本与本地服务）可以通过统一的本地 API 网关调用你的 Bot 和群聊。打开 **设置 → 连接 → API** 开启服务（默认关闭，仅监听 `127.0.0.1:17830`），按能力域与目标范围创建可撤销的 Bearer 令牌；令牌只在创建时展示一次并仅存哈希，隐私 Bot 默认彻底隔离，仅在显式二次确认后才对指定令牌开放。
 
-同一本地网关同时提供版本化 `/v1/*` REST + SSE、MCP Streamable HTTP（`/mcp`）、可单独开关的 OpenAI 兼容层（`/compat/openai/v1/*`）以及薄层命令行（`ds-bot mcp` stdio 桥、`ds-bot send`、`ds-bot event`）。旧版 `mcp.json` 配置与 `npx -p ds-bot ds-bot-mcp` 命令自动平滑迁移与兼容。详见[设计](docs/plans/2026-11-21-external-api.md)。
+同一本地网关同时提供版本化 `/v1/*` REST + SSE、MCP Streamable HTTP（`/mcp`）、可单独开关的 OpenAI 兼容层（`/compat/openai/v1/*`）以及薄层命令行（`ds-bot mcp` stdio 桥、`ds-bot send`、`ds-bot event`）。旧版 `mcp.json` 配置与 `ds-bot mcp` 命令自动平滑迁移与兼容。详见[设计](docs/plans/2026-11-21-external-api.md)。
 
 ### Bot
 
-每个 Bot 都是持久化身份，对外始终只有一条连续对话——没有会话列表，也不用手动切会话或开新会话。上下文快满时系统自动压缩或换段，历史记录持续可读可搜。每个 Bot 拥有自己保存的配置（模型、思考强度、指令、工作文件夹和权限预设），不同于 DSH 的安装 profile。
+每个 Bot 都是持久化身份，保留一个主会话，也可以创建多个独立会话。在侧栏展开 Bot，即可新建、命名、置顶、标记未读、归档或恢复会话；创建时可选择工作目录。每个会话独立保存历史、草稿、运行中的工作和会话笔记；上下文快满时仅对该会话自动压缩或换段。跨会话搜索覆盖已保存消息及旧历史段，并能阅读原文上下文。Bot 长期记忆和保存的配置（模型、思考强度、指令、默认工作文件夹和权限预设）属于 Bot 身份，不同于 DSH 的安装 profile。任务结果和定时工作始终归属发起它们的会话。
 
 每个 Bot 可以单独设置工作文件夹和权限，换文件夹直接和它说一声就行；一个 Bot 同时负责几个项目时，可以再给它加几个额外工作文件夹，它在这些文件夹里同时干活。Bot 干活时前台始终能接话：耗时的终端命令会自动转入后台执行；Bot 也能主动启动后台任务，或在它正忙时你发新消息把正在做的活顺手转到后台继续跑。你可以在顶栏灵动岛查看进度、批复权限、发追问或停止，在详情页「任务」标签查看任务记录，或在手机端管理活跃任务，也可以输入 `/side` 开侧边对话顺手问一句。Bot 还支持长期记忆、在回复里绘制交互式图表/表格/表单、定时任务，并可在侧边栏按工作收进折叠分组。
 
-![bot 详情页：模型、记忆、用量](docs/images/details.zh.png)
+### MoMo agent
+
+在桌面应用的**设置 → 通用 → 模式 → MoMo agent 模式**中切换过去，即可使用独立会话。点**新会话**可以另开一段对话，点**返回 MoMo bot**可以回到原团队。MoMo agent 由 DeepSeek Harness 驱动，会话按工作区分组。侧栏提供**定时任务**和**添加项目工作区**，插件、引擎配置和**技能与 MCP**统一放在两种模式共用的设置页面。Agent 会话支持 `/goal`、`/plan`、右侧面板中的持久 `/side` 会话、会话权限和完成语音设置后的听写。允许继续输入的子代理会话支持追问、图片、模型与思考强度选择和停止操作。
+
+桌面端两种模式的已完成回复都提供**朗读**按钮。**会话轨迹**及错误的**检查**入口打开只读事件面板，保留当前聊天和草稿。Git 面板支持暂存、取消暂存，以及分支、提交区间和关联工作树比较。Office 使用跟随 MoMo 主题的文档预览，支持全屏和表格选区复制。原生 GPU Office、实验性 Timeline 和 LiveShare 界面依赖 DSH 自身桌面/Web 外壳的服务，目前未完整接入 MoMo，详见[升级覆盖与可用性记录](docs/plans/2026-12-01-upstream-compatibility.md)。
 
 ### Main Bot
 
@@ -98,7 +105,15 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 
 同一条消息点到的多个成员会并行开工、实时回报进度，共享群记忆、群工作文件夹、群任务面板（`group_task`）和群共享待办（`group_todo`）。做大任务时，群聊可以运行 **Goal**（`/goal`）：管理员先和你对齐完成标准，拆分成阶段派给成员，每段带证据验收后再推进。
 
-![群聊：管理员 Chief 把活派给写手和程序员](docs/images/group.zh.png)
+#### 群聊与私聊的上下文
+
+每个 Bot 在每个群里都有独立的会话，和它与你的私聊分开。即使项目 A 和项目 B 的群里有相同的 Bot，群内消息和派活也分别记在各自的群聊记录里。
+
+私下备注（`note_bot`）进入接收方自己的私聊上下文，不会作为群消息发出。两个项目的备注可能进入同一个私聊，不按项目或发送方分开。备注不会唤醒接收方，也不要求回复。Bot 不能在群会话里直接发这类备注，但从群聊启动的后台任务可以发。群外的私下派活也可能在接收方自己的私聊中处理，不按项目分开。
+
+群聊记录分开，不等于上下文完全隔离。Bot 在群里新建会话后，首轮上下文会带入一小段自己近期的私聊内容。如果其中有项目 A 的私下备注，Bot 在项目 B 的群会话里也能看到它，但它不会出现在项目 B 的群聊记录中。
+
+要让项目上下文和决定留在一起，可以让 Bot 在对应群里更新进展和派活；需要某个成员参与时，你可以在群里 `@` 它。
 
 ### 隐私 Bot
 
@@ -110,11 +125,11 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 
 可直接把电脑上已安装的编程 Agent CLI（Claude Code、Codex CLI、Cursor CLI、GitHub Copilot、Devin CLI、OpenCode、Gemini CLI、Antigravity、Kimi CLI、Kilo CLI 及自定义 CLI）接入为 Bot。它使用 CLI 自己的登录、套餐、模型、工具和上下文，同时照常参与私聊、群聊、派活和记忆。
 
-由于使用 CLI 自己的工具，DS Bot 里的共享能力和连接器不会传给它，切换运行方式会新开一段对话；只有完全拒绝 MCP 服务的 CLI 才拿不到团队工具。注意 Cursor CLI 会把最后一次选中的模型存为全局默认（`~/.cursor`），不想改终端默认时保持「CLI 默认」即可。
+由于使用 CLI 自己的工具，MoMo bot 里的共享能力和连接器不会传给它，切换运行方式会新开一段对话；只有完全拒绝 MCP 服务的 CLI 才拿不到团队工具。注意 Cursor CLI 会把最后一次选中的模型存为全局默认（`~/.cursor`），不想改终端默认时保持「CLI 默认」即可。
 
 ### 浏览器
 
-每个 Bot 有独立的浏览器和登录态，桌面应用支持从文件或本机浏览器（Chrome/Edge、Safari、Brave、Arc、Firefox、Zen 等）导入 Cookie 及受支持的 `localStorage`。需要交互式操作网页时，在 DSH profile 里将 `browserPlugin` 设为 `refs`、`script` 或 `task` 并重启 DS Bot；**设置 → 工具 → 浏览器**提供配置指引和按站点操作授权。发帖、上传、下载、删除默认需要你批准；登录、验证码和付款会交还由你操作。
+每个 Bot 有独立的浏览器和登录态，桌面应用支持从文件或本机浏览器（Chrome/Edge、Safari、Brave、Arc、Firefox、Zen 等）导入 Cookie 及受支持的 `localStorage`。需要交互式操作网页时，在 DSH profile 里将 `browserPlugin` 设为 `refs`、`script` 或 `task` 并重启 MoMo bot；**设置 → 工具 → 浏览器**提供配置指引和按站点操作授权。发帖、上传、下载、删除默认需要你批准；登录、验证码和付款会交还由你操作。
 
 内嵌浏览器面板仅桌面应用和 DSH Desktop 可用（DSH Web 没有）；仅桌面应用会在退出后保留登录态并支持导入 Cookie。
 
@@ -124,14 +139,17 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 
 所有 Bot 共用你的桌面，同一时间只有一个 Bot 可占用指定应用或前台鼠标。Windows 上 Chrome/Electron 应用通常需要「可以动前台」，且无法操控管理员权限应用；macOS 需要 14+ 并授予辅助功能与屏幕录制权限；Linux 支持 X11（Wayland 受限）。
 
+macOS 独立桌面应用使用带猫咪图标的独立程序 **MoMo Computer Use**，程序标识为 `io.github.onewhitepaper.momocomputeruse`。它通过 DSH 公开的 `installCua` 提供方接口和 `helperPath` 接入，验证签名后从 Electron 应用之外的副本运行。套接字只接受由已签名 MoMo 桌面直接启动的 Host；`npm start`、独立 Node 客户端和其他本地程序都会被拒绝。请手动为 **MoMo Computer Use** 授予 macOS 权限。原生实现使用公开的 macOS API：辅助功能动作可在后台执行，坐标鼠标操作要求所选窗口在前台，条件不满足会被拒绝。DSH Desktop/Web 插件版保留 DSH 提供方。正式分发需要 Developer ID 签名和公证；更新时需保持签名团队与程序标识一致，并用正式签名版本实测授权是否保留。arm64 0.3.10 桌面应用和辅助程序已于 2026 年 11 月 29 日完成 Apple 公证；依赖系统授权的实机操作和升级验证仍待完成，详见[桌面打包说明](app/README.md#macos-computer-use-helper)。
+
 ### 连接器、能力与功能包
 
 - **设置 → 连接 → 连接器**：接入 GitHub、Gmail、QQ 邮箱、163 等邮箱及远程 MCP 服务（支持浏览器 OAuth 登录或固定 Header/Key），或从 Claude Desktop、Cursor、VS Code 导入配置。凭据存在受保护/可加密的密钥库中（**设置 → 工具 → 密钥**），发邮件默认需要确认。
-- **设置 → 工具 → 能力**：管理团队共享的 MCP 服务、技能和能力包。每个 Bot 可按项设为**常驻**（每轮加载）、**清单**（提示词仅占一行索引，任务需要时由 Bot 用 `use_pack` / `drop_pack` 按会话装卸）或**关**；Bot 添加的本地命令必须经你批准才能运行。
+- **设置 → 技能与 MCP**：预览技能、管理 MCP 服务，并向 Bot 分配共享技能和能力包。每项标明来源、配置归属和使用范围；选择会话，或点击两种模式聊天顶部的**当前可用能力**，即可查看已确认的可用状态和不可用原因。Bot 的共享项目可设为**常驻**、**清单**（按需通过 `use_pack` / `drop_pack` 装卸）或**关**；Bot 添加的本地命令仍需批准。原生 MCP 通过原生管理器配置并手动测试连接，普通 Agent 会话不会自动继承 Bot 分配。工作区与插件技能只读；导入 `SKILL.md` 时先审阅，再创建可编辑的共享副本。
+- **安装能力**：在模型 Bot 或 MoMo agent 的聊天中，直接让 MoMo 安装指定的 GitHub 技能链接、MCP 启动命令／JSON／地址，或兼容 DSH 的插件包；**技能与 MCP** 设置页也使用同一个安装器。GitHub 技能保留完整资源目录并记录固定提交，包含多个技能的仓库会先让你选择。新技能和 MCP 可用于当前 Bot、Agent 当前工作目录或所有受支持的 MoMo 会话。聊天卡片显示进度，并提供密钥补充与必要的脚本授权；状态会区分配置已保存、技能已发现和 MCP 工具实际可执行。原有共享能力库和原生 MCP 保留各自范围，DSH 插件包会影响整个应用。外部 CLI Bot 及 Python／uv 环境部署不由此安装器管理。
 
 ### 联网搜索与 DeepSeek 服务
 
-- **联网搜索**：`auto` 搜索坚持使用发起会话自己的模型路由与 Key（绝不借用其他路由的 Key），支持同源 DeepSeek 官方 Search API，不可用时回退至无 Key 搜索。如需所有模型统一使用官方 Search / Fetch API，可在 **插件 → 网页搜索** 打开 **Use the new Web Search API**。
+- **联网搜索**：`auto` 搜索坚持使用发起会话自己的模型路由与 Key（绝不借用其他路由的 Key），支持同源 DeepSeek 官方 Search API，不可用时回退至无 Key 搜索。如需统一使用 DeepSeek 官方 Search / Fetch API，在 **MoMo agent → 插件 → 网页搜索与获取** 中分别选择 `deepseek-search-api` 和 `deepseek-fetch-api`。两者都使用此配置中的 DeepSeek 授权。
 - **DeepSeek 服务**（**设置 → 模型 → DeepSeek 服务**）：在 **设置 → 模型 → 服务商** 配好 DeepSeek API Key 后，可为任意主模型单独开启文档/图片识别（`read_document`）、DeepSeek 朗读与 DeepSeek 听写。各项默认关闭，按自己的 API Key 用量计费。
 
 ### Office 文件
@@ -140,7 +158,7 @@ Bot 可直接创建、检查和编辑 Word（`.docx`）、PowerPoint（`.pptx`�
 
 ### 手机 App 与浏览器远程访问
 
-通过端到端加密链路（Noise IK）在 iOS、Android 或浏览器里远程操控电脑上的 Bot 团队——电脑仅向外连接，不需要公网 IP 或开放端口。在 **设置 → 连接 → 手机** 开启手机访问，用手机 App 扫码即可配对（Android APK 见 [Releases](https://github.com/Fei-Craft/DS-Bot/releases/latest)，iOS 构建见 [`mobile/README.md`](mobile/README.md)）。
+通过端到端加密链路（Noise IK）在 iOS、Android 或浏览器里远程操控电脑上的 Bot 团队——电脑仅向外连接，不需要公网 IP 或开放端口。在 **设置 → 连接 → 手机** 开启手机访问，用手机 App 扫码即可配对（Android APK 见 [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest)，iOS 构建见 [`mobile/README.md`](mobile/README.md)）。
 
 无需安装 App 也可使用**浏览器远程访问（预览）**：在同一配对页点 **Open in a browser** 或 **Copy browser link**。自建中转服务器与安全限制见 [`link/README.md`](link/README.md) 和 [`docs/plans/2026-11-17-web-remote.md`](docs/plans/2026-11-17-web-remote.md)。
 
@@ -155,13 +173,11 @@ Bot 可直接创建、检查和编辑 Word（`.docx`）、PowerPoint（`.pptx`�
 
 在 **设置 → 用量** 按时间、Bot、模型查看 Token 消耗。在 **设置 → 外观** 选择内置主题、强调色、气泡或平铺布局与宽度滑块、界面动效档位及头像动画三档，支持实时预览和 8 种界面语言。
 
-![用量页](docs/images/usage.zh.png)
-
 ## 数据与隐私
 
-所有数据都留在你自己的电脑上：桌面应用存在首次启动选定的数据目录（默认 `~/.ds-bot`），插件版存在 DSH 主目录（默认 `~/.dsh`）的 `bot/` 和 `sessions/` 下。卸载应用或插件不会删除这些数据。
+团队数据保存在本机：桌面应用保存在首次启动选定的数据目录（新安装默认 `~/.momo-bot`），插件版保存在 DSH 主目录（默认 `~/.dsh`）的 `bot/` 和 `sessions/` 下。已有团队继续使用已保存的数据目录和工作区。卸载应用或插件不会删除这些数据。
 
-可选的匿名遥测在首次隐私告知卡确认前不会发送任何数据；你随时可以在 **设置 → 关于 DS Bot → 隐私** 中调整、查看本机最近发出的 20 条完整 JSON 原文或一键关闭（也支持 `DS_BOT_TELEMETRY_DISABLED=1` / `DO_NOT_TRACK=1` 环境变量）。对话、记忆、密钥、文件路径、Bot 名称、隐私 Bot、报错原文与 IP 地址绝不收集。DS Bot 同时默认关闭 DSH 上游的官方 API Session Log 与反馈会话上传，并永久排除隐私 Bot。详见 [`docs/plans/2026-11-25-telemetry-and-privacy.md`](docs/plans/2026-11-25-telemetry-and-privacy.md) 与开源接收端 [`telemetry/`](telemetry/)。
+MoMo bot 不收集产品使用统计或自动错误报告，并强制关闭 DSH Session Log 与反馈会话上传，不显示原项目的遥测授权弹窗。旧版本保存的开启状态不会恢复这些功能。模型、语音、搜索及显式配置的连接器请求仍会发送到你选择的服务。详见 [隐私说明](PRIVACY.md)。
 
 ## 文档与开发
 
@@ -173,16 +189,16 @@ Bot 可直接创建、检查和编辑 Word（`.docx`）、PowerPoint（`.pptx`�
 
 ## 致谢
 
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)：DS Bot 建在 DSH 的插件系统和 Session 上。模型 Bot 用它的 Agent 循环和模型服务；本地智能体 Bot 用 CLI 自己的工具和模型访问。辅助模型调用不经过 Agent 循环，搜索 / 抓取和 DeepSeek OCR、TTS、ASR 则直接请求服务。
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)：MoMo bot 建在 DSH 的插件系统和 Session 上。模型 Bot 用它的 Agent 循环和模型服务；本地智能体 Bot 用 CLI 自己的工具和模型访问。辅助模型调用不经过 Agent 循环，搜索 / 抓取和 DeepSeek OCR、TTS、ASR 则直接请求服务。
 - [esbuild](https://esbuild.github.io/)：用来打包插件的界面代码。
-- 感谢下面这些项目公开的设计思路。DS Bot 参考了它们的思路，没有使用它们的代码：
+- 感谢下面这些项目公开的设计思路。MoMo bot 参考了它们的思路，没有使用它们的代码：
   - [AgentMemoryRepo](https://github.com/AgentMemoryRepo/agentmemoryrepo)：Bot 记忆的 Markdown 格式。
   - [OpenAI Codex](https://github.com/openai/codex)：压缩时把用户原话留在摘要旁边，以及搜索聊天记录用的消息锚点。
   - [OpenMausBot](https://github.com/milind-soni/OpenMausBot)：群聊轮流发言和 `@` 接力。
   - [Hermes Agent](https://github.com/NousResearch/hermes-agent) 和 [Hermes Bot Mode](https://github.com/NousResearch/Hermes-Bot-Mode)：每个成员在每个群里一个会话，以及交接时带上用户之前的原话。
   - [OpenCode](https://github.com/sst/opencode)、[goose](https://github.com/block/goose)、[pi](https://github.com/badlogic/pi-mono)、[Gemini CLI](https://github.com/google-gemini/gemini-cli)：长对话什么时候压缩，交接笔记写哪些内容。
   - [obelisk](https://github.com/tommy0103/obelisk)：用 SQLite 全文索引搜索聊天记录。
-- 每一位试用 DS Bot、提问题、报 bug 的人。
+- 每一位试用 MoMo bot、提问题、报 bug 的人。
 
 ## 许可
 
@@ -190,6 +206,6 @@ Bot 可直接创建、检查和编辑 Word（`.docx`）、PowerPoint（`.pptx`�
 
 ## 声明
 
-DS Bot 是独立的社区项目，**不是 DeepSeek 官方产品**，与 DeepSeek 没有隶属、认可或赞助关系。“DeepSeek”“DeepSeek Harness”等名称是各自所有者的商标，这里只用来说明本插件和什么一起用。
+MoMo bot 是独立的社区项目，**不是 DeepSeek 官方产品**，与 DeepSeek 没有隶属、认可或赞助关系。“DeepSeek”“DeepSeek Harness”等名称是各自所有者的商标，这里只用来说明本插件和什么一起用。
 
 Bot 会消耗你自己的模型额度，也会按你的要求读写文件、运行命令。重要的操作请自己检查。

@@ -17,10 +17,26 @@ export function useLocalAgents(wanted) {
   const [scanning, setScanning] = useState(false)
   const load = (endpoint) => {
     setScanning(true)
-    return call(endpoint).then(setView).catch(() => setView({ detected: [], custom: [] })).finally(() => setScanning(false))
+    return call(endpoint).then(setView).catch(() => setView({ detected: [], profiles: [], custom: [] })).finally(() => setScanning(false))
   }
   useEffect(() => { if (wanted && view === null) void load('local-agents') }, [wanted])
-  const agents = view === null ? [] : [...view.detected, ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null }))]
+  const profiles = (view?.profiles ?? [])
+    .filter(profile => profile.available !== false)
+    .map(profile => ({
+      route: profile.route,
+      baseRoute: profile.baseRoute,
+      profileId: profile.id,
+      name: profile.displayName ?? profile.name,
+      version: profile.version,
+      signIn: profile.signIn,
+      signedIn: profile.signedIn,
+      configDir: profile.configDir,
+    }))
+  const agents = view === null ? [] : [
+    ...view.detected,
+    ...profiles,
+    ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })),
+  ]
   return { agents, known: view !== null, scanning, refresh: () => load('local-agent-refresh') }
 }
 
@@ -94,7 +110,7 @@ export const ReadingModels = () => h('span', { className: 'bt-loading' },
   h('i', { className: 'bt-loading-spin', 'aria-hidden': true }), t('Reading models…'))
 
 // A Bot's settings: what it runs on now, and the one way to change it.
-export function RunModeCard({ bot, roster, actions, run, Card, children = null }) {
+export function RunModeCard({ bot, roster, actions, run, Card, disabled = false, children = null }) {
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState('model')
   const [target, setTarget] = useState('')
@@ -102,6 +118,7 @@ export function RunModeCard({ bot, roster, actions, run, Card, children = null }
   const others = agents.filter(agent => agent.route !== bot.engine)
   const engineName = (roster.models ?? []).find(model => model.provider === bot.engine)?.providerName ?? bot.engine
   const start = () => {
+    if (disabled) return
     const toLocal = bot.engine === undefined
     setMode(toLocal ? 'local' : 'model')
     setTarget(toLocal ? '' : startModel(roster))
@@ -118,7 +135,7 @@ export function RunModeCard({ bot, roster, actions, run, Card, children = null }
     h('div', { className: 'bt-set-row bt-bs-row' },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-bs-label' }, bot.engine === undefined ? t('Built-in engine') : engineName, bot.engine === undefined ? null : h(AgentBadge, { engine: bot.engine }))),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': open, onClick: () => (open ? setOpen(false) : start()) }, open ? t('Cancel') : t('Switch'))),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, 'aria-expanded': open, onClick: () => (open ? setOpen(false) : start()) }, open ? t('Cancel') : t('Switch'))),
     open ? h('div', { className: 'bt-runmode' },
       h(RunModeSwitch, { mode, setMode: switchMode }),
       mode === 'local'

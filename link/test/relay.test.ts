@@ -159,10 +159,12 @@ test('the Server refuses a device id that is not its key, or a second token for 
 test('pairing codes that were changed are refused', () => {
   const desk = identity()
   const uri = pairingUri({ server: 'wss://link.example', hostDeviceId: desk.deviceId, hostKey: desk.publicKey, code: 'abc', name: 'Desk' })
+  assert.equal(new URL(uri).protocol, 'momobot:')
   assert.equal(parsePairingUri(uri).code, 'abc')
+  assert.deepEqual(parsePairingUri(uri.replace(/^momobot:/, 'dsbot:')), parsePairingUri(uri))
   assert.throws(() => parsePairingUri(uri.replace(desk.publicKey, generateKeyPair().publicKey)), /does not match/)
   assert.throws(() => parsePairingUri(uri.replace('wss%3A', 'http%3A')), /invalid Server/)
-  assert.throws(() => parsePairingUri('https://example.com/pair?v=1'), /not a DS Bot pairing code/)
+  assert.throws(() => parsePairingUri('https://example.com/pair?v=1'), /not a MoMo bot pairing code/)
 })
 
 async function hello(self: { deviceId: string; publicKey: string }, accessToken: string): Promise<string> {

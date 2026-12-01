@@ -10,6 +10,7 @@ import { test } from 'node:test'
 const { createRuntime } = await import('../index.js')
 const { fakeContext } = await import('./fake-ctx.js')
 const oauth = await import('../src/host/connectors/oauth.js')
+process.env.DS_BOT_OAUTH_CLIENT_METADATA_URL = 'https://momo.example.test/oauth/client.json'
 
 const TEAM = {
   version: 1, mainBotIds: ['m1'], revision: 1,
@@ -70,7 +71,7 @@ test('an added server signs in with OAuth, and the ones added before do not chan
   assert.ok(seen.includes('https://mcp.box.simular.ai/mcp'), 'discovery probes the address the user typed')
   const pending = rt.connectorsInternals.pendings.get(id)
   assert.equal(pending.kind, 'browser')
-  assert.equal(new URL(pending.row.url).searchParams.get('client_id'), oauth.CIMD_CLIENT_ID)
+  assert.equal(new URL(pending.row.url).searchParams.get('client_id'), oauth.configuredClientMetadataUrl())
   // The saved metadata is what a later refresh rediscovers the authorization server from.
   assert.equal(rt.state.connectors[id].oauth.resource, 'https://mcp.box.simular.ai/mcp')
   assert.equal((await rowOf(id)).readOnly, undefined, 'no read-only switch before the first token')

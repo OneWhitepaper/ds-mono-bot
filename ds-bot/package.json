@@ -1,7 +1,7 @@
 {
   "name": "ds-bot",
-  "version": "0.3.10",
-  "description": "DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
+  "version": "0.4.3",
+  "description": "MoMo bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -11,13 +11,13 @@
     "multi-agent",
     "agents"
   ],
-  "homepage": "https://github.com/Fei-Craft/DS-Bot#readme",
+  "homepage": "https://github.com/OneWhitepaper/ds-mono-bot#readme",
   "bugs": {
-    "url": "https://github.com/Fei-Craft/DS-Bot/issues"
+    "url": "https://github.com/OneWhitepaper/ds-mono-bot/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Fei-Craft/DS-Bot.git",
+    "url": "git+https://github.com/OneWhitepaper/ds-mono-bot.git",
     "directory": "ds-bot"
   },
   "license": "Apache-2.0",
@@ -30,9 +30,12 @@
     "./plugin-sdk": "./src/host/plugins/sdk.js",
     "./browser-provider": "./src/host/plugins/sdk.js",
     "./web-search": "./web-search.js",
+    "./web-fetch": "./web-fetch.js",
+    "./code-mode": "./code-mode.js",
     "./package.json": "./package.json"
   },
   "files": [
+    "assets/",
     "bin/",
     "plugin.js",
     "index.js",
@@ -46,30 +49,58 @@
     "link.js",
     "office.js",
     "web-search.js",
+    "web-fetch.js",
+    "code-mode.js",
     "cordis.patch.yml",
+    "assets/pwa/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "node scripts/build-client.mjs && node scripts/build-link.mjs",
     "test": "node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
+    "test:windows": "node --import ./test/harness-resolve.mjs --test --test-concurrency=2 --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
+    "test:windows:shard": "node scripts/run-tests-shard.mjs",
     "test:browser": "node --import ./test/harness-resolve.mjs --test --test-concurrency=1 --test-timeout=120000 --test-force-exit \"test/browser/*.test.js\"",
     "lint": "node scripts/lint.mjs",
-    "harness": "npm install --prefix dev/harness --legacy-peer-deps=false --no-package-lock --no-fund --no-audit",
+    "harness": "npm ci --prefix dev/harness --legacy-peer-deps=false --no-fund --no-audit",
     "check": "sh dev/check.sh"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
     "@deepseek-ai/dsh-fs-patch": "*",
     "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-ptc-runtime": "*",
     "@deepseek-ai/dsh-sandbox-policy": "*",
     "@deepseek-ai/dsh-scope": "*",
     "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-tool-registry-native": "*",
+    "@deepseek-ai/dsh-tool-registry-ptc": "*",
     "@deepseek-ai/dsh-typert-protocol": "*",
-    "@deepseek-ai/dsh-web": "*"
+    "@deepseek-ai/dsh-web": "*",
+    "@deepseek-ai/schemastery": "*",
+    "@deepseek-ai/dsh-plugin-manager": "*"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-fs-patch": { "optional": true }
+    "@deepseek-ai/dsh-fs-patch": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-ptc-runtime": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-registry-native": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-registry-ptc": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-plugin-manager": {
+      "optional": true
+    }
   },
   "dsh": {
     "client": {
@@ -87,6 +118,7 @@
     "react-dom": "19.3.1"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-plugin-market-index": "0.2.3-alpha.3",
     "@modelcontextprotocol/client": "2.4.0",
     "deep-view": "0.1.2",
     "imapflow": "2.9.1",
@@ -95,6 +127,7 @@
     "nodemailer": "10.2.1",
     "playwright-core": "1.64.1",
     "pngjs": "7.0.0",
+    "saxes": "6.0.0",
     "semver": "^7.8.6",
     "undici": "8.11.2",
     "ws": "8.18.3"
@@ -102,5 +135,6 @@
   "bin": {
     "ds-bot": "./bin/ds-bot-cli.mjs",
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
-  }
+  },
+  "private": true
 }

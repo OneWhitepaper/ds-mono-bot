@@ -4,7 +4,8 @@
 // Both are sources of the shell's trigger menu; the shell's own file and session
 // rows stay beside them, because a source cannot be hidden for one Session.
 import { t } from './i18n.js'
-import { currentPart, relativeShort } from './text.js'
+import { conversationTitle, relativeShort } from './text.js'
+import { conversationFor, conversationsOf } from './sources.js'
 
 export const BOTS_SOURCE = 'ds-bot'
 export const CHATS_SOURCE = 'ds-bot-chats'
@@ -37,19 +38,23 @@ export function mentionRows(roster, sessionId, query = '') {
   return rows
 }
 
-// The chats a message here can reference: every other Bot's chat, then the latest
+// The chats a message here can reference: other independent Bot chats, then the latest
 // conversations outside the team. Group chats stay out: a group's Session holds only
 // the user's messages, so a snapshot of it would miss every Bot's reply.
 export function chatRows(roster, list, sessionId) {
   const here = conversationOf(roster, sessionId)
   if (here === null) return []
   const byId = list?.byId ?? {}
-  const bots = roster.bots.filter(bot => bot.id !== here.self?.id).map((bot) => {
-    const id = currentPart(bot)
-    return { sessionId: id, label: t('Chat with {name}', { name: bot.name }), bot, updatedAt: byId[id]?.updatedAt }
-  })
+  const current = conversationFor(roster, sessionId)
+  const bots = roster.bots.flatMap(bot => conversationsOf(bot)
+    .filter(conversation => conversation.id !== current?.id)
+    .map((conversation) => {
+      const id = conversation.sessionId
+      const label = conversation.isMain ? t('Chat with {name}', { name: bot.name }) : `${bot.name} · ${conversationTitle(conversation, bot)}`
+      return { sessionId: id, label, bot, conversation, updatedAt: byId[id]?.updatedAt }
+    }))
   const team = new Set([
-    ...roster.bots.flatMap(bot => [bot.id, currentPart(bot), ...(bot.parts ?? [])]),
+    ...roster.bots.flatMap(bot => conversationsOf(bot).flatMap(conversation => [conversation.id, conversation.sessionId, ...(conversation.parts ?? [])])),
     ...roster.rooms.flatMap(room => [room.id, room.sessionId, ...(room.ownParts ?? []), ...(room.parts ?? [])].filter(id => id !== undefined)),
   ])
   const others = (list?.ids ?? []).map(id => byId[id])
@@ -97,7 +102,7 @@ export function atSources({ roster, sessions, launched, iconFor }) {
     async candidates(session) {
       if (!launched(session.sessionId)) return []
       return chatRows(roster.getSnapshot(), sessions.list.getSnapshot(), session.sessionId).map(row => ({
-        name: row.bot ? row.bot.name : row.label,
+        name: row.conversation && !row.conversation.isMain ? row.label : row.bot ? row.bot.name : row.label,
         ...(row.updatedAt ? { description: relativeShort(row.updatedAt) } : {}),
         icon: row.bot ? iconFor(row) : 'session',
         section: row.bot ? t('Bots') : t('Conversations'),

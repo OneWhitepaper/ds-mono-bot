@@ -1,24 +1,50 @@
-// The DSH Agent: a team's one plain dsh entry, listed beside the Bots but not one of
-// them. Its Sessions are ordinary root Sessions in the DS Bot workspace, so they get
-// the whole dsh conversation surface and none of the team tools.
+// MoMo agent owns ordinary Harness root Sessions in the team workspace. It is
+// independent of the Bots and does not get the team tools.
 import { randomUUID } from 'node:crypto'
-import { AGENT_NAME, AGENT_SESSION_TITLE_MAX } from './constants.js'
+import { AGENT_SESSION_TITLE_MAX } from './constants.js'
+import { MOMO_AGENT_NAME } from '../shared/brand.js'
+import { installAgentSideSessions } from './agent-side-sessions.js'
 
 export function install(rt) {
   const { ctx, state } = rt
 
-  /** @type {Map<string, string>} Session id -> DSH Agent record id. */
+  /** @type {Map<string, string>} Session id -> MoMo agent record id. */
   const sessionIndex = new Map()
+  const retiredIndex = new Map()
   // store.js calls this from indexSessions after every adopt and save.
   rt.indexAgents = () => {
     sessionIndex.clear()
+    retiredIndex.clear()
     for (const agent of Object.values(state.agents)) {
       for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
+      if (Array.isArray(agent.retiredSessions)) {
+        for (const sessionId of agent.retiredSessions) retiredIndex.set(sessionId, agent.id)
+      }
+      const reachable = new Set([...(agent.sessions ?? []), ...(agent.retiredSessions ?? [])])
+      const activeSideIds = new Set((agent.sideSessions ?? []).map(item => item.id))
+      const pending = [...(agent.sideSessions ?? []), ...(agent.retiredSideSessions ?? [])].filter(item => item?.origin === 'side' && typeof item.id === 'string' && typeof item.parentSessionId === 'string')
+      for (let pass = 0; pass < pending.length; pass++) {
+        let added = false
+        for (const item of pending) {
+          if (reachable.has(item.id) || !reachable.has(item.parentSessionId)) continue
+          reachable.add(item.id)
+          if (activeSideIds.has(item.id)) sessionIndex.set(item.id, agent.id)
+          added = true
+        }
+        if (!added) break
+      }
     }
   }
-  // The DSH Agent a Session belongs to; Bot and group Sessions get undefined.
+  // The MoMo agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
-  // A DSH Agent by id, for the windows that page its Sessions.
+  // A task can outlive the Session that created it. Retired Sessions are not
+  // selectable conversation targets.
+  const agentScheduleOwnerOf = sessionId => agentOf(sessionId) ?? state.agents[retiredIndex.get(sessionId)]
+  const rememberRetired = (agent, sessionId) => {
+    if (!Array.isArray(agent.retiredSessions)) agent.retiredSessions = []
+    if (!agent.retiredSessions.includes(sessionId)) agent.retiredSessions.push(sessionId)
+  }
+  // A MoMo agent by id, for the windows that page its Sessions.
   const agentById = agentId => rt.own(state.agents, agentId)
 
   const writeCheck = () => {
@@ -27,7 +53,7 @@ export function install(rt) {
   }
   const record = (agentId) => {
     const agent = rt.own(state.agents, agentId)
-    if (agent === undefined) throw new Error('Unknown DSH Agent')
+    if (agent === undefined) throw new Error(`Unknown ${MOMO_AGENT_NAME}`)
     return agent
   }
 
@@ -51,7 +77,7 @@ export function install(rt) {
     return sessionId
   }
 
-  // A root Session the user opened from a DSH Agent page (the hero's workspace
+  // A root Session the user opened from a MoMo agent page (the hero's workspace
   // picker or a fork) is adopted into the same Agent: it keeps dsh's surface and
   // the team tools stay hidden.
   async function adoptAgentSession(agentId, sessionId) {
@@ -67,13 +93,13 @@ export function install(rt) {
     return sessionId
   }
 
-  async function addAgent(agentPreset) {
+  async function addAgent(agentPreset, workspaceId) {
     writeCheck()
-    if (Object.keys(state.agents).length > 0) throw new Error('The team already has a DSH Agent')
-    const agent = { id: randomUUID(), name: AGENT_NAME, sessions: [], createdAt: Date.now() }
+    if (Object.keys(state.agents).length > 0) throw new Error(`The team already has a ${MOMO_AGENT_NAME}`)
+    const agent = { id: randomUUID(), name: MOMO_AGENT_NAME, sessions: [], createdAt: Date.now() }
     state.agents[agent.id] = agent
     try {
-      await createAgentSession(agent.id, undefined, agentPreset)
+      await createAgentSession(agent.id, workspaceId, agentPreset)
     } catch (error) {
       // The first Session may already be created and saved: archive it and
       // persist the rollback, or the Agent returns on restart with its team
@@ -98,7 +124,7 @@ export function install(rt) {
   async function archiveAgentSession(agentId, sessionId) {
     writeCheck()
     const agent = record(agentId)
-    if (!agent.sessions.includes(sessionId)) throw new Error('Session does not belong to the DSH Agent')
+    if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
     // Archive first: the Session leaves the Agent only once it is actually gone,
     // so a failed archive stays retryable and keeps its tool restriction.
     try {
@@ -107,7 +133,9 @@ export function install(rt) {
       if (!alreadyGone(error, sessionId)) throw error
     }
     agent.sessions = agent.sessions.filter(id => id !== sessionId)
+    rememberRetired(agent, sessionId)
     await rt.save()
+    rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
   }
 
   // A permanent delete by another plugin leaves a reference whose Session can never
@@ -123,7 +151,9 @@ export function install(rt) {
     if (agent === undefined) return
     writeCheck()
     const position = agent.sessions.indexOf(sessionId)
+    const retiredBefore = agent.retiredSessions?.includes(sessionId)
     agent.sessions = agent.sessions.filter(id => id !== sessionId)
+    rememberRetired(agent, sessionId)
     try {
       // The deletion already happened elsewhere, so the reference must not come
       // back after a restart: this write has to land.
@@ -137,6 +167,7 @@ export function install(rt) {
       // window treats it as a Session no Agent owns.
       if (state.agents[agent.id] === agent && !agent.sessions.includes(sessionId)) {
         agent.sessions.splice(Math.min(position, agent.sessions.length), 0, sessionId)
+        if (!retiredBefore) agent.retiredSessions = agent.retiredSessions.filter(id => id !== sessionId)
       }
       rt.indexAgents()
       throw error
@@ -146,7 +177,7 @@ export function install(rt) {
   async function renameAgentSession(agentId, sessionId, title) {
     writeCheck()
     const agent = record(agentId)
-    if (!agent.sessions.includes(sessionId)) throw new Error('Session does not belong to the DSH Agent')
+    if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
     const clean = String(title ?? '').trim()
     if (clean === '') throw new Error('A session needs a title')
     const agent_ = await rt.resolveAgent(sessionId)
@@ -156,7 +187,7 @@ export function install(rt) {
   async function removeAgent(agentId) {
     writeCheck()
     const agent = record(agentId)
-    const sessions = [...agent.sessions]
+    const sessions = [...agent.sessions, ...(agent.sideSessions ?? []).map(item => item.id)]
     const kept = []
     let failure
     for (const sessionId of sessions) {
@@ -165,21 +196,32 @@ export function install(rt) {
       } catch (error) {
         // A Session deleted outside dsh is already gone; it must not keep the
         // whole Agent alive forever.
-        if (alreadyGone(error, sessionId)) continue
+        if (alreadyGone(error, sessionId)) {
+          rememberRetired(agent, sessionId)
+          continue
+        }
         failure ??= error
         kept.push(sessionId)
       }
+      if (!kept.includes(sessionId)) rememberRetired(agent, sessionId)
     }
     // What could not be archived stays with the Agent, so it keeps its tool
     // restriction and the removal can be retried from the same place.
+    const archivedIds = sessions.filter(id => !kept.includes(id))
     if (kept.length > 0) {
-      agent.sessions = kept
+      agent.sessions = kept.filter(id => agent.sessions.includes(id))
+      agent.retiredSideSessions = [...(agent.retiredSideSessions ?? []), ...(agent.sideSessions ?? []).filter(item => !kept.includes(item.id))]
+      agent.sideSessions = (agent.sideSessions ?? []).filter(item => kept.includes(item.id))
       await rt.save()
+      for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
       throw failure
     }
     delete state.agents[agentId]
     await rt.save()
+    for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
 
-  Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, removeAgent })
+  installAgentSideSessions(rt, { record, writeCheck, agentOf })
+
+  Object.assign(rt, { agentOf, agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, removeAgent })
 }

@@ -1,6 +1,6 @@
 # The engine layer of the desktop app's profile, over dsh-base and under
 # ds-bot. It adds the loopback transport for ds-bot's channel, the host
-# services ds-bot uses, the static dist server for DS Bot's own frontend
+# services ds-bot uses, the static dist server for MoMo bot's own frontend
 # (../ui/dist), and the agent preset that Bot Sessions run on. It has no DSH
 # Web front-end rows: the window talks only to ds-bot's channel.
 #
@@ -42,7 +42,7 @@
       name: '@deepseek-ai/dsh-host-authentication-token'
 
     # This package's own plugin (index.js): admitted HTML and static assets for
-    # DS Bot's built frontend (app/ui/dist).
+    # MoMo bot's built frontend (app/ui/dist).
     - id: engine-index
       name: dsbot-engine
 
@@ -66,10 +66,7 @@
     - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
 
-    - id: cordis-inspect-providers
-      name: '@deepseek-ai/dsh-tool-cordis/host'
-
-    # Session projections read by DS Bot's own UI and sidebar.
+    # Session projections read by MoMo bot's own UI and sidebar.
     - id: session-stats
       name: '@deepseek-ai/dsh-session-stats'
 

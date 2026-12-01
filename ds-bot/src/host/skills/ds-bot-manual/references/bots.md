@@ -16,7 +16,7 @@ Only a Main Bot can call `create_bot` or change another Bot with `update_bot`. C
 
 The user controls **Privacy → Private**. Give private work a separate folder. Other Bots cannot read a private Bot's folder, memory or history. Sending messages out or writing outside its folder requires approval. A private Bot cannot be a Main Bot or join a group. Deleting it does not automatically release its protected records and folder. This is a team boundary, not an OS sandbox: shell and network access still matter.
 
-The user can choose **Local agent** when creating or configuring a Bot. This uses an installed CLI's sign-in, models, tools and context. Only the user switches between DS Bot models and a local CLI, or between CLIs. There is no update_bot field for that route switch.
+The user can choose **Local agent** when creating or configuring a Bot. This uses an installed CLI's sign-in, models, tools and context. Only the user switches between MoMo bot models and a local CLI, or between CLIs. There is no update_bot field for that route switch.
 
 ## Common problems
 

@@ -8,7 +8,7 @@ export const EXTRA_COLORS = ['charcoal', 'graphite', 'rose', 'sky', 'tangerine',
 // Renamed color ids, so a Bot saved with an old one keeps its color (LEGACY: old id → new id).
 export const LEGACY_COLORS = { kimi: 'charcoal', zai: 'graphite', minimax: 'rose', stepfun: 'sky', mimo: 'tangerine', qwen: 'cobalt' }
 // Renamed theme ids, so a saved choice keeps its look (LEGACY: old id → new id).
-export const LEGACY_THEMES = { grok: 'mono' }
+export const LEGACY_THEMES = { grok: 'mono', celadon: 'fei' }
 
 export const OCR_PROMPT = [
   'Transcribe all text in this image exactly, in its original language, keeping line breaks and reading order; use Markdown tables for tables.',
@@ -19,6 +19,7 @@ export const OCR_TIMEOUT_MS = 120_000
 export const OCR_RETRY_MS = 120_000
 export const OCR_CACHE_MAX = 500
 export const MAX_AVATAR_IMAGE = 160_000
+export const MAX_USAGE_MODEL_COLORS = 500
 export const ROUTE = '/api/bot'
 export const MAX_EXCHANGES = 600
 // state.json is written whole on every save, so a long message between Bots or a long
@@ -62,11 +63,9 @@ export const ROOM_MAX_MEMBERS = 12
 export const ROOM_TODO_TEXT_MAX = 200
 export const ROOM_TODO_MAX = 100
 export const SECTION_NAME_MAX = 32
+export const ROLE_MAX = 24
 export const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 
-// A team's one DSH Agent: a plain dsh entry in the sidebar, not a Bot. Its Sessions
-// are ordinary root Sessions, so the team tools must not be offered to them.
-export const AGENT_NAME = 'DSH Agent'
 export const AGENT_SESSION_TITLE_MAX = 80
 // Every tool this plugin defines for Bot Sessions; tools.js registers them in
 // each Bot session's own scope. `read_browser` only exists in the Desktop
@@ -76,9 +75,9 @@ export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', 'group_relay', 'read_own_chat',
-  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
+  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'conversation_notes', 'search_conversations', 'read_conversation', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
-  'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector',
+  'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'task_start', 'task_send', 'task_stop', 'task_list', 'task_read',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
@@ -87,7 +86,7 @@ export const NON_WORK_TOOLS = new Set([
   'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'message_bot', 'stop_bot',
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
-  'read_own_chat', 'read_group_chat', 'task_list', 'task_read',
+  'read_own_chat', 'read_group_chat', 'conversation_notes', 'search_conversations', 'read_conversation', 'task_list', 'task_read',
   'list_secrets', 'list_capabilities', 'list_connectors',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
@@ -176,6 +175,16 @@ export const ROOM_IDLE_RELAY_LIMIT = 2
 // Consecutive Bot-to-Bot relays with no work tool at all before pausing even when
 // each turn rephrases its chatter.
 export const ROOM_ZERO_WORK_RELAY_LIMIT = 4
+// Runaway single-Bot & multi-Bot pause guards: pause visibly so the user can see and
+// click Continue (or steer), never silently drop work.
+export const CONSECUTIVE_TOOL_ERROR_PAUSE = 8
+export const REPEAT_TOOL_CALL_PAUSE = 12
+export const REPEAT_TOOL_CYCLE_PAUSE = 6
+export const AUTO_SWITCH_RESUME_LIMIT = 3
+export const LOCAL_AGENT_SESSION_LOST_LIMIT = 2
+export const GOAL_STAGE_REWORK_LIMIT = 4
+export const ALWAYS_RETRY_MAX = 10
+export const ALWAYS_AUX_RETRY_MAX = 6
 
 export const OWN_CHAT_LINE_MAX = 400
 // The message an anchor points at is shown whole (up to this), so a long draft takes

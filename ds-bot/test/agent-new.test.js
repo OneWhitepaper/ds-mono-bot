@@ -1,6 +1,52 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { agentSessionToReuse, singleFlight } from '../src/client/agent-new.js'
+import * as sessionNew from '../src/client/agent-new.js'
+
+for (const facts of [{ draft: true }, { pending: true }, { running: true }, { hasContent: true }]) {
+  test(`a blank Agent session with ${Object.keys(facts)[0]} is not reused`, () => {
+    assert.equal(agentSessionToReuse({ byId: { empty: { blank: true } } }, 'empty', undefined, facts), undefined)
+    assert.equal(agentSessionToReuse({ byId: {} }, undefined, 'pending', facts), undefined)
+  })
+}
+
+test('a stale blank catalog cannot hide a running session or materialized turns', () => {
+  assert.equal(agentSessionToReuse({ byId: { empty: { blank: true, running: true } } }, 'empty'), undefined)
+  assert.equal(agentSessionToReuse({ byId: { empty: { blank: true, projectionValues: { turnOutline: [{ turn: 1 }] } } } }, 'empty'), undefined)
+  assert.equal(agentSessionToReuse({ byId: { empty: { blank: true } }, projectionsBySession: { empty: { values: { turnOutline: [{ turn: 1 }] } } } }, 'empty'), undefined)
+})
+
+test('native input facts protect an unsent Agent draft and attachments through the public input facade', () => {
+  let input = { draft: '', attachmentIds: [], phase: 'plain', queue: [], occurrences: [] }
+  let state = { blank: true, running: false, pendingSubmissions: [] }
+  const scope = {}
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { empty: { blank: true, retainedBy: { mainView: 1 } } } }) },
+      binding: () => ({ ctx: scope, session: { getSnapshot: () => state } }),
+    },
+    get: name => name === 'conversation' ? { input: { for: actx => {
+      assert.equal(actx, scope)
+      return { state: { getSnapshot: () => input } }
+    } } } : undefined,
+  }
+  const read = () => sessionNew.sessionCreationFacts(ctx, 'empty')
+  assert.equal(read().shown, true)
+  assert.equal(read().draft, false)
+  input = { ...input, draft: 'Keep my native Agent draft' }
+  assert.equal(read().draft, true)
+  input = { ...input, draft: '', attachmentIds: ['file-1'] }
+  assert.equal(read().draft, true)
+  input = { ...input, attachmentIds: [], phase: 'sending' }
+  assert.equal(read().pending, true)
+  input = { ...input, phase: 'plain', queue: [{ id: 'queued' }] }
+  assert.equal(read().pending, true)
+  input = { ...input, queue: [] }
+  state = { ...state, pendingSubmissions: [{ id: 'send' }] }
+  assert.equal(read().pending, true)
+  state = { ...state, pendingSubmissions: [], blank: false }
+  assert.equal(read().hasContent, true)
+})
 
 test('reuse the just-created Session until the DSH list can decide whether it is blank', () => {
   const existing = { blank: false, displayTitle: 'Fix the build' }

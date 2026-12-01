@@ -1,7 +1,7 @@
 // Connectors: outside services every Bot can use. One engine mounts each
 // connected service's MCP server on the plugin context through the local
 // gateway (gateway.js), so every Bot gets mcp__<id>__* tools while credentials
-// stay DS Bot secrets that never reach the mcp-client config. OAuth sign-in is
+// stay MoMo bot secrets that never reach the mcp-client config. OAuth sign-in is
 // in oauth.js, the service list in catalog.js, mail in mail/.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -22,6 +22,7 @@ export const GITHUB_SECRET = 'GITHUB_TOKEN'
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
+const BOT_RETRY_COOLDOWN_MS = 5_000
 const SECRET_REF = /\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const MAX_REQUESTS = 20
 const GITHUB_API = 'https://api.github.com'
@@ -52,6 +53,8 @@ export function install(rt) {
   let stopped = false
   let queue = Promise.resolve()
   const mounts = new Map()
+  const botRetries = new Map()
+  const botRetryCooldowns = new WeakMap()
   const statuses = new Map()
   const pendings = new Map()
   const refreshes = new Map()
@@ -156,6 +159,13 @@ export function install(rt) {
       credential: upstreamOf,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
       onUnauthorized: id => refreshConnector(id),
+      sessionRecovery: id => {
+        const mount = mounts.get(id)
+        if (mount?.fiber === undefined || statuses.has(id)) return undefined
+        return isCurrent => {
+          void remount(id, () => mounts.get(id) === mount && isCurrent())
+        }
+      },
       log: (...args) => rt.warn(...args),
     })
     await gateways.gw.listen()
@@ -224,14 +234,14 @@ export function install(rt) {
     }
   }
 
-  function referencedConnectorSecrets() {
+  function referencedConnectorSecrets(id) {
     const names = new Set()
     const scan = (raw) => {
       if (typeof raw !== 'string') return
       for (const match of raw.matchAll(/\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g)) names.add(match[1])
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail') continue
+      if (entry.id === 'mail' || id !== undefined && entry.id !== id) continue
       if (state.connectors?.[entry.id] === undefined) continue
       if (entry.auth.kind === 'oauth') names.add(tokenSecretOf(entry.id))
       if (entry.auth.kind === 'key') names.add(keySecretOf(entry.id))
@@ -244,13 +254,16 @@ export function install(rt) {
     return names
   }
 
-  async function reconcile() {
-    if (typeof rt.resolveExternalForBot === 'function') {
-      const names = referencedConnectorSecrets()
-      if (names.size > 0) {
-        await rt.resolveExternalForBot(undefined, { names }).catch(() => {})
-      }
+  async function resolveConnectorSecrets(id) {
+    if (typeof rt.resolveExternalForBot !== 'function') return
+    const names = referencedConnectorSecrets(id)
+    if (names.size > 0) {
+      await rt.resolveExternalForBot(undefined, { names }).catch(() => {})
     }
+  }
+
+  async function reconcile() {
+    await resolveConnectorSecrets()
     for (const id of mounts.keys()) {
       if (!hasCredential(id)) await unmount(id)
     }
@@ -259,12 +272,25 @@ export function install(rt) {
       await mountOne(entry.id)
     }
   }
-  const sync = (force = false) => {
-    queue = queue.then(async () => {
-      if (force) { for (const id of mounts.keys()) await unmount(id) }
-      await reconcile()
-    }).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
+  const enqueue = (work) => {
+    queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
     return queue
+  }
+  const sync = (force = false) => enqueue(async () => {
+    if (force) { for (const id of mounts.keys()) await unmount(id) }
+    await reconcile()
+  })
+
+  async function restartMount(id) {
+    await unmount(id)
+    if (!stopped && hasCredential(id)) await mountOne(id)
+  }
+
+  function remount(id, shouldRetry) {
+    return enqueue(async () => {
+      if (stopped || !shouldRetry() || !hasCredential(id)) return
+      await restartMount(id)
+    })
   }
 
   // --- secrets ----------------------------------------------------------
@@ -334,7 +360,7 @@ export function install(rt) {
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      res.end('<!doctype html><title>Signed in</title><p style="font-family:sans-serif;margin:3em;text-align:center">Signed in — you can close this tab and go back to DS Bot.</p>')
+      res.end('<!doctype html><title>Signed in</title><p style="font-family:sans-serif;margin:3em;text-align:center">Signed in — you can close this tab and go back to MoMo bot.</p>')
       void ready({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss'), error: url.searchParams.get('error'), errorDescription: url.searchParams.get('error_description') }).catch(error => rt.warn('ds-bot: connector sign-in callback failed: %s', reason(error)))
     })
     const sockets = new Set()
@@ -528,12 +554,13 @@ export function install(rt) {
         // Rows signed in before clients were persisted have no `client`: fall back to
         // CIMD when the AS supports it, otherwise ask the user to sign in again.
         const via = saved.client?.via
+        const cimdClientId = oauth.configuredClientMetadataUrl()
         const clientId = via === 'catalog' ? entryFor(id)?.auth?.client?.id
-          : via === 'cimd' ? oauth.CIMD_CLIENT_ID
-          : saved.client?.clientId ?? (discovery.metadata?.client_id_metadata_document_supported === true ? oauth.CIMD_CLIENT_ID : undefined)
+          : via === 'cimd' ? (saved.client?.clientId === cimdClientId ? cimdClientId : undefined)
+          : saved.client?.clientId ?? (discovery.metadata?.client_id_metadata_document_supported === true ? cimdClientId : undefined)
         const clientVia = via ?? (saved.client?.clientId ? 'manual' : 'cimd')
-        if (via === undefined && clientId !== undefined) path = `inferred/${clientVia}`
-        if (clientId === undefined) {
+        if (via === undefined && clientId != null) path = `inferred/${clientVia}`
+        if (clientId == null) {
           statuses.set(id, { state: 'needs-sign-in' })
           rt.warn('ds-bot: connector %s token refresh failed (client: %s; no OAuth client)', id, path)
           return false
@@ -611,6 +638,76 @@ export function install(rt) {
     },
   }))
 
+  function retryRefusal(id, agentId) {
+    const bot = rt.botOf(rt.selfOf(agentId))
+    if (bot === undefined) return 'Only Bots on the team can use retry_connector.'
+    const entry = entryFor(id)
+    if (entry === undefined || id === 'github' && options === null) return `No connector named ${id}.`
+    if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) return `The connector cannot be retried now. ${readOnly}`
+    if (entry.remote?.url === undefined && entry.custom?.url === undefined) return `${entry.name} is not a remote MCP connector.`
+  }
+
+  function queueBotRetry(id, agentId) {
+    const mount = mounts.get(id)
+    const pending = botRetries.get(id)
+    const replacing = pending?.restarting && (mount === undefined || statuses.get(id)?.state === 'connecting')
+    if (pending !== undefined && (pending.mount === mount || replacing)) {
+      pending.callers.add(agentId)
+      return pending
+    }
+    const retry = { mount, callers: new Set([agentId]), restarting: false, done: undefined }
+    const canRestart = () => {
+      if (stopped || mounts.get(id) !== mount) return false
+      for (const caller of retry.callers) if (retryRefusal(id, caller) === undefined) return true
+      return false
+    }
+    retry.done = enqueue(async () => {
+      if (!canRestart()) return
+      await rt.loadSecrets()
+      await resolveConnectorSecrets(id)
+      if (!canRestart() || !hasCredential(id) || statuses.get(id)?.state === 'needs-sign-in') return
+      if (!statuses.has(id) && Date.now() < (botRetryCooldowns.get(mount) ?? 0)) return 'recently-retried'
+      retry.restarting = true
+      await restartMount(id)
+      const replacement = mounts.get(id)
+      if (replacement?.fiber !== undefined && !statuses.has(id)) {
+        botRetryCooldowns.set(replacement, Date.now() + BOT_RETRY_COOLDOWN_MS)
+      }
+    }).finally(() => {
+      retry.restarting = false
+      if (botRetries.get(id) === retry) botRetries.delete(id)
+    })
+    botRetries.set(id, retry)
+    return retry
+  }
+
+  rt.teamTools.push(defineTool({
+    name: 'retry_connector',
+    description: 'Restart a connected remote MCP connector if its session stopped working. This keeps its credentials and does not repeat the failed tool call.',
+    parameters: { id: { type: 'string', required: true, description: 'Connector id from list_connectors' } },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const id = String(args.id ?? '').trim()
+      const agentId = exec.agent?.id
+      const refusal = retryRefusal(id, agentId)
+      if (refusal !== undefined) return refusal
+      const retry = queueBotRetry(id, agentId)
+      const result = await retry.done
+      const currentRefusal = retryRefusal(id, agentId)
+      if (currentRefusal !== undefined) return currentRefusal
+      const entry = entryFor(id)
+      if (!hasCredential(id) || statuses.get(id)?.state === 'needs-sign-in') return `${entry.name} needs sign-in. Use request_connector to ask the user to connect it.`
+      if (result === 'recently-retried') return `${entry.name} was just retried; use its tools instead of restarting it again.`
+      const status = statuses.get(id)
+      const mount = mounts.get(id)
+      if (mount !== retry.mount && status === undefined && mount?.fiber !== undefined) return `${entry.name} reconnected.`
+      return `${entry.name} did not reconnect.${status?.error === undefined ? '' : ` ${status.error}`}`
+    },
+  }))
+
   rt.teamTools.push(defineTool({
     name: 'request_connector',
     description: 'Ask the user to connect an outside service through a card in your own chat, when you need a service that is not connected. The card shows a Connect button; your turn ends and a note arrives when the user connects or dismisses it. If the connector is already connected, this just tells you its tool prefix.',
@@ -651,7 +748,6 @@ export function install(rt) {
       })
       while (list.length > MAX_REQUESTS) { const at = list.findIndex(entry => entry.status !== 'pending'); list.splice(at === -1 ? 0 : at, 1) }
       await rt.save()
-      rt.cardShown?.(agentId, 'connector', entry.name)
       exec.concludeTurn?.()
       return `The card asking the user to connect ${entry.name} is on screen. A note arrives when the user connects or dismisses it.`
     },
@@ -765,7 +861,7 @@ export function install(rt) {
 
   const connectorsView = () => ({
     connectors: entries().filter(entry => entry.id !== 'mail').map(rowFor),
-    mail: rt.mailView?.() ?? { accounts: [], google: false },
+    mail: rt.mailView?.() ?? { accounts: [], google: false, offFor: [] },
   })
 
   const HTTP_SECRET_REF_ERROR = 'One-time secret-ref handles can only be consumed by Bot host tools (such as save_capability), not via HTTP endpoints.'

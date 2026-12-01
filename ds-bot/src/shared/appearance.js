@@ -170,6 +170,10 @@ const FIELDS = {
   },
 }
 export const APPEARANCE_FIELDS = Object.keys(FIELDS)
+// Window-level appearance: color mode, fonts, text metrics, material and CSS draw the
+// computer's own window rather than the shared team look. CSS can also fetch remote
+// resources. Paired devices keep the team-facing fields but may not change these.
+export const COMPUTER_APPEARANCE_FIELDS = new Set(['css', 'mode', 'uiFont', 'codeFont', 'fontSize', 'lineHeight', 'material'])
 
 /**
  * Apply a change to the saved appearance. Fields the change does not name stay as they are.
@@ -243,12 +247,12 @@ export function themeFile(theme, appearance = {}, image) {
  * Read a theme file the user picked.
  * @param {string} text
  * @returns {{ theme: object, appearance: Record<string, unknown>, image?: string }} - `appearance` names every carried field, `null` for a default
- * @throws {AppearanceError} when the file is not a DS Bot theme
+ * @throws {AppearanceError} when the file is not a MoMo bot theme
  */
 export function readThemeFile(text) {
   let parsed
-  try { parsed = JSON.parse(text) } catch { refuse('This file is not a DS Bot theme') }
-  if (parsed?.format !== THEME_FILE || parsed.version !== 1) refuse('This file is not a DS Bot theme')
+  try { parsed = JSON.parse(text) } catch { refuse('This file is not a MoMo bot theme') }
+  if (parsed?.format !== THEME_FILE || parsed.version !== 1) refuse('This file is not a MoMo bot theme')
   const theme = withoutBase(cleanTheme(parsed.theme))
   const appearance = readAppearance(parsed.appearance)
   for (const field of NOT_CARRIED) delete appearance[field]

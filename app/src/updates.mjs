@@ -1,21 +1,134 @@
-// Windows and a Linux AppImage download and install updates; macOS and a Linux deb ask before
-// opening the release page. main.mjs asks the questions, in the dialog.update.* copy of
-// start/text.mjs.
+// Windows, macOS (in a writable .app bundle) and a Linux AppImage download and install updates;
+// read-only/translocated macOS installs and Linux debs ask before opening the release page.
+// main.mjs asks the questions, in the dialog.update.* copy of start/text.mjs.
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
-export const RELEASES_URL = 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=20'
+export const RELEASES_URL = 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=20'
 // Where a user downloads the newest version by hand.
-export const RELEASE_PAGE = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+export const RELEASE_PAGE = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/latest'
 const MB = 1024 * 1024
 
-function parseVersion(version) {
+const NAMED_ENTITIES = {
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  amp: '&',
+}
+
+function decodeEntities(text) {
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(lt|gt|quot|apos|nbsp|amp));/giu, (match, hex, dec, named) => {
+    if (named) return NAMED_ENTITIES[named.toLowerCase()] ?? match
+    const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
+    return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
+      ? String.fromCodePoint(cp)
+      : match
+  })
+}
+
+function cleanNoteLine(raw) {
+  let text = String(raw ?? '').trim()
+  if (text === '') return ''
+  text = text.replace(/\[([^\]]+)\]\((?:[^()\\]|\\.)*\)/gu, '$1')
+  text = text.replace(/\*\*([^*]+)\*\*/gu, '$1')
+  text = text.replace(/__([^_]+)__/gu, '$1')
+  text = text.replace(/`([^`]+)`/gu, '$1')
+  while (/\s*\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)\s*$/iu.test(text)) {
+    text = text.replace(/\s*\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)\s*$/iu, '')
+  }
+  return text.replace(/\s+/gu, ' ').replace(/[;,\s]+$/u, '').trim()
+}
+
+/**
+ * Extract a short plain-text highlight summary from GitHub release body Markdown or
+ * electron-updater `releaseNotes` (string or `{ version, note }[]`), stripping the
+ * `<!-- downloads -->` block, download tables, HTML tags, and PR/issue citations.
+ */
+export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280 } = {}) {
+  let text = ''
+  if (typeof raw === 'string') {
+    text = raw
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map(entry => (typeof entry === 'string' ? entry : typeof entry?.note === 'string' ? entry.note : ''))
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (text.trim() === '') return ''
+  // Strip generated download table blocks first.
+  text = text.replace(/<!--\s*downloads\s*-->[\s\S]*?<!--\s*\/downloads\s*-->/giu, '')
+  // Convert HTML fragments (electron-updater may supply HTML from GitHub releases) to lines,
+  // while preserving inline backtick code spans such as `</DSML …>` or `<ThemedShell />`.
+  const codeSpans = []
+  const protectedText = text.replace(/`([^`\n]+)`/gu, (_, code) => {
+    const idx = codeSpans.length
+    codeSpans.push(code)
+    return `\uE000${idx}\uE001`
+  })
+  if (/<[a-z][\s\S]*>/iu.test(protectedText)) {
+    text = protectedText
+      .replace(/<\s*table\b[^>]*>[\s\S]*?<\s*\/\s*table\s*>/giu, '\n')
+      .replace(/<\s*h([1-6])\b[^>]*>/giu, (_, level) => `\n${'#'.repeat(Number(level))} `)
+      .replace(/<\s*br\s*\/?>/giu, '\n')
+      .replace(/<\s*\/(?:li|p|div|h[1-6]|tr)\s*>/giu, '\n')
+      .replace(/<\s*li\b[^>]*>/giu, '- ')
+      .replace(/<[^>]+>/gu, ' ')
+    text = decodeEntities(text)
+    text = text.replace(/\uE000(\d+)\uE001/gu, (_, idx) => `\`${codeSpans[Number(idx)] ?? ''}\``)
+  }
+
+  const bullets = []
+  const prose = []
+  let inDownloads = false
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim()
+    if (trimmed === '') continue
+    const heading = /^#{1,6}\s+(.+)$/u.exec(trimmed)
+    if (heading !== null) {
+      inDownloads = /^download\b|\u4e0b\u8f7d/iu.test(heading[1].trim())
+      continue
+    }
+    if (inDownloads || trimmed.startsWith('|') || /^[-*_]{3,}$/u.test(trimmed)) continue
+    const bullet = /^(?:[-*•])\s+(.+)$/u.exec(trimmed)
+    if (bullet !== null) {
+      const cleaned = cleanNoteLine(bullet[1])
+      if (cleaned !== '' && !bullets.includes(cleaned)) bullets.push(cleaned)
+    } else {
+      const cleaned = cleanNoteLine(trimmed)
+      if (cleaned !== '' && !prose.includes(cleaned)) prose.push(cleaned)
+    }
+  }
+
+  const chosen = (bullets.length > 0 ? bullets : prose).slice(0, maxItems)
+  if (chosen.length === 0) return ''
+
+  const out = []
+  let used = 0
+  for (const line of chosen) {
+    const item = `• ${line}`
+    const extra = out.length === 0 ? item.length : item.length + 1
+    if (used + extra <= maxChars) {
+      out.push(item)
+      used += extra
+    } else if (out.length === 0) {
+      out.push(`${item.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`)
+      break
+    } else {
+      break
+    }
+  }
+  return out.join('\n')
+}
+
+export function parseVersion(version) {
   if (typeof version !== 'string') return null
   const value = version.replace(/^v/u, '')
   const separator = value.indexOf('-')
   const core = separator < 0 ? value : value.slice(0, separator)
   const pre = separator < 0 ? null : value.slice(separator + 1).split('.')
   const parts = core.split('.')
-  if (parts.length > 3 || parts.some(part => !/^\d+$/u.test(part)) || pre?.some(part => part === '')) return null
+  if (parts.length > 3 || parts.some(part => !/^\d+$/u.test(part)) || pre?.some(part => !/^[0-9A-Za-z-]+$/u.test(part))) return null
   return {
     core: [0, 1, 2].map(index => (index < parts.length ? BigInt(parts[index]) : 0n)),
     pre,
@@ -68,7 +181,7 @@ function stateHolder(log, initial = { phase: 'checking' }) {
     set: (next) => {
       state = next
       for (const listener of [...listeners]) {
-        try { listener(next) } catch (error) { log.error(`DS Bot: an update state listener failed: ${error instanceof Error ? error.message : String(error)}`) }
+        try { listener(next) } catch (error) { log.error(`MoMo bot: an update state listener failed: ${error instanceof Error ? error.message : String(error)}`) }
       }
     },
     subscribe: (listener) => {
@@ -81,7 +194,7 @@ function stateHolder(log, initial = { phase: 'checking' }) {
 // `asset` names the release asset of this install (default: the macOS zip); a release without
 // it does not count.
 export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, open, feed = RELEASES_URL, log = console, asset, autoUpdate = true }) {
-  const assetName = asset ?? (version => `DS-Bot-${version}-mac-${arch}.zip`)
+  const assetName = asset ?? (version => `MoMo-Bot-${version}-mac-${arch}.zip`)
   let auto = autoUpdate !== false
   let timer = null
   let asked
@@ -93,16 +206,16 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
     latest = (async () => {
       try {
         const response = await fetch(feed, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
+          headers: { accept: 'application/vnd.github+json', 'user-agent': `MoMo-Bot/${current}` },
         })
         if (!response.ok) {
-          log.error(`DS Bot: update check failed: HTTP ${String(response.status)}`)
+          log.error(`MoMo bot: update check failed: HTTP ${String(response.status)}`)
           set({ phase: 'failed' })
           return null
         }
         const releases = await response.json()
         if (!Array.isArray(releases)) {
-          log.error('DS Bot: update check failed: releases response is not an array')
+          log.error('MoMo bot: update check failed: releases response is not an array')
           set({ phase: 'failed' })
           return null
         }
@@ -116,30 +229,33 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
           if (!isNewer(version, current)) continue
           if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) continue
           if (!isHttpsPage(release.html_url)) {
-            log.error('DS Bot: update check failed: release page URL is not HTTPS')
+            log.error('MoMo bot: update check failed: release page URL is not HTTPS')
             continue
           }
-          if (found === undefined || isNewer(version, found.version)) found = { version, page: release.html_url }
+          const notes = summarizeReleaseNotes(release.body)
+          if (found === undefined || isNewer(version, found.version)) {
+            found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
+          }
         }
         if (found === undefined) {
           set({ phase: 'current' })
           return null
         }
-        log.info(`DS Bot: update ${found.version} available`)
+        log.info(`MoMo bot: update ${found.version} available`)
         if (!manual && auto && ask !== undefined && asked !== found.version) {
-          const { version, page } = found
+          const { version, page, notes } = found
           void Promise.resolve().then(() => {
             if (!auto || asked === version) return false
             asked = version
-            return ask(version)
+            return notes ? ask(version, { notes }) : ask(version)
           })
             .then(yes => (yes && auto ? open(page) : undefined))
-            .catch((error) => { log.error(`DS Bot: update ${version} not opened: ${error instanceof Error ? error.message : String(error)}`) })
+            .catch((error) => { log.error(`MoMo bot: update ${version} not opened: ${error instanceof Error ? error.message : String(error)}`) })
         }
-        set({ phase: 'available', version: found.version, page: found.page })
+        set({ phase: 'available', version: found.version, page: found.page, ...(found.notes ? { notes: found.notes } : {}) })
         return found
       } catch (error) {
-        log.error(`DS Bot: update check failed: ${error instanceof Error ? error.message : String(error)}`)
+        log.error(`MoMo bot: update check failed: ${error instanceof Error ? error.message : String(error)}`)
         set({ phase: 'failed' })
         return null
       }
@@ -230,6 +346,7 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     updater.quitAndInstall(true, true)
   }
   let asked
+  let pendingNotes = ''
   updater.on('checking-for-update', () => {
     const current = holder.state()
     if (current.phase === 'checking' && current.autoUpdate === auto) return
@@ -238,11 +355,14 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
   updater.on('update-not-available', () => {
     activeCancel = null
     activeDownload = null
+    pendingNotes = ''
     set({ phase: 'current' })
   })
   updater.on('update-available', (info) => {
-    if (auto && updater.autoDownload) set({ phase: 'downloading', version: info?.version })
-    else set({ phase: 'available', version: info?.version, canDownload: true })
+    const notes = summarizeReleaseNotes(info?.releaseNotes)
+    pendingNotes = notes
+    if (auto && updater.autoDownload) set({ phase: 'downloading', version: info?.version, ...(notes ? { notes } : {}) })
+    else set({ phase: 'available', version: info?.version, canDownload: true, ...(notes ? { notes } : {}) })
   })
   // The download's progress, for the failure page's update banner: once per whole per cent.
   updater.on('download-progress', (progress) => {
@@ -252,7 +372,9 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     if (current.phase !== 'downloading' || !Number.isFinite(percent) || percent === current.percent) return
     set({ ...current, percent, received: Math.round(Number(progress.transferred) / MB) || 0, total: Math.round(Number(progress.total) / MB) || 0 })
   })
-  updater.on('update-downloaded', ({ version }) => {
+  updater.on('update-downloaded', (info) => {
+    const version = info?.version
+    const notes = summarizeReleaseNotes(info?.releaseNotes) || pendingNotes
     activeCancel = null
     activeDownload = null
     manualDownload = false
@@ -260,19 +382,19 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     // autoInstallOnAppQuit is true at download time; once registered, the quit handler stays
     // armed and reads autoInstallOnAppQuit dynamically at quit.
     autoInstallReady = autoInstallReady || updater.autoInstallOnAppQuit === true
-    log.info(`DS Bot: update ${version} downloaded`)
-    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady })
+    log.info(`MoMo bot: update ${version} downloaded`)
+    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady, ...(notes ? { notes } : {}) })
     if (!auto || ask === undefined || asked === version) return
     asked = version
-    void ask(version).then(now => (now ? install() : undefined))
-      .catch((error) => { log.error(`DS Bot: update ${version} not installed: ${error instanceof Error ? error.message : String(error)}`) })
+    void (notes ? ask(version, { notes }) : ask(version)).then(now => (now ? install() : undefined))
+      .catch((error) => { log.error(`MoMo bot: update ${version} not installed: ${error instanceof Error ? error.message : String(error)}`) })
   })
   // A downloaded update stays ready: a later failed check does not hide it.
   updater.on('error', (error) => {
     activeCancel = null
     activeDownload = null
     manualDownload = false
-    log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
+    log.error(`MoMo bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
     if (holder.state().phase !== 'downloaded') set({ phase: 'failed' })
   })
   let latest = Promise.resolve(null)
@@ -336,7 +458,7 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
         await updater.downloadUpdate()
       } catch (error) {
         if (holder.state().phase === 'downloading') {
-          log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
+          log.error(`MoMo bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
           set({ phase: 'failed' })
         }
       } finally {

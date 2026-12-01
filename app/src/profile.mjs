@@ -4,16 +4,17 @@ import { LEGACY_ENGINE } from './legacy.mjs'
 import { initProfile, loadProfileDirectory, readProfileManifest, resolveProfileDir, writeProfileBundles } from '@deepseek-ai/dsh-app-boot'
 
 export const PROFILE = 'ds-bot'
-// DSH's shared core, DS Bot's own pure-engine layer (../engine, serving ../ui/dist without
-// any DSH Web front-end rows), voice input, then the Bot team. User-installed bundles follow.
-export const BUNDLES = ['@deepseek-ai/dsh-base', 'dsbot-engine', '@deepseek-ai/dsh-experimental-voice-input-bundle', 'ds-bot']
+// Only core bundles are repaired on launch. New profiles opt into local voice input by default.
+const VOICE_INPUT = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+export const BUNDLES = ['@deepseek-ai/dsh-base', 'dsbot-engine', 'ds-bot']
+export const DEFAULT_BUNDLES = [...BUNDLES, VOICE_INPUT]
 // The first-run check reads a copy of the team's chats without the Bot team running on them.
 // DSH reads a log the same way whatever the profile mounts.
 export const CHECK_PROFILE = 'import-check'
 export const CHECK_BUNDLES = ['@deepseek-ai/dsh-base', 'dsbot-engine']
 // Bundles that earlier builds of the app put in its profile: the legacy engine and DSH Web,
-// both replaced by dsbot-engine + DS Bot's own frontend (docs/plans/2026-11-21-own-frontend.md).
-const RETIRED_BUNDLES = [LEGACY_ENGINE, '@deepseek-ai/dsh-web-app']
+// both replaced by dsbot-engine + MoMo bot's own frontend (docs/plans/2026-11-21-own-frontend.md).
+export const RETIRED_BUNDLES = [LEGACY_ENGINE, '@deepseek-ai/dsh-web-app']
 // The app's own manifest is the installation: DSH imports plugins only from the installation's dependency
 // graph, resolves bundles there first, and keeps the bundles it names as direct dependencies from removal.
 export const INSTALL_ANCHOR = fileURLToPath(new URL('../package.json', import.meta.url))
@@ -37,7 +38,7 @@ export function claimBundles(dir) {
  */
 export function loadAppProfile() {
   const dir = resolveProfileDir(PROFILE)
-  initProfile(dir, BUNDLES)
+  initProfile(dir, DEFAULT_BUNDLES)
   claimBundles(dir)
   return loadOwnBundles(dir, BUNDLES)
 }

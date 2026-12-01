@@ -1,4 +1,4 @@
-package io.github.fei2411.dsbot.system
+package io.github.onewhitepaper.momobot.system
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -78,20 +78,10 @@ class DsBotNotificationsModule(reactContext: ReactApplicationContext) : ReactCon
   }
 
   @ReactMethod
-  fun setUiActive(active: Boolean, promise: Promise) {
-    DsBotNotifyHelper.uiMounted = active
-    DsBotNotifyHelper.uiForeground = active
-    if (active) {
-      DsBotHeadlessRunner.stopKeepalive(reactApplicationContext)
-    }
-    promise.resolve(true)
-  }
-
-  @ReactMethod
   fun notify(payload: ReadableMap, promise: Promise) {
     try {
       val tag = payload.getString("tag") ?: "dsbot"
-      val title = payload.getString("title") ?: "DS Bot"
+      val title = payload.getString("title") ?: "MoMo bot"
       val body = payload.getString("body") ?: ""
       val channel = payload.getString("channel") ?: "replies"
       val targetKind = payload.getString("targetKind") ?: "bot"
@@ -118,12 +108,6 @@ class DsBotNotificationsModule(reactContext: ReactApplicationContext) : ReactCon
   @ReactMethod
   fun cancelTag(tag: String, promise: Promise) {
     DsBotNotifyHelper.cancelByTag(reactApplicationContext, tag)
-    promise.resolve(true)
-  }
-
-  @ReactMethod
-  fun cancelAll(promise: Promise) {
-    DsBotNotifyHelper.cancelAllNotices(reactApplicationContext)
     promise.resolve(true)
   }
 
@@ -155,11 +139,6 @@ class DsBotNotificationsModule(reactContext: ReactApplicationContext) : ReactCon
     } catch (error: Exception) {
       promise.reject("SETTINGS_FAILED", error)
     }
-  }
-
-  @ReactMethod
-  fun isIgnoringBatteryOptimizations(promise: Promise) {
-    promise.resolve(isIgnoringBattery())
   }
 
   private fun isIgnoringBattery(): Boolean {
@@ -197,7 +176,7 @@ class DsBotNotificationsModule(reactContext: ReactApplicationContext) : ReactCon
     try {
       val ctx = reactApplicationContext
       val mode = config.getString("mode") ?: "off"
-      val title = config.getString("title") ?: "DS Bot"
+      val title = config.getString("title") ?: "MoMo bot"
       val subtitle = config.getString("subtitle") ?: ""
       DsBotNotifyHelper.prefs(ctx).edit()
         .putString(DsBotNotifyHelper.KEY_BG_MODE, mode)
@@ -267,18 +246,6 @@ class DsBotNotificationsModule(reactContext: ReactApplicationContext) : ReactCon
       result.add(pkg to label)
     }
     return result
-  }
-
-  @ReactMethod
-  fun listUnifiedPushDistributors(promise: Promise) {
-    val arr = Arguments.createArray()
-    for ((pkg, label) in queryDistributors()) {
-      arr.pushMap(Arguments.createMap().apply {
-        putString("packageName", pkg)
-        putString("label", label)
-      })
-    }
-    promise.resolve(arr)
   }
 
   @ReactMethod

@@ -6,10 +6,11 @@ Memory keeps useful facts across conversations. Context is the finite material s
 
 In **Settings → Bots**, select a Bot and open **Memory → Manage**. The user can review memory there rather than asking the Bot to repeat everything it knows.
 
-- `bot_remember` saves a useful fact. Choose the scope deliberately: own, team or group, as the tool schema permits. Team-wide facts affect more than this conversation.
+- `bot_remember` saves a useful fact. Choose the scope deliberately: own, team, group or conversation, as the tool schema permits. Team-wide facts affect more than this conversation. Conversation notes enter only the current conversation.
 - `bot_forget` removes remembered facts within the caller's write rights.
 - `bot_recall` reads remembered entries and topics on demand. Use it before guessing an old preference or claiming nothing is stored.
 - `read_own_chat` and `read_group_chat` retrieve evidence from conversation records. Memory is not a substitute for exact history.
+- `search_conversations` finds persisted messages across your own conversations and permitted groups; `read_conversation` reads the exact source and nearby messages. `conversation_notes` manages notes for the current conversation. Users can manage them from **Conversation notes** in that conversation's menu.
 
 Ordinary Bots manage their own memory and can read other public Bots' memory. A Main Bot can change another public Bot's memory when the user asks. Main Bots and group admins can write team memory. Private Bot memory is restricted to that Bot and the user. Group memory is restricted to members; group write rights are checked by the tools. Use their schemas and refusals, not a filesystem workaround.
 

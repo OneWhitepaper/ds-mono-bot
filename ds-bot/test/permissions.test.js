@@ -60,6 +60,17 @@ test('a Bot\'s preset is set on its chat and its group Sessions', async () => {
   assert.deepEqual(writes, ['b1-chat=danger-full-access', 'b1-group=danger-full-access'])
 })
 
+test('a Bot permission change covers each live conversation and leaves archived conversations asleep', async () => {
+  const { rt, writes } = runtime()
+  const bot = { id: 'b1', name: 'Ada', conversations: [
+    { id: 'a', sessionId: 'a-current' },
+    { id: 'b', sessionId: 'b-current' },
+    { id: 'archived', sessionId: 'archived-current', archived: true },
+  ] }
+  await rt.setPermission(bot, 'workspace-write')
+  assert.deepEqual(writes, ['b1-chat=workspace-write', 'a-current=workspace-write', 'b-current=workspace-write', 'b1-group=workspace-write'])
+})
+
 test('a fresh Session gets the Bot\'s preset, and a Bot without one keeps the default', async () => {
   const { rt, writes } = runtime()
   await rt.applyPermission({ id: 'b1' }, 'fresh')

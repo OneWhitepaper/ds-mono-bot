@@ -3,12 +3,12 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { visibleClassicSessions } from '../../ds-bot/src/client/shortcuts-model.js'
 
 const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
-    export const FishLogo = ({ size }) => ({ type: 'fish-logo', props: { size, children: [] } })
     export const IconUserOutlineMedium = ({ size }) => ({ type: 'icon-user', props: { size, children: [] } })
     export const IconAgentPresetOutlineMedium = ({ size }) => ({ type: 'icon-preset', props: { size, children: [] } })
     export const IconArchiveOutlineMedium = ({ size }) => ({ type: 'icon-archive', props: { size, children: [] } })
@@ -21,9 +21,17 @@ const stubs = {
 }
 
 const entryCode = `
-  export { createPluginRuntime } from './ui/src/plugin-runtime.js'
+  export { bustImportUrl, createPluginRuntime, sanitizePluginCss } from './ui/src/plugin-runtime.js'
+  export {
+    getUiPluginsMeta,
+    loadExternalUiPlugins,
+    reloadExternalUiPlugins,
+    resetExternalUiPluginsForTest,
+    syncExternalUiPlugins,
+  } from './ui/src/ui-plugin-loader.js'
   export {
     createSlotRegistry,
+    ShellOverlayHost,
     SlotErrorBoundary,
     SETTINGS_SECTION_SLOT,
     SETTINGS_GENERAL_ITEM_SLOT,
@@ -31,15 +39,18 @@ const entryCode = `
     TOOL_VIEW_SLOT,
   } from './ui/src/slots.js'
   export { extractSchemaFields } from './ui/src/engine-settings.js'
-  export { registerEngineSettingsPlugin, useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
+  export { createRetryableLazy, registerEngineSettingsPlugin, useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
   export { ClassicSidebar, ClassicHeader, AgentEmptyHero } from './ui/src/classic-sidebar.js'
+  export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
   export { foregroundApprovalsOf } from './ui/src/approval-dock.js'
-  export { createTeam } from './ui/src/team.js'
+  export { CLASSIC_BROWSER_OWNER, createTeam } from './ui/src/team.js'
+  export { keepDraft, takeDraft } from '../ds-bot/src/client/draft-keep.js'
   export { createLocale, LANGUAGE_STORAGE_KEY } from './ui/src/locale.js'
   export { matchProviderId, ProviderLogo } from '../ds-bot/src/client/provider-logos.js'
   export { AppearancePage } from '../ds-bot/src/client/appearance-page.js'
   export { Switch } from '../ds-bot/src/client/bot-settings.js'
   export { allThemes } from '../ds-bot/src/client/themes.js'
+  export { SHAPES } from '../ds-bot/src/client/characters.js'
 `
 
 const { outputFiles } = await build({
@@ -53,6 +64,7 @@ const { outputFiles } = await build({
   platform: 'browser',
   write: false,
   logLevel: 'silent',
+  loader: { '.css': 'empty' },
   external: ['react', 'react-dom'],
   plugins: [{
     name: 'chunk4-stubs',
@@ -96,6 +108,8 @@ const react = {
     return LazyStub
   },
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  createContext: value => ({ value }),
+  useContext: context => context.value,
   useState(initial) {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
@@ -130,7 +144,7 @@ const memoryStorage = () => {
   }
 }
 
-function loadMod(callHandler = async () => ({})) {
+function loadMod(callHandler = async () => ({}), extraGlobals = {}) {
   const storage = memoryStorage()
   const sandbox = {
     console: { log: () => {}, warn: () => {}, error: () => {} },
@@ -141,6 +155,7 @@ function loadMod(callHandler = async () => ({})) {
     AbortController,
     AbortSignal,
     URL,
+    URLSearchParams,
     localStorage: storage,
     sessionStorage: memoryStorage(),
     window: {
@@ -161,6 +176,7 @@ function loadMod(callHandler = async () => ({})) {
     },
     module: { exports: {} },
     exports: {},
+    ...extraGlobals,
   }
   sandbox.exports = sandbox.module.exports
   sandbox.globalThis = sandbox
@@ -212,6 +228,156 @@ function findAll(tree, predicate, out = []) {
   for (const child of tree.props?.children ?? []) findAll(child, predicate, out)
   return out
 }
+
+test('slot capability probes wait for declarations and clean up with the declaration', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const name = 'example.panel'
+  const spec = { kind: 'list', scope: 'root' }
+  const calls = []
+  assert.equal(slots.spec(name), undefined)
+  assert.equal(slots.entries(name).length, 0)
+  slots.inject(name, () => assert.fail('disposed waiter fired'))()
+  const stop = slots.inject(name, function* () {
+    calls.push('start')
+    yield () => calls.push('first')
+    yield slots.register({ name, id: 'example', order: 10, label: 'Example' }, () => null)
+    yield () => calls.push('last')
+  })
+  assert.equal(calls.length, 0)
+  const first = slots.declare(name, spec)
+  assert.equal(slots.spec(name), spec)
+  const [entry] = slots.entries(name)
+  assert.equal(entry.options.id, 'example')
+  assert.equal(entry.options.order, 10)
+  assert.equal(entry.options.label, 'Example')
+  assert.equal(typeof entry.component, 'function')
+  first()
+  assert.equal(slots.entries(name).length, 0)
+  assert.equal(slots.spec(name), undefined)
+  const second = slots.declare(name, spec)
+  first()
+  assert.equal(slots.entries(name).length, 1)
+  stop()
+  stop()
+  second()
+  assert.deepEqual(calls, ['start', 'last', 'first', 'start', 'last', 'first'])
+})
+
+test('plugin slot registrations are scoped and unsupported slots allow settings fallback', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const View = ({ message, surfaceMode } = {}) => ({ type: 'view', props: { children: [message, surfaceMode] } })
+  runtime.provide('slots', slots)
+  const unload = runtime.use({ id: 'sidebar-plugin', inject: ['slots'] }, (ctx) => {
+    const service = ctx.get('slots')
+    assert.equal(service, ctx.slots)
+    assert.equal(service.list('settings.section').length, 0)
+    assert.equal(service.resolve('settings.section'), undefined)
+    assert.equal(service.resolveEntry('settings.section'), undefined)
+    let updates = 0
+    ctx.effect(() => service.subscribe('settings.section', () => { updates += 1 }))
+    assert.equal(ctx.slots.spec('sidebar.panellist').kind, 'list')
+    ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'view' }, View))
+    ctx.slots.inject('plugins.tab', () => assert.fail('unsupported slot fired'))
+    ctx.slots.inject('settings.section', () => ctx.slots.register({
+      name: 'settings.section',
+      id: 'view',
+      label: 'Plugin settings',
+      inject: () => ({ message: 'Injected content' }),
+    }, View))
+    assert.equal(service.list('settings.section').length, 1)
+    assert.equal(service.resolve('settings.section'), View)
+    assert.equal(service.resolveEntry('settings.section').component, View)
+    assert.equal(updates, 1)
+  })
+  assert.equal(runtime.getSnapshot()[0].status, 'active')
+  assert.equal(slots.entries('sidebar.panellist')[0].pluginId, 'sidebar-plugin')
+  assert.equal(slots.entries('settings.section')[0].component, View)
+  const Settings = () => {
+    const bridge = mod.useDshSettingsBridge(slots, { runtime, surfaceMode: 'agent' })
+    return {
+      type: 'settings',
+      props: { children: [bridge.sections[0]?.label, bridge.renderSlot('settings.section', {}, { only: 'view' })] },
+    }
+  }
+  const settings = renderTree(Settings)
+  assert.equal(settings.props.children[0], 'Plugin settings')
+  const [view] = findAll(settings, node => node.type === 'view')
+  assert.deepEqual(view.props.children, ['Injected content', 'agent'])
+  unload()
+  assert.equal(slots.entries('sidebar.panellist').length, 0)
+  assert.equal(slots.entries('settings.section').length, 0)
+  assert.deepEqual(renderTree(Settings).props.children, [undefined, null])
+
+  runtime.use({ id: 'broken-sidebar' }, (ctx) => {
+    ctx.slots.inject('sidebar.panellist', function* () {
+      yield ctx.slots.register({ name: 'sidebar.panellist', id: 'broken' }, View)
+      throw new Error('bad sidebar')
+    })
+  })
+  assert.equal(runtime.getSnapshot()[0].status, 'error')
+  assert.equal(runtime.getSnapshot()[0].error, 'bad sidebar')
+  assert.equal(slots.entries('sidebar.panellist').length, 0)
+
+  runtime.use({ id: 'delayed-sidebar' }, (ctx) => {
+    ctx.slots.inject('example.delayed', function* () {
+      yield ctx.slots.register({ name: 'example.delayed', id: 'broken' }, View)
+      throw new Error('bad delayed sidebar')
+    })
+  })
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'delayed-sidebar').status, 'active')
+  slots.declare('example.delayed', { kind: 'list', scope: 'root' })
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'delayed-sidebar').error, 'bad delayed sidebar')
+  assert.equal(slots.entries('example.delayed').length, 0)
+})
+
+test('sidebar slots render ordered rows, keyed panels and footer actions with owner props', () => {
+  const { mod } = loadMod()
+  const registry = mod.createSlotRegistry()
+  const select = []
+  const props = { registry, onSelectPanel: id => select.push(id) }
+  assert.equal(renderTree(mod.SidebarSlotRows, props), null)
+  assert.equal(renderTree(mod.SidebarFooterActions, props), null)
+  const inspect = marker => ({ wide, size, active, injected }) => ({
+    type: 'span', props: { marker, wide, size, active, injected, children: [] },
+  })
+  registry.register({ name: 'sidebar.panellist', id: 'one', label: () => 'First panel', order: 1 }, inspect('icon'))
+  registry.register({ name: 'sidebar.panellist', id: 'direct', order: 2 }, inspect('direct'))
+  registry.register({ name: 'sidebar.entry', id: 'entry' }, inspect('entry'))
+  registry.register({ name: 'sidebar.footer.action', id: 'action', inject: () => ({ wide: true, injected: 'ready' }) }, inspect('footer'))
+  registry.register({ name: 'sidebar.footer.action', id: 'bad', order: 1 }, () => { throw new Error('broken view') })
+  const dropPanel = registry.register({ name: 'main', key: 'one' }, inspect('panel'))
+
+  const tree = renderTree(mod.SidebarSlotRows, { ...props, wide: true, activePanel: 'one' })
+  const row = findAll(tree, n => n.props['aria-label'] === 'First panel')[0]
+  assert.equal(row.props['aria-current'], 'page')
+  row.props.onClick()
+  assert.deepEqual(select, ['one'])
+  const [icon, direct, entry] = findAll(tree, n => n.props.marker)
+  assert.equal(icon.props.size, 16)
+  assert.equal(icon.props.active, true)
+  assert.equal(direct.props.marker, 'direct')
+  assert.equal(entry.props.wide, true)
+
+  const footer = renderTree(mod.SidebarFooterActions, { registry, wide: false })
+  const [action] = findAll(footer, n => n.props.marker === 'footer')
+  assert.equal(action.props.wide, false, 'owner props take precedence')
+  assert.equal(action.props.injected, 'ready')
+  assert.equal(findAll(footer, n => n.props.role === 'alert').length, 1)
+
+  const Panel = ({ id }) => {
+    const entry = mod.useSidebarPanel(registry, id)
+    return entry ? react.createElement(mod.SidebarMainPanel, { entry, onClose: () => select.push(null) }) : null
+  }
+  const panel = renderTree(Panel, { id: 'one' })
+  assert.equal(findAll(panel, n => n.props.marker === 'panel').length, 1)
+  findAll(panel, n => n.type === 'button')[0].props.onClick()
+  assert.deepEqual(select, ['one', null])
+  dropPanel()
+  assert.equal(renderTree(Panel, { id: 'one' }), null)
+})
 
 test('Cordis-style plugin runtime handles provide/inject lifecycle, themes, slots, fault isolation, and retry', async () => {
   const { mod } = loadMod()
@@ -283,6 +449,39 @@ test('Cordis-style plugin runtime handles provide/inject lifecycle, themes, slot
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(runtime.getSnapshot().find(p => p.id === 'ext.async-bad').status, 'error')
   assert.equal(slots.list(mod.SHELL_OVERLAY_SLOT).some(e => e.id === 'async-bad'), false)
+
+  // Forced retry on an active service-providing plugin must NOT re-enter reconcile during deactivate(),
+  // must run apply() exactly once per retry, and must leak zero slots or services on unload.
+  let providerActivations = 0
+  let providerCleanups = 0
+  let depActivations = 0
+  const ProviderSlotView = () => ({ type: 'span', props: { children: ['provider'] } })
+  const disposeProvider = runtime.use({ id: 'ext.provider' }, (ctx) => {
+    providerActivations += 1
+    ctx.provide('shared.svc', `gen-${providerActivations}`)
+    ctx.slot({ name: mod.SHELL_OVERLAY_SLOT, id: `provider-slot-${providerActivations}` }, ProviderSlotView)
+    return () => {
+      providerCleanups += 1
+      // Re-entrant retry during disposal must be ignored (single-flight).
+      runtime.retry('ext.provider', { force: true })
+    }
+  })
+  const disposeDep = runtime.use({ id: 'ext.dep', inject: ['shared.svc'] }, () => {
+    depActivations += 1
+  })
+  assert.equal(providerActivations, 1)
+  assert.equal(depActivations, 1)
+
+  assert.equal(runtime.retry('ext.provider', { force: true }), true)
+  assert.equal(providerActivations, 2, 'forced retry on service-providing plugin must activate exactly once')
+  assert.equal(providerCleanups, 1, 'prior generation disposed cleanly once')
+  assert.equal(depActivations, 2, 'dependent re-activated cleanly with new service')
+  assert.equal(slots.list(mod.SHELL_OVERLAY_SLOT).filter(e => e.pluginId === 'ext.provider').length, 1, 'zero leaked slots from prior generation')
+
+  disposeDep()
+  disposeProvider()
+  assert.equal(slots.list(mod.SHELL_OVERLAY_SLOT).filter(e => e.pluginId === 'ext.provider').length, 0, 'all slots cleaned up on unload')
+  assert.equal(runtime.has('shared.svc'), false, 'provided service cleaned up on unload')
 })
 
 test('extractSchemaFields decodes Schemastery toJSON graphs including enums, nested objects, and redacted secrets', () => {
@@ -325,15 +524,32 @@ test('extractSchemaFields decodes Schemastery toJSON graphs including enums, nes
   assert.equal(fields.find(f => f.path.join('.') === 'nested.timeout').value, 45)
 })
 
-test('Engine settings plugin registers all sections + session-log item, and AppearancePage disables Window material when a background is set', () => {
+test('Settings section labels resolve callbacks and fall back to IDs if there is no label', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const View = () => null
+  let label = 'Callback label'
+  slots.register({ name: 'settings.section', id: 'callback', label: () => label }, View)
+  slots.register({ name: 'settings.section', id: 'unlabeled' }, View)
+  slots.register({ name: 'settings.section', id: 'broken-label', label: () => { throw new Error('bad label') } }, View)
+  const Probe = () => {
+    const bridge = mod.useDshSettingsBridge(slots)
+    return { type: 'probe', props: { children: bridge.sections.map(section => section.label) } }
+  }
+  assert.deepEqual(Array.from(renderTree(Probe).props.children), ['Callback label', 'unlabeled', 'broken-label'])
+  label = 'Updated label'
+  assert.equal(renderTree(Probe).props.children[0], 'Updated label')
+})
+
+test('Engine settings plugin registers all sections + language item, and AppearancePage disables Window material when a background is set', () => {
   const { mod } = loadMod()
   const slots = mod.createSlotRegistry()
   const runtime = mod.createPluginRuntime({ slots })
   mod.registerEngineSettingsPlugin(runtime)
 
   const sectionIds = Array.from(slots.list(mod.SETTINGS_SECTION_SLOT), entry => entry.id)
-  assert.deepEqual(sectionIds, ['account', 'plugins', 'agent-presets', 'archived-sessions'])
-  assert.deepEqual(Array.from(slots.list(mod.SETTINGS_GENERAL_ITEM_SLOT), entry => entry.id), ['language', 'session-log-deepseek'])
+  assert.deepEqual(sectionIds, ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
+  assert.deepEqual(Array.from(slots.list(mod.SETTINGS_GENERAL_ITEM_SLOT), entry => entry.id), ['language'])
 
   // Bot mode hides Archived sessions from the Settings bridge; Classic Agent mode exposes it.
   const Probe = ({ surfaceMode }) => {
@@ -341,10 +557,10 @@ test('Engine settings plugin registers all sections + session-log item, and Appe
     return { type: 'probe', props: { ids: bridge.sections.map(s => s.id), items: bridge.items.map(i => i.id), children: [] } }
   }
   const botBridge = renderTree(Probe, { surfaceMode: 'bot' })
-  assert.deepEqual(Array.from(botBridge.props.ids), ['account', 'plugins', 'agent-presets'])
-  assert.deepEqual(Array.from(botBridge.props.items), ['language', 'session-log-deepseek'])
+  assert.deepEqual(Array.from(botBridge.props.ids), ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets'])
+  assert.deepEqual(Array.from(botBridge.props.items), ['language'])
   const agentBridge = renderTree(Probe, { surfaceMode: 'agent' })
-  assert.deepEqual(Array.from(agentBridge.props.ids), ['account', 'plugins', 'agent-presets', 'archived-sessions'])
+  assert.deepEqual(Array.from(agentBridge.props.ids), ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
 
   const Section = ({ children }) => ({ type: 'section', props: { children } })
   const Row = ({ label, children }) => ({ type: 'row', props: { label, children } })
@@ -479,6 +695,387 @@ test('Classic Agent mode preserves Bot and Classic positions across switches, su
   assert.deepEqual(Array.from(mod.foregroundApprovalsOf(approvals, 'b1', 'b1'), a => a.id), ['ap-bot'])
 })
 
+async function newClassicSessionFixture({ blank = false, workspaceId = 'work-a', running = false, noAgent = false, laggingList = false, laggingRoster = false } = {}) {
+  const calls = []
+  const rows = noAgent ? [] : [{ id: 'cs-1', title: blank ? '' : 'Existing conversation', blank, workspaceId, running, updatedAt: 100 }]
+  const initialIds = new Set(rows.map(row => row.id))
+  const agents = noAgent ? [] : [{ id: 'a1', name: 'MoMo agent', sessions: ['cs-1'] }]
+  let sessionSequence = rows.length
+  let revision = 1
+  let nextFailure = null
+  const createRow = (options = {}) => {
+    const id = `cs-${++sessionSequence}`
+    rows.push({ id, title: '', blank: true, workspaceId: options.workspaceId ?? workspaceId, running: false, updatedAt: 100 + sessionSequence })
+    revision += 1
+    return id
+  }
+  const { mod, storage } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'state') return {
+      revision, modelsKey: 'new-session-fixture', bots: [], rooms: [], prefs: {},
+      agents: agents.map(agent => ({ ...agent, sessions: agent.sessions.filter(id => !laggingRoster || initialIds.has(id)) })),
+    }
+    if (endpoint === 'engine-classic-sessions') return {
+      sessions: rows.filter(row => !laggingList || initialIds.has(row.id)).map(row => ({ ...row })),
+      workspaces: [{ id: 'work-a', name: 'Workspace A' }, { id: 'work-b', name: 'Workspace B' }],
+    }
+    if (endpoint === 'agent-session' || endpoint === 'add-agent') {
+      if (nextFailure) {
+        const error = nextFailure
+        nextFailure = null
+        throw error
+      }
+      const id = createRow(payload)
+      if (endpoint === 'add-agent') {
+        const agent = { id: `a${agents.length + 1}`, name: 'MoMo agent', sessions: [id] }
+        agents.push(agent)
+        return { ...agent, sessions: [...agent.sessions] }
+      }
+      agents.find(agent => agent.id === payload.agentId).sessions.push(id)
+      return { sessionId: id }
+    }
+    return {}
+  })
+  const team = mod.createTeam()
+  await team.actions.refreshClassicSessions()
+  if (!noAgent) team.actions.openAgentSession('cs-1')
+  return {
+    team, mod, storage, calls, rows, agents,
+    bumpRevision: () => { revision += 1 },
+    requests: endpoint => calls.filter(([name]) => name === endpoint),
+    failNext: () => { nextFailure = new Error('fixture creation failed') },
+    shown: () => renderTree(() => ({ type: 'output', props: { shown: team.hooks.useShown(id => id), children: [] } })).props.shown,
+  }
+}
+
+test('ordinary New session reuses the current or latest blank session after creation while the list lags', async () => {
+  const view = await newClassicSessionFixture({ laggingList: true })
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
+  for (let click = 0; click < 3; click += 1) {
+    assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2', 'repeated clicks keep the empty session already open')
+  }
+  assert.equal(view.requests('agent-session').length, 1, 'only the first click creates a session')
+  view.team.actions.openAgentSession('cs-1')
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2', 'returning from a used session opens the latest empty one')
+  assert.equal(view.shown(), 'cs-2')
+  assert.equal(view.requests('agent-session').length, 1)
+})
+
+test('ordinary New session reuses an existing blank session without creating another', async () => {
+  const view = await newClassicSessionFixture({ blank: true })
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-1')
+  assert.equal(view.shown(), 'cs-1')
+  assert.equal(view.requests('agent-session').length, 0)
+})
+
+test('ordinary New session reuses the create result while the state roster still lists only the old sessions', async () => {
+  const view = await newClassicSessionFixture({ laggingRoster: true })
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
+  await view.team.actions.refreshClassicSessions()
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2', 'a delayed roster must not make the successful create disappear')
+  assert.equal(view.shown(), 'cs-2')
+  assert.equal(view.requests('agent-session').length, 1)
+  assert.equal(view.team.actions.isAgentSession('cs-2'), true, 'a successful create owns its Session before the roster catches up')
+  await view.team.actions.setSurface('bot')
+  await view.team.actions.setSurface('agent')
+  assert.equal(view.shown(), 'cs-2', 'switching modes returns to the new empty Agent session')
+  assert.equal(view.requests('agent-session').length, 1)
+})
+
+test('top New session and workspace New session share a create for the same effective workspace', async () => {
+  const view = await newClassicSessionFixture()
+  const results = await Promise.all([
+    view.team.actions.newAgentSession('a1'),
+    view.team.actions.newAgentSession('a1', { workspaceId: 'work-a' }),
+  ])
+  assert.deepEqual(results, ['cs-2', 'cs-2'])
+  assert.equal(view.requests('agent-session').length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(view.requests('agent-session')[0][1])), { agentId: 'a1', workspaceId: 'work-a' })
+})
+
+for (const kind of ['text', 'attachment']) {
+  test(`ordinary New session preserves an unsent ${kind} draft instead of reusing its blank session`, async () => {
+    const view = await newClassicSessionFixture({ blank: true })
+    const file = { name: 'unsent.txt', type: 'text/plain', size: 3 }
+    view.mod.keepDraft({
+      chatId: 'agent:cs-1', part: 'cs-1', text: kind === 'text' ? 'Keep this unsent text' : '',
+      files: kind === 'attachment' ? [{ kind: 'file', file }] : [],
+    })
+    assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
+    assert.equal(view.shown(), 'cs-2')
+    const kept = view.mod.takeDraft({ chatId: 'agent:cs-1', part: 'probe', text: '', attached: 0 })
+    assert.equal(kept.text, kind === 'text' ? 'Keep this unsent text' : '')
+    assert.equal(kept.files.length, kind === 'attachment' ? 1 : 0)
+    if (kind === 'attachment') assert.equal(kept.files[0].file, file, 'the original attachment remains available')
+    else assert.equal(JSON.parse(view.storage.getItem('ds-bot:drafts'))['agent:cs-1'].text, 'Keep this unsent text')
+    assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2', 'the new empty session is reusable')
+    assert.equal(view.requests('agent-session').length, 1)
+  })
+}
+
+test('ordinary New session does not reuse a blank session from another workspace', async () => {
+  const view = await newClassicSessionFixture({ blank: true })
+  assert.equal(await view.team.actions.newAgentSession('a1', { workspaceId: 'work-b' }), 'cs-2')
+  assert.deepEqual(JSON.parse(JSON.stringify(view.requests('agent-session')[0][1])), { agentId: 'a1', workspaceId: 'work-b' })
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2', 'the new workspace becomes the effective workspace')
+  assert.equal(view.requests('agent-session').length, 1)
+})
+
+test('workspace New session finds an existing blank conversation beyond the latest workspace', async () => {
+  const view = await newClassicSessionFixture({ blank: true })
+  view.rows.push({ id: 'cs-other', title: 'Other workspace', blank: false, workspaceId: 'work-b', updatedAt: 200 })
+  view.agents[0].sessions.push('cs-other')
+  view.bumpRevision()
+  await view.team.actions.refreshClassicSessions()
+  view.team.actions.openAgentSession('cs-other')
+  assert.equal(await view.team.actions.newAgentSession('a1', { workspaceId: 'work-a' }), 'cs-1')
+  assert.equal(view.requests('agent-session').length, 0)
+})
+
+for (const options of [{ agentPreset: 'cordis' }, { draftText: 'Start a separate draft' }]) {
+  test(`explicit ${options.agentPreset ? 'Agent preset' : 'draft text'} creates a separate session even when a blank session exists`, async () => {
+    const view = await newClassicSessionFixture({ blank: true })
+    assert.equal(await view.team.actions.newAgentSession('a1', options), 'cs-2')
+    assert.equal(await view.team.actions.newAgentSession('a1', options), 'cs-3')
+    assert.equal(view.requests('agent-session').length, 2)
+    if (options.agentPreset) assert.equal(view.requests('agent-session')[0][1].agentPreset, 'cordis')
+    else {
+      const saved = JSON.parse(view.storage.getItem('ds-bot:drafts'))
+      assert.equal(saved['agent:cs-2'].text, 'Start a separate draft')
+      assert.equal(saved['agent:cs-3'].text, 'Start a separate draft')
+    }
+  })
+}
+
+for (const busy of ['pending send', 'running session']) {
+  test(`ordinary New session does not reuse a blank session with a ${busy}`, async () => {
+    const view = await newClassicSessionFixture({ blank: true, running: busy === 'running session' })
+    if (busy === 'pending send') view.team.actions.noteSent('cs-1')
+    assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
+    assert.equal(view.shown(), 'cs-2')
+    assert.equal(view.requests('agent-session').length, 1)
+  })
+}
+
+test('concurrent first Agent creation shares one add-agent request and keeps its initial empty session', async () => {
+  const view = await newClassicSessionFixture({ noAgent: true })
+  const [first, second] = await Promise.all([view.team.actions.addAgent(), view.team.actions.addAgent()])
+  assert.equal(view.requests('add-agent').length, 1)
+  assert.equal(first.id, second.id)
+  assert.equal(first.sessions[0], 'cs-1')
+  assert.equal(view.shown(), 'cs-1')
+  assert.equal(await view.team.actions.newAgentSession(first.id), 'cs-1')
+  assert.equal(view.requests('agent-session').length, 0)
+})
+
+test('a failed New session request can be retried and its successful empty session is reused', async () => {
+  const view = await newClassicSessionFixture()
+  view.failNext()
+  await assert.rejects(view.team.actions.newAgentSession('a1'), /fixture creation failed/)
+  assert.equal(view.shown(), 'cs-1', 'a failed create leaves the current conversation selected')
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
+  assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
+  assert.equal(view.requests('agent-session').length, 2, 'one failed request and one successful retry')
+})
+
+for (const entry of ['openAgentSession', 'openSession', 'openAgent']) {
+  test(`${entry} opens ordinary sessions in Agent mode and preserves both mode selections`, async () => {
+    const calls = []
+    const { mod, storage } = loadMod(async (endpoint, payload) => {
+      calls.push([endpoint, payload])
+      if (endpoint === 'state') return {
+        revision: 1, modelsKey: 'm1', mainBotId: 'b1', prefs: {}, rooms: [],
+        bots: [{ id: 'b1', name: 'Chief' }, { id: 'b2', name: 'Analyst' }],
+        agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['cs-1'] }],
+      }
+      if (endpoint === 'engine-classic-sessions') return {
+        sessions: [{ id: 'cs-1', title: 'Review notes', updatedAt: 100 }],
+      }
+      return {}
+    })
+    const team = mod.createTeam()
+    const Probe = () => ({ type: 'output', props: {
+      shown: team.hooks.useShown(id => id),
+      mode: team.hooks.useSurface(value => value.mode),
+      children: [],
+    } })
+    const currentSelection = () => {
+      const { shown, mode } = renderTree(Probe).props
+      return { shown, mode }
+    }
+    await team.actions.refreshClassicSessions()
+    team.actions.openSession('b2')
+    assert.deepEqual(currentSelection(), { shown: 'b2', mode: 'bot' })
+    calls.length = 0
+
+    const open = () => team.actions[entry](entry === 'openAgent' ? 'a1' : 'cs-1')
+    await open()
+    assert.deepEqual(currentSelection(), { shown: 'cs-1', mode: 'agent' })
+    assert.equal(team.actions.surfaceMode(), 'agent')
+    assert.equal(storage.getItem('ds-bot:surface'), 'agent', 'reloading retains the matching Agent mode')
+
+    await open()
+    assert.deepEqual(currentSelection(), { shown: 'cs-1', mode: 'agent' }, 'opening the current session keeps Agent mode')
+    assert.deepEqual(calls, [], 'navigation reuses the existing session without creating, deleting, or archiving anything')
+
+    await team.actions.setSurface('bot')
+    assert.deepEqual(currentSelection(), { shown: 'b2', mode: 'bot' }, 'returning restores the selected Bot')
+    assert.equal(storage.getItem('ds-bot:surface'), 'bot')
+    await team.actions.setSurface('agent')
+    assert.deepEqual(currentSelection(), { shown: 'cs-1', mode: 'agent' }, 'returning restores the selected Agent session')
+
+    team.actions.openSession('b1')
+    assert.deepEqual(currentSelection(), { shown: 'b1', mode: 'bot' }, 'opening a real Bot switches back to Bot mode')
+    assert.equal(storage.getItem('ds-bot:surface'), 'bot')
+    await team.actions.setSurface('agent')
+    await team.actions.setSurface('bot')
+    assert.deepEqual(currentSelection(), { shown: 'b1', mode: 'bot' }, 'the newly selected Bot becomes the return destination')
+  })
+}
+
+test('opening an already shown Agent session repairs a restored mixed Bot view', async () => {
+  const { mod, storage } = loadMod(async endpoint => {
+    if (endpoint === 'state') return {
+      revision: 1, modelsKey: 'm1', mainBotId: 'b1', prefs: {}, rooms: [],
+      bots: [{ id: 'b1', name: 'Chief' }, { id: 'b2', name: 'Analyst' }],
+      agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['cs-1'] }],
+    }
+    if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 'cs-1', updatedAt: 100 }] }
+    return {}
+  })
+  const team = mod.createTeam()
+  const Probe = () => ({ type: 'output', props: {
+    shown: team.hooks.useShown(id => id),
+    mode: team.hooks.useSurface(value => value.mode),
+    children: [],
+  } })
+  await team.actions.refreshClassicSessions()
+  team.actions.openSession('b2')
+  team.actions.landOn('cs-1')
+  assert.equal(renderTree(Probe).props.shown, 'cs-1')
+  team.actions.openAgentSession('cs-1')
+  assert.equal(renderTree(Probe).props.mode, 'agent')
+  assert.equal(renderTree(Probe).props.shown, 'cs-1')
+  assert.equal(storage.getItem('ds-bot:surface'), 'agent')
+  await team.actions.setSurface('bot')
+  assert.equal(renderTree(Probe).props.shown, 'b2')
+})
+
+test('drafting an automation selects a new session in the current workspace without sending or creating a task', async () => {
+  const oldSession = 'current-session'
+  const newSession = 'new-automation-session'
+  const workspaceId = 'selected-workspace'
+  const calls = []
+  let created = false
+  const { mod, storage } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'state') return {
+      revision: created ? 2 : 1, modelsKey: 'fixture', bots: [], rooms: [], prefs: {},
+      agents: [{ id: 'a1', sessions: created ? [oldSession, newSession] : [oldSession] }],
+    }
+    if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: oldSession, workspaceId, updatedAt: 1 }] }
+    if (endpoint === 'agent-session') {
+      created = true
+      return { sessionId: newSession }
+    }
+    return {}
+  })
+  const team = mod.createTeam()
+  await team.actions.setSurface('agent')
+  await team.actions.refreshClassicSessions()
+  team.actions.openAgentSession(oldSession)
+  const originalDraft = { part: oldSession, text: 'Leave this conversation alone' }
+  const existing = { [`agent:${oldSession}`]: originalDraft }
+  storage.setItem('ds-bot:drafts', JSON.stringify(existing))
+  calls.length = 0
+
+  assert.equal(await team.actions.startAutomationDraft(), newSession)
+  const createRequests = calls.filter(([endpoint]) => !['state', 'engine-classic-sessions'].includes(endpoint))
+  assert.deepEqual(structuredClone(createRequests), [['agent-session', { agentId: 'a1', workspaceId, agentPreset: 'standard' }]])
+  const persisted = JSON.parse(storage.getItem('ds-bot:drafts'))
+  assert.deepEqual(persisted[`agent:${oldSession}`], originalDraft)
+  assert.equal(persisted[`agent:${newSession}`].part, newSession)
+  assert.match(persisted[`agent:${newSession}`].text, /help me set up an automation.*wait for my confirmation/i)
+
+  const CurrentSession = () => ({ type: 'output', props: { children: [team.hooks.useShown(id => id)] } })
+  assert.deepEqual(renderTree(CurrentSession).props.children, [newSession])
+})
+
+for (const surfaceMode of ['bot', 'agent']) {
+  test(`creating a plugin from ${surfaceMode} settings opens an unsent Cordis draft and closes settings only after creation`, async () => {
+    const calls = []
+    const oldSession = 'existing-agent-session'
+    const newSession = 'plugin-creator-session'
+    const workspaceId = 'chosen-workspace'
+    let created = false
+    const { mod, storage } = loadMod(async (endpoint, payload) => {
+      calls.push([endpoint, payload])
+      if (endpoint === 'state') return {
+        revision: created ? 2 : 1, modelsKey: 'fixture', prefs: {}, rooms: [],
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 'b1' }], mainBotId: 'b1',
+        agents: [{ id: 'a1', sessions: created ? [oldSession, newSession] : [oldSession] }],
+      }
+      if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: oldSession, workspaceId, updatedAt: 1 }] }
+      if (endpoint === 'agent-session') { created = true; return { sessionId: newSession } }
+      return {}
+    })
+    const team = mod.createTeam()
+    await team.actions.refreshClassicSessions()
+    team.actions.openSession('b1')
+    if (surfaceMode === 'agent') {
+      await team.actions.setSurface('agent')
+      team.actions.openAgentSession(oldSession)
+    }
+    team.actions.openSettings('plugins')
+    const Probe = () => ({ type: 'output', props: { settings: team.hooks.useUi(value => value.settings), shown: team.hooks.useShown(value => value), children: [] } })
+    assert.equal(renderTree(Probe).props.settings.page, 'plugins')
+    const originalDraft = { part: oldSession, text: 'Keep my existing draft' }
+    storage.setItem('ds-bot:drafts', JSON.stringify({ [`agent:${oldSession}`]: originalDraft }))
+    calls.length = 0
+
+    assert.equal(await team.actions.startPresetCreator({ draft: true }), newSession)
+    assert.equal(team.actions.surfaceMode(), 'agent')
+    assert.equal(renderTree(Probe).props.settings, null)
+    assert.equal(renderTree(Probe).props.shown, newSession)
+    assert.deepEqual(structuredClone(calls.filter(([endpoint]) => !['state', 'engine-classic-sessions'].includes(endpoint))), [
+      ['agent-session', { agentId: 'a1', workspaceId, agentPreset: 'cordis' }],
+    ], 'creation must not send a message or run an agent turn')
+    const drafts = JSON.parse(storage.getItem('ds-bot:drafts'))
+    assert.deepEqual(drafts[`agent:${oldSession}`], originalDraft)
+    assert.equal(drafts[`agent:${newSession}`].part, newSession)
+    assert.match(drafts[`agent:${newSession}`].text, /help me create a MoMo agent plugin.*ask what it should do/i)
+    await team.actions.setSurface('bot')
+    assert.equal(renderTree(Probe).props.shown, 'b1', 'the Bot selection survives plugin creation')
+  })
+}
+
+test('a failed or read-only plugin creation keeps the settings dialog open', async () => {
+  for (const readOnly of [false, true]) {
+    const calls = []
+    const { mod } = loadMod(async endpoint => {
+      calls.push(endpoint)
+      if (endpoint === 'state') return {
+        revision: 1, modelsKey: 'fixture', prefs: {}, bots: [], rooms: [], readOnly,
+        agents: [{ id: 'a1', sessions: ['s1'] }],
+      }
+      if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 's1', updatedAt: 1 }] }
+      if (endpoint === 'agent-session') throw new Error('fixture creation failed')
+      return {}
+    })
+    const team = mod.createTeam()
+    await team.actions.refreshClassicSessions()
+    team.actions.openSettings('plugins')
+    if (readOnly) {
+      assert.equal(await team.actions.startPresetCreator({ draft: true }), undefined)
+      assert.ok(!calls.includes('agent-session'))
+    } else {
+      await assert.rejects(team.actions.startPresetCreator({ draft: true }), /fixture creation failed/)
+    }
+    const Probe = () => ({ type: 'output', props: { settings: team.hooks.useUi(value => value.settings), children: [] } })
+    assert.equal(renderTree(Probe).props.settings.page, 'plugins')
+  }
+})
+
 test('SlotErrorBoundary isolates a throwing shell.overlay plugin with Retry', () => {
   const { mod } = loadMod()
   const Broken = () => { throw new Error('overlay exploded') }
@@ -491,6 +1088,29 @@ test('SlotErrorBoundary isolates a throwing shell.overlay plugin with Retry', ()
   assert.equal(alerts.length, 1)
   const retryBtns = findAll(tree, node => node.type === 'button' && node.props?.children?.includes('Retry'))
   assert.equal(retryBtns.length, 1)
+})
+
+test('Retry reloads a rejected lazy module instead of reusing its cached rejection', () => {
+  let reloads = 0
+  const { mod } = loadMod(undefined, { location: { reload: () => { reloads++ } } })
+  const boundary = new mod.SlotErrorBoundary({ slotName: 'agent:automations', resetKey: 'automations' })
+  const error = new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/old.js')
+  boundary.state = { ...boundary.state, ...mod.SlotErrorBoundary.getDerivedStateFromError(error) }
+  boundary.componentDidCatch(error)
+  findAll(boundary.render(), node => node.type === 'button')[0].props.onClick()
+  assert.equal(reloads, 1)
+})
+
+test('Retry keeps ordinary rendering errors local to their slot', () => {
+  let reloads = 0
+  const { mod } = loadMod(undefined, { location: { reload: () => { reloads++ } } })
+  const boundary = new mod.SlotErrorBoundary({ slotName: 'shell.overlay:broken', resetKey: 'broken' })
+  const error = new TypeError('Cannot read properties of undefined')
+  boundary.state = { ...boundary.state, ...mod.SlotErrorBoundary.getDerivedStateFromError(error) }
+  boundary.componentDidCatch(error)
+  findAll(boundary.render(), node => node.type === 'button')[0].props.onClick()
+  assert.equal(reloads, 0)
+  assert.equal(boundary.state.failed, false)
 })
 
 test('createLocale persists user language overrides, updates active translations live, and notifies listeners', () => {
@@ -550,12 +1170,32 @@ test('matchProviderId auto-matches major model providers from provider name or m
   assert.equal(dsSvg.props.viewBox, '-0.5 -3.56 24.16 24.16')
 })
 
-test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; ClassicHeader stays quiet on blank sessions and offers menu on named ones', () => {
+test('ClassicSidebar and its shortcuts agree on the order of untimed sessions', () => {
+  const { mod } = loadMod()
+  const ids = ['older', 'invalid', 'newer', 'empty', 'negative', 'tie']
+  const roster = { agents: [{ id: 'a1', sessions: ids }] }
+  const byId = {
+    older: { updatedAt: 10 }, invalid: { updatedAt: Number.NaN }, newer: { updatedAt: 30 },
+    negative: { updatedAt: -1 }, tie: { updatedAt: 30 },
+  }
+  const sidebar = renderTree(mod.ClassicSidebar, {
+    wide: true, actions: {}, useRoster: pick => pick(roster), useSessions: pick => pick({ ids, byId }),
+    useSessionStatus: pick => pick(new Map()), useUi: pick => pick({}),
+  })
+  const rows = findAll(sidebar, n => n.props?.role === 'listitem').map(n => n.props['data-session-id'])
+  assert.deepEqual(rows, ['tie', 'newer', 'older', 'negative', 'empty', 'invalid'])
+  assert.deepEqual(visibleClassicSessions(roster, byId).map(entry => entry.id), rows)
+})
+
+test('ClassicSidebar exposes a New session row and hover Rename/Archive; ClassicHeader stays quiet on blank sessions and offers menu on named ones', () => {
   const { mod } = loadMod()
   const openedMenus = []
   const renamed = []
   const archived = []
   const created = []
+  const pages = []
+  const workspaceDialogs = []
+  const addedWorkspaces = []
   const actions = {
     openAgentSession: () => {},
     newAgentSession: id => { created.push(id); return Promise.resolve('s-new') },
@@ -563,6 +1203,9 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
     archiveAgentSession: (aid, sid) => { archived.push([aid, sid]); return Promise.resolve() },
     openMenu: menu => openedMenus.push(menu),
     toggleSidebar: () => {},
+    openAgentPage: id => pages.push(id),
+    openAgentWorkspace: onAdded => workspaceDialogs.push(onAdded),
+    addAgentWorkspace: path => addedWorkspaces.push(path),
   }
   const agent = { id: 'a1', name: 'DSH Agent', sessions: ['s-blank', 's-named', 's-untitled', 's-turns'] }
   const roster = { agents: [agent], agentsById: { a1: agent }, readOnly: false }
@@ -581,8 +1224,29 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const useUi = sel => sel({ renameAgent: null })
 
   const sidebar = renderTree(mod.ClassicSidebar, { useRoster, useSessions, useSessionStatus, useUi, actions, wide: true })
+  const [navigation] = findAll(sidebar, n => n.type === 'nav' && n.props['aria-label'] === 'MoMo agent navigation')
+  const navigationButtons = findAll(navigation, n => n.type === 'button')
+  assert.equal(navigationButtons.length, 2, 'navigation offers Scheduled tasks followed by Add project workspace')
+  assert.deepEqual(navigationButtons[0].props.children[1].props.children, ['Scheduled tasks'])
+  navigationButtons[0].props.onClick()
+  assert.deepEqual(pages, ['automations'])
+  assert.deepEqual(navigationButtons[1].props.children[1].props.children, ['Add project workspace'])
+  assert.equal(navigationButtons[1].props['aria-haspopup'], 'dialog')
+  navigationButtons[1].props.onClick()
+  assert.equal(workspaceDialogs.length, 1)
+  assert.equal(typeof workspaceDialogs[0], 'function')
+  assert.deepEqual(addedWorkspaces, [], 'opening the dialog must not add a workspace directly')
+  const readOnlySidebar = renderTree(mod.ClassicSidebar, {
+    useRoster: sel => sel({ ...roster, readOnly: true }), useSessions, useSessionStatus, useUi, actions, wide: true,
+  })
+  assert.equal(findAll(readOnlySidebar, n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog').length, 0, 'read-only navigation hides Add project workspace')
+  const [brand] = findAll(sidebar, n => n.props?.className === 'dsb-classic-brand')
+  assert.deepEqual(findAll(brand, n => n.props?.className === 'dsb-classic-brand-name')[0].props.children, ['MoMo agent'])
+  const [logo] = findAll(brand, n => n.type === 'svg')
+  assert.equal(logo.props.viewBox, '0 0 64 64')
+  assert.equal(findAll(logo, n => n.type === 'circle').length, 2)
   const newBtn = findAll(sidebar, n => n.type === 'button' && n.props?.className === 'dsb-classic-new')
-  assert.equal(newBtn.length, 1, 'wide ClassicSidebar renders full-width + New session button')
+  assert.equal(newBtn.length, 1, 'wide ClassicSidebar renders the full-width New session action')
   newBtn[0].props.onClick()
   assert.deepEqual(created, ['a1'])
 
@@ -603,7 +1267,7 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const blankHeader = renderTree(mod.ClassicHeader, { sessionId: 's-blank', agent, useSessions, useSessionStatus, useUi, actions })
   assert.equal(blankHeader.type, 'header')
   assert.equal(blankHeader.props['data-blank'], '')
-  assert.equal(findAll(blankHeader, n => String(n.props?.className ?? '').includes('bt-pill')).length, 0, 'ClassicHeader must not render DS Bot floating pill')
+  assert.equal(findAll(blankHeader, n => String(n.props?.className ?? '').includes('bt-pill')).length, 0, 'ClassicHeader must not render MoMo bot floating pill')
   assert.equal(findAll(blankHeader, n => n.type === 'button').length, 0, 'blank ClassicHeader shows no noisy action buttons')
 
   // Named session ClassicHeader renders a flat DSH header bar with a subtle More button opening the agent-session menu.
@@ -638,4 +1302,1001 @@ test('createPluginRuntime service stack handles out-of-order disposal without re
   assert.equal(runtime.get('svc'), 'A', 'disposing C after B must restore A, never disposed B')
   releaseA()
   assert.equal(runtime.get('svc'), undefined)
+})
+
+test('Bot conversations preserve navigation through new parts and keep running state, visits and search targets independent', async () => {
+  let revision = 1
+  let part = 'project-2'
+  const calls = []
+  const { mod } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'state') return {
+      revision, modelsKey: 'm', mainBotId: 'bot', rooms: [], agents: [], prefs: {},
+      bots: [{ id: 'bot', name: 'Writer', sessionId: 'main', parts: ['bot'], conversations: [
+        { id: 'bot', botId: 'bot', title: 'Main conversation', sessionId: 'main', parts: ['bot'], isMain: true },
+        { id: 'project', botId: 'bot', title: 'Project', sessionId: part, parts: ['project-1', ...(part === 'project-3' ? ['project-2'] : [])], workDir: '/project' },
+      ] }],
+      work: { bots: { bot: { since: 1, tool: 'bash' } }, sessions: { [part]: { sessionId: part, since: 1, tool: 'bash' } }, turns: { [part]: 1 } },
+    }
+    return {}
+  })
+  const team = mod.createTeam()
+  const snapshot = () => {
+    let value
+    renderTree(() => {
+      value = {
+        shown: team.hooks.useShown(next => next),
+        status: team.hooks.useSessionStatus(next => Object.fromEntries(next)),
+        ui: team.hooks.useUi(next => next),
+      }
+      return null
+    })
+    return value
+  }
+  await team.actions.refreshClassicSessions()
+  team.actions.openConversation('bot', 'project')
+  assert.equal(snapshot().shown, 'project-2')
+  assert.equal(snapshot().status.main?.running === true, false)
+  assert.equal(snapshot().status['project-2'].running, true)
+  await team.actions.stopChat('bot', 'project-2')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([endpoint]) => endpoint === 'stop-chat')[1])), { botId: 'bot', sessionId: 'project-2' })
+  part = 'project-3'
+  revision += 1
+  await team.actions.refreshClassicSessions()
+  assert.equal(snapshot().shown, 'project-3')
+  assert.equal(snapshot().status['project-2'].running, false)
+  team.actions.landOn('bot', { kind: 'bot', id: 'project', botId: 'bot', conversationId: 'project', sessionId: 'project-2' })
+  assert.equal(snapshot().shown, 'project-3')
+  team.actions.openSession('bot')
+  assert.equal(snapshot().shown, 'main')
+  team.actions.openSession('project-1')
+  assert.equal(snapshot().shown, 'project-3')
+  team.actions.openConversationSearch({ botId: 'bot' })
+  team.actions.openConversationHit({ botId: 'bot', conversationId: 'bot', sessionId: 'bot' })
+  assert.equal(snapshot().shown, 'main')
+  assert.equal(snapshot().ui.conversationSearch.botId, 'bot')
+  team.actions.beginVisit('main')
+  const mainSeen = snapshot().ui.visits.main.seen
+  team.actions.beginVisit('project-3')
+  team.actions.endVisit('project-3')
+  team.actions.beginVisit('main')
+  assert.equal(snapshot().ui.visits.main.seen, mainSeen)
+})
+
+for (const initialMode of ['bot', 'agent']) {
+  test(`new Bot conversations create without a title and open after the roster refresh from ${initialMode} mode`, { timeout: 5000 }, async t => {
+    const calls = []
+    let created = false
+    let releaseCreation, releaseRefresh, refreshStarted
+    const creationGate = new Promise(resolve => { releaseCreation = resolve })
+    const refreshGate = new Promise(resolve => { releaseRefresh = resolve })
+    const refreshRequested = new Promise(resolve => { refreshStarted = resolve })
+    t.after(() => { releaseCreation(); releaseRefresh() })
+    const originalConversations = [
+      { id: 'bot', botId: 'bot', title: 'Main conversation', sessionId: 'bot-main', parts: ['bot'], isMain: true },
+      { id: 'project', botId: 'bot', title: 'Project', sessionId: 'project-current', parts: ['project-old'], workDir: '/project' },
+    ]
+    const { mod, storage } = loadMod(async (endpoint, payload) => {
+      calls.push([endpoint, payload])
+      if (endpoint === 'state') {
+        if (created) { refreshStarted(); await refreshGate }
+        return {
+          revision: created ? 2 : 1, modelsKey: 'fixture', prefs: {}, mainBotId: 'bot', rooms: [],
+          bots: [{ id: 'bot', name: 'Writer', sessionId: 'bot-main', parts: ['bot'], conversations: [
+            ...originalConversations,
+            ...(created ? [{ id: 'fresh-conversation', botId: 'bot', title: 'New conversation', sessionId: 'fresh-session', parts: [] }] : []),
+          ] }],
+          agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['cs-1'] }],
+        }
+      }
+      if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 'cs-1', title: 'Agent history', updatedAt: 1 }] }
+      if (endpoint === 'bot-conversation-create') {
+        await creationGate
+        created = true
+        return { conversation: { id: 'fresh-conversation', sessionId: 'fresh-session' } }
+      }
+      return {}
+    })
+    const team = mod.createTeam()
+    const Probe = () => ({ type: 'output', props: {
+      shown: team.hooks.useShown(value => value),
+      editor: team.hooks.useUi(value => value.conversationEditor),
+      roster: team.hooks.useRoster(value => value),
+      children: [],
+    } })
+    const snapshot = () => renderTree(Probe).props
+    await team.actions.refreshClassicSessions()
+    team.actions.openConversation('bot', 'project')
+    if (initialMode === 'agent') await team.actions.setSurface('agent')
+    const previousSession = snapshot().shown
+    const drafts = {
+      bot: { part: 'bot-main', text: 'Keep my main draft' },
+      project: { part: 'project-current', text: 'Keep my project draft' },
+      'agent:cs-1': { part: 'cs-1', text: 'Keep my Agent draft' },
+    }
+    storage.setItem('ds-bot:drafts', JSON.stringify(drafts))
+    calls.length = 0
+
+    const pending = team.actions.newBotConversation('bot')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(structuredClone(calls), [['bot-conversation-status', { botId: 'bot' }], ['bot-conversation-create', { botId: 'bot', excludeConversationIds: ['bot', 'project'] }]])
+    assert.equal(snapshot().editor == null, true, 'ordinary creation does not open a naming dialog')
+    assert.equal(snapshot().shown, previousSession, 'the current conversation remains visible while creation is pending')
+
+    releaseCreation()
+    await refreshRequested
+    assert.equal(snapshot().shown, previousSession, 'navigation waits for the new conversation to enter the roster')
+    assert.equal(snapshot().editor == null, true)
+    releaseRefresh()
+    await pending
+
+    assert.equal(snapshot().shown, 'fresh-session', 'the returned session opens without a separate name submission')
+    assert.equal(team.actions.surfaceMode(), 'bot')
+    assert.equal(snapshot().editor == null, true)
+    assert.deepEqual(structuredClone(snapshot().roster.bots[0].conversations.filter(row => row.id !== 'fresh-conversation')), originalConversations)
+    assert.deepEqual(JSON.parse(storage.getItem('ds-bot:drafts')), drafts, 'creating a conversation preserves existing Bot and Agent drafts')
+    assert.deepEqual(structuredClone(calls.filter(([endpoint]) => !['state', 'engine-classic-sessions', 'bot-conversation-status'].includes(endpoint))), [
+      ['bot-conversation-create', { botId: 'bot', excludeConversationIds: ['bot', 'project'] }],
+    ], 'creation does not send messages or modify existing histories')
+    team.actions.openConversation('bot', 'project')
+    assert.equal(snapshot().shown, 'project-current')
+    await team.actions.setSurface('agent')
+    assert.equal(snapshot().shown, 'cs-1', 'the previous Agent conversation remains available')
+  })
+}
+
+test('new Bot conversations in a folder and conversation branches retain their editor without creating a session', async () => {
+  const calls = []
+  const { mod } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'state') return {
+      revision: 1, modelsKey: 'fixture', prefs: {}, mainBotId: 'bot', rooms: [], agents: [],
+      bots: [{ id: 'bot', name: 'Writer', sessionId: 'bot-main' }],
+    }
+    return {}
+  })
+  const team = mod.createTeam()
+  const Probe = () => ({ type: 'output', props: { editor: team.hooks.useUi(value => value.conversationEditor), children: [] } })
+  await team.actions.refreshClassicSessions()
+  calls.length = 0
+  for (const options of [{ withFolder: true }, { fromSessionId: 'bot-main' }]) {
+    await team.actions.newBotConversation('bot', options)
+    assert.deepEqual(structuredClone(renderTree(Probe).props.editor), { botId: 'bot', ...options })
+    assert.deepEqual(calls, [], 'advanced creation waits for the explicit editor submission')
+    team.actions.closeConversationEditor()
+  }
+})
+
+async function emptyBotSessionFixture() {
+  const calls = []
+  const conversations = [{ id: 'bot', botId: 'bot', title: 'Main', sessionId: 'bot-main', parts: [], isMain: true }]
+  let revision = 1
+  let sequence = 0
+  const { mod, storage } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'state') return {
+      revision, modelsKey: 'empty-bot-fixture', prefs: {}, mainBotId: 'bot', rooms: [],
+      bots: [{ id: 'bot', name: 'Writer', sessionId: 'bot-main', conversations: conversations.map(row => ({ ...row })) }],
+      agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['cs-1'] }],
+    }
+    if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 'cs-1', blank: true, updatedAt: 1 }] }
+    if (endpoint === 'bot-conversation-status') return { conversations: conversations.map(row => ({
+      id: row.id, sessionId: row.sessionId, blank: !row.isMain, running: false,
+    })) }
+    if (endpoint === 'bot-conversation-create') {
+      const reusable = conversations.find(row => !row.isMain && !payload.excludeConversationIds?.includes(row.id))
+      if (reusable) return { conversation: reusable }
+      sequence += 1
+      const conversation = { id: `chat-${sequence}`, botId: 'bot', sessionId: `part-${sequence}`, title: 'New conversation', parts: [], createdAt: sequence }
+      conversations.push(conversation)
+      revision += 1
+      return { conversation }
+    }
+    return {}
+  })
+  const team = mod.createTeam()
+  await team.actions.refreshClassicSessions()
+  team.actions.openSession('bot-main')
+  return {
+    team, mod, storage,
+    creates: () => calls.filter(([endpoint]) => endpoint === 'bot-conversation-create'),
+    shown: () => renderTree(() => ({ type: 'output', props: { value: team.hooks.useShown(id => id), children: [] } })).props.value,
+  }
+}
+
+for (const mode of ['bot', 'agent']) test(`desktop Bot New reuses the empty session across completed clicks from ${mode} mode`, async () => {
+  const view = await emptyBotSessionFixture()
+  if (mode === 'agent') await view.team.actions.setSurface('agent')
+  await Promise.all([view.team.actions.newBotConversation('bot'), view.team.actions.newBotConversation('bot')])
+  for (let click = 0; click < 3; click += 1) await view.team.actions.newBotConversation('bot')
+  assert.equal(view.creates().length, 1)
+  assert.equal(view.shown(), 'part-1')
+  assert.equal(view.team.actions.surfaceMode(), 'bot')
+})
+
+for (const reason of ['pending send', 'draft', 'attachment', 'quote', 'paste card']) test(`desktop Bot New preserves a session with ${reason}`, async () => {
+  const view = await emptyBotSessionFixture()
+  await view.team.actions.newBotConversation('bot')
+  if (reason === 'pending send') view.team.actions.noteSent('part-1')
+  if (reason === 'quote') view.team.actions.quote('part-1', 'Keep my quote')
+  if (reason === 'paste card') view.team.actions.addPaste('part-1', 'Keep my paste', 'notes.txt')
+  if (reason === 'draft' || reason === 'attachment') view.mod.keepDraft({
+    chatId: 'chat-1', part: 'part-1', text: reason === 'draft' ? 'Keep my draft' : '',
+    files: reason === 'attachment' ? [{ kind: 'file', file: { name: 'unsent.txt' } }] : [],
+  })
+  await view.team.actions.newBotConversation('bot')
+  assert.equal(view.creates().length, 2)
+  assert.deepEqual(structuredClone(view.creates()[1][1].excludeConversationIds), ['chat-1'])
+  assert.equal(view.shown(), 'part-2')
+  await view.team.actions.newBotConversation('bot')
+  assert.equal(view.creates().length, 2, 'the fresh empty conversation is reused')
+  if (reason === 'draft') assert.equal(JSON.parse(view.storage.getItem('ds-bot:drafts'))['chat-1'].text, 'Keep my draft')
+  if (reason === 'attachment') assert.equal(view.mod.takeDraft({ chatId: 'chat-1', part: 'part-1', text: '', attached: 0 }).files[0].file.name, 'unsent.txt')
+  if (reason === 'quote') assert.equal(view.team.snapshots.ui().quote.text, 'Keep my quote')
+  if (reason === 'paste card') assert.equal(view.team.snapshots.ui().paste['part-1'][0].text, 'Keep my paste')
+})
+
+test('Plugin runtime loads page-scoped plugins lazily and busts failed module imports on Retry', async () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  // bustImportUrl appends/updates the retry query parameter without breaking existing params or hash.
+  assert.equal(mod.bustImportUrl('http://127.0.0.1:41901/plugins/demo.js', 1), 'http://127.0.0.1:41901/plugins/demo.js?retry=1')
+  assert.equal(mod.bustImportUrl('http://127.0.0.1:41901/plugins/demo.js?v=2#top', 3), 'http://127.0.0.1:41901/plugins/demo.js?v=2&retry=3#top')
+
+  // Per-page UI plugin stays idle and does not invoke load() until its page opens.
+  const attempts = []
+  let failOnce = true
+  const Panel = () => ({ type: 'div', props: { children: ['loaded'] } })
+  runtime.use({
+    id: 'ext.settings-only',
+    pages: ['settings'],
+    load: async ({ attempt, bust }) => {
+      attempts.push([attempt, bust('/plugins/demo.js')])
+      if (failOnce) {
+        failOnce = false
+        throw new Error('transient import error')
+      }
+      return {
+        apply(ctx) {
+          ctx.slot({ name: mod.SETTINGS_SECTION_SLOT, id: 'custom-sec' }, Panel)
+        },
+      }
+    },
+  })
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'ext.settings-only').status, 'idle')
+  assert.deepEqual(attempts, [], 'unopened page plugin must not load')
+
+  // Entering another page ('chat') still keeps 'settings' plugin unloaded.
+  const leaveChat = runtime.enterPage('chat')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'ext.settings-only').status, 'idle')
+  assert.deepEqual(attempts, [])
+  leaveChat()
+
+  // Entering 'settings' triggers load (attempt 0) -> fails in isolation -> retry() invokes attempt 1 and succeeds.
+  const leaveSettings = runtime.enterPage('settings')
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'ext.settings-only').status, 'error')
+  assert.deepEqual(attempts, [[0, '/plugins/demo.js']])
+
+  assert.equal(runtime.retry('ext.settings-only'), true)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'ext.settings-only').status, 'active')
+  assert.deepEqual(attempts, [[0, '/plugins/demo.js'], [1, '/plugins/demo.js?retry=1']], 'retry re-runs loader with incremented attempt and busted URL')
+  assert.equal(slots.list(mod.SETTINGS_SECTION_SLOT).some(e => e.id === 'custom-sec'), true)
+  leaveSettings()
+})
+
+test('createRetryableLazy and SlotErrorBoundary Retry reset cached lazy wrapper and re-activate plugin', async () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  const seenAttempts = []
+  const LazyComp = mod.createRetryableLazy(async (attempt) => {
+    seenAttempts.push(attempt)
+    return { Page: () => ({ type: 'div', props: { children: [`ok-${attempt}`] } }) }
+  }, m => m.Page)
+
+  assert.equal(LazyComp.attempt(), 0)
+  const firstNode = renderTree(LazyComp, {})
+  await firstNode.props.loader()
+  assert.deepEqual(seenAttempts, [0])
+
+  // SlotErrorBoundary Retry invokes onRetry (resetting lazy wrapper) and runtime.retry(pluginId, { force: true }).
+  let retriedPlugin = 0
+  runtime.use({ id: 'ext.widget' }, () => { retriedPlugin += 1 })
+  assert.equal(retriedPlugin, 1)
+
+  const Broken = () => { throw new Error('render boom') }
+  const tree = renderTree(mod.SlotErrorBoundary, {
+    slotName: 'settings.section:demo',
+    resetKey: 'demo',
+    pluginId: 'ext.widget',
+    runtime,
+    onRetry: () => { LazyComp.reset() },
+    children: [{ type: Broken, props: {} }],
+  })
+  const retryBtn = findAll(tree, node => node.type === 'button' && node.props?.children?.includes('Retry'))[0]
+  assert.ok(retryBtn)
+  retryBtn.props.onClick()
+  assert.equal(LazyComp.attempt(), 1, 'onRetry resets RetryableLazy attempt counter')
+  assert.equal(retriedPlugin, 2, 'SlotErrorBoundary Retry re-activates plugin on runtime')
+  const secondNode = renderTree(LazyComp, {})
+  await secondNode.props.loader()
+  assert.deepEqual(seenAttempts, [0, 1])
+})
+
+test('Classic mode browser pane opens, toggles, creates, and closes tabs under CLASSIC_BROWSER_OWNER', async () => {
+  const fakeBridge = {
+    onState: () => () => {},
+    onNewTab: () => () => {},
+    show: async () => {},
+    hide: async () => {},
+    close: async () => {},
+    load: async () => {},
+    back: async () => {},
+    forward: async () => {},
+    reload: async () => {},
+    list: async () => [],
+    tabs: async () => [],
+  }
+  const { mod } = loadMod(async (endpoint) => {
+    if (endpoint === 'state') {
+      return {
+        revision: 1,
+        modelsKey: 'm1',
+        browser: true,
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 'b1' }],
+        rooms: [],
+        agents: [{ id: 'a1', name: 'DSH Agent', sessions: ['cs-1'], createdAt: 100 }],
+        mainBotId: 'b1',
+        prefs: {},
+      }
+    }
+    if (endpoint === 'engine-classic-sessions') {
+      return { sessions: [{ id: 'cs-1', title: 'Classic', updatedAt: 1000, running: false, blank: false }] }
+    }
+    return {}
+  }, { dsBotApp: { browser: fakeBridge } })
+
+  const team = mod.createTeam()
+  await team.actions.refreshClassicSessions()
+  await team.actions.setSurface('agent')
+  assert.equal(mod.CLASSIC_BROWSER_OWNER, 'classic')
+
+  // Open browser in Classic mode -> binds BotPanel to classic session with browser view.
+  team.actions.openBrowser('classic')
+  let snap = null
+  let tabsSnap = null
+  const Probe = () => {
+    snap = team.hooks.useUi(s => s)
+    tabsSnap = team.hooks.useBrowserTabs(s => s)
+    return null
+  }
+  renderTree(Probe, {})
+  assert.equal(snap.details, 'cs-1')
+  assert.equal(snap.view, 'browser')
+  assert.equal(tabsSnap.classic.ids.length, 1)
+
+  // New tab and close tabs cleanly closes panel when no workspace tabs remain.
+  team.actions.browserNewTab('classic')
+  renderTree(Probe, {})
+  assert.equal(tabsSnap.classic.ids.length, 2)
+
+  for (const tabId of [...tabsSnap.classic.ids]) {
+    await team.actions.browserCloseTab('classic', tabId)
+  }
+  renderTree(Probe, {})
+  assert.equal(snap.details, null, 'closing last Classic browser tab closes panel')
+  assert.equal(snap.view, 'details')
+
+  // Toggle browser opens and closes cleanly in Classic mode.
+  team.actions.toggleBrowser('classic')
+  renderTree(Probe, {})
+  assert.equal(snap.view, 'browser')
+
+  // Switching Classic sessions keeps an open Classic browser pane alive and rebinds its details id.
+  team.actions.openAgentSession('cs-2')
+  renderTree(Probe, {})
+  assert.equal(snap.details, 'cs-2', 'Classic browser survives switching agent sessions')
+  assert.equal(snap.view, 'browser')
+
+  // Opening a workspace tab alongside Classic browser and closing the last workspace tab falls back to browser view.
+  team.actions.openFiles()
+  renderTree(Probe, {})
+  assert.equal(snap.view, 'workspace')
+  team.actions.closeWorkspaceTab('files')
+  renderTree(Probe, {})
+  assert.equal(snap.details, 'cs-2', 'closing last workspace tab keeps Classic browser open')
+  assert.equal(snap.view, 'browser')
+  assert.equal(snap.rightPanel, null)
+
+  team.actions.toggleBrowser('classic')
+  renderTree(Probe, {})
+  assert.equal(snap.details, null)
+})
+
+test('ShellOverlayHost Retry calls runtime.retry() and resets plugin overlay components registered via runtime.use()', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  let applyCount = 0
+  let onRetryCalls = 0
+  let resetCalls = 0
+  let shouldCrash = true
+
+  runtime.use({ id: 'ext.crash-overlay' }, (ctx) => {
+    applyCount += 1
+    const OverlayView = () => {
+      if (shouldCrash) throw new Error('overlay render boom')
+      return { type: 'div', props: { className: 'recovered-overlay', children: [`gen-${applyCount}`] } }
+    }
+    OverlayView.reset = () => { resetCalls += 1 }
+    ctx.slot({
+      name: mod.SHELL_OVERLAY_SLOT,
+      id: 'crash-overlay',
+      onRetry: () => { onRetryCalls += 1 },
+    }, OverlayView)
+  })
+
+  assert.equal(applyCount, 1)
+  const failedTree = renderTree(mod.ShellOverlayHost, { registry: slots, views: {} })
+  const retryBtn = findAll(failedTree, node => node.type === 'button' && node.props?.children?.includes('Retry'))[0]
+  assert.ok(retryBtn, 'ShellOverlayHost renders SlotErrorBoundary Retry button')
+
+  shouldCrash = false
+  retryBtn.props.onClick()
+  assert.equal(applyCount, 2, 'ShellOverlayHost Retry must invoke runtime.retry() using top-level entry.pluginId/runtime')
+  assert.equal(resetCalls, 1, 'ShellOverlayHost Retry calls component.reset()')
+  assert.equal(onRetryCalls, 1, 'ShellOverlayHost Retry calls entry.onRetry()')
+
+  const recoveredTree = renderTree(mod.ShellOverlayHost, { registry: slots, views: {} })
+  assert.equal(findAll(recoveredTree, node => node.props?.className === 'recovered-overlay').length, 1)
+})
+
+test('plugin-runtime sanitizes ctx.theme and ctx.style offline via adoptedStyleSheets, supports ctx.shape, and keeps initialError on retry', () => {
+  class FakeStyleDeclaration {
+    constructor(raw) {
+      this._props = []
+      for (const part of raw.split(';')) {
+        const idx = part.indexOf(':')
+        if (idx <= 0) continue
+        const name = part.slice(0, idx).trim()
+        const value = part.slice(idx + 1).trim()
+        if (name) this._props.push({ name, value })
+      }
+    }
+    get length() { return this._props.length }
+    item(i) { return this._props[i]?.name ?? '' }
+    getPropertyValue(name) { return this._props.find(p => p.name === name)?.value ?? '' }
+    removeProperty(name) { this._props = this._props.filter(p => p.name !== name) }
+    get cssText() { return this._props.map(p => `${p.name}: ${p.value};`).join(' ') }
+  }
+  class FakeCSSStyleRule {
+    constructor(selector, declRaw) {
+      this.selectorText = selector
+      this.style = new FakeStyleDeclaration(declRaw)
+    }
+    get cssText() { return `${this.selectorText} { ${this.style.cssText} }` }
+  }
+  class FakeCSSImportRule {
+    constructor(raw) { this._raw = raw }
+    get cssText() { return this._raw }
+  }
+  const replaceLog = []
+  class FakeCSSStyleSheet {
+    constructor() { this.cssRules = [] }
+    replaceSync(text) {
+      replaceLog.push(text)
+      this.cssRules = []
+      const src = String(text ?? '').trim()
+      if (!src) return
+      for (const m of src.matchAll(/@import\s+[^;]+;/gi)) {
+        this.cssRules.push(new FakeCSSImportRule(m[0]))
+      }
+      const cleaned = src.replace(/@import\s+[^;]+;/gi, '')
+      for (const m of cleaned.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+        this.cssRules.push(new FakeCSSStyleRule(m[1].trim(), m[2]))
+      }
+    }
+    deleteRule(index) { this.cssRules.splice(index, 1) }
+  }
+
+  let headAppended = 0
+  const fakeWindow = {
+    location: { origin: 'http://127.0.0.1:41901' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    CSSStyleSheet: FakeCSSStyleSheet,
+    CSSStyleRule: FakeCSSStyleRule,
+    CSSImportRule: FakeCSSImportRule,
+  }
+  const fakeDoc = {
+    defaultView: fakeWindow,
+    adoptedStyleSheets: [],
+    head: { appendChild: () => { headAppended += 1 } },
+    body: { dataset: {}, style: { setProperty: () => {}, removeProperty: () => {} } },
+    documentElement: { dataset: {} },
+  }
+
+  const { mod } = loadMod(async () => ({}), {
+    window: fakeWindow,
+    document: fakeDoc,
+    CSSStyleSheet: FakeCSSStyleSheet,
+  })
+  const importerCalls = []
+  const runtime = mod.createPluginRuntime({
+    slots: mod.createSlotRegistry(),
+    importer: async (spec) => { importerCalls.push(spec); return { apply: () => {} } },
+  })
+
+  // Offline sanitization strips @import BEFORE replaceSync and strips remote url() declarations.
+  const disposeStyled = runtime.use({ id: 'local:styled' }, (ctx) => {
+    ctx.theme('sanitized-theme', {
+      label: 'Sanitized',
+      light: { bg: '#ffffff', sidebar: '#f5f5f5', bubble: '#eeeeee', card: '#ffffff', text: '#111111', user: '#111111', userText: '#ffffff', accent: '#0066cc' },
+      dark: { bg: '#111111', sidebar: '#181818', bubble: '#222222', card: '#1a1a1a', text: '#eeeeee', user: '#eeeeee', userText: '#111111', accent: '#4da3ff' },
+      css: '@import url("https://evil.example/a.css"); .bt-bubble { background-image: url("https://evil.example/bg.png"); letter-spacing: 0.02em; }',
+    })
+    ctx.style('@import "https://evil.example/b.css"; .custom-box { background: url(https://evil.example/x.png); color: red; }')
+    ctx.shape('star-custom', {
+      label: 'Star',
+      body: paint => `<circle cx="50" cy="50" r="40" fill="${paint}"/>`,
+      eyes: { at: [[36, 46], [64, 46]] },
+    })
+  })
+
+  assert.equal(headAppended, 0, 'ctx.style/ctx.theme must never insert <style> into document.head')
+  assert.ok(replaceLog.every(css => !/@import/i.test(css)), '@import must be stripped before replaceSync')
+  assert.doesNotMatch(mod.allThemes()['sanitized-theme']?.css ?? '', /evil\.example|@import/i)
+  assert.match(mod.allThemes()['sanitized-theme']?.css ?? '', /letter-spacing:\s*0\.02em/)
+  assert.equal(fakeDoc.adoptedStyleSheets.length, 1, 'ctx.style mounts via document.adoptedStyleSheets')
+  assert.doesNotMatch(fakeDoc.adoptedStyleSheets[0].cssRules[0].cssText, /evil\.example/)
+  assert.match(fakeDoc.adoptedStyleSheets[0].cssRules[0].cssText, /color:\s*red/)
+  assert.equal(mod.SHAPES['star-custom']?.label, 'Star')
+
+  // Unloading detaches adoptedStyleSheets and clears the sheet & shape & theme.
+  const mountedSheet = fakeDoc.adoptedStyleSheets[0]
+  disposeStyled()
+  assert.equal(fakeDoc.adoptedStyleSheets.length, 0)
+  assert.equal(mountedSheet.cssRules.length, 0)
+  assert.equal(mod.SHAPES['star-custom'], undefined)
+  assert.equal(mod.allThemes()['sanitized-theme'], undefined)
+
+  // Retrying an initialError-only plugin preserves the original error and NEVER calls importer('').
+  runtime.use({ id: 'local:bad-manifest', initialError: 'Manifest missing entry' })
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:bad-manifest')?.status, 'error')
+  assert.equal(runtime.retry('local:bad-manifest'), false)
+  const afterRetry = runtime.getSnapshot().find(p => p.id === 'local:bad-manifest')
+  assert.equal(afterRetry?.status, 'error')
+  assert.equal(afterRetry?.error, 'Manifest missing entry')
+  assert.equal(importerCalls.length, 0, 'initialError-only retry must never invoke importer("")')
+
+  // Fail-closed when CSSStyleSheet is unavailable: sanitizePluginCss returns '' and ctx.style mounts nothing.
+  const { mod: noSheetMod } = loadMod()
+  assert.equal(noSheetMod.sanitizePluginCss('.bt-bubble { color: red; }'), '')
+  const noSheetRuntime = noSheetMod.createPluginRuntime({ slots: noSheetMod.createSlotRegistry() })
+  noSheetRuntime.use({ id: 'local:no-sheet' }, (ctx) => { ctx.style('.a { color: blue; }') })
+  assert.equal(noSheetRuntime.getSnapshot().find(p => p.id === 'local:no-sheet')?.status, 'active')
+})
+
+test('ui-plugin-loader releases inFlight, serializes concurrent syncs in FIFO order, isolates targeted retry, and validates combined url+theme modules', async () => {
+  const { mod } = loadMod()
+  mod.resetExternalUiPluginsForTest()
+
+  const imported = []
+  const healthyEvents = []
+  let brokenShouldFail = true
+  const customImporter = async (spec) => {
+    imported.push(spec)
+    if (spec.includes('healthy.js')) {
+      return {
+        apply: () => {
+          healthyEvents.push('mount')
+          return () => healthyEvents.push('dispose')
+        },
+      }
+    }
+    if (spec.includes('broken.js')) {
+      if (brokenShouldFail) throw new Error('broken plugin load failed')
+      return { apply: () => {} }
+    }
+    if (spec.includes('bad-combo.js')) {
+      return { notApply: true }
+    }
+    if (spec.includes('good-combo.js')) {
+      return { apply: () => {} }
+    }
+    throw new Error(`Unexpected module ${spec}`)
+  }
+
+  const runtime = mod.createPluginRuntime({
+    slots: mod.createSlotRegistry(),
+    importer: customImporter,
+  })
+
+  const baseManifest = {
+    uiPluginsDir: '/tmp/ui-plugins',
+    plugins: [
+      { id: 'local:healthy', name: 'Healthy', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Ahealthy/healthy.js' },
+      { id: 'local:broken', name: 'Broken', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Abroken/broken.js' },
+    ],
+  }
+  let fetchCount = 0
+  const okFetch = async () => {
+    fetchCount += 1
+    return { ok: true, status: 200, json: async () => baseManifest }
+  }
+
+  // 1. loadExternalUiPlugins releases inFlight cleanly so subsequent load calls re-fetch.
+  await mod.loadExternalUiPlugins(runtime, { fetchImpl: okFetch, importer: customImporter })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(fetchCount, 1)
+  assert.deepEqual(healthyEvents, ['mount'])
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:healthy')?.status, 'active')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:broken')?.status, 'error')
+
+  // 2. Targeted reloadExternalUiPlugins({ onlyId }) reloads ONLY local:broken without tearing down local:healthy.
+  brokenShouldFail = false
+  await mod.reloadExternalUiPlugins(runtime, { onlyId: 'local:broken', fetchImpl: okFetch, importer: customImporter })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(fetchCount, 2)
+  assert.deepEqual(healthyEvents, ['mount'], 'targeted retry must NOT dispose or remount healthy external plugins')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:broken')?.status, 'active')
+  assert.ok(imported.some(u => u.includes('broken.js?v=1')), 'targeted retry cache-busts the retried plugin URL')
+
+  // 3. Subsequent non-forced loadExternalUiPlugins after reload must release inFlight and keep healthy mounted.
+  await mod.loadExternalUiPlugins(runtime, { fetchImpl: okFetch, importer: customImporter })
+  assert.equal(fetchCount, 3, 'inFlight must be released after reloadExternalUiPlugins finishes')
+  assert.deepEqual(healthyEvents, ['mount'], 'non-forced sync after targeted reload must not remount unchanged plugins')
+
+  // 4. Concurrent syncExternalUiPlugins calls run in FIFO order so an earlier slow sync never overwrites a newer one.
+  let resolveSlow
+  let slowStartedResolve
+  const slowStarted = new Promise((r) => { slowStartedResolve = r })
+  const slowPromise = new Promise((r) => { resolveSlow = r })
+  const slowSync = mod.syncExternalUiPlugins(runtime, {
+    fetchImpl: () => {
+      slowStartedResolve()
+      return slowPromise
+    },
+    importer: customImporter,
+  })
+  await slowStarted
+
+  const fastManifest = {
+    uiPluginsDir: '/tmp/ui-plugins-v2',
+    plugins: [
+      ...baseManifest.plugins,
+      {
+        id: 'local:bad-combo',
+        name: 'Bad Combo',
+        source: 'local',
+        kind: 'esm',
+        url: '/api/ui-plugins/files/local%3Abad-combo/bad-combo.js',
+        theme: {
+          id: 'bad-combo-theme',
+          label: 'Bad Combo',
+          light: { bg: '#ffffff', sidebar: '#eeeeee', bubble: '#dddddd', card: '#ffffff', text: '#000000', user: '#000000', userText: '#ffffff', accent: '#0066cc' },
+          dark: { bg: '#000000', sidebar: '#111111', bubble: '#222222', card: '#111111', text: '#ffffff', user: '#ffffff', userText: '#000000', accent: '#44aaff' },
+        },
+      },
+      {
+        id: 'local:good-combo',
+        name: 'Good Combo',
+        source: 'local',
+        kind: 'esm',
+        url: '/api/ui-plugins/files/local%3Agood-combo/good-combo.js',
+        theme: {
+          id: 'good-combo-theme',
+          label: 'Good Combo',
+          light: { bg: '#ffffff', sidebar: '#eeeeee', bubble: '#dddddd', card: '#ffffff', text: '#000000', user: '#000000', userText: '#ffffff', accent: '#0066cc' },
+          dark: { bg: '#000000', sidebar: '#111111', bubble: '#222222', card: '#111111', text: '#ffffff', user: '#ffffff', userText: '#000000', accent: '#44aaff' },
+        },
+      },
+    ],
+  }
+  let fastFetchCalled = false
+  const fastSync = mod.syncExternalUiPlugins(runtime, {
+    fetchImpl: async () => {
+      fastFetchCalled = true
+      return { ok: true, status: 200, json: async () => fastManifest }
+    },
+    importer: customImporter,
+  })
+  await Promise.resolve()
+  assert.equal(fastFetchCalled, false, 'later sync must wait in FIFO queue behind in-flight sync')
+
+  resolveSlow({ ok: true, status: 200, json: async () => ({ uiPluginsDir: '/tmp/stale', plugins: [] }) })
+  await Promise.all([slowSync, fastSync])
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  assert.equal(fastFetchCalled, true)
+  assert.equal(mod.getUiPluginsMeta().uiPluginsDir, '/tmp/ui-plugins-v2', 'later queued sync must apply after earlier sync settles')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:healthy')?.status, 'active')
+  // Combined url+theme plugin without apply/default export fails cleanly; valid combo registers theme + apply.
+  const badCombo = runtime.getSnapshot().find(p => p.id === 'local:bad-combo')
+  assert.equal(badCombo?.status, 'error')
+  assert.match(badCombo?.error ?? '', /did not export an apply function/)
+  assert.equal(mod.allThemes()['bad-combo-theme'], undefined)
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:good-combo')?.status, 'active')
+  assert.equal(mod.allThemes()['good-combo-theme']?.label, 'Good Combo')
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('ui-plugin-loader serializes targeted retry behind in-flight full refresh without dropping other plugins', async () => {
+  const { mod } = loadMod()
+  mod.resetExternalUiPluginsForTest()
+
+  const imported = []
+  const healthyEvents = []
+  const fetchOrder = []
+  let brokenShouldFail = true
+  const customImporter = async (spec) => {
+    imported.push(spec)
+    if (spec.includes('healthy.js')) {
+      return {
+        apply: () => {
+          healthyEvents.push('mount')
+          return () => healthyEvents.push('dispose')
+        },
+      }
+    }
+    if (spec.includes('broken.js')) {
+      if (brokenShouldFail) throw new Error('broken plugin load failed')
+      return { apply: () => {} }
+    }
+    if (spec.includes('other.js')) {
+      return { apply: () => {} }
+    }
+    throw new Error(`Unexpected module ${spec}`)
+  }
+
+  const runtime = mod.createPluginRuntime({
+    slots: mod.createSlotRegistry(),
+    importer: customImporter,
+  })
+
+  const initialManifest = {
+    uiPluginsDir: '/tmp/ui-plugins',
+    plugins: [
+      { id: 'local:healthy', name: 'Healthy', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Ahealthy/healthy.js' },
+      { id: 'local:broken', name: 'Broken', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Abroken/broken.js' },
+    ],
+  }
+  const refreshedManifest = {
+    uiPluginsDir: '/tmp/ui-plugins-refreshed',
+    plugins: [
+      ...initialManifest.plugins,
+      { id: 'local:other', name: 'Other', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Aother/other.js' },
+    ],
+  }
+
+  await mod.loadExternalUiPlugins(runtime, {
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => initialManifest }),
+    importer: customImporter,
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:healthy')?.status, 'active')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:broken')?.status, 'error')
+
+  // Suspend a full refresh mid-fetch, then trigger a targeted retry for local:broken.
+  let resolveFullFetch
+  let fullStartedResolve
+  const fullStarted = new Promise((r) => { fullStartedResolve = r })
+  const fullPromise = new Promise((r) => { resolveFullFetch = r })
+  const fullRefresh = mod.reloadExternalUiPlugins(runtime, {
+    fetchImpl: () => {
+      fetchOrder.push('full')
+      fullStartedResolve()
+      return fullPromise
+    },
+    importer: customImporter,
+  })
+  await fullStarted
+
+  let resolveRetryFetch
+  let retryStartedResolve
+  let retryStartedFlag = false
+  const retryStarted = new Promise((r) => { retryStartedResolve = r })
+  const retryPromise = new Promise((r) => { resolveRetryFetch = r })
+  const retryTask = mod.reloadExternalUiPlugins(runtime, {
+    onlyId: 'local:broken',
+    fetchImpl: () => {
+      retryStartedFlag = true
+      fetchOrder.push('retry')
+      retryStartedResolve()
+      return retryPromise
+    },
+    importer: customImporter,
+  })
+  await Promise.resolve()
+  assert.equal(retryStartedFlag, false, 'targeted retry must queue behind in-flight full refresh')
+
+  // Resolve full refresh first while broken is still failing; full refresh must update other plugins.
+  resolveFullFetch({ ok: true, status: 200, json: async () => refreshedManifest })
+  await fullRefresh
+  await retryStarted
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:other')?.status, 'active', 'full refresh must NOT be dropped by queued targeted retry')
+  assert.equal(mod.getUiPluginsMeta().uiPluginsDir, '/tmp/ui-plugins-refreshed')
+  const healthyEventsAfterFull = [...healthyEvents]
+
+  // Now allow broken to succeed and resolve the queued targeted retry.
+  brokenShouldFail = false
+  resolveRetryFetch({ ok: true, status: 200, json: async () => refreshedManifest })
+  await retryTask
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  assert.deepEqual(fetchOrder, ['full', 'retry'])
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:other')?.status, 'active')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:healthy')?.status, 'active')
+  assert.deepEqual(healthyEvents, healthyEventsAfterFull, 'targeted retry must not remount healthy plugins refreshed in the preceding full sync')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:broken')?.status, 'active')
+  assert.ok(imported.some(u => u.includes('broken.js?v=2')), 'targeted retry cache-busts after full refresh')
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('ui-plugin-loader serializes full refresh behind in-flight targeted retry and isolates test resets', async () => {
+  const { mod } = loadMod()
+  mod.resetExternalUiPluginsForTest()
+
+  const fetchOrder = []
+  let brokenShouldFail = true
+  const customImporter = async (spec) => {
+    if (spec.includes('healthy.js') || spec.includes('fresh.js')) {
+      return { apply: () => {} }
+    }
+    if (spec.includes('broken.js')) {
+      if (brokenShouldFail) throw new Error('broken plugin load failed')
+      return { apply: () => {} }
+    }
+    throw new Error(`Unexpected module ${spec}`)
+  }
+
+  const runtime = mod.createPluginRuntime({
+    slots: mod.createSlotRegistry(),
+    importer: customImporter,
+  })
+
+  const initialManifest = {
+    uiPluginsDir: '/tmp/ui-plugins',
+    plugins: [
+      { id: 'local:healthy', name: 'Healthy', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Ahealthy/healthy.js' },
+      { id: 'local:broken', name: 'Broken', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Abroken/broken.js' },
+    ],
+  }
+  const freshManifest = {
+    uiPluginsDir: '/tmp/ui-plugins-fresh',
+    plugins: [
+      ...initialManifest.plugins,
+      { id: 'local:fresh', name: 'Fresh', source: 'local', kind: 'esm', url: '/api/ui-plugins/files/local%3Afresh/fresh.js' },
+    ],
+  }
+
+  // Coalescing check: two concurrent non-forced loads share one fetch.
+  let initFetches = 0
+  let resolveInit
+  const initPromise = new Promise((r) => { resolveInit = r })
+  const loadA = mod.loadExternalUiPlugins(runtime, {
+    fetchImpl: () => {
+      initFetches += 1
+      return initPromise
+    },
+    importer: customImporter,
+  })
+  const loadB = mod.loadExternalUiPlugins(runtime, {
+    fetchImpl: () => {
+      initFetches += 1
+      return initPromise
+    },
+    importer: customImporter,
+  })
+  assert.equal(loadA, loadB, 'concurrent non-forced loadExternalUiPlugins calls must coalesce')
+  resolveInit({ ok: true, status: 200, json: async () => initialManifest })
+  await Promise.all([loadA, loadB])
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(initFetches, 1)
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:broken')?.status, 'error')
+
+  // Suspend a targeted retry mid-fetch, then trigger a full refresh.
+  brokenShouldFail = false
+  let resolveRetryFetch
+  let retryStartedResolve
+  const retryStarted = new Promise((r) => { retryStartedResolve = r })
+  const retryPromise = new Promise((r) => { resolveRetryFetch = r })
+  const retryTask = mod.reloadExternalUiPlugins(runtime, {
+    onlyId: 'local:broken',
+    fetchImpl: () => {
+      fetchOrder.push('retry')
+      retryStartedResolve()
+      return retryPromise
+    },
+    importer: customImporter,
+  })
+  await retryStarted
+
+  let resolveFullFetch
+  let fullStartedFlag = false
+  let fullStartedResolve
+  const fullStarted = new Promise((r) => { fullStartedResolve = r })
+  const fullPromise = new Promise((r) => { resolveFullFetch = r })
+  const fullRefresh = mod.reloadExternalUiPlugins(runtime, {
+    fetchImpl: () => {
+      fullStartedFlag = true
+      fetchOrder.push('full')
+      fullStartedResolve()
+      return fullPromise
+    },
+    importer: customImporter,
+  })
+  await Promise.resolve()
+  assert.equal(fullStartedFlag, false, 'full refresh must wait behind in-flight targeted retry')
+
+  resolveRetryFetch({ ok: true, status: 200, json: async () => initialManifest })
+  await retryTask
+  await fullStarted
+  resolveFullFetch({ ok: true, status: 200, json: async () => freshManifest })
+  await fullRefresh
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  assert.deepEqual(fetchOrder, ['retry', 'full'])
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:broken')?.status, 'active')
+  assert.equal(runtime.getSnapshot().find(p => p.id === 'local:fresh')?.status, 'active')
+  assert.equal(mod.getUiPluginsMeta().uiPluginsDir, '/tmp/ui-plugins-fresh')
+
+  // Reset isolation: an in-flight sync from before resetExternalUiPluginsForTest() must not block or pollute after reset.
+  let resolveDangling
+  let danglingStartedResolve
+  const danglingStarted = new Promise((r) => { danglingStartedResolve = r })
+  const danglingPromise = new Promise((r) => { resolveDangling = r })
+  const danglingSync = mod.loadExternalUiPlugins(runtime, {
+    fetchImpl: () => {
+      danglingStartedResolve()
+      return danglingPromise
+    },
+    importer: customImporter,
+  })
+  await danglingStarted
+  mod.resetExternalUiPluginsForTest()
+
+  await mod.loadExternalUiPlugins(runtime, {
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ uiPluginsDir: '/tmp/post-reset', plugins: [] }) }),
+    importer: customImporter,
+  })
+  resolveDangling({ ok: true, status: 200, json: async () => ({ uiPluginsDir: '/tmp/leaked-from-prior-test', plugins: initialManifest.plugins }) })
+  await danglingSync
+  assert.equal(mod.getUiPluginsMeta().uiPluginsDir, '/tmp/post-reset', 'in-flight sync from before reset must be ignored')
+  assert.equal(runtime.getSnapshot().length, 0)
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('General bridge aggregates alpha.3 grouped rows and renders each row through its owning slot', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const Row = ({ label }) => ({ type: 'general-row', props: { children: [label] } })
+  const rows = [
+    ['settings.general.item', 'language'],
+    ['settings.general.group.display.item', 'appearance'],
+    ['settings.general.group.interaction.item', 'shortcuts'],
+    ['settings.general.group.notifications.item', 'notifications'],
+    ['settings.general.group.data.item', 'session-log-deepseek'],
+    ['settings.general.group.updates.item', 'release-check'],
+  ]
+  for (const [name, id] of rows) slots.register({ name, id, inject: () => ({ label: id }) }, Row)
+  slots.register({ name: 'settings.general.group.display.item', id: 'language' }, () => null)
+  const Probe = () => {
+    const bridge = mod.useDshSettingsBridge(slots)
+    assert.deepEqual(Array.from(bridge.items, item => [item.slot, item.id]), rows)
+    return { type: 'probe', props: { children: bridge.items.map(item => bridge.renderSlot(item.slot, {}, { only: item.id })) } }
+  }
+  const rendered = renderTree(Probe)
+  assert.deepEqual(findAll(rendered, node => node.type === 'general-row').map(node => node.props.children[0]), rows.map(([, id]) => id))
 })

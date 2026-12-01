@@ -1,7 +1,8 @@
 import { createElement as h, useLayoutEffect, useRef } from 'react'
+import { syncHostAncestors } from './chat-room.js'
 
 // A cell that draws nothing marks itself, so the row or seat wrapping it can tell a
-// cell DS Bot emptied from one another renderer filled — a cell holding only text has
+// cell MoMo bot emptied from one another renderer filled — a cell holding only text has
 // no element child for a descendant check to see. The mark also reaches the slot that
 // carries it: :has() cannot nest, so no selector can ask whether every node in a seat
 // holds just the mark; the slot's own attribute can say it.
@@ -21,7 +22,8 @@ export function CellEmpty({ className }) {
   const ref = useRef(null)
   useLayoutEffect(() => {
     const marker = ref.current
-    const slot = marker?.closest('[data-slot]')
+    syncHostAncestors(marker)
+    const slot = marker?.closest('[data-bt-slot]')
     if (!slot) return undefined
     const sync = gone => (emptied(slot, gone) ? (slot.dataset.btEmptied = '') : delete slot.dataset.btEmptied)
     sync()

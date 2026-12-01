@@ -1,88 +1,88 @@
 // The window and the tray share one life: closing the window hides it, the tray is the way
-// back to it, and the tray's Quit is the one ordinary way out. The app itself decides when
-// a close really ends it: an update, a data move, a failed start and the end of the
-// operating system's session all close the window for good.
+// back to it, and explicit Quit (from the tray, or macOS's application menu / ⌘Q) ends the app.
+// The app itself decides when a close really ends it: an update, a data move, a failed start
+// and the end of the operating system's session all close the window for good.
 import { BackgroundNotice } from './background-notice.mjs'
 import { createTray } from './tray.mjs'
 
 export const SHELL_TEXT = {
   en: {
-    tooltip: 'DS Bot',
-    open: 'Open DS Bot',
-    quit: 'Quit DS Bot',
-    notice: 'DS Bot keeps running in the system tray. Its Bots go on working while the window is closed.',
+    tooltip: 'MoMo bot',
+    open: 'Open MoMo bot',
+    quit: 'Quit MoMo bot',
+    notice: 'MoMo bot keeps running in the system tray. Its Bots go on working while the window is closed.',
     noticeConfirm: 'OK',
-    fallback: 'The system tray is not available, so DS Bot cannot stay in the background. Do you want to end it?',
+    fallback: 'The system tray is not available, so MoMo bot cannot stay in the background. Do you want to end it?',
     cancel: 'Cancel',
     stopAll: 'Stop all',
   },
   zh: {
-    tooltip: 'DS Bot',
-    open: '打开 DS Bot',
-    quit: '退出 DS Bot',
-    notice: 'DS Bot 会留在系统托盘里继续运行，关掉窗口时 Bot 们照常工作。',
+    tooltip: 'MoMo bot',
+    open: '打开 MoMo bot',
+    quit: '退出 MoMo bot',
+    notice: 'MoMo bot 会留在系统托盘里继续运行，关掉窗口时 Bot 们照常工作。',
     noticeConfirm: '好',
-    fallback: '系统托盘不可用，DS Bot 不能留在后台。要结束它吗？',
+    fallback: '系统托盘不可用，MoMo bot 不能留在后台。要结束它吗？',
     cancel: '取消',
     stopAll: '全部停止',
   },
   'zh-TW': {
-    tooltip: 'DS Bot',
-    open: '打開 DS Bot',
-    quit: '結束 DS Bot',
-    notice: 'DS Bot 會留在系統匣裡繼續運行，關掉視窗時 Bot 們照常工作。',
+    tooltip: 'MoMo bot',
+    open: '打開 MoMo bot',
+    quit: '結束 MoMo bot',
+    notice: 'MoMo bot 會留在系統匣裡繼續運行，關掉視窗時 Bot 們照常工作。',
     noticeConfirm: '好',
-    fallback: '系統匣不可用，DS Bot 不能留在背景。要結束它嗎？',
+    fallback: '系統匣不可用，MoMo bot 不能留在背景。要結束它嗎？',
     cancel: '取消',
     stopAll: '全部停止',
   },
   ja: {
-    tooltip: 'DS Bot',
-    open: 'DS Bot を開く',
-    quit: 'DS Bot を終了',
-    notice: 'DS Bot はシステムトレイで動作し続けます。ウィンドウを閉じても Bot は作業を続けます。',
+    tooltip: 'MoMo bot',
+    open: 'MoMo bot を開く',
+    quit: 'MoMo bot を終了',
+    notice: 'MoMo bot はシステムトレイで動作し続けます。ウィンドウを閉じても Bot は作業を続けます。',
     noticeConfirm: 'OK',
-    fallback: 'システムトレイが利用できないため、DS Bot をバックグラウンドに残せません。終了しますか？',
+    fallback: 'システムトレイが利用できないため、MoMo bot をバックグラウンドに残せません。終了しますか？',
     cancel: 'キャンセル',
     stopAll: 'すべて停止',
   },
   ko: {
-    tooltip: 'DS Bot',
-    open: 'DS Bot 열기',
-    quit: 'DS Bot 종료',
-    notice: 'DS Bot은 시스템 트레이에서 계속 실행됩니다. 창을 닫아도 Bot은 계속 작업합니다.',
+    tooltip: 'MoMo bot',
+    open: 'MoMo bot 열기',
+    quit: 'MoMo bot 종료',
+    notice: 'MoMo bot은 시스템 트레이에서 계속 실행됩니다. 창을 닫아도 Bot은 계속 작업합니다.',
     noticeConfirm: '확인',
-    fallback: '시스템 트레이를 사용할 수 없어 DS Bot을 백그라운드에 유지할 수 없습니다. 종료할까요?',
+    fallback: '시스템 트레이를 사용할 수 없어 MoMo bot을 백그라운드에 유지할 수 없습니다. 종료할까요?',
     cancel: '취소',
     stopAll: '모두 중지',
   },
   es: {
-    tooltip: 'DS Bot',
-    open: 'Abrir DS Bot',
-    quit: 'Salir de DS Bot',
-    notice: 'DS Bot sigue ejecutándose en la bandeja del sistema. Sus Bots continúan trabajando mientras la ventana está cerrada.',
+    tooltip: 'MoMo bot',
+    open: 'Abrir MoMo bot',
+    quit: 'Salir de MoMo bot',
+    notice: 'MoMo bot sigue ejecutándose en la bandeja del sistema. Sus Bots continúan trabajando mientras la ventana está cerrada.',
     noticeConfirm: 'Aceptar',
-    fallback: 'La bandeja del sistema no está disponible, por lo que DS Bot no puede permanecer en segundo plano. ¿Quieres cerrarlo?',
+    fallback: 'La bandeja del sistema no está disponible, por lo que MoMo bot no puede permanecer en segundo plano. ¿Quieres cerrarlo?',
     cancel: 'Cancelar',
     stopAll: 'Detener todo',
   },
   fr: {
-    tooltip: 'DS Bot',
-    open: 'Ouvrir DS Bot',
-    quit: 'Quitter DS Bot',
-    notice: 'DS Bot continue de fonctionner dans la barre d’état système. Ses Bots continuent de travailler lorsque la fenêtre est fermée.',
+    tooltip: 'MoMo bot',
+    open: 'Ouvrir MoMo bot',
+    quit: 'Quitter MoMo bot',
+    notice: 'MoMo bot continue de fonctionner dans la barre d’état système. Ses Bots continuent de travailler lorsque la fenêtre est fermée.',
     noticeConfirm: 'OK',
-    fallback: 'La barre d’état système n’est pas disponible, DS Bot ne peut donc pas rester en arrière-plan. Voulez-vous l’arrêter ?',
+    fallback: 'La barre d’état système n’est pas disponible, MoMo bot ne peut donc pas rester en arrière-plan. Voulez-vous l’arrêter ?',
     cancel: 'Annuler',
     stopAll: 'Tout arrêter',
   },
   de: {
-    tooltip: 'DS Bot',
-    open: 'DS Bot öffnen',
-    quit: 'DS Bot beenden',
-    notice: 'DS Bot läuft im Systembereich weiter. Seine Bots arbeiten weiter, während das Fenster geschlossen ist.',
+    tooltip: 'MoMo bot',
+    open: 'MoMo bot öffnen',
+    quit: 'MoMo bot beenden',
+    notice: 'MoMo bot läuft im Systembereich weiter. Seine Bots arbeiten weiter, während das Fenster geschlossen ist.',
     noticeConfirm: 'OK',
-    fallback: 'Der Systembereich ist nicht verfügbar, daher kann DS Bot nicht im Hintergrund bleiben. Möchtest du es beenden?',
+    fallback: 'Der Systembereich ist nicht verfügbar, daher kann MoMo bot nicht im Hintergrund bleiben. Möchtest du es beenden?',
     cancel: 'Abbrechen',
     stopAll: 'Alle stoppen',
   },
@@ -172,8 +172,8 @@ export function createShell(options) {
   }
 
   /**
-   * The tray's Quit: the one ordinary way out of the app. The app may still refuse it (a
-   * first-run dialog is open, a copy is under way); then it says so with {@link cancelQuit}.
+   * Explicit quit from the tray. The app may still refuse it (a first-run dialog is open, a copy
+   * is under way); then it says so with {@link cancelQuit}.
    */
   const quit = () => {
     if (quitAsked) return
@@ -201,7 +201,7 @@ export function createShell(options) {
     } catch (error) {
       // Without a tray the window stays where the user can reach it; the app never vanishes.
       tray = undefined
-      log.warn(`DS Bot: the system tray is not available: ${error instanceof Error ? error.message : String(error)}`)
+      log.warn(`MoMo bot: the system tray is not available: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -213,12 +213,12 @@ export function createShell(options) {
     const t = text()
     try {
       const { response } = await options.fallback.show({
-        type: 'question', title: 'DS Bot', message: t.fallback,
+        type: 'question', title: 'MoMo bot', message: t.fallback,
         buttons: [t.quit, t.cancel], defaultId: 1, cancelId: 1, noLink: true,
       })
       if (response === 0) { quit(); return }
     } catch (error) {
-      log.warn(`DS Bot: the fallback quit could not be asked: ${error instanceof Error ? error.message : String(error)}`)
+      log.warn(`MoMo bot: the fallback quit could not be asked: ${error instanceof Error ? error.message : String(error)}`)
     }
     // The window stays in the task bar, where the user can reach it.
     target.minimize()

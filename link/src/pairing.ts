@@ -7,9 +7,8 @@ export interface HandshakeHello {
 }
 
 export interface PushSubscription {
-  kind: 'unifiedpush' | 'fcm'
-  endpoint?: string
-  token?: string
+  kind: 'unifiedpush'
+  endpoint: string
   updatedAt: number
 }
 
@@ -34,7 +33,8 @@ export interface PairingOffer {
 
 const MAX_NAME = 64
 const MAX_CODE = 128
-const PAIRING_SCHEME = 'dsbot:'
+const PAIRING_SCHEME = 'momobot:'
+const LEGACY_PAIRING_SCHEME = 'dsbot:'
 
 export function encodeHandshakeHello(hello: HandshakeHello): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(checkHello(hello)))
@@ -77,8 +77,8 @@ export function pairingUri(offer: PairingOffer): string {
 
 export function parsePairingUri(uri: string): PairingOffer {
   const url = new URL(uri)
-  if (url.protocol !== PAIRING_SCHEME || url.host !== 'pair' || url.searchParams.get('v') !== '1') {
-    throw new Error('This is not a DS Bot pairing code.')
+  if ((url.protocol !== PAIRING_SCHEME && url.protocol !== LEGACY_PAIRING_SCHEME) || url.host !== 'pair' || url.searchParams.get('v') !== '1') {
+    throw new Error('This is not a MoMo bot pairing code.')
   }
   const field = (name: string): string => {
     const value = url.searchParams.get(name)

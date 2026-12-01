@@ -1,11 +1,11 @@
 ---
 name: ds-bot-plugin-dev
-description: Build, register, and attach plugins, MCP servers, reusable skills, capability packs, connectors, local ACP agents, or DSH extensions for DS Bot using progressive disclosure.
+description: Build, register, and attach plugins, MCP servers, reusable skills, capability packs, connectors, local ACP agents, or DSH extensions for MoMo bot using progressive disclosure.
 ---
 
-# DS Bot Extension & Plugin Development
+# MoMo bot Extension & Plugin Development
 
-Guide for Main Bots and contributors creating new capabilities, MCP servers, reusable skills, capability packs, connectors, local ACP agents, standalone DSH plugins, or core DS Bot extensions.
+Guide for Main Bots and contributors creating new capabilities, MCP servers, reusable skills, capability packs, connectors, local ACP agents, standalone DSH plugins, or core MoMo bot extensions.
 
 ## Extension Layer Decision Tree
 
@@ -15,9 +15,9 @@ Always pick the simplest extension layer that satisfies the user's requirement:
    - Best for reusable prompts/workflows (`kind: 'skill'`), external or Bot-authored MCP tool servers (`kind: 'mcp'`), or bundles (`kind: 'pack'`).
    - Takes effect live with zero host restart and survives upgrades cleanly inside team state. Feature-pack states can be set per Bot to `Always`, `Catalog` (one-line prompt index loaded/unloaded per session via `use_pack` / `drop_pack`), or `Off`.
 2. **Team Connector (`list_connectors` / `request_connector` / `Settings → Connect → Connectors`):**
-   - Best when integrating one of the built-in catalog services (OAuth, API key, or keyless) or a user-managed HTTP MCP server routed through DS Bot's loopback connector gateway (`readOnly` policy, OAuth token refresh, per-Bot `offFor`).
+   - Best when integrating one of the built-in catalog services (OAuth, API key, or keyless) or a user-managed HTTP MCP server routed through MoMo bot's loopback connector gateway (`readOnly` policy, OAuth token refresh, per-Bot `offFor`).
 3. **Custom Local Agent CLI (`local-acp-<id>`):**
-   - Best when connecting an external ACP-compatible coding CLI (`Settings → Models → Local agents`, validated via `validateCustom`) that should receive DS Bot team tools over `LoopbackMcp` / `mcp-stdio.js`.
+   - Best when connecting an external ACP-compatible coding CLI (`Settings → Models → Local agents`, validated via `validateCustom`) that should receive MoMo bot team tools over `LoopbackMcp` / `mcp-stdio.js`.
 4. **Standalone DSH Plugin (`profiles/<profile>`) or Core `ds-bot` Change — last resort:**
    - Required only for new DSH kernel/Cordis services, client UI views, HTTP endpoints (`/api/bot`), or IM platform adapters.
    - Always obtain explicit user confirmation first (requires host stop/restart, profile installs, or client rebuilds/tests in a source checkout).
@@ -59,7 +59,7 @@ Load **only** the reference matching the chosen extension layer before writing c
 - **Live config protection:** Never edit `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`, `package.json`, or `bot/state.json` directly from a Bot or running host.
 - **Desktop packaging:** Plugins bundling skill trees or Node helper scripts inside Electron must unpack them under `asarUnpack` and rewrite `app.asar` -> `app.asar.unpacked`.
 - **UI styling rules:** Client edits under `ds-bot/src/client/` must stick to `--bt-*` tokens, allowed radii, and `motion.js` springs (`test/style-debt.test.js`).
-- **Full checkout guide:** Read `docs/plugin-development.md` (and `docs/design/ui-standard.md` for UI views) when editing the DS Bot repository directly.
+- **Full checkout guide:** Read `docs/plugin-development.md` (and `docs/design/ui-standard.md` for UI views) when editing the MoMo bot repository directly.
 
 ## Verification Checklist
 

@@ -42,9 +42,9 @@ test('no ds-bot text color sits on a surface that a skin owns', () => {
   }
 })
 
-// Since DSH 0.2.1-alpha.3 DSH draws the contents of DS Bot's user bubble (.bt-uhost), so
-// what DS Bot puts on the host's own user row reaches that bubble too (#1616).
-test('the host user row and DS Bot\'s user bubble wear the same surface and Bot marks', () => {
+// Since DSH 0.2.1-alpha.3 DSH draws the contents of MoMo bot's user bubble (.bt-uhost), so
+// what MoMo bot puts on the host's own user row reaches that bubble too (#1616).
+test('the host user row and MoMo bot\'s user bubble wear the same surface and Bot marks', () => {
   const surfaceRule = rulesWith(/(?<=[{;])color:var\(--bt-user-ink\)/g).find(item => item.selector.includes('[class*="_userRow"] [class*="_bubble"]'))
   assert.ok(surfaceRule?.selector.includes('.bt-uhost [class*="_bubble"]'), surfaceRule?.selector)
   assert.match(bundle, /:is\(\[class\*="_userRow"\],\.bt-uhost\) \[data-ref-chip="file"\]/)
@@ -79,7 +79,7 @@ const contrast = (ink, paper) => {
 }
 
 test('the user ink reads on the user surface in every built-in theme and mode', () => {
-  for (const id of ['deepseek', 'mono', 'paper', 'moonlight']) {
+  for (const id of Object.keys(allThemes())) {
     for (const dark of [false, true]) {
       const vars = themeVars(allThemes()[id], dark)
       const ratio = contrast(over(vars['--bt-user-ink'], vars['--bt-user']), over(vars['--bt-user'], vars['--bt-main']))
@@ -98,7 +98,7 @@ const varsOf = (theme, accent, dark) => {
 
 test('the accent ink is the more readable of the two inks for every accent', () => {
   const cases = []
-  for (const id of ['deepseek', 'mono', 'paper', 'moonlight']) {
+  for (const id of Object.keys(allThemes())) {
     for (const dark of [false, true]) cases.push([`${id} ${dark ? 'dark' : 'light'}`, allThemes()[id], undefined, dark])
   }
   for (const ink of ACCENT_INKS) {
@@ -158,7 +158,7 @@ const resolve = (value, vars) => {
 }
 
 test('a user message stays readable when a dark skin repaints the host bubble', () => {
-  for (const id of ['deepseek', 'mono', 'paper', 'moonlight']) {
+  for (const id of Object.keys(allThemes())) {
     const vars = { ...themeVars(allThemes()[id], true), ...DARK_SKIN }
     const page = vars['--bt-main']
     for (const selector of ['.bt-ubody', '[class*="_userRow"] [class*="_bubble"]']) {
@@ -188,6 +188,28 @@ test('a skin that repaints only the bubble background-color leaves the user surf
     for (const dark of [false, true]) {
       const vars = themeVars(theme, dark)
       assert.equal(parse(vars['--bt-user']).alpha, 1, `${id} ${dark ? 'dark' : 'light'}: the user surface must be opaque`)
+    }
+  }
+})
+
+test('installer warning badges use the readable card palette and put amber on the border', () => {
+  const rule = rulesWith(/color:var\(--cap-install-ink\)/g).find(item => item.selector.includes('[data-install-status=waiting-credentials]'))
+  assert.ok(rule)
+  assert.equal(surface(rule.body), 'var(--cap-install-card)')
+  assert.equal(declared(rule.body, 'box-shadow'), 'inset 0 0 0 1px var(--cap-install-warning)')
+  const palettes = rulesWith(/--cap-install-ink:/g)
+  const host = palettes.find(item => item.selector === '.bt-install-stack')
+  const momo = palettes.find(item => item.selector.includes('.bt-settings-layer,.dsb-frame'))
+  assert.equal(declared(host?.body ?? '', '--cap-install-ink'), 'var(--dsw-alias-label-primary,CanvasText)')
+  assert.equal(declared(host?.body ?? '', '--cap-install-card'), 'var(--dsw-alias-bg-layer-1,Canvas)')
+  assert.equal(declared(momo?.body ?? '', '--cap-install-ink'), 'var(--bt-ink)')
+  assert.equal(declared(momo?.body ?? '', '--cap-install-card'), 'var(--bt-card)')
+  for (const [id, theme] of Object.entries(allThemes())) {
+    for (const dark of [false, true]) {
+      const vars = themeVars(theme, dark)
+      const card = theme[dark ? 'dark' : 'light'].card
+      const ratio = contrast(over(vars['--bt-ink'], card), card)
+      assert.ok(ratio >= 4.5, `${id} ${dark ? 'dark' : 'light'}: ${ratio.toFixed(2)}:1`)
     }
   }
 })

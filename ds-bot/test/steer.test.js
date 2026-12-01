@@ -11,7 +11,7 @@ import { buildSessionHeader, Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolBash from '@deepseek-ai/dsh-tool-bash'
-import * as toolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
+import * as toolExecutorNative from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import * as toolPwsh from '@deepseek-ai/dsh-tool-pwsh'
 import ToolRuntime, { TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
@@ -1565,13 +1565,19 @@ test('real dsh-tool-bash contract: malformed non-object arguments pass through u
 
 test('createRuntime with pre-existing live agent: steerShellExecute defers until after secrets.js so shell results are still redacted on reload', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-steer-reload-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  let ctx
+  let agentScope
+  t.after(async () => {
+    await agentScope?.dispose()
+    await ctx?.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     ...TEAM,
     prefs: { backgroundAfterSec: 0.05 },
   }))
 
-  const ctx = new Context()
+  ctx = new Context()
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -1625,12 +1631,11 @@ test('createRuntime with pre-existing live agent: steerShellExecute defers until
     cancel() {},
     session: recordedSession(ctx),
   }
-  const agentScope = createScope(ctx, agent)
+  agentScope = createScope(ctx, agent)
   await agentScope.ctx.plugin({ inject: ['tools'], apply(scoped) { agent.ctx = scoped } })
   await agentScope.ctx.plugin(toolJobs)
   await agentScope.ctx.plugin(toolBash)
   agentsMap.set('dm-a', agent)
-  t.after(async () => { await agentScope.dispose(); await ctx.fiber.dispose() })
 
   let listCalls = 0
   ctx.provide('agents', {

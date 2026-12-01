@@ -1,25 +1,32 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { memo } from './memo.js'
-import { FishLogo } from './dsh-primitives.js'
+import { MoMoMark, useMoMoArtwork } from './brand.js'
+import { momoAgentName } from '../shared/brand.js'
 import { inkFill } from './inks.js'
-import { isMainOf } from './sources.js'
+import { isMainOf, sectionCollapsed, conversationsOf, conversationFor, currentConversationPart } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
-import { lookOf, MAIN_LOOK } from './characters.js'
-import { botState, BotMark, BotAvatar, RoomAvatar } from './mark.js'
+import { activityTime } from '../shared/conversation-order.js'
+import { orderedTeamEntries } from './sidebar-order.js'
+import { PlusIcon, PencilIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { characterMarkup, lookOf, MAIN_LOOK, MASK_ID, nextMarkSerial } from './characters.js'
+import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
+export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { SidebarTaskPill, taskCountsOf } from './bot-tasks.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_TAP, stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle } from './frame-layout.js'
-import { chatRoom, dshCollapsed } from './frame-watch.js'
-import { useEscape } from './overlay-hooks.js'
+import { chatRoom, dshCollapsed } from './chat-room.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { InboxEntry, waitLineOf, waitsOf } from './inbox.js'
+import { BotConversations, BOT_CONVERSATIONS_CSS } from './bot-conversations.js'
+import { inboxConversations } from './inbox-model.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -49,33 +56,10 @@ const nameIfCut = (event) => {
 const useFalse = () => false
 const useEmptyArrayJson = () => '[]'
 const useNullJson = () => 'null'
-const useEmptySectionWork = () => '0|0'
 
-// Whether an approval waits for the user: for a Bot, in its own chat; for a group,
-// from any of its members in that group (both DSH tool approvals and computer-use asks).
-const useApproval = (useWork, useComputer, matchApproval, matchAsk) => {
-  const useReadWork = useWork ?? useFalse
-  const useReadComputer = useComputer ?? useFalse
-  const tool = useReadWork(work => (work.approvals ?? []).some(matchApproval))
-  const app = useReadComputer(comp => Object.values(comp?.asks ?? {}).some(matchAsk))
-  return tool || app
-}
-
-const hasPendingRequest = list => Array.isArray(list) && list.some(entry => entry?.status === 'pending')
-
-// Pending user-action cards stored on the roster for one Bot's DM:
-// skill / AGENTS.md learning proposals, secret / connector / mail approvals,
-// and ask_user / show_view cards.
-export function botPendingOf(roster, bot) {
-  const id = bot.id
-  const part = currentPart(bot)
-  const learning = (roster?.learning?.[id]?.length ?? 0) > 0
-  const cardApproval = hasPendingRequest(roster?.secretRequests?.[id])
-    || hasPendingRequest(roster?.connectorRequests?.[id])
-    || hasPendingRequest(roster?.mailRequests?.[id])
-  const question = roster?.questions?.[part] !== undefined || roster?.views?.[part] !== undefined
-  return { learning, cardApproval, question }
-}
+// What waits for the user in a Bot's own chat or a group chat comes from the host's
+// one list (inbox.js), the same one the inbox page, the phone and the notifications
+// read: a group's cards mark the group's row, not the member's own chat (#1623).
 
 // Work running in group Sessions, as "botId|tool" keys so a row redraws only when it
 // changes: the groups one Bot works in, or the members at work in one group.
@@ -106,60 +90,77 @@ const sameBotRow = (a, b) => a.bot === b.bot
   && a.useSessionRetainInfo === b.useSessionRetainInfo
   && a.useActivity === b.useActivity
   && a.useWork === b.useWork
-  && a.useComputer === b.useComputer
   && a.roster.mainBotId === b.roster.mainBotId
   && a.roster.mainBotIds === b.roster.mainBotIds
+  && a.roster.readOnly === b.roster.readOnly
   && a.roster.byId === b.roster.byId
   && a.roster.roomsById === b.roster.roomsById
   && a.roster.exchangeTurns === b.roster.exchangeTurns
-  && a.roster.learning === b.roster.learning
-  && a.roster.secretRequests === b.roster.secretRequests
-  && a.roster.connectorRequests === b.roster.connectorRequests
-  && a.roster.mailRequests === b.roster.mailRequests
-  && a.roster.questions === b.roster.questions
-  && a.roster.views === b.roster.views
+  && a.roster.botTails?.[a.bot.id]?.preview === b.roster.botTails?.[b.bot.id]?.preview
+  && a.roster.inbox === b.roster.inbox
 
-const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, useComputer, wide, marked, onDragStart }) {
+const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, onDragStart }) {
   const id = bot.id
+  const featured = roster.mainBotId === id
+  const [conversationsExpanded, setConversationsExpanded] = useState(!featured)
   const part = currentPart(bot)
-  const preview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
-  const completionUnread = useBotCompletions(unread => unread[part] === true)
-  const running = useSessionStatus(map => map.get(part)?.running === true)
+  const conversations = featured ? conversationsOf(bot) : []
+  const selectedChild = useSessions(list => featured ? conversations.find(conversation => !conversation.isMain
+    && [conversation.sessionId, ...(conversation.parts ?? [])].some(sessionId => (list.byId[sessionId]?.retainedBy?.mainView ?? 0) > 0))?.id ?? '' : '')
+  // A new selection reveals its place; keeping the same child selected must not
+  // undo a manual collapse, including when that conversation rolls to a new part.
+  useEffect(() => {
+    if (selectedChild) setConversationsExpanded(true)
+  }, [selectedChild])
+  const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
+  const preview = livePreview || roster.botTails?.[id]?.preview
   const active = useSessionRetainInfo(part, info => (info?.retainedBy?.mainView ?? 0) > 0)
-  const pendingInteraction = useSessionStatus(map => map.get(part)?.pendingInteraction !== undefined)
+  const completionUnread = useBotCompletions(unread => featured
+    ? conversations.some(conversation => unread[conversation.sessionId] === true && conversation.id !== selectedChild && (!conversation.isMain || !active))
+    : unread[part] === true)
+  const running = useSessionStatus(map => featured
+    ? conversations.some(conversation => map.get(conversation.sessionId)?.running === true)
+    : map.get(part)?.running === true)
+  const pendingInteraction = useSessionStatus(map => featured
+    ? conversations.some(conversation => map.get(conversation.sessionId)?.pendingInteraction !== undefined)
+    : map.get(part)?.pendingInteraction !== undefined)
   const unread = pendingInteraction || completionUnread || (marked && !active)
+    || conversations.some(conversation => conversation.manualUnread && conversation.id !== selectedChild && (!conversation.isMain || !active))
+  const finished = completionUnread && !active
   useMarkedUnread(id, active, marked, actions)
   const main = isMainOf(roster, id)
-  const tile = roster.mainBotId === id
-  const fgApproval = useApproval(
-    useWork,
-    useComputer,
-    entry => entry.roomId === undefined && entry.botId === id && entry.taskId === undefined && entry.answerable !== false,
-    ask => ask.roomId === undefined && ask.botId === id,
-  )
-  const useReadBgWork = useWork ?? useFalse
-  const bgApproval = useReadBgWork(work => (work.approvals ?? []).some(entry => entry.roomId === undefined && entry.botId === id && entry.taskId !== undefined && entry.answerable !== false))
-  const pending = botPendingOf(roster, bot)
-  const blockingApproval = fgApproval || pending.cardApproval
-  const nonBlockingApproval = bgApproval || pending.learning
-  const approval = blockingApproval || nonBlockingApproval
-  const alert = approval || pending.question
+  // What stops this chat (an approval, a card, a hand-off) overrides what it is doing;
+  // a background task's approval, a proposal or a fix shows only while it is idle.
+  const fallbackApprovals = (useWork ?? useNullJson)(work => JSON.stringify((work.approvals ?? []).filter(entry => entry.botId === id && !entry.roomId && entry.answerable !== false)))
+  const legacyApproval = JSON.parse(fallbackApprovals || '[]')[0]
+  const legacyQuestion = conversations.find(conversation => roster.questions?.[conversation.sessionId] || roster.views?.[conversation.sessionId])
+  const legacyWait = legacyApproval ? { kind: 'approval', group: 'decide', taskId: legacyApproval.taskId }
+    : legacyQuestion ? { kind: 'question', group: 'decide' } : undefined
+  const asks = Array.isArray(roster.inbox?.items) ? waitsOf(roster, { botId: id })
+    : { blocking: legacyWait?.taskId === undefined ? legacyWait : undefined, deferred: legacyWait?.taskId !== undefined ? legacyWait : undefined, any: Boolean(legacyWait) }
+  const alert = asks.any
   const doing = useActivity(map => map[id])
   // Work in a group runs in a Session of its own, so the Bot's chat stays idle meanwhile.
   const groups = useGroupWork(useWork, rooms => Object.entries(rooms).flatMap(([roomId, entries]) => entries.filter(entry => entry.botId === id).map(entry => ({ id: roomId, ...doingOf(entry) }))))
   const away = !running && groups.length > 0
   // Group approvals live on the group's row and header island, not on the Bot's
-  // own DM avatar (#1623). Blocking DM approvals/questions override 'working' so
+  // own DM avatar (#1623). Blocking DM approvals/questions/handoffs override 'working' so
   // a running turn paused on a card still wears the alert mark; any remaining
   // 'alert' activity comes from a group, background-task, or unanswerable approval
   // and is stripped while the foreground turn runs.
-  const blockingAlert = blockingApproval || pending.question
-  const dmDoing = blockingAlert ? 'alert' : doing === 'alert' ? undefined : doing
-  const state = botState(running || away, dmDoing, alert)
-  const waitLine = blockingApproval ? t('Waiting for your approval') : pending.question ? t('Waiting for your answer') : null
-  const deferredWaitLine = nonBlockingApproval ? t('Waiting for your approval') : null
+  const taskCounts = taskCountsOf({ bot })
+  const failed = lastTurnFailed(bot, useSessions(list => latestTurnOf(list, part)))
+  const dmDoing = asks.blocking ? 'alert' : doing === 'alert' ? undefined : doing
+  const markAlert = Boolean(asks.blocking) || (asks.deferred !== undefined && asks.deferred.kind !== 'blocked') || taskCounts.waitingApproval > 0
+  const state = botState(running || away, dmDoing, markAlert, {
+    failed,
+    background: taskCounts.active > 0,
+    replied: finished,
+  })
+  const waitLine = waitLineOf(asks.blocking)
+  const deferredWaitLine = waitLineOf(asks.deferred)
   // A Bot running in its own chat previews what it is doing, like a group's row.
-  const runningLine = running && doing && doing !== 'alert' ? doingLine(doing) : null
+  const runningLine = running && !asks.blocking ? doingLine(dmDoing ?? 'working') : null
   const awayLine = away ? workLine(roster.roomsById[groups[0].id]?.name ?? t('a group chat'), groups[0], groups.length - 1) : null
   const useReadWaits = useWork ?? useNullJson
   const waitsRaw = useReadWaits(work => JSON.stringify(work.waiting?.[id] ?? null))
@@ -170,40 +171,48 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     event.preventDefault()
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
-  const pinned = bot.pinned === true && !tile
-  const taskCounts = taskCountsOf({ bot })
+  const pinned = bot.pinned === true && !featured
   const openTasks = () => { actions.openSession(id); actions.openTaskDeck?.(id) }
   const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', taskCounts.active > 0 ? t('{count} background tasks running', { count: taskCounts.active }) : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
-  if (tile && wide) {
-    return h('div', { className: 'bt-tile-wrap' }, h('button', {
-      type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-bot-id': id, title: waitLine || deferredWaitLine || preview || bot.name, onClick: () => actions.openSession(id), onContextMenu,
-    },
-    h(BotAvatar, { bot, size: 60, state, main: true }),
-    h('span', { className: 'bt-tile-name' }, bot.name),
-    bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null,
-    h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })))
-  }
-  return h('button', {
+  const row = h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
     'data-bot-id': id, title: wide ? undefined : bot.name,
-    draggable: wide && !tile && onDragStart ? true : undefined,
-    onDragStart: wide && !tile && onDragStart ? event => onDragStart(event, id) : undefined,
+    draggable: wide && !featured && onDragStart ? true : undefined,
+    onDragStart: wide && !featured && onDragStart ? event => onDragStart(event, id) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
   },
-  h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
+  h(BotAvatar, { bot, size: wide ? featured ? 48 : 36 : 44, state, main }),
   pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null, h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })),
-    waitLine ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
+    featured ? bot.role ? h('span', { className: 'bt-row-preview' }, bot.role) : null
+      : waitLine ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
       : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
         : awayLine ? h('span', { className: 'bt-row-preview' }, awayLine)
           : deferredWaitLine ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, deferredWaitLine)
             : waitsFor ? h('span', { className: 'bt-row-preview' }, waitsFor)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-  wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  wide && alert && (!active || featured) ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
+    : wide && unread && (!active || featured) ? h('span', { className: 'bt-unread', 'aria-hidden': true })
+      : !wide && (!active || featured) && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  if (!wide || typeof actions.openConversation !== 'function') return row
+  return h('div', { className: 'bt-bot-row-group', 'data-featured': featured || undefined },
+    h('div', { className: 'bt-bot-row-line' },
+      row,
+      h('div', { className: 'bt-bot-row-actions' },
+        h('button', {
+          type: 'button', className: 'bt-bot-row-toggle', 'aria-label': t('{name} conversations', { name: bot.name }),
+          'aria-expanded': conversationsExpanded, title: t('{name} conversations', { name: bot.name }),
+          onClick: () => setConversationsExpanded(value => !value),
+        }, h('span', { className: 'bt-bot-conversations-chevron', 'data-open': conversationsExpanded || undefined, 'aria-hidden': true }, h(ChevronRightIcon))),
+        !roster.readOnly ? h('button', {
+          type: 'button', className: 'bt-icon-btn', 'aria-label': t('New conversation with {name}', { name: bot.name }),
+          title: t('New conversation'), onClick: () => actions.newBotConversation(bot.id),
+        }, h(PlusIcon)) : null)),
+    h(BotConversations, {
+      bot, roster, actions, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork,
+      readOnly: Boolean(roster.readOnly), expanded: conversationsExpanded, onExpandedChange: setConversationsExpanded, showHeading: false,
+    }))
 }, sameBotRow, 'BotRow')
 
 const sameRoomRow = (a, b) => a.room === b.room
@@ -215,19 +224,23 @@ const sameRoomRow = (a, b) => a.room === b.room
   && a.useSessionStatus === b.useSessionStatus
   && a.useSessionRetainInfo === b.useSessionRetainInfo
   && a.useWork === b.useWork
-  && a.useComputer === b.useComputer
   && a.roster.byId === b.roster.byId
+  && a.roster.inbox === b.roster.inbox
 
-const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, useComputer, wide, marked, onDragStart }) {
+const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, onDragStart }) {
   const id = room.id
   // The group's own Session is a chain of parts; the row shows the current one.
   const sessionId = room.sessionId ?? id
   const fallback = useSessions(list => previewOf(list, sessionId))
   const preview = room.preview?.replace(/\s+/g, ' ').trim() || fallback
   const active = useSessionRetainInfo(sessionId, info => (info?.retainedBy?.mainView ?? 0) > 0)
-  const unread = useSessionStatus(map => map.get(sessionId)?.completionUnread === true) || (marked && !active)
+  const status = useSessionStatus(map => map.get(sessionId))
+  const unread = useSessions(list => inboxConversations({ roster: { ...roster, bots: [], rooms: [room] }, list, statuses: new Map([[sessionId, status]]) })[0]?.unread === true) || (marked && !active)
   useMarkedUnread(id, active, marked, actions)
-  const approval = useApproval(useWork, useComputer, entry => entry.roomId === id && entry.answerable !== false, ask => ask.roomId === id)
+  // Anything a member asked here, the group's goal, a relay pause.
+  const waits = waitsOf(roster, { roomId: id })
+  const approval = waits.any
+  const waitLine = waitLineOf(waits.blocking ?? waits.deferred)
   const members = useGroupWork(useWork, rooms => (rooms[id] ?? []).filter(entry => entry.botId !== undefined).map(entry => ({ id: entry.botId, ...doingOf(entry) })))
   const first = roster.byId[members[0]?.id]
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null
@@ -235,7 +248,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   const pinned = room.pinned === true
   const taskCounts = taskCountsOf({ room, roster })
   const openTasks = () => { actions.openSession(id); actions.openTaskDeck?.(id) }
-  const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', taskCounts.active > 0 ? t('{count} background tasks running', { count: taskCounts.active }) : '', approval ? t('Waiting for your approval') : ''].filter(Boolean).join(', ')
+  const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', taskCounts.active > 0 ? t('{count} background tasks running', { count: taskCounts.active }) : '', waitLine ?? ''].filter(Boolean).join(', ')
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
     'data-room-id': id, title: wide ? undefined : room.name,
@@ -248,7 +261,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, room.name), pinned ? h(PinMark) : null, h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })),
-    approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, t('Waiting for your approval'))
+    approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
       : workingLine ? h('span', { className: 'bt-row-preview' }, workingLine)
         : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
   wide && approval && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
@@ -258,7 +271,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
 
 const agentSessionTitle = session => (session.title === '' ? t('New session') : session.title)
 
-// One expanded DSH Agent Session row: title, relative stamp, rename field, and a
+// One expanded agent Session row: title, relative stamp, rename field, and a
 // context menu for rename/archive.
 function AgentSessionRow({ session, agent, actions, renaming, index }) {
   const input = useRef(null)
@@ -305,16 +318,16 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
   h('span', { className: 'bt-agent-sub-time' }, session.at > 0 ? relativeShort(session.at) : ''))
 }
 
-// The DSH Agent row: a plain dsh Session list lives in the Bot workspace, so it
-// sits among the Bots with the harness's own whale mark.
+// The agent's Session list lives in the Bot workspace alongside the Bots.
 function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked, onDragStart }) {
+  const artwork = useMoMoArtwork()
   const info = useSessions(list => JSON.stringify(agent.sessions.map((id) => {
     const row = list.byId[id]
     return {
       id,
       // A blank Session's title is the workspace folder name; show the label instead.
       title: row?.blank === true ? '' : (row?.displayTitle ?? row?.title ?? ''),
-      at: row?.updatedAt ?? 0,
+      at: activityTime(row?.updatedAt),
       running: row?.running === true,
       active: (row?.retainedBy?.mainView ?? 0) > 0,
     }
@@ -336,20 +349,21 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const unread = sessions.some(session => session.unread) || (marked && !active)
   useMarkedUnread(agent.id, active, marked, actions)
   const preview = sessions[0] === undefined ? t('New session') : agentSessionTitle(sessions[0])
-  const label = ['DSH Agent', running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const name = momoAgentName(agent.name)
+  const label = [name, running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const open = active && wide
   return h('div', { className: 'bt-agent' },
     h('button', {
       type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-agent-id': agent.id, title: wide ? undefined : 'DSH Agent',
+      'data-agent-id': agent.id, title: wide ? undefined : name,
       draggable: wide && onDragStart ? true : undefined,
       onDragStart: wide && onDragStart ? event => onDragStart(event, agent.id) : undefined,
       onClick: () => actions.openAgent(agent.id),
       onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
     },
-    h('span', { className: `bt-agent-ava${running ? ' bt-run' : ''}` }, h(FishLogo, { size: wide ? 22 : 24 })),
+    h('span', { className: `bt-agent-ava${running && artwork?.shape !== 'momo-cat' ? ' bt-run' : ''}` }, h(MoMoMark, { size: wide ? 22 : 24, state: running ? 'working' : 'idle' })),
     wide ? h('span', { className: 'bt-row-body' },
-      h('span', { className: 'bt-row-name' }, 'DSH Agent'),
+      h('span', { className: 'bt-row-name' }, name),
       preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
     wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && unread && !active ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
@@ -373,8 +387,14 @@ function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
       : h(AgentRow, { key: entry.item.id, ...rowProps, agent: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
 }
 
+const entrySessionIds = entry => (
+  entry.kind === 'bot' ? [currentPart(entry.item)]
+    : entry.kind === 'room' ? [entry.item.sessionId ?? entry.item.id]
+      : entry.item.sessions ?? []
+)
+
 function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
-  const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, useComputer, wide } = rowProps
+  const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
   useLayoutEffect(() => {
     if (!renaming) return
@@ -397,12 +417,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     }
     return list
   }, [visibleEntries, roster.byId])
-  const sessionIds = useMemo(() => entries.flatMap(entry => (
-    entry.kind === 'bot' ? [currentPart(entry.item)]
-      : entry.kind === 'room' ? [entry.item.sessionId ?? entry.item.id]
-        : entry.item.sessions ?? []
-  )), [entries])
-  const botParts = useMemo(() => new Set(entries.filter(entry => entry.kind === 'bot').map(entry => currentPart(entry.item))), [entries])
+  const sessionIds = useMemo(() => entries.flatMap(entrySessionIds), [entries])
   const activeSession = useSessions(list => sessionIds.find(id => (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? '')
   const activeEntry = useMemo(() => {
     if (activeSession === '') return undefined
@@ -412,42 +427,45 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
           : (entry.item.sessions ?? []).includes(activeSession)
     ))
   }, [entries, activeSession])
-  const statusBits = useSessionStatus(map => JSON.stringify(sessionIds.map(id => [
-    id,
-    map.get(id)?.running === true ? 1 : 0,
-    (!botParts.has(id) && map.get(id)?.completionUnread === true) || map.get(id)?.pendingInteraction !== undefined ? 1 : 0,
-  ])))
   const shownEntries = useMemo(() => entries.filter(entry => (
     !entry.item.hidden || entry === activeEntry || (entry.kind === 'bot' && isMainOf(roster, entry.item.id))
   )), [entries, activeEntry, roster])
-  const useReadSectionWork = useWork ?? useEmptySectionWork
-  const workBits = useReadSectionWork(work => {
+  const shownSessionIds = useMemo(() => shownEntries.flatMap(entrySessionIds), [shownEntries])
+  const shownBotParts = useMemo(
+    () => new Set(shownEntries.filter(entry => entry.kind === 'bot').map(entry => currentPart(entry.item))),
+    [shownEntries],
+  )
+  const shownRoomParts = new Set(shownEntries.filter(entry => entry.kind === 'room').map(entry => entry.item.sessionId ?? entry.item.id))
+  const statusBits = useSessionStatus(map => JSON.stringify(shownSessionIds.map(id => [
+    id,
+    map.get(id)?.running === true ? 1 : 0,
+    (!shownBotParts.has(id) && !shownRoomParts.has(id) && map.get(id)?.completionUnread === true) || map.get(id)?.pendingInteraction !== undefined ? 1 : 0,
+  ])))
+  const roomBits = useSessionStatus(map => JSON.stringify(shownEntries.filter(entry => entry.kind === 'room').map(entry => {
+    const id = entry.item.sessionId ?? entry.item.id
+    return [id, map.get(id)?.completionUnread === true, map.get(id)?.running === true]
+  })))
+  const roomsUnread = useSessions(list => {
+    const statuses = new Map(JSON.parse(roomBits).map(([id, completionUnread, running]) => [id, { completionUnread, running }]))
+    return inboxConversations({ roster: { ...roster, bots: [], rooms: shownEntries.filter(entry => entry.kind === 'room').map(entry => entry.item) }, list, statuses })
+      .some(row => row.sessionId !== activeSession && row.unread)
+  })
+  const useReadSectionWork = useWork ?? useFalse
+  const hasRoomWork = useReadSectionWork((work) => {
     const botIds = new Set(shownEntries.filter(e => e.kind === 'bot').map(e => e.item.id))
     const roomIds = new Set(shownEntries.filter(e => e.kind === 'room').map(e => e.item.id))
-    const approval = (work.approvals ?? []).some(a => a.answerable !== false && ((a.roomId === undefined && botIds.has(a.botId)) || roomIds.has(a.roomId)))
-    const roomWorking = Object.entries(work.rooms ?? {}).some(([rId, list]) => (
+    return Object.entries(work.rooms ?? {}).some(([rId, list]) => (
       (roomIds.has(rId) && list.some(e => e.botId !== undefined)) || list.some(e => botIds.has(e.botId))
     ))
-    return `${approval ? 1 : 0}|${roomWorking ? 1 : 0}`
-  })
-  const useReadSectionComputer = useComputer ?? useFalse
-  const hasComputerAsk = useReadSectionComputer(comp => {
-    const botIds = new Set(shownEntries.filter(e => e.kind === 'bot').map(e => e.item.id))
-    const roomIds = new Set(shownEntries.filter(e => e.kind === 'room').map(e => e.item.id))
-    return Object.values(comp?.asks ?? {}).some(ask => (ask.roomId === undefined && botIds.has(ask.botId)) || roomIds.has(ask.roomId))
   })
   const parsedStatuses = JSON.parse(statusBits)
-  const [hasApproval, hasRoomWork] = workBits.split('|').map(v => v === '1')
-  const hasPendingCard = shownEntries.some((entry) => {
-    if (entry.kind !== 'bot') return false
-    const pending = botPendingOf(roster, entry.item)
-    return pending.learning || pending.cardApproval || pending.question
-  })
-  const hasAlert = hasPendingCard || hasApproval || hasComputerAsk
+  const hasAlert = shownEntries.some(entry => (entry.kind === 'bot' || entry.kind === 'room')
+    && waitsOf(roster, entry.kind === 'bot' ? { botId: entry.item.id } : { roomId: entry.item.id }).any)
   const hasWorking = hasRoomWork || parsedStatuses.some(([, run]) => run === 1)
-  const hasBotUnread = useBotCompletions(unread => [...botParts].some(id => id !== activeSession && unread[id] === true))
-  const hasUnread = hasBotUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession)
-    || entries.some(entry => markedUnread[entry.item.id] === true && entry !== activeEntry)
+  const useReadSectionBotCompletions = useBotCompletions ?? useFalse
+  const hasBotUnread = useReadSectionBotCompletions(unread => [...shownBotParts].some(id => id !== activeSession && unread[id] === true))
+  const hasUnread = hasBotUnread || roomsUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession)
+    || shownEntries.some(entry => markedUnread[entry.item.id] === true && entry !== activeEntry)
   const statusKind = hasAlert ? 'alert' : hasWorking ? 'working' : hasUnread ? 'unread' : null
   const toggle = () => {
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
@@ -570,8 +588,8 @@ function useListGlide(listRef, layout, key) {
 // collapsed sidebar: the open column or the avatar rail push the conversation
 // over, the drawer floats above it. Its right edge drags the open width, and
 // down to the rail.
-function LeftColumn({ mode, width, onGrip, leaving, entering, children }) {
-  return createPortal(h('div', { className: 'bt-leftcol', 'data-left': mode, 'data-entering': entering || undefined, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, style: { width: `${width}px` } },
+function LeftColumn({ columnRef, mode, width, onGrip, leaving, children }) {
+  return createPortal(h('div', { ref: columnRef, className: 'bt-leftcol', 'data-left': mode, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, style: { width: `${width}px` } },
     children,
     h('div', { className: 'bt-leftcol-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize sidebar'), title: t('Resize sidebar'), onPointerDown: onGrip })), document.body)
 }
@@ -606,12 +624,13 @@ function BootFailed({ actions }) {
   return h('div', { className: 'bt-hint bt-boot-failed', role: 'alert' },
     h('div', null, bootHint()),
     typeof actions.setSurface === 'function'
-      ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch to classic Agent mode'))
+      ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch to MoMo agent'))
       : null)
 }
 
 export function TeamSidebar(props) {
-  const { wide, useRoster, useUi, useSessions, actions } = props
+  const { wide, useRoster, useUi, useSessions, actions, showAgents = true } = props
+  const artwork = useMoMoArtwork()
   const listRef = useRef(null)
   const roster = useRoster(value => value)
   const markedUnread = useUi(value => value.unread)
@@ -621,6 +640,8 @@ export function TeamSidebar(props) {
   const panelYield = useUi(value => value.panelYield === true)
   const bootFailed = useUi(value => value.bootFailed === true)
   const renameSection = useUi(value => value.renameSection)
+  const sectionFolds = useUi(value => value.sectionFolds)
+  const inboxOpen = useUi(value => value.inbox === true)
   props.useRegistry(value => value)
   const frameSnap = props.useFrame ? props.useFrame(value => value) : { viewport: typeof window === 'undefined' ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 }
   const pref = props.useSidebarPref ? props.useSidebarPref(value => value) : 'open'
@@ -633,28 +654,32 @@ export function TeamSidebar(props) {
   // hide takes precedence so toggling the sidebar mid-drag aborts the drag.
   const [drag, setDrag] = useState(null)
   const mode = layout.left === 'hidden' ? 'hidden' : (drag?.left ?? layout.left)
-  // A hidden column stays mounted for its slide out; `shown` is the mode it last had.
-  const [held, leaving] = useLinger(mode === 'hidden' ? null : mode, SPRING_SHAPE.duration)
-  const shown = held ?? mode
-  const firstColumn = useRef(true)
-  useLayoutEffect(() => { if (shown === 'hidden') firstColumn.current = false }, [shown])
+  // A hidden column stays mounted until the slide spring reaches rest; `shown` is
+  // the last visible mode it slides out from.
+  const leftColRef = useRef(null)
+  const [heldMode, setHeldMode] = useState(mode === 'hidden' ? null : mode)
+  const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
+  const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
   const updated = useSessions(list => {
     const stamps = {}
-    for (const id of list.ids) stamps[id] = list.byId[id]?.updatedAt ?? 0
+    for (const id of list.ids) {
+      const at = activityTime(list.byId[id]?.updatedAt)
+      if (at > 0) stamps[id] = at
+    }
     return JSON.stringify(stamps)
   })
   const order = useMemo(() => {
     const stamps = JSON.parse(updated)
-    const entries = [
-      ...roster.bots.filter(bot => bot.id !== roster.mainBotId).map(bot => ({ kind: 'bot', item: bot, at: stamps[currentPart(bot)] ?? bot.createdAt })),
-      ...roster.rooms.map(room => ({ kind: 'room', item: room, at: stamps[currentPart(room)] ?? room.createdAt })),
-      // The Agent sorts by its most recent Session, falling back to when it was added.
-      ...(roster.agents ?? []).map(agent => ({ kind: 'agent', item: agent, at: Math.max(0, ...agent.sessions.map(id => stamps[id] ?? 0)) || agent.createdAt })),
-    ]
-    return entries.sort((a, b) => Number(Boolean(b.item.pinned)) - Number(Boolean(a.item.pinned)) || b.at - a.at)
-  }, [roster, updated])
-  const sections = roster.sections ?? []
+    return orderedTeamEntries(showAgents ? roster : { ...roster, agents: [] }, id => stamps[id])
+  }, [roster, updated, showAgents])
+  const sections = useMemo(() => {
+    const sections = roster.sections ?? []
+    return sectionFolds ? sections.map(section => {
+      const collapsed = sectionCollapsed(section, sectionFolds)
+      return collapsed === section.collapsed ? section : { ...section, collapsed }
+    }) : sections
+  }, [roster.sections, sectionFolds])
   const sectionSet = useMemo(() => new Set(sections.map(sec => sec.id)), [sections])
   const ungrouped = useMemo(
     () => order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
@@ -667,7 +692,7 @@ export function TeamSidebar(props) {
   )
   useListGlide(listRef, wideContent, glideKey)
   useLandOnMainBot(roster, useSessions, actions)
-  useReportReady(roster.ready, roster)
+  useReportReady(roster.ready, roster, artwork)
   const [dragId, setDragId] = useState(null)
   const [dropTarget, setDropTarget] = useState(null)
   const onDragStart = useCallback((event, id) => {
@@ -698,25 +723,196 @@ export function TeamSidebar(props) {
   const openWidth = drag?.width ?? frameSnap.sidebarWidth
   const ourWidth = shown === 'rail' ? RAIL_WIDTH : openWidth
   const pushed = mode === 'open' ? openWidth : mode === 'hidden' ? 0 : RAIL_WIDTH
+  const collapsedWidth = frameSnap.collapsedWidth ?? 0
+  const targetMargin = Math.max(0, pushed - collapsedWidth)
+  const targetSlide = mode === 'hidden' ? 0 : (mode === 'rail' ? RAIL_WIDTH : openWidth)
   const settleTimer = useRef(0)
   const springTimer = useRef(0)
   const activeDrag = useRef(null)
   const dragRef = useRef(drag)
   dragRef.current = drag
-  const collapsedWidthRef = useRef(frameSnap.collapsedWidth ?? 0)
-  collapsedWidthRef.current = frameSnap.collapsedWidth ?? 0
+  const collapsedWidthRef = useRef(collapsedWidth)
+  collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
   modeRef.current = mode
+  // One critically damped spring drives .bt-leftcol's transform, _centerCol's
+  // left margin, and any open .bt-pane in the exact same animation frame commit.
+  // Keeping all three on the same frame prevents the compositor thread from
+  // running ahead of main-thread layout (which previously detached the scrollbar
+  // and painted the transparent macOS sidebar over the chat) and lets mid-flight
+  // reversals turn smoothly with preserved velocity.
+  const slideRef = useRef(null)
+  if (slideRef.current === null) {
+    const snapPx = (value) => {
+      const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0) ? window.devicePixelRatio : 1
+      return Math.round(value * dpr) / dpr
+    }
+    const state = {
+      initialized: false,
+      prevHidden: false,
+      prevViewport: 0,
+      docked: shown !== 'drawer',
+      collapsedWidth,
+      width: ourWidth,
+      finalMargin: targetMargin,
+      finalPushed: pushed,
+      activeCols: [],
+      activePanes: [],
+      snapPx,
+      clearInline(restorePanes) {
+        for (const col of state.activeCols) col.style.removeProperty('margin-left')
+        state.activeCols = []
+        for (const pane of state.activePanes) {
+          if (restorePanes && pane.isConnected) pane.style.left = `${state.finalPushed}px`
+        }
+        state.activePanes = []
+      },
+      settle() {
+        state.springs.stop()
+        if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin)
+        state.clearInline(true)
+        const col = leftColRef.current
+        if (col) {
+          delete col.dataset.sliding
+          col.style.transform = modeRef.current === 'hidden' ? `translate3d(${-state.width}px,0,0)` : ''
+        }
+        state.springs.seed({
+          slide: modeRef.current === 'hidden' ? 0 : state.width,
+          margin: state.finalMargin,
+          pane: state.finalPushed,
+        })
+      },
+      stop(clearDom) {
+        state.springs.stop()
+        if (!clearDom) return
+        state.clearInline(false)
+        const col = leftColRef.current
+        if (col) {
+          delete col.dataset.sliding
+          col.style.transform = ''
+        }
+      },
+      springs: null,
+    }
+    state.springs = liveSprings((values, moving) => {
+      const col = leftColRef.current
+      const width = state.width
+      if (moving) {
+        const slide = Math.max(0, Math.min(width, snapPx(values.slide)))
+        // When docked, derive margin directly from slide so a host with a non-zero
+        // collapsed track (e.g. 56px) stays flush with the column's right edge.
+        const margin = state.docked
+          ? Math.max(0, snapPx(slide - state.collapsedWidth))
+          : Math.max(0, snapPx(values.margin))
+        const paneLeft = state.docked ? slide : Math.max(0, snapPx(values.pane))
+        if (col) {
+          col.dataset.sliding = ''
+          col.style.transform = `translate3d(${Math.min(0, slide - width)}px,0,0)`
+        }
+        if (state.activeCols.length > 0) {
+          for (const center of state.activeCols) center.style.setProperty('margin-left', `${margin}px`, 'important')
+        } else if (typeof document !== 'undefined') {
+          chatRoom.setLeft(margin)
+        }
+        for (const pane of state.activePanes) pane.style.left = `${paneLeft}px`
+        return
+      }
+      if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin)
+      state.clearInline(true)
+      if (col) {
+        delete col.dataset.sliding
+        // Keep the column parked off-screen until React unmounts it on hide.
+        col.style.transform = modeRef.current === 'hidden' ? `translate3d(${-width}px,0,0)` : ''
+      }
+      if (modeRef.current === 'hidden') setHeldMode(null)
+    })
+    slideRef.current = state
+  }
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return
+    const state = slideRef.current
     const current = activeDrag.current
+    let abortedDrag = false
     if (current !== null && (mode === 'hidden' || (current.settling && (mode !== current.landedMode || pushed !== current.landedPushed)))) {
       current.cancel(false)
+      abortedDrag = true
     }
-    chatRoom.setLeft(Math.max(0, pushed - (frameSnap.collapsedWidth ?? 0)))
-  }, [mode, pushed, frameSnap.collapsedWidth])
+    if (mode !== 'hidden') setHeldMode(mode)
+    const docked = shown !== 'drawer'
+    if (activeDrag.current !== null) {
+      state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed })
+      state.docked = docked
+      state.collapsedWidth = collapsedWidth
+      state.width = ourWidth
+      state.finalMargin = targetMargin
+      state.finalPushed = pushed
+      state.prevHidden = mode === 'hidden'
+      state.prevViewport = frameSnap.viewport
+      chatRoom.setLeft(targetMargin)
+      return
+    }
+    const isHidden = mode === 'hidden'
+    const col = leftColRef.current
+    const curves = { slide: SPRING_SLIDE, margin: SPRING_SLIDE, pane: SPRING_SLIDE }
+    if (!state.initialized) {
+      state.initialized = true
+      state.prevHidden = isHidden
+      state.prevViewport = frameSnap.viewport
+      state.docked = docked
+      state.collapsedWidth = collapsedWidth
+      state.width = ourWidth
+      state.finalMargin = targetMargin
+      state.finalPushed = pushed
+      state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, true)
+      return
+    }
+    const hiddenChanged = isHidden !== state.prevHidden
+    const viewportChanged = frameSnap.viewport !== state.prevViewport
+    state.prevHidden = isHidden
+    state.prevViewport = frameSnap.viewport
+    state.docked = docked
+    state.collapsedWidth = collapsedWidth
+    state.width = ourWidth
+    state.finalMargin = targetMargin
+    state.finalPushed = pushed
+    const inFlight = state.springs.isRunning()
+    const canAnimate = typeof requestAnimationFrame === 'function' && !reducedMotion() && !viewportChanged
+    if (abortedDrag && col) {
+      // Reconcile any direct DOM width written by startDrag before the slide starts.
+      col.style.width = `${ourWidth}px`
+    }
+    if (!canAnimate || (!hiddenChanged && !inFlight)) {
+      state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, true)
+      return
+    }
+    // If an active or settling drag was aborted by hiding, seed from the reconciled
+    // column width so .bt-leftcol width, state.width, and _centerCol margin match 1:1.
+    if (abortedDrag) {
+      const startPushed = docked ? ourWidth : RAIL_WIDTH
+      const startMargin = Math.max(0, startPushed - collapsedWidth)
+      state.springs.seed({ slide: ourWidth, margin: startMargin, pane: startPushed })
+      chatRoom.setLeft(startMargin)
+    }
+    state.activeCols = chatRoom.columns()
+    state.activePanes = [...document.querySelectorAll('.bt-pane')]
+    // Keep open panes pinned at the spring's current edge before first paint, since
+    // Overlays already updated their React `left` prop to the final target in this commit.
+    const liveNow = state.springs.current()
+    if (liveNow !== null && state.activePanes.length > 0) {
+      const paneNow = docked
+        ? Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide)))
+        : Math.max(0, state.snapPx(liveNow.pane))
+      for (const pane of state.activePanes) pane.style.left = `${paneNow}px`
+    }
+    if (!isHidden && !inFlight && col) {
+      col.dataset.sliding = ''
+      col.style.transform = `translate3d(${-ourWidth}px,0,0)`
+    }
+    state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, false)
+  }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, frameSnap.viewport])
   useEffect(() => () => {
     activeDrag.current?.cancel(false)
+    slideRef.current?.stop(true)
     if (typeof document !== 'undefined') chatRoom.setLeft(null)
   }, [])
 
@@ -730,6 +926,7 @@ export function TeamSidebar(props) {
   const startDrag = (event) => {
     if (event.button !== 0) return
     event.preventDefault()
+    slideRef.current?.settle()
     activeDrag.current?.cancel(false)
     const grip = event.currentTarget
     const column = grip.parentElement
@@ -765,10 +962,10 @@ export function TeamSidebar(props) {
     }
     const springOn = () => {
       column.dataset.folding = ''
-      for (const col of columns) col.style.setProperty('transition', `margin-left ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}`, 'important')
-      springUntil = performance.now() + SPRING_SHAPE.duration
+      for (const col of columns) col.style.setProperty('transition', `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, 'important')
+      springUntil = performance.now() + SPRING_SLIDE.duration
       if (springTimer.current) clearTimeout(springTimer.current)
-      springTimer.current = setTimeout(springOff, SPRING_SHAPE.duration)
+      springTimer.current = setTimeout(springOff, SPRING_SLIDE.duration)
     }
     const track = (x) => {
       const prev = last
@@ -876,7 +1073,7 @@ export function TeamSidebar(props) {
       retryScope.current = { wide, collapsed: frameSnap.collapsed }
       collapseRetries.current = 0
     }
-    const collapsed = dshCollapsed() ?? !wide
+    const collapsed = dshCollapsed() ?? (props.useFrame ? frameSnap.collapsed : !wide)
     const prev = dsh.current
     const viewport = window.innerWidth
     dsh.current = { collapsed, viewport }
@@ -929,9 +1126,14 @@ export function TeamSidebar(props) {
       openAgent: id => navigate(actions.openAgent, id),
       openAgentSession: id => navigate(actions.openAgentSession, id),
       newAgentSession: id => navigate(actions.newAgentSession, id),
+      openInbox: () => {
+        const result = actions.openInbox?.()
+        if (leftDrawerRef.current) actions.setLeftDrawer?.(false)
+        return result
+      },
     }
   }, [actions])
-  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, useComputer: props.useComputer, wide: wideContent }
+  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === ' ' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
@@ -961,24 +1163,26 @@ export function TeamSidebar(props) {
   }, [])
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
-        h('span', { className: 'bt-brand' }, h(BrandName)),
+        h('span', { className: 'bt-brand' }, artwork ? h(BrandMark) : null, h(BrandName)),
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
-        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
+        h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
+        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PencilIcon)),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)))
     : h('div', { className: 'bt-rail-top' },
+        artwork ? h(BrandMark, { size: 26 }) : null,
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
         main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…')),
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
-  // The foot stands in for the shell's hidden footer: the account avatar, and on
-  // the rail the new-chat button above it.
+  // The foot stands in for the shell's hidden footer; the rail adds a new-chat button.
   const foot = wideContent
-    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(PluginsButton, { actions }))
+    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(AgentReturn, { wide: true, actions }))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
-        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
+        h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
+        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PencilIcon)),
         h(AccountLauncher, { seat: false, actions }),
-        h(PluginsButton, { actions }))
+        h(AgentReturn, { wide: false, actions }))
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
@@ -987,6 +1191,7 @@ export function TeamSidebar(props) {
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
       onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
     },
+      props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
       sections.length > 0 && wideContent
         ? h('div', {
@@ -1010,12 +1215,13 @@ export function TeamSidebar(props) {
         onDropSec,
       }))),
     foot)
+  const hideTitleToggle = props.hideTitleToggle === true
   return h(Fragment, null,
-    h(TitleToggle, { hidden: mode === 'hidden', mode, onToggle }),
-    shown === 'hidden' ? null : h(LeftColumn, { mode: shown, width: ourWidth, onGrip: startDrag, leaving, entering: !firstColumn.current }, content))
+    hideTitleToggle ? null : h(TitleToggle, { hidden: mode === 'hidden', mode, onToggle }),
+    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
-// The update button at the sidebar's top right: a cloud while a newer DS Bot —
+// The update button at the sidebar's top right: a cloud while a newer MoMo bot —
 // or a newer verified DSH — is available, then the install's progress and
 // result. Its card has one row each for the bot and DSH, with their versions,
 // the release notes link, and each row's own button.
@@ -1027,16 +1233,15 @@ function UpdateButton({ useUpdate, actions }) {
   const [error, setError] = useState('')
   const [dshError, setDshError] = useState('')
   const button = useRef(null)
+  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
   useEffect(() => {
     if (!open) return undefined
     const onDown = (event) => {
       if (event.target instanceof Element && (event.target.closest('.bt-update-pop') || button.current?.contains(event.target))) return
       setOpen(false)
     }
-    const onKey = (event) => { if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) { event.stopPropagation(); setOpen(false); button.current?.focus() } }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
-    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
+    return () => { window.removeEventListener('mousedown', onDown) }
   }, [open])
   const phase = update?.phase ?? 'idle'
   const dsh = update?.dsh
@@ -1061,31 +1266,31 @@ function UpdateButton({ useUpdate, actions }) {
     setDshError('')
     void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
   }
-  const label = phase === 'installing' ? t('Updating DS Bot…')
+  const label = phase === 'installing' ? t('Updating MoMo bot…')
     : dshPhase === 'installing' ? t('Updating DSH…')
-      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: update.installed ?? update.latest })
-        : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
+      : phase === 'installed' ? t('MoMo bot {version} is installed. Restart DSH to use it.', { version: update.installed ?? update.latest })
+        : phase === 'updated' ? t('MoMo bot {version} is installed.', { version: update.installed ?? update.latest })
         : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-          : update?.available ? t('DS Bot {version} is available', { version: update.latest })
+          : update?.available ? t('MoMo bot {version} is available', { version: update.latest })
             : t('DSH {version} is available', { version: dsh?.verified })
   const message = error || (phase === 'failed' ? update.error : '')
   const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
   const dshText = dshPhase === 'installed'
     ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
     : dsh?.available === false && dsh?.blockedBy
-      ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
+      ? t('Update MoMo bot {version} first.', { version: dsh.blockedBy })
       : t('You have {version}.', { version: dsh?.current })
   return h(Fragment, null,
     h('button', {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
       'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? createPortal(h('div', { className: 'bt-update-pop', role: 'dialog', 'aria-label': update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, 'data-leaving': leaving || undefined },
+    shown && box ? createPortal(h('div', { className: 'bt-update-pop', role: 'dialog', 'aria-label': update?.available || phase !== 'idle' ? t('MoMo bot update') : t('DSH update'), style: box, 'data-leaving': leaving || undefined },
       update?.available || phase !== 'idle' ? h(Fragment, null,
-        h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('DS Bot {version}', { version: update.latest })),
+        h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('MoMo bot {version}', { version: update.latest })),
         h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? t('Restart DSH to start using DS Bot {version}.', { version: update.installed ?? update.latest })
-          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
+          ? t('Restart DSH to start using MoMo bot {version}.', { version: update.installed ?? update.latest })
+          : phase === 'updated' ? t('MoMo bot {version} is installed.', { version: update.installed ?? update.latest })
             : t('You have {version}.', { version: update.current })),
         message ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: message })) : null,
         h('div', { className: 'bt-update-actions' },
@@ -1150,6 +1355,7 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
   const button = useRef(null)
   const menuRef = useRef(null)
   useEffect(() => { if (settingsOpen) setOpen(false) }, [settingsOpen])
+  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
   useEffect(() => {
     if (!open) return undefined
     const onDown = (event) => {
@@ -1157,8 +1363,7 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
       setOpen(false)
     }
     const onKey = (event) => {
-      if (stepMenuFocus(menuRef.current, event, button.current)) return
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) { event.stopPropagation(); setOpen(false); button.current?.focus() }
+      stepMenuFocus(menuRef.current, event, button.current)
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
@@ -1219,11 +1424,10 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
       [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
       openModels ? [t('Models and API keys'), SlidersIcon, () => openModels()] : null,
       [t('Connectors'), ConnectorIcon, () => actions.openConnectors()],
-      [t('Scheduled tasks'), ClockIcon, () => actions.selectPanel('schedules')],
+      [t('Scheduled tasks'), ClockIcon, () => (typeof actions.selectPanel === 'function' ? actions.selectPanel('schedules') : actions.openSettings('schedules'))],
       [t('Settings'), GearIcon, () => actions.openSettings('overview')],
     ].filter(Boolean),
-    typeof actions.setSurface === 'function' ? [[t('Classic Agent mode'), SwitchIcon, () => actions.setSurface('agent')]] : null,
-  ].filter(Boolean)
+  ]
   if (signedIn) groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
   else if (signedOut) groups.push([[t('Sign in to DeepSeek'), SignInIcon, () => actions.signIn()]])
   return h(Fragment, null,
@@ -1240,17 +1444,22 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
           index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
           group.map(([label, Icon, run, hint, stay]) => h('button', {
             key: label, type: 'button', role: 'menuitem',
-            onClick: () => { if (stay !== true) setOpen(false); void Promise.resolve(run()).catch(error => actions.reportError(error, 'menu')) },
+            onClick: () => {
+              if (stay !== true) setOpen(false)
+              try {
+                void Promise.resolve(run()).catch(error => actions.reportError?.(error, 'menu'))
+              } catch (error) {
+                actions.reportError?.(error, 'menu')
+              }
+            },
           }, h(Icon), h('span', { className: 'bt-menu-label' }, label), hint ? h('span', { className: 'bt-menu-hint' }, hint) : null))))), document.body) : null)
 }
 
 // The desktop app keeps its main window hidden until the team interface has drawn
 // the first state, and shows its failure page when that never comes. The report
-// says where the Main Bot's avatar is when it wears the start window's whale: the
-// start window hands that whale over at the top of its jump, and it glides onto
-// the avatar here.
+// says where the Main Bot's default avatar is so the startup mascot can glide onto it.
 let readyReported = false
-function useReportReady(drawn, roster) {
+function useReportReady(drawn, roster, artwork) {
   useEffect(() => {
     if (!drawn || readyReported) return
     readyReported = true
@@ -1262,10 +1471,10 @@ function useReportReady(drawn, roster) {
       try { place = mainAvatarPlace(roster) } catch { place = undefined }
       if (place === undefined) return app.ready()
       const mainId = roster.mainBotId
-      app.onHandoff?.((from) => { try { glideOnto(mainMarkOf(mainId), from) } catch (error) { quietly('handoff')(error) } })
+      app.onHandoff?.((from) => { try { glideOnto(mainMarkOf(mainId), from, artwork) } catch (error) { quietly('handoff')(error) } })
       return app.ready(place)
     }).catch(quietly('app ready'))
-  }, [drawn])
+  }, [drawn, artwork])
 }
 
 function mainMarkOf(id) {
@@ -1275,7 +1484,7 @@ function mainMarkOf(id) {
 }
 
 // The Main Bot's avatar in the team column, in CSS px of the page, with the page's size.
-// Only the default look: a photo or another character would not match the start window's whale.
+// Keep a custom photo or character out of the startup transition.
 function mainAvatarPlace(roster) {
   const main = roster?.byId?.[roster.mainBotId]
   if (main === undefined || main.avatar?.image || typeof document === 'undefined') return undefined
@@ -1291,7 +1500,7 @@ function mainAvatarPlace(roster) {
 
 // The avatar's box where the team column comes to rest. The column slides in when expanded
 // (bt-leftcol-in, from off the left edge), and measured mid-slide the avatar would be
-// outside the page and the whale would have nowhere to land; offsetLeft and offsetTop leave the
+// outside the page and the mascot would have nowhere to land; offsetLeft and offsetTop leave the
 // slide's transform out.
 function restingBox(mark) {
   const box = mark.getBoundingClientRect()
@@ -1303,40 +1512,64 @@ function restingBox(mark) {
   return { left: box.left + dx, top: box.top + dy, width: box.width, height: box.height }
 }
 
-// The whale the start window hands over (app/src/start-window.mjs): `from` is where it is on
-// this page at the top of its jump. A copy of the avatar waits there for `hold` ms, while the two
-// windows cross-fade, then glides onto the avatar in one compositor animation, so the jump does
-// not stutter the way a window that resizes under it would. x and y ease differently, so the path
-// bows upward; the avatar itself is hidden until the copy is on it, then gives a small bounce.
-// Hidden by opacity, not visibility: the copy draws through the avatar's own masks (same ids),
-// which a hidden avatar would stop drawing.
+// Hold the mascot at the top of its jump while the windows cross-fade (app/src/start-window.mjs).
+// The glide uses separate x and y easing to bow upward as it approaches the avatar.
 const GLIDE_MS = 460
-function glideOnto(mark, from) {
+function handoffCat() {
+  const copy = document.createElement('span')
+  copy.className = 'bt-mark bt-momo-art'
+  copy.setAttribute('data-shape', 'momo-cat')
+  copy.setAttribute('data-state', 'idle')
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 100 100')
+  svg.innerHTML = characterMarkup('momo-cat', 'violet').replaceAll(MASK_ID, `bt-handoff-${nextMarkSerial()}-`)
+  copy.append(svg)
+  return copy
+}
+
+function glideOnto(mark, from, artwork) {
   if (!mark || reducedMotion()) return
   const box = restingBox(mark)
   if (!box.width) return
   const outer = document.createElement('div')
   const inner = document.createElement('div')
-  const copy = mark.cloneNode(true)
-  copy.removeAttribute('data-live')
+  const catArtwork = artwork?.shape === 'momo-cat'
+  const imageArtwork = typeof artwork === 'string' ? artwork : artwork?.shape !== 'momo-cat' && typeof artwork?.src === 'string' ? artwork.src : null
+  // The product mascot keeps its own look while approaching the user's Bot avatar.
+  const copy = catArtwork ? handoffCat() : imageArtwork ? document.createElement('img') : mark.cloneNode(true)
+  if (imageArtwork) {
+    copy.src = imageArtwork
+    copy.alt = ''
+    copy.className = 'bt-momo-art'
+  } else if (!catArtwork) {
+    copy.removeAttribute('data-live')
+    copy.style.setProperty('--bt-ink-deepseek', getComputedStyle(mark).getPropertyValue('--bt-ink-deepseek'))
+  }
   Object.assign(outer.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, zIndex: '2147483647', pointerEvents: 'none' })
   Object.assign(inner.style, { width: '100%', height: '100%', transformOrigin: '0 0' })
   Object.assign(copy.style, { width: '100%', height: '100%' })
-  copy.style.setProperty('--bt-ink-deepseek', getComputedStyle(mark).getPropertyValue('--bt-ink-deepseek'))
   inner.append(copy)
   outer.append(inner)
   outer.setAttribute('aria-hidden', 'true')
   document.body.append(outer)
+  // The legacy copy needs the original avatar's SVG masks, so leave it in the layout.
+  const opacity = mark.style.opacity
   mark.style.opacity = '0'
   const timing = { delay: Math.max(0, Number(from.hold) || 0), duration: GLIDE_MS, fill: 'both' }
   outer.animate([{ transform: `translateX(${from.x - box.left}px)` }, { transform: 'none' }], { ...timing, easing: 'cubic-bezier(.45,0,.25,1)' })
   const glide = inner.animate([{ transform: `translateY(${from.y - box.top}px) scale(${from.size / box.width})` }, { transform: 'none' }], { ...timing, easing: 'cubic-bezier(.2,.65,.3,1)' })
+  let revealMark
+  if (catArtwork || imageArtwork) {
+    copy.animate([{ opacity: 1 }, { offset: .7, opacity: 1 }, { opacity: 0 }], timing)
+    revealMark = mark.animate([{ opacity: 0 }, { offset: .7, opacity: 0 }, { opacity: opacity || 1 }], timing)
+  }
   let landed = false
   const land = () => {
     if (landed) return
     landed = true
     outer.remove()
-    mark.style.opacity = ''
+    mark.style.opacity = opacity ?? ''
+    revealMark?.cancel()
     mark.animate([{ transform: 'scale(1.08, .92)' }, { transform: 'none' }], { duration: SPRING_POP.duration, easing: SPRING_POP.easing })
   }
   glide.finished.then(land, land)
@@ -1352,11 +1585,12 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
   const [id, blank] = mainView.split('|')
   const bot = id === '' ? undefined : roster.byId[id]
   if (bot !== undefined) {
-    const target = currentPart(bot)
-    const nextLast = { kind: 'bot', id: bot.id, botId: bot.id, sessionId: id }
+    const conversationId = conversationFor(roster, id)?.id ?? bot.id
+    const target = currentConversationPart(roster, id)
+    const nextLast = { kind: 'bot', id: conversationId, botId: bot.id, conversationId, sessionId: id }
     return target !== id
-      ? { kind: 'follow-bot', id: bot.id, key: `follow-bot:${bot.id}:${id}:${target}`, nextLast }
-      : { kind: 'stay', key: `stay-bot:${bot.id}:${id}`, nextLast }
+      ? { kind: 'follow-bot', id: conversationId, key: `follow-bot:${conversationId}:${id}:${target}`, nextLast }
+      : { kind: 'stay', key: `stay-bot:${conversationId}:${id}`, nextLast }
   }
   const room = id === '' ? undefined : roster.roomsById[id]
   if (room !== undefined) {
@@ -1366,12 +1600,12 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
       ? { kind: 'follow-room', id: room.id, key: `follow-room:${room.id}:${id}:${target}`, nextLast }
       : { kind: 'stay', key: `stay-room:${room.id}:${id}`, nextLast }
   }
-  // A DSH Agent Session, blank or not, is a real destination: it stays.
+  // An agent Session, blank or not, is a real destination: it stays.
   if (id !== '' && ((isAgentSession?.(id) ?? roster.agentOf[id] !== undefined) || blank !== '1')) {
     return { kind: 'stay', key: `stay-other:${id}`, nextLast: null }
   }
   const lastOwner = last?.kind === 'room' ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : undefined
-  const lastTarget = lastOwner === undefined ? '' : (last.kind === 'room' ? (lastOwner.sessionId ?? lastOwner.id) : currentPart(lastOwner))
+  const lastTarget = lastOwner === undefined ? '' : (last.kind === 'room' ? (lastOwner.sessionId ?? lastOwner.id) : currentConversationPart(roster, last.conversationId ?? last.id))
   return {
     kind: 'home',
     id: roster.mainBotId,
@@ -1413,15 +1647,6 @@ function useLandOnMainBot(roster, useSessions, actions) {
   }, [plan.key])
 }
 
-// The Plugins icon beside the foot's account gear: it opens the shell's plugin
-// manager panel. Wherever that panel's navigation face is absent — such as a
-// profile the peer may not list bundles in — nothing renders.
-export function PluginsButton({ actions }) {
-  if (!actions.hasPlugins?.()) return null
-  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Plugins'), title: t('Plugins'), onClick: () => actions.openPlugins() },
-    h('span', { className: 'bt-you', 'aria-hidden': true }, h(PlugIcon)))
-}
-
 export function FooterAccount(props) {
   const seated = props.useUi(value => value.accountSeated === true)
   if (seated) return null
@@ -1436,11 +1661,19 @@ export function BotReturn({ wide, useSurface, useRoster, actions }) {
   // Agent mode draws no team sidebar; there this button is the team interface.
   useReportReady(mode === 'agent' && ready)
   if (mode !== 'agent') return null
-  const label = t('Back to DS Bot')
-  return h('button', { type: 'button', className: 'bt-return', 'aria-label': label, title: label, onClick: () => actions.setSurface('bot') },
-    h(BotMark, { look: MAIN_LOOK, size: 20 }),
-    wide ? h('span', { className: 'bt-return-name' }, label) : null,
-    wide ? h('span', { className: 'bt-return-swap', 'aria-hidden': true }, h(SwitchIcon)) : null)
+  return modeReturn(wide, actions, 'bot')
+}
+
+export function AgentReturn({ wide, actions }) {
+  if (typeof actions.setSurface !== 'function') return null
+  return modeReturn(wide, actions, 'agent')
+}
+
+function modeReturn(wide, actions, mode) {
+  const label = mode === 'bot' ? t('Back to MoMo bot') : t('Back to MoMo agent')
+  return h('button', { type: 'button', className: 'bt-return', 'aria-label': label, title: label, onClick: () => actions.setSurface(mode) },
+    h(MoMoMark, { size: 20 }),
+    wide ? h('span', { className: 'bt-return-name' }, label) : null)
 }
 
 // Agent mode has none of the shell-group styles, so the return button carries its own.
@@ -1448,26 +1681,25 @@ export const RETURN_CSS = `
 .bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease}
 .bt-return:hover{background:var(--bt-return-fill-hover)}
 .bt-return:active{transform:scale(.96)}
-.bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
-.bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
-/* Shell styles carry --bt-ink-deepseek and Agent mode withdraws them; pin it here. */
-.bt-return .bt-mark{--bt-ink-deepseek:#4D6BFE}
+.bt-return:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-return svg{display:inline-flex;flex:none;color:var(--bt-accent)}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
-.bt-return-swap svg{width:16px;height:16px}
+.bt-leftcol-foot .bt-return{min-width:0;--bt-return-fill:var(--bt-hover);--bt-return-fill-hover:var(--bt-active);color:var(--bt-ink)}
+.bt-leftcol-foot:not(.bt-leftcol-foot-rail) .bt-return{flex:1 1 auto}
 `
 
 export function BrandMark({ size = 24 }) {
-  return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: MAIN_LOOK, size }))
+  return h('span', { className: 'bt-brand-mark' }, h(MoMoMark, { size }))
 }
 export function BrandName() {
-  return h('span', { style: { fontWeight: 600, fontSize: 14 } }, 'DS Bot')
+  return h('span', { style: { fontWeight: 600, fontSize: 14 } }, 'MoMo bot')
 }
 
 // With the whale holding the settings seat, the Bot row is just the account menu;
 // FooterAccount only shows when the seat went to no one. The shell's footer classes
 // are CSS-module names, so they match on their stems.
 export const SIDEBAR_CSS = `
+${BOT_CONVERSATIONS_CSS}
 .bt-confirm{width:100%;max-width:260px;box-sizing:border-box;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
 .bt-confirm-text{margin:0;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
 .bt-confirm-error{margin:0;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
@@ -1483,14 +1715,10 @@ export const SIDEBAR_CSS = `
 .bt-rail .bt-row{position:relative}
 .bt-rail .bt-pin{position:absolute;top:1px;left:calc(50% + 14px)}
 .bt-side .bt-read-only{margin:4px 8px 6px;padding:8px 10px;border-radius:10px;background:var(--bt-hover);font-size:12px;line-height:1.45;text-align:left}
-[class*="_footArea"]:has(.bt-foot-account){grid-template-columns:auto minmax(0,1fr) auto;column-gap:6px}
-[class*="_footArea"]>[class*="_footerActions"]>div>.bt-foot-account{grid-column:1;order:1;display:inline-flex}
-[class*="_footArea"]:has(.bt-foot-account)>[class*="_settingsArea"]{grid-column:3}
-[class*="_footArea"]:has(.bt-foot-account)>[class*="_settingsArea"] button[class*="_trigger"] [class*="_label"]{display:none!important}
 
-/* The update cloud springs in when a newer DS Bot shows up; its arrow drops in a
+/* The update cloud springs in when a newer MoMo bot shows up; its arrow drops in a
    loop while the install runs. */
-.bt-round.bt-update{position:relative;color:var(--bt-accent,#4D6BFE);animation:bt-update-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-round.bt-update{position:relative;color:var(--bt-accent);animation:bt-update-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-round.bt-update svg{width:17px;height:17px}
 .bt-round.bt-update[data-phase=installed]{color:var(--bt-ink-2)}
 @keyframes bt-update-in{from{opacity:0;transform:scale(.6);filter:var(--bt-fx-blur-4,blur(4px))}}
@@ -1506,22 +1734,21 @@ export const SIDEBAR_CSS = `
 .bt-update-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
 .bt-update-notes{margin-right:auto;font-size:12px;color:var(--bt-ink-2);text-decoration:none}
 .bt-update-notes:hover{color:var(--bt-ink);text-decoration:underline}
-.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent,#4D6BFE);color:var(--bt-accent-ink,#fff);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
+.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
 .bt-update-go:hover:not(:disabled){opacity:.9}
 .bt-update-go:active:not(:disabled){transform:scale(.96)}
 .bt-update-go:disabled{opacity:.6;cursor:default}
 .bt-update-dsh:not(:first-child){margin-top:12px;padding-top:12px;border-top:.5px solid var(--bt-line-2)}
 @media (prefers-reduced-motion:reduce){.bt-round.bt-update,.bt-update-pop,.bt-update .bt-cloud-arrow{animation:none}}
 
-/* The DSH Agent row and its expanding Session list. The black whale is the
-   harness's own mark, so the row reads as "plain dsh" next to the Bot marks. */
-.bt-agent-ava{flex:none;width:36px;height:36px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-ink)}
+/* The agent row and its expanding Session list. */
+.bt-agent-ava{flex:none;width:36px;height:36px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-accent)}
 .bt-agent-ava.bt-run{animation:bt-agent-pulse 1.4s ease-in-out infinite}
 @keyframes bt-agent-pulse{0%,100%{opacity:1}50%{opacity:.55}}
 .bt-agent-sub{display:grid;grid-template-rows:0fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-agent-sub[data-open]{grid-template-rows:1fr}
 .bt-agent-sub-in{overflow:hidden;min-height:0;margin-left:44px}
-.bt-agent-sub-row{display:flex;align-items:center;gap:8px;width:100%;padding:5px 10px 5px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
+.bt-agent-sub-row{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;padding:5px 10px 5px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
 .bt-agent-sub-row:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-agent-sub-row[aria-current=page]{background:var(--bt-hover);color:var(--bt-ink);font-weight:500}
 /* .bt-agent-sub-in clips for the expand animation and the rows touch its edges, so the ring goes inside. */
@@ -1531,7 +1758,7 @@ export const SIDEBAR_CSS = `
 .bt-agent-new{color:var(--bt-ink-3)}
 .bt-agent-new svg{width:14px;height:14px;flex:none}
 .bt-agent-edit{padding:3px 10px 3px 4px}
-.bt-agent-edit input{width:100%;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;padding:2px 8px;outline:none;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-agent-edit input{width:100%;box-sizing:border-box;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;padding:2px 8px;outline:none;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-agent-sub[data-open] .bt-agent-sub-row{animation:bt-agent-row-in .24s ease both;animation-delay:calc(var(--i, 0)*30ms)}
 @keyframes bt-agent-row-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px))}to{opacity:1;filter:none}}
 @media (prefers-reduced-motion:reduce){.bt-agent-sub{transition:none}.bt-agent-sub .bt-agent-sub-row{animation:none}}
@@ -1575,7 +1802,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-act:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-sec-act svg{width:13px;height:13px}
 .bt-sec-edit{display:flex;align-items:center;height:30px;padding:0 4px}
-.bt-sec-edit input{width:100%;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:600;outline:none;box-shadow:inset 0 0 0 1.5px var(--bt-accent)}
+.bt-sec-edit input{width:100%;box-sizing:border-box;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:600;outline:none;box-shadow:inset 0 0 0 1.5px var(--bt-accent)}
 .bt-sec-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-sec[data-collapsed=true] .bt-sec-body{grid-template-rows:0fr}
 .bt-sec-body-in{overflow:hidden;min-height:0;display:flex;flex-direction:column;gap:3px;position:relative}

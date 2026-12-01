@@ -5,9 +5,9 @@ import { join, posix, resolve } from 'node:path'
 import { FileMatcher, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
 import { parse } from 'yaml'
 
-test('packaged auto-updates use the Fei-Craft GitHub release feed', () => {
+test('packaged auto-updates use the OneWhitepaper GitHub release feed', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
-  assert.deepEqual(config.publish, { provider: 'github', owner: 'Fei-Craft', repo: 'DS-Bot' })
+  assert.deepEqual(config.publish, { provider: 'github', owner: 'OneWhitepaper', repo: 'ds-mono-bot' })
 })
 
 const linkedPackagePath = (packages, location) => {
@@ -31,10 +31,14 @@ const productionClosure = (packages) => {
   const root = packages['']
   const queue = []
   const visited = new Set()
-  for (const name of [...Object.keys(root.dependencies ?? {}), ...Object.keys(root.optionalDependencies ?? {})]) {
+  for (const name of Object.keys(root.dependencies ?? {})) {
     const path = resolveLockedDependency(packages, '', name)
     assert.ok(path !== undefined, `missing production dependency ${name}`)
     queue.push(path)
+  }
+  for (const name of Object.keys(root.optionalDependencies ?? {})) {
+    const path = resolveLockedDependency(packages, '', name)
+    if (path !== undefined) queue.push(path)
   }
   while (queue.length > 0) {
     const requestedPath = queue.pop()
@@ -90,6 +94,13 @@ test('production dependency check keeps missing required dependencies visible', 
   assert.throws(() => peerOnlyPackages(packages), /missing production dependency native/u)
   packages['node_modules/runtime'].optional = true
   assert.deepEqual(peerOnlyPackages(packages), [])
+})
+
+test('production dependency check allows unavailable root optional packages but requires root dependencies', () => {
+  const packages = { '': { optionalDependencies: { unavailable: '1.0.0' } } }
+  assert.deepEqual(peerOnlyPackages(packages), [])
+  packages[''].dependencies = { required: '1.0.0' }
+  assert.throws(() => peerOnlyPackages(packages), /missing production dependency required/u)
 })
 
 test('sharp native modules and versioned libvips libraries are unpacked together', () => {
@@ -152,6 +163,35 @@ test('on Windows the Cua Driver SDK and its runtime ship as plain files beside t
   }
 })
 
+test('the mac package ships only the separately signed MoMo helper', () => {
+  const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+  const root = resolve('app-fixture')
+  const stat = { isDirectory: () => false }
+  const modules = getNodeModuleFileMatcher(root, root, value => value, config.mac, { config, debugLogger: { isEnabled: false } }).createFilter()
+  const packed = file => modules(join(root, 'node_modules', file), { ...stat, moduleFullFilePath: join('node_modules', file) })
+  assert.equal(packed('@deepseek-ai/dsh-cua-macos/package.json'), false)
+  assert.equal(packed('@deepseek-ai/dsh-cua-macos/DSH Computer Use.app/Contents/MacOS/dsh-cua-native'), false)
+  assert.equal(packed('@deepseek-ai/dsh-cua/lib/index.js'), true)
+  const helper = config.mac.extraResources.find(set => set.to === 'momo-computer-use/MoMo Computer Use.app')
+  assert.equal(helper?.from, 'build/momo-computer-use/MoMo Computer Use.app')
+  const ignored = path => config.mac.signIgnore.some(pattern => new RegExp(pattern).test(path))
+  const bundle = '/MoMo bot.app/Contents/Resources/momo-computer-use/MoMo Computer Use.app'
+  assert.equal(ignored(bundle), true)
+  assert.equal(ignored(`${bundle}/Contents/MacOS/momo-computer-use`), true)
+  assert.equal(ignored('/MoMo bot.app/Contents/MacOS/MoMo bot'), false)
+  assert.equal(config.mac.forceCodeSigning, true)
+  assert.equal(config.mac.hardenedRuntime, true)
+  assert.equal(config.mac.sign, './scripts/sign-macos.mjs')
+  assert.equal(config.mac.identity, undefined)
+  assert.equal(config.afterSign, './scripts/notarize-macos.mjs')
+})
+
+test('development startup builds the signed MoMo helper', () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(scripts['build:computer-helper'], 'node scripts/build-computer-helper.mjs')
+  assert.match(scripts.prestart, /npm run build:computer-helper/u)
+})
+
 test('Linux leaves the Host and its dependencies readable by plain Node', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
   assert.equal(config.linux.asar, false)
@@ -172,4 +212,10 @@ test('the mac package asks macOS for local network access', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
   assert.equal(typeof config.mac?.extendInfo?.NSLocalNetworkUsageDescription, 'string')
   assert.notEqual(config.mac.extendInfo.NSLocalNetworkUsageDescription.trim(), '')
+})
+
+
+test('the mac package identifies MoMo bot and dictation in the system microphone prompt', () => {
+  const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+  assert.match(config.mac?.extendInfo?.NSMicrophoneUsageDescription ?? '', /MoMo bot.*microphone.*dictate/u)
 })

@@ -9,6 +9,15 @@ const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/browser-pane.js', import.meta.url))],
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  plugins: [{
+    name: 'panel-chat-room',
+    setup(bundler) {
+      bundler.onResolve({ filter: /^\.\/chat-room\.js$/ }, args => (args.importer.endsWith('/browser-pane.js') ? { path: 'chat-room', namespace: 'panel-test' } : null))
+      bundler.onLoad({ filter: /^chat-room$/, namespace: 'panel-test' }, () => ({
+        contents: 'export const chatRoom = { setRight() {}, hold() {}, columns: () => [] }', loader: 'js',
+      }))
+    },
+  }],
 })
 const { outputFiles: hooksFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/overlay-hooks.js', import.meta.url))],
@@ -148,6 +157,68 @@ const textOf = (node) => {
 }
 
 const { orderImportSources, siteMatchesHost } = createHarness().exports
+
+test('a leaving BotPanel does not restore a browser or change the replacement panel', () => {
+  const h = createHarness()
+  const calls = []
+  const bot = { id: 'b1', name: 'Bot' }
+  const props = {
+    pane: { id: 'b1', view: 'browser' }, leaving: true, room: 1200, overlay: false,
+    roster: { byId: { b1: bot }, roomsById: {}, browser: true },
+    actions: {
+      browserEnsure: id => calls.push(['ensure', id]),
+      browserShow() {},
+      setPanelView: view => calls.push(['view', view]),
+    },
+    useBrowserTabs: select => select({ b1: { ids: [], active: null } }),
+    useBrowserPages: select => select({}),
+  }
+  const inst = h.mount(h.exports.BotPanel, props)
+  try {
+    inst.render()
+    assert.deepEqual(calls, [], 'an already-leaving browser must not create a new tab or select details')
+    inst.render({ ...props, leaving: false })
+    assert.deepEqual(calls, [['ensure', 'b1'], ['view', 'details']], 'restoring the panel resumes browser and fallback reconciliation')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('browser, side-chat and task removals cannot retarget a leaving BotPanel', () => {
+  for (const view of ['browser', 'side', 'task']) {
+    const h = createHarness()
+    const calls = []
+    const bot = { id: 'b1', name: 'Bot', tasks: [{ id: 'task-1', title: 'Task' }] }
+    let tabs = { ids: ['tab-1'], active: 'tab-1' }
+    const props = {
+      pane: { id: 'b1', view, side: 'side-1', task: { botId: 'b1', taskId: 'task-1' } },
+      leaving: false, room: 1200, overlay: false,
+      roster: { byId: { b1: bot }, roomsById: {}, browser: true, sideChats: { b1: [{ id: 'side-1' }] } },
+      actions: {
+        browserEnsure: id => calls.push(['ensure', id]),
+        browserShow() {},
+        setPanelView: next => calls.push(['view', next]),
+        closeTask: () => calls.push(['close-task']),
+      },
+      useBrowserTabs: select => select({ b1: tabs }),
+      useBrowserPages: select => select({}),
+    }
+    const inst = h.mount(h.exports.BotPanel, props)
+    try {
+      inst.render()
+      calls.length = 0
+      tabs = { ids: [], active: null }
+      const removed = { ...props, leaving: true, roster: { ...props.roster, byId: { b1: { ...bot, tasks: [] } }, sideChats: {} } }
+      inst.render(removed)
+      assert.deepEqual(calls, [], `${view} disappearing during exit must not change the replacement panel`)
+      inst.render({ ...removed, leaving: false })
+      assert.deepEqual(calls, [['ensure', 'b1'], view === 'task' ? ['close-task'] : ['view', 'details']],
+        `${view} disappearing is reconciled when the saved panel is restored`)
+    } finally {
+      inst.unmount()
+    }
+  }
+})
 
 test('overlay coverage requires positive rectangle intersection', () => {
   const panel = { left: 10, top: 20, right: 110, bottom: 120, width: 100, height: 100 }
@@ -552,7 +623,7 @@ test('BrowserView enters safari-permission, clears stale rows while refreshing m
   inst.unmount()
 })
 
-test('PreviewCard toggles session persistence via DS Bot switch and passes persistSession to onApply', () => {
+test('PreviewCard toggles session persistence via MoMo bot switch and passes persistSession to onApply', () => {
   const h = createHarness()
   const { PreviewCard } = h.exports
   const applied = []
@@ -727,4 +798,108 @@ test('ImportCard disables Close and ignores Escape while apply is busy, but stil
   h.window.dispatch('keydown', { key: 'Escape', isComposing: false, keyCode: 27 })
   assert.equal(menuClosed, 0, 'Escape must not dismiss overlay ImportMenu while busy')
   menuInst.unmount()
+})
+
+test('BrowserView hides takeover bar in read-only mode, shows external-window notice for external plugins, and keeps takeover for sidebar-controlled plugins', () => {
+  const h = createHarness()
+  const { BrowserView, browserPaneMode } = h.exports
+  const bot = { id: 'chief', name: 'Chief' }
+  const useBrowserPages = (sel) => sel({ 'tab-1': { url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null } })
+  const openedSettings = []
+  const actions = {
+    browserShow() {},
+    browserNavigate: async () => true,
+    browserFocus() {},
+    browserCommand() {},
+    browserNewTab() {},
+    browserTakeover: async () => ({}),
+    browserStop: async () => ({}),
+    browserGiveBack: async () => ({}),
+    browserImport: { sources: async () => [], paste: async () => ({}) },
+    openSettings: (...args) => openedSettings.push(args),
+  }
+
+  // 1. Read-only mode: no takeover banner, normal read-along empty state with Import cookies.
+  assert.deepEqual({ ...browserPaneMode({ active: 'builtin:readonly', controlsPane: false, windowMode: 'readonly' }) }, {
+    active: 'builtin:readonly',
+    activeLabel: 'Read-only Browser',
+    controlsPane: false,
+    windowMode: 'readonly',
+    showTakeover: false,
+    isExternal: false,
+  })
+  const roInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'builtin:readonly', activeName: 'Read-only Browser', controlsPane: false, windowMode: 'readonly' },
+  })
+  const roTree = roInst.render()
+  assert.equal(allNodes(roTree, n => n.props?.className === 'bt-browser-takeover').length, 0)
+  assert.doesNotMatch(textOf(roTree), /The Bot controls this browser/)
+  assert.match(textOf(roTree), /Import cookies/)
+  roInst.unmount()
+
+  // 2. Sidebar-controlled built-in Playwright: shows takeover banner with Take over & Stop.
+  const paneInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'builtin:refs', activeName: 'Playwright (Refs)', controlsPane: true, windowMode: 'pane' },
+  })
+  const paneTree = paneInst.render()
+  const paneBanner = allNodes(paneTree, n => n.props?.className === 'bt-browser-takeover')[0]
+  assert.ok(paneBanner)
+  assert.equal(paneBanner.props['data-external'], undefined)
+  assert.match(textOf(paneBanner), /The Bot controls this browser/)
+  assert.ok(allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Take over').length === 1)
+  assert.ok(allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Stop').length === 1)
+  paneInst.unmount()
+
+  // 3. External window plugin (e.g. Ego Lite): no takeover banner; shows external-window notice + Switch button.
+  const extInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'dsh:dsh-ego-browser', activeName: 'Ego Lite Browser', controlsPane: false, windowMode: 'external' },
+  })
+  const extTree = extInst.render()
+  const extBanner = allNodes(extTree, n => n.props?.className === 'bt-browser-takeover')[0]
+  assert.ok(extBanner)
+  assert.equal(extBanner.props['data-external'], '')
+  assert.doesNotMatch(textOf(extTree), /The Bot controls this browser/)
+  assert.match(textOf(extBanner), /Ego Lite Browser opens in an external window, not this sidebar/)
+  const switchBtn = allNodes(extBanner, n => n.type === 'button' && textOf(n) === 'Switch')[0]
+  assert.ok(switchBtn)
+  switchBtn.props.onClick()
+  assert.deepEqual(openedSettings[0], ['plugins', 'browser'])
+  const emptySwitchBtn = allNodes(extTree, n => n.type === 'button' && textOf(n) === 'Switch browser plugin')[0]
+  assert.ok(emptySwitchBtn)
+  emptySwitchBtn.props.onClick()
+  assert.deepEqual(openedSettings[1], ['plugins', 'browser'])
+  extInst.unmount()
+
+  // 4. Active hold always remains releasable even after switching to an external plugin.
+  const heldExtInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages,
+    hold: { by: 'user', reason: 'takeover' },
+    browserSlot: { active: 'dsh:dsh-ego-browser', activeName: 'Ego Lite Browser', controlsPane: false, windowMode: 'external' },
+  })
+  const heldExtTree = heldExtInst.render()
+  assert.match(textOf(heldExtTree), /You control this browser/)
+  assert.ok(allNodes(heldExtTree, n => n.type === 'button' && textOf(n) === 'Give back').length === 1)
+  heldExtInst.unmount()
+
+  // 5. External mode without actions.openSettings must NOT fall back to Import cookies.
+  const { openSettings: _omitOpenSettings, ...actionsWithoutSettings } = actions
+  const noSettingsInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions: actionsWithoutSettings, useBrowserPages, hold: null,
+    browserSlot: { active: 'dsh:dsh-ego-browser', activeName: 'My Ego', customName: true, controlsPane: false, windowMode: 'external' },
+  })
+  const noSettingsTree = noSettingsInst.render()
+  assert.doesNotMatch(textOf(noSettingsTree), /Import cookies/)
+  assert.doesNotMatch(textOf(noSettingsTree), /Switch browser plugin/)
+  assert.match(textOf(noSettingsTree), /My Ego opens in an external window, not this sidebar/)
+  noSettingsInst.unmount()
+
+  // 6. browserPaneMode partial/missing fallbacks and custom controlsPane provider.
+  assert.equal(browserPaneMode(undefined).windowMode, 'readonly')
+  assert.equal(browserPaneMode(undefined).showTakeover, false)
+  assert.equal(browserPaneMode({ active: 'provider:custom-pane', controlsPane: true }).windowMode, 'pane')
+  assert.equal(browserPaneMode({ active: 'provider:custom-pane', controlsPane: true }).isExternal, false)
+  assert.equal(browserPaneMode({ active: 'dsh:dsh-ego-browser', activeName: 'My Ego', customName: true }).activeLabel, 'My Ego')
 })

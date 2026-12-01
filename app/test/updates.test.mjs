@@ -48,10 +48,10 @@ const release = (version, options = {}) => {
   const arch = options.arch ?? 'arm64'
   return {
     tag_name: `v${version}`,
-    html_url: options.page ?? `https://github.com/Fei-Craft/DS-Bot/releases/tag/v${version}`,
+    html_url: options.page ?? `https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v${version}`,
     draft: options.draft ?? false,
     prerelease: options.prerelease ?? false,
-    assets: options.assets ?? [{ name: `DS-Bot-${version}-mac-${arch}.zip` }],
+    assets: options.assets ?? [{ name: `MoMo-Bot-${version}-mac-${arch}.zip` }],
   }
 }
 
@@ -90,8 +90,8 @@ describe('watchReleases', () => {
     t.after(updates.stop)
     assert.equal(await updates.latest(), null)
     assert.deepEqual(calls[0], {
-      url: 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=20',
-      options: { headers: { accept: 'application/vnd.github+json', 'user-agent': 'DS-Bot/0.1.7' } },
+      url: 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=20',
+      options: { headers: { accept: 'application/vnd.github+json', 'user-agent': 'MoMo-Bot/0.1.7' } },
     })
 
     const feed = 'http://127.0.0.1:8080/'
@@ -102,7 +102,7 @@ describe('watchReleases', () => {
   })
 
   test('reports a newer release and opens its page only when accepted', async (t) => {
-    const page = 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.9'
+    const page = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.9'
     for (const accepted of [true, false]) {
       const asked = []
       const opened = []
@@ -174,10 +174,10 @@ describe('watchReleases', () => {
 
   test('logs failed requests, invalid JSON, and non-HTTPS release pages without throwing', async (t) => {
     const cases = [
-      [async () => releaseResponse({}, 403), 'DS Bot: update check failed: HTTP 403'],
-      [async () => { throw new Error('offline') }, 'DS Bot: update check failed: offline'],
-      [async () => ({ ok: true, status: 200, json: async () => { throw new Error('bad JSON') } }), 'DS Bot: update check failed: bad JSON'],
-      [async () => releaseResponse([release('0.1.9', { page: 'http://github.com/Fei-Craft/DS-Bot' })]), 'DS Bot: update check failed: release page URL is not HTTPS'],
+      [async () => releaseResponse({}, 403), 'MoMo bot: update check failed: HTTP 403'],
+      [async () => { throw new Error('offline') }, 'MoMo bot: update check failed: offline'],
+      [async () => ({ ok: true, status: 200, json: async () => { throw new Error('bad JSON') } }), 'MoMo bot: update check failed: bad JSON'],
+      [async () => releaseResponse([release('0.1.9', { page: 'http://github.com/OneWhitepaper/ds-mono-bot' })]), 'MoMo bot: update check failed: release page URL is not HTTPS'],
     ]
     for (const [fetch, message] of cases) {
       const log = quietLog()
@@ -195,7 +195,7 @@ describe('watchReleases', () => {
     })
     t.after(updates.stop)
     assert.equal(await updates.latest(), null)
-    assert.deepEqual(log.lines, ['DS Bot: update check failed: releases response is not an array'])
+    assert.deepEqual(log.lines, ['MoMo bot: update check failed: releases response is not an array'])
   })
 
   test('waits for the matching-architecture zip before asking', async (t) => {
@@ -218,16 +218,16 @@ describe('watchReleases', () => {
     attached = true
     t.mock.timers.tick(4 * 60 * 60_000)
     assert.deepEqual(await updates.latest(), {
-      version: '0.1.9', page: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.9',
+      version: '0.1.9', page: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.9',
     })
     await sleep(0)
     assert.deepEqual(asked, ['0.1.9'])
   })
 
   test('a given asset replaces the mac zip: the deb of a Linux install', async (t) => {
-    const page = 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.9'
+    const page = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.9'
     // The deb's file name uses the Debian architecture (x64 → amd64).
-    const deb = version => `DS-Bot-${version}-linux-amd64.deb`
+    const deb = version => `MoMo-Bot-${version}-linux-amd64.deb`
     // A release with only the mac zip does not count for a deb install.
     const misses = watchReleases({
       current: '0.1.7', arch: 'x64', asset: deb,
@@ -238,7 +238,7 @@ describe('watchReleases', () => {
 
     const hits = watchReleases({
       current: '0.1.7', arch: 'x64', asset: deb,
-      fetch: async () => releaseResponse([release('0.1.9', { page, assets: [{ name: 'DS-Bot-0.1.9-linux-amd64.deb' }] })]),
+      fetch: async () => releaseResponse([release('0.1.9', { page, assets: [{ name: 'MoMo-Bot-0.1.9-linux-amd64.deb' }] })]),
       log: quietLog(),
     })
     t.after(hits.stop)
@@ -263,7 +263,7 @@ describe('watchReleases', () => {
     })
     t.after(updates.stop)
     assert.deepEqual(await updates.latest(), {
-      version: '0.2.0-rc.2', page: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.2.0-rc.2',
+      version: '0.2.0-rc.2', page: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.2.0-rc.2',
     })
   })
 
@@ -285,7 +285,7 @@ describe('watchReleases', () => {
     })
     t.after(updates.stop)
     assert.deepEqual(await updates.latest(), {
-      version: '0.1.10', page: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.10',
+      version: '0.1.10', page: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.10',
     })
   })
 
@@ -302,7 +302,7 @@ describe('watchReleases', () => {
     t.after(updates.stop)
     await updates.latest()
     await sleep(20)
-    assert.deepEqual(log.lines, ['DS Bot: update 0.1.9 available', 'DS Bot: update 0.1.9 not opened: dialog failed'])
+    assert.deepEqual(log.lines, ['MoMo bot: update 0.1.9 available', 'MoMo bot: update 0.1.9 not opened: dialog failed'])
     assert.deepEqual(unhandled, [])
   })
 
@@ -328,7 +328,7 @@ describe('watchReleases', () => {
     assert.equal(await none.latest(), null)
     assert.deepEqual(none.state(), { phase: 'current', autoUpdate: true })
 
-    const page = 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.9'
+    const page = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.9'
     const found = watchReleases({
       current: '0.1.7', arch: 'arm64', fetch: async () => releaseResponse([release('0.1.9', { page })]), log: quietLog(),
     })
@@ -397,7 +397,7 @@ describe('watchReleases', () => {
 
   test('autoUpdate=false skips automatic checks and prompts, still allows manual check(), and toggles cleanly', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] })
-    const page = 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.9'
+    const page = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.9'
     let calls = 0
     const asked = []
     const updates = watchReleases({
@@ -450,7 +450,7 @@ describe('watchReleases', () => {
   })
 
   test('turning autoUpdate off while a check is in flight suppresses prompt and clears latest', async (t) => {
-    const page = 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.1.9'
+    const page = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.1.9'
     let gate
     const asked = []
     const updates = watchReleases({
@@ -515,7 +515,7 @@ describe('watchUpdates', () => {
       await sleep(20)
       assert.deepEqual(updater.installs, [])
       assert.equal(stopped, false)
-      assert.deepEqual(log.lines, ['DS Bot: update 0.1.9 downloaded'])
+      assert.deepEqual(log.lines, ['MoMo bot: update 0.1.9 downloaded'])
     }
   })
 
@@ -526,7 +526,7 @@ describe('watchUpdates', () => {
     const updates = watchUpdates({ updater, beforeInstall: async () => {}, log })
     t.after(updates.stop)
     assert.equal(await updates.latest(), null)
-    assert.deepEqual(log.lines, ['DS Bot: update failed: offline'])
+    assert.deepEqual(log.lines, ['MoMo bot: update failed: offline'])
   })
 
   test('tells what the newest check found and whether its download finished', async (t) => {

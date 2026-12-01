@@ -53,7 +53,7 @@ test('Bots are told how to open a PDF the user attached, once, in the shared pre
     assert.match(rule[0], /read tool opens text files only/)
     assert.match(rule[0], /scanned or not/)
     assert.match(rule[0], /office skill/)
-    assert.match(rule[0], /office_render/)
+    assert.match(rule[0], /document_render/)
     assert.match(rule[0], /never answer only that the file cannot be read/)
   }
   assert.equal(prompt('group-worker'), prompt('worker'))
@@ -80,8 +80,8 @@ test('the group relay and non-Bot sessions do not get progress instructions', (t
 test('only Main Bot gets the ds-bot-maintenance and ds-bot-plugin-dev rules while worker and group-worker stay unchanged', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())
-  const maintenanceRule = '- When the user asks to inspect, diagnose, update, back up, migrate, or repair DS Bot itself, load the ds-bot-maintenance skill before acting, and never edit live team state or DSH files behind a running host.'
-  const pluginDevRule = '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for DS Bot, load the ds-bot-plugin-dev skill before acting.'
+  const maintenanceRule = '- When the user asks to inspect, diagnose, update, back up, migrate, or repair MoMo bot itself, load the ds-bot-maintenance skill before acting, and never edit live team state or DSH files behind a running host.'
+  const pluginDevRule = '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for MoMo bot, load the ds-bot-plugin-dev skill before acting.'
   const main = prompt('main')
   assert.equal(main.split(maintenanceRule).length - 1, 1)
   assert.equal(main.split(pluginDevRule).length - 1, 1)
@@ -89,6 +89,14 @@ test('only Main Bot gets the ds-bot-maintenance and ds-bot-plugin-dev rules whil
   assert.doesNotMatch(worker, /ds-bot-maintenance/)
   assert.doesNotMatch(worker, /ds-bot-plugin-dev/)
   assert.equal(prompt('group-worker'), worker)
+})
+
+test('Main Bot is told to give a new Bot a short role label, not a two-to-four character one', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const main = prompt('main')
+  assert.match(main, /Give it a short name, a short role label, and concrete instructions\./)
+  assert.doesNotMatch(main, /two-to-four/i)
 })
 
 test('ordinary Bot prompts never direct calls to team-admin tools', (t) => {

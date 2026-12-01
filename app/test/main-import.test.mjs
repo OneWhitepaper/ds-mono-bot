@@ -20,6 +20,8 @@ process.env.USERPROFILE = home
 process.env.DSH_HOME = join(home, 'dsh')
 delete process.env.DS_BOT_HOME
 delete process.env.DS_BOT_WORKSPACE
+process.env.DSH_TELEMETRY_DISABLED = '0'
+process.env.DS_BOT_TELEMETRY_DISABLED = '0'
 
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
 const dsh = process.env.DSH_HOME
@@ -27,6 +29,7 @@ write(join(dsh, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', n
 write(join(dsh, 'sessions', 'g', 's1', 'notes.txt'), 'one')
 write(join(dsh, 'sessions', 'g', 's2', 'notes.txt'), 'two')
 write(join(dsh, 'bot', 'workspace', 'draft.md'), 'work')
+write(join(home, '.momo-bot', 'bot', 'telemetry.json'), JSON.stringify({ usageEnabled: true, errorReportsEnabled: true, dshSessionLog: true, dshFeedbackTelemetry: true }))
 write(join(dsh, 'bot', 'workspace', 'node_modules', 'x', 'index.js'), 'regenerable')
 
 await installHooks()
@@ -56,20 +59,24 @@ test('the first start offers the DSH team on the import card, copies it on cards
   state.ipc.get('ds-bot:start-act')({ sender: start.webContents, senderFrame: start.webContents.mainFrame }, 'importOption', { option: 'regen', value: true })
   await waitFor(() => startState().card.options.regen === true, 'tick the option on the card')
   await startAct('answer', 'copy')
-  await waitFor(() => existsSync(join(home, '.ds-bot', 'bot', 'imported.json')), 'copy the team')
+  await waitFor(() => existsSync(join(home, '.momo-bot', 'bot', 'imported.json')), 'copy the team')
   await waitFor(() => window()?.loaded.some(url => url.includes('token=')), 'start the copied team')
   const steps = cards().filter(card => card.kind === 'copying').map(card => card.step)
   assert.ok(steps.includes(1) && steps.includes(2) && steps.at(-1) === 3, `the copy shows its three steps (${steps.join(',')})`)
   assert.equal(startState().card, undefined, 'the copying card goes once the team\'s engine is up')
   assert.deepEqual(startState().done, ['data', 'import', 'engine'], 'the import\'s stage is done, and the engine\'s again')
-  assert.ok(existsSync(join(home, 'DS Bot', 'draft.md')), 'the work files came along')
-  assert.equal(existsSync(join(home, 'DS Bot', 'node_modules')), false, 'the regenerable folders did not')
-  assert.equal(JSON.parse(readFileSync(join(paths.userData, 'locations.json'), 'utf8')).dataDir, join(home, '.ds-bot'))
+  assert.ok(existsSync(join(home, 'MoMo bot', 'draft.md')), 'the work files came along')
+  assert.equal(existsSync(join(home, 'MoMo bot', 'node_modules')), false, 'the regenerable folders did not')
+  assert.equal(JSON.parse(readFileSync(join(paths.userData, 'locations.json'), 'utf8')).dataDir, join(home, '.momo-bot'))
   assert.deepEqual(messageBoxes(), [], 'no message box on the way')
   assert.equal(hostState.starts, 3, 'the warm engine, the chats\' check and the team\'s engine')
   // On Linux the check's Host runs from the runtime folder, as the team's does.
   const runtime = fileURLToPath(new URL('../build/runtime', import.meta.url))
   const check = hostState.envs.find(env => env.DS_BOT_CHECK)
+  for (const env of hostState.envs) {
+    assert.equal(env.DSH_TELEMETRY_DISABLED, '1', 'normal, warm and import-check Hosts disable inherited engine telemetry')
+    assert.equal(env.DS_BOT_TELEMETRY_DISABLED, '1', 'saved opt-ins and environment cannot enable upstream product collection')
+  }
   assert.equal(check.DS_BOT_RUNTIME_DIR, runtime)
   assert.equal(hostExecutable(check.DS_BOT_RUNTIME_DIR, 'linux'), join(runtime, 'primary-runtime', 'dependencies', 'node', 'bin', 'node'))
   await handOff()

@@ -7,37 +7,65 @@ import { ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon } from './icons.j
 import { Segmented, reducedMotion } from './motion.js'
 import { SelectMenu } from './select-menu.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { conversationFor, conversationsOf } from './sources.js'
+import { conversationTitle } from './text.js'
 
 const POLL_MS = 30_000
+const PENDING_POLL_MS = 1_000
 
 // One view for every surface that shows tasks; each asks again when it mounts.
 let shared = null
+let publishSeq = 0
 const listeners = new Set()
+const rescheduleListeners = new Set()
 function publish(view) {
+  publishSeq += 1
   shared = view
   for (const listener of listeners) listener(view)
+  for (const listener of rescheduleListeners) listener(view)
 }
-export function useSchedules(actions) {
+export function useSchedulesState(actions) {
   const [view, setView] = useState(shared)
+  const [error, setError] = useState('')
+  const loadRef = useRef(null)
   useEffect(() => {
     listeners.add(setView)
     let stopped = false
     let inFlight = false
     let timer
-    const schedule = () => {
+    const schedule = (nextView) => {
       clearTimeout(timer)
       if (stopped || (typeof document !== 'undefined' && document.hidden)) return
-      timer = setTimeout(load, POLL_MS)
+      timer = setTimeout(load, nextView?.pending === true ? PENDING_POLL_MS : POLL_MS)
     }
+    const onPublish = (nextView) => {
+      if (!stopped && !inFlight && nextView?.pending === true) schedule(nextView)
+    }
+    rescheduleListeners.add(onPublish)
     const load = () => {
       if (stopped || inFlight) return
       if (typeof document !== 'undefined' && document.hidden) return
       inFlight = true
+      const seq = publishSeq
+      let latest = shared
       Promise.resolve(actions.schedules?.())
-        .then((next) => { if (!stopped && next !== undefined) publish(next) })
-        .catch(() => {})
-        .finally(() => { inFlight = false; schedule() })
+        .then((next) => {
+          if (stopped) return
+          setError('')
+          if (next !== undefined && publishSeq === seq) {
+            latest = next
+            publish(next)
+          } else {
+            latest = shared
+          }
+        })
+        .catch((failure) => {
+          if (!stopped && publishSeq === seq) setError(hostText(failure?.message ?? String(failure)))
+          latest = shared
+        })
+        .finally(() => { inFlight = false; schedule(latest) })
     }
+    loadRef.current = load
     const onVisibility = () => {
       if (document.hidden) clearTimeout(timer)
       else if (!stopped) load()
@@ -46,12 +74,17 @@ export function useSchedules(actions) {
     load()
     return () => {
       stopped = true
+      loadRef.current = null
       clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       listeners.delete(setView)
+      rescheduleListeners.delete(onPublish)
     }
   }, [])
-  return view
+  return { view, error, retry: () => { setError(''); loadRef.current?.() } }
+}
+export function useSchedules(actions) {
+  return useSchedulesState(actions).view
 }
 
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -111,6 +144,7 @@ const lateOnce = task => (task.kind === 'at' || task.kind === 'after') && Date.p
 const canPauseTask = task => (task.status === 'active' || task.status === 'paused') && !lateOnce(task)
 
 function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
+  const readOnly = Boolean(roster?.readOnly)
   const [confirming, setConfirming] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -120,12 +154,14 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
     return () => clearTimeout(timer)
   }, [confirming])
   const remove = () => {
+    if (readOnly) return
     if (!confirming) { setConfirming(true); return }
     setBusy(true)
     void actions.scheduleDelete(task.sessionId, task.id).then(onView, () => setBusy(false))
   }
   const [failed, setFailed] = useState('')
   const toggle = () => {
+    if (readOnly) return
     setBusy(true)
     setFailed('')
     void actions.schedulePause(task.sessionId, task.id, task.status !== 'active').then((next) => { setBusy(false); onView(next) }, (failure) => {
@@ -136,22 +172,24 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
     })
   }
   const pausable = canPause && canPauseTask(task)
+  const bot = roster.byId[task.botId]
   const room = task.roomId ? roster.roomsById[task.roomId] : undefined
+  const conversation = task.conversationId ? conversationFor(roster, task.conversationId) : undefined
   // The reason a pause or resume failed goes on a line of its own: not inside the row's
   // expand button, and not dimmed with a paused row.
   return h(Fragment, null, h('div', { className: 'bt-set-row bt-task', 'data-done': task.status === 'active' ? undefined : '', 'data-busy': busy || undefined },
-    showBot ? h(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
+    showBot ? h(BotAvatar, { bot, size: 28, badge: false, live: false }) : null,
     h('button', { type: 'button', className: 'bt-set-copy bt-task-copy', 'aria-expanded': expanded || undefined, onClick: () => setExpanded(open => !open) },
       h('span', { className: 'bt-task-title' }, task.title),
-      h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : ''].filter(Boolean).join(' · ')),
+      h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : conversation && !conversation.isMain ? conversationTitle(conversation, bot) : ''].filter(Boolean).join(' · ')),
       task.prompt && task.prompt !== task.title ? h('span', { className: 'bt-task-prompt', 'data-open': expanded || undefined }, task.prompt) : null),
     h('span', { className: 'bt-task-next', 'data-state': task.state === 'overdue' ? 'overdue' : undefined }, nextText(task)),
     pausable ? h('button', {
-      type: 'button', className: 'bt-mini bt-task-remove bt-task-pause', disabled: busy,
+      type: 'button', className: 'bt-mini bt-task-remove bt-task-pause', disabled: busy || readOnly,
       'aria-label': task.status === 'active' ? t('Pause task') : t('Resume task'), title: task.status === 'active' ? t('Pause task') : t('Resume task'), onClick: toggle,
     }, task.status === 'active' ? h(PauseIcon) : h(ResumeIcon)) : null,
     h('button', {
-      type: 'button', className: 'bt-mini bt-task-remove', 'data-confirm': confirming || undefined, disabled: busy,
+      type: 'button', className: 'bt-mini bt-task-remove', 'data-confirm': confirming || undefined, disabled: busy || readOnly,
       'aria-label': confirming ? t('Click again to delete') : t('Delete task'), title: confirming ? undefined : t('Delete task'), onClick: remove,
     }, confirming ? t('Delete') : h(TrashIcon))),
   failed ? h('div', { className: 'bt-set-row bt-task-failed', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, failed)) : null)
@@ -205,7 +243,8 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
     setError('')
     let when
     try { when = timing() } catch { setError(kind === 'weekly' ? t('Pick at least one day') : t('Pick a date and time')); setBusy(false); return }
-    void actions.scheduleCreate({ target, title, prompt, when })
+    const conversation = conversationFor(roster, target)
+    void actions.scheduleCreate({ target: conversation?.botId ?? target, ...(conversation ? { conversationId: conversation.id } : {}), title, prompt, when })
       .then(onDone, (failure) => { setError(hostText(failure?.message ?? String(failure))); setBusy(false) })
   }
   const toggleDay = day => setWeekdays(days => (days.includes(day) ? days.filter(item => item !== day) : [...days, day].sort()))
@@ -217,7 +256,7 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
         'aria-label': t('Send to'),
         value: target,
         options: [
-          { group: t('Bots'), options: roster.bots.map(bot => ({ value: bot.id, label: bot.name })) },
+          { group: t('Bots'), options: roster.bots.flatMap(bot => conversationsOf(bot).filter(conversation => !conversation.archived).map(conversation => ({ value: conversation.id, label: conversation.isMain ? bot.name : `${bot.name} · ${conversationTitle(conversation, bot)}` }))) },
           ...(roster.rooms.length > 0 ? [{ group: t('Group chats'), options: roster.rooms.map(room => ({ value: room.id, label: room.name })) }] : []),
         ],
         onChange: setTarget,
@@ -253,8 +292,58 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
       h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: busy || !target || title.trim() === '' || prompt.trim() === '' || !validAt || !validDays || !validEvery }, busy ? t('Creating…') : t('Create task'))))
 }
 
-// Settings has no schedule service to show: Automation tasks are off in DSH.
-function AutomationOff({ actions }) {
+// Settings has no schedule service to show: either the DSH schedule plugin is off
+// (and can be enabled directly on DSH 0.2.2+), waiting for a restart, failed to start,
+// or needs the older DSH Plugins page to turn on Automation tasks.
+function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const restartRequired = view?.restartRequired === true
+  const canEnable = !restartRequired && view?.canEnable === true && typeof actions.scheduleEnable === 'function'
+  const failed = view?.reason === 'error'
+  const lockedDisabled = !restartRequired && !canEnable && view?.reason === 'disabled'
+  const enable = () => {
+    if (busy || !canEnable || readOnly) return
+    setBusy(true)
+    setError('')
+    void Promise.resolve(actions.scheduleEnable())
+      .then((next) => {
+        setBusy(false)
+        if (next?.error) setError(hostText(next.error))
+        if (next !== undefined) onEnabled?.(next)
+      }, (failure) => {
+        setBusy(false)
+        setError(hostText(failure?.message ?? String(failure)))
+      })
+  }
+  if (restartRequired) {
+    return h('div', { className: 'bt-set-card bt-task-off' },
+      h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
+      h('span', { className: 'bt-task-off-title' }, t('Scheduled tasks are off')),
+      h('span', { className: 'bt-set-hint' }, t('Restart MoMo bot for scheduled tasks to take effect.')))
+  }
+  if (canEnable) {
+    return h('div', { className: 'bt-set-card bt-task-off' },
+      h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
+      h('span', { className: 'bt-task-off-title' }, t('Scheduled tasks are off')),
+      h('span', { className: 'bt-set-hint' }, t('Turn on scheduled tasks to run prompts automatically on a schedule.')),
+      error ? h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, error) : null,
+      h('button', { type: 'button', className: 'bt-send bt-soft-sm', 'data-tour': 'open-plugins', disabled: busy || readOnly, onClick: enable }, busy ? t('Turning on…') : t('Turn on scheduled tasks')))
+  }
+  if (failed) {
+    return h('div', { className: 'bt-set-card bt-task-off' },
+      h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
+      h('span', { className: 'bt-task-off-title' }, t('Scheduled tasks failed to start')),
+      h('span', { className: 'bt-set-hint' }, t('Restart MoMo bot, or refresh status after fixing the issue.')),
+      view?.error ? h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, hostText(view.error)) : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onRetry?.() }, t('Refresh status')))
+  }
+  if (lockedDisabled) {
+    return h('div', { className: 'bt-set-card bt-task-off' },
+      h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
+      h('span', { className: 'bt-task-off-title' }, t('Scheduled tasks are off')),
+      h('span', { className: 'bt-set-hint' }, t('Scheduled tasks cannot be changed here.')))
+  }
   return h('div', { className: 'bt-set-card bt-task-off' },
     h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
     h('span', { className: 'bt-task-off-title' }, t('Turn on Automation tasks in DSH')),
@@ -266,26 +355,38 @@ function AutomationOff({ actions }) {
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
 export function SchedulesPage({ roster, actions, start }) {
-  const view = useSchedules(actions)
+  const readOnly = Boolean(roster?.readOnly)
+  const { view, error: loadError, retry } = useSchedulesState(actions)
   // "Show all" lifts the owner filter here: Settings keeps one Scheduled tasks page per
   // visit, so a route back to the same page would not reach it.
   const [owner, setOwner] = useState(() => (start?.startsWith('bot:') ? start.slice(4) : start?.startsWith('room:') ? start.slice(5) : null))
   // `start` is either a Bot or group chat id (open the form for it) or a `bot:` / `room:`
   // filter; the form only ever gets a plain id, so a lifted filter leaves it unset.
   const filter = start?.startsWith('bot:') || start?.startsWith('room:')
-  const [adding, setAdding] = useState(Boolean(start) && !filter)
-  if (view === null) return h('div', { className: 'bt-set-hint' }, t('Loading…'))
-  if (!view.available) return h(AutomationOff, { actions })
+  const [adding, setAdding] = useState(Boolean(start) && !filter && !readOnly)
+  if (view === null) {
+    if (loadError) {
+      return h('div', { className: 'bt-set-card bt-task-off' },
+        h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
+        h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, loadError),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')))
+    }
+    return h('div', { className: 'bt-set-hint' }, t('Loading…'))
+  }
+  if (!view.available) {
+    if (view.pending === true) return h('div', { className: 'bt-set-hint' }, t('Starting scheduled tasks…'))
+    return h(AutomationOff, { view, actions, readOnly, onEnabled: publish, onRetry: retry })
+  }
   const shown = next => { publish(next); setAdding(false) }
   const byChat = [
     ...roster.bots.map(bot => [bot.id, h(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter(task => task.botId === bot.id)]),
     ...roster.rooms.map(room => [room.id, h(RoomAvatar, { room, roster, size: 18 }), room.name, view.tasks.filter(task => task.botId === undefined && task.roomId === room.id)]),
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner))
   const addBar = adding ? null : h('div', { className: 'bt-actions' },
-    h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', onClick: () => setAdding(true) }, h(PlusIcon), t('New task')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('New task')),
     owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwner(null) }, t('Show all')) : null)
   return [
-    adding ? h(TaskForm, { key: 'form', roster, actions, start: owner ?? (filter ? undefined : start), onDone: shown, onCancel: () => setAdding(false) }) : null,
+    adding && !readOnly ? h(TaskForm, { key: 'form', roster, actions, start: owner ?? (filter ? undefined : start), onDone: shown, onCancel: () => setAdding(false) }) : null,
     byChat.length === 0
       ? (!adding ? h('section', { key: 'none', className: 'bt-set-section' },
           h('div', { className: 'bt-la-sec-head' }, h('h3', null, t('Scheduled tasks · {count}', { count: 0 })), addBar),
@@ -301,29 +402,69 @@ export function SchedulesPage({ roster, actions, start }) {
 // A Bot's tasks in its settings form, with the way to add one.
 export function BotSchedules({ bot, roster, actions }) {
   const view = useSchedules(actions)
+  const [enabling, setEnabling] = useState(false)
+  const [enableError, setEnableError] = useState('')
   if (view === null) return null
   const tasks = view.available ? view.tasks.filter(task => task.botId === bot.id) : []
+  const readOnly = Boolean(roster?.readOnly)
+  const restartRequired = !view.available && view.restartRequired === true
+  const pending = !view.available && view.pending === true
+  const canEnable = !view.available && !restartRequired && !pending && view.canEnable === true && typeof actions.scheduleEnable === 'function'
+  const lockedDisabled = !view.available && !restartRequired && !pending && !canEnable && view.reason === 'disabled'
+  const enable = () => {
+    if (enabling || !canEnable || readOnly) return
+    setEnabling(true)
+    setEnableError('')
+    void Promise.resolve(actions.scheduleEnable())
+      .then((next) => {
+        setEnabling(false)
+        if (next?.error) setEnableError(hostText(next.error))
+        if (next !== undefined) publish(next)
+      }, (failure) => {
+        setEnabling(false)
+        setEnableError(hostText(failure?.message ?? String(failure)))
+      })
+  }
   return h('section', { className: 'bt-set-section' },
     h('h3', null, t('Scheduled tasks')),
     h('div', { className: 'bt-set-card' },
       !view.available
-        ? h('div', { className: 'bt-set-row bt-bs-row' },
-            h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' }, t('Switch on Automation tasks on the Plugins page in Settings.'))),
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('dsh', 'plugins') }, t('Open Plugins')))
+        ? [
+            h('div', { key: 'off', className: 'bt-set-row bt-bs-row' },
+              h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' },
+                pending ? t('Starting scheduled tasks…')
+                  : restartRequired ? t('Restart MoMo bot for scheduled tasks to take effect.')
+                    : canEnable || lockedDisabled ? t('Scheduled tasks are off')
+                      : view.reason === 'error' ? t('Scheduled tasks failed to start')
+                        : t('Switch on Automation tasks on the Plugins page in Settings.'))),
+              pending || restartRequired || lockedDisabled
+                ? null
+                : canEnable
+                  ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: enabling || readOnly, onClick: enable }, enabling ? t('Turning on…') : t('Turn on scheduled tasks'))
+                  : view.reason === 'error'
+                    ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('schedules', bot.id) }, t('Scheduled tasks'))
+                    : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('dsh', 'plugins') }, t('Open Plugins'))),
+            enableError ? h('div', { key: 'err', className: 'bt-set-row bt-task-failed', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, enableError)) : null,
+          ]
         : [
             ...tasks.map(task => h(TaskRow, { key: task.id, task, actions, roster, canPause: view.canPause === true, onView: publish })),
-            h('button', { key: 'new', type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', onClick: () => actions.openSettings('schedules', bot.id) }, h(PlusIcon), t('New task')),
+            h('button', { key: 'new', type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', disabled: readOnly, onClick: () => { if (!readOnly) actions.openSettings('schedules', bot.id) } }, h(PlusIcon), t('New task')),
           ]))
 }
 
 // The details panel's line: the Bot's next tasks, or how to add one.
-export function ScheduleSummary({ bot, actions }) {
+export function ScheduleSummary({ bot, actions, conversationId }) {
   const view = useSchedules(actions)
-  const tasks = view?.available ? view.tasks.filter(task => task.botId === bot.id && task.status === 'active') : []
+  const tasks = view?.available ? view.tasks.filter(task => task.botId === bot.id && task.status === 'active' && (conversationId === undefined || (task.conversationId ?? bot.id) === conversationId)) : []
+  const offLabel = view?.pending ? t('Starting scheduled tasks…')
+    : view?.restartRequired ? t('Restart MoMo bot for scheduled tasks to take effect.')
+      : view?.canEnable || view?.reason === 'disabled' ? t('Scheduled tasks are off')
+        : view?.reason === 'error' ? t('Scheduled tasks failed to start')
+          : t('Switch on Automation tasks on the Plugins page in Settings.')
   return h('div', null,
     h('div', { className: 'bt-section-title' }, tasks.length === 0 ? t('Scheduled tasks') : t('Scheduled tasks · {count}', { count: tasks.length })),
     tasks.length === 0
-      ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.openSettings('schedules', bot.id) }, view?.available === false ? t('Switch on Automation tasks on the Plugins page in Settings.') : t('No scheduled tasks yet. Add one'))
+      ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.openSettings('schedules', conversationId ?? bot.id) }, view?.available === false ? offLabel : t('No scheduled tasks yet. Add one'))
       : h('div', { className: 'bt-task-list' }, tasks.slice(0, 3).map(task => h('button', { key: task.id, type: 'button', className: 'bt-task-line', onClick: () => actions.openSettings('schedules', `bot:${bot.id}`) },
 
           h(ClockIcon), h('span', { className: 'bt-task-line-title' }, task.title), h('span', { className: 'bt-task-line-when' }, timingText(task))))))
@@ -344,8 +485,8 @@ export const SCHEDULE_CSS = `
 .bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-task-head{display:flex;align-items:center;gap:6px}
 .bt-task-form{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
-.bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px}
-.bt-task-bot{width:auto;min-width:220px;max-width:58%}
+.bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px;max-width:58%}
+.bt-sel.bt-task-bot{width:auto;min-width:min(220px,58%);max-width:58%}
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
 .bt-task-when .bt-input{width:auto;height:34px}
 .bt-task-time{min-width:116px}
@@ -371,10 +512,17 @@ export const SCHEDULE_CSS = `
 .bt-task-line-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-task-line-when{flex:none;font-size:12px;color:var(--bt-ink-3)}
 @media (prefers-reduced-motion:reduce){.bt-task-form{animation:none}}
+@container (max-width:440px){
+  .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%}
+  .bt-sel.bt-task-bot{min-width:0;max-width:100%;width:100%}
+}
+@media (max-width:768px){
+  .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%}
+  .bt-sel.bt-task-bot{min-width:0;max-width:100%;width:100%}
+}
 /* Phone-width viewports: the form's fixed minimums would overflow; let the
    fields wrap and share the row. */
 @media (max-width:640px){
-  .bt-task-bot{min-width:0;width:100%}
   .bt-task-time{min-width:0;flex:1 1 110px}
   .bt-task-count{width:auto!important;flex:1 1 72px}
 }

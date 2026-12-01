@@ -10,7 +10,15 @@ const loadMcpClient = () => (mcpClient ??= import('@modelcontextprotocol/client'
 const TIMEOUT_MS = 20_000
 // The loopback port the client-metadata document at this address may name.
 export const FIXED_CALLBACK_PORT = 38517
-export const CIMD_CLIENT_ID = 'https://dsbot.app/oauth/client.json'
+export const CIMD_CLIENT_ID = null
+
+export function configuredClientMetadataUrl(env = process.env) {
+  try {
+    const url = new URL(String(env.DS_BOT_OAUTH_CLIENT_METADATA_URL ?? '').trim())
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.hash) return url.toString()
+  } catch {}
+  return CIMD_CLIENT_ID
+}
 
 const timed = (request = fetch) => (url, init) => request(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(TIMEOUT_MS) })
 
@@ -60,13 +68,14 @@ export async function discover(serverUrl, { fetch: request = fetch, originFallba
 // via, store} or null when nothing works — the row then shows the client form.
 // `stored` is the client state saved last time; `persist` writes DCR results.
 export async function resolveClient(entry, discovery, redirectUri, fixedPort, stored, { fetch: request = fetch, persist } = {}) {
+  const cimdClientId = configuredClientMetadataUrl()
   const catalogClient = entry.auth?.client?.id
   if (catalogClient) return { via: 'catalog', clientInformation: { client_id: catalogClient } }
   if (stored?.clientId) {
     const expired = Number.isFinite(stored.secretExpiresAt) && stored.secretExpiresAt * 1000 <= Date.now()
     const uriMissing = Array.isArray(stored.redirectUris) && !stored.redirectUris.includes(redirectUri)
     // A stored CIMD client still needs the fixed port its document names.
-    const usable = !expired && !uriMissing && (stored.via !== 'cimd' || fixedPort)
+    const usable = !expired && !uriMissing && (stored.via !== 'cimd' || (fixedPort && stored.clientId === cimdClientId))
     // A confidential client signs the token request with its secret, whether it was
     // registered (DCR) or typed in by hand: without it the AS answers bad_client_secret.
     // A CIMD client is public, so a secret left behind by an earlier DCR client must not
@@ -75,13 +84,13 @@ export async function resolveClient(entry, discovery, redirectUri, fixedPort, st
     if (usable) return { via: stored.via, clientInformation: { client_id: stored.clientId, ...secret } }
   }
   const metadata = discovery.metadata
-  if (metadata?.client_id_metadata_document_supported === true && fixedPort) {
-    return { via: 'cimd', clientInformation: { client_id: CIMD_CLIENT_ID } }
+  if (metadata?.client_id_metadata_document_supported === true && fixedPort && cimdClientId) {
+    return { via: 'cimd', clientInformation: { client_id: cimdClientId } }
   }
   if (typeof metadata?.registration_endpoint === 'string') {
     const { registerClient } = await loadMcpClient()
     const clientMetadata = {
-      client_name: 'DS Bot',
+      client_name: 'MoMo bot',
       redirect_uris: [redirectUri],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],

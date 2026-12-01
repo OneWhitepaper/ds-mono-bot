@@ -1,5 +1,5 @@
 // Plain Enter on an empty composer while the Bot works submits nothing in the
-// shell. DS Bot reads it as "steer my queued messages into the running turn" —
+// shell. MoMo bot reads it as "steer my queued messages into the running turn" —
 // the queue dock's steer button for every queued row at once (#839).
 
 // The composer is empty and idle (no text, no attachments, plain editing phase).

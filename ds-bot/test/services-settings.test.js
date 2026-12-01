@@ -86,6 +86,7 @@ test('the page groups DeepSeek services into 2 clean untitled cards, shows key s
   assert.equal(sections.some(node => node.props?.title), false, 'no heavy stacked sub-headings inside DeepSeek services')
   const rows = nodes.filter(node => node.type === Row).map(node => node.props.label)
   assert.deepEqual(rows, ['API key', 'DeepSeek Web Search', 'Image and document reading', 'Read replies aloud', 'Speech recognition'])
+  assert.match(nodes.find(node => node.type === Row && node.props.label === 'Read replies aloud').props.hint, /Bot or Agent/)
   const text = textOf(nodes)
   assert.ok(text.includes('Key set'))
   assert.equal(text.includes('https://api.deepseek.com'), false)

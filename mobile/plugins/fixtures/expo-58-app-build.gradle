@@ -87,9 +87,9 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace 'io.github.fei2411.dsbot'
+    namespace 'io.github.onewhitepaper.momobot'
     defaultConfig {
-        applicationId 'io.github.fei2411.dsbot'
+        applicationId 'io.github.onewhitepaper.momobot'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

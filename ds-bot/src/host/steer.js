@@ -214,17 +214,18 @@ export function install(rt) {
     }
   }
 
-  // Steers queued user-authored messages in one atomic host step so promoting
-  // several queued rows at once never races between per-row RPCs, never
-  // reorders messages behind other queued items, and never cascade-cuts turns.
-  const steerQueued = (id, ids) => {
+  const DEFAULT_STEER_KINDS = new Set(['user'])
+  // Steers queued messages in one atomic host step so promoting several queued
+  // rows at once never races between per-row RPCs, never reorders messages
+  // behind other queued items, and never cascade-cuts turns.
+  const steerQueued = (id, ids, { kinds = DEFAULT_STEER_KINDS } = {}) => {
     const agent = liveAgent(id)
     if (agent === undefined || !isActiveForeground(id, agent) || agent.status !== 'running') return { steered: 0 }
     const botId = rt.chatOwners.get(id)
     if (Array.isArray(ids) && ids.length === 0) return { steered: 0 }
     const nextTurn = agent.inbox?.nextTurn ?? []
     const wanted = Array.isArray(ids) ? new Set(ids) : undefined
-    const selected = nextTurn.filter(message => message?.source?.kind === 'user'
+    const selected = nextTurn.filter(message => kinds.has(message?.source?.kind)
       && (wanted === undefined || wanted.has(message.id)))
     if (selected.length === 0) return { steered: 0 }
     if (rt.isHandingOff?.(id) || rt.mustIsolateHiddenWork?.(rt.botOf(botId), id)) {
@@ -323,7 +324,7 @@ export function install(rt) {
   const noticeOf = (name, command, text) => createUserMessage({
     content: [{ type: 'text', text }],
     // Same source as DSH's job-completion notice so every chat renders it the
-    // same way, and DS Bot's routing ignores it.
+    // same way, and MoMo bot's routing ignores it.
     source: { kind: 'tool-jobs', form: 'notice', summary: boundContextSummary(`${name} ${command} …`) },
   })
 
@@ -611,9 +612,9 @@ export function install(rt) {
     const callerTimeout = args.timeoutMs
     if (callerTimeout !== undefined && (!Number.isFinite(callerTimeout) || callerTimeout <= 0)) return next()
 
-    const def = typeof ctx.tools?.executable === 'function'
+    const def = exec.definition ?? (typeof ctx.tools?.executable === 'function'
       ? ctx.tools.executable(name, exec.agent, exec.toolSet)
-      : ctx.tools?.get?.(name, exec.agent, exec.toolSet)
+      : ctx.tools?.get?.(name, exec.agent, exec.toolSet))
     if (def === undefined) return next()
     if (!hasPromotedFormat(def)) {
       if (!formatWarned.has(name)) {

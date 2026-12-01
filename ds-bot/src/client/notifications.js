@@ -8,6 +8,7 @@ import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNoti
 
 const shellNotify = notice => Promise.resolve(bridge()?.notify?.(notice)).catch(() => {})
 const bridge = () => (typeof window === 'undefined' ? undefined : window.dsBotApp)
+const useNoCompletions = () => undefined
 const prefsNow = () => readNotifyPrefs(typeof localStorage === 'undefined' ? null : localStorage.getItem(NOTIFY_KEY))
 const savePrefs = (next) => {
   try { localStorage.setItem(NOTIFY_KEY, JSON.stringify(next)) } catch { /* storage unavailable */ }
@@ -41,13 +42,14 @@ export function changeNotify(change) {
 
 /**
  * Watch every conversation's status and say what the user cannot see: a reply finishing
- * in a chat that is not on screen, or a card starting to wait on them.
+ * in a chat that is not on screen, or something in the inbox starting to wait on them.
  */
-export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, actions }) {
-  const work = useWork(value => value)
+export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useBotCompletions, covered = false, actions }) {
   const roster = useRoster(value => value)
   const statuses = useSessionStatus(map => map)
-  const viewing = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
+  const list = useSessions(value => value)
+  const completions = (useBotCompletions ?? useNoCompletions)(value => value)
+  const viewing = Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null
   const previous = useRef(new Map())
   const seeded = useRef(false)
   const lastBadge = useRef(null)
@@ -59,24 +61,24 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   useEffect(() => {
     const prefs = current
     const open = document.hasFocus?.() !== false && document.visibilityState !== 'hidden'
-    const rows = notificationRows({ statuses, roster, approvals: work.approvals })
+    const rows = notificationRows({ statuses, roster, list, completions })
     const next = new Map()
     for (const row of rows) {
-      const { id, sessionId, name, group, status: after } = row
+      const { id, ownerId, sessionId, name, group, status: after } = row
       // On first ready snapshot, record the baseline silently; afterwards, a newly created
       // Bot or group chat starts from an empty baseline so its first reply/question notifies.
       const before = previous.current.get(id) ?? (seeded.current ? {} : undefined)
       next.set(id, after)
       const kind = notifyKind({
         before, after,
-        viewing: viewing === sessionId,
+        viewing: !covered && viewing === sessionId,
         focused: open,
         enabled: prefs.enabled,
-        muted: prefs.muted[id] === true,
+        muted: prefs.muted[id] === true || prefs.muted[ownerId] === true,
         group,
       })
       if (kind === undefined) continue
-      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind }) })
+      void shellNotify({ sessionId, ...noticeText({ title: name, kind }) })
     }
     if (roster.ready !== false) seeded.current = true
     previous.current = next
@@ -85,7 +87,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       lastBadge.current = badge
       bridge()?.setBadge?.(badge)
     }
-  }, [statuses, viewing, roster, work])
+  }, [statuses, viewing, roster, list, completions, covered])
   return null
 }
 
@@ -102,7 +104,7 @@ export function NotificationsRow() {
     h('div', { className: 'bt-set-copy' },
       h('span', null, t('Notifications')),
       h('span', { className: 'bt-set-hint' }, t('Tell me when a Bot answers while I am looking elsewhere.')),
-      denied ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, t('System notifications are turned off for DS Bot. Unread marks still show them.')) : null),
+      denied ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, t('System notifications are turned off for MoMo bot. Unread marks still show them.')) : null),
     h('div', { className: 'bt-set-control' }, h(Switch, {
       label: t('Notifications'), on: prefs.enabled === true,
       onChange: next => changeNotify({ enabled: next }),

@@ -188,7 +188,7 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   const live = bench.contributors.filter(entry => entry.live)
   assert.equal(live.length, 1)
   assert.deepEqual(Object.keys(live[0].variables), ['DSH_SECRET_DEMO_TOKEN'])
-  assert.equal(live[0].variables.DSH_SECRET_DEMO_TOKEN.description, 'DS Bot secret DEMO_TOKEN: 测试')
+  assert.equal(live[0].variables.DSH_SECRET_DEMO_TOKEN.description, 'MoMo bot secret DEMO_TOKEN: 测试')
 
   // Asking again only names the variable.
   const again = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'x' }, 'b2')
@@ -207,6 +207,9 @@ test('a Bot outside the scope gets an allow card, and allowing resolves it', asy
   let [request] = (await bench.view()).secretRequests.b2
   assert.equal((await bench.call('secret-set', { requestId: request.id, value, scope: 'bot' })).value.scope.join(), 'b2')
   assert.deepEqual(bench.env('c3'), {})
+  assert.deepEqual(rt.secretEnvForSession('g-b2'), { DSH_SECRET_DEMO_TOKEN: value })
+  assert.deepEqual(rt.secretEnvForSession('c3'), {})
+  assert.deepEqual(rt.secretEnvForSession('not-a-bot'), {})
 
   // Coder asks too, while a second Writer card would be superseded by the first answer.
   const asked = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'build' }, 'c3')
@@ -308,9 +311,7 @@ test('tool results and model requests lose the values', async (t) => {
   t.after(bench.stop)
   const value = fresh()
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
-  // The team tools' listener (working_directory) registers first; the schedule list's
-  // registers after this one.
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   const ok = await execute({}, async () => ({ isError: false, value: { kind: 'foreground', stdout: { text: `${value}\n`, truncated: false } }, content: [{ type: 'text', text: value }], meta: { stdout: value } }))
   assert.equal(ok.isError, false)
   assert.deepEqual(ok.value, { kind: 'foreground', stdout: { text: '[secret:DEMO_TOKEN]\n', truncated: false } })
@@ -340,8 +341,7 @@ test('tool results and model requests lose the values', async (t) => {
   const plain = { isError: false, value: 'nothing here' }
   assert.equal(await execute({}, async () => plain), plain)
 
-  // The usage meter registers after the secrets listener.
-  const stream = bench.listeners['llm/stream'].at(-2)
+  const stream = bench.listeners['llm/stream'].find(listener => /redactDeep/.test(String(listener)))
   const passed = []
   const next = () => { passed.push(true); return (async function* () {})() }
   const options = {
@@ -366,7 +366,7 @@ function redactRequest(bench, messages, system) {
   const options = { provider: 'p', model: 'm', messages, system }
   let sent = options
   const before = bench.streamed.length
-  bench.listeners['llm/stream'].at(-2)(options, () => (async function* () {})())
+  bench.listeners['llm/stream'].find(listener => /redactDeep/.test(String(listener)))(options, () => (async function* () {})())
   if (bench.streamed.length > before) sent = bench.streamed.at(-1)
   return sent
 }
@@ -539,14 +539,41 @@ test('a secrets file that cannot be read blocks every write instead of being ove
   const bench = start({ home })
   t.after(bench.stop)
   const file = join(home, 'secrets.json')
+  assert.deepEqual(rt.secretEnvForSession('b2'), {})
   const denied = await bench.call('secret-set', { name: 'TEST_TOKEN', value: '12345678' })
   assert.equal(denied.ok, false)
-  assert.match(denied.error.message, /secrets\.json could not be read \(EISDIR\)\. DS Bot does not change it/)
+  assert.match(denied.error.message, /secrets\.json could not be read \(EISDIR\)\. MoMo bot does not change it/)
   assert.ok(statSync(file).isDirectory())
   // While it stays unreadable, nothing is written; once it is gone, saving works.
   rmSync(file, { recursive: true })
   const saved = await bench.call('secret-set', { name: 'TEST_TOKEN', value: '12345678' })
   assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.deepEqual(rt.secretEnvForSession('b2'), { DSH_SECRET_TEST_TOKEN: '12345678' })
+})
+
+test('secretEnvForSession returns empty when the encrypted store is locked and resolves once unlocked', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-locked-'))
+  const value = fresh()
+  const passphrase = `pass-${fresh()}`
+  const first = start({ home })
+  const saved = await first.call('secret-set', { name: 'LOCKED_TOKEN', value, scope: ['b2'] })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  const encrypted = await first.call('secret-encrypt', { passphrase })
+  assert.equal(encrypted.ok, true, JSON.stringify(encrypted.error))
+  assert.deepEqual(rt.secretEnvForSession('g-b2'), { DSH_SECRET_LOCKED_TOKEN: value })
+  await first.ctx.dispose()
+
+  const second = start({ home })
+  t.after(second.stop)
+  await rt.loadSecrets()
+  assert.equal((await second.call('secret-store', {})).value.locked, true)
+  assert.deepEqual(rt.secretEnvForSession('b2'), {})
+  assert.deepEqual(rt.secretEnvForSession('g-b2'), {})
+
+  const unlocked = await second.call('secret-unlock', { passphrase })
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
+  assert.deepEqual(rt.secretEnvForSession('g-b2'), { DSH_SECRET_LOCKED_TOKEN: value })
+  assert.deepEqual(rt.secretEnvForSession('c3'), {})
 })
 
 test('a secrets file that is not JSON is kept aside, and the store goes on', async (t) => {
@@ -813,7 +840,7 @@ test('multiline redaction covers LF, CRLF, JSON-escaped, URL-encoded, and space-
   assert.equal(priorityRedact(`exact=${partA} ${partB}; multi=${partA}\n${partB}`), 'exact=[secret:EXACT]; multi=[secret:MULTI]')
 
   // Host pipeline redacts CRLF and collapsed output on both tools/execute and llm/stream.
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolSecrets')
   const toolRes = await execute({}, async () => ({
     isError: false,
     value: { stdout: { text: `win=${crlf}\nbash=${collapsed}\n` } },

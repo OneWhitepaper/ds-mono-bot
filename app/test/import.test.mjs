@@ -11,7 +11,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { parse } from 'yaml'
 import { disk } from '../src/copy-tree.mjs'
-import { copySessions, findTeam, importTeam, restoreSessions, sessionDirs, sessionIdsOf, teamInUse, teamSizes, userDshHome } from '../src/import.mjs'
+import { copySessions, findTeam, importTeam, processStartDefault, procStatStart, psLstart, restoreSessions, sessionDirs, sessionIdsOf, teamInUse, teamSizes, userDshHome } from '../src/import.mjs'
 
 const write = (path, text) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -491,7 +491,7 @@ function newHome(root) {
   write(join(to, 'bot', 'state.json'), JSON.stringify({ version: 1, mainBotIds: [], bots: {}, rooms: {} }))
   write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
   write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), '- id: llm-pi-ai\n  config:\n    providers: {}\n- id: webserver\n  config:\n    port: 0\n- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: seen\n')
-  const workspace = join(root, 'DS Bot')
+  const workspace = join(root, 'MoMo bot')
   write(join(workspace, 'kept.txt'), 'new kept')
   return { to, workspace }
 }
@@ -790,6 +790,17 @@ describe('finding the team', () => {
     ] } } }), ['bot', 'task-running', 'task-running-old', 'task-settled', 'task-settled-old'])
   })
 
+  test('keeps all Bot conversations, archived conversations, and their earlier parts', () => {
+    assert.deepEqual(sessionIdsOf({ bots: { bot: { id: 'bot', conversations: [
+      { id: 'conversation-first', sessionId: 'conversation-current', segments: [{ sessionId: 'conversation-first' }, { sessionId: 'conversation-old' }] },
+      { id: 'conversation-archived', sessionId: 'conversation-archived', archived: true, segments: [{ sessionId: 'archived-old' }] },
+      null, { id: '', sessionId: 42, segments: null },
+    ] } } }), ['bot', 'conversation-first', 'conversation-current', 'conversation-old', 'conversation-archived', 'archived-old'])
+    for (const conversations of [undefined, null, {}, []]) {
+      assert.deepEqual(sessionIdsOf({ bots: { bot: { id: 'bot', conversations } } }), ['bot'])
+    }
+  })
+
   test('ignores absent, empty and malformed tasks and task parts', () => {
     assert.deepEqual(sessionIdsOf({}), [])
     for (const tasks of [undefined, null, {}, [], [null, {}, { sessionId: '', segments: null }, { sessionId: 42, segments: {} }, { segments: [null, {}, { sessionId: false }] }]]) {
@@ -797,7 +808,7 @@ describe('finding the team', () => {
     }
   })
 
-  test('copies background-task Session directories for import and the check', async () => {
+  test('copies background tasks and extra Bot conversations for import and the check', async () => {
     const taskRoot = join(root, 'background-tasks')
     const taskFrom = oldHome(taskRoot)
     const team = readJson(join(taskFrom, 'bot', 'state.json'))
@@ -805,8 +816,13 @@ describe('finding the team', () => {
       { status: 'running', sessionId: 'task-running', segments: [{ sessionId: 'task-running-old' }] },
       { status: 'settled', sessionId: 'task-settled', segments: [{ sessionId: 'task-settled-old' }] },
     ]
+    team.bots['session-a'].conversations = [
+      { id: 'conversation-first', sessionId: 'conversation-current', segments: [{ sessionId: 'conversation-first' }] },
+      { id: 'conversation-archived', sessionId: 'conversation-archived', archived: true, segments: [{ sessionId: 'conversation-archived-old' }] },
+    ]
     write(join(taskFrom, 'bot', 'state.json'), JSON.stringify(team))
-    const taskIds = ['task-running', 'task-running-old', 'task-settled', 'task-settled-old']
+    const taskIds = ['task-running', 'task-running-old', 'task-settled', 'task-settled-old',
+      'conversation-first', 'conversation-current', 'conversation-archived', 'conversation-archived-old']
     for (const id of taskIds) write(join(taskFrom, 'sessions', '--team--', id, 'session.v4.jsonl.zstd'), id)
     const oldTree = treeHash(taskFrom)
     const check = join(taskRoot, 'check')
@@ -873,9 +889,106 @@ describe('finding the team', () => {
     assert.deepEqual(asked, [])
   })
 
+  // #2549: a stalled holder is not a dead one. A stale lock whose recorded process identity
+  // still matches the pid's kernel start time is in use; a mismatch means the pid was reused.
+  test('a stale lock whose process identity still matches is in use, a reused pid is not', () => {
+    const lock = join(from, 'bot', 'state.lock')
+    write(lock, JSON.stringify({ pid: 4242, host: 'here', pidStart: 'start-of-4242' }))
+    const at = statSync(lock).mtimeMs
+    const stale = at + 120_000
+    const same = { host: 'here', now: stale, isAlive: () => true, processStart: (platform, pid) => pid === 4242 ? 'start-of-4242' : undefined }
+    assert.equal(teamInUse(from, same), true, 'a stalled but alive holder still owns the team')
+    const reused = { ...same, processStart: () => 'start-of-the-reuser' }
+    assert.equal(teamInUse(from, reused), false, 'the pid now belongs to another process')
+    const opaque = { ...same, processStart: () => undefined }
+    assert.equal(teamInUse(from, opaque), true, 'an identity that cannot be read is no evidence of death while the pid is alive')
+    const zombie = { ...same, processStart: () => null }
+    assert.equal(teamInUse(from, zombie), false, 'a confirmed exited zombie must not block import')
+    let checks = 0
+    const exitedMidProbe = { ...same, isAlive: () => ++checks === 1, processStart: () => undefined }
+    assert.equal(teamInUse(from, exitedMidProbe), false, 'a holder exiting during the probe frees the lock on recheck')
+    const opaqueDead = { ...same, isAlive: () => false, processStart: () => undefined }
+    assert.equal(teamInUse(from, opaqueDead), false, 'the lock still frees at once once the pid truly dies')
+    write(lock, JSON.stringify({ pid: 0, host: 'here', pidStart: 'x' }))
+    utimesSync(lock, new Date(at), new Date(at))
+    assert.equal(teamInUse(from, { host: 'here', now: stale }), false, 'a malformed non-positive pid is never in use')
+    write(lock, JSON.stringify({ pid: 4242, host: 'here', pidStart: 'start-of-4242' }))
+    utimesSync(lock, new Date(at), new Date(at))
+    const dead = { ...same, isAlive: () => false }
+    assert.equal(teamInUse(from, dead), false, 'a dead pid is gone whatever the identity')
+    const elsewhere = { ...same, host: 'other-machine' }
+    assert.equal(teamInUse(from, elsewhere), false, 'a stale lock of another machine stays gone')
+    write(lock, JSON.stringify({ pid: 4242, host: 'here', pidStart: 'start-of-4242' }))
+    assert.equal(teamInUse(from, { ...same, now: statSync(lock).mtimeMs + 59_000 }), true, 'a fresh lock is in use as before')
+  })
+
+  // A process identity must not depend on the machine's timezone: a user crossing timezones,
+  // or a DST jump, would otherwise print a different string for the very same process, and a
+  // live holder would be misread as a reused pid. Only macOS' ps output is timezone-shaped at
+  // all, but the rule is checked on every platform.
+  test('a process identity reads the same whatever timezone the machine is in', (t) => {
+    const saved = process.env.TZ
+    const identity = (zone) => {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+      return processStartDefault(process.platform, process.pid)
+    }
+    t.after(() => {
+      if (saved === undefined) delete process.env.TZ
+      else process.env.TZ = saved
+    })
+    const baseline = identity('UTC')
+    assert.equal(typeof baseline, 'string')
+    assert.equal(identity('America/Los_Angeles'), baseline)
+    assert.equal(identity('Asia/Shanghai'), baseline)
+    assert.equal(identity(undefined), baseline)
+  })
+
+  test('procStatStart and psLstart read process identities as the host lock does', () => {
+    const tail = ' S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 424242 19 20'
+    assert.equal(procStatStart(`101 (node)${tail}`, 101), '424242')
+    assert.equal(procStatStart(`101 (DS Bot (v2))${tail}`, 101), '424242')
+    assert.equal(procStatStart(`101 (node)${tail.replace(' S ', ' Z ')}`, 101), null)
+    assert.equal(procStatStart(`101 (node)${tail.replace(' S ', ' X ')}`, 101), null)
+    assert.equal(procStatStart(`101 (node)${tail}`, 102), undefined)
+    assert.equal(psLstart('Ss+  Wed Dec  3 10:20:30 2025    \n'), 'Wed Dec  3 10:20:30 2025')
+    assert.equal(psLstart('Z+   Wed Dec  3 10:20:30 2025    \n'), null)
+    assert.equal(psLstart('\n'), undefined)
+  })
+
   test('reads DSH_HOME as DSH does', () => {
     assert.equal(userDshHome({}), join(homedir(), '.dsh'))
     assert.equal(userDshHome({ DSH_HOME: ' ' }), join(homedir(), '.dsh'))
     assert.equal(userDshHome({ DSH_HOME: '~/dsh-x' }), join(homedir(), 'dsh-x'))
+  })
+
+  test('sessionIdsOf includes room relay rollovers (room.sessionId, room.parts) and task inheritedSegments', () => {
+    const ids = sessionIdsOf({
+      bots: {
+        b1: {
+          id: 'b1',
+          sessionId: 'b1-p2',
+          segments: [{ sessionId: 'b1-p1' }],
+          tasks: [{
+            id: 't1',
+            sessionId: 't1-p2',
+            segments: [{ sessionId: 't1-p1' }],
+            inheritedSegments: [{ sessionId: 'b1-inherited' }],
+          }],
+        },
+      },
+      rooms: {
+        r1: {
+          id: 'r1',
+          sessionId: 'r1-relay-p2',
+          parts: [{ sessionId: 'r1-relay-p1' }],
+          sessions: { b1: 'r1-b1-p2' },
+          segments: { b1: [{ sessionId: 'r1-b1-p1' }] },
+        },
+      },
+    })
+    for (const expected of ['b1', 'b1-p1', 'b1-p2', 't1-p1', 't1-p2', 'b1-inherited', 'r1', 'r1-relay-p1', 'r1-relay-p2', 'r1-b1-p1', 'r1-b1-p2']) {
+      assert.ok(ids.includes(expected), `missing ${expected}`)
+    }
   })
 })

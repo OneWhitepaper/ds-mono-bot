@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { useLinger, useViewport, viewBottom } from './motion.js'
 import { registerPopupOwner } from './popup-ownership.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 
 const MENU_EXIT_MS = 120
 const TYPEAHEAD_RESET_MS = 500
@@ -205,6 +206,7 @@ export function SelectMenu({
   id,
   title,
   minMenuWidth,
+  followScroll = false,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledby,
   'data-tour': dataTour,
@@ -244,6 +246,11 @@ export function SelectMenu({
     if (isDisabled && isOpen) close()
   }, [isDisabled, isOpen])
 
+  useEscape(() => {
+    close()
+    button.current?.focus?.({ preventScroll: true })
+  }, isOpen, { priority: ESCAPE_PRIORITY.SELECT_MENU })
+
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return undefined
     const onResize = () => setResizeTick(count => count + 1)
@@ -254,17 +261,17 @@ export function SelectMenu({
       close()
     }
     const onScroll = (event) => {
-      if (!menu.current?.contains(event.target)) close()
+      if (menu.current?.contains(event.target)) return
+      if (!followScroll) { close(); return }
+      const anchor = button.current
+      const scroller = event.target
+      if (!anchor || (scroller !== window && !scroller?.contains?.(anchor))) return
+      const rect = anchor.getBoundingClientRect()
+      const bounds = scroller?.getBoundingClientRect?.()
+      if (rect.bottom <= Math.max(0, bounds?.top ?? 0) || rect.top >= Math.min(viewBottom(), bounds?.bottom ?? Infinity)) close()
+      else onResize()
     }
     const onKey = (event) => {
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault()
-        event.stopPropagation()
-        event.stopImmediatePropagation?.()
-        close()
-        button.current?.focus?.({ preventScroll: true })
-        return
-      }
       if (event.key === 'Tab') {
         button.current?.focus?.({ preventScroll: true })
         close()
@@ -323,7 +330,7 @@ export function SelectMenu({
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('keydown', onKey, true)
     }
-  }, [isOpen])
+  }, [isOpen, followScroll])
 
   // Refines horizontal clamping, flip & whole-row height snap after the portal mounts,
   // then scrolls the active item cleanly into view on initial open.

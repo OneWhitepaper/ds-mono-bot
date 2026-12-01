@@ -1,8 +1,38 @@
 // Until the DSH list catches up, the create result is the only record of
 // the Session we just opened. Once listed, use DSH's blank flag.
-export function agentSessionToReuse(list, latest, pending) {
-  if (pending !== undefined && list.byId[pending] === undefined) return pending
-  return latest !== undefined && list.byId[latest]?.blank === true ? latest : undefined
+export function agentSessionToReuse(list, latest, pending, facts = {}) {
+  const waiting = pending !== undefined && list.byId[pending] === undefined
+  const id = waiting ? pending : latest
+  const row = list.byId[id]
+  const outline = list.projectionsBySession?.[id]?.values?.turnOutline ?? row?.projectionValues?.turnOutline
+  if (id === undefined || (!waiting && row?.blank !== true) || row?.running || outline?.length
+    || facts.running || facts.pending || facts.hasContent || facts.draft) return undefined
+  return id
+}
+
+// Read existing public Session/input faces, without opening a conversation or sending.
+export function sessionCreationFacts(ctx, id) {
+  const list = ctx.sessions.list.getSnapshot()
+  const row = list.byId[id]
+  const facts = {
+    shown: (row?.retainedBy?.mainView ?? 0) > 0,
+    running: row?.running === true,
+    hasContent: row?.blank === false || Boolean((list.projectionsBySession?.[id]?.values?.turnOutline ?? row?.projectionValues?.turnOutline)?.length),
+    pending: false,
+    draft: false,
+  }
+  try {
+    const binding = ctx.sessions.binding(id)
+    const session = binding?.session.getSnapshot()
+    const input = binding?.ctx ? ctx.get('conversation')?.input?.for(binding.ctx)?.state.getSnapshot() : undefined
+    const status = ctx.get('uiSession')?.sessionStatus?.getSnapshot().get(id)
+    facts.running ||= session?.running === true || status?.running === true
+    facts.hasContent ||= session?.blank === false || session?.promptAttempted === true
+    facts.pending = Boolean(session?.pendingSubmissions?.length || session?.awaitingFirstTurn
+      || input?.queue?.length || ['adjudicating', 'submitting', 'sending'].includes(input?.phase))
+    facts.draft = Boolean(input?.draft || input?.attachmentIds?.length || input?.occurrences?.length || input?.claim)
+  } catch { facts.pending = true }
+  return facts
 }
 
 /**

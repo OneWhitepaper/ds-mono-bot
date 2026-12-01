@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { demoUsage } from './demo-usage.ts'
 import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
@@ -42,9 +43,9 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'notices':
         return { boot: 'demo', seq: 0, notices: [], reset: false }
       case 'add-agent': {
-        if ((state.agents ?? []).length > 0) throw Object.assign(new Error('The team already has a DSH Agent'), { code: 'bot/invalid' })
+        if ((state.agents ?? []).length > 0) throw Object.assign(new Error(`The team already has a ${MOMO_AGENT_NAME}`), { code: 'bot/invalid' })
         const sessionId = `s-agent-${Math.random().toString(36).slice(2, 8)}`
-        const agent = { id: `a-${Math.random().toString(36).slice(2, 8)}`, name: 'DSH Agent', sessions: [sessionId], createdAt: Date.now() }
+        const agent = { id: `a-${Math.random().toString(36).slice(2, 8)}`, name: MOMO_AGENT_NAME, sessions: [sessionId], createdAt: Date.now() }
         state.agents = [agent]
         chatsRef.current[sessionId] = [{ sessionId, items: [], cursor: null }]
         touch()
@@ -52,7 +53,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       }
       case 'agent-chat': {
         const sessionId = state.agents?.find(agent => agent.id === String(body.agentId ?? ''))?.sessions.at(-1)
-        if (sessionId === undefined) throw Object.assign(new Error('Unknown DSH Agent'), { code: 'bot/not-found' })
+        if (sessionId === undefined) throw Object.assign(new Error(`Unknown ${MOMO_AGENT_NAME}`), { code: 'bot/not-found' })
         const page = chatsRef.current[sessionId]?.[0] ?? { items: [], cursor: null }
         return { sessionId, items: page.items, cursor: page.cursor }
       }
@@ -73,12 +74,38 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         // Same check as the computer, so a wrong answer shape fails here too.
         const checked = pending === undefined ? { error: 'This view is no longer open' } : validateViewAnswer(pending.view, body.action, body.values)
         if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
-        delete state.views![sid]; touch()
+        const pages = chatOf(sid)
+        if (pages?.[0] !== undefined) {
+          const items = pages[0].items.filter(item => !(item.kind === 'view' && item.id === pending!.id))
+          items.push({
+            kind: 'answer',
+            views: [{ id: pending!.id ?? sid, title: pending!.title ?? '', view: pending!.view }],
+            answers: [{ id: pending!.id ?? sid, action: String(body.action ?? ''), values: body.values as never }],
+            time: Date.now(),
+            seq: (pages[0].items.at(-1)?.seq ?? 0) + 1,
+          })
+          pages[0] = { ...pages[0], items }
+        }
+        const { [sid]: _settled, ...restViews } = state.views ?? {}
+        state.views = restViews
+        touch()
         return { ok: true }
       }
       case 'dismiss-view': {
         const sid = String(body.sessionId ?? '')
-        if (state.views?.[sid] !== undefined) { delete state.views[sid]; touch() }
+        const pending = state.views?.[sid]
+        if (pending !== undefined) {
+          const pages = chatOf(sid)
+          if (pages?.[0] !== undefined) {
+            const items = pages[0].items.map(item => (item.kind === 'view' && item.id === pending.id
+              ? { kind: 'closed' as const, closed: 'dismissed', title: pending.title, view: pending.view, callId: pending.callId, time: item.time, seq: item.seq }
+              : item))
+            pages[0] = { ...pages[0], items }
+          }
+          const { [sid]: _dismissed, ...restViews } = state.views ?? {}
+          state.views = restViews
+          touch()
+        }
         return { ok: true }
       }
       case 'image': {
@@ -89,7 +116,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       }
       case 'file-download': {
         if (body.attachmentId !== 'att-1') throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
-        return { name: 'release-notes.md', mime: 'text/markdown', bytes: btoa('# Release notes\n\nDemo file from DS Bot.\n') }
+        return { name: 'release-notes.md', mime: 'text/markdown', bytes: btoa('# Release notes\n\nDemo file from MoMo bot.\n') }
       }
       case 'state':
         if (body.since === state.revision) return { revision: state.revision, unchanged: true, work: state.work, activity: state.activity }
@@ -107,7 +134,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         if (pages === undefined || pages.length === 0) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
         const item: ChatItem = { kind: 'user', text: String(body.text ?? ''), time: Date.now(), seq: (pages[0].items.at(-1)?.seq ?? 0) + 1 }
         pages[0] = { ...pages[0], items: [...pages[0].items, item] }
-        // A DSH Agent works on it until stopped, so the demo shows the Stop button.
+        // A MoMo agent works on it until stopped, so the demo shows the Stop button.
         const agent = state.agents?.find(entry => entry.sessions.includes(id))
         if (agent !== undefined) state.work = { ...state.work, agents: { ...state.work?.agents, [agent.id]: { tool: 'working' } } }
         touch()
@@ -245,7 +272,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         { id: 'anthropic', name: 'Anthropic' }, { id: 'google', name: 'Google' }, { id: 'openai-compat', name: 'OpenAI-compatible' },
       ] }
       case 'provider-models': return [{ name: 'DeepSeek v4.1' }, { name: 'DeepSeek Flash' }, { name: 'DeepSeek Reasoner' }]
-      case 'provider-key': case 'provider-add': case 'provider-remove': return { ok: true }
+      case 'provider-key': case 'provider-add': case 'provider-remove': case 'provider-save': return { ok: true }
       // connectors ride in state, not their own endpoint
       case 'connector-connect': case 'connector-disconnect': case 'connector-retry': return { ok: true }
       // capabilities ride in state, not their own endpoint
@@ -286,7 +313,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'browser-frame': {
         const hold = state.browserHolds?.[String(body.botId ?? '')]
         if (hold === undefined && body.botId !== 'b-coder') return { ok: false, error: { code: 'bot/not-found', message: 'This Bot has no open browser' } }
-        return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', url: 'https://github.com/Fei-Craft/DS-Bot', title: 'DS Bot — GitHub' }
+        return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', url: 'https://github.com/OneWhitepaper/ds-mono-bot', title: 'MoMo bot — GitHub' }
       }
       case 'browser-takeover': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' }; return { ok: true } }
       case 'browser-give-back': { delete (state.browserHolds ??= {})[String(body.botId ?? '')]; return { ok: true } }

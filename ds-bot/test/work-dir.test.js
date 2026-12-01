@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -80,7 +82,7 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
     }
     return agents.get(sessionId)
   }
-  const registry = new Map([['w1', { id: 'w1', path: team, title: 'DS Bot' }], ...workspaces.map(workspace => [workspace.id, workspace])])
+  const registry = new Map([['w1', { id: 'w1', path: team, title: 'MoMo bot' }], ...workspaces.map(workspace => [workspace.id, workspace])])
   Object.assign(ctx, {
     llm: llm ?? { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
     workspaceRegistry: {
@@ -88,7 +90,7 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
       list: () => [...registry.values()],
       resolveByPath: async path => [...registry.values()].find(workspace => workspace.path === path),
       create: async (path) => {
-        const workspace = { id: 'w-new', path, title: 'DS Bot' }
+        const workspace = { id: 'w-new', path, title: 'MoMo bot' }
         registry.set(workspace.id, workspace)
         return workspace
       },
@@ -129,17 +131,25 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
     await until(() => agentOf(state().bots[botId].sessionId).session.header.cwd === dir)
     await settle()
   }
+  const links = new Set()
+  const linkDirectory = (target, path) => {
+    symlinkSync(target, path, 'junction')
+    links.add(path)
+  }
   const stop = async () => {
     // The writes still running finish before their folder goes.
     await ctx.dispose()
     await fsHost.fiber.dispose()
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
+    for (const path of links) {
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(path)
+    }
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }
   // Loading once fills the Session-owner indexes.
   await tool('list_bots', {}, 'a')
-  return { ctx, root, dsh, home, team, project, created, archived, agentOf, call, tool, preStep, state, workingIn, stop }
+  return { ctx, root, dsh, home, team, project, created, archived, agentOf, call, tool, preStep, state, workingIn, linkDirectory, stop }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -819,15 +829,28 @@ test('a switch that starts mid-turn still rejects its step, the only way DSH end
 })
 
 test('the team workspace holds no DeepSeek Harness data, apart from the plugin\'s own default', async (t) => {
-  const { root, dsh, home, team, state, call, stop } = await start()
+  const { root, dsh, home, team, state, call, linkDirectory, stop } = await start()
   t.after(stop)
+  const remove = fs.rmSync
+  // Model Windows rejecting recursive removal of a junction back into its own parent.
+  const patch = t.mock.method(fs, 'rmSync', (path, options) => {
+    if (path === team && options?.recursive && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw Object.assign(new Error('Cannot recursively remove a directory junction'), { code: 'UNKNOWN' })
+    }
+    return remove(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    patch.mock.restore()
+    syncBuiltinESMExports()
+  })
   const error = async path => (await call('team-workspace', { path })).error?.message
   assert.match(await error(join(dsh, 'inside')), /holds DeepSeek Harness data/)
   assert.match(await error(root), /holds DeepSeek Harness data/)
   assert.match(await error('relative'), /full path/)
   assert.equal(existsSync(join(dsh, 'inside')), false)
   // A folder to be made under a link into the data is refused before anything is made.
-  symlinkSync(dsh, join(root, 'dsh-link'), process.platform === 'win32' ? 'junction' : 'dir')
+  linkDirectory(dsh, join(root, 'dsh-link'))
   assert.match(await error(join(root, 'dsh-link', 'new')), /holds DeepSeek Harness data/)
   assert.equal(existsSync(join(dsh, 'new')), false)
   assert.equal(state().workspaceId, 'w1')
@@ -837,11 +860,11 @@ test('the team workspace holds no DeepSeek Harness data, apart from the plugin\'
   // The default replaced by a link into the data, to all of it or a part, is refused.
   await call('team-workspace', { path: join(root, 'moved') })
   rmSync(team, { recursive: true, force: true })
-  symlinkSync(home, team, process.platform === 'win32' ? 'junction' : 'dir')
+  linkDirectory(home, team)
   assert.match(await error(team), /holds DeepSeek Harness data/)
-  rmSync(team, { recursive: true, force: true })
+  unlinkSync(team)
   mkdirSync(join(dsh, 'profiles'))
-  symlinkSync(join(dsh, 'profiles'), team, process.platform === 'win32' ? 'junction' : 'dir')
+  linkDirectory(join(dsh, 'profiles'), team)
   assert.match(await error(team), /holds DeepSeek Harness data/)
   assert.equal(state().workspaceId, 'w-new')
 })
@@ -868,7 +891,7 @@ test('a team workspace that holds the data still keeps Bots out of it', async (t
   // Nor can a photo be read out of the data root into the team.
   writeFileSync(join(dsh, 'profiles', 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
   const pic = join(dsh, 'profiles', 'pic.png')
-  assert.equal(await tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be a Bot's photo. Pass an image from another folder.`)
+  assert.equal(await tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be used as a photo. Pass an image from another folder.`)
 })
 
 // #508: the exception covers a workspace lying inside a data root, not one equal to
@@ -891,7 +914,7 @@ test('a team workspace that is a data root still keeps Bots out of it', async (t
     }
     writeFileSync(join(env.dsh, 'profiles', 'pic.png'), PNG)
     const pic = join(env.dsh, 'profiles', 'pic.png')
-    assert.equal(await env.tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be a Bot's photo. Pass an image from another folder.`)
+    assert.equal(await env.tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be used as a photo. Pass an image from another folder.`)
   }
 })
 
@@ -988,6 +1011,66 @@ async function changeDirectory(ctx, service, agent, cd) {
     return { error: error.message, ran }
   }
 }
+
+test('changing a secondary conversation folder never changes the Bot default or another conversation', async t => {
+  const { service } = folderService()
+  const { requests, services } = approvalServices('allowed-once')
+  const saved = structuredClone(TEAM)
+  saved.bots.b.conversations = [
+    { id: 'project-a', sessionId: 'conversation-a', title: 'A', workDir: null },
+    { id: 'project-b', sessionId: 'conversation-b', title: 'B', workDir: null },
+  ]
+  const env = await start({ team: saved, services: { ...services, workingDirectory: service } })
+  t.after(env.stop)
+  const moved = await changeDirectory(env.ctx, service, env.agentOf('conversation-a'), env.project)
+  assert.equal(moved.ran, true, moved.error)
+  assert.equal(requests.length, 1)
+  assert.equal(env.state().bots.b.conversations[0].workDir, env.project)
+  assert.equal(env.state().bots.b.conversations[1].workDir, null)
+  assert.equal(env.state().bots.b.workDir, undefined)
+  assert.equal(env.state().bots.b.sessionId, 'b')
+  assert.deepEqual(env.created, [])
+})
+
+test('a private conversation may change between sibling folders inside its Bot root', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'momo-private-conversation-')))
+  const privateDir = join(root, 'private', 'bot')
+  const first = join(privateDir, 'first')
+  const second = join(privateDir, 'second')
+  for (const path of [first, second]) mkdirSync(path, { recursive: true })
+  const saved = structuredClone(TEAM)
+  saved.rooms = {}
+  Object.assign(saved.bots.b, { private: true, workDir: privateDir, conversations: [{ id: 'project', sessionId: 'project', title: 'Project', workDir: first }] })
+  const { service } = folderService()
+  const { services } = approvalServices('allowed-once')
+  const env = await start({ root, team: saved, services: { ...services, workingDirectory: service } })
+  t.after(env.stop)
+  env.agentOf('project').session.header.cwd = first
+  const moved = await changeDirectory(env.ctx, service, env.agentOf('project'), second)
+  assert.equal(moved.ran, true, moved.error)
+  assert.equal(env.state().bots.b.conversations[0].workDir, second)
+  assert.equal(env.state().bots.b.workDir, privateDir)
+})
+
+test('a private conversation cannot persist a working folder above its Bot root', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'momo-private-conversation-')))
+  const privateParent = join(root, 'private')
+  const privateDir = join(privateParent, 'bot')
+  const first = join(privateDir, 'first')
+  mkdirSync(first, { recursive: true })
+  const saved = structuredClone(TEAM)
+  saved.rooms = {}
+  Object.assign(saved.bots.b, { private: true, workDir: privateDir, conversations: [{ id: 'project', sessionId: 'project', title: 'Project', workDir: first }] })
+  const { service } = folderService()
+  const { services } = approvalServices('allowed-once')
+  const env = await start({ root, team: saved, services: { ...services, workingDirectory: service } })
+  t.after(env.stop)
+  env.agentOf('project').session.header.cwd = first
+  const moved = await changeDirectory(env.ctx, service, env.agentOf('project'), privateParent)
+  assert.equal(moved.ran, false, 'A private conversation must not widen beyond the Bot root')
+  assert.match(moved.error, /private Bot.*stay inside/i)
+  assert.equal(env.state().bots.b.conversations[0].workDir, first)
+})
 
 test('a Bot that changes to a folder inside its working folder only moves that Session there', async (t) => {
   const { service } = folderService()
@@ -1096,10 +1179,10 @@ test('the folder is checked as DSH gets it, spaces and all', { skip: process.pla
 test('a Bot changes back to the team workspace when the team workspace is known by a link', async (t) => {
   const { service } = folderService()
   const { requests, services } = approvalServices('rejected')
-  const { ctx, call, agentOf, root, team, project, state, stop } = await start({ services: { ...services, workingDirectory: service } })
+  const { ctx, call, agentOf, root, team, project, state, linkDirectory, stop } = await start({ services: { ...services, workingDirectory: service } })
   t.after(stop)
   const link = join(root, 'team-link')
-  symlinkSync(team, link, 'junction')
+  linkDirectory(team, link)
   ctx.workspaceRegistry.get('w1').path = link
   mkdirSync(join(team, 'site'))
   // The team workspace widens nothing, so nobody is asked, also for a folder inside it.

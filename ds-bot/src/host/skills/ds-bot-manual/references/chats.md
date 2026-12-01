@@ -1,16 +1,16 @@
 # Chats, groups, goals and parts
 
-Each Bot has its own conversation. In a group it speaks from a separate conversation. A group has members, an optional admin, shared memory and an optional shared working folder. Group work can use more model calls than one Bot.
+Each Bot is one identity with a main conversation and optional independent conversations. Expand the Bot in the sidebar and use **New conversation**; its menu also supports creating in a folder, naming, pinning, marking unread, branching, archiving and restoring. The main conversation cannot be archived. Finish pending work, approvals and scheduled tasks before archiving another conversation. Each conversation keeps its own history, drafts, working folder and task results. Bot settings and Bot-wide memory are shared by the identity. In a group the Bot speaks from another separate conversation. A group has members, an optional admin, shared memory and an optional shared working folder. Group work can use more model calls than one Bot.
 
-To change a group's photo, open **Settings → Team → Group chats**, select the group and open its avatar editor. Use **Upload** or **Library**, or remove the photo to show members' avatars again. This is a settings action, not an `update_group` tool argument.
+To change a group's photo, open **Settings → Team → Group chats**, select the group and open its avatar editor. Use **Upload** or **Library**, or remove the photo to show members' avatars again. A Bot can do the same through the avatar argument of `create_group` and `update_group`: a local image path or a data URL, PNG/JPEG/WebP/GIF, up to 120 KB, and an empty string removes it.
 
 ## UI and tools
 
 Use **Settings → Group chats** to inspect and change groups. In a chat's **+** menu, **Reference a chat** adds another chat as context. **Set a goal** starts a staged group goal. Type /side for a side question without interrupting the main work.
 
 - `delegate_work` delegates a concrete task or question to another Bot as a tracked work (#W…), whose final reply returns automatically and closes the work. Use `ask_back` when blocked, `answer_work` to unblock, `cancel_work` to silently cancel without waking the target, and `note_bot` for silent FYI updates that never wake the target. In a group `delegate_work` reaches only that group's members.
-- `create_group` is Main Bot only. It joins the creator as admin unless another admin is named.
-- `update_group` changes name, notice, members, admin, reply mode or work_dir. A Main Bot can manage any group; the group's admin can manage its group, but only a Main Bot can change its working folder or sidebar section.
+- `create_group` is Main Bot only. It joins the creator as admin unless another admin is named. It takes an optional avatar for the group's photo.
+- `update_group` changes name, notice, photo, members, admin, reply mode or work_dir. A Main Bot can manage any group; the group's admin can manage its group, but only a Main Bot can change its working folder or sidebar section.
 - `post_to_group` posts from outside a group. A plain update is visible without waking anyone. `intent: "notice"` keeps even @names passive. Use `intent: "request"` to start a discussion as Main Bot or admin, or name the members who should answer. A Main Bot can post to any group.
 - `delete_group` archives a group and is Main Bot only. Use it only when the user asks.
 - `group_goal` manages staged goals. The admin normally runs it. Load goal-grill before starting: align objective, acceptance, constraints, stages and assigned tasks with the user.
@@ -23,6 +23,8 @@ By default the admin answers ordinary group messages. @Name chooses who answers.
 ## Context and handoffs
 
 Long conversations either condense older content into checkpoints or move to a fresh part with a handoff note. Earlier records remain readable. Use `read_own_chat` for exact wording or earlier part notes, and `read_group_chat` for group history. Search first, then use a returned anchor to read surrounding messages. Do not reconstruct missing details from memory.
+
+Use **Search conversations** to search saved messages across conversations and older parts, then read the exact source and nearby messages. `search_conversations` and `read_conversation` provide the same evidence to Bots within their own conversations and permitted groups. Search does not transfer the current task to the source conversation. Background tasks, approvals and scheduled work follow the conversation where they started even if the user switches views.
 
 ## Rights and problems
 

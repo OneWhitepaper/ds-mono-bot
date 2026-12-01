@@ -53,7 +53,7 @@ export function downloadSaver({ window, ask, staging, getPath, homedir = osHomed
     try {
       mkdirSync(holding, { recursive: true })
     } catch (error) {
-      log.warn(`DS Bot: a download could not start: ${message(error)}`)
+      log.warn(`MoMo bot: a download could not start: ${message(error)}`)
       event.preventDefault()
       return
     }
@@ -65,7 +65,7 @@ export function downloadSaver({ window, ask, staging, getPath, homedir = osHomed
       try {
         target = await ask(name, folder)
       } catch (error) {
-        log.warn(`DS Bot: the save picker failed: ${message(error)}`)
+        log.warn(`MoMo bot: the save picker failed: ${message(error)}`)
         target = null
       }
       if (target === null) item.cancel()
@@ -84,7 +84,7 @@ export function downloadSaver({ window, ask, staging, getPath, homedir = osHomed
         reservedTarget = reserve(target)
       }
       if (typeof target !== 'string') {
-        log.warn(`DS Bot: a finished download has nowhere to go; it stays at ${staged}`)
+        log.warn(`MoMo bot: a finished download has nowhere to go; it stays at ${staged}`)
         return
       }
       let reservedFallback
@@ -93,16 +93,16 @@ export function downloadSaver({ window, ask, staging, getPath, homedir = osHomed
           await moveAsync(staged, target)
         } catch (error) {
           if (folder === undefined) {
-            log.warn(`DS Bot: a download could not be moved to ${target}; it stays at ${staged}: ${message(error)}`)
+            log.warn(`MoMo bot: a download could not be moved to ${target}; it stays at ${staged}: ${message(error)}`)
             return
           }
           try {
             const fallback = reserveFreePath(folder, name)
             reservedFallback = fallback
             await moveAsync(staged, fallback)
-            log.warn(`DS Bot: a download could not be moved to ${target}; it went to ${fallback} instead: ${message(error)}`)
+            log.warn(`MoMo bot: a download could not be moved to ${target}; it went to ${fallback} instead: ${message(error)}`)
           } catch (secondError) {
-            log.warn(`DS Bot: a download could not be moved to ${target}; it stays at ${staged}: ${message(secondError)}`)
+            log.warn(`MoMo bot: a download could not be moved to ${target}; it stays at ${staged}: ${message(secondError)}`)
             return
           }
         }

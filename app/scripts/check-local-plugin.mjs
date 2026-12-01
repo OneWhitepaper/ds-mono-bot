@@ -1,0 +1,43 @@
+import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+
+const exec = promisify(execFile)
+const PACK_ARGS = ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline']
+
+async function packageFiles(directory) {
+  const npm = process.env.npm_execpath
+  const { stdout } = await exec(
+    npm ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm',
+    npm ? [npm, ...PACK_ARGS] : PACK_ARGS,
+    { cwd: directory, maxBuffer: 8 * 1024 * 1024, shell: !npm && process.platform === 'win32' },
+  )
+  const [manifest] = JSON.parse(stdout)
+  return new Map(manifest.files.map(file => [file.path, file.mode & 0o111]))
+}
+
+/** npm may copy a file dependency once and keep shipping it after its source changes. */
+export async function checkLocalPlugin(appDir) {
+  const manifest = JSON.parse(await readFile(join(appDir, 'package.json'), 'utf8'))
+  const dependency = manifest.dependencies?.['ds-bot']
+  if (typeof dependency !== 'string' || !dependency.startsWith('file:')) return
+  const source = resolve(appDir, dependency.slice(5))
+  const installed = join(appDir, 'node_modules', 'ds-bot')
+  const refresh = 'Run `npm install --force --ignore-scripts --no-audit --no-fund --no-save ds-bot@file:../ds-bot` in app/ before packaging.'
+  let sourceFiles, installedFiles
+  try {
+    // Let npm apply its files, exports and ignore rules rather than maintaining a second list.
+    ;[sourceFiles, installedFiles] = await Promise.all([packageFiles(source), packageFiles(installed)])
+  } catch (error) {
+    throw new Error(`Could not verify the local ds-bot dependency. ${refresh}`, { cause: error })
+  }
+  for (const path of new Set([...sourceFiles.keys(), ...installedFiles.keys()])) {
+    let same = sourceFiles.has(path) && installedFiles.has(path) && sourceFiles.get(path) === installedFiles.get(path)
+    if (same) {
+      const [expected, actual] = await Promise.all([readFile(join(source, path)), readFile(join(installed, path))])
+      same = expected.equals(actual)
+    }
+    if (!same) throw new Error(`The installed ds-bot dependency is stale (${path}). ${refresh}`)
+  }
+}

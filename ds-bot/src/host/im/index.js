@@ -1,5 +1,5 @@
 // IM: talk to Bots from chat apps. A connection is one IM bot account bound to a Bot;
-// direct chats reach that Bot, platform group chats can be bound to a DS Bot group.
+// direct chats reach that Bot, platform group chats can be bound to a MoMo bot group.
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -10,7 +10,8 @@ import { viewCardText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { isSilentTurnText, REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
-import { extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
+import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
+import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
@@ -33,6 +34,7 @@ const FAILED_IMAGE_BYTES_MAX = 20 * 1024 * 1024
 const REQUESTS_MAX = 1_000
 const RESUMED_ORIGINS_MAX = 200
 const WITHHELD_ORIGINS_MAX = 500
+const TAINTED_COORD_WORKS_MAX = 500
 const IM_VIA_SEQS_MAX = 500
 const NUMBERS = /^\s*\d+(\s+\d+)*\s*$/
 // A quoted reply is answered with the message it quotes: the last messages sent
@@ -93,9 +95,9 @@ export function install(rt) {
     const lang = langKey()
     const table = {
       en: {
-        requested: 'A connection request was sent to DS Bot; allow it in Settings → IM on the computer.',
-        unbound: 'This IM bot is not bound to a Bot yet; pick one in DS Bot Settings → IM.',
-        unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in DS Bot Settings → IM.',
+        requested: 'A connection request was sent to MoMo bot; allow it in Settings → IM on the computer.',
+        unbound: 'This IM bot is not bound to a Bot yet; pick one in MoMo bot Settings → IM.',
+        unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in MoMo bot Settings → IM.',
         connected: `Connected — you can talk to ${values.target} now.`,
         stopped: 'Stopped.',
         idle: 'Nothing is running.',
@@ -119,9 +121,9 @@ export function install(rt) {
         reject: 'Reject',
       },
       zh: {
-        requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
-        unbound: '这个 IM 机器人还没绑定 Bot，请在 DS Bot 设置 → IM 里选一个。',
-        unboundGroup: '这个群还没绑定，请在 DS Bot 设置 → IM 里给它选一个群或 Bot。',
+        requested: '已向 MoMo bot 发出连接请求，请在电脑上的 MoMo bot 设置 → IM 里允许。',
+        unbound: '这个 IM 机器人还没绑定 Bot，请在 MoMo bot 设置 → IM 里选一个。',
+        unboundGroup: '这个群还没绑定，请在 MoMo bot 设置 → IM 里给它选一个群或 Bot。',
         connected: `已连接，现在可以和 ${values.target} 说话了。`,
         stopped: '已停下。',
         idle: '现在没有在做的活。',
@@ -145,9 +147,9 @@ export function install(rt) {
         reject: '拒绝',
       },
       'zh-TW': {
-        requested: '已向 DS Bot 發出連線請求，請在電腦上的 DS Bot 設定 → IM 裡允許。',
-        unbound: '這個 IM 機器人還沒綁定 Bot，請在 DS Bot 設定 → IM 裡選一個。',
-        unboundGroup: '這個群還沒綁定，請在 DS Bot 設定 → IM 裡給它選一個群或 Bot。',
+        requested: '已向 MoMo bot 發出連線請求，請在電腦上的 MoMo bot 設定 → IM 裡允許。',
+        unbound: '這個 IM 機器人還沒綁定 Bot，請在 MoMo bot 設定 → IM 裡選一個。',
+        unboundGroup: '這個群還沒綁定，請在 MoMo bot 設定 → IM 裡給它選一個群或 Bot。',
         connected: `已連線，現在可以和 ${values.target} 說話了。`,
         stopped: '已停下。',
         idle: '現在沒有在做的活。',
@@ -171,9 +173,9 @@ export function install(rt) {
         reject: '拒絕',
       },
       ja: {
-        requested: 'DS Bot に接続リクエストを送信しました。PC の DS Bot 設定 → IM で許可してください。',
-        unbound: 'この IM ボットはまだ Bot に紐付けられていません。DS Bot 設定 → IM で選択してください。',
-        unboundGroup: 'このグループはまだ紐付けられていません。DS Bot 設定 → IM でグループまたは Bot を選択してください。',
+        requested: 'MoMo bot に接続リクエストを送信しました。PC の MoMo bot 設定 → IM で許可してください。',
+        unbound: 'この IM ボットはまだ Bot に紐付けられていません。MoMo bot 設定 → IM で選択してください。',
+        unboundGroup: 'このグループはまだ紐付けられていません。MoMo bot 設定 → IM でグループまたは Bot を選択してください。',
         connected: `接続しました。${values.target} と話せます。`,
         stopped: '停止しました。',
         idle: '実行中のタスクはありません。',
@@ -197,9 +199,9 @@ export function install(rt) {
         reject: '拒否',
       },
       ko: {
-        requested: 'DS Bot에 연결 요청을 보냈습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용해 주세요.',
-        unbound: '이 IM 봇은 아직 Bot에 연결되지 않았습니다. DS Bot 설정 → IM에서 선택해 주세요.',
-        unboundGroup: '이 그룹은 아직 연결되지 않았습니다. DS Bot 설정 → IM에서 그룹이나 Bot을 선택해 주세요.',
+        requested: 'MoMo bot에 연결 요청을 보냈습니다. 컴퓨터의 MoMo bot 설정 → IM에서 허용해 주세요.',
+        unbound: '이 IM 봇은 아직 Bot에 연결되지 않았습니다. MoMo bot 설정 → IM에서 선택해 주세요.',
+        unboundGroup: '이 그룹은 아직 연결되지 않았습니다. MoMo bot 설정 → IM에서 그룹이나 Bot을 선택해 주세요.',
         connected: `연결되었습니다. 이제 ${values.target}와(과) 대화할 수 있습니다.`,
         stopped: '중지되었습니다.',
         idle: '진행 중인 작업이 없습니다.',
@@ -223,9 +225,9 @@ export function install(rt) {
         reject: '거부',
       },
       es: {
-        requested: 'Se envió una solicitud de conexión a DS Bot; permítela en Ajustes → IM en el ordenador.',
-        unbound: 'Este bot de IM aún no está vinculado a un Bot; elige uno en Ajustes de DS Bot → IM.',
-        unboundGroup: 'Este grupo aún no está vinculado; elige un grupo o un Bot en Ajustes de DS Bot → IM.',
+        requested: 'Se envió una solicitud de conexión a MoMo bot; permítela en Ajustes → IM en el ordenador.',
+        unbound: 'Este bot de IM aún no está vinculado a un Bot; elige uno en Ajustes de MoMo bot → IM.',
+        unboundGroup: 'Este grupo aún no está vinculado; elige un grupo o un Bot en Ajustes de MoMo bot → IM.',
         connected: `Conectado — ya puedes hablar con ${values.target}.`,
         stopped: 'Detenido.',
         idle: 'No hay nada en curso.',
@@ -249,9 +251,9 @@ export function install(rt) {
         reject: 'Rechazar',
       },
       fr: {
-        requested: 'Une demande de connexion a été envoyée à DS Bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
-        unbound: 'Ce bot IM n’est pas encore lié à un Bot ; choisissez-en un dans Paramètres DS Bot → IM.',
-        unboundGroup: 'Ce groupe n’est pas encore lié ; choisissez un groupe ou un Bot dans Paramètres DS Bot → IM.',
+        requested: 'Une demande de connexion a été envoyée à MoMo bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
+        unbound: 'Ce bot IM n’est pas encore lié à un Bot ; choisissez-en un dans Paramètres MoMo bot → IM.',
+        unboundGroup: 'Ce groupe n’est pas encore lié ; choisissez un groupe ou un Bot dans Paramètres MoMo bot → IM.',
         connected: `Connecté — vous pouvez maintenant parler à ${values.target}.`,
         stopped: 'Arrêté.',
         idle: 'Rien n’est en cours.',
@@ -275,9 +277,9 @@ export function install(rt) {
         reject: 'Refuser',
       },
       de: {
-        requested: 'Eine Verbindungsanfrage wurde an DS Bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
-        unbound: 'Dieser IM-Bot ist noch keinem Bot zugewiesen; wähle einen in den DS Bot-Einstellungen → IM.',
-        unboundGroup: 'Diese Gruppe ist noch nicht zugewiesen; wähle eine Gruppe oder einen Bot in den DS Bot-Einstellungen → IM.',
+        requested: 'Eine Verbindungsanfrage wurde an MoMo bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
+        unbound: 'Dieser IM-Bot ist noch keinem Bot zugewiesen; wähle einen in den MoMo bot-Einstellungen → IM.',
+        unboundGroup: 'Diese Gruppe ist noch nicht zugewiesen; wähle eine Gruppe oder einen Bot in den MoMo bot-Einstellungen → IM.',
         connected: `Verbunden — du kannst jetzt mit ${values.target} sprechen.`,
         stopped: 'Gestoppt.',
         idle: 'Aktuell läuft nichts.',
@@ -357,22 +359,30 @@ export function install(rt) {
     if (!hasLegacyCutoff) await writeRuntime(id)
     return held
   }
+  const DISPOSE_DRAIN_MS = 2_000
+  let runtimeWritesClosed = false
   const scheduleWrite = (id) => {
+    if (stopped || runtimeWritesClosed) return
     const held = runtimes.get(id)
     if (held === undefined || held.timer !== undefined) return
     held.timer = setTimeout(() => {
       held.timer = undefined
+      if (runtimeWritesClosed) return
       void writeRuntime(id).catch(error => rt.warn('ds-bot: im runtime %s not saved: %s', id, error))
     }, RUNTIME_SAVE_MS)
     held.timer.unref?.()
   }
-  const writeRuntime = (id) => {
-    const held = runtimes.get(id)
-    if (held === undefined || rt.readOnly() !== undefined) return Promise.resolve()
-    held.write = (held.write ?? Promise.resolve()).catch(() => {}).then(() => persistRuntime(id, held))
+  const queueRuntimeWrite = (id, held, { force = false } = {}) => {
+    held.write = (held.write ?? Promise.resolve()).catch(() => {}).then(() => persistRuntime(id, held, { force }))
     return held.write
   }
-  const persistRuntime = async (id, held) => {
+  const writeRuntime = (id) => {
+    const held = runtimes.get(id)
+    if (held === undefined || runtimeWritesClosed || rt.readOnly() !== undefined) return Promise.resolve()
+    return queueRuntimeWrite(id, held)
+  }
+  const persistRuntime = async (id, held, { force = false } = {}) => {
+    if (!force && runtimeWritesClosed) return
     await mkdir(imDir, { recursive: true })
     const temp = join(imDir, `${id}.${process.pid}.tmp`)
     // `sent` only exists for platforms that can quote (weixin): a runtime file
@@ -646,15 +656,11 @@ export function install(rt) {
 
   // ------------------------------------------------------------ reply origin
   // A reply leaves the app only for the chat that asked for the turn that produced it.
-  // An IM message starts a turn carrying the request it came in on; every other way a
-  // turn starts — the Web UI, a peer Bot's message, a scheduled task, work picked up
-  // after a restart — has no IM origin, and its replies, views and cards stay in the app.
-  // Nothing is persisted: after a restart there is no origin, so nothing goes out. A
-  // Bot's origin lives until its turn ends, a conflicting IM source joins it, or a
-  // background result with no known owner enters it. A group's own Session ends its
-  // relay turn at once while its members keep working, so its origin lives until a
-  // new round starts in the group or the user is unpaired. A request lives until its
-  // message is admitted, however long it waits in the queue behind a busy Bot.
+  // An IM message starts a turn carrying the request it came in on; persisted background
+  // tasks, cross-Bot dispatches, and group reports carry their `imOrigin` inside
+  // `rt.coordDb` (`works`/`calls`, never in public views or Session logs) so post-restart
+  // returns still route back to the exact paired & bound origin chat, while mixed or
+  // non-IM turns stay strictly inside the app.
   const paired = (conn, senderId) => (conn.paired ?? []).some(entry => entry.id === senderId)
   // Session id → the chat its running turn came from.
   const origins = new Map()
@@ -665,6 +671,153 @@ export function install(rt) {
   // Groups that started a live non-IM (Web/Desktop) round in this process; cleared once
   // the room becomes idle or an IM chat claims it.
   const roomWebRounds = new Set()
+  // Coordination work/call ids whose IM origin was tainted/mixed during this process.
+  const taintedCoordWorks = new Set()
+  const markCoordTainted = (id) => {
+    if (!id) return
+    taintedCoordWorks.add(id)
+    while (taintedCoordWorks.size > TAINTED_COORD_WORKS_MAX) {
+      taintedCoordWorks.delete(taintedCoordWorks.values().next().value)
+    }
+  }
+  const readableCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
+  const normalizeCoordImOrigin = (raw) => {
+    if (!raw || typeof raw !== 'object') return undefined
+    if (raw.mixed === true) return { mixed: true }
+    return normalizeImOrigin(raw)
+  }
+  const extractWorkImOrigin = (work) => {
+    if (!work) return undefined
+    if (taintedCoordWorks.has(work.workId)) return { mixed: true }
+    if (work.imOrigin?.mixed === true || work.meta?.imOriginMixed === true || work.meta?.imOrigin?.mixed === true) {
+      return { mixed: true }
+    }
+    return normalizeCoordImOrigin(work.imOrigin ?? work.meta?.imOrigin)
+  }
+  const extractCallImOrigin = (call, db) => {
+    if (!call) return undefined
+    if (taintedCoordWorks.has(call.callId) || (call.childWorkId && taintedCoordWorks.has(call.childWorkId))) {
+      return { mixed: true }
+    }
+    if (call.meta?.imOriginMixed === true || call.meta?.imOrigin?.mixed === true) {
+      return { mixed: true }
+    }
+    const direct = normalizeCoordImOrigin(call.meta?.imOrigin)
+    if (direct !== undefined) return direct
+    if (db && call.childWorkId) {
+      const child = db.getWork(call.childWorkId)
+      const fromChild = extractWorkImOrigin(child)
+      if (fromChild !== undefined) return fromChild
+    }
+    return undefined
+  }
+  const coordImOriginOfTask = (taskId) => {
+    const db = readableCoordDb()
+    if (!db || !taskId) return undefined
+    try {
+      for (const wid of [`task:${taskId}`, taskId]) {
+        const work = db.getWork(wid)
+        if (!work) continue
+        const found = extractWorkImOrigin(work)
+        if (found !== undefined) return found
+      }
+    } catch { /* best-effort */ }
+    return undefined
+  }
+  const taskReportImOrigin = (taskId, sourceOrigin) => coordImOriginOfTask(taskId)
+    ?? rt.taskById?.(taskId)?.task?.imOrigin ?? normalizeCoordImOrigin(sourceOrigin)
+  const coordImOriginOfCall = (replyTo, coordCallId) => {
+    const db = readableCoordDb()
+    if (!db) return undefined
+    try {
+      for (const cid of [coordCallId, replyTo]) {
+        if (!cid) continue
+        const call = db.getCall(cid)
+        if (call) {
+          const found = extractCallImOrigin(call, db)
+          if (found !== undefined) return found
+        }
+      }
+      if (replyTo) {
+        const work = db.getWork(replyTo) ?? db.getWorkByRef(replyTo)
+        if (work) {
+          const found = extractWorkImOrigin(work)
+          if (found !== undefined) return found
+        }
+      }
+    } catch { /* best-effort */ }
+    return undefined
+  }
+  const coordImOriginOfRoom = (roomId, botId) => {
+    const db = readableCoordDb()
+    if (!db || !roomId) return undefined
+    try {
+      const candidates = db.listWorks({ roomId, activeOnly: true, limit: 100 })
+        .filter(w => w.apiRunId === null && w.originKind !== 'request_dedup' && (botId === undefined || w.botId === botId))
+      let picked
+      for (const work of candidates) {
+        const origin = extractWorkImOrigin(work)
+        if (origin?.mixed === true) return { mixed: true }
+        if (origin === undefined) continue
+        if (picked === undefined) picked = origin
+        else if (!sameImChat(picked, origin)) return { mixed: true }
+      }
+      return picked
+    } catch {
+      return undefined
+    }
+  }
+  const coordWorkImOrigin = (workOrId) => {
+    if (!workOrId) return undefined
+    if (typeof workOrId === 'object') return extractWorkImOrigin(workOrId)
+    const db = readableCoordDb()
+    if (!db) return undefined
+    try {
+      const id = String(workOrId)
+      const work = db.getWork(id) ?? db.getWorkByRef(id)
+      if (work) return extractWorkImOrigin(work)
+      const call = db.getCall(id)
+      if (call) return extractCallImOrigin(call, db)
+    } catch { /* best-effort */ }
+    return undefined
+  }
+  const taintCoordForSession = (sessionId) => {
+    const db = readableCoordDb()
+    if (!db || !sessionId) return
+    try {
+      const work = db.getWorkBySessionId(sessionId)
+      if (work && work.kind !== 'foreground') markCoordTainted(work.workId)
+    } catch { /* best-effort */ }
+  }
+  const taintCoordForRoom = (roomId, incomingOrigin) => {
+    const db = readableCoordDb()
+    if (!db || !roomId) return
+    try {
+      const works = db.listWorks({ roomId, activeOnly: true, limit: 100 })
+        .filter(w => w.apiRunId === null && w.originKind !== 'request_dedup')
+      for (const work of works) {
+        const origin = extractWorkImOrigin(work)
+        if (origin !== undefined && (origin.mixed === true || !sameImChat(origin, incomingOrigin))) {
+          markCoordTainted(work.workId)
+        }
+      }
+    } catch { /* best-effort */ }
+  }
+  const hasCoordNonImRoomWork = (roomId, excludeBotId) => {
+    const db = readableCoordDb()
+    if (!db || !roomId) return false
+    try {
+      const works = db.listWorks({ roomId, activeOnly: true, limit: 100 })
+        .filter(w => w.apiRunId === null && w.originKind !== 'request_dedup' && w.status !== 'idle')
+      return works.some((work) => {
+        if (excludeBotId !== undefined && work.botId === excludeBotId) return false
+        const origin = extractWorkImOrigin(work)
+        return origin === undefined || origin.mixed === true
+      })
+    } catch {
+      return false
+    }
+  }
 
   // The target a chat currently points at, as a comparable string. A direct chat falls
   // back to the connection's Bot; an unbound group chat has no target.
@@ -687,7 +840,7 @@ export function install(rt) {
   // IM origin held across a part switch until the resumed/handoff message opens.
   const resumedOrigins = new Map()
   const jobImageBytes = (job) => {
-    const data = job?.image?.data
+    const data = job?.image?.data ?? job?.file?.data
     if (data === undefined || data === null) return 0
     return typeof data === 'string' ? Buffer.byteLength(data) : Number(data.byteLength ?? data.length ?? 0)
   }
@@ -729,6 +882,10 @@ export function install(rt) {
     withheldOrigins.set(sessionId, value)
     while (withheldOrigins.size > WITHHELD_ORIGINS_MAX) withheldOrigins.delete(withheldOrigins.keys().next().value)
   }
+  const platformOfOrigin = connId => fresh(connId)?.platform
+  const markWithheldOrigin = (sessionId, reason, platform) => {
+    if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, { reason, platform })
+  }
   const holdImOrigin = (sessionId) => {
     if (sessionId === undefined || mixed.has(sessionId)) return undefined
     const entry = origins.get(sessionId)
@@ -743,6 +900,7 @@ export function install(rt) {
     return normalizeImOrigin(origins.get(sessionId))
   }
   const originFromSaved = (entry) => {
+    if (entry?.mixed === true) return undefined
     if (entry?.connId === undefined || entry?.chatKey === undefined) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
@@ -766,9 +924,12 @@ export function install(rt) {
   }
   const claimOrigin = (sessionId, connId, chatKey, senderId, binding) => {
     if (sessionId === undefined || connId === undefined) return
-    if (apiOrigins.has(sessionId)) return
+    if (apiOrigins.has(sessionId)) {
+      markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
+      return
+    }
     if (mixed.has(sessionId)) {
-      if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, false)
+      markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(connId))
       return
     }
     const previous = origins.get(sessionId)
@@ -793,11 +954,16 @@ export function install(rt) {
   const forgetHeldOrigins = (sessionId) => {
     for (const [token, held] of resumedOrigins) if (held.activeOn === sessionId) resumedOrigins.delete(token)
   }
-  const dropOrigin = (sessionId) => {
-    if (origins.has(sessionId) && !withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, false)
+  const dropOrigin = (sessionId, missingRequestPlatform) => {
+    const origin = origins.get(sessionId)
+    if (missingRequestPlatform !== undefined) markWithheldOrigin(sessionId, 'unknown IM request', missingRequestPlatform)
+    else if (origin !== undefined) markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(origin.connId))
     origins.delete(sessionId)
     mixed.add(sessionId)
     forgetHeldOrigins(sessionId)
+    taintCoordForSession(sessionId)
+    const droppedRoom = rt.roomOf(sessionId)
+    if (droppedRoom !== undefined) taintCoordForRoom(droppedRoom.id, undefined)
   }
   const resetOrigin = (sessionId) => {
     apiOrigins.delete(sessionId)
@@ -806,10 +972,16 @@ export function install(rt) {
     nonImTurn.delete(sessionId)
     withheldOrigins.delete(sessionId)
   }
-  const warnWithheldOrigin = (sessionId) => {
-    if (withheldOrigins.get(sessionId) !== false) return
-    setWithheldOrigin(sessionId, true)
-    rt.warn('ds-bot: IM reply withheld: turn origin was dropped or mixed')
+  const warnWithheldOrigin = (sessionId, turn) => {
+    const withheld = withheldOrigins.get(sessionId)
+    if (withheld === null) return
+    const origin = origins.get(sessionId)
+    if (withheld === undefined && origin === undefined) return
+    const reason = withheld?.reason ?? 'IM origin is no longer routable'
+    const platform = withheld?.platform ?? platformOfOrigin(origin?.connId)
+    setWithheldOrigin(sessionId, null)
+    rt.warn('ds-bot: IM reply withheld: %s (session=%s turn=%s source=%s)', reason, sessionId,
+      Number.isInteger(turn) ? turn : 'unknown', imPlatform(platform)?.id ?? 'unknown')
   }
   const clearImOrigin = (sessionId) => {
     resetOrigin(sessionId)
@@ -823,6 +995,7 @@ export function install(rt) {
   const taintRoomImOrigin = (roomId, incomingOrigin) => {
     const room = rt.roomOf(roomId)
     if (room === undefined) return
+    taintCoordForRoom(room.id, incomingOrigin)
     const roomSid = rt.sessionOfRoom(room)
     const live = origins.get(roomSid)
     if (live !== undefined) {
@@ -844,6 +1017,7 @@ export function install(rt) {
     const roomMidTurn = rt.live.get(rt.sessionOfRoom(room))?.turn !== undefined
     const working = (roomMidTurn && (rt.roomInbox?.get(room.id)?.length ?? 0) > 0)
       || rt.roomBatchPending?.(room.id) === true
+      || hasCoordNonImRoomWork(room.id, excludeBotId)
       || (rt.workingInRoom?.(room) ?? []).some((entry) => {
         const id = entry.bot?.id
         if (id === undefined || id === excludeBotId) return false
@@ -936,14 +1110,17 @@ export function install(rt) {
   }
   const approvalOrigin = (entry) => {
     if (entry.taskId !== undefined) {
+      const coordOrigin = coordImOriginOfTask(entry.taskId)
+      if (coordOrigin?.mixed === true) return undefined
       const task = rt.taskById?.(entry.taskId)?.task
-      if (task?.imOrigin !== undefined) return originFromSaved(task.imOrigin)
+      const savedTaskOrigin = coordOrigin ?? task?.imOrigin
+      if (savedTaskOrigin !== undefined) return originFromSaved(savedTaskOrigin)
       if (entry.roomId !== undefined && task?.dispatchApprovalOrigin !== undefined) {
         const roomSid = rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId
         if (mixed.has(roomSid)) return undefined
         const saved = task.dispatchApprovalOrigin
-        const liveReport = rt.roomReportImOrigin?.(entry.roomId, entry.botId)
-        if (sameImOrigin(liveReport, saved)) {
+        const liveReport = coordImOriginOfRoom(entry.roomId, entry.botId) ?? rt.roomReportImOrigin?.(entry.roomId, entry.botId)
+        if (liveReport?.mixed !== true && sameImOrigin(liveReport, saved)) {
           return originFromSaved(saved)
         }
       }
@@ -952,7 +1129,9 @@ export function install(rt) {
     if (entry.roomId !== undefined) {
       const roomSid = rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId
       if (mixed.has(roomSid)) return undefined
-      return originOf(roomSid) ?? originFromSaved(rt.roomReportImOrigin?.(entry.roomId, entry.botId))
+      const coordRoom = coordImOriginOfRoom(entry.roomId, entry.botId)
+      if (coordRoom?.mixed === true) return undefined
+      return originOf(roomSid) ?? originFromSaved(coordRoom ?? rt.roomReportImOrigin?.(entry.roomId, entry.botId))
     }
     return originOf(chatOfBot(entry.botId))
   }
@@ -1024,6 +1203,11 @@ export function install(rt) {
               throw Object.assign(new Error('This IM platform cannot send images'), { permanent: true })
             }
             sent = await runner.handle.sendImage(job.chat, job.image)
+          } else if (job.file !== undefined) {
+            if (typeof runner.handle.sendFile !== 'function') {
+              throw Object.assign(new Error('This IM platform cannot send files'), { permanent: true })
+            }
+            sent = await runner.handle.sendFile(job.chat, job.file)
           } else {
             sent = await runner.handle.send(job.chat, job)
           }
@@ -1154,36 +1338,50 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    const imageLinks = extractLocalMarkdownImages(body)
+    const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
+    const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
     const maybeImages = typeof rt.mobileEndpoint === 'function'
       && (typeof runner?.handle?.sendImage === 'function' || runner?.handle === undefined)
-      && extractLocalMarkdownImages(body).length > 0
-    if (!maybeImages && !outboundStages.has(stageKey)) {
+      && imageLinks.length > 0
+    const maybeFiles = filesPossible && fileLinks.length > 0
+    if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
       enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
       return
     }
     afterStage(conn, chatKey, async () => {
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (before === undefined) return
-      if (!maybeImages || typeof runner?.handle?.sendImage !== 'function') {
+      const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
+      const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
+      if (!canImages && !canFiles) {
         enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
         return
       }
       const prepared = await prepareOutboundReply(body, {
         maxBytes: adapters[conn.platform]?.imageMaxBytes,
-        resolveImage: (path) => rt.mobileEndpoint('markdown-image', {
+        resolveImage: canImages ? (path) => rt.mobileEndpoint('markdown-image', {
           sessionId,
-          ...(botId !== undefined ? { botId } : {}),
           path,
-        }),
+        }, { allowAgentArtifacts: true, trustedAuthorId: botId }) : undefined,
+        maxFileBytes: adapters[conn.platform]?.fileMaxBytes,
+        resolveFile: canFiles ? (path) => resolveOutboundFile(rt, {
+          sessionId,
+          path,
+          trustedAuthorId: botId,
+          maxBytes: adapters[conn.platform]?.fileMaxBytes,
+        }) : undefined,
       })
       for (const failure of prepared.failed) {
-        rt.warn('ds-bot: im outbound image %s skipped: %s', failure.path, failure.reason)
+        rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (liveConn === undefined) return
-      const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (prepared.images.length > 0 && prefix !== '' ? prefix.trimEnd() : '')
+      const mediaCount = prepared.images.length + prepared.files.length
+      const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
+      for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
   }
 
@@ -1455,8 +1653,55 @@ export function install(rt) {
     const releaseInboundSeen = () => {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
     }
+    const checkPriorImAdmission = async ({ allowTargetOnlyFallback = false } = {}) => {
+      if (inboundKey === '' || typeof rt.findAdmittedForSend !== 'function') return false
+      const priorRequestId = `im:${conn.platform}:${inboundKey}`
+      const targetRef = target?.botId ?? target?.roomId
+      let admitted
+      try {
+        admitted = await rt.findAdmittedForSend({
+          ref: targetRef,
+          requestId: priorRequestId,
+          callerSupplied: true,
+        })
+      } catch (error) {
+        // When an unrelated Bot's cold archive is unreadable, check both this chat's current
+        // target AND any recorded former bindings (`chat.pastTargets` and connection-level
+        // `conn.pastBotIds` for direct chats) so a corrupt unrelated Bot never bricks cards
+        // here while a corrupt former explicit or implicit binding still fails closed.
+        if (!allowTargetOnlyFallback || targetRef === undefined) throw error
+        const relevantRefs = [
+          targetRef,
+          ...(Array.isArray(chat?.pastTargets) ? chat.pastTargets : []),
+          ...(msg.chat.kind === 'direct' && Array.isArray(conn.pastBotIds) ? conn.pastBotIds : []),
+        ]
+        admitted = await rt.findAdmittedForSend({
+          ref: targetRef,
+          refs: relevantRefs,
+          requestId: priorRequestId,
+          callerSupplied: true,
+          targetOnly: true,
+        })
+      }
+      if (admitted?.admitted === true) {
+        if (admitted.durable === true
+          || (admitted.sessionId !== undefined && await rt.confirmSessionFlushed?.(admitted.sessionId, priorRequestId) === true)) {
+          await persistInboundSeen()
+        }
+        return true
+      }
+      return false
+    }
     try {
-      if (await answerViewCode(conn, msg.chat, raw.trimStart(), msg.sender.id)) {
+      const trimmedStart = raw.trimStart()
+      const isReservedCardCommand = /^[!/]card\b/i.test(trimmedStart)
+      // Reserved `!card` / `/card` commands are never admitted as ordinary prompts via `sendUser`,
+      // so let them reach `answerViewCode` directly without scanning unrelated cold histories.
+      // Only guard ambiguous legacy `V<n>` view replies before `answerViewCode`.
+      if (!isReservedCardCommand && /^V[1-9]\d*(?=\s|$)/i.test(trimmedStart)) {
+        if (await checkPriorImAdmission({ allowTargetOnlyFallback: true })) return
+      }
+      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id)) {
         await persistInboundSeen()
         return
       }
@@ -1521,6 +1766,10 @@ export function install(rt) {
       if (NUMBERS.test(body)) {
         const picked = body.trim().split(/\s+/).map(Number)
         const held = newestOpenCard(conn, msg.chat.key)
+        // Before letting a bare numeric message answer an open card, suppress redelivered
+        // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
+        // across restart) so a redelivered "1" never answers a newly opened card (#2077).
+        if (held !== undefined && await checkPriorImAdmission({ allowTargetOnlyFallback: true })) return
         // Anything that does not clearly answer the newest open card — a stale
         // source, an out-of-range pick, several picks on a single choice — is a
         // normal message for the Bot, never swallowed and never 'stale'.
@@ -1591,11 +1840,14 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-        await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
-        // Persist `conn.seenInbound` ONLY after the receiving DSH Session confirms flush() === true
-        // so a crash before session durability can never leave a persisted seen key that suppresses
-        // redelivery of a lost prompt.
-        if (inboundKey !== '' && await rt.confirmSessionFlushed?.(sessionId) === true) {
+        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
+        // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
+        // flush() === true (or a cold on-disk session already holds `requestId`), never by
+        // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
+        const deliveredSid = delivered?.sessionId
+        if (inboundKey !== ''
+          && (delivered?.durable === true
+            || (deliveredSid !== undefined && await rt.confirmSessionFlushed?.(deliveredSid, requestId) === true))) {
           await persistInboundSeen()
         }
       } catch (error) {
@@ -1784,7 +2036,10 @@ export function install(rt) {
         if (chat === undefined) continue
         entry.edited = true
         const body = entry.text !== undefined ? `${entry.text}\n— ${entry.answer}` : `(${text('answered')})`
-        runner.handle.edit({ key: entry.chatKey, kind: chat.kind, title: chat.title }, entry.messageId, { text: body }).catch(() => {})
+        // The platform sent the card as its own final chunk; tell the adapter how much of
+        // `body` was already on screen so an edit rewrites that chunk instead of the head
+        // of the card.
+        runner.handle.edit({ key: entry.chatKey, kind: chat.kind, title: chat.title }, entry.messageId, { text: body, sentLength: entry.text?.length }).catch(() => {})
         scheduleWrite(conn.id)
       }
     }
@@ -1961,7 +2216,9 @@ export function install(rt) {
   // reserved slots rather than start a second adapter.
   let syncing = Promise.resolve()
   const sync = () => {
+    if (stopped) return Promise.resolve()
     const run = syncing.then(async () => {
+      if (stopped) return
       const conns = connections()
       for (const conn of Object.values(conns)) {
         const wants = stopped !== true && adapters[conn.platform] !== undefined && conn.enabled !== false
@@ -2068,6 +2325,13 @@ export function install(rt) {
       if (body.botId !== undefined) {
         const bot = rt.botOf(String(body.botId))
         if (bot === undefined) throw new Error('Choose a Bot first')
+        if (typeof conn.botId === 'string' && conn.botId !== '' && conn.botId !== bot.id) {
+          const past = Array.isArray(conn.pastBotIds) ? conn.pastBotIds : (conn.pastBotIds = [])
+          const idx = past.indexOf(conn.botId)
+          if (idx !== -1) past.splice(idx, 1)
+          past.push(conn.botId)
+          while (past.length > 16) past.shift()
+        }
         conn.botId = bot.id
       }
       if (body.enabled !== undefined) conn.enabled = body.enabled === true
@@ -2141,6 +2405,15 @@ export function install(rt) {
       if (conn === undefined) throw new Error('No such IM bot')
       const chat = conn.chats?.[String(body.chatKey ?? '')]
       if (chat === undefined) throw new Error('No such chat')
+      const rememberPastTarget = (prevTarget) => {
+        const prevRef = prevTarget?.botId ?? prevTarget?.roomId
+        if (typeof prevRef !== 'string' || prevRef === '') return
+        const past = Array.isArray(chat.pastTargets) ? chat.pastTargets : (chat.pastTargets = [])
+        const idx = past.indexOf(prevRef)
+        if (idx !== -1) past.splice(idx, 1)
+        past.push(prevRef)
+        while (past.length > 16) past.shift()
+      }
       if (body.remove === true) {
         const chatKey = String(body.chatKey ?? '')
         delete conn.chats[chatKey]
@@ -2151,12 +2424,18 @@ export function install(rt) {
           scheduleWrite(conn.id)
         }
       } else if (body.target === null) {
+        rememberPastTarget(resolveTarget(conn, chat))
         delete chat.target
       } else if (body.target !== undefined) {
         const target = body.target
         if (target.botId !== undefined && rt.botOf(target.botId) === undefined) throw new Error('Choose a Bot or a group')
         if (target.roomId !== undefined && rt.roomOf(target.roomId) === undefined) throw new Error('Choose a Bot or a group')
-        chat.target = target.botId !== undefined ? { botId: String(target.botId) } : { roomId: String(target.roomId) }
+        const nextTarget = target.botId !== undefined ? { botId: String(target.botId) } : { roomId: String(target.roomId) }
+        const prevTarget = resolveTarget(conn, chat)
+        if ((prevTarget?.botId ?? prevTarget?.roomId) !== (nextTarget.botId ?? nextTarget.roomId)) {
+          rememberPastTarget(prevTarget)
+        }
+        chat.target = nextTarget
       }
       await rt.save()
       return true
@@ -2315,9 +2594,10 @@ export function install(rt) {
     claimOrigin(sessionId, saved.connId, saved.chatKey, saved.senderId, saved.binding)
   }
   const admitImRpc = (sessionId, rpcId, savedRequest, eventSeq) => {
+    const platform = rpcId.split(':', 2)[1]
     if (Number.isInteger(eventSeq)) {
       for (const sid of imVia.keys()) if (sid !== sessionId && !rt.chatOwners.has(sid)) imVia.delete(sid)
-      const seqs = { ...imVia.get(sessionId), [eventSeq]: rpcId.split(':')[1] }
+      const seqs = { ...imVia.get(sessionId), [eventSeq]: platform }
       const keys = Object.keys(seqs)
       if (keys.length > IM_VIA_SEQS_MAX) {
         keys.sort((a, b) => Number(a) - Number(b))
@@ -2334,7 +2614,7 @@ export function install(rt) {
       entry.consumedOn = sessionId
       void rt.save().catch(() => {})
       claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding)
-    } else if (asked === undefined) dropOrigin(sessionId)
+    } else if (asked === undefined) dropOrigin(sessionId, platform)
     else {
       consumedRequests.add(rpcId)
       if (consumedRequests.size > CONSUMED_REQUESTS_KEEP) consumedRequests.delete(consumedRequests.values().next().value)
@@ -2367,7 +2647,7 @@ export function install(rt) {
   // ----------------------------------------------------------------- outbound
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') {
-      turnWork.set(session.id, { jobs: new Map(), children: new Map() })
+      turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
       const room = rt.roomOf(session.id)
       if (room === undefined) {
@@ -2407,8 +2687,10 @@ export function install(rt) {
         // A late member result, part-switch handoff, or task report continues the work the
         // chat asked for; any other first message starts a fresh turn, which clears the
         // previous turn's origin.
-        const isTaskReport = source?.kind === SOURCE_KIND && source.role === 'task-report' && typeof source.taskId === 'string'
-        const isDispatchReturn = source?.kind === SOURCE_KIND && (source.role === 'reply' || source.role === 'report') && typeof source.replyTo === 'string'
+        const isTaskReport = source?.kind === SOURCE_KIND && source.role === 'task-report'
+          && typeof source.taskId === 'string'
+        const isDispatchReturn = source?.kind === SOURCE_KIND && (source.role === 'reply' || source.role === 'report')
+          && (typeof source.replyTo === 'string' || typeof source.coordCallId === 'string' || (imOrigin !== null && typeof imOrigin === 'object'))
         const isOpeningPost = source?.kind === SOURCE_KIND && source.role === 'post' && source.openingPost === true
         const continuesRoomWork = typeof imOrigin === 'string' || isTaskReport
           || (source?.kind === SOURCE_KIND && source.role === 'post' && !isOpeningPost)
@@ -2435,19 +2717,23 @@ export function install(rt) {
           if (resumed === undefined) dropOrigin(session.id)
           else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
         } else if (isTaskReport) {
-          // Resolve the persisted task.imOrigin directly so deferred redelivery (turns.js)
-          // and post-restart resends (inflight.json) never lose the IM chat claim.
+          // Resolve the persisted `imOrigin` from `rt.coordDb` (`works`) or legacy `task.imOrigin`
+          // so deferred redelivery and post-restart recovery never lose the IM chat claim.
           // For group tasks, `onRoomLine` reads `originOf(room.sessionId)`, so restore onto
           // the group's own Session without clobbering an unrelated live group origin.
-          const saved = rt.taskById?.(source.taskId)?.task?.imOrigin
+          const saved = taskReportImOrigin(source.taskId, imOrigin)
           const roomId = typeof source.roomId === 'string' && source.roomId !== '' ? source.roomId : undefined
           restoreSavedOrigin(session.id, saved, { roomId, requireBinding: false, dropWhenUnsaved: false })
         } else if (isDispatchReturn) {
           // Restore the originating IM chat when a Bot reply or group report returns for
-          // work dispatched from an IM turn (#1836, #1894), with pairing, binding and
-          // anti-mix checks. Non-IM dispatch returns joining an IM turn drop origin, and
-          // IM dispatch returns joining a non-IM turn never hijack it.
-          const saved = rt.imReplyOrigin?.(source.replyTo)
+          // work dispatched from an IM turn (#1836, #1894), consulting `rt.coordDb`
+          // (`calls`/`works`) first with pairing, binding and anti-mix checks. Non-IM
+          // dispatch returns joining an IM turn drop origin, and IM dispatch returns
+          // joining a non-IM turn never hijack it.
+          const coordSaved = coordImOriginOfCall(source.replyTo, source.coordCallId)
+          const saved = coordSaved !== undefined
+            ? coordSaved
+            : (rt.imReplyOrigin?.(source.replyTo) ?? normalizeCoordImOrigin(imOrigin))
           const owner = rt.groupOwners.get(session.id)
           restoreSavedOrigin(session.id, saved, { roomId: owner?.roomId, requireBinding: true, dropWhenUnsaved: true })
         } else if (typeof rpcId === 'string' && rpcId.startsWith('im:')) {
@@ -2508,14 +2794,68 @@ export function install(rt) {
       return
     }
     const origin = originOf(session.id)
-    for (const item of rt.displayItems(session.id, [event])) {
-      if (item.kind !== 'bot' && item.kind !== 'view') continue
+    const liveInfo = rt.live?.get(session.id)?.info
+    // The audience filter is a QQ-only quota adaptation: bots messaging each
+    // other stay off the limited passive-reply budget. Other platforms keep
+    // their exact source-kind classification and rendering behavior.
+    const qqOrigin = origin?.conn?.platform === 'qq'
+    const silentBotTurn = qqOrigin
+      ? liveInfo?.kind === SOURCE_KIND && liveInfo.audience !== 'user'
+      : liveInfo?.kind === SOURCE_KIND
+    const displayItems = rt.displayItems(session.id, [event])
+    const outboundItems = qqOrigin ? [] : displayItems
+    if (qqOrigin) {
+      // QQ passive replies have a hard per-inbound-message quota. One assistant
+      // event can carry many progress text blocks; send consecutive blocks as one
+      // reply so the final answer is not pushed past that quota.
+      const botTriggered = silentBotTurn
+      let pendingText = ''
+      const flushText = () => {
+        if (pendingText !== '') outboundItems.push({ kind: 'bot', text: pendingText })
+        pendingText = ''
+      }
+      // One assistant event blocks are separate chunks of Markdown; coalescing
+      // must not let an unclosed code fence in the first block swallow the next
+      // block (image and file links in it are extracted before rendering). When
+      // the pending text ends inside a fence, close that fence at the join.
+      const unclosedFence = (markdown) => {
+        let open
+        for (const line of markdown.split('\n')) {
+          const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+          if (fence === null) continue
+          if (open === undefined) open = fence[1][0].repeat(fence[1].length)
+          else if (fence[1][0] === open[0] && fence[1].length >= open.length) open = undefined
+        }
+        return open
+      }
+      const appendText = (text) => {
+        if (pendingText === '') {
+          pendingText = text
+          return
+        }
+        const fence = unclosedFence(pendingText)
+        pendingText = fence === undefined
+          ? `${pendingText}\n\n${text}`
+          : `${pendingText}\n${fence}\n\n${text}`
+      }
+      for (const item of displayItems) {
+        if (item.kind === 'bot') {
+          if (!(botTriggered && isSilentTurnText(item.text))) appendText(item.text)
+        } else {
+          flushText()
+          outboundItems.push(item)
+        }
+      }
+      flushText()
+    }
+    for (const item of outboundItems) {
+      if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
-        warnWithheldOrigin(session.id)
+        warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
       const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
-      if (item.kind === 'bot' && rt.live?.get(session.id)?.info?.kind === SOURCE_KIND && isSilentTurnText(body)) continue
+      if (item.kind === 'bot' && silentBotTurn && isSilentTurnText(body)) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })
@@ -2526,7 +2866,7 @@ export function install(rt) {
     const roomSessionId = room.sessionId ?? room.id
     const origin = originOf(roomSessionId)
     if (origin === undefined) {
-      warnWithheldOrigin(roomSessionId)
+      warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
     sendReply(origin, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
@@ -2534,7 +2874,7 @@ export function install(rt) {
 
   rt.onApproval((kind, data) => {
     if (kind === 'open') {
-      if (data.botId === undefined) return
+      if (stopped || data.botId === undefined) return
       void trackOutbound((async () => {
         const origin = approvalOrigin(data)
         if (origin === undefined) return
@@ -2544,19 +2884,35 @@ export function install(rt) {
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
     }
-    if (kind !== 'settled') return
-    void (async () => {
+    if (kind !== 'settled' || stopped) return
+    void trackOutbound((async () => {
       for (const conn of Object.values(connections())) {
         await settleCard(conn.id, `a:${data.id}`, data.outcome === 'allowed-once' ? text('allow') : data.outcome === 'rejected' ? text('reject') : text('answered'))
         await settledEdits(conn)
       }
-    })().catch(() => {})
+    })().catch(() => {}))
   })
 
   rt.onSaved(() => {
-    void diffCards().then(settleGone).catch(() => {})
-    void sync().catch(() => {})
+    if (stopped) return
+    void trackOutbound(diffCards().then(settleGone).catch(() => {}))
+    void trackOutbound(sync().catch(() => {}))
   })
+
+  const drainOutboundBounded = async (ms = DISPOSE_DRAIN_MS) => {
+    const deadline = Date.now() + ms
+    while (outboundWork.size > 0) {
+      const left = deadline - Date.now()
+      if (left <= 0) break
+      let timer
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(resolve, left)
+        timer.unref?.()
+      })
+      await Promise.race([Promise.allSettled([...outboundWork]), timeout])
+      clearTimeout(timer)
+    }
+  }
 
   let interval
   ctx.effect(() => {
@@ -2569,9 +2925,26 @@ export function install(rt) {
       stopped = true
       clearInterval(interval)
       resumedOrigins.clear()
+      taintedCoordWorks.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
-        for (const held of runtimes.values()) if (held.timer !== undefined) clearTimeout(held.timer)
-        await Promise.all([...runtimes.keys()].map(writeRuntime)).catch(() => {})
+        await drainOutboundBounded()
+        runtimeWritesClosed = true
+        for (const held of runtimes.values()) {
+          if (held.timer !== undefined) {
+            clearTimeout(held.timer)
+            held.timer = undefined
+          }
+        }
+        if (rt.readOnly() === undefined) {
+          await Promise.allSettled([...runtimes.entries()].map(([id, held]) => queueRuntimeWrite(id, held, { force: true })))
+        }
+        for (;;) {
+          const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
+          const pending = [...snapshot.values()].filter(Boolean)
+          if (pending.length === 0) break
+          await Promise.allSettled(pending)
+          if ([...runtimes.values()].every(held => held.write === snapshot.get(held))) break
+        }
       })
     }
   }, 'ds-bot: im')
@@ -2582,5 +2955,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource })
+  Object.assign(rt, { imView, imStatusView, imViaView, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+    taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
+  })
 }

@@ -18,7 +18,8 @@ export async function loadClientBundle(contents) {
     plugins: [{
       name: 'harness-packages',
       setup(bundler) {
-        bundler.onResolve({ filter: /^@deepseek-ai\/(dsh-llm\/assistant-stream|dsh-util-values)$/ }, (args) => {
+        // esbuild does not use Node's harness hook when shared Desktop source imports peers.
+        bundler.onResolve({ filter: /^@deepseek-ai\/(dsh-llm\/assistant-stream|dsh-util-values|dsh-plugin-manager\/grammar)$/ }, (args) => {
           try { return { path: fileURLToPath(import.meta.resolve(args.path)) } } catch { return { path: args.path, external: true } }
         })
       },

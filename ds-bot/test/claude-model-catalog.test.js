@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -77,8 +78,13 @@ function setup(t, { mode = 'success', profile, timeoutMs = 3000, env = {} } = {}
     env: { ...env, ...(profile ? { CLAUDE_CONFIG_DIR: join(cwd, profile) } : {}) },
   }, { findExecutable: value => value, modelProbeTimeoutMs: timeoutMs })
   t.after(async () => {
+    // Windows taskkill finishes after close() returns; its live child still holds the fixture directory.
+    const closed = [...engine.sessions.values()].map(session => session.child)
+      .filter(child => child && child.exitCode === null && child.signalCode === null)
+      .map(child => once(child, 'close', { signal: AbortSignal.timeout(5_000) }))
     await engine.close()
-    rmSync(cwd, { recursive: true, force: true })
+    await Promise.all(closed)
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5 })
   })
   const events = () => readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   return { cwd, engine, events }

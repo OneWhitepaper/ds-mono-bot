@@ -249,7 +249,7 @@ test('shell replay refuses local absolute paths and non-workspace navigation bef
   const commands = [
     'cat "/"Users/example/source/report.txt', "cat '/'Users/example/source/report.txt",
     'cat /""Users/example/source/report.txt', 'cat "."./outside.txt', String.raw`cat C"":\source\report.txt`,
-    'cat /source/report.txt', 'cat "/Users/example/source/report.txt"', "cat '/home/example/source/report.txt'",
+    'cat /source/report.txt', 'cat "/Users/<user>/source/report.txt"', "cat '/home/user/source/report.txt'",
     'cat /var/folders/example/source/report.txt', 'cat /private/var/folders/example/source/report.txt',
     String.raw`cat "C:\source\report.txt"`, 'cat C:/source/report.txt', String.raw`cat "\\server\share\report.txt"`,
     'cd /source && npm test', 'cd / && npm test', 'cd .. && npm test', 'cd ../sibling && npm test', 'cd', 'cd -', 'cd "$HOME"',

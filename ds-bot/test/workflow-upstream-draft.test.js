@@ -26,7 +26,7 @@ describe("where each step ran", () => {
       tool("mcp__browser__browser_navigate", { url: "https://example.com/report" }),
       tool("Bash", { command: "cp report.csv archive/report.csv" }, { summary: "cp report.csv archive/report.csv" }),
       tool("mcp__agents__vm_exec", { command: "python3 make_report.py" }),
-      tool("mcp__computer__exec", { command: "mkdir -p /home/cua/out" }),
+      tool("mcp__computer__exec", { command: "mkdir -p /home/user/out" }),
       tool("mcp__computer__open_url", { url: "https://sheets.example.com/x" }),
       tool("mcp__localComputer__click", { x: 10, y: 20 })
     ];

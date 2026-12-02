@@ -198,13 +198,13 @@ test('rejects missing event sequences, stalled pages and page budget exhaustion'
 })
 
 test('sanitizes user text, nested arguments and results before returning draft input', async () => {
-  const events = [start(1), user(2, 'Use vault-secret-value'), call(3, 'write-1', 'custom_tool', { password: 'unregistered-password', nested: { authorization: 'Bearer hidden-token', value: 'vault-secret-value' } }), result(4, 'write-1', 'Authorization: Bearer output-token\nCookie: session=private\nvault-secret-value'), end(5)]
+  const events = [start(1), user(2, 'Use vault-secret-value'), call(3, 'write-1', 'custom_tool', { password: 'fixture-unregistered-password', nested: { authorization: 'Bearer hidden-token', value: 'vault-secret-value' } }), result(4, 'write-1', 'Authorization: Bearer output-token\nCookie: session=private\nvault-secret-value'), end(5)]
   const { rt } = runtime(events)
   const captured = await captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main'))
   const serialized = JSON.stringify(captured)
-  for (const secret of ['vault-secret-value', 'unregistered-password', 'hidden-token', 'output-token', 'session=private']) assert.equal(serialized.includes(secret), false)
+  for (const secret of ['vault-secret-value', 'fixture-unregistered-password', 'hidden-token', 'output-token', 'session=private']) assert.equal(serialized.includes(secret), false)
   assert.equal(captured.redacted, true)
-  assert.equal(events[2].data.arguments.includes('unregistered-password'), true, 'source events remain unchanged')
+  assert.equal(events[2].data.arguments.includes('fixture-unregistered-password'), true, 'source events remain unchanged')
 })
 
 test('rejects scope forgery, folder drift, ownership switches, private changes and cross-folder turns', async () => {
@@ -264,7 +264,7 @@ test('source-bound shell actions become neutral manual steps without storing the
     'cat "/"Users/example/source/report.txt > copy.txt', "cat '/'Users/example/source/report.txt > copy.txt",
     'cat /""Users/example/source/report.txt > copy.txt', 'cat "."./outside.txt > copy.txt',
     String.raw`cat C"":\source\report.txt > copy.txt`, 'cat /projects/current/report.txt',
-    'cat "/Users/example/source/report.txt"', String.raw`cat "C:\source\report.txt"`, 'cd .. && npm test',
+    'cat "/Users/<user>/source/report.txt"', String.raw`cat "C:\source\report.txt"`, 'cd .. && npm test',
   ]
   for (const command of commands) {
     const events = [start(1), user(2, 'Read the report'), call(3, 'shell', 'bash', { command }), result(4, 'shell'), end(5)]

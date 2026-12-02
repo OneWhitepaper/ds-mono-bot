@@ -345,7 +345,13 @@ test('a process identity reads the same whatever timezone the machine is in', (t
   const identity = (zone) => {
     if (zone === undefined) delete process.env.TZ
     else process.env.TZ = zone
-    return processStartDefault(process.platform, process.pid)
+    // A cold PowerShell can time out under CI load; only an unreadable probe gets another bounded attempt.
+    let start
+    for (let attempt = 0; attempt < 3; attempt++) {
+      start = processStartDefault(process.platform, process.pid)
+      if (start !== undefined) break
+    }
+    return start
   }
   t.after(() => {
     if (saved === undefined) delete process.env.TZ

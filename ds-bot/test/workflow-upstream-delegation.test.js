@@ -113,7 +113,7 @@ describe("values from the ask", () => {
   });
 });
 describe("a step's place and the run's own leftovers", () => {
-  const folder = "/Users/ana/omb/task-workspaces/ae3a6bd7-afb4-4ad1-909b-5a7b6d887ac9/a48d8ea2-161f-4ca1-a80c-0591f3082283";
+  const folder = "/home/user/omb/task-workspaces/ae3a6bd7-afb4-4ad1-909b-5a7b6d887ac9/a48d8ea2-161f-4ca1-a80c-0591f3082283";
   it("writes in the conversation it runs in, not the one it was saved from", () => {
     const draft = draftWorkflow([ask("make notes"), bash(`cd ${folder} && echo hi > notes.md`), bash(`cp ${folder}/notes.md ${folder}/copy.md`)]);
     expect(draft.workflow.steps.map((step) => step.kind === "shell" && step.run)).toEqual(["cd . && echo hi > notes.md", "cp ./notes.md ./copy.md"]);

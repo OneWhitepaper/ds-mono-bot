@@ -353,6 +353,21 @@ test('disconnecting an SSE client aborts the upstream request', async t => {
   await bounded(closed)
 })
 
+test('IPC bridge reports a reasoning conflict with a fixed safe explanation', async () => {
+  const replies = []
+  const bridge = createChatGPTBridge({ signIn: {
+    status: () => ({ state: 'connected' }),
+    listModels: async () => { throw Object.assign(new Error('synthetic-secret'), { code: 'reasoning-level-conflict', model: 'synthetic-secret' }) },
+  } })
+  bridge.handle({ type: 'ds-bot:chatgpt', id: 'conflict', method: 'chatgpt:models' }, reply => replies.push(reply))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(replies[0].error.code, 'reasoning-level-conflict')
+  assert.match(replies[0].error.message, /Max.*Ultra/)
+  assert.match(replies[0].error.message, /settings.*kept/i)
+  assert.equal(JSON.stringify(replies).includes('synthetic-secret'), false)
+  await bridge.close()
+})
+
 test('IPC bridge correlates requests, sanitizes failures and cancels an active sign-in', async () => {
   const replies = []
   let options

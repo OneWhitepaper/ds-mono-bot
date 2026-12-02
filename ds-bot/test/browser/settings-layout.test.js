@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { MODEL_CSS } from './src/client/model-menu.js'",
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -18,7 +18,7 @@ runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: () => ({ createContext: () => ({}) }),
 })
-const { SHELL_CSS, botOwnCss } = module.exports
+const { SHELL_CSS, botOwnCss, MODEL_CSS } = module.exports
 
 // Match SettingsDialog and DSH's boxless slot wrapper. The plugin styles are a
 // minimal size-contained / self-scrolling page, not a third-party plugin copy.
@@ -62,6 +62,105 @@ async function launchBrowser() {
     return chromium.launch({ channel: 'chrome', headless: true }).catch(() => { throw error })
   }
 }
+
+test('General model rows keep Reset and Follow team default visible and clickable at every dialog width', async (t) => {
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the settings model actions regression')
+      return
+    }
+    throw error
+  }
+  const modelName = 'DeepSeek-V4-Enterprise-Reasoning-2026-12-01-Long-Model-Name'
+  const providerName = 'Custom-Organization-Production-Model-Provider-With-A-Long-Name'
+  // Match GeneralPage's SetRow + ModelMenu markup and the shell/model sheet order.
+  const modelRow = (id, label, action) => `<div class="bt-set-row bt-set-model" id="${id}">
+    <div class="bt-set-copy"><span>${label}</span></div>
+    <div class="bt-set-control">
+      <button type="button" class="bt-model-trigger" data-wide aria-label="${label} picker">
+        <span class="bt-model-copy"><span class="bt-model-label">
+          <span class="bt-model-name">${modelName}</span><span class="bt-model-provider">${providerName}</span>
+        </span></span><svg class="bt-model-caret" width="12" height="12" aria-hidden="true"><path d="m3 4 3 3 3-3"/></svg>
+      </button>
+      <button type="button" class="bt-soft bt-soft-sm" data-action>${action}</button>
+    </div>
+  </div>`
+  const html = labels => `<!doctype html><html><head>
+    <style>${botOwnCss(SHELL_CSS)}</style><style>${botOwnCss(MODEL_CSS)}</style>
+    <style>*{animation:none!important;transition:none!important}body{margin:0}</style>
+  </head><body data-bt-effects="off">
+    <div class="bt-settings-layer"><div class="bt-settings">
+      <div class="bt-settings-rail"><nav class="bt-settings-nav">General</nav></div>
+      <main class="bt-settings-main">
+        <div class="bt-settings-head"><h2>General</h2></div>
+        <div class="bt-settings-scroll bt-settings-page" data-page="general">
+          <section class="bt-set-section"><h3>Basics</h3><div class="bt-set-card">${modelRow('default-model', labels.defaultModel, labels.reset)}</div></section>
+          <section class="bt-set-section"><h3>Approvals</h3><div class="bt-set-card">${modelRow('approval-model', labels.approvalModel, labels.follow)}</div></section>
+        </div>
+      </main>
+    </div></div>
+  </body></html>`
+  const locales = [
+    { locale: 'English', defaultModel: 'Default model', reset: 'Reset', approvalModel: 'Approval model', follow: 'Follow team default' },
+    { locale: 'Chinese', defaultModel: '默认模型', reset: '恢复默认', approvalModel: '审批模型', follow: '跟随团队默认模型' },
+  ]
+  const viewports = [{ width: 1440, height: 900 }, { width: 1000, height: 760 }, { width: 900, height: 760 }, { width: 820, height: 720 }, { width: 800, height: 620 }, { width: 769, height: 720 }, { width: 768, height: 720 }, { width: 700, height: 720 }, { width: 390, height: 844 }, { width: 320, height: 844 }]
+  const cases = locales.flatMap(labels => viewports.map(viewport => ({ labels, viewport })))
+  try {
+    for (const { labels, viewport } of cases) {
+      await t.test(`${labels.locale} at ${viewport.width}×${viewport.height}`, async () => {
+        const page = await browser.newPage({ viewport })
+        try {
+          await page.setContent(html(labels))
+          const report = await page.evaluate(() => {
+            const scroll = document.querySelector('.bt-settings-scroll')
+            const rows = [...document.querySelectorAll('.bt-set-model')].map(row => {
+              const card = row.closest('.bt-set-card')
+              const control = row.querySelector('.bt-set-control')
+              const cardBox = card.getBoundingClientRect()
+              const controls = [...control.querySelectorAll('button')].map(button => {
+                const box = button.getBoundingClientRect()
+                const style = getComputedStyle(button)
+                const contains = (x, y) => button.contains(document.elementFromPoint(x, y))
+                button.addEventListener('click', () => { button.dataset.clicks = String(Number(button.dataset.clicks ?? 0) + 1) })
+                return {
+                  label: button.getAttribute('aria-label') ?? button.textContent.trim(),
+                  width: box.width, height: box.height,
+                  insideCard: box.left >= cardBox.left - 1 && box.right <= cardBox.right + 1 && box.top >= cardBox.top - 1 && box.bottom <= cardBox.bottom + 1,
+                  visible: style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0,
+                  edgesClickable: [box.left + 4, box.left + box.width / 2, box.right - 4].every(x => contains(x, box.top + box.height / 2)),
+                }
+              })
+              return { id: row.id, cardOverflow: card.scrollWidth > card.clientWidth + 1, controlOverflow: control.scrollWidth > control.clientWidth + 1, controls }
+            })
+            return { scrollOverflow: scroll.scrollWidth > scroll.clientWidth + 1, documentOverflow: document.documentElement.scrollWidth > innerWidth, rows }
+          })
+          for (const row of report.rows) {
+            for (const button of row.controls) {
+              assert.equal(button.insideCard, true, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
+              assert.equal(button.visible, true, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
+              assert.equal(button.edgesClickable, true, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
+              assert.ok(button.width >= 28 && button.height >= 28, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
+            }
+            assert.equal(row.cardOverflow, false, `${viewport.width}px ${row.id}: ${JSON.stringify(row)}`)
+            assert.equal(row.controlOverflow, false, `${viewport.width}px ${row.id}: ${JSON.stringify(row)}`)
+          }
+          assert.equal(report.scrollOverflow, false, JSON.stringify(report))
+          assert.equal(report.documentOverflow, false, JSON.stringify(report))
+          for (const selector of ['#default-model .bt-model-trigger', '#default-model [data-action]', '#approval-model .bt-model-trigger', '#approval-model [data-action]']) {
+            const button = page.locator(selector)
+            const box = await button.boundingBox()
+            await button.click({ position: { x: box.width - 4, y: box.height / 2 } })
+            assert.equal(await button.getAttribute('data-clicks'), '1', `${viewport.width}px ${selector} must receive a right-edge click`)
+          }
+        } finally { await page.close() }
+      })
+    }
+  } finally { await browser.close() }
+})
 
 test('MoMo bot preference rows keep one divider each and empty items vanish (#1815)', async (t) => {
   let browser

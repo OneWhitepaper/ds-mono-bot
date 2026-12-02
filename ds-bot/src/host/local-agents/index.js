@@ -705,7 +705,10 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         return freshList({ forceSignIn: true, forceVersion: true })
       }
       case 'local-agent-models': {
-        const models = await localAgentModels(String(body.route ?? ''))
+        const route = String(body.route ?? '')
+        const models = registeredRoutes.has(route) && adapter.specOf(route)?.kind === 'claude'
+          ? await adapter.claudePickerModels(route)
+          : await localAgentModels(route)
         await rt.catalog?.({ fresh: true })
         return models
       }

@@ -7,12 +7,13 @@
 .dsb-classic-chat [data-bt-composer] .dsb-composer-input{order:1;flex:0 0 auto;width:100%;padding:0 4px;box-sizing:border-box}
 .dsb-classic-chat [data-bt-composer] .dsb-composer-input textarea{min-height:30px;padding:2px 0}
 .dsb-classic-footer{order:2;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;max-width:100%;padding-top:2px;box-sizing:border-box}
-.dsb-classic-footer-left{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 0;overflow:hidden}
+.dsb-classic-footer-left{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 auto;overflow:hidden}
 .dsb-classic-chat [data-bt-composer] .dsb-composer-tools{order:0;align-self:center;flex:none}
-.dsb-classic-chat [data-bt-composer] .dsb-composer-trailing{order:0;align-self:center;gap:6px;flex:none}
+.dsb-classic-chat [data-bt-composer] .dsb-composer-trailing{order:0;align-self:center;gap:6px;min-width:0;flex:0 1 auto}
 .dsb-classic-chat [data-bt-composer] .bt-mic{width:32px;height:32px;border-radius:50%}
 
 /* Classic composer toolbar controls: model + thinking, permission preset, active plan mode chip. */
+.dsb-classic-model{display:flex;min-width:0;max-width:240px;flex:0 1 auto}
 .dsb-classic-controls{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;flex:1 1 0;padding:2px 0}
 .dsb-classic-controls .bt-model-trigger-compact,.dsb-ctl-btn{display:inline-flex;align-items:center;gap:5px;height:30px;max-width:100%;min-width:0;padding:0 8px 0 9px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12.5px;line-height:18px;font-weight:500;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
 .dsb-classic-controls .bt-model-trigger-compact:hover:not(:disabled),.dsb-ctl-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
@@ -23,7 +24,7 @@
 .dsb-classic-controls .bt-model-trigger-compact .bt-model-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;line-height:18px;font-weight:500;color:inherit}
 .dsb-classic-controls .bt-model-compact-effort{flex:none;padding:1px 6px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:15px;font-weight:500;white-space:nowrap}
 .dsb-classic-controls .bt-model-trigger-compact:hover .bt-model-compact-effort{color:var(--bt-ink-2)}
-.dsb-classic-controls .bt-model-caret{flex:none;opacity:.65}
+.dsb-classic-model .bt-model-caret{flex:none;opacity:.65}
 .dsb-ctl-ico{flex:none;display:inline-flex;align-items:center;justify-content:center;color:currentColor}
 .dsb-ctl-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsb-perm-btn{flex:0 1 auto;max-width:160px}
@@ -175,6 +176,7 @@
   .dsb-classic-controls{row-gap:4px;column-gap:2px}
   .dsb-classic-chat [data-bt-composer] .dsb-composer-tools{order:0;margin-top:0;align-self:flex-end}
   .dsb-classic-chat [data-bt-composer] .dsb-composer-trailing{order:0;margin-top:0;margin-left:0;align-self:flex-end}
+  .dsb-classic-model{max-width:154px}
   .dsb-classic-controls .bt-model-trigger-compact{max-width:154px;padding:0 6px 0 7px}
   .dsb-classic-controls .bt-model-compact-effort{display:none}
   .dsb-perm-btn{max-width:118px;padding:0 6px 0 7px}

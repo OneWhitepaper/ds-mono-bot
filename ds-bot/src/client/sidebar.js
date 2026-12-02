@@ -589,9 +589,9 @@ function useListGlide(listRef, layout, key) {
 // over, the drawer floats above it. Its right edge drags the open width, and
 // down to the rail.
 function LeftColumn({ columnRef, mode, width, onGrip, leaving, children }) {
-  return createPortal(h('div', { ref: columnRef, className: 'bt-leftcol', 'data-left': mode, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, style: { width: `${width}px` } },
+  return h('div', { ref: columnRef, className: 'bt-leftcol', 'data-left': mode, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, style: { width: `${width}px` } },
     children,
-    h('div', { className: 'bt-leftcol-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize sidebar'), title: t('Resize sidebar'), onPointerDown: onGrip })), document.body)
+    h('div', { className: 'bt-leftcol-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize sidebar'), title: t('Resize sidebar'), onPointerDown: onGrip }))
 }
 
 // The top-left switch hides the whole column and brings it back. Under a
@@ -603,9 +603,9 @@ function TitleToggle({ hidden, mode, onToggle }) {
   const titlebar = document.documentElement.hasAttribute('data-windows-titlebar')
   if (!titlebar && !hidden) return null
   const label = t(hidden ? 'Expand sidebar' : 'Collapse sidebar')
-  return createPortal(h('button', {
+  return h('button', {
     type: 'button', className: titlebar ? 'bt-title-toggle' : 'bt-round bt-title-toggle', 'data-left': mode, 'aria-label': label, title: label, onClick: onToggle,
-  }, h(SidebarIcon)), document.body)
+  }, h(SidebarIcon))
 }
 
 // The Bot-API-down hint cannot send the user to Settings → Feedback: its
@@ -1166,7 +1166,6 @@ export function TeamSidebar(props) {
         h('span', { className: 'bt-brand' }, artwork ? h(BrandMark) : null, h(BrandName)),
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
-        h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PencilIcon)),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)))
     : h('div', { className: 'bt-rail-top' },
@@ -1186,6 +1185,7 @@ export function TeamSidebar(props) {
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
+    wideContent ? h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
@@ -1216,9 +1216,12 @@ export function TeamSidebar(props) {
       }))),
     foot)
   const hideTitleToggle = props.hideTitleToggle === true
-  return h(Fragment, null,
-    hideTitleToggle ? null : h(TitleToggle, { hidden: mode === 'hidden', mode, onToggle }),
-    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
+  // Chromium collects native drag regions in DOM order. Keep the no-drag toggle
+  // after the column in one portal, including when an expanded column remounts.
+  const sidebar = h(Fragment, null,
+    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content),
+    hideTitleToggle ? null : h(TitleToggle, { hidden: mode === 'hidden', mode, onToggle }))
+  return typeof document === 'undefined' ? sidebar : createPortal(sidebar, document.body)
 }
 
 // The update button at the sidebar's top right: a cloud while a newer MoMo bot —

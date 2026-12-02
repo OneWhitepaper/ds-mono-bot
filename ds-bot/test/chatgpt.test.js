@@ -166,6 +166,20 @@ test('main-process status pushes are accepted and listeners are disposed', async
   assert.deepEqual(f.rt.chatgptStatus, { state: 'signing-in' })
 })
 
+test('IPC reasoning conflicts keep their safe explanation without exposing remote diagnostics', async () => {
+  const ipc = new EventEmitter()
+  ipc.send = message => ipc.emit('message', { type: 'ds-bot:chatgpt-response', id: message.id,
+    error: { state: 'connected', code: 'reasoning-level-conflict', message: 'synthetic-secret', model: 'synthetic-secret' } })
+  await assert.rejects(appChatGPTRequest('chatgpt:models', {}, ipc), error => {
+    assert.equal(error.code, 'bot/refused')
+    assert.match(error.message, /Max.*Ultra/)
+    assert.match(error.message, /settings.*kept/i)
+    assert.equal(error.message.includes('synthetic-secret'), false)
+    return true
+  })
+  assert.equal(ipc.listenerCount('message'), 0)
+})
+
 test('IPC requests correlate replies and use fixed errors rather than remote diagnostics', async () => {
   const ipc = new EventEmitter()
   ipc.send = (message, callback) => {
@@ -280,7 +294,7 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   // Refresh with supported reasoning efforts from ChatGPT sign-in:
   // - gpt-5.5 defaults to medium (so off is omitted and Default keeps upstream default)
   // - gpt-5.4 defaults to none (so off: 'none' is offered)
-  // - gpt-6.2-sol supports low..max
+  // - gpt-6.2-sol supports low..max; gpt-6.1-sol explicitly maps Max to Ultra
   // - gpt-4o is non-reasoning
   servedModels = [
     {
@@ -295,10 +309,11 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
       id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 272000, inputModalities: ['text', 'image'],
       reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     },
+    { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', reasoningEfforts: { high: 'high', max: 'ultra' } },
     { id: 'gpt-4o', name: 'GPT-4o', reasoningEfforts: false },
   ]
   const refreshed = await rt.chatgptModels()
-  assert.equal(refreshed.length, 4)
+  assert.equal(refreshed.length, 5)
   assert.equal(routes['openai-chatgpt'].models[0].inputModalities, undefined)
   assert.deepEqual(routes['openai-chatgpt'].models[0].input, ['text', 'image'])
 
@@ -310,6 +325,7 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   assert.equal(await rt.resolveEffort('openai-chatgpt/gpt-5.4', 'xhigh'), 'xhigh')
   assert.equal(await rt.desiredEffort({ effort: 'max' }, 'openai-chatgpt/gpt-6.2-sol'), 'max')
   assert.equal(await rt.desiredEffort({ effort: 'off' }, 'openai-chatgpt/gpt-5.5'), undefined)
+  assert.deepEqual((await rt.reasoningOf('openai-chatgpt/gpt-6.1-sol')).efforts, [{ id: 'high', name: 'High' }, { id: 'max', name: 'Ultra' }])
   const catalog = await rt.catalog({ fresh: true })
   const used = catalog.find(entry => entry.ref === 'openai-chatgpt/gpt-5.5')
   assert.deepEqual(used.reasoning.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh'])
@@ -351,6 +367,10 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   // Explicit 'xhigh' sends reasoning.effort + reasoning.encrypted_content through the relay.
   await runTurn('gpt-6.2-sol', 'xhigh')
   assert.deepEqual(requests.at(-1).body.reasoning, { effort: 'xhigh', summary: 'auto' })
+  assert.deepEqual(requests.at(-1).body.include, ['reasoning.encrypted_content'])
+
+  await runTurn('gpt-6.1-sol', await rt.resolveEffort('openai-chatgpt/gpt-6.1-sol', 'Ultra'))
+  assert.deepEqual(requests.at(-1).body.reasoning, { effort: 'ultra', summary: 'auto' })
   assert.deepEqual(requests.at(-1).body.include, ['reasoning.encrypted_content'])
 
   // Model with default_reasoning_level === 'none' sends effort='none' for explicit 'off'

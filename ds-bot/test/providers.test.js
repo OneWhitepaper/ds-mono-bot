@@ -380,6 +380,59 @@ test('saving refuses an empty list on a declared route, a field the route does n
   await assert.rejects(rt.saveProvider({ provider: 'relay', revision: detail.revision, patch: { models: [{ id: 'a' }] } }), /changed in another window/)
 })
 
+test('catalog and declared pi-ai models expose schema thinking levels without flattening their model layers', async (t) => {
+  const inherited = [{ id: 'claude-a', contextWindow: 200000, reasoningEfforts: { low: 'low', high: 'high' } }]
+  const replacement = [{ id: 'custom-model', name: 'Custom', maxTokens: 16000, input: ['text', 'image'], reasoningEfforts: false }]
+  const overrides = { 'claude-a': { contextWindow: 300000, reasoningEfforts: { low: 'light', high: 'deep' } } }
+  const cases = [
+    {
+      name: 'catalog replacement', provider: 'anthropic',
+      user: { providers: { anthropic: { models: replacement } } },
+      base: { providers: { anthropic: { models: inherited } } },
+      declared: false, writable: true, levelsOnly: false,
+      models: { user: replacement, inherited, overrides: null },
+    },
+    {
+      name: 'read-only catalog overrides', provider: 'anthropic',
+      user: { providers: { anthropic: { modelOverrides: overrides } } },
+      readOnly: true, declared: false, writable: false, levelsOnly: false,
+      models: { user: null, inherited: [], overrides },
+    },
+    {
+      name: 'declared Gemini', provider: 'gemini-gw',
+      user: { providers: { 'gemini-gw': { api: 'google-generative-ai', baseURL: 'https://gemini.example/v1beta', models: [{ id: 'custom-gemini' }] } } },
+      declared: true, writable: true, levelsOnly: true,
+      models: { user: [{ id: 'custom-gemini' }], inherited: [], overrides: null },
+    },
+  ]
+  for (const fixture of cases) await t.test(fixture.name, async () => {
+    const { rt, writes } = dsh({ user: fixture.user, base: fixture.base })
+    const settings = rt.ctx.get('settings')
+    if (fixture.readOnly) settings.writable = false
+    const describe = settings.describe
+    settings.describe = () => describe().map(section => (section.ns === 'llm-pi-ai' ? { ...section, schema: PiAiConfig.toJSON() } : section))
+    const detail = await rt.providerDetail(fixture.provider)
+    assert.deepEqual(detail.models.reasoningLevels, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+    assert.equal(detail.declared, fixture.declared)
+    assert.equal(detail.writable, fixture.writable)
+    assert.equal(detail.models.levelsOnly, fixture.levelsOnly)
+    assert.ok(detail.fields.includes('models'))
+    assert.equal(detail.fields.includes('modelOverrides'), !fixture.declared)
+    for (const field of ['user', 'inherited', 'overrides']) assert.deepEqual(detail.models[field], fixture.models[field])
+    assert.deepEqual(writes, [])
+  })
+})
+
+test('non-pi-ai providers do not advertise configurable thinking levels', async () => {
+  const { rt } = dsh()
+  for (const provider of ['deepseek-official', 'deepseek-account']) {
+    const detail = await rt.providerDetail(provider)
+    assert.deepEqual(detail.models.reasoningLevels, [])
+    assert.equal(detail.fields.includes('modelOverrides'), false)
+  }
+  assert.equal((await rt.providerDetail('deepseek-account')).writable, false)
+})
+
 test('a discovery failure leaves the saved list untouched', async () => {
   const user = { providers: { relay: { api: 'openai-completions', baseURL: 'https://relay.example/v1', models: [{ id: 'a' }] } } }
   const { rt, writes } = dsh({ user })
@@ -547,7 +600,7 @@ test('a catalog provider is added with the endpoint and models set on its page',
   await assert.rejects(rt.addProvider({ provider: 'anthropic', config: { api: 'openai-completions' } }), /cannot set api/)
 })
 
-test('saving normalizes incoming reasoningEfforts and never resurrects stale efforts on invalid or off-only input', async () => {
+test('saving preserves Ultra through the supported Max key and never resurrects stale efforts on invalid or off-only input', async () => {
   const user = { providers: { relay: { api: 'openai-responses', baseURL: 'https://relay.example/v1', models: [
     { id: 'r1', reasoningEfforts: { low: 'low', high: 'high' } },
     { id: 'r3', reasoningEfforts: { low: 'low', high: 'high' } },
@@ -566,8 +619,124 @@ test('saving normalizes incoming reasoningEfforts and never resurrects stale eff
   })
   const models = writes.at(-1)[1][0].value
   assert.equal(models[0].reasoningEfforts, false)
-  assert.deepEqual(models[1].reasoningEfforts, { off: 'none', low: 'low', high: 'high' })
+  assert.deepEqual(models[1].reasoningEfforts, { off: 'none', low: 'low', high: 'high', max: 'ultra' })
   assert.equal(models[2].reasoningEfforts, undefined)
   assert.equal(models[3].reasoningEfforts, undefined)
   assert.doesNotThrow(() => PiAiConfig({ providers: { relay: { api: 'openai-responses', baseURL: 'https://relay.example/v1', models } } }))
+})
+
+test('custom provider imports preserve raw and canonical Ultra wire values through the real DSH schema', async (t) => {
+  for (const reasoningEfforts of [{ high: 'high', ultra: 'ultra' }, { high: 'high', max: 'ultra' }, { high: 'high', max: 'ultra', ultra: 'ultra' }]) {
+    await t.test(JSON.stringify(reasoningEfforts), async () => {
+      const { rt, writes } = dsh()
+      await rt.addProvider({
+        custom: true, provider: 'relay', api: 'openai-responses', baseURL: 'https://relay.example/v1',
+        models: [{ id: 'reasoner', name: 'Reasoner', contextWindow: 256000, reasoningEfforts }],
+      })
+      const profile = writes[0][1][0].value
+      assert.deepEqual(profile.models, [{ id: 'reasoner', name: 'Reasoner', contextWindow: 256000, reasoningEfforts: { high: 'high', max: 'ultra' } }])
+      const validated = PiAiConfig({ providers: { relay: profile } }).providers.get().relay
+      assert.deepEqual(validated.models[0].reasoningEfforts, { high: 'high', max: 'ultra' })
+    })
+  }
+})
+
+test('provider model refresh keeps both imported Ultra and an explicit Max to Ultra mapping', async (t) => {
+  for (const reasoningEfforts of [{ high: 'high', ultra: 'ultra' }, { high: 'high', max: 'ultra' }]) {
+    await t.test(JSON.stringify(reasoningEfforts), async () => {
+      const user = { providers: { relay: {
+        api: 'openai-responses', baseURL: 'https://relay.example/v1',
+        models: [{ id: 'reasoner', contextWindow: 256000, compat: { supportsParallelToolCalls: false } }],
+      } } }
+      const { rt, writes } = dsh({ user })
+      await rt.providerDetail('relay')
+      writes.length = 0
+      await rt.saveProviderModels({ provider: 'relay', models: [{ id: 'reasoner', reasoningEfforts }] })
+      const [model] = writes.at(-1)[1][0].value
+      assert.deepEqual(model, {
+        id: 'reasoner', contextWindow: 256000, compat: { supportsParallelToolCalls: false },
+        reasoningEfforts: { high: 'high', max: 'ultra' },
+      })
+      assert.doesNotThrow(() => PiAiConfig({ providers: { relay: { ...user.providers.relay, models: [model] } } }))
+    })
+  }
+})
+
+test('distinct Max and Ultra wire values are refused before provider import or either save writes settings', async (t) => {
+  const model = { id: 'reasoner', reasoningEfforts: { high: 'high', max: 'max', ultra: 'ultra' } }
+  const rejectsCollision = error => error?.code === 'bot/invalid' && /max.*ultra|ultra.*max/i.test(error.message)
+  await t.test('new provider import', async () => {
+    const { rt, writes } = dsh()
+    await assert.rejects(rt.addProvider({ custom: true, provider: 'relay', api: 'openai-responses', baseURL: 'https://relay.example/v1', models: [model] }), rejectsCollision)
+    assert.deepEqual(writes, [])
+  })
+  for (const method of ['saveProvider', 'saveProviderModels']) await t.test(method, async () => {
+    const user = { providers: { relay: { api: 'openai-responses', baseURL: 'https://relay.example/v1', models: [{ id: 'reasoner', reasoningEfforts: { high: 'high' } }] } } }
+    const { rt, writes } = dsh({ user })
+    const detail = await rt.providerDetail('relay')
+    writes.length = 0
+    const body = { provider: 'relay', revision: detail.revision, ...(method === 'saveProvider' ? { patch: { models: [model] } } : { models: [model] }) }
+    await assert.rejects(rt[method](body), rejectsCollision)
+    assert.deepEqual(writes, [])
+    assert.deepEqual((await rt.providerDetail('relay')).models.user, user.providers.relay.models)
+  })
+})
+
+test('official OpenAI reasoning metadata keeps Ultra during ChatGPT model discovery without admitting arbitrary levels', async (t) => {
+  const cases = [
+    { name: 'raw Ultra and unsupported custom level', levels: ['high', 'ultra', 'research'] },
+    { name: 'canonical Max with an Ultra wire mapping', levels: ['high', 'max'], openai: { models: [{ id: 'future-reasoner', reasoningEfforts: { high: 'high', max: 'ultra' } }] } },
+    { name: 'independent Max and Ultra', levels: ['high', 'max', 'ultra'], invalid: true },
+  ]
+  for (const method of ['saveProvider', 'saveProviderModels']) for (const fixture of cases) await t.test(`${method}: ${fixture.name}`, async () => {
+    const user = { providers: { openai: fixture.openai ?? {}, 'openai-chatgpt': { api: 'openai-responses', baseURL: 'https://chatgpt.example/v1', models: [{ id: 'old' }] } } }
+    const { rt, writes } = dsh({ user, catalog: { openai: ['future-reasoner'] } })
+    const reads = []
+    rt.ctx.llm.resolveModelInfo = async (provider, model) => {
+      reads.push([provider, model])
+      return { reasoning: { efforts: fixture.levels.map(id => ({ id, name: id })) } }
+    }
+    const detail = await rt.providerDetail('openai-chatgpt')
+    writes.length = 0
+    const models = [{ id: 'future-reasoner' }]
+    const save = () => rt[method]({ provider: 'openai-chatgpt', revision: detail.revision, ...(method === 'saveProvider' ? { patch: { models } } : { models }) })
+    if (fixture.invalid) {
+      await assert.rejects(save(), error => error?.code === 'bot/invalid' && /max.*ultra|ultra.*max/i.test(error.message))
+      assert.deepEqual(writes, [])
+      return
+    }
+    await save()
+    assert.deepEqual(reads, [['openai', 'future-reasoner']])
+    assert.deepEqual(writes.at(-1)[1][0].value[0].reasoningEfforts, { high: 'high', max: 'ultra' })
+    assert.doesNotThrow(() => PiAiConfig({ providers: { 'openai-chatgpt': { ...user.providers['openai-chatgpt'], models: writes.at(-1)[1][0].value } } }))
+  })
+})
+
+test('thinking levels explicitly supplied by a future DSH schema retain independent Max, Ultra and custom wire values', async (t) => {
+  const real = PiAiConfig.toJSON()
+  const refs = structuredClone(real.refs)
+  const keys = Object.values(refs).find(node => node?.type === 'union' && node.list?.some(id => refs[String(id)]?.value === 'xhigh'))
+  assert.ok(keys, 'the real DSH schema publishes the thinking-level key union')
+  for (const level of ['ultra', 'research']) {
+    refs[`future-${level}`] = { type: 'const', meta: {}, value: level }
+    keys.list.push(`future-${level}`)
+  }
+  const schema = { uid: real.uid, refs }
+  const model = { id: 'reasoner', reasoningEfforts: { high: 'high', max: 'max', ultra: 'ultra', research: 'research-deep' } }
+  for (const method of ['addProvider', 'saveProvider', 'saveProviderModels']) await t.test(method, async () => {
+    const user = method === 'addProvider' ? {} : { providers: { relay: { api: 'openai-responses', baseURL: 'https://relay.example/v1', models: [{ id: 'reasoner' }] } } }
+    const { rt, writes } = dsh({ user })
+    const settings = rt.ctx.get('settings')
+    const describe = settings.describe
+    settings.describe = () => describe().map(section => section.ns === 'llm-pi-ai' ? { ...section, schema } : section)
+    if (method === 'addProvider') {
+      await rt.addProvider({ custom: true, provider: 'relay', api: 'openai-responses', baseURL: 'https://relay.example/v1', models: [model] })
+      assert.deepEqual(writes.at(-1)[1][0].value.models[0].reasoningEfforts, model.reasoningEfforts)
+    } else {
+      const detail = await rt.providerDetail('relay')
+      writes.length = 0
+      await rt[method]({ provider: 'relay', revision: detail.revision, ...(method === 'saveProvider' ? { patch: { models: [model] } } : { models: [model] }) })
+      assert.deepEqual(writes.at(-1)[1][0].value[0].reasoningEfforts, model.reasoningEfforts)
+    }
+  })
 })

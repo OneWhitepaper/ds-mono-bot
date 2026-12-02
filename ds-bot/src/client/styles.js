@@ -960,8 +960,10 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-set-row:has(>.bt-set-control>.bt-switch:only-child)>.bt-set-control{flex:none}
 .bt-set-row:where(:not(.bt-bs-stack))>.bt-set-control:where(:has(>.bt-seg)){max-width:72%}
 .bt-set-places .bt-set-control{flex:0 1 auto;max-width:50%;min-width:0}
-/* Shrinkable, so a long model name gets its ellipsis instead of pushing Reset out of the card. */
-.bt-set-model .bt-set-control{flex:0 1 auto;min-width:0;max-width:65%}
+/* Model names shrink before actions; narrow rows wrap instead of clipping a reset button. */
+.bt-set-model .bt-set-control{flex:0 1 auto;min-width:0;max-width:65%;flex-wrap:wrap}
+.bt-set-model .bt-set-control>.bt-model-trigger[data-wide]{flex:1 1 160px;min-width:0}
+.bt-set-model .bt-set-control>.bt-soft{max-width:100%;height:auto;min-height:28px;padding:4px 12px;white-space:normal;overflow-wrap:anywhere}
 .bt-set-number{width:112px}
 .bt-set-places .bt-set-hint{overflow-wrap:anywhere}
 .bt-set-network .bt-set-proxy-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}

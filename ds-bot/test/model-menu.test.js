@@ -32,12 +32,33 @@ const sandbox = {
   },
 }
 runInNewContext(bundle.outputFiles[0].text, sandbox)
-const { groupModels, ModelChoiceDock, ModelKeyCard, effortStops, EffortBar, stepMenuFocus, ModelRows, ModelGroupList, groupOpen, toggledGroup, manualFor } = module.exports
+const { groupModels, filterModelGroups, FlatModelRows, ModelChoiceDock, ModelKeyCard, effortStops, EffortBar, stepMenuFocus, ModelRows, ModelGroupList, groupOpen, toggledGroup, manualFor } = module.exports
 
 function nodes(tree, match) {
   if (!tree || typeof tree !== 'object') return []
   return [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
 }
+
+test('Claude model rows distinguish aliases with the same label and show resolved versions', () => {
+  const route = 'local-claude-code@work'
+  const entries = [
+    { id: 'default', name: 'CLI default', resolvedModel: 'claude-opus-5-5' },
+    ...['opus', 'sonnet', 'haiku'].map(id => ({ id, name: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5' })),
+    { id: 'fable', name: 'Fable', resolvedModel: 'claude-fable-5-2' },
+  ].map(model => ({ ...model, ref: `${route}/${model.id}`, provider: route, providerName: 'Claude Code' }))
+  const picked = []
+  const grouped = { children: ModelGroupList({ groups: groupModels(entries), current: entries[1].ref, currentId: route, manual: {}, onPick: ref => picked.push(ref), onToggle() {} }) }
+  const flat = { children: FlatModelRows({ models: entries, current: entries[1].ref, onPick: ref => picked.push(ref) }) }
+  for (const tree of [grouped, flat]) {
+    const rows = nodes(tree, node => node.props?.role === 'menuitemradio')
+    const details = rows.map(row => nodes(row, node => node.props.className === 'bt-model-flat-provider')[0]?.children.join(''))
+    assert.deepEqual(details, ['claude-opus-5-5', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2'])
+    rows[2].props.onClick()
+    assert.equal(nodes(rows[0], node => node.props.className === 'bt-menu-label')[0].children[0], 'CLI default')
+  }
+  assert.deepEqual(picked, [`${route}/sonnet`, `${route}/sonnet`])
+  assert.deepEqual(Array.from(filterModelGroups(entries, 'claude-fable-5-2').flatMap(([, list]) => list.map(model => model.id))), ['fable'])
+})
 
 // `harness`: the window has Settings and DSH's onboarding editors to send the user to.
 function dock(models, { model, ready = true, harness = true } = {}) {
@@ -157,7 +178,67 @@ test('a reversed level list keeps the right level under the slider thumb', () =>
   const slider = nodes(bar, node => node.props.role === 'slider')[0]
   assert.equal(slider.props['aria-valuenow'], 3)
   assert.equal(slider.props['aria-valuemax'], 4)
-  assert.equal(slider.props['aria-valuetext'], 'high')
+  assert.equal(slider.props['aria-valuetext'], 'High')
+})
+
+test('standard thinking level names use interface labels while provider-specific labels stay intact', () => {
+  const stops = effortStops({
+    efforts: [{ id: 'high', name: 'Deep analysis' }, { id: 'xhigh', name: 'Xhigh' }], defaultEffort: 'high',
+  })
+  assert.deepEqual(Array.from(stops, stop => stop.label), ['Deep analysis', 'Extra high'])
+})
+
+test('raw Ultra is a standard stop after Max and retains the raw effort id when picked', () => {
+  const reasoning = {
+    efforts: [
+      { id: 'research', name: 'Research' },
+      { id: 'ultra', name: 'Ultra' },
+      { id: 'max', name: 'Max' },
+      { id: 'high', name: 'High' },
+    ],
+    defaultEffort: 'high',
+  }
+  assert.deepEqual(Array.from(effortStops(reasoning), stop => [stop.effort, stop.label]), [
+    ['high', 'High'], ['max', 'Max'], ['ultra', 'Ultra'], ['research', 'Research'],
+  ])
+  const picked = []
+  const bar = EffortBar({ reasoning, current: 'max', onPick: effort => picked.push(effort) })
+  const slider = nodes(bar, node => node.props.role === 'slider')[0]
+  slider.props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(picked, ['ultra'])
+  const ultra = EffortBar({ reasoning, current: 'ultra', onPick: () => {} })
+  assert.equal(nodes(ultra, node => node.props.role === 'slider')[0].props['aria-valuetext'], 'Ultra')
+})
+
+test('a canonical Max effort named Ultra keeps its display label without inventing a raw Ultra stop', () => {
+  const reasoning = {
+    efforts: [{ id: 'max', name: 'Ultra' }, { id: 'high', name: 'High' }], defaultEffort: 'high',
+  }
+  assert.deepEqual(Array.from(effortStops(reasoning), stop => [stop.effort, stop.label]), [
+    ['high', 'High'], ['max', 'Ultra'],
+  ])
+  const picked = []
+  const bar = EffortBar({ reasoning, current: 'high', onPick: effort => picked.push(effort) })
+  nodes(bar, node => node.props.role === 'slider')[0].props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(picked, ['max'], 'the UI must save the canonical id rather than its Ultra label')
+})
+
+test('provider effort ids matching Object prototype names stay ordinary labels and do not crash the slider', () => {
+  const reasoning = {
+    efforts: [{ id: 'constructor', name: 'constructor' }, { id: 'toString', name: 'toString' }],
+    defaultEffort: 'constructor',
+  }
+  let stops
+  assert.doesNotThrow(() => { stops = effortStops(reasoning) })
+  assert.deepEqual(Array.from(stops, stop => [stop.effort, stop.label]), [
+    ['constructor', 'constructor'], ['toString', 'toString'],
+  ])
+  const picked = []
+  const bar = EffortBar({ reasoning, current: 'constructor', onPick: effort => picked.push(effort) })
+  const slider = nodes(bar, node => node.props.role === 'slider')[0]
+  assert.equal(slider.props['aria-valuetext'], 'constructor')
+  slider.props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(picked, ['toString'])
 })
 
 test('nothing in the open model menu raises a native hover tooltip', () => {

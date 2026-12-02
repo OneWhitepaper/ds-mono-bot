@@ -28,6 +28,7 @@ const stubs = {
   'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
   'model-menu.js': `
     import { createElement as h, useState } from 'react'
+    export const useAgentModels = () => [false, async () => [], null]
     export const ModelChoiceDock = () => null
     export const ModelKeyCard = () => null
     export const ModelMenu = (props) => {
@@ -75,7 +76,7 @@ const stubs = {
 
 const entryCode = `
   export { Chat, clearFailedSends, pruneFailedSends } from './ui/src/chat.js'
-  export { ClassicControls, ClassicPermissionMenu, ClassicPlanChip, classicPresetLabel } from './ui/src/classic-controls.js'
+  export { ClassicControls, ClassicModelControl, ClassicPermissionMenu, ClassicPlanChip, classicPresetLabel } from './ui/src/classic-controls.js'
   export { ClassicQuestionDock, ClassicPlanReviewDock, parseRecommendedLabel, extractPlanHeading, stripPlanHeading } from './ui/src/classic-questions.js'
   export { ClassicPlanCard, planStatusOf, registerClassicPlanView } from './ui/src/classic-plan-view.js'
   export { DesktopQueueDock, queueRowText } from './ui/src/queue-dock.js'
@@ -285,6 +286,10 @@ function textOf(node) {
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const plain = value => JSON.parse(JSON.stringify(value))
+const sessionReasoning = {
+  efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+  defaultEffort: 'medium',
+}
 
 function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = false, actions = {} } = {}) {
   const fullRoster = {
@@ -315,7 +320,7 @@ function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = fals
     send: async () => {},
     sessionControls: async () => ({
       sessionId: 'classic-1',
-      model: { ref: 'deepseek/deepseek-reasoner', effort: 'medium', reasoning: { effort: ['low', 'medium', 'high'] } },
+      model: { ref: 'deepseek/deepseek-reasoner', effort: 'medium', reasoning: sessionReasoning },
       permission: {
         current: 'workspace-write',
         defaultPreset: 'workspace-write',
@@ -393,6 +398,129 @@ function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = fals
   }
 }
 
+test('Classic model controls recover session thinking levels from an empty catalog and update the selected effort', async () => {
+  const ref = 'custom-gpt/gpt-6.1-sol'
+  const other = { ref: 'other/chat', reasoning: { efforts: [] } }
+  const roster = { models: [{ ref, reasoning: { efforts: [] } }, other] }
+  let controls = { model: { ref, effort: null, reasoning: sessionReasoning } }
+  const calls = []
+  const updates = []
+  const errors = []
+  const actions = {
+    selectSessionModel: async (sessionId, pickedRef, effort) => {
+      calls.push({ sessionId, ref: pickedRef, effort })
+      return { ...controls, model: { ...controls.model, effort } }
+    },
+    reportError: (error, context) => errors.push([error.message, context]),
+  }
+  const props = {
+    sessionId: 'classic-1', controls, roster, actions,
+    onUpdated: (next) => { controls = next; updates.push(next) },
+  }
+  const view = mount(mod.ClassicModelControl, props)
+  const render = () => {
+    view.render({ ...props, controls })
+    return sandbox.__lastModelMenuProps
+  }
+  try {
+    let picker = render()
+    assert.deepEqual(plain(picker.roster.models[0].reasoning), sessionReasoning)
+    assert.equal(picker.roster.models[1], other, 'other model metadata stays intact')
+    assert.deepEqual(roster.models[0].reasoning, { efforts: [] }, 'the catalog snapshot stays immutable')
+    assert.equal(picker.bot.effort, undefined)
+
+    assert.equal(await picker.onPickEffort('high'), true)
+    picker = render()
+    assert.equal(picker.bot.effort, 'high', 'the menu adopts the confirmed session effort')
+    assert.equal(controls.model.effort, 'high')
+    assert.equal(updates.length, 1)
+
+    assert.equal(await picker.onPickEffort(undefined), true)
+    picker = render()
+    assert.equal(picker.bot.effort, undefined, 'Default clears the explicit session effort')
+    assert.equal(controls.model.effort, null)
+    assert.equal(updates.length, 2)
+    assert.deepEqual(plain(calls), [
+      { sessionId: 'classic-1', ref, effort: 'high' },
+      { sessionId: 'classic-1', ref, effort: null },
+    ])
+
+    actions.selectSessionModel = async () => { throw new Error('effort rejected') }
+    assert.equal(await picker.onPickEffort('low'), false)
+    picker = render()
+    assert.equal(picker.bot.effort, undefined, 'a failed write leaves the confirmed effort unchanged')
+    assert.equal(updates.length, 2)
+    assert.deepEqual(errors, [['effort rejected', 'session-model']])
+  } finally { view.unmount() }
+})
+
+test('Classic model controls keep catalog thinking levels when session metadata is empty', () => {
+  const ref = 'custom-gpt/gpt-6.1-sol'
+  const roster = { models: [{ ref, reasoning: sessionReasoning }] }
+  const props = {
+    sessionId: 'classic-1',
+    controls: { model: { ref, reasoning: { efforts: [] } } },
+    roster, actions: {},
+  }
+  const view = mount(mod.ClassicModelControl, props)
+  try {
+    view.render()
+    assert.equal(sandbox.__lastModelMenuProps.roster, roster)
+    assert.deepEqual(plain(sandbox.__lastModelMenuProps.roster.models[0].reasoning), sessionReasoning)
+  } finally { view.unmount() }
+})
+
+test('Classic model saves keep the picker open while busy and retain the confirmed model on failure', async () => {
+  let controls = { model: { ref: 'custom/current', effort: 'low', reasoning: sessionReasoning } }
+  const calls = []
+  const errors = []
+  let finish
+  let fail
+  const props = {
+    sessionId: 'classic-1', controls, roster: { models: [] }, disabled: false,
+    actions: {
+      selectSessionModel: (sessionId, ref) => {
+        calls.push({ sessionId, ref })
+        return new Promise((resolve, reject) => { finish = resolve; fail = reject })
+      },
+      reportError: (error, context) => errors.push([error.message, context]),
+    },
+    onUpdated: next => { controls = next },
+  }
+  const view = mount(mod.ClassicModelControl, props)
+  const render = () => {
+    view.render({ ...props, controls })
+    return sandbox.__lastModelMenuProps
+  }
+  try {
+    render().onPick('custom/next')
+    let picker = render()
+    assert.equal(picker.disabled, false, 'saving must not signal the disabled state that closes the popup')
+    assert.equal(picker.busy, true, 'the open popup blocks input while its model save is pending')
+    assert.equal(picker.bot.model, 'custom/current')
+    picker.onPick('custom/ignored')
+    assert.equal(calls.length, 1, 'only one model save may run at a time')
+
+    finish({ model: { ...controls.model, ref: 'custom/next' } })
+    await new Promise(resolve => setImmediate(resolve))
+    picker = render()
+    assert.equal(picker.disabled, false)
+    assert.equal(picker.busy, false)
+    assert.equal(picker.bot.model, 'custom/next')
+
+    picker.onPick('custom/rejected')
+    picker = render()
+    assert.equal(picker.busy, true)
+    fail(new Error('model rejected'))
+    await new Promise(resolve => setImmediate(resolve))
+    picker = render()
+    assert.equal(picker.disabled, false)
+    assert.equal(picker.busy, false)
+    assert.equal(picker.bot.model, 'custom/next', 'a rejected choice cannot replace the confirmed model')
+    assert.deepEqual(errors, [['model rejected', 'session-model']])
+  } finally { view.unmount() }
+})
+
 test('Classic composer renders compact ModelMenu, PermissionMenu with risk confirm, PlanChip, and dictation-only Voice button', async () => {
   storageMap.clear()
   mod.forgetKeptFiles()
@@ -418,11 +546,15 @@ test('Classic composer renders compact ModelMenu, PermissionMenu with risk confi
     const modelBtn = all(tree, n => n.props?.['data-model-menu'] === '')[0]
     assert.ok(modelBtn, 'Classic composer renders ModelMenu')
     assert.equal(modelBtn.props['data-compact'], '')
-    assert.equal(modelBtn.props['data-align'], 'left')
+    assert.equal(modelBtn.props['data-align'], 'right')
+    const leftControls = all(tree, n => n.props?.className === 'dsb-classic-footer-left')[0]
+    const rightControls = all(tree, n => n.props?.className === 'dsb-composer-trailing')[0]
+    assert.equal(all(leftControls, n => n.props?.['data-model-menu'] === '').length, 0)
+    assert.equal(all(rightControls, n => n.props?.['data-model-menu'] === '').length, 1)
     assert.equal(modelBtn.props['data-ref'], 'deepseek/deepseek-reasoner')
     assert.equal(modelBtn.props['data-effort'], 'medium')
     const mergedEntry = sandbox.__lastModelMenuProps.roster.models.find(m => m.ref === 'deepseek/deepseek-reasoner')
-    assert.deepEqual(plain(mergedEntry?.reasoning), { effort: ['low', 'medium', 'high'] }, 'session reasoning merges into roster.models')
+    assert.deepEqual(plain(mergedEntry?.reasoning), sessionReasoning, 'session reasoning merges into roster.models')
 
     // Resetting thinking effort passes `undefined` from EffortBar -> wire `effort: null` and resolves `true`.
     const resetOk = await sandbox.__lastModelMenuProps.onPickEffort(undefined)

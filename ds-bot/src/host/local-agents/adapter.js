@@ -46,6 +46,7 @@ const MEMORY_UPDATE_REPLAY_BYTES = 8 * 1024
 const TURN_CONFIRMING_EVENTS = new Set(['text', 'thought', 'activity', 'call', 'permission', 'usage', 'done'])
 
 const IDLE_CLOSE_MS = 10 * 60_000
+const CLAUDE_PICKER_CACHE_MS = 30_000
 // A turn whose CLI reports a tool call still running (a long build or test run)
 // is not idle; only one silent this long is treated as stalled.
 const ACTIVE_TOOL_CLOSE_MS = 60 * 60_000
@@ -156,6 +157,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.engines = new Map()   // route -> engine driver
     this.live = new Map()      // sessionId -> live session
     this.modelCache = new Map()
+    this.claudeCatalogTimes = new Map()
     this.modelCatalogCwds = new Map()
     this.workspaceModelProbes = new Map()
     this.workspaceModelScope = new AsyncLocalStorage()
@@ -198,15 +200,16 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // What MoMo bot knows of a route without starting its CLI: the CLI's default, what a
   // probe found, and what a Bot runs on. DSH and the catalog ask this for every route.
-  async listModels(route) {
+  async listModels(route, { includeUsed = true } = {}) {
     const spec = this.specOf(route)
     if (spec === undefined) return []
     const supportsImage = spec.kind !== 'acp' || this.engines.get(route)?.supportsImages?.() !== false
     const inputModalities = supportsImage ? ['text', 'image'] : ['text']
     const scoped = this.workspaceModelScope.getStore()
     if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
-    const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
-    const used = (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
+    const catalog = this.modelCache.get(route) ?? []
+    const listed = catalog.some(model => model.id === 'default') ? catalog : [{ provider: route, id: 'default', name: 'CLI default' }, ...catalog]
+    const used = includeUsed ? (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id)) : []
     return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
       .map(entry => ({ ...entry, inputModalities }))
   }
@@ -224,7 +227,10 @@ export class LocalAgentAdapter extends LlmAdapter {
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
     const current = this.modelEpochOf(route)
     if (epoch !== undefined && epoch !== current) return false
-    const scoped = this.specOf(route)?.modelScopedThoughtLevels
+    const spec = this.specOf(route)
+    const claude = spec?.kind === 'claude'
+    if (claude && !models?.length) return false
+    const scoped = spec?.modelScopedThoughtLevels
     const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
     if (scoped && cwd !== undefined) this.modelCatalogCwds.set(route, cwd)
     // An OpenCode session only knows its own levels; its update cannot replace a catalog probe.
@@ -232,11 +238,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.bumpModelEpoch(route)
       this.probes.delete(route)
     }
-    const listed = (models ?? []).filter(model => model.id !== 'default')
+    const listed = (models ?? []).filter(model => claude || model.id !== 'default')
       .map(model => ({
         provider: route,
         id: model.id,
         name: model.name ?? model.id,
+        ...(claude && model.resolvedModel ? { resolvedModel: model.resolvedModel } : {}),
         // Every consumer of `reasoning.efforts` — the client's left-to-right
         // effort bar and this adapter's cheapest-level pick in ask() — assumes a
         // weak-to-strong list, while CLIs report their own order (Grok lists
@@ -244,6 +251,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
       }))
     this.modelCache.set(route, listed)
+    if (claude) this.claudeCatalogTimes.set(route, Date.now())
     if (scoped && cwd !== undefined && epoch === undefined) this.workspaceModelProbes.get(route)?.delete(`${cwd}\u0000default`)
     // Only the selected model's live options are authoritative; other entries
     // may still be filled in from a probe.
@@ -255,7 +263,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // Asks one CLI what it serves. Failed probes can be retried; the process
   // leaves unless a Session runs on it.
-  async probeModels(route, model) {
+  async probeModels(route, model, { refreshClaude = false } = {}) {
     const spec = this.specOf(route)
     if (spec === undefined) return []
     const target = spec.modelScopedThoughtLevels ? model : undefined
@@ -264,7 +272,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const cache = this.modelCache.get(route)
       const epoch = this.modelEpochOf(route)
       let entry = this.probes.get(route)
-      if (cache !== undefined && entry?.epoch !== epoch) {
+      if (cache !== undefined && entry?.epoch !== epoch && (!refreshClaude || this.isClaudeCatalogFresh(route))) {
         if (!spec.modelScopedThoughtLevels) return this.listModels(route)
         const wanted = target === undefined ? cache.map(entry => entry.id) : cache.some(entry => entry.id === target) ? [target] : []
         if (this.engines.get(route)?.hasProbedThoughtOptions(workspace, wanted)) return this.listModels(route)
@@ -285,6 +293,17 @@ export class LocalAgentAdapter extends LlmAdapter {
       // A catalog probe may have stopped before it reached this model.
       if (target === undefined || ((attempted || entry.target === target) && this.modelCatalogCwds.get(route) === workspace)) return this.listModels(route)
     }
+  }
+
+  isClaudeCatalogFresh(route) {
+    const at = this.claudeCatalogTimes.get(route)
+    return at !== undefined && Date.now() - at < CLAUDE_PICKER_CACHE_MS
+  }
+
+  async claudePickerModels(route) {
+    await this.probeModels(route, undefined, { refreshClaude: true })
+    const items = await this.listModels(route, { includeUsed: false })
+    return { items, ...(this.isClaudeCatalogFresh(route) ? {} : { stale: true }) }
   }
 
   workspaceProbesFor(route) {
@@ -344,6 +363,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (route === undefined) {
       this.globalModelEpoch = ++this.nextModelEpoch
       this.modelCache.clear()
+      this.claudeCatalogTimes.clear()
       this.modelCatalogCwds.clear()
       this.workspaceModelProbes.clear()
       this.probes.clear()
@@ -351,6 +371,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     } else {
       this.bumpModelEpoch(route)
       this.modelCache.delete(route)
+      this.claudeCatalogTimes.delete(route)
       this.modelCatalogCwds.delete(route)
       this.workspaceModelProbes.delete(route)
       this.probes.delete(route)

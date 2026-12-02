@@ -289,7 +289,6 @@ test('lists only visible models in server order and handles an empty list', asyn
         { effort: 'high' },
         { effort: 'xhigh' },
         { effort: 'max' },
-        { effort: 'ultra' },
       ],
     },
     {
@@ -316,7 +315,7 @@ test('lists only visible models in server order and handles an empty list', asyn
     },
     {
       slug: 'gpt-unrecognized-levels', display_name: 'GPT Future', visibility: 'list',
-      supported_reasoning_levels: [{ effort: 'ultra' }],
+      supported_reasoning_levels: [{ effort: 'adaptive' }],
     },
   ]
   assert.deepEqual(await f.client.listModels(), [
@@ -334,6 +333,62 @@ test('lists only visible models in server order and handles an empty list', asyn
   assert.deepEqual(await f.client.listModels(), [])
   f.behavior.redirect = '/models'
   await assert.rejects(f.client.listModels(), typed('temporarily-unavailable', 'redirect-refused'))
+})
+
+test('model discovery maps an explicitly advertised Ultra onto the public DSH max wire mapping', async t => {
+  const f = await fixture(t, { models: [
+    { slug: 'gpt-6.1-sol', display_name: 'GPT 6.1 Sol', visibility: 'list', supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'ultra'] },
+    { slug: 'other-ultra', display_name: 'Other Ultra', visibility: 'list', supported_reasoning_efforts: [{ effort: ' ULTRA ' }, { effort: 'ultra' }] },
+    { slug: 'gpt-normal', display_name: 'GPT Normal', visibility: 'list', supported_reasoning_levels: ['low', 'high', 'max'] },
+    { slug: 'gpt-6.2-sol', display_name: 'GPT 6.2 Sol', visibility: 'list' },
+  ] })
+  await f.login()
+  assert.deepEqual(await f.client.listModels(), [
+    { id: 'gpt-6.1-sol', name: 'GPT 6.1 Sol', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'ultra' } },
+    { id: 'other-ultra', name: 'Other Ultra', reasoningEfforts: { max: 'ultra' } },
+    { id: 'gpt-normal', name: 'GPT Normal', reasoningEfforts: { low: 'low', high: 'high', max: 'max' } },
+    { id: 'gpt-6.2-sol', name: 'GPT 6.2 Sol' },
+  ])
+  assert.equal(f.client.isReasoningModel('other-ultra'), true)
+})
+
+test('model discovery ignores inherited object keys instead of recognizing them as reasoning levels', async t => {
+  const f = await fixture(t, { models: [
+    { slug: 'unknown-levels', display_name: 'Unknown Levels', visibility: 'list', supported_reasoning_levels: ['constructor', 'toString', '__proto__'] },
+    { slug: 'known-levels', display_name: 'Known Levels', visibility: 'list', supported_reasoning_efforts: [{ effort: 'constructor' }, { effort: 'low' }, { effort: 'ultra' }, { effort: '__proto__' }] },
+  ] })
+  await f.login()
+  assert.deepEqual(await f.client.listModels(), [
+    { id: 'unknown-levels', name: 'Unknown Levels' },
+    { id: 'known-levels', name: 'Known Levels', reasoningEfforts: { low: 'low', max: 'ultra' } },
+  ])
+  assert.equal(f.client.isReasoningModel('unknown-levels'), undefined)
+  assert.equal(f.client.isReasoningModel('known-levels'), true)
+})
+
+test('separate Max and Ultra declarations fail without replacing model capabilities or stored credentials', async t => {
+  const f = await fixture(t, { models: [
+    { slug: 'old-model', display_name: 'Old Model', visibility: 'list', supported_reasoning_levels: ['high'] },
+  ] })
+  await f.login()
+  await f.client.listModels()
+  const stored = await fs.readFile(join(f.userData, 'chatgpt-signin.enc'))
+  for (const levels of [['max', 'ultra'], ['ultra', 'max']]) {
+    f.behavior.models = [
+      { slug: 'old-model', display_name: 'Old Model', visibility: 'list', supported_reasoning_levels: [] },
+      { slug: 'gpt-6.1-sol', display_name: 'GPT 6.1 Sol', visibility: 'list', supported_reasoning_levels: levels },
+    ]
+    await assert.rejects(f.client.listModels(), error => {
+      assert.equal(error.code, 'reasoning-level-conflict')
+      assert.equal(error.model, 'gpt-6.1-sol')
+      assert.match(error.message, /gpt-6\.1-sol.*Max.*Ultra/)
+      assert.doesNotMatch(error.message + error.stack, /synthetic-(access|refresh|code)|Bearer|eyJ/u)
+      return true
+    })
+    assert.equal(f.client.isReasoningModel('old-model'), true)
+    assert.equal(f.client.isReasoningModel('gpt-6.1-sol'), undefined)
+    assert.deepEqual(await fs.readFile(join(f.userData, 'chatgpt-signin.enc')), stored)
+  }
 })
 
 for (const operation of ['token', 'models', 'empty models']) test(`successful ${operation} restores connected status after a temporary failure without refreshing`, async t => {

@@ -74,6 +74,7 @@ function makeStatefulReact() {
       return val
     },
     useCallback(fn) { return fn },
+    useSyncExternalStore(_subscribe, snapshot) { nextSlot(); return snapshot() },
     useId() { return 'bt-id' },
     createContext(v) { return { Provider: ({ children }) => children, _v: v } },
     useContext(c) { return c?._v },
@@ -313,7 +314,7 @@ test('SettingsDialog opens on Overview, lists 11 nav groups, and switches discre
     const currentCapabilitiesNav = findAll(capabilities, n => n.type === 'button' && n.props['aria-current'] === 'page')[0]
     assert.equal(textOf(findAll(currentCapabilitiesNav, n => n.props?.className === 'bt-settings-label')[0]), 'Skills & MCP')
     const capabilityTypes = findAll(capabilities, n => n.props?.['aria-label'] === 'Capability types')[0]
-    assert.deepEqual(findAll(capabilityTypes, n => n.type === 'button').map(textOf), ['Skills', 'MCP servers', 'Packs'])
+    assert.deepEqual(findAll(capabilityTypes, n => n.type === 'button').map(textOf), ['Skills', 'MCP servers', 'Packs', 'Workflows'])
 
     // Team renders Bots, Group chats, and Scheduled tasks stacked without duplicate outer headings on Groups/Schedules.
     const teamParts = findAll(renderPage('bots'), n => n.props?.className === 'bt-set-part')

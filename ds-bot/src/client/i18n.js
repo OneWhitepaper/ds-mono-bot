@@ -376,6 +376,10 @@ export function language() {
   return typeof active === 'string' ? active : 'en'
 }
 
+export function subscribeLocale(listener) {
+  return service?.subscribe?.(listener) ?? (() => {})
+}
+
 // Monotonic token covering both active language changes and async locale pack loads
 // so memoized row components invalidate cleanly when interface copy updates.
 export function localeKey() {

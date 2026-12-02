@@ -76,7 +76,7 @@ const stubs = {
     })
     export const ViewCard = () => null
   `,
-  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'model-menu.js': 'export const useAgentModels = () => [false, async () => [], null]\nexport const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -410,6 +410,31 @@ test('real recorded DSH 0.2.2-rc.1 replay projects user, thinking, streaming, fl
   assert.equal(paged.events[0].seq, 10)
   assert.equal(paged.hasMore, true)
   assert.deepEqual(plain(afterRows.map(r => r.key)), plain(beforeRows.map(r => r.key)))
+})
+
+test('desktop turn tails preserve completion and native or PTC action evidence for workflow capture', () => {
+  for (const kind of ['text', 'native', 'ptc', 'subagent', 'failed', 'partial']) {
+    const events = []
+    const push = (type, data) => events.push({ type, seq: events.length, time: 1000 + events.length, data })
+    if (kind !== 'partial') push('turn/start', { turn: 1 })
+    if (['native', 'ptc', 'subagent'].includes(kind)) {
+      push('tool/call', { turn: 1, step: 1, callId: 'root', name: kind === 'ptc' ? 'run_code' : kind === 'subagent' ? 'subagent' : 'write_file', arguments: '{}' })
+      if (kind === 'ptc') {
+        push('tool/ptc-dispatch-start', { rootCallId: 'root', parentCallId: 'root', subCallId: 'child', name: 'write_file', arguments: { path: 'report.txt' } })
+        push('tool/ptc-dispatch', { rootCallId: 'root', parentCallId: 'root', subCallId: 'child', name: 'write_file', content: [], isError: false })
+      }
+      push('tool/result', { turn: 1, step: 1, callId: 'root', message: { source: { kind: 'tool', callId: 'root' }, content: [], isError: false } })
+    }
+    push('assistant/message', { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Done' }] } })
+    const reason = kind === 'failed' ? 'error' : 'completed'
+    push('turn/end', { turn: 1, reason: { kind: reason } })
+    const log = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 's1', cwd: '/repo' }, cursor: events.length, hasMore: kind === 'partial', records: events.map(event => ({ type: 'event', event })) }).log
+    const tail = buildSessionRows(log, { sessionId: 's1' }).find(row => row.kind === 'turn-tail')
+    assert.equal(tail.turnInfo.end.data.reason.kind, reason, kind)
+    const process = tail.turnInfo.data?.get('turn-process')
+    assert.equal(process?.toolCallCount, kind === 'partial' ? undefined : kind === 'native' || kind === 'ptc' ? 1 : 0, kind)
+    assert.equal(process?.subagentCount, kind === 'partial' ? undefined : kind === 'subagent' ? 1 : 0, kind)
+  }
 })
 
 test('buildSessionRows obeys real DSH PTC contract, settles interrupted calls, and projects compaction + card answers', () => {

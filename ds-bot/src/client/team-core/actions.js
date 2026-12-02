@@ -448,7 +448,7 @@ export function teamActions({ call, after, partFor, openSession, roster, ui, liv
     refreshModels: () => after(call('models')).catch(() => {}),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call('presets'),
-    // One local agent's models: the first look starts its CLI, later ones read what it said.
+    // Only an explicit model-picker read can refresh a Claude CLI's model list.
     agentModels: route => after(call('local-agent-models', { route })).catch(() => {}),
     efforts: ref => call('efforts', { ref }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.

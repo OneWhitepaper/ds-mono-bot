@@ -1,6 +1,6 @@
 // The inbox: one place for everything across Bots and group chats that waits on the
 // user. The host derives the list (src/host/inbox.js) and every surface reads it: the
-// sidebar trigger beside New…, this page, the sidebar's marks and the notifications.
+// sidebar entry, this page, the sidebar's marks and the notifications.
 // Each waiting item renders directly as one flat, actionable card in a single column
 // so the user can triage top-to-bottom without opening a second view or nesting boxes.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
@@ -76,19 +76,16 @@ export function InboxIcon({ size = 16 }) {
     h('path', { d: 'M3.5 11.5h3.6l1.1 2h3.6l1.1-2h3.6v3.3a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5v-3.3z' }))
 }
 
-/**
- * The sidebar's entry: a quiet icon button beside New… in both the open sidebar and
- * the rail, carrying a small count badge only while something waits.
- */
 export function InboxEntry({ roster, open, rail, actions }) {
   const count = roster?.inbox?.count ?? 0
   const label = count > 0 ? t('Inbox, {count} waiting for you', { count }) : t('Inbox')
   const toggle = () => (open ? actions.closeInbox?.() : actions.openInbox?.())
   return h('button', {
-    type: 'button', className: 'bt-round bt-ib-trigger', 'aria-label': label, title: label,
+    type: 'button', className: rail ? 'bt-round bt-ib-trigger' : 'bt-row bt-ib-trigger bt-ib-nav', 'aria-label': label, title: label,
     'aria-current': open ? 'page' : undefined, 'data-has': count > 0 || undefined, 'data-rail': rail || undefined, onClick: toggle,
   },
   h(InboxIcon, { size: 16 }),
+  rail ? null : h('span', { className: 'bt-row-title' }, t('Inbox')),
   count > 0 ? h('span', { className: 'bt-ib-badge', 'aria-hidden': true }, count > 99 ? '99+' : String(count)) : null)
 }
 
@@ -551,8 +548,11 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
 export const INBOX_CSS = `
 .bt-ib-trigger{position:relative}
 .bt-ib-trigger[data-has]{color:var(--bt-ink)}
-.bt-side-top .bt-ib-trigger[aria-current=page],.bt-leftcol-foot-rail .bt-ib-trigger[aria-current=page]{background:var(--bt-active);color:var(--bt-ink)}
+.bt-ib-trigger[aria-current=page]{background:var(--bt-active);color:var(--bt-ink)}
+.bt-row.bt-ib-nav{flex:none;min-height:36px;padding:6px 10px;font-size:14px;line-height:20px}
+.bt-ib-nav>svg{flex:none;color:var(--bt-ink-2)}
 .bt-ib-badge{position:absolute;top:-1px;right:-2px;min-width:15px;height:15px;padding:0 4px;box-sizing:border-box;border-radius:999px;corner-shape:round;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:10px;line-height:15px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 1.5px var(--bt-sidebar);pointer-events:none}
+.bt-ib-nav>.bt-ib-badge{position:static;flex:none;margin-inline-start:auto;box-shadow:none}
 .bt-ib-trigger[data-rail] .bt-ib-badge{top:-3px;right:-3px;min-width:16px;height:16px;line-height:16px}
 .bt-ib-pane{z-index:44}
 .bt-ib-page{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font)}

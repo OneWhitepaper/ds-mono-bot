@@ -40,7 +40,7 @@ react.useLayoutEffect = react.useEffect
 
 function mount(Component, firstProps) {
   const self = {
-    props: firstProps, slots: [], cursor: 0, effects: [], tree: null, busy: false, again: false,
+    props: firstProps, slots: [], cursor: 0, effects: [], tree: null, renders: [], busy: false, again: false,
     update() {
       if (self.busy) { self.again = true; return }
       self.busy = true
@@ -49,7 +49,7 @@ function mount(Component, firstProps) {
         instance = self
         self.cursor = 0
         self.effects = []
-        try { self.tree = Component(self.props) } finally { instance = null }
+        try { self.tree = Component(self.props); self.renders.push(self.tree) } finally { instance = null }
         assert.equal(self.cursor, self.hookCount ??= self.cursor, 'hook count changed between renders')
         for (const effect of self.effects) effect()
       } while (self.again)
@@ -59,6 +59,7 @@ function mount(Component, firstProps) {
   self.update()
   return {
     get tree() { return self.tree },
+    get renders() { return self.renders },
     rerender(props) { self.props = props; self.update() },
     unmount() { for (const entry of self.slots) entry?.cleanup?.() },
   }
@@ -88,7 +89,7 @@ const sandbox = {
 }
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/client/model-menu.js'",
+    contents: "export * from './src/client/model-menu.js'; export { ModelReasoningSetup } from './src/client/model-reasoning.js'",
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'node', write: false,
@@ -100,7 +101,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   module, exports: module.exports,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
 })
-const { ModelMenu, EffortBar, MODEL_CSS, effortCache } = module.exports
+const { ModelMenu, EffortBar, ModelReasoningSetup, FlatModelRows, MODEL_CSS, effortCache } = module.exports
 
 const nodes = (tree, match) => (!tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))])
 const settle = () => new Promise(done => setImmediate(done))
@@ -221,6 +222,65 @@ test('the slider returns to the Bot\'s level when its save fails, and a pick tha
   saves[0](false)
   await settle()
   assert.equal(slider().props['aria-valuetext'], 'High')
+})
+
+test('dragging previews levels without saving, and release commits its final pointer position once', async () => {
+  const reasoning = {
+    efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+    defaultEffort: 'low',
+  }
+  const picked = []
+  let finishSave
+  const bar = mount(EffortBar, {
+    reasoning, current: 'low',
+    onPick: effort => { picked.push(effort); return new Promise(resolve => { finishSave = resolve }) },
+  })
+  const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
+  let focused = 0
+  const track = {
+    getBoundingClientRect: () => ({ left: 100, width: 240 }),
+    focus: () => { focused += 1 },
+    setPointerCapture() {}, releasePointerCapture() {},
+  }
+  slider().props.ref.current = track
+  const pointer = (clientX, extra = {}) => ({ pointerId: 7, button: 0, clientX, currentTarget: track, preventDefault() {}, ...extra })
+  try {
+    slider().props.onPointerDown(pointer(100))
+    slider().props.onPointerMove(pointer(220))
+    assert.equal(slider().props['aria-valuetext'], 'Medium')
+    assert.deepEqual(picked, [], 'a drag previews its intermediate levels without writing each one')
+    slider().props.onPointerMove(pointer(340, { pointerId: 8 }))
+    assert.equal(slider().props['aria-valuetext'], 'Medium', 'another pointer cannot take over this drag')
+    slider().props.onPointerUp(pointer(340))
+    assert.equal(slider().props['aria-valuetext'], 'High', 'release position determines the level even without a final move event')
+    assert.deepEqual(picked, ['high'])
+    assert.equal(focused, 1, 'pointer interaction leaves the slider ready for keyboard adjustment')
+    slider().props.onLostPointerCapture(pointer(340))
+    assert.deepEqual(picked, ['high'], 'the capture-loss event following release must not save twice')
+    finishSave(false)
+    await settle()
+    assert.equal(slider().props['aria-valuetext'], 'Low', 'a rejected drag save returns to the confirmed level')
+  } finally { bar.unmount() }
+})
+
+test('cancelling a drag or losing its pointer capture restores the confirmed level without saving', () => {
+  for (const cancel of ['onPointerCancel', 'onLostPointerCapture']) {
+    const picked = []
+    const bar = mount(EffortBar, { reasoning: thinking, current: 'low', onPick: effort => picked.push(effort) })
+    const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
+    const track = { getBoundingClientRect: () => ({ left: 100, width: 240 }), focus() {}, setPointerCapture() {}, releasePointerCapture() {} }
+    slider().props.ref.current = track
+    const pointer = clientX => ({ pointerId: 7, button: 0, clientX, currentTarget: track, preventDefault() {} })
+    try {
+      slider().props.onPointerDown(pointer(100))
+      slider().props.onPointerMove(pointer(340))
+      assert.equal(slider().props['aria-valuetext'], 'High')
+      slider().props[cancel](pointer(340))
+      assert.deepEqual(picked, [], `${cancel} must discard a preview rather than save it`)
+      assert.equal(slider().props['aria-valuetext'], 'Low')
+      assert.equal(slider().props['data-dragging'], undefined)
+    } finally { bar.unmount() }
+  }
 })
 
 test('rapid effort picks collapse onto the latest level and save in order', async () => {
@@ -352,7 +412,7 @@ test('a model without thinking levels shows no slider, and neither does a pick t
   assert.equal(nodes(without.slider, node => node.type === EffortBar).length, 0)
 })
 
-test('dragging or keying the slider saves the level at once, and Default clears it', async () => {
+test('the model picker saves its thinking-level selection, and Default clears it', async () => {
   const { view, calls } = inline({ effort: 'low' })
   const bar = () => nodes(view().slider, node => node.type === EffortBar)[0]
   assert.equal(bar().props.current, 'low')
@@ -410,7 +470,138 @@ test('a menu that is not inline stays a popup with no slider under its trigger',
   assert.equal(nodes(popup.tree, node => node.props.className === 'bt-model-trigger').length, 1)
 })
 
-test('background and menu scrolls preserve the popup search; trigger ancestor and page scrolls close it', (t) => {
+function compactPicker(extra = {}) {
+  listeners.length = 0
+  const updates = []
+  const props = {
+    bot: { id: 'writer', name: 'Writer', model: 'official/flash', effort: 'low' },
+    roster: { defaultModel: 'official/flash', models: [
+      { ref: 'official/flash', provider: 'official', providerName: 'DeepSeek', name: 'Flash', reasoning: thinking },
+      { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'Pro', reasoning: thinking },
+      { ref: 'other/chat', provider: 'other', providerName: 'Other', name: 'Chat', reasoning: thinking },
+    ] },
+    compact: true,
+    actions: { updateBot: async (id, patch) => { updates.push([id, patch]) }, refreshModels() {} },
+    run: promise => promise,
+    ...extra,
+  }
+  const element = ModelMenu(props)
+  const popup = mount(element.type, element.props)
+  const trigger = () => nodes(popup.tree, node => node.props.className === 'bt-model-trigger')[0]
+  trigger().props.ref.current = {
+    getBoundingClientRect: () => ({ top: 600, bottom: 632, right: 900, width: 160 }),
+    contains: () => false, focus() {},
+  }
+  const layer = () => nodes(popup.tree, node => node.props['data-view'] !== undefined)[0]
+  const bar = () => nodes(popup.tree, node => node.type === EffortBar)[0]
+  const rows = () => nodes(popup.tree, node => node.type === FlatModelRows)[0]
+  return { popup, props, updates, trigger, layer, bar, rows }
+}
+
+test('compact chat pickers open the strength card, then switch models without closing the popup', async () => {
+  const picker = compactPicker()
+  let strength
+  try {
+    picker.trigger().props.onClick()
+    assert.equal(picker.layer().props['data-view'], 'strength')
+    assert.equal(picker.rows(), undefined, 'the initial card keeps the model list out of the strength controls')
+    assert.equal(picker.bar().props.card, true)
+    assert.equal(picker.bar().props.modelName, 'Flash')
+    strength = mount(EffortBar, picker.bar().props)
+    const header = nodes(strength.tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a model')[0]
+    assert.ok(header, 'the centered strength and model region is a direct model-picker entry')
+    header.props.onClick()
+    assert.equal(picker.layer().props['data-view'], 'models')
+    assert.ok(picker.rows(), 'configured models appear immediately without opening a provider group')
+    await picker.rows().props.onPick('official/pro')
+    assert.equal(picker.trigger().props['aria-expanded'], true, 'choosing a model keeps the same popup open')
+    assert.equal(picker.layer().props['data-view'], 'strength')
+    assert.equal(picker.bar().props.card, true)
+    assert.equal(JSON.stringify(picker.updates), JSON.stringify([['writer', { model: 'official/pro' }]]))
+  } finally {
+    strength?.unmount()
+    picker.popup.unmount()
+  }
+})
+
+test('returning from the configured-model list preserves selection and reopening starts on strength', () => {
+  const picker = compactPicker()
+  try {
+    picker.trigger().props.onClick()
+    picker.bar().props.onOpenModels()
+    const back = nodes(picker.layer(), node => node.type === 'button' && node.props['aria-label'] === 'Back')[0]
+    assert.ok(back)
+    back.props.onClick()
+    assert.equal(picker.layer().props['data-view'], 'strength')
+    assert.deepEqual(picker.updates, [])
+    picker.bar().props.onOpenModels()
+    assert.equal(picker.layer().props['data-view'], 'models')
+    picker.trigger().props.onClick()
+    assert.equal(picker.trigger().props['aria-expanded'], false)
+    picker.trigger().props.onClick()
+    assert.equal(picker.layer().props['data-view'], 'strength')
+    assert.equal(picker.trigger().props['aria-expanded'], true)
+    assert.deepEqual(picker.updates, [], 'navigation must not silently replace the model or its strength')
+  } finally { picker.popup.unmount() }
+})
+
+test('a session model save keeps the compact strength card open while its controls are busy', () => {
+  const picker = compactPicker()
+  try {
+    picker.trigger().props.onClick()
+    picker.popup.rerender({ ...picker.props, busy: true })
+    assert.equal(picker.trigger().props['aria-expanded'], true)
+    assert.equal(picker.layer().props['data-view'], 'strength')
+    assert.equal(picker.bar().props.disabled, true)
+    picker.popup.rerender(picker.props)
+    assert.equal(picker.trigger().props['aria-expanded'], true)
+    assert.equal(picker.bar().props.disabled, false)
+    assert.deepEqual(picker.updates, [])
+  } finally { picker.popup.unmount() }
+})
+
+test('compact pickers without a chosen model or with thinking disabled open configured models directly', () => {
+  const cases = [
+    { bot: { id: 'writer', name: 'Writer' } },
+    { bot: { id: 'writer', name: 'Writer', model: 'removed/model' } },
+    { withEfforts: false },
+  ]
+  for (const extra of cases) {
+    const picker = compactPicker(extra)
+    try {
+      picker.trigger().props.onClick()
+      assert.equal(picker.layer().props['data-view'], 'models')
+      assert.ok(picker.rows())
+      assert.equal(picker.bar(), undefined)
+    } finally { picker.popup.unmount() }
+  }
+})
+
+test('the compact model list shows configured choices across providers immediately and searches the full list', () => {
+  const models = [
+    { ref: 'first/same', provider: 'first', providerName: 'First', name: 'Same' },
+    { ref: 'other/chat', provider: 'other', providerName: 'Other', name: 'Chat' },
+    { ref: 'blocked/hidden', provider: 'blocked', providerName: 'Unconfigured', name: 'Hidden', needsKey: true },
+  ]
+  const picked = []
+  const render = (extra = {}) => FlatModelRows({ models, current: 'first/same', onPick: ref => picked.push(ref), ...extra })
+  const rows = tree => (Array.isArray(tree) ? tree : [tree]).flatMap(entry => nodes(entry, node => node.props.role === 'menuitemradio'))
+  const choices = rows(render())
+  assert.equal(choices.length, 3, 'another provider does not require a separate expansion step')
+  assert.equal(choices[0].props['aria-checked'], true)
+  for (const choice of choices) choice.props.onClick()
+  assert.deepEqual(picked, ['first/same', 'other/chat', 'blocked/hidden'], 'registered models remain discoverable when their key needs repair')
+  picked.length = 0
+  const searched = rows(render({ query: 'Other Chat' }))
+  assert.equal(searched.length, 1)
+  searched[0].props.onClick()
+  assert.deepEqual(picked, ['other/chat'])
+  const missingKeyCurrent = rows(render({ current: 'blocked/hidden' }))
+  assert.equal(missingKeyCurrent.length, 3, 'a current model with a missing key remains visible for repair')
+  assert.equal(missingKeyCurrent.at(-1).props['aria-checked'], true)
+})
+
+test('queued, background and menu scrolls preserve search; new ancestor and page scrolls close it', (t) => {
   const model = { ref: 'official/flash', provider: 'official', name: 'DeepSeek Flash' }
   const { type, props } = ModelMenu({ bot: { id: 'new-bot', name: 'New Bot' }, roster: { models: [model] }, actions: {} })
   const popup = mount(type, props)
@@ -431,6 +622,7 @@ test('background and menu scrolls preserve the popup search; trigger ancestor an
   })
 
   trigger().props.ref.current = Object.assign(new Element(form), {
+    parentElement: form,
     getBoundingClientRect: () => ({ top: 60, bottom: 92, right: 300, width: 160 }),
   })
   open()
@@ -439,7 +631,7 @@ test('background and menu scrolls preserve the popup search; trigger ancestor an
   const field = new Element(portal)
   sandbox.document.activeElement = field
   search().props.onChange({ target: { value: 'flash' } })
-  for (const target of [new Element(), new Element(portal), sandbox.window]) {
+  for (const target of [form, sandbox.document, sandbox.document.scrollingElement, new Element(), new Element(portal), sandbox.window]) {
     scroll(target)
     assert.equal(trigger().props['aria-expanded'], true)
     assert.equal(search().props.value, 'flash')
@@ -447,6 +639,8 @@ test('background and menu scrolls preserve the popup search; trigger ancestor an
   }
 
   for (const target of [form, sandbox.document, sandbox.document.scrollingElement]) {
+    const scroller = target === sandbox.document ? sandbox.document.scrollingElement : target
+    scroller.scrollTop = (scroller.scrollTop ?? 0) + 12
     scroll(target)
     assert.equal(trigger().props['aria-expanded'], false)
     if (target !== sandbox.document.scrollingElement) open()
@@ -528,4 +722,99 @@ test('reopening the model picker clears stale effortCache entries (empty and non
   assert.equal(queries, 3)
   assert.equal(nodes(popup.tree, node => node.type === EffortBar).length, 0)
   popup.unmount()
+})
+
+test('opening a model with empty catalog reasoning refreshes its newly configured thinking levels', async () => {
+  effortCache.clear()
+  const model = { ref: 'custom-gpt/gpt-6.1-sol', provider: 'custom-gpt', name: 'GPT-6.1 Sol', reasoning: { efforts: [] } }
+  let queries = 0
+  const { type, props } = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: model.ref },
+    roster: { models: [model] },
+    actions: { efforts: async () => { queries += 1; return thinking }, refreshModels: () => {} },
+    run: promise => promise,
+  })
+  const popup = mount(type, props)
+  try {
+    const trigger = popup.tree.children[0]
+    trigger.props.ref.current = { getBoundingClientRect: () => ({ top: 60, bottom: 92, right: 300, width: 160 }) }
+    trigger.props.onClick()
+    await settle()
+    assert.ok(queries > 0, 'an empty catalog entry must not suppress the authoritative capability read')
+    const bar = nodes(popup.tree, node => node.type === EffortBar)[0]
+    assert.ok(bar, 'the newly configured thinking levels should be selectable in the open menu')
+    assert.deepEqual(Array.from(bar.props.reasoning.efforts, effort => effort.id), ['low', 'high'])
+  } finally {
+    popup.unmount()
+    effortCache.clear()
+  }
+})
+
+test('switching models never renders the previous model thinking levels while the next capability read is pending', async () => {
+  effortCache.clear()
+  const models = [
+    { ref: 'custom-gpt/reasoning', provider: 'custom-gpt', name: 'Reasoning' },
+    { ref: 'custom-gpt/plain', provider: 'custom-gpt', name: 'Plain' },
+  ]
+  let resolveNext
+  const nextRead = new Promise(resolve => { resolveNext = resolve })
+  const { type, props } = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: models[0].ref },
+    roster: { models }, inline: true,
+    actions: { efforts: async ref => ref === models[0].ref ? thinking : nextRead },
+    run: promise => promise,
+  })
+  const menu = mount(type, props)
+  try {
+    await settle()
+    assert.equal(nodes(menu.tree, node => node.type === EffortBar).length, 1)
+    const firstNewRender = menu.renders.length
+    menu.rerender({ ...props, bot: { ...props.bot, model: models[1].ref } })
+    const bars = menu.renders.slice(firstNewRender).flatMap(tree => nodes(tree, node => node.type === EffortBar))
+    assert.equal(bars.length, 0, 'old thinking levels must never flash on or be selectable for the new model')
+    resolveNext({ efforts: [] })
+    await settle()
+    assert.equal(nodes(menu.tree, node => node.type === EffortBar).length, 0)
+  } finally {
+    resolveNext({ efforts: [] })
+    menu.unmount()
+    effortCache.clear()
+  }
+})
+
+test('saving thinking setup refreshes the current model and immediately replaces setup with its effort selector', async () => {
+  effortCache.clear()
+  let served = { efforts: [] }
+  let refreshes = 0
+  const model = { ref: 'custom-gpt/gpt-6.1-sol', provider: 'custom-gpt', name: 'GPT-6.1 Sol', reasoning: { efforts: [] } }
+  const { type, props } = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: model.ref }, roster: { models: [model] },
+    actions: {
+      efforts: async () => served,
+      refreshModels: async () => { refreshes += 1 },
+      providerDetail: async () => {}, saveProvider: async () => {},
+    },
+    run: promise => promise,
+  })
+  const popup = mount(type, props)
+  try {
+    const trigger = popup.tree.children[0]
+    trigger.props.ref.current = { getBoundingClientRect: () => ({ top: 60, bottom: 92, right: 300, width: 160 }) }
+    trigger.props.onClick()
+    await settle()
+    const setup = nodes(popup.tree, node => node.type === ModelReasoningSetup)[0]
+    assert.ok(setup)
+    assert.equal(setup.props.modelRef, model.ref)
+    assert.equal(nodes(popup.tree, node => node.type === EffortBar).length, 0)
+    const before = refreshes
+    served = thinking
+    await setup.props.onSaved()
+    await settle()
+    assert.equal(refreshes, before + 1)
+    assert.equal(nodes(popup.tree, node => node.type === ModelReasoningSetup).length, 0)
+    assert.deepEqual(Array.from(nodes(popup.tree, node => node.type === EffortBar)[0].props.reasoning.efforts, effort => effort.id), ['low', 'high'])
+  } finally {
+    popup.unmount()
+    effortCache.clear()
+  }
 })

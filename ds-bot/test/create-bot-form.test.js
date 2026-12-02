@@ -164,6 +164,57 @@ test('a thinking level picked for a local agent reaches the creation payload', a
   assert.equal(created[0].effort, 'high')
 })
 
+test('specific CLI models returned during Bot creation reach the model picker before the roster refresh', async () => {
+  const created = []
+  let finishProbe
+  const probe = new Promise(resolve => { finishProbe = resolve })
+  render({ models: MODELS })
+  props.actions = {
+    createBot: async payload => { created.push(payload); return { id: 'new' } },
+    agentModels: () => probe,
+  }
+  rerender()
+
+  button('Local agent').props.onClick()
+  cliListProps.onPick({ route: 'local-claude-code' })
+  assert.equal(button('Create').props.disabled, false)
+  const models = ['claude-opus-5-5', 'claude-fable-5-2'].map(id => ({ provider: 'local-claude-code', id, name: id }))
+  finishProbe({ items: models })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.deepEqual(JSON.parse(JSON.stringify(modelMenuProps.localModels)), {
+    route: 'local-claude-code',
+    models,
+    known: true, reading: false, error: false,
+  })
+  modelMenuProps.onPick('local-claude-code/claude-fable-5-2')
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created[0].model, 'local-claude-code/claude-fable-5-2')
+})
+
+test('failed Claude discovery in creation keeps its previous choices and can be retried by selecting the agent', async () => {
+  const route = 'local-claude-code'
+  const replies = []
+  render({ models: MODELS })
+  props.actions = { agentModels: () => new Promise(resolve => replies.push(resolve)) }
+  rerender()
+  button('Local agent').props.onClick()
+  cliListProps.onPick({ route })
+  replies[0]({ items: [{ id: 'known', name: 'Known version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  cliListProps.onPick({ route })
+  replies[1]({ items: [{ id: 'older', name: 'Older version' }], stale: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(Array.from(modelMenuProps.localModels.models, model => model.id), ['known'])
+  assert.match(flatten(concrete).join(' '), /Could not refresh models\. Open the model list again to retry\./)
+  cliListProps.onPick({ route })
+  replies[2]({ items: [{ id: 'fresh', name: 'Fresh version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(Array.from(modelMenuProps.localModels.models, model => model.id), ['fresh'])
+  assert.equal(modelMenuProps.localModels.error, false)
+})
+
 test('picking the CLI default level on a local agent clears the effort to null', async () => {
   const created = []
   render({ models: MODELS })

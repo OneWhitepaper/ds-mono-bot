@@ -373,6 +373,7 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
   const callsById = new Map()
   const commandsById = new Map()
   const turnStarts = new Map()
+  const turnToolCalls = new Map()
   const turnReasoningTotals = new Map()
   const startsAtZero = events[0]?.seq === 0
   let minSeenTurn
@@ -538,14 +539,15 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
         })
       }
       if (!hidden(turn) && Number.isInteger(turn)) {
-        const endMark = Number.isFinite(item.time) ? { seq: item.seq, time: item.time } : { seq: item.seq }
+        const endMark = Number.isFinite(item.time) ? { seq: item.seq, time: item.time, data: item.data } : { seq: item.seq, data: item.data }
+        const process = turnStarts.has(turn) ? new Map([['turn-process', turnToolCalls.get(turn) ?? { toolCallCount: 0, subagentCount: 0 }]]) : undefined
         rows.push({
           kind: 'turn-tail',
           key: `turn-tail:${turn}`,
           seq: item.seq,
           time: null,
           turn,
-          turnInfo: { turn, status: 'closed', start: turnStarts.get(turn) ?? endMark, end: endMark },
+          turnInfo: { turn, status: 'closed', start: turnStarts.get(turn) ?? endMark, end: endMark, ...(process ? { data: process } : {}) },
         })
       }
       currentTurn = undefined
@@ -685,6 +687,9 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
       const callId = item.data?.callId ?? `call-${item.seq}`
       const name = typeof item.data?.name === 'string' ? item.data.name : ''
       if (hidden(turn) && !isClosedCard(name, callId)) continue
+      const counts = turnToolCalls.get(turn) ?? { toolCallCount: 0, subagentCount: 0 }
+      const count = name === 'subagent' || name.startsWith('subagent_') ? 'subagentCount' : 'toolCallCount'
+      turnToolCalls.set(turn, { ...counts, [count]: counts[count] + 1 })
       const argsRaw = stringifyArgs(item.data?.arguments)
       const existing = callsById.get(callId)
       const block = {

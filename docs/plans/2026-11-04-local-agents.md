@@ -178,7 +178,9 @@ handling, so they do not mix in one model list.
 - Listing the team state, the models, or the local agents starts no CLI. A
   local agent Bot's own model menu, or picking a CLI's card when creating a
   Bot, asks that one CLI for its models once; later looks read that answer
-  until the user refreshes the local agents.
+  until the user refreshes the local agents. Claude's picker also rechecks the
+  selected CLI profile when its recent answer expires; an unsuccessful check
+  leaves the last successful answer visible and can be retried.
 - A fallback never crosses modes. A model no longer served falls back within
   its mode. A local agent Bot whose CLI is gone stays on that CLI and says so.
 
@@ -226,5 +228,6 @@ handling, so they do not mix in one model list.
 
 ## Changes
 
+- 2026-12-02: Claude Code's picker reads the CLI's stream-json model catalog without sending a prompt. Each CLI `value` stays selectable as reported and `resolvedModel` shows the version behind it. Opening a picker, choosing Claude for a new Bot, or switching a Bot to a Claude profile reads that profile's catalog on demand, with a short cache and retry on failure. When switching, the model selection is applied only on confirmation. If the CLI already has gateway discovery enabled, the probe gives it time to complete and reads its refreshed catalog. Probes keep profile model/auth settings, disable hooks and MCP servers, and do not persist sessions. Bots keep their saved model even if the CLI no longer lists it.
 - 2026-11-25: Unified local-agent context management under `ContextRuntime` and `context-pack.js`: formal `runtime-lost` part switches, reached-vs-unreached handoff note backoff, `epoch` post-compaction memory/instruction redelivery, instruction dedup, MCP `list_changed` SSE + parallel call batching, local CLI foreground-to-background move, capability-detected Codex/Claude session `fork`, and `state.localAgents.sessions` lifecycle cleanup.
 - 2026-11-22: Correct the engine badge description to product logos with fallback glyphs (#1009), corrected against the dev code.

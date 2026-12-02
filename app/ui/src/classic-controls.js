@@ -282,24 +282,24 @@ export function ClassicPlanChip({ sessionId, plan, disabled, actions, onUpdated 
   }, h(CloseIcon)) : null)
 }
 
-export function ClassicControls({ sessionId, controls, roster, actions, disabled, onUpdated }) {
+export function ClassicModelControl({ sessionId, controls, roster, actions, disabled, onUpdated }) {
   const [savingModel, setSavingModel] = useState(false)
   const modelRef = controls?.model?.ref ?? undefined
   const modelEffort = controls?.model?.effort ?? undefined
   const syntheticBot = useMemo(() => ({
     id: sessionId,
-    name: 'DSH Agent',
+    name: 'MoMo agent',
     model: modelRef,
     effort: modelEffort,
   }), [sessionId, modelRef, modelEffort])
 
-  // Merge session-fetched reasoning info into the model catalog entry if the catalog omitted it.
+  // A session can discover thinking levels before the catalog refreshes its empty entry.
   const effectiveRoster = useMemo(() => {
     const reasoning = controls?.model?.reasoning
     if (!reasoning || !modelRef || !Array.isArray(roster?.models)) return roster
     let changed = false
     const models = roster.models.map((entry) => {
-      if (entry?.ref !== modelRef || entry.reasoning) return entry
+      if (entry?.ref !== modelRef || (entry.reasoning?.efforts?.length ?? 0) > 0) return entry
       changed = true
       return { ...entry, reasoning }
     })
@@ -333,17 +333,22 @@ export function ClassicControls({ sessionId, controls, roster, actions, disabled
     }
   }
 
-  return h('div', { className: 'dsb-classic-controls', 'data-classic-controls': '' },
+  return h('div', { className: 'dsb-classic-model' },
     h(ModelMenu, {
       bot: syntheticBot,
       roster: effectiveRoster,
       actions,
       compact: true,
-      align: 'left',
-      disabled: disabled || savingModel,
+      align: 'right',
+      disabled,
+      busy: savingModel,
       onPick: ref => { void pickModel(ref) },
       onPickEffort: pickEffort,
-    }),
+    }))
+}
+
+export function ClassicControls({ sessionId, controls, actions, disabled, onUpdated }) {
+  return h('div', { className: 'dsb-classic-controls', 'data-classic-controls': '' },
     h(ClassicPermissionMenu, {
       sessionId,
       permission: controls?.permission,

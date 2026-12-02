@@ -87,10 +87,17 @@ runInNewContext(bundle.outputFiles[0].text, {
   setTimeout, clearTimeout,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
 })
-const { ModelMenu, ModelRows, EffortBar, AgentBadge, ProviderLogo } = module.exports
+const { ModelMenu, ModelRows, ModelGroupList, FlatModelRows, EffortBar, AgentBadge, ProviderLogo } = module.exports
 const nodes = (tree, match) => (!tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))])
 const plain = value => JSON.parse(JSON.stringify(value))
 const textIn = (tree, className) => nodes(tree, node => node.props.className === className).map(node => node.children.join(''))
+const strengthTree = pick => {
+  const rendered = mount(EffortBar, pick.effort().props)
+  const tree = rendered.tree
+  rendered.unmount()
+  return tree
+}
+const openModelList = pick => nodes(strengthTree(pick), node => node.props.className === 'bt-strength-model')[0].props.onClick()
 const thinking = { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' }
 const models = [
   { ref: 'official/flash', provider: 'official', providerName: 'DeepSeek', name: 'DeepSeek Flash', reasoning: thinking },
@@ -122,7 +129,7 @@ function popup(t, extra = {}) {
   return {
     view, calls, props, trigger,
     menu: () => nodes(view.tree, node => node.props.role === 'menu')[0],
-    rows: () => nodes(view.tree, node => node.type === ModelRows)[0],
+    rows: () => nodes(view.tree, node => node.type === ModelRows || node.type === FlatModelRows)[0],
     effort: () => nodes(view.tree, node => node.type === EffortBar)[0],
     rerender: patch => view.rerender({ ...props, ...patch }),
   }
@@ -148,8 +155,12 @@ test('the compact header trigger names the active model and shows its provider m
   trigger.props.onClick()
   assert.equal(pick.trigger().props['aria-expanded'], true)
   assert.equal(pick.menu().props['aria-label'], 'Model for Writer')
+  assert.equal(pick.menu().props['data-view'], 'strength')
+  assert.equal(pick.rows(), undefined)
+  assert.equal(pick.effort().props.card, true)
+  openModelList(pick)
   assert.equal(pick.rows().props.current, 'official/flash')
-  assert.equal(pick.effort().props.current, 'low')
+  assert.equal(pick.menu().props['data-view'], 'models')
   assert.equal(pick.calls.refreshed, 1)
 })
 
@@ -163,7 +174,129 @@ test('the compact local-agent trigger retains the CLI identity and uses its own 
   pick.trigger().props.onClick()
   assert.deepEqual(pick.calls.agentModels, ['local-codex-cli'])
   assert.equal(pick.calls.refreshed, 0)
-  assert.deepEqual(plain(pick.rows().props.roster.models.map(model => model.ref)), ['local-codex-cli/default'])
+  assert.equal(pick.menu().props['data-view'], 'strength')
+  openModelList(pick)
+  assert.deepEqual(plain(pick.rows().props.models.map(model => model.ref)), ['local-codex-cli/default'])
+})
+
+test('a local-agent probe result supplies selectable CLI models before the roster catches up', (t) => {
+  const route = 'local-claude-code'
+  const picked = []
+  const pick = popup(t, {
+    compact: false,
+    bot: { id: 'coder', name: 'Coder', model: `${route}/default` },
+    roster: { ready: true, models: [{ ref: `${route}/default`, provider: route, providerName: 'Claude Code', id: 'default', name: 'CLI default' }] },
+    localModels: { route, models: ['claude-opus-5-5', 'claude-fable-5-2'].map(id => ({ provider: route, id, name: id })) },
+    onPick: ref => picked.push(ref),
+  })
+  pick.trigger().props.onClick()
+  const rows = mount(pick.rows().type, pick.rows().props)
+  const modelTree = { props: {}, children: ModelGroupList(rows.tree.props) }
+  assert.ok(nodes(modelTree, node => node.props?.['aria-description'] === `${route}/claude-opus-5-5`)[0])
+  const model = nodes(modelTree, node => node.props?.['aria-description'] === `${route}/claude-fable-5-2`)[0]
+  assert.ok(model, 'the specific model is listed while the shared roster still has only CLI default')
+  model.props.onClick()
+  assert.deepEqual(picked, [`${route}/claude-fable-5-2`])
+  rows.unmount()
+})
+
+test('Claude pickers share the latest successful discovery without reviving stale roster models', async t => {
+  const route = 'local-claude-code'
+  const replies = []
+  const actions = { agentModels: () => new Promise(resolve => replies.push(resolve)) }
+  const old = { ref: `${route}/old`, provider: route, providerName: 'Private Claude gateway', id: 'old', name: 'Saved version' }
+  const setup = { compact: false, bot: { id: 'coder', name: 'Coder', model: old.ref }, roster: { models: [old] }, localModels: { route, models: [{ id: 'older', name: 'Older supplied snapshot' }] }, actions }
+  const first = popup(t, setup)
+  first.trigger().props.onClick()
+  replies[0]({ items: [{ id: 'fresh', name: 'Fresh version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(first.rows().props.roster.models.map(model => model.ref)), [`${route}/fresh`])
+  assert.equal(first.rows().props.roster.models[0].providerName, 'Private Claude gateway')
+  assert.deepEqual(textIn(first.trigger(), 'bt-model-name'), ['Saved version'])
+  assert.equal(first.trigger().props['data-missing'], '')
+
+  const second = popup(t, setup)
+  second.trigger().props.onClick()
+  assert.deepEqual(plain(second.rows().props.roster.models.map(model => model.ref)), [`${route}/fresh`])
+  replies[1]({ items: [{ id: 'newest', name: 'Newest version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(first.rows().props.roster.models.map(model => model.ref)), [`${route}/newest`])
+  assert.deepEqual(plain(second.rows().props.roster.models.map(model => model.ref)), [`${route}/newest`])
+})
+
+test('a stale Claude discovery keeps the successful list, reports failure and retries on reopen', async t => {
+  const route = 'local-claude-code@work'
+  const replies = []
+  const actions = { agentModels: () => new Promise(resolve => replies.push(resolve)) }
+  const pick = popup(t, { compact: false, bot: { id: 'coder', name: 'Coder', model: `${route}/default` }, roster: { models: [] }, actions })
+  pick.trigger().props.onClick()
+  replies[0]({ items: [{ id: 'known', name: 'Known version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  pick.trigger().props.onClick()
+  pick.trigger().props.onClick()
+  replies[1]({ items: [{ id: 'stale', name: 'Stale version' }], stale: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(pick.rows().props.roster.models.map(model => model.ref)), [`${route}/known`])
+  assert.ok(nodes(pick.menu(), node => node.props.role === 'status' && node.children.includes('Could not refresh models. Open the model list again to retry.')).length)
+  pick.trigger().props.onClick()
+  pick.trigger().props.onClick()
+  replies[2]({ items: [{ id: 'recovered', name: 'Recovered version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(pick.rows().props.roster.models.map(model => model.ref)), [`${route}/recovered`])
+  assert.equal(nodes(pick.menu(), node => node.props.role === 'status' && node.children.includes('Could not refresh models. Open the model list again to retry.')).length, 0)
+})
+
+test('a first stale Claude answer preserves roster choices until discovery succeeds', async t => {
+  const route = 'local-claude-code@work'
+  const replies = []
+  const actions = { agentModels: () => new Promise(resolve => replies.push(resolve)) }
+  const roster = { models: [
+    { ref: `${route}/default`, provider: route, id: 'default', name: 'CLI default' },
+    { ref: `${route}/saved`, provider: route, id: 'saved', name: 'Saved version' },
+  ] }
+  const pick = popup(t, { compact: false, bot: { id: 'coder', model: `${route}/saved` }, roster, actions })
+  pick.trigger().props.onClick()
+  replies[0]({ items: [{ id: 'default', name: 'CLI default' }], stale: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(pick.rows().props.roster.models.map(model => model.ref)), [`${route}/default`, `${route}/saved`])
+  assert.equal(pick.trigger().props['data-missing'], undefined)
+  assert.ok(nodes(pick.menu(), node => node.props.role === 'status' && node.children.includes('Could not refresh models. Open the model list again to retry.')).length)
+  pick.trigger().props.onClick()
+  pick.trigger().props.onClick()
+  replies[1]({ items: [{ id: 'fresh', name: 'Fresh version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(pick.rows().props.roster.models.map(model => model.ref)), [`${route}/fresh`])
+  assert.equal(pick.trigger().props['data-missing'], '')
+})
+
+test('Claude discovery coalesces concurrent pickers but isolates profiles and host connections', async t => {
+  const route = 'local-claude-code'
+  const pending = []
+  const actions = { agentModels: route => new Promise(resolve => pending.push({ route, resolve })) }
+  const setup = { compact: false, bot: { id: 'coder', model: `${route}/default` }, roster: { models: [] }, actions }
+  const first = popup(t, setup)
+  const second = popup(t, setup)
+  first.trigger().props.onClick()
+  second.trigger().props.onClick()
+  assert.equal(pending.length, 1)
+  pending[0].resolve({ items: [{ id: 'base', name: 'Base version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(second.rows().props.roster.models.map(model => model.ref)), [`${route}/base`])
+
+  const profile = `${route}@work`
+  const isolated = popup(t, { ...setup, bot: { id: 'work', model: `${profile}/default` } })
+  isolated.trigger().props.onClick()
+  assert.equal(pending[1].route, profile)
+  pending[1].resolve({ items: [{ id: 'work', name: 'Work version' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(isolated.rows().props.roster.models.map(model => model.ref)), [`${profile}/work`])
+  assert.deepEqual(plain(first.rows().props.roster.models.map(model => model.ref)), [`${route}/base`])
+
+  const other = popup(t, { ...setup, actions: { agentModels: () => Promise.resolve({ items: [{ id: 'other', name: 'Other host version' }] }) } })
+  other.trigger().props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plain(other.rows().props.roster.models.map(model => model.ref)), [`${route}/other`])
+  assert.deepEqual(plain(first.rows().props.roster.models.map(model => model.ref)), [`${route}/base`])
 })
 
 test('an unknown provider has a readable monogram and ordinary pickers keep their existing trigger', (t) => {
@@ -193,28 +326,28 @@ test('becoming disabled closes an open header menu and blocks saves during its e
   const pick = popup(t)
   pick.trigger().props.onClick()
   assert.equal(pick.trigger().props['aria-expanded'], true)
+  openModelList(pick)
   pick.rerender({ disabled: true })
   assert.equal(pick.trigger().props.disabled, true)
   assert.equal(pick.trigger().props['aria-expanded'], false)
   assert.equal(pick.menu().props['data-leaving'], true)
   assert.equal(listeners.filter(entry => ['mousedown', 'keydown', 'scroll'].includes(entry.name)).length, 0)
-  pick.rows().props.onPick('official/pro')
-  assert.equal(pick.effort().props.onPick('high'), false)
   assert.deepEqual(pick.calls.updates, [])
   pick.trigger().props.onClick()
   assert.equal(pick.trigger().props['aria-expanded'], false)
   assert.equal(pick.calls.refreshed, 1)
 })
 
-test('disabled exit controls also block custom model and effort callbacks', (t) => {
+test('compact strength card still wires custom model and effort callbacks', (t) => {
   const picked = []
   const efforts = []
   const pick = popup(t, { onPick: ref => picked.push(ref), onPickEffort: effort => efforts.push(effort) })
   pick.trigger().props.onClick()
-  pick.rerender({ disabled: true })
+  openModelList(pick)
   pick.rows().props.onPick('official/pro')
-  assert.equal(pick.effort().props.onPick(undefined), false)
-  assert.deepEqual(picked, [])
-  assert.deepEqual(efforts, [])
+  assert.equal(pick.menu().props['data-view'], 'strength')
+  pick.effort().props.onPick('high')
+  assert.deepEqual(picked, ['official/pro'])
+  assert.deepEqual(efforts, ['high'])
   assert.deepEqual(pick.calls.updates, [])
 })

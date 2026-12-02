@@ -133,6 +133,7 @@ const stubs = {
     export const ViewCard = () => null
   `,
   'model-menu.js': `
+    export const useAgentModels = () => [false, async () => [], null]
     export const ModelChoiceDock = () => null
     export const ModelKeyCard = () => null
     export const ModelMenu = () => null

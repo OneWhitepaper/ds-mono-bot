@@ -1,10 +1,11 @@
 // The Claude Code engine: one process per session, stream-json both ways.
 // stdin takes user/control JSON messages; stdout streams the assistant's
 // events until a `result` ends the turn.
+import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { cleanEnv, findEngineExecutable, spawnAgent, terminateChild } from './discover.js'
+import { cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
 import { isMetaToolCall } from './engines.js'
 import { lineSplitter } from './lines.js'
 
@@ -23,6 +24,36 @@ const DEFAULT_RESULT_FALLBACK_MS = 60_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
+const MODEL_SETTINGS_GRACE_MS = 200
+const MODEL_REFRESH_GRACE_MS = 500
+const GATEWAY_DISCOVERY_TIMEOUT_MS = 3_000
+
+export function claudeModelsFromInitialize(response) {
+  const models = new Map()
+  for (const entry of Array.isArray(response?.models) ? response.models : []) {
+    if (entry === null || typeof entry !== 'object') continue
+    const value = typeof entry.value === 'string' ? entry.value.trim() : ''
+    const resolved = typeof entry.resolvedModel === 'string' ? entry.resolvedModel.trim() : ''
+    const id = value
+    if (id === '') continue
+    const label = typeof entry.displayName === 'string' ? entry.displayName.trim() : ''
+    if (!models.has(id)) models.set(id, { id, name: label || id, ...(resolved ? { resolvedModel: resolved } : {}) })
+  }
+  return [...models.values()]
+}
+
+function gatewayDiscoveryWait(settings, env) {
+  const effective = settings?.effective
+  const values = Object.fromEntries(Object.entries({ ...env, ...effective?.env }).map(([key, value]) => [key.toUpperCase(), value]))
+  if (effective?.modelPicker?.replaceBuiltInOptions === true
+    || String(values.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY ?? '').trim() !== '1'
+    || Object.keys(values).some(key => key.startsWith('CLAUDE_CODE_USE_') && String(values[key] ?? '').trim() !== '')) return undefined
+  let base
+  try { base = new URL(String(values.ANTHROPIC_BASE_URL ?? '')) } catch { return undefined }
+  if (!['http:', 'https:'].includes(base.protocol) || base.hostname.toLowerCase() === 'api.anthropic.com') return undefined
+  const configured = Number(values.CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS)
+  return Number.isFinite(configured) && configured > 0 ? configured : GATEWAY_DISCOVERY_TIMEOUT_MS
+}
 
 export class ClaudeEngine {
   constructor(route, engine, {
@@ -30,6 +61,7 @@ export class ClaudeEngine {
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
+    modelProbeTimeoutMs = 10_000,
   } = {}) {
     this.route = route
     this.engine = engine
@@ -37,6 +69,8 @@ export class ClaudeEngine {
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
+    this.modelProbeTimeoutMs = modelProbeTimeoutMs
+    this.modelProbes = new Set()
     this.noPromptFile = false
     this.noPartialMessages = false
     this.noHookEvents = false
@@ -91,11 +125,101 @@ export class ClaudeEngine {
     this.sessions.delete(dshSessionId)
   }
 
-  async listModels() {
-    return ['default', 'opus', 'sonnet', 'haiku'].map(id => ({ id, name: id === 'default' ? 'CLI default' : id }))
+  async listModels({ cwd } = {}) {
+    const bin = findEngineExecutable(this.engine, name => this.findExecutable(name))
+    if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
+    const requestId = randomUUID()
+    const settingsId = randomUUID()
+    const refreshId = randomUUID()
+    const args = [...(this.engine.args ?? []), '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--no-session-persistence', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+      '--disable-slash-commands', '--settings', '{"disableAllHooks":true}']
+    const launch = launchOf(bin, args)
+    const abort = new AbortController()
+    this.modelProbes.add(abort)
+    const env = probeEnv({ ...this.engine.env, CLAUDE_CODE_SAFE_MODE: '1' })
+    const started = Date.now()
+    const timers = new Set()
+    let catalog = []
+    let initializing = true
+    let readingSettings = false
+    let refreshing = false
+    let finished = false
+    const later = (run, delay) => {
+      const timer = setTimeout(() => { timers.delete(timer); run() }, Math.max(0, delay))
+      timer.unref?.()
+      timers.add(timer)
+      return timer
+    }
+    const cancel = timer => { clearTimeout(timer); timers.delete(timer) }
+    let settingsTimer
+    const remaining = () => Math.max(0, this.modelProbeTimeoutMs - (Date.now() - started))
+    const end = controls => {
+      if (finished) return
+      finished = true
+      controls.end()
+    }
+    const send = (controls, id, subtype) => controls.write(`${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype } })}\n`)
+    let controls
+    const read = lineSplitter(line => {
+      let event
+      try { event = JSON.parse(line) } catch { return }
+      if (event?.type !== 'control_response') return
+      const response = event.response
+      if (initializing && response?.request_id === requestId) {
+        initializing = false
+        if (response.subtype !== 'success') { end(controls); return }
+        catalog = claudeModelsFromInitialize(response.response)
+        if (catalog.length === 0) { end(controls); return }
+        readingSettings = true
+        settingsTimer = later(() => { readingSettings = false; end(controls) }, Math.min(MODEL_SETTINGS_GRACE_MS, Math.max(0, remaining() - 50)))
+        send(controls, settingsId, 'get_settings')
+      } else if (readingSettings && response?.request_id === settingsId) {
+        readingSettings = false
+        cancel(settingsTimer)
+        // Read only the discovery decision. Effective settings never leave this
+        // callback: they can also contain the CLI's own authentication values.
+        const wait = response.subtype === 'success' ? gatewayDiscoveryWait(response.response, env) : undefined
+        if (wait === undefined) { end(controls); return }
+        // Discovery runs in the background; initialize can precede its result.
+        // Leave time for a final catalog response and normal EOF within our budget.
+        later(() => {
+          if (finished) return
+          refreshing = true
+          later(() => end(controls), Math.min(MODEL_REFRESH_GRACE_MS, Math.max(0, remaining() - 50)))
+          send(controls, refreshId, 'list_models')
+        }, Math.min(wait + 50, Math.max(0, remaining() - MODEL_REFRESH_GRACE_MS - 100)))
+      } else if (refreshing && response?.request_id === refreshId) {
+        refreshing = false
+        if (response.subtype === 'success') {
+          const models = claudeModelsFromInitialize(response.response)
+          if (models.length > 0) catalog = models
+        }
+        end(controls)
+      }
+    })
+    try {
+      // initialize reports model metadata without a user message or model call.
+      // Keep profile auth/model settings, but do not start user hooks or MCP servers.
+      const result = await runProbeCommand(launch.file, launch.args, {
+        input: `${JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'initialize' } })}\n`,
+        onStdout: (chunk, input) => { controls = input; read(chunk) },
+        env,
+        timeoutMs: this.modelProbeTimeoutMs,
+        signal: abort.signal,
+        spawnOptions: { ...launch.options, cwd },
+      })
+      if (result.ok && catalog.length > 0) return catalog
+      throw Object.assign(new Error(`Could not read ${this.engine.name} models`), { code: 'LOCAL_AGENT_MODELS' })
+    } finally {
+      for (const timer of timers) clearTimeout(timer)
+      this.modelProbes.delete(abort)
+    }
   }
 
   async close() {
+    for (const probe of this.modelProbes) probe.abort()
+    this.modelProbes.clear()
     for (const session of this.sessions.values()) session.kill()
     this.sessions.clear()
   }

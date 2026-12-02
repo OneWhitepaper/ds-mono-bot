@@ -1,0 +1,136 @@
+{
+  "project": "OpenMausBot",
+  "repository": "https://github.com/milind-soni/OpenMausBot",
+  "version": "0.1.187",
+  "commit": "238f2c67eae3018c17ee4ac2431f7a818d279fff",
+  "license": "Apache-2.0",
+  "copyright": "Copyright 2026 Milind Soni and OpenMausBot contributors",
+  "adaptations": [
+    "TypeScript annotations removed and ESM paths adapted.",
+    "Application metadata has no remote artwork URL.",
+    "Run-state persistence and history use MoMo's session-scoped record store.",
+    "Host executors, routes, capability tokens, process spawning and UI artwork are excluded.",
+    "Unused imports removed to satisfy the repository linter.",
+    "User-facing Skill Burger labels use workflow.",
+    "Pure draft choices helpers are split from draft-view into draft-choices so browser editors do not import schema or server draft layers.",
+    "Draft views classify actions on the person's computer as manual steps, matching the runner.",
+    "Run view projects branch, check and teammate details from MoMo's saved results instead of upstream chat events.",
+    "Skill publication and edit-undo helpers without runtime callers are excluded.",
+    "Output references read only own properties, never object prototypes.",
+    "Delegation dispatches call events.started before each actual batch, including rework, so the host can persist intent first."
+  ],
+  "files": [
+    {
+      "source": "shared/skill-burger/apps.ts",
+      "target": "ds-bot/src/shared/workflows/apps.js"
+    },
+    {
+      "source": "shared/skill-burger/format.ts",
+      "target": "ds-bot/src/shared/workflows/format.js"
+    },
+    {
+      "source": "shared/skill-burger/draft.ts",
+      "target": "ds-bot/src/shared/workflows/draft.js"
+    },
+    {
+      "source": "shared/skill-burger/draft-view.ts",
+      "target": "ds-bot/src/shared/workflows/draft-view.js"
+    },
+    {
+      "source": "shared/skill-burger/draft-view.ts",
+      "target": "ds-bot/src/shared/workflows/draft-choices.js"
+    },
+    {
+      "source": "shared/skill-burger/layers.ts",
+      "target": "ds-bot/src/shared/workflows/layers.js"
+    },
+    {
+      "source": "shared/skill-burger/decisions.ts",
+      "target": "ds-bot/src/shared/workflows/decisions.js"
+    },
+    {
+      "source": "shared/skill-burger/run-view.ts",
+      "target": "ds-bot/src/shared/workflows/run-view.js"
+    },
+    {
+      "source": "server/skill-burger/runner.ts",
+      "target": "ds-bot/src/host/workflows/core/runner.js"
+    },
+    {
+      "source": "server/skill-burger/delegate-step.ts",
+      "target": "ds-bot/src/host/workflows/core/delegate-step.js"
+    },
+    {
+      "source": "server/skill-burger/edit.ts",
+      "target": "ds-bot/src/host/workflows/core/edit.js"
+    },
+    {
+      "source": "shared/redact.ts",
+      "target": "ds-bot/src/shared/workflows/redact.js"
+    },
+    {
+      "source": "shared/run-command.ts",
+      "target": "ds-bot/src/shared/workflows/run-command.js"
+    },
+    {
+      "source": "shared/tool-name.ts",
+      "target": "ds-bot/src/shared/workflows/tool-name.js"
+    },
+    {
+      "source": "packages/phone-protocol/src/outbound.ts",
+      "target": "ds-bot/src/shared/workflows/outbound.js"
+    },
+    {
+      "source": "packages/phone-protocol/src/connector-scopes.ts",
+      "target": "ds-bot/src/shared/workflows/connector-scopes.js"
+    },
+    {
+      "source": "packages/phone-protocol/src/own-apps.ts",
+      "target": "ds-bot/src/shared/workflows/own-apps.js"
+    }
+  ],
+  "tests": [
+    {
+      "source": "shared/skill-burger/draft.test.ts",
+      "target": "ds-bot/test/workflow-upstream-draft.test.js"
+    },
+    {
+      "source": "shared/skill-burger/draft-view.test.ts",
+      "target": "ds-bot/test/workflow-upstream-draft-view.test.js"
+    },
+    {
+      "source": "shared/skill-burger/delegation.test.ts",
+      "target": "ds-bot/test/workflow-upstream-delegation.test.js"
+    },
+    {
+      "source": "shared/skill-burger/file-writes.test.ts",
+      "target": "ds-bot/test/workflow-upstream-file-writes.test.js"
+    },
+    {
+      "source": "server/skill-burger/runner.test.ts",
+      "target": "ds-bot/test/workflow-upstream-runner.test.js"
+    },
+    {
+      "source": "server/skill-burger/edit.test.ts",
+      "target": "ds-bot/test/workflow-upstream-edit.test.js"
+    },
+    {
+      "source": "server/skill-burger/delegate-run.test.ts",
+      "target": "ds-bot/test/workflow-upstream-delegate-run.test.js"
+    },
+    {
+      "source": "server/skill-burger/input-choices.test.ts",
+      "target": "ds-bot/test/workflow-upstream-input-choices.test.js"
+    }
+  ],
+  "localTests": [
+    "ds-bot/test/workflow-upstream-hooks.test.js"
+  ],
+  "testAdaptations": [
+    "Vitest matchers use a small node:assert fixture adapter so the original assertions run in node:test.",
+    "The step timeout test uses a real short timer instead of Vitest fake timers.",
+    "Assertions for unpublished skills, the external dispatcher, and unused model summaries are excluded.",
+    "Runner tests capture paused state in memory; MoMo's own tests cover the on-disk record store.",
+    "Delegation started-event count accounts for intent checkpoints before each outgoing batch."
+  ]
+}

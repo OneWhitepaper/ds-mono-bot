@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { modelsFor } from '../src/client/agent-routes.js'
+import { stableCacheKey } from '../src/host/cache-key.js'
 
 const [name, port, ...rest] = process.argv.slice(2)
 if (!name || !port) {
@@ -314,7 +315,7 @@ await step('a Bot outside the group does not read it', async () => {
   const mark = mockLog().length
   const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.' })
   for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
-    if (mockLog().slice(mark).some(entry => entry.session === (outsider.sessionId ?? outsider.id))) break
+    if (mockLog().slice(mark).some(entry => entry.session === stableCacheKey('session', outsider.sessionId ?? outsider.id))) break
   }
   await settle()
   return send(outsider.id, '回忆 out')

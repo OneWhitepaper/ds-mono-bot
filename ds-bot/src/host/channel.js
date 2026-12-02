@@ -15,6 +15,7 @@ import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE } from './constants.js'
 import { momoAgentName } from '../shared/brand.js'
 import { directInstallSource } from './capability-install-intent.js'
+import { WORKFLOW_READS } from './workflows/service.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 
@@ -500,6 +501,7 @@ export function install(rt) {
   READS.add('capability-install-list')
   READS.add('capability-install-status')
   READS.add('bot-conversation-status')
+  for (const endpoint of WORKFLOW_READS) READS.add(endpoint)
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0 }
 
@@ -1694,6 +1696,7 @@ export function install(rt) {
             if (remote || meta?.localUI !== true) return fail('Capabilities are installed on locally authenticated pages only.', 'bot/refused')
             return ok(await rt.capabilityInstaller.endpoint(endpoint.slice('capability-install-'.length), body, signal, { ...meta, remote: false, local: true }))
           }
+          if (endpoint.startsWith('workflow-')) return ok(await rt.workflows.endpoint(endpoint.slice('workflow-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('capability-center-')) return ok(await rt.capabilityCenterEndpoint(endpoint.slice('capability-center-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('agent-automations-')) return ok(await agentAutomations.endpoint(endpoint.slice('agent-automations-'.length), body, signal, { remote }))
           if (endpoint.startsWith('agent-controls-')) {

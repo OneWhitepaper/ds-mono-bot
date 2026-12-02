@@ -412,6 +412,31 @@ test('real recorded DSH 0.2.2-rc.1 replay projects user, thinking, streaming, fl
   assert.deepEqual(plain(afterRows.map(r => r.key)), plain(beforeRows.map(r => r.key)))
 })
 
+test('desktop turn tails preserve completion and native or PTC action evidence for workflow capture', () => {
+  for (const kind of ['text', 'native', 'ptc', 'subagent', 'failed', 'partial']) {
+    const events = []
+    const push = (type, data) => events.push({ type, seq: events.length, time: 1000 + events.length, data })
+    if (kind !== 'partial') push('turn/start', { turn: 1 })
+    if (['native', 'ptc', 'subagent'].includes(kind)) {
+      push('tool/call', { turn: 1, step: 1, callId: 'root', name: kind === 'ptc' ? 'run_code' : kind === 'subagent' ? 'subagent' : 'write_file', arguments: '{}' })
+      if (kind === 'ptc') {
+        push('tool/ptc-dispatch-start', { rootCallId: 'root', parentCallId: 'root', subCallId: 'child', name: 'write_file', arguments: { path: 'report.txt' } })
+        push('tool/ptc-dispatch', { rootCallId: 'root', parentCallId: 'root', subCallId: 'child', name: 'write_file', content: [], isError: false })
+      }
+      push('tool/result', { turn: 1, step: 1, callId: 'root', message: { source: { kind: 'tool', callId: 'root' }, content: [], isError: false } })
+    }
+    push('assistant/message', { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Done' }] } })
+    const reason = kind === 'failed' ? 'error' : 'completed'
+    push('turn/end', { turn: 1, reason: { kind: reason } })
+    const log = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 's1', cwd: '/repo' }, cursor: events.length, hasMore: kind === 'partial', records: events.map(event => ({ type: 'event', event })) }).log
+    const tail = buildSessionRows(log, { sessionId: 's1' }).find(row => row.kind === 'turn-tail')
+    assert.equal(tail.turnInfo.end.data.reason.kind, reason, kind)
+    const process = tail.turnInfo.data?.get('turn-process')
+    assert.equal(process?.toolCallCount, kind === 'partial' ? undefined : kind === 'native' || kind === 'ptc' ? 1 : 0, kind)
+    assert.equal(process?.subagentCount, kind === 'partial' ? undefined : kind === 'subagent' ? 1 : 0, kind)
+  }
+})
+
 test('buildSessionRows obeys real DSH PTC contract, settles interrupted calls, and projects compaction + card answers', () => {
   const answerPayload = JSON.stringify({
     kind: 'answer_to_pending_question',

@@ -1,0 +1,439 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { applyChoices } from '../../shared/workflows/draft-view.js'
+import { runRows } from '../../shared/workflows/run-view.js'
+import { previewCapturedWorkflow } from './capture.js'
+import { resolveWorkflowContext } from './context.js'
+import { applyEdit, editSchema } from './core/edit.js'
+import { resumeRun, runArgs, runFrom } from './core/runner.js'
+import { isRecord, parseWorkflow, safeWorkflowText, workflowData } from './data.js'
+import { createWorkflowExecutors, supportedStep, TOOL_OUTPUT_BYTES } from './replay.js'
+import { createWorkflowStore, workflowError } from './store.js'
+import { captureWorkflowTurn } from './transcript.js'
+
+export const WORKFLOW_READS = ['workflow-list', 'workflow-read', 'workflow-run-status']
+const MARKER = 'momo-saved-workflow'
+const DRAFT_TTL = 20 * 60_000
+const DRAFT_LIMIT = 48
+// Eight bounded teammate replies also appear in the upstream combined text and review detail.
+const DELEGATION_RESULT_BYTES = 256 * 1024
+const TERMINAL = new Set(['done', 'cancelled'])
+const WRITES = new Set(['preview', 'save', 'rename', 'edit', 'delete', 'restore', 'run', 'resume', 'cancel'])
+const recordDigest = workflow => createHash('sha256').update(JSON.stringify(workflow)).digest('hex')
+const notFound = () => workflowError('not-found', 'That workflow is not available here.')
+const changed = () => workflowError('conflict', 'The workflow changed. Refresh it and try again.')
+const sourceView = source => ({ sessionId: source.sessionId, turn: source.turn, kind: source.kind, botId: source.botId, startedAt: source.startedAt, finishedAt: source.finishedAt })
+
+function safeTitle(rt, raw) {
+  if (typeof raw !== 'string' || !raw.trim() || raw.trim().length > 120) throw workflowError('invalid', 'Enter a workflow name, up to 120 characters.')
+  return workflowData(rt, raw.trim(), { maxBytes: 600 })
+}
+
+function publicContext(context) {
+  return context ? { sessionId: context.sessionId, kind: context.kind, botId: context.botId, name: context.name, private: context.private, captureSupported: context.captureSupported, busy: context.busy } : undefined
+}
+
+function toState(run) {
+  return { ...structuredClone(run.state), id: run.id, name: run.title, botId: run.botId ?? run.ownerKey, threadId: run.sessionId, workflow: run.workflow, sha256: run.sha256 }
+}
+
+function reasonOf(rt, error, fallback) {
+  if (error?.code?.startsWith?.('bot/') || error?.code?.startsWith?.('workflow/')) return safeWorkflowText(rt, error.message)
+  return fallback
+}
+
+function inputFor(run, type, prompt) {
+  const step = run.workflow.steps.find(step => step.id === run.state.waiting?.step || step.id === run.activeStep)
+  if (!step) return undefined
+  return { type, step: step.id, label: step.label, prompt, ...(type === 'decide' && step.kind === 'decide' ? { cases: step.cases } : {}) }
+}
+
+export function createWorkflowService(rt, options = {}) {
+  const now = options.now ?? Date.now
+  const contextOf = options.resolveContext ?? ((sessionId, opts) => resolveWorkflowContext(rt, sessionId, opts))
+  const store = options.store ?? createWorkflowStore(rt.home, () => rt.readOnly?.())
+  const capture = options.capture ?? ((context, opts) => captureWorkflowTurn(rt, context, opts))
+  const drafts = new Map()
+  const active = new Map()
+  const bySession = new Map()
+  const queued = new Map()
+  let disposed = false
+
+  function assertWrite() {
+    const error = rt.readOnly?.()
+    if (disposed || error !== undefined) throw workflowError('read-only', typeof error === 'string' ? error : 'The workflow library is read-only.')
+  }
+
+  async function getContext(sessionId, signal, write = false, required = true) {
+    if (sessionId === undefined && !required) return undefined
+    try { return await contextOf(sessionId, { signal, write }) } catch (error) {
+      if (!error?.code?.startsWith?.('workflow/')) throw error
+      if (!required && ['workflow/ineligible-session', 'workflow/target-unavailable'].includes(error.code)) return undefined
+      throw workflowError(error.code === 'workflow/read-only' ? 'read-only' : 'refused', error.message)
+    }
+  }
+
+  function canRead(item, context) {
+    if (!item) return false
+    if (context?.ownerKey === item.source.ownerKey) return true
+    const privateNow = item.source.botId && rt.botOf?.(item.source.botId)?.private === true
+    return item.shared && !item.source.private && !privateNow
+  }
+
+  function availability(item, context) {
+    if (!context) return 'Select an active conversation to run this workflow.'
+    if (!context.captureSupported) return 'This local Agent cannot run saved Harness actions.'
+    if (context.busy) return 'Wait for the current turn to finish before running the workflow.'
+    if (item.status !== 'active') return 'Restore the workflow before running it.'
+    if (item.workflow.steps.some(step => !step.when && !supportedStep(rt, step, context))) return 'This workflow includes a tool unavailable in the selected conversation.'
+    return undefined
+  }
+
+  function itemView(item, context) {
+    const runnableReason = availability(item, context)
+    const editable = !disposed && rt.readOnly?.() === undefined && Boolean(context?.ownerKey === item.source.ownerKey)
+    return { id: item.id, title: item.title, revision: item.revision, workflow: item.workflow, source: sourceView(item.source), status: item.status, shared: item.shared && !item.source.private && !(item.source.botId && rt.botOf?.(item.source.botId)?.private), createdAt: item.createdAt, updatedAt: item.updatedAt, runnable: runnableReason === undefined && rt.readOnly?.() === undefined, runnableReason, editable }
+  }
+
+  function recover(record) {
+    if (record.status !== 'running' || active.has(record.id)) return record
+    const next = record.workflow.steps.find(step => step.id === (record.inFlight ?? record.activeStep))
+      ?? record.workflow.steps.find(step => ['handed', 'failed'].includes(record.state.results[step.id]?.state) || !record.state.results[step.id])
+    if (record.state.waiting && !record.inFlight && !record.activeStep) return {
+      ...record,
+      status: record.state.waiting.type === 'failed' ? 'needs_verification' : 'waiting',
+      requiresInput: record.requiresInput ?? inputFor(record, record.state.waiting.type, 'This run paused before the app closed. Review the step before continuing.'),
+    }
+    if (!next) return { ...record, status: 'done', output: [...record.workflow.steps].reverse().map(step => record.state.results[step.id]?.output).find(value => value !== undefined) }
+    const error = { message: record.inFlight ? 'MoMo closed while this step was running. Check whether it completed before continuing.' : 'MoMo closed before this saved run finished. Review the step before continuing.', canRetry: true, step: next.id }
+    return { ...record, status: 'needs_verification', error, requiresInput: { type: 'verification', step: next.id, label: next.label }, state: { ...record.state, waiting: { step: next.id, type: 'failed' } } }
+  }
+
+  function runView(record) {
+    const run = recover(record)
+    const observed = new Map(run.workflow.steps.map(step => {
+      const result = run.state.results[step.id]
+      const current = run.activeStep === step.id && run.status === 'running'
+      const state = current ? 'running' : result?.state === 'handed' ? 'waiting' : result?.state
+      return [step.id, { ...result, state }]
+    }))
+    const steps = runRows(run.workflow, observed)
+    const requiresInput = run.requiresInput?.type === 'teammates'
+      ? { ...run.requiresInput, prompt: 'The teammates have the work. Check here for their replies before continuing.' }
+      : run.requiresInput
+    return { id: run.id, workflowId: run.workflowId, revision: run.revision, title: run.title, sessionId: run.sessionId, status: run.status, steps, startedAt: run.startedAt, updatedAt: run.updatedAt, ...(run.error ? { error: run.error } : {}), ...(requiresInput ? { requiresInput } : {}), ...(run.output !== undefined ? { output: run.output } : {}) }
+  }
+
+  async function runRecord(entry, runSignal) {
+    const { record, controller } = entry
+    const signal = AbortSignal.any([runSignal, controller.signal])
+    const state = toState(record)
+    const pending = new Set()
+    const persist = () => {
+      assertWrite()
+      record.updatedAt = now()
+      return store.write('runs', record)
+    }
+    const saveCheckpoint = next => {
+      record.state = { args: next.args, results: next.results, from: next.from, waiting: next.waiting, ...(next.delegation ? { delegation: next.delegation } : {}) }
+      record.activeStep = undefined
+      record.inFlight = undefined
+      persist()
+    }
+    const resolveTarget = async stepSignal => {
+      signal.throwIfAborted()
+      const context = await getContext(record.sessionId, stepSignal ?? signal, true)
+      if (context.agent !== entry.agent || context.scopeKey !== record.scopeKey || !context.captureSupported) throw workflowError('refused', 'The target session or its workspace changed.')
+      const item = store.read('items', record.workflowId)
+      if (!canRead(item, context) || item.status !== 'active') throw notFound()
+      return context
+    }
+    const beforeDispatch = () => {
+      signal.throwIfAborted()
+      if (!record.activeStep) throw workflowError('refused', 'This action has no workflow checkpoint.')
+      record.inFlight = record.activeStep
+      persist()
+    }
+    const noteReceipt = receipt => {
+      if (!record.receipts?.some(item => item.requestId === receipt.requestId)) record.receipts = [...(record.receipts ?? []), receipt]
+      persist()
+    }
+    const track = promise => {
+      pending.add(promise)
+      void promise.then(() => pending.delete(promise), () => pending.delete(promise))
+      return promise
+    }
+    const exec = (options.executors ?? createWorkflowExecutors)(rt, { runId: record.id, resolveTarget, beforeDispatch, noteReceipt, track, stepId: () => record.activeStep })
+    const deps = { exec, signal, now, save: saveCheckpoint, events: {
+      started: (_id, _name, step) => { record.activeStep = step.id; persist() },
+      ended: (_id, _name, step, result) => {
+        record.state.results[step.id] = workflowData(rt, result, { rejectSecrets: false, redact: true, maxBytes: step.kind === 'delegate' ? DELEGATION_RESULT_BYTES : TOOL_OUTPUT_BYTES + 12_000 })
+        if (result.state !== 'failed') {
+          if (record.activeStep === step.id) {
+            record.activeStep = undefined
+            record.inFlight = undefined
+          }
+          if (record.state.waiting?.step === step.id) record.state.waiting = undefined
+          if (record.state.delegation?.step === step.id) record.state.delegation = undefined
+        }
+        persist()
+      },
+    } }
+    try {
+      await resolveTarget(signal)
+      // The upstream runner shares its result table with the durable step handler.
+      record.state.results = state.results
+      let envelope
+      if (entry.action === 'skip' && state.waiting) {
+        const at = record.workflow.steps.findIndex(step => step.id === state.waiting.step)
+        if (at === -1) throw workflowError('refused', 'The interrupted step is unavailable.')
+        let output = entry.response || undefined
+        try { if (output !== undefined) output = JSON.parse(output) } catch { /* keep the plain response */ }
+        if (output !== undefined) output = workflowData(rt, output, { maxBytes: TOOL_OUTPUT_BYTES })
+        delete state.delegation
+        const step = record.workflow.steps[at]
+        deps.events.ended(record.id, record.title, step, { state: output === undefined ? 'skipped' : 'done', ...(output !== undefined ? { output } : {}) })
+        envelope = await runFrom({ ...state, from: at + 1 }, deps)
+      } else if (state.waiting) {
+        envelope = await resumeRun(state, entry.response, deps)
+      } else {
+        envelope = await runFrom(state, deps)
+      }
+      await Promise.allSettled(pending)
+      record.requiresInput = undefined
+      record.error = undefined
+      if (signal.aborted || envelope.status === 'cancelled') {
+        record.status = 'cancelled'
+        if (record.inFlight) record.error = { message: 'The run stopped during a tool action. Verify its outcome in the target workspace.' }
+      } else if (envelope.status === 'needs_input') {
+        record.status = 'waiting'
+        record.requiresInput = workflowData(rt, envelope.requiresInput, { rejectSecrets: false, redact: true, maxBytes: 24_000 })
+      } else if (envelope.ok) {
+        record.status = 'done'
+        record.output = envelope.output
+        record.state.waiting = undefined
+        record.state.delegation = undefined
+      } else {
+        const info = envelope.error
+        record.error = { message: safeWorkflowText(rt, info?.message ?? 'The workflow stopped.'), canRetry: true, step: info?.step }
+        if (record.state.waiting && record.state.waiting.type !== 'failed') {
+          record.status = 'waiting'
+          record.requiresInput = inputFor(record, record.state.waiting.type, record.error.message)
+        } else if (record.state.waiting || info?.step) {
+          record.status = 'needs_verification'
+          record.state.waiting ??= { type: 'failed', step: info.step }
+          record.requiresInput = inputFor(record, 'verification', 'Check whether the last action completed before continuing.')
+        } else record.status = 'failed'
+      }
+    } catch (error) {
+      await Promise.allSettled(pending)
+      const step = record.inFlight ?? record.activeStep ?? record.state.waiting?.step
+      record.status = signal.aborted ? 'cancelled' : step ? 'needs_verification' : 'failed'
+      record.error = { message: reasonOf(rt, error, signal.aborted ? 'The workflow was cancelled.' : 'The workflow could not continue in the target session.'), canRetry: Boolean(step), step }
+      if (step && record.status === 'needs_verification') {
+        record.state.waiting = { type: 'failed', step }
+        record.requiresInput = inputFor(record, 'verification', 'Check the outcome of this step before continuing.')
+      }
+    } finally {
+      record.activeStep = undefined
+      record.inFlight = undefined
+      if (!disposed && rt.readOnly?.() === undefined) persist()
+    }
+  }
+
+  function cleanup(entry) {
+    queued.delete(entry.markerId)
+    if (active.get(entry.record.id) === entry) active.delete(entry.record.id)
+    if (bySession.get(entry.record.sessionId) === entry) bySession.delete(entry.record.sessionId)
+  }
+
+  function queueFailure(entry) {
+    if (!queued.has(entry.markerId)) return
+    cleanup(entry)
+    const record = entry.record
+    Object.assign(record, entry.prior)
+    record.status = entry.controller.signal.aborted ? 'cancelled' : (entry.prior.status ?? 'failed')
+    record.error = { message: 'The session could not open a workflow turn.', canRetry: !TERMINAL.has(record.status) && record.status !== 'failed' }
+    record.updatedAt = now()
+    if (!disposed && rt.readOnly?.() === undefined) store.write('runs', record)
+  }
+
+  function launch(record, context, { response = '', action = '', create = false } = {}) {
+    assertWrite()
+    if (context.busy || bySession.has(context.sessionId)) throw workflowError('conflict', 'Wait for the current conversation action to finish.')
+    if (!context.agent?.followup || !context.agent?.whenIdle) throw workflowError('refused', 'The session does not support workflow execution.')
+    const marker = createUserMessage({ content: [{ type: 'text', text: 'Run a saved MoMo workflow.' }], source: { kind: MARKER } })
+    const prior = { status: create ? undefined : record.status, requiresInput: record.requiresInput, error: record.error }
+    const entry = { record, agent: context.agent, response, action, prior, controller: new AbortController(), markerId: marker.id }
+    record.status = 'running'
+    record.requiresInput = undefined
+    record.error = undefined
+    record.updatedAt = now()
+    store.write('runs', record, { create })
+    queued.set(marker.id, entry)
+    active.set(record.id, entry)
+    bySession.set(record.sessionId, entry)
+    try {
+      context.agent.followup(marker)
+      void Promise.resolve(context.agent.whenIdle()).then(() => queueFailure(entry), () => queueFailure(entry)).catch(() => {})
+    } catch { queueFailure(entry) }
+    return runView(record)
+  }
+
+  // DSH audits approvals inside a real turn. Consume only our issued inbox message, before any model step.
+  async function preStep({ agent, messages = [], signal }, next) {
+    const markers = messages.filter(message => message.source?.kind === MARKER)
+    if (markers.length === 0) return next()
+    const present = messages.filter(message => message.source?.kind !== MARKER)
+    for (const marker of markers) {
+      const entry = queued.get(marker.id)
+      if (!entry || entry.agent !== agent) continue
+      if (present.length) { queueFailure(entry); continue }
+      queued.delete(marker.id)
+      try { await runRecord(entry, signal) } finally { cleanup(entry) }
+    }
+    if (present.length === 0) return { kind: 'enter', messages: [] }
+    const decision = await next()
+    return decision.kind === 'enter' ? { ...decision, messages: decision.messages.filter(message => message.source?.kind !== MARKER) } : decision
+  }
+
+  function readRun(context, id) {
+    const persisted = store.read('runs', id)
+    const run = persisted ?? active.get(id)?.record
+    if (!run || run.sessionId !== context.sessionId || run.ownerKey !== context.ownerKey) throw notFound()
+    return recover(run)
+  }
+
+  async function endpoint(action, body, signal, meta = {}) {
+    if (meta.remote || meta.localUI !== true) throw workflowError('refused', 'Workflows are available from locally authenticated pages only.')
+    if (!WRITES.has(action) && !WORKFLOW_READS.includes(`workflow-${action}`)) throw notFound()
+    if (!isRecord(body)) throw workflowError('invalid', 'Invalid workflow request.')
+    if (WRITES.has(action)) assertWrite()
+    await rt.load?.()
+    signal?.throwIfAborted()
+    if (action === 'preview') {
+      const context = await getContext(body.sessionId, signal)
+      let captured
+      try { captured = await capture(context, { turn: body.turn, signal }) } catch (error) {
+        if (error?.code === 'workflow/no-actions') return null
+        if (error?.code?.startsWith?.('workflow/')) throw workflowError('refused', error.message)
+        throw error
+      }
+      assertWrite()
+      const view = await previewCapturedWorkflow(rt, context, captured, { signal })
+      if ((await getContext(body.sessionId, signal)).scopeKey !== context.scopeKey) throw workflowError('refused', 'The source session changed. Preview the turn again.')
+      assertWrite()
+      const created = now()
+      for (const [id, draft] of drafts) if (created - draft.at > DRAFT_TTL || drafts.size >= DRAFT_LIMIT) drafts.delete(id)
+      const draftId = randomUUID()
+      const source = { sessionId: context.sessionId, kind: context.kind, botId: context.botId, ownerKey: context.ownerKey, scopeKey: context.scopeKey, private: context.private, turn: captured.turn, startedAt: captured.startedAt, finishedAt: captured.finishedAt }
+      drafts.set(draftId, { source, workflow: view.workflow, at: created })
+      return { draftId, source: sourceView(source), ...view }
+    }
+    if (action === 'save') {
+      const context = await getContext(body.sessionId, signal)
+      assertWrite()
+      const draft = drafts.get(body.draftId)
+      if (!draft || now() - draft.at > DRAFT_TTL || draft.source.sessionId !== context.sessionId || draft.source.scopeKey !== context.scopeKey) throw workflowError('refused', 'This preview expired or its source changed. Preview the turn again.')
+      const selected = body.choices ? applyChoices(draft.workflow, workflowData(rt, body.choices)) : draft.workflow
+      if (selected.error) throw workflowError('invalid', selected.error)
+      const workflow = parseWorkflow(rt, body.workflow ?? selected)
+      if (context.private && body.shared === true) throw workflowError('refused', 'A private Bot workflow cannot be shared.')
+      const at = now()
+      const item = { version: 1, id: randomUUID(), revision: 1, title: safeTitle(rt, body.title ?? workflow.summary.slice(0, 120)), workflow, source: draft.source, status: 'active', shared: body.shared === true, createdAt: at, updatedAt: at }
+      store.write('items', item, { create: true })
+      drafts.delete(body.draftId)
+      return itemView(item, context)
+    }
+    if (['run-status', 'resume', 'cancel'].includes(action)) {
+      const context = await getContext(body.sessionId, signal, action === 'resume')
+      const run = readRun(context, body.runId)
+      if (action === 'run-status') return runView(run)
+      assertWrite()
+      if (action === 'cancel') {
+        if (TERMINAL.has(run.status)) return runView(run)
+        const current = active.get(run.id)
+        if (current) {
+          current.controller.abort()
+          return runView(current.record)
+        }
+        const record = { ...run, status: 'cancelled', requiresInput: undefined, updatedAt: now() }
+        store.write('runs', record)
+        return runView(record)
+      }
+      if (!['waiting', 'needs_verification'].includes(run.status)) throw workflowError('conflict', 'This run is not waiting for a response.')
+      if (run.scopeKey !== context.scopeKey || !context.captureSupported) throw workflowError('refused', 'The target workspace of this run changed.')
+      const review = run.status === 'needs_verification' || run.state.waiting?.type === 'failed'
+      if (review && (body.verified !== true || !['retry', 'skip'].includes(body.action))) throw workflowError('refused', 'Verify the previous action before choosing whether to continue or retry.')
+      const response = workflowData(rt, body.response ?? '', { maxBytes: TOOL_OUTPUT_BYTES })
+      if (typeof response !== 'string' || (!review && !response.trim())) throw workflowError('invalid', 'Enter a response to continue.')
+      return launch(run, context, { response, action: review ? body.action : '' })
+    }
+    const requireContext = !['list', 'read'].includes(action)
+    const context = await getContext(body.sessionId, signal, action === 'run', requireContext)
+    if (action === 'list') return { items: store.list('items').filter(item => canRead(item, context)).map(item => itemView(item, context)), context: publicContext(context) }
+    const item = store.read('items', body.id)
+    if (!canRead(item, context)) throw notFound()
+    if (action === 'read') {
+      const history = store.list('runs').filter(run => run.workflowId === item.id && context && run.ownerKey === context.ownerKey).slice(0, 24).map(run => ({ id: run.id, sessionId: run.sessionId, title: run.title, status: recover(run).status, startedAt: run.startedAt, updatedAt: run.updatedAt }))
+      return { ...itemView(item, context), history }
+    }
+    assertWrite()
+    if ((body.revision ?? body.expectedRevision) !== item.revision) throw changed()
+    if (action === 'run') {
+      const reason = availability(item, context)
+      if (reason) throw workflowError('refused', reason)
+      const previous = store.list('runs').find(run => run.sessionId === context.sessionId && run.workflowId === item.id && ['running', 'waiting', 'needs_verification'].includes(recover(run).status))
+      if (previous) throw workflowError('conflict', 'Continue or cancel the existing run in Run history first.')
+      const provided = workflowData(rt, body.inputs ?? body.args ?? {}, { maxBytes: 48_000 })
+      if (!isRecord(provided) || Object.keys(provided).some(key => !Object.hasOwn(item.workflow.args, key))) throw workflowError('invalid', 'This workflow does not define one of the supplied inputs.')
+      for (const [key, value] of Object.entries(provided)) {
+        const initial = item.workflow.args[key].default
+        if (initial !== undefined && initial !== null && (value === null || typeof initial !== typeof value || Array.isArray(initial) !== Array.isArray(value))) throw workflowError('invalid', `Keep the value type for workflow input ${key}.`)
+      }
+      const args = runArgs(item.workflow, provided)
+      if (Object.keys(item.workflow.args).some(key => !Object.hasOwn(args, key))) throw workflowError('invalid', 'Fill in the required workflow inputs.')
+      const at = now()
+      const run = { version: 1, id: randomUUID(), workflowId: item.id, revision: item.revision, title: item.title, workflow: item.workflow, sha256: recordDigest(item.workflow), sessionId: context.sessionId, ownerKey: context.ownerKey, scopeKey: context.scopeKey, botId: context.botId, status: 'running', startedAt: at, updatedAt: at, state: { args, results: {}, from: 0 } }
+      return launch(run, context, { create: true })
+    }
+    if (context.ownerKey !== item.source.ownerKey) throw workflowError('refused', 'Open this workflow in its owning Bot or workspace to edit it.')
+    const record = { ...item, revision: item.revision + 1, updatedAt: now() }
+    if (action === 'rename' || (action === 'edit' && body.title !== undefined)) record.title = safeTitle(rt, body.title)
+    if (action === 'edit') {
+      if (body.edit !== undefined) {
+        const edit = editSchema.safeParse(workflowData(rt, body.edit))
+        if (!edit.success) throw workflowError('invalid', 'The workflow edit is invalid.')
+        const merged = applyEdit(item.workflow, edit.data)
+        if (merged.error) throw workflowError('invalid', merged.error)
+        record.workflow = parseWorkflow(rt, merged)
+      } else if (body.workflow !== undefined) record.workflow = parseWorkflow(rt, body.workflow)
+      if (body.shared !== undefined) {
+        if (body.shared && (context.private || item.source.private)) throw workflowError('refused', 'A private Bot workflow cannot be shared.')
+        record.shared = body.shared === true
+      }
+    }
+    if (action === 'delete') record.status = 'deleted'
+    if (action === 'restore') record.status = 'active'
+    store.write('items', record)
+    return itemView(record, context)
+  }
+
+  function dispose() {
+    disposed = true
+    drafts.clear()
+    for (const entry of active.values()) entry.controller.abort()
+    queued.clear()
+  }
+
+  return { endpoint, preStep, dispose }
+}
+
+export function install(rt) {
+  const service = createWorkflowService(rt)
+  rt.workflows = service
+  rt.ctx.effect(() => {
+    const off = rt.ctx.on('agent/pre-step', service.preStep, { prepend: true })
+    return () => { service.dispose(); off?.() }
+  }, 'ds-bot: saved workflows')
+}

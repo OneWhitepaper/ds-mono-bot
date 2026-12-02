@@ -15,6 +15,7 @@ import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
 import { CheckIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
+import { WorkflowTurnTail } from '../../../ds-bot/src/client/workflows/index.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { noHover } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
@@ -1247,10 +1248,11 @@ const SessionChangesRow = memo(function SessionChangesRow({ row, sessionId, acti
 })
 
 const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions }) {
-  if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
+  const hasFacts = typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   return h(Fragment, null,
-    h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
-    h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
+    hasFacts ? h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }) : null,
+    hasFacts ? h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }) : null,
+    h(WorkflowTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
 })
 
 

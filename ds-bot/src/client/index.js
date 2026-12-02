@@ -58,6 +58,8 @@ import { ConnectorDock, MailDock, CONNECTOR_CSS } from './connectors.js'
 import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
 import { PROVIDERS_CSS } from './providers-page.js'
 import { LearningDock, LearningTurnTail, PendingLearning, LEARNING_CSS } from './learning-card.js'
+import { WorkflowTurnTail } from './workflows/index.js'
+import { WORKFLOW_CSS } from './workflows/styles.js'
 import { MODEL_CSS, ModelChoiceDock, DeepSeekSignIn } from './model-menu.js'
 import { AGENT_PRESET_CSS } from './agent-preset-menu.js'
 import { BOT_SETTINGS_CSS } from './bot-settings.js'
@@ -1246,6 +1248,8 @@ export function apply(ctx) {
   ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, 'return'), 'ds-bot: return styles')
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, 'computer'), 'ds-bot: computer styles')
   ctx.effect(() => installCompiledStyles(CAPABILITY_INSTALL_CSS, 'capability-install'), 'ds-bot: capability install styles')
+  ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, 'workflows'), 'ds-bot: workflow styles')
+  shadow('conversation.chat.turnTail', { id: 'momo-workflow', order: 900, inject: face }, WorkflowTurnTail)
   shadow('conversation.input.dock', { id: 'momo-capability-install', order: -82, inject: face }, CapabilitySessionInstallDock)
   shadow('sidebar.footer.action', { id: 'bot-return', order: -300, inject: face }, BotReturn)
 

@@ -1,11 +1,13 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
 import { CapabilityForm } from './capability-settings.js'
 import { CapabilityInstaller } from './capability-install.js'
 import { t } from './i18n.js'
 import { SelectMenu } from './select-menu.js'
+import { WorkflowLibrary } from './workflows/index.js'
+import { useLocalText } from './workflows/copy.js'
 
-const TABS = [['skill', 'Skills'], ['mcp', 'MCP servers'], ['pack', 'Packs']]
+const TABS = [['skill', 'Skills'], ['mcp', 'MCP servers'], ['pack', 'Packs'], ['workflow', 'Workflows']]
 const ORIGINS = { user: 'User created', learned: 'Bot learned', workspace: 'Workspace', plugin: 'Plugin provided', bundled: 'Built in', builtin: 'Built in' }
 const OWNERS = { capability: 'Shared library', plugin: 'Plugin', 'native-mcp': 'Global MCP', skill: 'Skill catalog', installed: 'Managed installation' }
 const STATUSES = { ready: 'Ready', configured: 'Configured', disabled: 'Disabled', unavailable: 'Unavailable', unknown: 'Not checked', catalog: 'In catalog', 'needs-approval': 'Needs approval', error: 'Connection failed', failed: 'Connection failed', 'waiting-credentials': 'Waiting for credentials', 'waiting-authorization': 'Authorization required', closed: 'Connection closed', connecting: 'Connecting…', reconnecting: 'Reconnecting…', installed: 'Installed', connected: 'Connected', discovered: 'Discovered', 'restart-required': 'Restart required' }
@@ -60,6 +62,7 @@ function rowMeta(item, sessionId) {
 }
 
 export function CapabilityCenter({ roster, actions, sessionId = null }) {
+  const localText = useLocalText()
   const installRevision = roster.capabilityInstallRevision
   const [contextId, setContextId] = useState(sessionId ?? '')
   const [tab, setTab] = useState('skill')
@@ -264,7 +267,8 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
       h('span', { className: 'bt-set-hint' }, t('Current context')),
       h(SelectMenu, { 'aria-label': t('Current context'), value: contextId, options: [{ value: '', label: t('Library overview') }, ...contexts.map(value => ({ value: value.sessionId, label: value.label }))], onChange: selectContext }),
       h('span', { className: 'bt-set-hint' }, contextId ? t('Availability for the selected conversation.') : t('Select a conversation to check its available capabilities.'))),
-    h('div', { className: 'bt-cap-tabs', role: 'group', 'aria-label': t('Capability types') }, TABS.map(([kind, label]) => h('button', { key: kind, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': tab === kind, onClick: () => { setTab(kind); setSelectedId(''); setDraft(null); setNativeDraft(null) } }, t(label)))),
+    h('div', { className: 'bt-cap-tabs', role: 'group', 'aria-label': t('Capability types') }, TABS.map(([kind, label]) => h('button', { key: kind, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': tab === kind, onClick: () => { setTab(kind); setSelectedId(''); setDraft(null); setNativeDraft(null) } }, kind === 'workflow' ? localText(label) : t(label)))),
+    tab === 'workflow' ? h(WorkflowLibrary, { sessionId: contextId || null, roster, actions }) : h(Fragment, null,
     h('div', { className: 'bt-cap-toolbar' },
       h('input', { type: 'search', className: 'bt-input', value: query, 'aria-label': t('Search skills and MCP servers'), placeholder: t('Search skills and MCP servers'), onChange: event => setQuery(event.target.value) }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setRefresh(value => value + 1) }, t('Refresh')),
@@ -319,5 +323,5 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
         selected.editable && ['capability', 'native-mcp'].includes(selected.owner) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy, onClick: () => selected.owner === 'native-mcp' ? editNative(selected) : editShared(selected) }, t('Edit')) : null,
         (isInstalledPlugin || (typeof sourceSettings === 'string' ? sourceSettings : sourceSettings?.page) === 'plugins') ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('plugins', sourceSettings?.id) }, t('Manage source')) : null,
         sourcePath && typeof navigator !== 'undefined' && navigator.clipboard?.writeText ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: async () => { try { await navigator.clipboard.writeText(sourcePath) } catch { if (active.current) setOperationError(t('Could not copy the source path.')) } } }, t('Copy source path')) : null,
-        selected.removable && !isInstalledPlugin && ['capability', 'native-mcp', 'installed'].includes(selected.owner) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', disabled: readOnly || busy, onClick: deleteItem }, selected.owner === 'installed' ? t(confirming === selected.id ? 'Confirm removal' : 'Remove installation') : t(confirming === selected.id ? 'Click again to delete.' : 'Delete')) : null)) : null)
+        selected.removable && !isInstalledPlugin && ['capability', 'native-mcp', 'installed'].includes(selected.owner) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', disabled: readOnly || busy, onClick: deleteItem }, selected.owner === 'installed' ? t(confirming === selected.id ? 'Confirm removal' : 'Remove installation') : t(confirming === selected.id ? 'Click again to delete.' : 'Delete')) : null)) : null))
 }

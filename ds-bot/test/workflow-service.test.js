@@ -155,12 +155,12 @@ test('pauses for a decision and skips the other branch without an extra model st
   assert.deepEqual(f.calls.map(call => call.path), ['note.txt'])
 })
 
-test('retains bounded multi-teammate replies and resolves a structured reply in the next step', async t => {
+for (const review of [false, true]) test(`retains bounded multi-teammate replies${review ? ' through a multibyte review pause' : ''} and resolves a structured reply in the next step`, async t => {
   const f = await fixture(t)
   const peers = Array.from({ length: 8 }, (_, index) => ({ id: `peer${index}`, name: `Peer${index}` }))
   const reply = '文'.repeat(8_000)
   const item = await f.save({ definition: { version: 1, summary: 'Collect teammate reports', args: {}, steps: [
-    { id: 'collect', kind: 'delegate', label: 'Collect reports', tasks: peers.map(bot => ({ bot, message: 'Return the report' })) },
+    { id: 'collect', kind: 'delegate', label: 'Collect reports', ...(review ? { review: { rounds: 1 } } : {}), tasks: peers.map(bot => ({ bot, message: 'Return the report', ...(review ? { doneWhen: '核'.repeat(1_000) } : {}) })) },
     { id: 'save', kind: 'file', label: 'Save first report', path: 'report.txt', content: { $step: 'collect', path: 'replies.Peer0' } },
   ] } })
   const service = createWorkflowService(f.rt, { ...f.options, executors: (rt, deps) => ({
@@ -179,6 +179,16 @@ test('retains bounded multi-teammate replies and resolves a structured reply in 
   assert.equal((await api('run-status', { sessionId: 'target', runId: run.id })).requiresInput.type, 'teammates')
   await api('resume', { sessionId: 'target', runId: run.id, response: 'back' })
   await f.flush('target', service)
+  if (review) {
+    const waiting = await api('run-status', { sessionId: 'target', runId: run.id })
+    assert.equal(waiting.status, 'waiting')
+    assert.equal(waiting.requiresInput.type, 'review')
+    assert.ok(Buffer.byteLength(JSON.stringify(waiting.requiresInput)) > 24_000)
+    assert.match(waiting.requiresInput.input, /文/)
+    assert.equal(f.calls.length, 0)
+    await api('resume', { sessionId: 'target', runId: run.id, response: '{"redo":{}}' })
+    await f.flush('target', service)
+  }
   const finished = await api('run-status', { sessionId: 'target', runId: run.id })
   assert.equal(finished.status, 'done')
   assert.deepEqual(finished.steps[0].detail.replies.map(({ name, ok, text }) => [name, ok, text.length]), peers.map(bot => [bot.name, true, 600]))
@@ -206,6 +216,70 @@ test('recovers a durable interrupted checkpoint without dispatch and honors an e
   await f.flush('target', restarted)
   assert.equal((await api('run-status', target)).status, 'done')
   assert.deepEqual(f.calls.map(call => [call.path, call.content]), [['second.txt', 'verified']])
+})
+
+test('recovers an interrupted run after removing only its idle orphaned host marker', async t => {
+  const f = await fixture(t)
+  const item = await f.save({ definition: { ...workflow, steps: [inputStep, { ...inputStep, id: 'second', path: 'second.txt', content: 'continued' }] } })
+  const run = await f.start(item)
+  const record = f.store.read('runs', run.id)
+  f.store.write('runs', { ...record, activeStep: 'save', inFlight: 'save' })
+  f.service.dispose()
+  const agent = f.agents.get('target')
+  const original = agent.marker
+  const removed = []
+  agent.status = 'running'
+  agent.inbox = { nextStep: [], nextTurn: [original], remove(id) {
+    removed.push(id)
+    this.nextStep = this.nextStep.filter(message => message.id !== id)
+    this.nextTurn = this.nextTurn.filter(message => message.id !== id)
+  } }
+  const restarted = createWorkflowService(f.rt, { ...f.options, resolveContext: async id => {
+    const context = f.contexts.get(id)
+    const live = context.agent
+    return { ...context, busy: live.status === 'running' || (live.inbox?.nextStep.length ?? 0) > 0 || (live.inbox?.nextTurn.length ?? 0) > 0 }
+  } })
+  t.after(() => restarted.dispose())
+  const resume = () => restarted.endpoint('resume', { sessionId: 'target', runId: run.id, action: 'skip', verified: true }, undefined, allowed)
+  await assert.rejects(resume(), /current conversation action/)
+  assert.deepEqual(removed, [])
+  agent.status = 'idle'
+  await resume()
+  assert.deepEqual(removed, [original.id])
+  assert.deepEqual(agent.inbox.nextTurn, [])
+  await f.flush('target', restarted)
+  assert.equal((await restarted.endpoint('run-status', { sessionId: 'target', runId: run.id }, undefined, allowed)).status, 'done')
+  assert.deepEqual(f.calls.map(call => call.path), ['second.txt'])
+})
+
+test('orphaned workflow input cannot hide genuine queued input or remove a current workflow marker', async t => {
+  const f = await fixture(t)
+  const item = await f.save()
+  const run = await f.start(item)
+  const agent = f.agents.get('target')
+  const original = agent.marker
+  const user = { id: 'real-user-input', source: { kind: 'user' } }
+  const removed = []
+  agent.status = 'idle'
+  agent.inbox = { nextStep: [], nextTurn: [original, user], remove(id) {
+    removed.push(id)
+    this.nextTurn = this.nextTurn.filter(message => message.id !== id)
+  } }
+  f.contexts.get('target').busy = true
+  await assert.rejects(f.start(item), /finish|existing|current/i)
+  assert.deepEqual(removed, [])
+  const record = f.store.read('runs', run.id)
+  f.store.write('runs', { ...record, activeStep: 'save', inFlight: 'save' })
+  f.service.dispose()
+  const restarted = createWorkflowService(f.rt, { ...f.options, resolveContext: async id => {
+    const context = f.contexts.get(id)
+    return { ...context, busy: context.agent.inbox?.nextTurn.length > 0 }
+  } })
+  t.after(() => restarted.dispose())
+  await assert.rejects(restarted.endpoint('resume', { sessionId: 'target', runId: run.id, action: 'skip', verified: true }, undefined, allowed), /current conversation action/)
+  assert.deepEqual(removed, [original.id])
+  assert.deepEqual(agent.inbox.nextTurn, [user])
+  assert.deepEqual(f.calls, [])
 })
 
 test('does not leak known secret values, supply undefined inputs, or execute a marker in the wrong session', async t => {

@@ -67301,6 +67301,7 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
   const [inputError, setInputError] = (0, import_react63.useState)("");
   const [args, setArgs] = (0, import_react63.useState)(() => Object.fromEntries(Object.entries(item.workflow?.args ?? {}).map(([name, definition]) => [name, inputText2(definition.default)])));
   const [run2, setRun] = (0, import_react63.useState)(null);
+  const [history, setHistory] = (0, import_react63.useState)(() => item.history ?? []);
   (0, import_react63.useEffect)(() => {
     setArgs(Object.fromEntries(Object.entries(item.workflow?.args ?? {}).map(([name, definition]) => [name, inputText2(definition.default)])));
   }, [item.revision]);
@@ -67317,19 +67318,21 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
       onChanged(result);
     });
   };
+  const updateRun = (value) => {
+    setRun(value);
+    setHistory((previous) => previous.some((entry) => entry.id === value.id) ? previous.map((entry) => entry.id === value.id ? value : entry) : [value, ...previous]);
+  };
   const start = (event) => {
     event.preventDefault();
     if (!allowed2 || request2.busy || ["running", "waiting", "needs_verification"].includes(run2?.status)) return;
     try {
       const inputs = Object.fromEntries(Object.entries(item.workflow.args ?? {}).map(([name, definition]) => [name, inputValue(args[name] ?? "", definition)]));
       setInputError("");
-      void request2.run("run", { ...payload, inputs }, setRun);
+      void request2.run("run", { ...payload, inputs }, updateRun);
     } catch {
       setInputError(text("Keep the input value type."));
     }
   };
-  const history = [...item.history ?? []];
-  if (run2 && !history.some((entry) => entry.id === run2.id)) history.unshift(run2);
   return (0, import_react63.createElement)(
     "div",
     { className: "bt-set-card bt-workflow-card", "data-workflow-detail": item.id },
@@ -67381,7 +67384,7 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
       (0, import_react63.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: !allowed2 || request2.busy || ["running", "waiting", "needs_verification"].includes(run2?.status) }, text("Run workflow"))
     ) : null,
     request2.error ? (0, import_react63.createElement)("p", { className: "bt-error", role: "alert" }, request2.error) : null,
-    run2 ? (0, import_react63.createElement)(WorkflowRun, { key: run2.id, run: run2, readOnly: !target.allowed || run2.sessionId !== sessionId, onChange: setRun }) : null,
+    run2 ? (0, import_react63.createElement)(WorkflowRun, { key: run2.id, run: run2, readOnly: !target.allowed || run2.sessionId !== sessionId, onChange: updateRun }) : null,
     (0, import_react63.createElement)(
       "div",
       { className: "bt-workflow-history" },
@@ -67389,10 +67392,10 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
       history.length ? (0, import_react63.createElement)("ul", null, history.map((entry) => (0, import_react63.createElement)(
         "li",
         { key: entry.id },
-        (0, import_react63.createElement)("span", null, text(RUN_STATUS[(run2?.id === entry.id ? run2 : entry).status] ?? entry.status)),
+        (0, import_react63.createElement)("span", null, text(RUN_STATUS[entry.status] ?? entry.status)),
         entry.startedAt ? (0, import_react63.createElement)("time", null, new Date(entry.startedAt).toLocaleString()) : null,
         entry.sessionId ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: request2.busy, onClick: () => {
-          void request2.run("run-status", { sessionId: entry.sessionId, runId: entry.id }, setRun, { write: false });
+          void request2.run("run-status", { sessionId: entry.sessionId, runId: entry.id }, updateRun, { write: false });
         } }, text("Check run status")) : null
       ))) : (0, import_react63.createElement)("p", { className: "bt-set-hint" }, text("No runs yet."))
     )

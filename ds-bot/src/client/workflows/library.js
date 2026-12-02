@@ -22,6 +22,7 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
   const [inputError, setInputError] = useState('')
   const [args, setArgs] = useState(() => Object.fromEntries(Object.entries(item.workflow?.args ?? {}).map(([name, definition]) => [name, inputText(definition.default)])))
   const [run, setRun] = useState(null)
+  const [history, setHistory] = useState(() => item.history ?? [])
   useEffect(() => {
     setArgs(Object.fromEntries(Object.entries(item.workflow?.args ?? {}).map(([name, definition]) => [name, inputText(definition.default)])))
   }, [item.revision])
@@ -33,17 +34,21 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
     if (!canEdit) return
     void request.run(action, { ...payload, ...values }, result => { setEditing(false); setRenaming(false); setConfirming(false); onChanged(result) })
   }
+  const updateRun = value => {
+    setRun(value)
+    setHistory(previous => previous.some(entry => entry.id === value.id)
+      ? previous.map(entry => entry.id === value.id ? value : entry)
+      : [value, ...previous])
+  }
   const start = event => {
     event.preventDefault()
     if (!allowed || request.busy || ['running', 'waiting', 'needs_verification'].includes(run?.status)) return
     try {
       const inputs = Object.fromEntries(Object.entries(item.workflow.args ?? {}).map(([name, definition]) => [name, inputValue(args[name] ?? '', definition)]))
       setInputError('')
-      void request.run('run', { ...payload, inputs }, setRun)
+      void request.run('run', { ...payload, inputs }, updateRun)
     } catch { setInputError(text('Keep the input value type.')) }
   }
-  const history = [...(item.history ?? [])]
-  if (run && !history.some(entry => entry.id === run.id)) history.unshift(run)
   return h('div', { className: 'bt-set-card bt-workflow-card', 'data-workflow-detail': item.id },
     h('div', { className: 'bt-workflow-step-head' }, h('h3', null, item.title), h('span', { className: 'bt-tag' }, text(item.shared ? 'Shared with other conversations' : 'Same Bot or workspace'))),
     item.workflow?.summary ? h('p', { className: 'bt-set-hint' }, item.workflow.summary) : null,
@@ -67,12 +72,12 @@ function WorkflowDetail({ item, sessionId, roster, onChanged }) {
       inputError ? h('p', { className: 'bt-error', role: 'alert' }, inputError) : null,
       h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: !allowed || request.busy || ['running', 'waiting', 'needs_verification'].includes(run?.status) }, text('Run workflow'))) : null,
     request.error ? h('p', { className: 'bt-error', role: 'alert' }, request.error) : null,
-    run ? h(WorkflowRun, { key: run.id, run, readOnly: !target.allowed || run.sessionId !== sessionId, onChange: setRun }) : null,
+    run ? h(WorkflowRun, { key: run.id, run, readOnly: !target.allowed || run.sessionId !== sessionId, onChange: updateRun }) : null,
     h('div', { className: 'bt-workflow-history' }, h('h3', null, text('Run history')),
       history.length ? h('ul', null, history.map(entry => h('li', { key: entry.id },
-        h('span', null, text(RUN_STATUS[(run?.id === entry.id ? run : entry).status] ?? entry.status)),
+        h('span', null, text(RUN_STATUS[entry.status] ?? entry.status)),
         entry.startedAt ? h('time', null, new Date(entry.startedAt).toLocaleString()) : null,
-        entry.sessionId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: request.busy, onClick: () => { void request.run('run-status', { sessionId: entry.sessionId, runId: entry.id }, setRun, { write: false }) } }, text('Check run status')) : null))) : h('p', { className: 'bt-set-hint' }, text('No runs yet.'))))
+        entry.sessionId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: request.busy, onClick: () => { void request.run('run-status', { sessionId: entry.sessionId, runId: entry.id }, updateRun, { write: false }) } }, text('Check run status')) : null))) : h('p', { className: 'bt-set-hint' }, text('No runs yet.'))))
 }
 
 function Library({ sessionId, roster }) {

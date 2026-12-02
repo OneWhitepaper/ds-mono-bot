@@ -17,6 +17,8 @@ const DRAFT_TTL = 20 * 60_000
 const DRAFT_LIMIT = 48
 // Eight bounded teammate replies also appear in the upstream combined text and review detail.
 const DELEGATION_RESULT_BYTES = 256 * 1024
+// The runner clips handed input to 8,000 characters; eight task checks and JSON escaping add to its byte size.
+const INPUT_ENVELOPE_BYTES = 128 * 1024
 const TERMINAL = new Set(['done', 'cancelled'])
 const WRITES = new Set(['preview', 'save', 'rename', 'edit', 'delete', 'restore', 'run', 'resume', 'cancel'])
 const recordDigest = workflow => createHash('sha256').update(JSON.stringify(workflow)).digest('hex')
@@ -66,7 +68,21 @@ export function createWorkflowService(rt, options = {}) {
 
   async function getContext(sessionId, signal, write = false, required = true) {
     if (sessionId === undefined && !required) return undefined
-    try { return await contextOf(sessionId, { signal, write }) } catch (error) {
+    try {
+      let context = await contextOf(sessionId, { signal, write })
+      const inbox = context.agent?.inbox
+      if (write && context.agent?.status === 'idle' && !bySession.has(context.sessionId) && typeof inbox?.remove === 'function') {
+        // DSH restores queued host messages after a crash; an unissued workflow marker cannot resume its old turn.
+        const orphaned = [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])]
+          .filter(message => message.source?.kind === MARKER && typeof message.id === 'string' && !queued.has(message.id))
+        if (orphaned.length) {
+          assertWrite()
+          for (const message of orphaned) inbox.remove(message.id)
+          context = await contextOf(sessionId, { signal, write })
+        }
+      }
+      return context
+    } catch (error) {
       if (!error?.code?.startsWith?.('workflow/')) throw error
       if (!required && ['workflow/ineligible-session', 'workflow/target-unavailable'].includes(error.code)) return undefined
       throw workflowError(error.code === 'workflow/read-only' ? 'read-only' : 'refused', error.message)
@@ -207,7 +223,7 @@ export function createWorkflowService(rt, options = {}) {
         if (record.inFlight) record.error = { message: 'The run stopped during a tool action. Verify its outcome in the target workspace.' }
       } else if (envelope.status === 'needs_input') {
         record.status = 'waiting'
-        record.requiresInput = workflowData(rt, envelope.requiresInput, { rejectSecrets: false, redact: true, maxBytes: 24_000 })
+        record.requiresInput = workflowData(rt, envelope.requiresInput, { rejectSecrets: false, redact: true, maxBytes: INPUT_ENVELOPE_BYTES })
       } else if (envelope.ok) {
         record.status = 'done'
         record.output = envelope.output

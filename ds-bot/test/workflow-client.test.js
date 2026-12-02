@@ -175,6 +175,30 @@ test('library runs use the chosen conversation and edited named inputs, then can
   } finally { await ui.close() }
 })
 
+test('run history keeps cancelled statuses and newly started runs when another run is selected', async () => {
+  const waiting = { id: 'run-old', workflowId: item.id, sessionId: 'session-b', status: 'waiting', steps: [], startedAt: 1 }
+  let started = 0
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-b', roster }, (endpoint, payload) => {
+    if (endpoint === 'workflow-list') return { items: [item] }
+    if (endpoint === 'workflow-read') return { ...item, history: [waiting] }
+    if (endpoint === 'workflow-run-status') return waiting
+    if (endpoint === 'workflow-cancel') return { ...waiting, id: payload.runId, status: 'cancelled' }
+    if (endpoint === 'workflow-run') return { ...waiting, id: `run-new-${++started}`, startedAt: started + 1 }
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+  const statuses = () => [...ui.document.querySelectorAll('.bt-workflow-history li > span')].map(node => node.textContent)
+  try {
+    await ui.click('Report')
+    await ui.click('Check run status')
+    await ui.click('Cancel run')
+    await ui.click('Run workflow')
+    assert.deepEqual(statuses(), ['Waiting for input', 'Cancelled'])
+    await ui.click('Cancel run')
+    await ui.click('Run workflow')
+    assert.deepEqual(statuses(), ['Waiting for input', 'Cancelled', 'Cancelled'])
+  } finally { await ui.close() }
+})
+
 test('library mutations preserve revision and require delete confirmation before restore', async () => {
   let current = item
   const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, (endpoint, payload) => {

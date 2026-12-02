@@ -28,7 +28,7 @@ import { quoteMarkdown } from '../../../ds-bot/src/client/text-annotation.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
 import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
 import { ApprovalDock } from './approval-dock.js'
-import { ClassicControls } from './classic-controls.js'
+import { ClassicControls, ClassicModelControl } from './classic-controls.js'
 import { ClassicPlanReviewDock, ClassicQuestionDock } from './classic-questions.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, buildComposerMenuItems, buildSlashCommands } from './composer-menus.js'
 import { ImageLightbox } from './image-lightbox.js'
@@ -1586,6 +1586,14 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     }))
 
   const trailingControls = h('div', { className: 'dsb-composer-trailing' },
+    isAgentChat ? h(ClassicModelControl, {
+      sessionId,
+      controls: classicControls,
+      roster,
+      actions,
+      disabled,
+      onUpdated: setClassicControls,
+    }) : null,
     h(ComposerVoice, { sessionId, inputActions, actions, useUi, useRoster, voiceChat: !isAgentChat, disabled }),
     running && typeof onStop === 'function' ? h('button', {
       type: 'button',
@@ -1666,7 +1674,6 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
             h(ClassicControls, {
               sessionId,
               controls: classicControls,
-              roster,
               actions,
               disabled,
               onUpdated: setClassicControls,

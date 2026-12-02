@@ -1,6 +1,11 @@
 // MoMo additions layered onto the shared, lazily loaded locale packs.
 export const MOMO_COPY = {
   "zh": {
+    "Could not refresh models. Open the model list again to retry.": "无法刷新模型。请重新打开模型列表重试。",
+    "Configure thinking levels…": "配置思考强度…",
+    "Not configured": "未配置",
+    "Choose the thinking levels this model supports.": "选择此模型支持的思考强度。",
+    "Thinking levels cannot be configured for this model here.": "无法在此处配置此模型的思考强度。",
     "Read branch or worktree": "查看分支或工作树",
     "Current checkout": "当前检出",
     "Reading another worktree. Staging remains available in its own session.": "正在查看其他工作树。可在其所属会话中暂存更改。",
@@ -653,6 +658,11 @@ export const MOMO_COPY = {
     "MoMo bot is shutting down": "MoMo bot 正在关闭"
   },
   "zh-TW": {
+    "Could not refresh models. Open the model list again to retry.": "無法重新整理模型。請重新開啟模型清單重試。",
+    "Configure thinking levels…": "設定思考強度…",
+    "Not configured": "未設定",
+    "Choose the thinking levels this model supports.": "選擇此模型支援的思考強度。",
+    "Thinking levels cannot be configured for this model here.": "無法在此處設定此模型的思考強度。",
     "Read branch or worktree": "查看分支或工作樹",
     "Current checkout": "目前檢出",
     "Reading another worktree. Staging remains available in its own session.": "正在查看其他工作樹。可在其所屬會話中暫存變更。",
@@ -1305,6 +1315,11 @@ export const MOMO_COPY = {
     "MoMo bot is shutting down": "MoMo bot 正在關閉"
   },
   "ja": {
+    "Could not refresh models. Open the model list again to retry.": "モデルを更新できませんでした。モデル一覧を開き直して再試行してください。",
+    "Configure thinking levels…": "思考レベルを設定…",
+    "Not configured": "未設定",
+    "Choose the thinking levels this model supports.": "このモデルがサポートする思考レベルを選択してください。",
+    "Thinking levels cannot be configured for this model here.": "このモデルの思考レベルはここでは設定できません。",
     "Read branch or worktree": "ブランチまたはワークツリーを表示",
     "Current checkout": "現在のチェックアウト",
     "Reading another worktree. Staging remains available in its own session.": "別のワークツリーを表示しています。ステージングはそのワークツリーのセッションで行えます。",
@@ -1956,6 +1971,11 @@ export const MOMO_COPY = {
     "Mark as read": "既読にする"
   },
   "ko": {
+    "Could not refresh models. Open the model list again to retry.": "모델을 새로고침하지 못했습니다. 모델 목록을 다시 열어 재시도하세요.",
+    "Configure thinking levels…": "사고 강도 설정…",
+    "Not configured": "미설정",
+    "Choose the thinking levels this model supports.": "이 모델이 지원하는 사고 강도를 선택하세요.",
+    "Thinking levels cannot be configured for this model here.": "여기에서는 이 모델의 사고 강도를 설정할 수 없습니다.",
     "Read branch or worktree": "브랜치 또는 워크트리 보기",
     "Current checkout": "현재 체크아웃",
     "Reading another worktree. Staging remains available in its own session.": "다른 워크트리를 보고 있습니다. 스테이징은 해당 워크트리의 세션에서 할 수 있습니다.",
@@ -2608,6 +2628,11 @@ export const MOMO_COPY = {
     "Mark as read": "읽음으로 표시"
   },
   "es": {
+    "Could not refresh models. Open the model list again to retry.": "No se pudieron actualizar los modelos. Vuelve a abrir la lista para reintentar.",
+    "Configure thinking levels…": "Configurar niveles de razonamiento…",
+    "Not configured": "Sin configurar",
+    "Choose the thinking levels this model supports.": "Selecciona los niveles de razonamiento que admite este modelo.",
+    "Thinking levels cannot be configured for this model here.": "Los niveles de razonamiento de este modelo no se pueden configurar aquí.",
     "Read branch or worktree": "Ver rama o árbol de trabajo",
     "Current checkout": "Estado de trabajo actual",
     "Reading another worktree. Staging remains available in its own session.": "Se está mostrando otro árbol de trabajo. Puedes preparar cambios en su propia sesión.",
@@ -3259,6 +3284,11 @@ export const MOMO_COPY = {
     "Mark as read": "Marcar como leída"
   },
   "fr": {
+    "Could not refresh models. Open the model list again to retry.": "Impossible d’actualiser les modèles. Rouvrez la liste pour réessayer.",
+    "Configure thinking levels…": "Configurer les niveaux de réflexion…",
+    "Not configured": "Non configuré",
+    "Choose the thinking levels this model supports.": "Choisissez les niveaux de réflexion pris en charge par ce modèle.",
+    "Thinking levels cannot be configured for this model here.": "Les niveaux de réflexion de ce modèle ne peuvent pas être configurés ici.",
     "Read branch or worktree": "Afficher une branche ou un arbre de travail",
     "Current checkout": "État de travail actuel",
     "Reading another worktree. Staging remains available in its own session.": "Vous consultez un autre arbre de travail. Les changements peuvent être indexés dans sa propre session.",
@@ -3911,6 +3941,11 @@ export const MOMO_COPY = {
     "Mark as read": "Marquer comme lue"
   },
   "de": {
+    "Could not refresh models. Open the model list again to retry.": "Modelle konnten nicht aktualisiert werden. Öffne die Modellliste erneut, um es noch einmal zu versuchen.",
+    "Configure thinking levels…": "Denktiefen konfigurieren…",
+    "Not configured": "Nicht konfiguriert",
+    "Choose the thinking levels this model supports.": "Wähle die von diesem Modell unterstützten Denktiefen aus.",
+    "Thinking levels cannot be configured for this model here.": "Die Denktiefen dieses Modells können hier nicht konfiguriert werden.",
     "Read branch or worktree": "Branch oder Arbeitsbaum anzeigen",
     "Current checkout": "Aktueller Checkout",
     "Reading another worktree. Staging remains available in its own session.": "Ein anderer Arbeitsbaum wird angezeigt. Änderungen können weiterhin in dessen eigener Sitzung vorgemerkt werden.",

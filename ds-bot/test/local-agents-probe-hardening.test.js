@@ -112,6 +112,22 @@ test('probeEnv injects MISE_OFFLINE=1 without affecting cleanEnv, and respects e
   assert.equal(await probeSignIn(process.execPath, { args: [signInEcho] }, { env: { MISE_OFFLINE: '0' } }), false)
 })
 
+test('runProbeCommand sends optional input and closes stdin without invoking a shell', async () => {
+  const input = '{"request":"initialize","text":"$HOME `literal` 猫咪"}\n'
+  const result = await runProbeCommand(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], { input })
+  assert.equal(result.ok, true)
+  assert.equal(result.stdout, input)
+})
+
+test('runProbeCommand handles a child that stops reading probe input', async () => {
+  const result = await runProbeCommand(process.execPath, ['-e', 'process.stdin.destroy(); process.exit(0)'], {
+    input: 'x'.repeat(2 * 1024 * 1024), timeoutMs: 3_000,
+  })
+  assert.equal(result.ok, false)
+  assert.ok(result.error)
+  assert.equal(result.timedOut, false)
+})
+
 test('runProbeCommand force-kills SIGTERM-ignoring child and grandchild processes on timeout, abort, and output overflow', { skip: process.platform === 'win32' }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dsb-forcekill-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -546,6 +562,58 @@ test('dropModelCache without immediate re-probe still discards an in-flight pre-
   const fresh = await adapter.probeModels('local-acp-drop')
   assert.deepEqual(fresh.map(m => m.id), ['default', 'fresh-after-drop'])
   assert.equal(calls, 2)
+})
+
+test('the Claude picker refreshes per profile and shares concurrent reads without losing a good catalog on failure', async (t) => {
+  const claude = 'local-claude-code'
+  const work = `${claude}@work`
+  const calls = []
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const deferred = Promise.withResolvers()
+  let defaultReply = deferred.promise
+  const adapter = new LocalAgentAdapter({
+    profiles: () => [{ id: 'work', baseRoute: claude, name: 'Work' }],
+    usedModels: () => ['saved-version'],
+    probeCwd: () => tmpdir(),
+    spawnEngine: (_kind, route) => ({
+      listModels() { calls.push(route); return route === work ? [{ id: 'work-model' }] : defaultReply },
+      async close() {},
+    }),
+  })
+  t.after(() => adapter.dispose())
+  const ids = result => result.items.map(model => model.id)
+  const first = adapter.claudePickerModels(claude)
+  const other = adapter.claudePickerModels(claude)
+  assert.deepEqual(calls, [claude])
+  now += 60_000
+  deferred.resolve([{ id: 'opus', name: 'Opus', resolvedModel: 'opus-version' }])
+  const listed = await first
+  assert.deepEqual(await other, listed)
+  assert.deepEqual(ids(listed), ['default', 'opus'])
+  assert.equal(listed.items[1].resolvedModel, 'opus-version')
+  assert.equal(listed.stale, undefined)
+  assert.deepEqual(await adapter.claudePickerModels(claude), listed, 'TTL starts when the successful probe completes')
+  assert.deepEqual(calls, [claude])
+
+  now += 60_000
+  const workList = await adapter.claudePickerModels(work)
+  assert.deepEqual(ids(workList), ['default', 'work-model'])
+  assert.deepEqual((await adapter.listModels(claude)).map(model => model.id), ['default', 'opus', 'saved-version'])
+  assert.deepEqual((await adapter.probeModels(claude)).map(model => model.id), ['default', 'opus', 'saved-version'])
+  assert.deepEqual(calls, [claude, work], 'ordinary reads still do not refresh the CLI catalog')
+
+  defaultReply = Promise.resolve([])
+  assert.deepEqual(await adapter.claudePickerModels(claude), { items: listed.items, stale: true })
+  assert.deepEqual(await adapter.claudePickerModels(work), workList)
+  defaultReply = Promise.resolve([{ id: 'sonnet', name: 'Sonnet' }])
+  assert.deepEqual(ids(await adapter.claudePickerModels(claude)), ['default', 'sonnet'])
+  assert.deepEqual(calls, [claude, work, claude, claude])
+  await adapter.closeRoute(work)
+  assert.deepEqual(await adapter.claudePickerModels(work), workList)
+  adapter.dropModelCache()
+  assert.deepEqual(ids(await adapter.claudePickerModels(claude)), ['default', 'sonnet'])
+  assert.deepEqual(calls, [claude, work, claude, claude, work, claude])
 })
 
 test('index.js probeVersions uses epoch guards so a slow pre-refresh version probe cannot overwrite refreshed version', async (t) => {

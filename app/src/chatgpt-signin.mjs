@@ -14,6 +14,7 @@ const REASONING_LEVELS = {
   high: ['high', 'high'],
   xhigh: ['xhigh', 'xhigh'],
   max: ['max', 'max'],
+  ultra: ['max', 'ultra'],
 }
 const INPUT_MODALITIES = new Set(['text', 'image'])
 const random = () => randomBytes(32).toString('base64url')
@@ -40,22 +41,29 @@ function reasoningEffortsOf(model) {
   const efforts = {}
   for (const item of raw) {
     const value = typeof item === 'string' ? item : item?.effort
-    const mapped = typeof value === 'string' ? REASONING_LEVELS[value.trim().toLowerCase()] : undefined
+    const key = typeof value === 'string' ? value.trim().toLowerCase() : ''
+    const mapped = Object.hasOwn(REASONING_LEVELS, key) ? REASONING_LEVELS[key] : undefined
     if (!mapped) continue
     recognized += 1
     if (mapped[0] === 'off' && defaultLevel !== 'none') continue
+    // DSH has one canonical max slot; two different wire values cannot share it.
+    if (Object.hasOwn(efforts, mapped[0]) && efforts[mapped[0]] !== mapped[1]) {
+      const id = typeof model?.slug === 'string' ? model.slug.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : 'unknown'
+      throw Object.assign(new Error(`Model ${JSON.stringify(id)} declares both Max and Ultra; this DSH version cannot expose both levels. The existing model settings were kept.`), {
+        code: 'reasoning-level-conflict', model: id,
+      })
+    }
     efforts[mapped[0]] = mapped[1]
   }
   if (Object.keys(efforts).some(level => level !== 'off')) return efforts
   return recognized > 0 ? false : undefined
 }
 
-function modelSummary(model) {
+function modelSummary(model, reasoningEfforts) {
   const contextWindow = Number.isInteger(model.context_window) && model.context_window > 0 ? model.context_window : undefined
   const inputModalities = Array.isArray(model.input_modalities)
     ? [...new Set(model.input_modalities.filter(kind => INPUT_MODALITIES.has(kind)))]
     : []
-  const reasoningEfforts = reasoningEffortsOf(model)
   return {
     id: model.slug,
     name: model.display_name,
@@ -381,17 +389,18 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
     success(response)
     const body = await json(response)
     if (!Array.isArray(body?.models)) throw fail('temporarily-unavailable', 'invalid-models')
+    const models = body.models.map(model => ({ model, efforts: reasoningEffortsOf(model) }))
+    const listed = models.filter(({ model }) => model?.visibility === 'list' && typeof model.slug === 'string' && typeof model.display_name === 'string')
+      .map(({ model, efforts }) => modelSummary(model, efforts))
     recoverConnection()
     modelReasoning.clear()
-    for (const model of body.models) {
+    for (const { model, efforts } of models) {
       const slug = typeof model?.slug === 'string' ? model.slug.trim().toLowerCase() : ''
       if (!slug) continue
-      const efforts = reasoningEffortsOf(model)
       if (efforts === false) modelReasoning.set(slug, false)
       else if (efforts !== undefined) modelReasoning.set(slug, true)
     }
-    return body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string' && typeof model.display_name === 'string')
-      .map(modelSummary)
+    return listed
   }
   const isReasoningModel = id => (typeof id === 'string' ? modelReasoning.get(id.trim().toLowerCase()) : undefined)
   return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, status }

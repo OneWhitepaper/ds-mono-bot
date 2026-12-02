@@ -5,7 +5,7 @@
 
 import { serviceOf } from './services.js'
 import { CHATGPT_PROVIDER } from './chatgpt.js'
-import { PROTOCOLS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
+import { PROTOCOLS, THINKING_LEVELS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
 export { PROTOCOLS } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
@@ -79,23 +79,29 @@ function lookupKnownModel(known, rawId) {
   return known.get(id) ?? known.get(bare) ?? (bare.startsWith('kimi-') ? known.get(bare.slice(5)) : known.get(`kimi-${bare}`))
 }
 
-const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
-
 // DSH's llm-pi-ai schema accepts `false` (explicit non-reasoning) or a dict of
 // pi-ai thinking levels with at least one level beyond `off`.
-function normalizeReasoningEfforts(raw) {
+function normalizeReasoningEfforts(raw, levels = THINKING_LEVELS) {
   if (raw === false) return false
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const mapped = {}
+  const supported = new Set(levels)
   for (const [level, wire] of Object.entries(raw)) {
-    if (!THINKING_LEVELS.has(level)) continue
+    if (!supported.has(level)) continue
     if (wire === null && level === 'off') mapped.off = null
     else if (typeof wire === 'string' && wire.trim() !== '') mapped[level] = wire.trim()
+  }
+  // Older DSH accepts Ultra as a wire value under Max, rather than as a level key.
+  // Two distinct levels cannot share that slot; reject the change instead of losing one.
+  if (!supported.has('ultra') && supported.has('max') && typeof raw.ultra === 'string' && raw.ultra.trim() !== '') {
+    const wire = raw.ultra.trim()
+    if (mapped.max !== undefined && mapped.max !== wire) throw invalid('This DSH version cannot expose separate Max and Ultra thinking levels. Existing model settings were kept.')
+    mapped.max = wire
   }
   return Object.keys(mapped).some(level => level !== 'off') ? mapped : undefined
 }
 
-function openaiReasoningEfforts(info) {
+function openaiReasoningEfforts(info, levels, configured) {
   const efforts = info?.reasoning?.efforts
   if (!Array.isArray(efforts) || efforts.length === 0) return undefined
   const mapped = {}
@@ -103,10 +109,10 @@ function openaiReasoningEfforts(info) {
     const id = typeof effort?.id === 'string' ? effort.id : ''
     // Omit 'off' unless the server explicitly confirmed default_reasoning_level === 'none',
     // so Default (unset effort) keeps omitting `reasoning` instead of sending effort='none'.
-    if (id === 'off' || !THINKING_LEVELS.has(id)) continue
-    mapped[id] = id
+    if (id === 'off') continue
+    mapped[id] = typeof configured?.[id] === 'string' ? configured[id] : id
   }
-  return normalizeReasoningEfforts(mapped)
+  return normalizeReasoningEfforts(mapped, levels)
 }
 
 // Conservative fallback for OpenAI Responses reasoning families when /v1/models omits
@@ -127,7 +133,7 @@ function fallbackChatGPTReasoningEfforts(rawId) {
 
 // A model as the route stores it: what discovery told about it, under pi-ai's names,
 // with any missing capacity or modalities filled from a known catalog model of the same id.
-function modelEntry(model, known) {
+function modelEntry(model, known, levels) {
   const id = typeof model === 'string' ? model.trim() : typeof model?.id === 'string' ? model.id.trim() : ''
   if (id === '') throw invalid('Every model needs an id')
   const match = lookupKnownModel(known, id)
@@ -140,7 +146,7 @@ function modelEntry(model, known) {
       ? model.input
       : match?.inputModalities
   const input = Array.isArray(rawInput) ? rawInput.filter(kind => typeof kind === 'string') : []
-  const reasoningEfforts = normalizeReasoningEfforts(model?.reasoningEfforts)
+  const reasoningEfforts = normalizeReasoningEfforts(model?.reasoningEfforts, levels)
   return {
     id,
     ...(typeof model?.name === 'string' && model.name.trim() !== '' ? { name: model.name.trim() } : {}),
@@ -189,7 +195,7 @@ const MAX_DELAY_MS = 2_147_483_647
 
 // One model as the page sent it, with the fields this page edits checked and every other
 // field (compatibility switches, descriptions, image limits) kept as stored.
-function cleanModel(raw, family, { withId = true } = {}) {
+function cleanModel(raw, family, { withId = true, reasoningLevels } = {}) {
   if (!isRecord(raw)) throw invalid('Every model needs an id')
   const out = {}
   for (const [field, value] of Object.entries(raw)) {
@@ -226,17 +232,17 @@ function cleanModel(raw, family, { withId = true } = {}) {
     delete out.imageMaxBytes
   }
   if (family === 'pi-ai' && out.reasoningEfforts !== undefined) {
-    const efforts = normalizeReasoningEfforts(out.reasoningEfforts)
+    const efforts = normalizeReasoningEfforts(out.reasoningEfforts, reasoningLevels)
     if (efforts === undefined) delete out.reasoningEfforts
     else out.reasoningEfforts = efforts
   }
   return out
 }
 
-function cleanModels(raw, family, declared) {
+function cleanModels(raw, family, declared, reasoningLevels) {
   if (!Array.isArray(raw)) throw invalid('The model list must be a list')
   if (raw.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept`)
-  const models = raw.map(model => cleanModel(model, family))
+  const models = raw.map(model => cleanModel(model, family, { reasoningLevels }))
   if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
   // An empty list on a catalog route serves the whole catalog again.
   if (models.length === 0) {
@@ -286,7 +292,7 @@ function cleanRetry(raw) {
 }
 
 // A field from the provider page, checked; undefined means put it back to what it inherits.
-function cleanField(field, value, { family, declared, protocols }) {
+function cleanField(field, value, { family, declared, protocols, reasoningLevels }) {
   switch (field) {
     case 'displayName': {
       const name = typeof value === 'string' ? value.trim().slice(0, 80) : ''
@@ -298,12 +304,12 @@ function cleanField(field, value, { family, declared, protocols }) {
       if (!protocols.includes(value)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
       return value
     case 'models':
-      return cleanModels(value, family, declared)
+      return cleanModels(value, family, declared, reasoningLevels)
     case 'modelOverrides': {
       if (!isRecord(value)) throw invalid('Model customizations must be an object')
       const out = {}
       for (const [id, override] of Object.entries(value)) {
-        const cleaned = cleanModel(override, family, { withId: false })
+        const cleaned = cleanModel(override, family, { withId: false, reasoningLevels })
         if (Object.keys(cleaned).length > 0) out[id] = cleaned
       }
       return Object.keys(out).length === 0 ? undefined : out
@@ -332,6 +338,21 @@ export function install(rt) {
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
   const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
   const entryOf = provider => ctx.llm.listConfigurableProviders().find(entry => entry.provider === provider)
+
+  function reasoningMappingOf(provider, model) {
+    const settings = ctx.get?.('settings')
+    if (!settings || !ctx.llm.listConfigurableProviders) return undefined
+    const entry = entryOf(provider)
+    if (entry?.settingsNs !== PI_AI) return undefined
+    const profile = profileOf(entry, sections(settings))
+    return Array.isArray(profile?.models) && profile.models.length > 0
+      ? profile.models.find(item => item?.id === model)?.reasoningEfforts
+      : profile?.modelOverrides?.[model]?.reasoningEfforts
+  }
+
+  function reasoningNamesOf(provider, model) {
+    return reasoningMappingOf(provider, model)?.max === 'ultra' ? { max: 'Ultra' } : undefined
+  }
 
   let knownCache
   async function knownCatalogModels() {
@@ -509,13 +530,14 @@ export function install(rt) {
     // A blank key keeps a key that is already there, else the provider's own sign-in.
     const keyed = key !== undefined || info.configured === true
     const protocols = protocolsOf(map.get(PI_AI))
-    const profile = custom ? customProfile(body, known, protocols) : {}
+    const reasoningLevels = reasoningLevelsOf(map.get(PI_AI))
+    const profile = custom ? customProfile(body, known, protocols, reasoningLevels) : {}
     // What the page set before adding: an endpoint, a model list, a retry policy.
     const extra = body.config && typeof body.config === 'object' ? body.config : {}
     const allowed = custom ? ['retryPolicy'] : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
     for (const [field, raw] of Object.entries(extra)) {
       if (!allowed.includes(field)) throw invalid(`${provider} cannot set ${field} here`)
-      const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: custom, protocols })
+      const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: custom, protocols, reasoningLevels })
       if (value !== undefined) profile[field] = value
     }
     if (keyed) profile.apiKeyEnv = ref
@@ -525,9 +547,9 @@ export function install(rt) {
     return providersView()
   }
 
-  function customProfile(body, known, protocols = PROTOCOLS) {
+  function customProfile(body, known, protocols = PROTOCOLS, reasoningLevels) {
     if (!protocols.includes(body.api)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
-    const models = Array.isArray(body.models) ? body.models.slice(0, MAX_MODELS).map(model => modelEntry(model, known)) : []
+    const models = Array.isArray(body.models) ? body.models.slice(0, MAX_MODELS).map(model => modelEntry(model, known, reasoningLevels)) : []
     if (models.length === 0) throw invalid('Add at least one model')
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : ''
@@ -582,12 +604,14 @@ export function install(rt) {
       const match = lookupKnownModel(known, model.id)
       const contextWindow = model.contextWindow ?? match?.contextWindow
       const inputModalities = model.inputModalities ?? match?.inputModalities
+      const reasoningEfforts = normalizeReasoningEfforts(model.reasoningEfforts, reasoningLevelsOf(map.get(PI_AI)))
       return {
         id: model.id,
         ...(model.name ? { name: model.name } : {}),
         ...(contextWindow ? { contextWindow } : {}),
         ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
         ...(inputModalities ? { inputModalities: [...inputModalities] } : {}),
+        ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
       }
     })
   }
@@ -700,7 +724,7 @@ export function install(rt) {
       ? { contextWindow: number(profile?.defaultContextWindow, DEEPSEEK_DEFAULTS.contextWindow), maxTokens: number(profile?.maxTokens, DEEPSEEK_DEFAULTS.maxTokens), input: DEEPSEEK_DEFAULTS.input }
       : { contextWindow: number(profile?.defaultContextWindow, PI_AI_DEFAULTS.contextWindow), maxTokens: number(profile?.defaultMaxTokens, PI_AI_DEFAULTS.maxTokens), input: Array.isArray(profile?.defaultInput) && profile.defaultInput.length > 0 ? profile.defaultInput : PI_AI_DEFAULTS.input }
     const retry = fields.includes('retryPolicy') ? retryShapeOf(section, sectionPath(entry, 'retryPolicy')) : undefined
-    const reasoningLevels = family === 'pi-ai' && declared ? reasoningLevelsOf(section) : []
+    const reasoningLevels = family === 'pi-ai' ? reasoningLevelsOf(section) : []
     return {
       id: entry.provider,
       name: entry.displayName,
@@ -758,7 +782,7 @@ export function install(rt) {
     return Promise.all(models.map(async (model) => {
       if (model.reasoningEfforts !== undefined || saved.has(model.id)) return model
       let efforts
-      if (official) efforts = openaiReasoningEfforts(await ctx.llm.resolveModelInfo('openai', model.id).catch(() => undefined))
+      if (official) efforts = openaiReasoningEfforts(await ctx.llm.resolveModelInfo('openai', model.id).catch(() => undefined), reasoningLevelsOf(map.get(PI_AI)), reasoningMappingOf('openai', model.id))
       efforts ??= fallbackChatGPTReasoningEfforts(model.id)
       return efforts === undefined ? model : { ...model, reasoningEfforts: efforts }
     }))
@@ -785,7 +809,7 @@ export function install(rt) {
     const ops = []
     for (const [field, raw] of Object.entries(patch)) {
       if (!fields.includes(field)) throw invalid(`${provider} cannot change ${field} here`)
-      let value = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols: protocolsOf(map.get(PI_AI)) })
+      let value = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols: protocolsOf(map.get(PI_AI)), reasoningLevels: reasoningLevelsOf(map.get(PI_AI)) })
       if (field === 'models' && value !== undefined && provider === CHATGPT_PROVIDER) {
         const saved = new Set((Array.isArray(user.models) ? user.models : []).map(model => model?.id))
         value = await chatgptEfforts(value, saved, map)
@@ -908,12 +932,12 @@ export function install(rt) {
       if (provider === CHATGPT_PROVIDER && !incomingHasEfforts && saved?.reasoningEfforts === undefined && id) {
         if (hasOfficialOpenAI) {
           const info = await ctx.llm.resolveModelInfo('openai', id).catch(() => undefined)
-          fallbackEfforts = openaiReasoningEfforts(info)
+          fallbackEfforts = openaiReasoningEfforts(info, reasoningLevelsOf(section), reasoningMappingOf('openai', id))
         }
         fallbackEfforts ??= fallbackChatGPTReasoningEfforts(id)
       }
       const mergedInput = { ...saved, ...incoming, ...(fallbackEfforts !== undefined ? { reasoningEfforts: fallbackEfforts } : {}) }
-      const next = modelEntry(mergedInput, known)
+      const next = modelEntry(mergedInput, known, reasoningLevelsOf(section))
       const combined = { ...saved, ...next }
       // If the caller explicitly supplied reasoningEfforts that normalized to nothing
       // (e.g. invalid keys or off-only), do not resurrect a stale saved.reasoningEfforts.
@@ -947,5 +971,5 @@ export function install(rt) {
     return providersView()
   }
 
-  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
+  Object.assign(rt, { keyRefs, missingKeys, reasoningNamesOf, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
 }

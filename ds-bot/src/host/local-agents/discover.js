@@ -158,8 +158,12 @@ function signalChild(child, signal, { processGroup = false, platform = process.p
 // Runs a short-lived probe child with bounded timeout, SIGTERM->SIGKILL escalation
 // across its process group/tree, and capped output so a hung or SIGTERM-ignoring CLI
 // never stalls discovery or leaks orphan processes.
+// onStdout enables request/response probes: stdin stays open until its end()
+// control is called, and neither output channel is retained in the result.
 export function runProbeCommand(file, args, {
   env,
+  input,
+  onStdout,
   timeoutMs = 5_000,
   forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS,
   maxOutputBytes = MAX_PROBE_OUTPUT_BYTES,
@@ -180,7 +184,7 @@ export function runProbeCommand(file, args, {
       child = spawnCommand(file, args, {
         ...spawnOptions,
         env: withProbeEnv(env ?? cleanEnv()),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [input === undefined && onStdout === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         windowsHide: true,
         detached: processGroup,
       })
@@ -196,6 +200,7 @@ export function runProbeCommand(file, args, {
     let killing = false
     let stdout = ''
     let stderr = ''
+    let inputError
     let stdoutBytes = 0
     let stderrBytes = 0
     const stdoutDecoder = new StringDecoder('utf8')
@@ -215,10 +220,14 @@ export function runProbeCommand(file, args, {
       if (settled) return
       settled = true
       cleanup()
-      stdout += stdoutDecoder.end()
-      stderr += stderrDecoder.end()
-      const ok = spawnError === undefined && !timedOut && !aborted && !overflowed && code === 0 && sig === null
-      const error = ok ? null : (spawnError ?? new Error(
+      const stdoutTail = stdoutDecoder.end()
+      const stderrTail = stderrDecoder.end()
+      if (onStdout === undefined) {
+        stdout += stdoutTail
+        stderr += stderrTail
+      }
+      const ok = spawnError === undefined && inputError === undefined && !timedOut && !aborted && !overflowed && code === 0 && sig === null
+      const error = ok ? null : (spawnError ?? inputError ?? new Error(
         timedOut ? 'probe timed out'
           : aborted ? 'probe aborted'
             : overflowed ? 'probe output limit exceeded'
@@ -260,6 +269,17 @@ export function runProbeCommand(file, args, {
       beginKill()
     }
 
+    const inputControls = {
+      write(value) {
+        if (settled || killing || child.stdin?.writableEnded) return
+        try { child.stdin.write(value) } catch (error) { inputError = error; beginKill() }
+      },
+      end() {
+        if (settled || killing || child.stdin?.writableEnded) return
+        try { child.stdin.end() } catch (error) { inputError = error; beginKill() }
+      },
+    }
+
     child.stdout?.on('data', (chunk) => {
       if (overflowed || killing || settled) return
       const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk)
@@ -269,7 +289,13 @@ export function runProbeCommand(file, args, {
         return
       }
       stdoutBytes += size
-      stdout += Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk)
+      const text = Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk)
+      if (onStdout === undefined) stdout += text
+      else {
+        // Interactive metadata can contain credentials in effective settings.
+        // Let the caller reduce each chunk; never retain either output channel.
+        try { onStdout(text, inputControls) } catch (error) { inputError = error; beginKill() }
+      }
     })
     child.stderr?.on('data', (chunk) => {
       if (overflowed || killing || settled) return
@@ -280,7 +306,7 @@ export function runProbeCommand(file, args, {
         return
       }
       stderrBytes += size
-      stderr += Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk)
+      if (onStdout === undefined) stderr += Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk)
     })
 
     child.once('error', spawnError => finish({ spawnError }))
@@ -293,6 +319,11 @@ export function runProbeCommand(file, args, {
     }, timeoutMs)
     timeoutTimer.unref?.()
     signal?.addEventListener('abort', onAbort, { once: true })
+    if (input !== undefined || onStdout !== undefined) {
+      child.stdin.on('error', error => { inputError = error; beginKill() })
+      if (onStdout === undefined) child.stdin.end(input)
+      else if (input !== undefined) inputControls.write(input)
+    }
   })
 }
 

@@ -12,6 +12,7 @@ import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { lruGet, lruSet } from './memo.js'
 import { AgentBadge } from './agent-badge.js'
 import { matchProviderId, ProviderLogo } from './provider-logos.js'
+import { ModelReasoningSetup, MODEL_REASONING_CSS } from './model-reasoning.js'
 
 const MENU_EXIT_MS = 120
 const MAX_EFFORT_CACHE = 200
@@ -56,21 +57,27 @@ export const effortCache = new Map()
 function useEfforts(served, ref, actions, version = 0) {
   const [fetched, setFetched] = useState(undefined)
   useEffect(() => {
-    setFetched(undefined)
-    if (ref === undefined || served?.reasoning !== undefined || actions?.efforts === undefined) return undefined
+    if (ref === undefined || actions?.efforts === undefined) return undefined
+    if (version === 0 && served?.reasoning?.efforts?.length > 0) return undefined
     let live = true
-    if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
+    if (effortCache.has(ref)) setFetched({ ref, version, reasoning: lruGet(effortCache, ref) })
     else void Promise.resolve(actions.efforts(ref)).then((value) => {
       const reasoning = value?.efforts ? value : null
       lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
-      if (live) setFetched(reasoning)
+      if (live) setFetched({ ref, version, reasoning })
     }).catch(() => {})
     return () => { live = false }
-  }, [ref, served?.reasoning !== undefined, actions, version])
-  return served?.reasoning ?? fetched
+  }, [ref, served?.reasoning, actions, version])
+  return fetched !== undefined && fetched.ref === ref && fetched.version === version ? fetched.reasoning : served?.reasoning
 }
 
-const EFFORT_RANK = new Map(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((id, rank) => [id, rank]))
+const EFFORT_RANK = new Map(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((id, rank) => [id, rank]))
+const EFFORT_NAMES = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' }
+const effortName = effort => {
+  const standard = Object.hasOwn(EFFORT_NAMES, effort.id) ? EFFORT_NAMES[effort.id] : undefined
+  const name = effort.name ?? effort.id
+  return standard && [effort.id, standard.toLowerCase()].includes(name.toLowerCase()) ? t(standard) : name
+}
 
 function orderedEfforts(efforts) {
   if (efforts.length < 2) return efforts
@@ -95,15 +102,23 @@ export function effortStops(reasoning) {
   if (efforts.length === 0) return []
   const hasDefault = efforts.some(effort => effort.id === reasoning.defaultEffort)
   return hasDefault
-    ? efforts.map(effort => ({ effort: effort.id, label: effort.name }))
-    : [{ effort: undefined, label: t('Default') }, ...efforts.map(effort => ({ effort: effort.id, label: effort.name }))]
+    ? efforts.map(effort => ({ effort: effort.id, label: effortName(effort) }))
+    : [{ effort: undefined, label: t('Default') }, ...efforts.map(effort => ({ effort: effort.id, label: effortName(effort) }))]
 }
 
 const ResetIcon = () => h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('path', { d: 'M2.8 6.5A5.5 5.5 0 1 1 4 11.8' }),
   h('path', { d: 'M2.5 3.2v3.4h3.4' }))
 
-export function EffortBar({ reasoning, current, onPick }) {
+function strengthHeading({ label, modelName, onOpenModels, onReset, resetDisabled, disabled }) {
+  return h('div', { className: 'bt-strength-head' },
+    h('button', { type: 'button', className: 'bt-strength-model', 'aria-label': t('Choose a model'), 'aria-haspopup': 'menu', disabled, onClick: onOpenModels },
+      h('span', { className: 'bt-strength-value', 'aria-live': 'polite' }, label),
+      h('span', { className: 'bt-strength-name' }, h('span', null, modelName), h(Caret))),
+    h('button', { type: 'button', className: 'bt-effort-reset', 'aria-label': t('Default'), disabled: disabled || resetDisabled, onClick: onReset }, h(ResetIcon)))
+}
+
+export function EffortBar({ reasoning, current, onPick, card = false, modelName, onOpenModels, disabled = false }) {
   const stops = effortStops(reasoning)
   const track = useRef(null)
   const drag = useRef(null)
@@ -192,21 +207,22 @@ export function EffortBar({ reasoning, current, onPick }) {
   }
   const nearestStop = r => stops[Math.round(r * (stops.length - 1))] ?? stops[0]
   const onPointerDown = (event) => {
-    if (event.button !== 0) return
+    if (disabled || event.button !== 0 || drag.current) return
     event.preventDefault()
+    event.currentTarget.focus?.({ preventScroll: true })
     try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch {}
     const r = ratioAt(event.clientX)
     const next = nearestStop(r)
-    drag.current = { id: event.pointerId, startX: event.clientX, moved: false, effort: next?.effort }
+    drag.current = { id: event.pointerId, effort: next?.effort }
+    setDragRatio(r)
     if (next) setPicked(next.effort)
   }
   const onPointerMove = (event) => {
     const state = drag.current
     if (!state || state.id !== event.pointerId) return
-    if (!state.moved && Math.abs(event.clientX - state.startX) > 2) state.moved = true
     const r = ratioAt(event.clientX)
     const next = nearestStop(r)
-    if (state.moved) setDragRatio(r)
+    setDragRatio(r)
     if (next) {
       state.effort = next.effort
       setPicked(next.effort)
@@ -215,11 +231,19 @@ export function EffortBar({ reasoning, current, onPick }) {
   const finishDrag = (event) => {
     const state = drag.current
     if (!state || (event && state.id !== event.pointerId)) return
+    const next = Number.isFinite(event?.clientX) ? nearestStop(ratioAt(event.clientX)) : null
     drag.current = null
     setDragRatio(null)
-    commit(state.effort)
+    commit(next ? next.effort : state.effort)
+  }
+  const cancelDrag = (event) => {
+    if (!drag.current || drag.current.id !== event.pointerId) return
+    drag.current = null
+    setDragRatio(null)
+    setPicked(queue.current.busy || queue.current.hasPending ? queue.current.pending : chosen.current ?? latest.current)
   }
   const onKeyDown = (event) => {
+    if (disabled) return
     if (!['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     event.stopPropagation()
@@ -230,8 +254,8 @@ export function EffortBar({ reasoning, current, onPick }) {
     const next = stops[nextIndex]
     if (next) commit(next.effort)
   }
-  return h('div', { className: 'bt-effort-bar', role: 'group', 'aria-label': t('Thinking level') },
-    h('div', { className: 'bt-effort-head' },
+  return h('div', { className: `bt-effort-bar${card ? ' bt-effort-card' : ''}`, role: 'group', 'aria-label': t('Thinking level'), 'data-peak': card && activeIndex === stops.length - 1 && stops.length > 1 ? '' : undefined },
+    card ? strengthHeading({ label: active.label, modelName, onOpenModels, onReset: () => commit(undefined), resetDisabled: picked === undefined, disabled }) : h('div', { className: 'bt-effort-head' },
       h('span', { className: 'bt-effort-label' }, t('Thinking level')),
       h('span', { className: 'bt-effort-meta' },
         picked === undefined && hasDefault ? h('span', { className: 'bt-effort-tag' }, t('Default')) : null,
@@ -239,17 +263,17 @@ export function EffortBar({ reasoning, current, onPick }) {
         picked !== undefined || !hasDefault
           ? h('button', {
               type: 'button', className: 'bt-effort-reset', 'aria-label': t('Default'),
-              disabled: picked === undefined, onClick: () => commit(undefined),
+              disabled: disabled || picked === undefined, onClick: () => commit(undefined),
             }, h(ResetIcon))
           : null)),
     h('div', {
-      ref: track, className: 'bt-effort-track', role: 'slider', tabIndex: 0,
-      'aria-label': t('Thinking level'), 'aria-valuemin': 0, 'aria-valuemax': stops.length - 1,
+      ref: track, className: 'bt-effort-track', role: 'slider', tabIndex: disabled ? -1 : 0, 'aria-disabled': disabled || undefined,
+      'aria-label': t('Thinking level'), 'aria-orientation': 'horizontal', 'aria-valuemin': 0, 'aria-valuemax': stops.length - 1,
       'aria-valuenow': activeIndex, 'aria-valuetext': active.label,
       'data-dragging': dragRatio !== null ? '' : undefined,
       style: { '--bt-effort-p': ratio },
       onPointerDown, onPointerMove,
-      onPointerUp: finishDrag, onPointerCancel: finishDrag, onLostPointerCapture: finishDrag,
+      onPointerUp: finishDrag, onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag,
       onKeyDown,
     },
     h('span', { className: 'bt-effort-fill', 'aria-hidden': true }),
@@ -263,7 +287,10 @@ export function EffortBar({ reasoning, current, onPick }) {
         'aria-hidden': true,
       })
     }),
-    h('span', { className: 'bt-effort-knob', 'aria-hidden': true })))
+    h('span', { className: 'bt-effort-knob', 'aria-hidden': true })),
+    card ? null : h('div', { className: 'bt-effort-scale', 'aria-hidden': true },
+      h('span', null, stops[0].label),
+      stops.length > 1 ? h('span', null, stops[stops.length - 1].label) : null))
 }
 
 // The stable id of a provider group: the models' provider, never the display name,
@@ -292,6 +319,23 @@ export function groupOpen({ id, index, currentId, filtering, manual }) {
 // The manual state after a heading is clicked, `open` being what the heading showed.
 export const toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open })
 
+function claudeModelDetail(model, repeatedName) {
+  if (!claudeRoute(routeOf(model.ref))) return undefined
+  const label = nameOf(model)
+  const resolved = typeof model.resolvedModel === 'string' ? model.resolvedModel.trim() : ''
+  const details = []
+  if (resolved && resolved !== label) details.push(resolved)
+  if (model.id !== 'default' && model.id !== label && (repeatedName || resolved === label)) details.push(model.id)
+  return [...new Set(details)].filter(Boolean).join(' ') || undefined
+}
+
+function modelRowLabel(model, repeatedName) {
+  const detail = claudeModelDetail(model, repeatedName)
+  const label = h('span', { className: 'bt-menu-label' }, nameOf(model))
+  return detail ? h('span', { className: 'bt-model-flat-copy' }, label,
+    h('span', { className: 'bt-model-flat-provider' }, detail)) : label
+}
+
 // The provider headings and the models under the open ones. A search shows the plain
 // headings of every matched group, with nothing to collapse: every result is visible.
 // Kept apart from the state so a test can open and close a group the way its heading does.
@@ -299,6 +343,8 @@ export function ModelGroupList({ groups, current, currentId, defaultModel, onPic
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list)
     const open = groupOpen({ id, index, currentId, filtering, manual })
+    const names = new Map()
+    for (const model of list) names.set(nameOf(model), (names.get(nameOf(model)) ?? 0) + 1)
     return h(Fragment, { key: `group:${id || provider}` },
       filtering
         ? h('div', { className: 'bt-model-group', role: 'presentation' }, provider)
@@ -312,7 +358,7 @@ export function ModelGroupList({ groups, current, currentId, defaultModel, onPic
         key: model.ref, type: 'button', role: 'menuitemradio', 'aria-checked': model.ref === current, 'aria-description': model.ref,
         onClick: () => onPick(model.ref),
       },
-      h('span', { className: 'bt-menu-label' }, nameOf(model)),
+      modelRowLabel(model, names.get(nameOf(model)) > 1),
       model.ref === defaultModel ? h('span', { className: 'bt-menu-hint' }, t('Default')) : null,
       h('span', { className: 'bt-model-tick', 'aria-hidden': true }, model.ref === current ? h(CheckIcon) : null))) : null)
   })
@@ -334,7 +380,7 @@ export function filterModelGroups(models, query) {
   return groups.map(([provider, list]) => [provider, list.filter((model) => {
     // nameOf carries the display label, including a translated CLI default;
     // the catalog fields keep the raw searchable values behind it.
-    const hay = `${model.name ?? ''} ${nameOf(model) ?? ''} ${model.ref ?? ''} ${model.provider ?? ''} ${model.providerName ?? ''}`.toLowerCase()
+    const hay = `${model.name ?? ''} ${nameOf(model) ?? ''} ${model.ref ?? ''} ${model.provider ?? ''} ${model.providerName ?? ''} ${claudeRoute(routeOf(model.ref)) ? model.resolvedModel ?? '' : ''}`.toLowerCase()
     return tokens.every(token => hay.includes(token))
   })]).filter(([, list]) => list.length > 0)
 }
@@ -351,6 +397,29 @@ export function ModelRows({ roster, current, onPick, query = '', filtering = fal
   })
 }
 
+export function FlatModelRows({ models, current, onPick, query = '', defaultModel, disabled = false }) {
+  const available = models ?? []
+  const matches = new Set(filterModelGroups(available, query).flatMap(([, list]) => list.map(model => model.ref)))
+  const names = new Map()
+  for (const model of available) names.set(nameOf(model), (names.get(nameOf(model)) ?? 0) + 1)
+  const shown = available.filter(model => matches.has(model.ref))
+  if (shown.length === 0) return h('div', { className: 'bt-model-none', role: 'status' }, t('No matching models.'))
+  return shown.map(model => {
+    const detail = claudeModelDetail(model, names.get(nameOf(model)) > 1)
+      ?? (names.get(nameOf(model)) > 1 ? model.providerName ?? model.provider ?? routeOf(model.ref) : undefined)
+    return h('button', {
+    key: model.ref, type: 'button', role: 'menuitemradio', className: 'bt-model-flat-row',
+    'aria-checked': model.ref === current, 'aria-description': model.ref, disabled,
+    onClick: () => onPick(model.ref),
+  },
+  h('span', { className: 'bt-model-flat-copy' },
+    h('span', { className: 'bt-menu-label' }, nameOf(model)),
+    detail ? h('span', { className: 'bt-model-flat-provider' }, detail) : null),
+  model.ref === defaultModel ? h('span', { className: 'bt-menu-hint' }, t('Default')) : null,
+  h('span', { className: 'bt-model-tick', 'aria-hidden': true }, model.ref === current ? h(CheckIcon) : null))
+  })
+}
+
 export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, height: 12, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M5.5 8l4.5 4.5L14.5 8' }))
 
 // A menu that opens under its trigger, or above when the window has no room below. A
@@ -361,6 +430,7 @@ export function useAnchoredMenu(minWidth = 240, align = 'right') {
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS)
   const button = useRef(null)
   const menu = useRef(null)
+  const scrollPositions = useRef(new Map())
   useLayoutEffect(() => registerPopupOwner(button, menu), [button, menu])
   const tick = useViewport(anchor !== null || Boolean(shownPlace))
   const close = () => { setAnchor(null); setPlace(null) }
@@ -376,7 +446,13 @@ export function useAnchoredMenu(minWidth = 240, align = 'right') {
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return
       if (menu.current?.contains(target)) return
-      if (target === document || target === document.scrollingElement || target.contains(button.current)) close()
+      if (target === document || target === document.scrollingElement || target.contains(button.current)) {
+        const scroller = target === document ? document.scrollingElement : target
+        const before = scrollPositions.current.get(scroller)
+        // Bringing the trigger into view can deliver its scroll event after the menu opens.
+        if (before && before[0] === scroller.scrollLeft && before[1] === scroller.scrollTop) return
+        close()
+      }
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
@@ -388,7 +464,14 @@ export function useAnchoredMenu(minWidth = 240, align = 'right') {
     }
   }, [place])
   useEscape(() => { close(); button.current?.focus() }, place !== null, { priority: ESCAPE_PRIORITY.MENU })
-  const open = () => setAnchor({})
+  const open = () => {
+    const positions = new Map()
+    for (let node = button.current?.parentElement; node; node = node.parentElement) positions.set(node, [node.scrollLeft, node.scrollTop])
+    const page = document.scrollingElement
+    if (page) positions.set(page, [page.scrollLeft, page.scrollTop])
+    scrollPositions.current = positions
+    setAnchor({})
+  }
   // Re-reads the trigger's rect whenever the visible viewport moves: the menu
   // tracks its anchor through the on-screen keyboard, not past it.
   useLayoutEffect(() => {
@@ -450,26 +533,123 @@ export function Collapse({ open, children }) {
     h('div', { className: 'bt-collapse-in' }, open ? children : last.current))
 }
 
-// A local agent's list comes from its CLI, which only its own menu asks: the menu opens
-// at once and fills in when the CLI has answered.
-export function useAgentModels(actions) {
-  const [reading, setReading] = useState(false)
-  const read = (route) => {
-    if (actions?.agentModels === undefined) return
-    setReading(true)
-    void Promise.resolve(actions.agentModels(route)).finally(() => setReading(false))
+const claudeRoute = route => typeof route === 'string' && (route === 'local-claude-code' || route.startsWith('local-claude-code@'))
+const claudeCatalogs = new WeakMap()
+
+function claudeCatalogFor(rpc, route) {
+  let routes = claudeCatalogs.get(rpc)
+  if (!routes) claudeCatalogs.set(rpc, routes = new Map())
+  let source = routes.get(route)
+  if (!source) {
+    const listeners = new Set()
+    source = {
+      value: { route, models: [], known: false, reading: false, error: false },
+      pending: null,
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+      set(patch) { source.value = { ...source.value, ...patch }; for (const listener of listeners) listener(source.value) },
+    }
+    routes.set(route, source)
   }
-  return [reading, read]
+  return source
+}
+
+function readClaudeCatalog(rpc, route) {
+  const source = claudeCatalogFor(rpc, route)
+  if (source.pending) return source.pending
+  source.set({ reading: true, error: false })
+  let response
+  try { response = rpc(route) } catch (error) { response = Promise.reject(error) }
+  source.pending = Promise.resolve(response).then(response => {
+    const models = Array.isArray(response) ? response : response?.items
+    if (!Array.isArray(models) || models.length === 0 || response?.stale) {
+      source.set({ error: true, ...(!source.value.known && Array.isArray(models) && models.length ? { models } : {}) })
+      return source.value.models
+    }
+    source.set({ models, known: true, error: false })
+    return models
+  }, () => { source.set({ error: true }); return source.value.models }).finally(() => {
+    source.pending = null
+    source.set({ reading: false })
+  })
+  return source.pending
+}
+
+// Claude discovery is shared by creation, settings and chat pickers. A successful
+// result is authoritative even while the roster or another mounted picker is older.
+export function useAgentModels(actions, route = '') {
+  const [reading, setReading] = useState(false)
+  const [probed, setProbed] = useState({ route: '', models: [] })
+  const request = useRef(0)
+  const rpc = actions?.agentModels
+  const shared = typeof rpc === 'function' && claudeRoute(route) ? claudeCatalogFor(rpc, route) : null
+  useEffect(() => {
+    if (!shared) return undefined
+    const stop = shared.subscribe(setProbed)
+    setProbed(shared.value)
+    return stop
+  }, [shared])
+  const read = (route) => {
+    if (rpc === undefined) return Promise.resolve([])
+    if (claudeRoute(route)) {
+      setReading(true)
+      return readClaudeCatalog(rpc, route).finally(() => setReading(false))
+    }
+    const current = ++request.current
+    setReading(true)
+    let response
+    try { response = rpc(route) } catch { response = [] }
+    return Promise.resolve(response).then(models => {
+      const list = Array.isArray(models) ? models : []
+      if (request.current === current) setProbed({ route, models: list })
+      return list
+    }, () => []).finally(() => {
+      if (request.current === current) setReading(false)
+    })
+  }
+  const result = shared?.value ?? probed
+  return [shared ? result.reading : reading, read, result, Boolean(shared && result.error)]
+}
+
+function localCatalog(route, models, probed, authoritative = false) {
+  const original = modelsFor(models, `${route}/default`)
+  const known = new Map(original.map(model => [model.ref, model]))
+  const entries = authoritative ? new Map() : new Map(known)
+  const providerName = original.find(model => model.providerName)?.providerName ?? route
+  for (const model of probed ?? []) {
+    if (typeof model?.id !== 'string' || model.id === '') continue
+    const ref = typeof model.ref === 'string' ? model.ref : `${route}/${model.id}`
+    if (routeOf(ref) !== route) continue
+    const existing = entries.get(ref) ?? known.get(ref)
+    entries.set(ref, {
+      ...existing,
+      ...model,
+      ref,
+      provider: model.provider ?? existing?.provider ?? route,
+      providerName: model.providerName ?? existing?.providerName ?? providerName,
+      id: model.id,
+      name: model.name ?? existing?.name ?? model.id,
+    })
+  }
+  return [...entries.values()]
 }
 
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, disabled = false }) {
-  const [reading, readModels] = useAgentModels(actions)
+function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, localModels: suppliedModels, disabled = false }) {
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
-  const shown = modelOf({ ...bot, model: current }, roster)
   const local = isLocalRoute(current)
-  const served = servedOf(roster, current)
+  const route = local ? routeOf(current) : ''
+  const [reading, readModels, probedModels, modelError] = useAgentModels(actions, route)
+  const authoritative = claudeRoute(route) && probedModels.known
+  const probed = (authoritative ? [probedModels] : [suppliedModels, probedModels])
+    .filter(entry => entry?.route === route)
+    .flatMap(entry => entry.models ?? [])
+  const catalog = local ? localCatalog(route, roster.models, probed, authoritative) : roster.models ?? []
+  const modelRoster = catalog === roster.models ? roster : { ...roster, models: catalog }
+  const shown = authoritative && !servedOf(modelRoster, current)
+    ? { ...modelOf({ ...bot, model: current }, roster), served: false }
+    : modelOf({ ...bot, model: current }, modelRoster)
+  const served = servedOf(modelRoster, current)
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
   const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, opening)
@@ -478,12 +658,19 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const currentEffort = picked ?? reasoning?.defaultEffort
   const effortLabel = currentEffort === undefined
     ? (reasoning?.efforts?.length > 0 ? t('Default') : undefined)
-    : reasoning.efforts.find(effort => effort.id === currentEffort)?.name ?? currentEffort
-  const models = modelsFor(roster.models, current)
+    : effortName(reasoning.efforts.find(effort => effort.id === currentEffort) ?? { id: currentEffort })
+  const models = modelsFor(catalog, current)
+  const configureEfforts = Boolean(withEfforts && current && shown?.served && !local && actions?.providerDetail && actions?.saveProvider)
   return {
-    bot, roster, shown, current, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery, reading, withEfforts, disabled,
+    bot, roster, shown, current, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery, reading, modelError, withEfforts, disabled,
     manage: local ? undefined : manageModels(actions),
     hasEfforts: withEfforts && effortStops(reasoning).length > 0,
+    configureEfforts,
+    configuredEfforts: async () => {
+      effortCache.delete(current)
+      await actions?.refreshModels?.()
+      setOpening(count => count + 1)
+    },
     // DSH settings can change the list at any time, so opening asks again.
     opened: () => {
       if (local) readModels(routeOf(current))
@@ -495,9 +682,13 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       setOpening(count => count + 1)
     },
     choose: (ref) => {
-      if (disabled) return
-      if (onPick) onPick(ref)
-      else if (ref !== current || !bot.model) void run(actions.updateBot(bot.id, { model: ref }))
+      if (disabled) return false
+      if (onPick) return onPick(ref)
+      if (ref !== current || !bot.model) {
+        const saving = actions.updateBot(bot.id, { model: ref })
+        return run ? run(saving) : saving
+      }
+      return true
     },
     // Hands the save back, so the slider can tell when the Bot has caught up with its pick.
     chooseEffort: effort => (disabled ? false : onPickEffort ? onPickEffort(effort) : run(actions.updateBot(bot.id, { effort: effort ?? null }))),
@@ -523,6 +714,7 @@ const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick
       ? (!withEfforts || effortLabel === undefined ? shown.provider : `${shown.provider} · ${effortLabel}`)
       : t('{provider} · not available', { provider: shown.provider })) : null),
     inherited ? h('span', { className: 'bt-model-default' }, t('Default')) : null),
+  compact && effortLabel ? h('span', { className: 'bt-model-effort-current', 'aria-label': t('Thinking level') }, effortLabel) : null,
   h(Caret))
 }
 
@@ -553,6 +745,12 @@ const manageButton = (manage, close) => h('button', { type: 'button', role: 'men
   h(SlidersIcon), h('span', { className: 'bt-menu-label' }, t('Models and providers…')))
 
 const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
+const modelDiscoveryError = picker => picker.modelError
+  ? h('div', { className: 'bt-model-none bt-danger', role: 'status' }, t('Could not refresh models. Open the model list again to retry.')) : null
+
+const modelThinking = (picker, actions) => picker.hasEfforts
+  ? h(EffortBar, { key: picker.current, reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, disabled: picker.disabled })
+  : picker.configureEfforts ? h(ModelReasoningSetup, { key: picker.current, modelRef: picker.current, actions, disabled: picker.disabled || picker.roster.readOnly, onSaved: picker.configuredEfforts }) : null
 
 // The model picker. It opens as a menu under its trigger; `inline` opens it in the flow
 // instead and keeps the Thinking slider under it, for a place with room for both.
@@ -562,13 +760,20 @@ export function ModelMenu(props) {
   return props.inline ? h(InlineModelMenu, props) : h(PopupModelMenu, props)
 }
 
-// A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, portalRef }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240, align)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, disabled })
+// Compact chat pickers open the strength card before the configured-model list.
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, busy = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, localModels, portalRef }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(compact ? 280 : wide ? 260 : 240, align)
+  const [view, setView] = useState('strength')
+  const [selecting, setSelecting] = useState(false)
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, localModels, disabled: disabled || busy || selecting })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
+  const canShowStrength = compact && withEfforts && Boolean(picker.current && picker.shown?.served)
+  const shownView = canShowStrength && view === 'strength' ? 'strength' : 'models'
   useEffect(() => { if (disabled) close() }, [disabled])
+  useEffect(() => {
+    if (compact && isOpen && shownView === 'strength') menu.current?.querySelector?.('[role="slider"], .bt-strength-model')?.focus({ preventScroll: true })
+  }, [compact, isOpen, shownView, picker.current])
   useLayoutEffect(() => {
     if (!wide || typeof ResizeObserver !== 'function') return
     const provider = button.current?.querySelector('.bt-model-provider')
@@ -580,31 +785,52 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     return () => observer.disconnect()
   }, [wide, button, picker.shown?.provider, picker.shown?.served, picker.effortLabel, withEfforts, hasModels])
   const toggle = () => {
-    if (disabled) return
+    if (picker.disabled) return
     if (isOpen) { close(); return }
+    setView('strength')
     picker.opened()
     open()
   }
   const pick = (ref) => {
-    close()
-    picker.choose(ref)
+    if (picker.disabled) return false
+    if (compact && withEfforts) setView('strength')
+    else close()
+    let saving
+    try { saving = picker.choose(ref) }
+    catch (error) { actions?.reportError?.(error, 'model'); return false }
+    if (typeof saving?.then !== 'function') return saving
+    setSelecting(true)
+    return Promise.resolve(saving).catch(error => { actions?.reportError?.(error, 'model'); return false }).finally(() => setSelecting(false))
   }
+  const openModels = () => { if (!picker.disabled) { picker.setQuery(''); setView('models') } }
+  const strength = hasEfforts
+    ? h(EffortBar, { key: picker.current, reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, card: true, modelName: picker.shown?.name, onOpenModels: openModels, disabled: picker.disabled })
+    : h('div', { className: 'bt-strength-empty' },
+      strengthHeading({ label: picker.configureEfforts ? t('Not configured') : t('Default'), modelName: picker.shown?.name, onOpenModels: openModels, resetDisabled: true, disabled: picker.disabled }),
+      modelThinking(picker, actions))
   return h(Fragment, null,
     modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle }),
-    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
-      modelSearch(picker, menu),
-      modelScroll(picker, pick),
-      hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
-        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
-        hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
-        manage ? manageButton(manage, close) : null) : null), portalRef?.current ?? document.body) : null)
+    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${compact ? ' bt-model-compact' : ''}${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, 'data-view': compact ? shownView : undefined, 'aria-busy': busy || selecting || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
+      compact && shownView === 'strength' ? strength : h(Fragment, null,
+        compact ? h('div', { className: 'bt-model-list-head' },
+          canShowStrength ? h('button', { type: 'button', className: 'bt-model-back', 'aria-label': t('Back'), onClick: () => { picker.setQuery(''); setView('strength') } }, h(Caret)) : null,
+          h('span', null, t('Choose a model'))) : null,
+        modelSearch(picker, menu),
+        compact ? h('div', { className: 'bt-model-scroll' },
+          h(FlatModelRows, { models: picker.models, current: picker.current, query: picker.query, defaultModel: roster.defaultModel, disabled: picker.disabled, onPick: pick }),
+          picker.reading ? h('div', { className: 'bt-model-none', role: 'status' }, t('Reading models…')) : null) : modelScroll(picker, pick),
+        (!compact && (hasEfforts || picker.configureEfforts)) || manage ? h('div', { className: 'bt-model-foot' },
+          compact ? null : modelThinking(picker, actions),
+          !compact && (hasEfforts || picker.configureEfforts) && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
+          manage ? manageButton(manage, close) : null) : null),
+      modelDiscoveryError(picker)), portalRef?.current ?? document.body) : null)
 }
 
 // The list opens under the trigger and pushes what follows it down; the Thinking slider
 // stays under the trigger, or under the list while it is open.
-function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true }) {
+function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, localModels }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu()
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, disabled })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, localModels, disabled })
   const { manage, hasEfforts } = picker
   useEffect(() => { if (disabled) close() }, [disabled])
   const toggle = () => {
@@ -624,9 +850,10 @@ function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = f
       h('div', { ref: menu, className: 'bt-menu bt-model-menu bt-model-inline-menu', role: 'menu', 'aria-label': modelMenuLabel(bot) },
         modelSearch(picker, menu),
         modelScroll(picker, pick),
+        modelDiscoveryError(picker),
         manage ? h('div', { className: 'bt-model-foot' }, manageButton(manage, close)) : null)),
-    h(Collapse, { open: hasEfforts },
-      hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
+    h(Collapse, { open: hasEfforts || picker.configureEfforts },
+      hasEfforts || picker.configureEfforts ? h('div', { className: 'bt-model-effort' }, modelThinking(picker, actions)) : null))
 }
 
 // The card a Bot's chat opens on while the Bot has no model, or has one that is no
@@ -769,7 +996,7 @@ function SignInHost({ entry, actions, leaving = false }) {
   })
 }
 
-export const MODEL_CSS = `
+export const MODEL_CSS = MODEL_REASONING_CSS + `
 .bt-model-trigger{display:inline-flex;align-items:center;gap:8px;box-sizing:border-box;max-width:100%;min-width:0;height:auto;min-height:32px;padding:4px 8px 4px 10px;border:0;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
 .bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
@@ -778,6 +1005,7 @@ export const MODEL_CSS = `
 .bt-model-trigger[data-compact]:hover:not(:disabled),.bt-model-trigger[data-compact][aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-model-trigger[data-compact] .bt-model-provider,.bt-model-trigger[data-compact] .bt-model-default{display:none}
 .bt-model-trigger[data-compact] .bt-model-name{font-weight:400}
+.bt-model-effort-current{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-model-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--bt-accent)}
 .bt-model-mark .bt-agent-badge{margin-left:0!important}
 .bt-model-monogram{font-size:12px;line-height:16px;font-weight:600}
@@ -839,15 +1067,53 @@ export const MODEL_CSS = `
 .bt-effort-bar button.bt-effort-reset:disabled{opacity:.35;cursor:default}
 .bt-effort-bar button.bt-effort-reset:disabled::before{background:none}
 .bt-effort-bar button.bt-effort-reset:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-effort-track{position:relative;height:28px;margin:-3px 0;border-radius:999px;cursor:pointer;user-select:none;touch-action:none}
-.bt-effort-track::before{content:"";position:absolute;left:0;right:0;top:3px;bottom:3px;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-effort-track{position:relative;height:28px;border-radius:999px;cursor:ew-resize;user-select:none;touch-action:none}
+.bt-effort-track::before{content:"";position:absolute;left:11px;right:11px;top:11px;height:6px;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line)}
 .bt-effort-track:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-effort-fill{position:absolute;left:0;top:3px;bottom:3px;width:calc(22px + (100% - 22px) * var(--bt-effort-p,0));border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--bt-accent) 76%,var(--bt-main)),var(--bt-accent));transition:${spring(SPRING_TAP, 'width')}}
+.bt-effort-fill{position:absolute;left:11px;top:11px;height:6px;width:calc((100% - 22px) * var(--bt-effort-p,0));border-radius:999px;background:var(--bt-accent);pointer-events:none;transition:${spring(SPRING_TAP, 'width')}}
 .bt-effort-dot{position:absolute;top:50%;left:calc(11px + (100% - 22px) * var(--bt-dot-p,0));width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:color-mix(in srgb,var(--bt-ink-3) 45%,transparent);pointer-events:none;transition:background-color .12s ease}
 .bt-effort-dot[data-filled]{background:color-mix(in srgb,var(--bt-accent-ink) 65%,transparent)}
-.bt-effort-knob{position:absolute;top:5px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 9px);width:18px;height:18px;border-radius:50%;background:var(--bt-accent-ink);box-shadow:0 1px 3px rgba(0,0,0,.2),0 0 0 .5px rgba(0,0,0,.06);pointer-events:none;transition:${spring(SPRING_TAP, 'left')},${spring(SPRING_TAP, 'scale')}}
+.bt-effort-knob{position:absolute;top:6px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 8px);box-sizing:border-box;width:16px;height:16px;border:2px solid var(--bt-accent);border-radius:50%;background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.15);pointer-events:none;transition:${spring(SPRING_TAP, 'left')},${spring(SPRING_TAP, 'scale')}}
+.bt-effort-dot,.bt-effort-knob{corner-shape:round}
 .bt-effort-track[data-dragging] .bt-effort-fill,.bt-effort-track[data-dragging] .bt-effort-knob{transition:none}
 .bt-effort-track:hover .bt-effort-knob,.bt-effort-track[data-dragging] .bt-effort-knob{scale:1.08}
+.bt-effort-scale{display:flex;justify-content:space-between;gap:12px;margin:0 11px;color:var(--bt-ink-3);font-size:11px;line-height:16px}
+.bt-effort-scale span{min-width:0;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-effort-scale span:last-child{text-align:right}
+.bt-menu.bt-model-compact{border-radius:16px}
+.bt-effort-card{gap:12px;padding:12px 14px 14px}
+.bt-strength-head{position:relative;display:flex;justify-content:center;flex:none;min-height:56px;padding:0 28px;box-sizing:border-box}
+.bt-model-menu button.bt-strength-model{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;width:100%;min-height:52px;height:auto;margin:0;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;text-align:center;cursor:pointer}
+.bt-model-menu button.bt-strength-model:hover:not(:disabled){background:var(--bt-hover)}
+.bt-model-menu button.bt-strength-model:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-strength-value{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-accent);font-size:17px;line-height:22px;font-weight:600}
+.bt-strength-name{display:flex;align-items:center;justify-content:center;gap:4px;max-width:100%;color:var(--bt-ink-2);font-size:13px;line-height:18px}
+.bt-strength-name>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-strength-name .bt-model-caret{transform:rotate(-90deg);color:var(--bt-ink-3)}
+.bt-strength-head button.bt-effort-reset{position:absolute;right:0;top:2px;display:flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:28px;margin:0;padding:0;border:0;border-radius:50%;background:transparent;color:var(--bt-ink-2);cursor:pointer}
+.bt-strength-head button.bt-effort-reset svg{position:relative;width:16px;height:16px;margin:0}
+.bt-strength-head button.bt-effort-reset::before{background:transparent}
+.bt-strength-head button.bt-effort-reset:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-strength-head button.bt-effort-reset:disabled{opacity:.35;cursor:default}
+.bt-strength-head button.bt-effort-reset:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-effort-card .bt-effort-track{height:32px}
+.bt-effort-card .bt-effort-track::before{left:0;right:0;top:4px;height:24px}
+.bt-effort-card .bt-effort-fill{left:0;top:4px;height:24px;width:calc(22px + (100% - 22px) * var(--bt-effort-p,0))}
+.bt-effort-card .bt-effort-knob{top:2px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 14px);width:28px;height:28px;border:1px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 1px 4px var(--bt-line-2),0 0 0 .5px var(--bt-line)}
+.bt-effort-card .bt-effort-dot{width:4px;height:4px}
+.bt-effort-card[data-peak] .bt-effort-fill{background:linear-gradient(100deg,color-mix(in srgb,var(--bt-accent) 85%,var(--bt-user)),var(--bt-accent),color-mix(in srgb,var(--bt-accent) 70%,var(--bt-accent-ink)))}
+.bt-effort-card[data-peak] .bt-effort-fill::after{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(circle at 9% 70%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 17% 34%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 29% 58%,var(--bt-accent-ink) 0 .75px,transparent 1.25px),radial-gradient(circle at 41% 29%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 52% 63%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 62% 39%,var(--bt-accent-ink) 0 .75px,transparent 1.25px),radial-gradient(circle at 74% 66%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 85% 31%,var(--bt-accent-ink) 0 1px,transparent 1.5px);opacity:.45}
+.bt-effort-track[aria-disabled=true]{opacity:.5;cursor:default}
+.bt-strength-empty{padding:12px 14px 14px}
+.bt-strength-empty .bt-reasoning-setup{margin-top:8px;padding:4px 0}
+.bt-model-list-head{display:flex;align-items:center;gap:6px;min-height:32px;padding:6px 12px 2px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
+.bt-model-menu button.bt-model-back{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-2);cursor:pointer}
+.bt-model-back .bt-model-caret{transform:rotate(90deg)}
+.bt-model-compact .bt-model-scroll{max-height:min(360px,55vh)}
+.bt-model-menu .bt-model-flat-row{align-items:center;gap:8px;min-height:36px;padding:8px 10px}
+.bt-model-flat-copy{display:flex;flex-direction:column;flex:1;min-width:0;gap:2px}
+.bt-model-flat-copy .bt-menu-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-model-flat-provider{color:var(--bt-ink-3);font-size:11px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-model-group{flex:none;padding:8px 8px 2px;font-size:11px;line-height:14px;font-weight:500;color:var(--bt-ink-3);text-transform:none}
 .bt-model-group:first-child{padding-top:2px}
 /* A heading that opens and closes its group: the same type as the plain headings other

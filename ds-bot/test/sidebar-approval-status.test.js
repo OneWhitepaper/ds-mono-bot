@@ -685,6 +685,7 @@ test('browser_handoff and computer_handoff holds surface alert state on BotRow a
 test('Main Bot featured row preserves waiting approvals while using the compact MoMo layout', () => {
   const chief = { id: 'chief', name: 'Chief', role: 'Lead', createdAt: 1 }
   const learning = { mainBotId: 'chief', ...waiting(['learning', 'p1', { botId: 'chief' }]) }
+  const isChief = node => node.props?.['data-bot-id'] === chief.id
 
   // Busy + non-blocking learning proposal + inactive: working avatar + amber .bt-dot-wait on tile.
   const busyTile = renderSidebar({
@@ -693,7 +694,7 @@ test('Main Bot featured row preserves waiting approvals while using the compact 
     activity: { chief: 'working' },
     statusMap: new Map([['chief', { running: true }]]),
   })
-  const [tileBtn] = walk(busyTile, node => classes(node).includes('bt-row'))
+  const [tileBtn] = walk(busyTile, isChief)
   assert.ok(tileBtn !== undefined)
   assert.equal(walk(tileBtn, node => classes(node).includes('bt-badge-working')).length, 1)
   assert.equal(walk(tileBtn, node => classes(node).includes('bt-unread-wait')).length, 1)
@@ -706,7 +707,7 @@ test('Main Bot featured row preserves waiting approvals while using the compact 
     statusMap: new Map([['chief', { running: true }]]),
     activeSession: 'chief',
   })
-  const [activeTileBtn] = walk(activeTile, node => classes(node).includes('bt-row'))
+  const [activeTileBtn] = walk(activeTile, isChief)
   assert.equal(walk(activeTileBtn, node => classes(node).includes('bt-unread-wait')).length, 1)
 
   // Idle with approval: avatar wears '?' badge, no redundant corner dot.
@@ -714,7 +715,7 @@ test('Main Bot featured row preserves waiting approvals while using the compact 
     bots: [chief],
     rosterExtra: learning,
   })
-  const [idleTileBtn] = walk(idleTile, node => classes(node).includes('bt-row'))
+  const [idleTileBtn] = walk(idleTile, isChief)
   assert.equal(walk(idleTileBtn, node => classes(node).includes('bt-badge-alert')).length, 1)
   assert.equal(walk(idleTileBtn, node => classes(node).includes('bt-unread-wait')).length, 1)
 })

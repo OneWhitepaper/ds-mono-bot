@@ -5,6 +5,7 @@ import { isPrefixReusableCompaction } from './cache-prefix.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
+const REASONING_CONFLICT = 'This DSH version cannot expose separate Max and Ultra thinking levels. Existing model settings were kept.'
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
 
@@ -17,7 +18,7 @@ export function appChatGPTRequest(method, body, ipc = process) {
       if (message?.type !== 'ds-bot:chatgpt-response' || message.id !== id) return
       clearTimeout(timeout)
       ipc.off('message', receive)
-      if (message.error) reject(Object.assign(new Error('ChatGPT request could not complete. Check the connection status.'), { code: 'bot/refused', state: message.error.state }))
+      if (message.error) reject(Object.assign(new Error(message.error.code === 'reasoning-level-conflict' ? REASONING_CONFLICT : 'ChatGPT request could not complete. Check the connection status.'), { code: 'bot/refused', state: message.error.state }))
       else resolve(message.result)
     }
     ipc.on('message', receive)

@@ -435,8 +435,12 @@ export function install(rt) {
     const service = llm()
     if (service === undefined) return undefined
     const info = route === undefined ? undefined : await service.resolveModelInfo?.(route.provider, route.model).catch(() => undefined)
+    let names
+    try {
+      names = route === undefined || info?.reasoning === undefined ? undefined : rt.reasoningNamesOf?.(route.provider, route.model)
+    } catch {}
     const value = info?.reasoning === undefined ? undefined : {
-      efforts: (info.reasoning.efforts ?? []).map(effort => ({ id: effort.id, name: effort.name ?? effort.id, ...(effort.description ? { description: effort.description } : {}) })),
+      efforts: (info.reasoning.efforts ?? []).map(effort => ({ id: effort.id, name: (names && Object.hasOwn(names, effort.id) ? names[effort.id] : undefined) ?? effort.name ?? effort.id, ...(effort.description ? { description: effort.description } : {}) })),
       ...(info.reasoning.defaultEffort === undefined ? {} : { defaultEffort: info.reasoning.defaultEffort }),
     }
     const at = Date.now()

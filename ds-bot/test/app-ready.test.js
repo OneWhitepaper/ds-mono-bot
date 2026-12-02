@@ -55,7 +55,7 @@ function page(dsBotApp, documentStub = {}, globals = {}) {
   const module = { exports: {} }
   runInNewContext(outputFiles[0].text, {
     module, exports: module.exports,
-    require: name => (name === 'react' ? react : {}),
+    require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
     window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
     document: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, documentElement: { setAttribute() {}, removeAttribute() {} }, ...documentStub },
     setTimeout: () => 0, clearTimeout() {},

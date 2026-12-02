@@ -1,13 +1,13 @@
 // What a Bot runs on, as the user chooses it: the local agent cards of the Create Bot
 // form and the Runs on card of a Bot's settings. Changing it starts a new part of every
 // conversation of the Bot, so it asks first.
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useState } from 'react'
 import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
 import { AgentBadge } from './agent-badge.js'
 import { call } from './api.js'
 import { avatarAfter, runModeNotes, startModel } from './bot-draft.js'
 import { CheckIcon } from './icons.js'
-import { ModelMenu } from './model-menu.js'
+import { ModelMenu, useAgentModels } from './model-menu.js'
 import { Segmented } from './motion.js'
 import { t } from './i18n.js'
 
@@ -114,6 +114,9 @@ export function RunModeCard({ bot, roster, actions, run, Card, disabled = false,
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState('model')
   const [target, setTarget] = useState('')
+  const targetRoute = routeOf(target)
+  const claudeTarget = mode === 'local' && (targetRoute === 'local-claude-code' || targetRoute.startsWith('local-claude-code@'))
+  const [, readModels] = useAgentModels(actions, claudeTarget ? targetRoute : '')
   const { agents, known, scanning, refresh } = useLocalAgents(open && mode === 'local')
   const others = agents.filter(agent => agent.route !== bot.engine)
   const engineName = (roster.models ?? []).find(model => model.provider === bot.engine)?.providerName ?? bot.engine
@@ -128,6 +131,10 @@ export function RunModeCard({ bot, roster, actions, run, Card, disabled = false,
     setMode(next)
     setTarget(next === 'model' ? startModel(roster) : '')
   }
+  const pickAgent = (entry) => {
+    setTarget(`${entry.route}/default`)
+    if (entry.route === 'local-claude-code' || entry.route.startsWith('local-claude-code@')) void readModels(entry.route)
+  }
   const agent = agents.find(entry => entry.route === routeOf(target))
   const changing = target !== '' && (isLocalRoute(target) ? routeOf(target) !== bot.engine : bot.engine !== undefined)
   const confirm = () => run(actions.updateBot(bot.id, { model: target, changeEngine: true, ...avatarAfter(bot, target) })).then((done) => { if (done !== false) setOpen(false) })
@@ -139,7 +146,9 @@ export function RunModeCard({ bot, roster, actions, run, Card, disabled = false,
     open ? h('div', { className: 'bt-runmode' },
       h(RunModeSwitch, { mode, setMode: switchMode }),
       mode === 'local'
-        ? h(CliList, { agents: others, known, scanning, refresh, selected: routeOf(target), onPick: entry => setTarget(`${entry.route}/default`), actions })
+        ? h(Fragment, null,
+          h(CliList, { agents: others, known, scanning, refresh, selected: targetRoute, onPick: pickAgent, actions }),
+          claudeTarget ? h(ModelMenu, { bot: { id: bot.id, name: bot.name, model: target }, roster, actions, inline: true, wide: true, withEfforts: false, onPick: setTarget }) : null)
         : h(ModelMenu, { bot: { id: bot.id, name: bot.name, model: target || undefined }, roster, actions, wide: true, withEfforts: false, onPick: setTarget }),
       changing ? h('div', { className: 'bt-runmode-confirm', role: 'group', 'aria-label': t('Change what {name} runs on?', { name: bot.name }) },
         h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),

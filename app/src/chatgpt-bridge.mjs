@@ -1,4 +1,5 @@
 const METHODS = new Set(['chatgpt:status', 'chatgpt:sign-in', 'chatgpt:cancel', 'chatgpt:sign-out', 'chatgpt:models', 'chatgpt:route'])
+const REASONING_CONFLICT = 'This DSH version cannot expose separate Max and Ultra thinking levels. Existing model settings were kept.'
 
 export function createChatGPTBridge({ signIn, relay, getSignIn, getRelay, openExternal }) {
   let signingIn
@@ -73,7 +74,11 @@ export function createChatGPTBridge({ signIn, relay, getSignIn, getRelay, openEx
       if (message?.type !== 'ds-bot:chatgpt' || typeof message.id !== 'string' || !METHODS.has(message.method)) return false
       const reply = response => { try { send(response) } catch {} }
       void request(message.method, message.body).then(result => reply({ type: 'ds-bot:chatgpt-response', id: message.id, result }),
-        () => reply({ type: 'ds-bot:chatgpt-response', id: message.id, error: { ...(resolvedSignIn?.status() ?? { state: 'temporarily-unavailable' }), message: 'ChatGPT request could not complete. Check the connection status.' } }))
+        error => reply({ type: 'ds-bot:chatgpt-response', id: message.id, error: {
+          ...(resolvedSignIn?.status() ?? { state: 'temporarily-unavailable' }),
+          ...(error?.code === 'reasoning-level-conflict' ? { code: 'reasoning-level-conflict', message: REASONING_CONFLICT }
+            : { message: 'ChatGPT request could not complete. Check the connection status.' }),
+        } }))
       return true
     },
     close() {

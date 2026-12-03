@@ -249,8 +249,12 @@ ScreenRecording=true，helper 路径精确匹配最终签名包缓存。
 自动发布已改为显式 opt-in：`MOMO_AUTO_PUBLISH` 未配置时，main 合并仍执行 Test/Package，
 不会自动发布 Docker 或 Nightly；现有手动 Release 流程保留。本次不创建版本、tag 或 Release。
 
-GitHub 的公开仓库 `pull_request_target` 默认策略阻止该事件启动；本次保留策略，
-通过仓库既有的 `milestone: edited` 入口执行同一可信 main 合并校验器，
+GitHub 的公开仓库 `pull_request_target` 默认策略最初阻止该事件启动；
+先通过仓库既有的 `milestone: edited` 入口执行同一可信 main 合并校验器，
 读取开放 PR 的实际 head 并由 Actions 写入真实 `PR merge guard` 状态。
-没有修改安全策略、伪造状态或绕过校验。首轮真实门禁 run 为 `47220080639`；
-测试清理修复提交后须对最新 head 再次刷新，旧提交的通过结果不代替新提交。
+首轮真实门禁 run 为 `47220080639`，没有伪造状态或绕过校验。
+随后用户明确允许两项精确 Actions 策略，已分别启用并通过独立 GET 核实：
+`pr-merge-guard.yml`（策略 22008）和 `pr-triage-labels.yml`（策略 22009），
+各自仅允许原有事件和 `OneWhitepaper`（User 330899917）触发；其他工作流保持原有策略。
+这两个流程由其他账号或 Bot 触发时仍会被拒绝，增加协作者后需显式调整允许名单。
+后续提交须对最新 head 再次检查，旧提交的通过结果不代替新提交。

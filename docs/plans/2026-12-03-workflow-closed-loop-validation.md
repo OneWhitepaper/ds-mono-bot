@@ -41,6 +41,13 @@ Keep fix/Add path 的更新记录和返回的 Undo 使用同一个令牌。
 | lint、`git diff --check` | 通过，lint 保留既有警告 |
 | 最终冻结代码的标准 mock smoke | 58/58 通过；真实 API 功能开关验证通过 |
 
+GitHub 首轮 Windows 单元分片发现 Agent 委派测试的清理顺序问题：22 项业务断言
+完成后，清理 hook 在关闭 SQLite 前删除临时目录，Windows 返回 `EBUSY`。
+现将初始和重建的 service 统一登记，依次 dispose、关闭数据库、删除目录，
+初始化失败时亦会清理；没有修改产品源码、断言或跳过测试。修复后定向 22/22
+与完整插件 7,862 通过、6 跳过、0 失败，lint 和生成文件检查通过；Windows
+及其余平台的最终 CI 结果以 PR #5 最新提交检查为准。
+
 冷 Agent 保存回归先用公开 Context/AgentRegistry/SessionQuery 复现真实的 `header` 异常，
 再验证保存和 Keep fix 返回的修订与落盘一致，Undo 可用；同步/异步库通知失败不再让
 已保存结果误报失败。4 个新增回归独立复核通过，相关服务/学习合跑 41/41。
@@ -241,3 +248,9 @@ ScreenRecording=true，helper 路径精确匹配最终签名包缓存。
 
 自动发布已改为显式 opt-in：`MOMO_AUTO_PUBLISH` 未配置时，main 合并仍执行 Test/Package，
 不会自动发布 Docker 或 Nightly；现有手动 Release 流程保留。本次不创建版本、tag 或 Release。
+
+GitHub 的公开仓库 `pull_request_target` 默认策略阻止该事件启动；本次保留策略，
+通过仓库既有的 `milestone: edited` 入口执行同一可信 main 合并校验器，
+读取开放 PR 的实际 head 并由 Actions 写入真实 `PR merge guard` 状态。
+没有修改安全策略、伪造状态或绕过校验。首轮真实门禁 run 为 `47220080639`；
+测试清理修复提交后须对最新 head 再次刷新，旧提交的通过结果不代替新提交。

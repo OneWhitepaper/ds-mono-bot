@@ -9,10 +9,15 @@ import { SOURCE_KIND } from '../src/host/constants.js'
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'momo-agent-team-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
+  const services = []
+  let db
+  t.after(async () => {
+    for (const service of services) service.dispose()
+    db?.close()
+    await rm(home, { recursive: true, force: true })
+  })
   let clock = Date.now()
-  const db = openCoordinationDb({ home, now: () => ++clock })
-  t.after(() => db.close())
+  db = openCoordinationDb({ home, now: () => ++clock })
   const state = { agents: { owner: { id: 'owner', name: 'MoMo Agent', sessions: ['agent-one', 'agent-two'] } }, bots: {
     peer: { id: 'peer', name: 'Writer', role: 'Writes reports', sessionId: 'peer-chat', workDir: home, permission: 'read-only' },
     secret: { id: 'secret', name: 'Private writer', private: true },
@@ -47,11 +52,15 @@ async function fixture(t) {
     resumeWork: (id, options) => db.resumeWork(id, options),
     warn: (...args) => warnings.push(args), redactSecrets: text => text.replaceAll('fixture-secret', '[redacted]'),
   }
-  const service = createAgentTeamService(rt)
-  t.after(() => service.dispose())
+  const createService = () => {
+    const service = createAgentTeamService(rt)
+    services.push(service)
+    return service
+  }
+  const service = createService()
   const exec = id => ({ agent: agents.get(id), signal: new AbortController().signal })
   const api = (action, body = {}) => service.endpoint(action, { sessionId: 'agent-one', ...body }, undefined, { localUI: true })
-  return { home, db, rt, state, service, exec, api, agents, delivery, delivered, spawned, kicks, yields, warnings, aborted, writes: () => writes }
+  return { home, db, rt, state, service, createService, exec, api, agents, delivery, delivered, spawned, kicks, yields, warnings, aborted, writes: () => writes }
 }
 
 test('Agent discovery is public and an actual session request creates only a real Bot work', async t => {
@@ -107,8 +116,7 @@ test('public callId makes unnamed retries idempotent across concurrency and serv
   const first = await Promise.all([f.service.modelAction('delegate', args, exec), f.service.modelAction('delegate', args, exec)])
   assert.equal(first[0], first[1])
   assert.equal(f.spawned.length, 1)
-  const restarted = createAgentTeamService(f.rt)
-  t.after(() => restarted.dispose())
+  const restarted = f.createService()
   assert.equal(await restarted.modelAction('delegate', args, exec), first[0])
   await assert.rejects(restarted.modelAction('delegate', { ...args, goal: 'Changed tool arguments' }, exec), /different request/)
   assert.equal(f.spawned.length, 1)
@@ -358,8 +366,7 @@ test('durable UI revisions reject stale verification after identical pause cycle
   const first = await f.api('read', { id: initial.id })
   await f.api('resume', { id: initial.id, revision: first.revision, verified: true })
   pause()
-  const restarted = createAgentTeamService(f.rt)
-  t.after(() => restarted.dispose())
+  const restarted = f.createService()
   const second = await restarted.endpoint('read', { sessionId: 'agent-one', id: initial.id }, undefined, { localUI: true })
   assert.ok(second.revision > first.revision)
   await assert.rejects(restarted.endpoint('resume', { sessionId: 'agent-one', id: initial.id, revision: first.revision, verified: true }, undefined, { localUI: true }), /changed/)

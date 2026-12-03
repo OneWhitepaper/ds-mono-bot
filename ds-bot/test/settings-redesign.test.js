@@ -152,6 +152,54 @@ function findAll(node, pred, out = []) {
   return out
 }
 
+test('General workflows switch defaults on, saves both directions and respects read-only settings', async () => {
+  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React)
+    const changes = []
+    let roster = { ...baseRoster, prefs: {} }
+    const actions = { folders: async () => ({ team: '/work' }), setPrefs: async value => { changes.push(value); roster = { ...roster, prefs: { ...roster.prefs, ...value } } } }
+    const draw = () => harness.render(harness.React.createElement(mod.exports.GeneralPage, { roster, actions, run: promise => promise }))
+    const control = () => findAll(draw(), node => node.type === 'button' && node.props.role === 'switch' && node.props['aria-label'] === 'Workflows')[0]
+    try {
+      assert.ok(control(), 'General has an accessible workflows switch')
+      assert.equal(control().props['aria-checked'], true)
+      await control().props.onClick()
+      assert.deepEqual(changes, [{ workflows: false }])
+      assert.equal(control().props['aria-checked'], false)
+      await control().props.onClick()
+      assert.deepEqual(changes, [{ workflows: false }, { workflows: true }])
+      roster = { ...roster, readOnly: true }
+      assert.equal(control().props.disabled, true)
+    } finally { harness.unmount() }
+  })
+})
+
+test('workflows settings switch and search use the same labels in every supported language', async () => {
+  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'; export { installLocale, registerLocalePack } from './src/client/i18n.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React)
+    const labels = { en: 'Workflows', zh: '工作流', 'zh-TW': '工作流程', ja: 'ワークフロー', ko: '워크플로', es: 'Flujos de trabajo', fr: 'Flux de travail', de: 'Arbeitsabläufe' }
+    for (const locale of Object.keys(labels).filter(locale => locale !== 'en')) mod.exports.registerLocalePack(locale, { dict: {} })
+    try {
+      for (const [active, label] of Object.entries(labels)) {
+        const dispose = mod.exports.installLocale({ register: () => () => {}, bind: () => key => key, dicts: new Map(), getLocale: () => ({ active }) })
+        const tree = harness.render(harness.React.createElement(mod.exports.GeneralPage, { roster: baseRoster, actions: { folders: async () => ({ team: '/work' }) }, run: promise => promise }))
+        assert.equal(findAll(tree, node => node.type === 'button' && node.props.role === 'switch' && node.props['aria-label'] === label).length, 1, active)
+        const hit = mod.exports.searchHits(label, { roster: baseRoster }).find(hit => hit.id === 'workflows')
+        assert.ok(hit, active)
+        assert.equal(hit.title, label, active)
+        assert.equal(hit.page, 'general')
+        dispose()
+      }
+    } finally { harness.unmount() }
+  })
+})
+
 function textOf(node) {
   if (Array.isArray(node)) return node.map(textOf).join('')
   if (typeof node === 'string' || typeof node === 'number') return String(node)

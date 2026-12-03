@@ -322,7 +322,7 @@ export function install(rt) {
 
   const emitWorkSettled = (payload) => {
     for (const listener of workSettledListeners) {
-      try { listener(payload) } catch (error) { rt.warn?.('ds-bot: work settled listener failed: %s', error) }
+      try { listener(payload)?.catch?.(error => rt.warn?.('ds-bot: work settled listener failed: %s', error)) } catch (error) { rt.warn?.('ds-bot: work settled listener failed: %s', error) }
     }
   }
   const onWorkSettled = (listener) => {
@@ -1215,7 +1215,7 @@ export function install(rt) {
         const infoWorkId = event.info?.coordWorkId !== undefined ? rt.workOf?.(event.info) : undefined
         const dbWork = infoWorkId !== undefined ? coordDb.getWork(infoWorkId) : undefined
         if (dbWork && dbWork.kind !== 'foreground' && dbWork.kind !== 'room_work'
-          && !(dbWork.kind === 'task' && dbWork.originKind !== 'bot')
+          && !(dbWork.kind === 'task' && !['bot', 'agent'].includes(dbWork.originKind))
           && !['done', 'failed', 'stopped'].includes(dbWork.status)) {
           // Turn carrying `coordWorkId` completed after a restart/reload before `activeClaims` was hydrated.
           active = {
@@ -1379,7 +1379,7 @@ export function install(rt) {
           const senderName = rt.botOf?.(work.botId)?.name ?? 'The other Bot'
           const fullText = rt.answerText?.(active.workId, event.text ?? '', senderName) ?? (event.text ?? '')
           const parentWork = work.parentWorkId ? coordDb.getWork(work.parentWorkId) : undefined
-          const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
+          const needsResultFile = (parentWork !== undefined && parentWork.kind !== 'foreground') || work.originKind === 'agent'
           const origLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
           const finalizeDone = (long) => {
             if (isStopped(rt.coordDb)) return

@@ -225,6 +225,34 @@ const settledTasks = count => Array.from({ length: count }, (_, n) => ({
   sessionId: `old-session-${n}`, startedAt: n + 1, updatedAt: n + 2, endedAt: n + 2,
 }))
 
+test('Agent delegation creates a fresh permission-scoped Bot task and keeps the foreground isolated', async t => {
+  const team = makeTeam()
+  team.agents.workspace = { id: 'workspace', name: 'MoMo Agent', sessions: ['agent-source', 'agent-other'] }
+  team.bots.b.permission = 'read-only'
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const source = await env.rt.resolveAgent('agent-source')
+  await env.rt.agentTeam.modelAction('delegate', { to: 'Helper', goal: 'Ask which report format, then return it', request_id: 'report' }, { agent: source })
+  const [view] = (await env.rt.agentTeam.endpoint('list', { sessionId: source.id }, undefined, { localUI: true })).items
+  const task = env.rt.state.bots.b.tasks.find(item => item.workId === view.id)
+  assert.equal(task.origin, 'agent-handoff')
+  assert.equal(task.requester.sessionId, source.id)
+  assert.equal(task.inheritedSegments, undefined)
+  assert.equal(env.rt.state.bots.b.sessionId, 'dm-b')
+  assert.equal(env.forkedCalls.length, 0)
+  assert.ok(env.presetApplies.some(item => item.sessionId === task.sessionId && item.preset === 'read-only'))
+  const worker = await env.rt.resolveAgent(task.sessionId)
+  await env.rt.agentTeam.askBack({ work_id: view.id, question: 'Which report format?' }, { agent: worker })
+  const waiting = env.rt.agentTeam.views().find(item => item.id === view.id)
+  assert.equal(waiting.pendingQuestion, 'Which report format?')
+  assert.equal(waiting.canAnswer, true)
+  await env.rt.inboxRead({ sessions: [{ sessionId: source.id, turn: 1 }] })
+  assert.equal(env.rt.inboxView().reads[source.id].turn, 1)
+  assert.ok(source.followups.some(message => message.source?.replyTo === view.id && message.source.role === 'ask_back'))
+  assert.equal(env.agentMap.get('dm-b').followups.some(message => message.source?.role === 'task-report'), false)
+  assert.equal(env.deliveries.some(message => message.role === 'task-report'), false)
+})
+
 test('pruning after a task stops archives only its oldest retired task’s exclusive parts', async (t) => {
   const team = makeTeam()
   team.bots.a.tasks = settledTasks(50)

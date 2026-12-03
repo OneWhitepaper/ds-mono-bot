@@ -1,4 +1,5 @@
 // Adapted from OpenMausBot server/skill-burger/edit.ts at 238f2c67eae3018c17ee4ac2431f7a818d279fff.
+// Nested case removal fix from e76e23ddec18e3483428c31adebf4b3a5a2b61c3.
 // Copyright 2026 Milind Soni and OpenMausBot contributors. Apache-2.0; see NOTICE.
 // Port adaptations and exact source paths: ../../../shared/workflows/upstream.json.
 import { z } from "zod";
@@ -45,9 +46,14 @@ function applyEdit(workflow, edit) {
     const at2 = steps.findIndex((step) => step.id === edit.decide);
     const decide = steps[at2];
     if (decide?.kind !== "decide") return { error: `there is no decide step ${edit.decide}` };
+    const removed = new Set();
     const kept = steps.filter((step) => {
       const on = caseOf(step);
-      return !(on?.decide === edit.decide && on.case === edit.case);
+      if (on && ((on.decide === edit.decide && on.case === edit.case) || removed.has(on.decide))) {
+        removed.add(step.id);
+        return false;
+      }
+      return true;
     });
     const cases = decide.cases.filter((one) => one !== edit.case);
     const rules = decide.rules?.filter((rule) => rule.case !== edit.case);
@@ -87,7 +93,10 @@ function applyEdit(workflow, edit) {
     const own = raw.id;
     if (typeof own === "string") renamed.set(own, id);
     const checked = workflowStepSchema.safeParse({ ...rewriteRefs(raw, renamed), id, when: onCase(decideId, edit.case) });
-    if (!checked.success) return { error: `a step isn't one a workflow can run: ${checked.error.issues[0]?.message ?? "invalid"}` };
+    if (!checked.success) {
+      const issue = checked.error.issues[0];
+      return { error: `a step isn't one a workflow can run: ${issue?.path?.length ? `${issue.path.join(".")}: ` : ""}${issue?.message ?? "invalid"}` };
+    }
     added.push(checked.data);
   }
   steps.splice(end + 1, 0, ...added);

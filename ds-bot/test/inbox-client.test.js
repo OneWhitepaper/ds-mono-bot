@@ -756,3 +756,37 @@ test('resolved metadata history is searchable and opens read-only context withou
   assert.equal(sends, 0)
   assert.equal(all(tree, node => hasClass(node, 'bt-secret-card')).length, 0)
 })
+
+test('Agent team work uses its typed source, inline controls and original conversation navigation', async t => {
+  const { draw, roster, opened } = await openPage(t)
+  const snap = roster.getSnapshot()
+  const requester = { kind: 'agent', agentId: 'project', sessionId: 'agent-a', displayName: 'Project Agent' }
+  const item = { id: 'agent-work:work-1', kind: 'agent-work', group: 'decide', ref: 'work-1', agentId: 'project', sessionId: 'agent-a', requester, text: 'Choose a report format.' }
+  const work = { id: 'work-1', workRef: 'W1', requester, targetBotId: 'writer', targetName: 'Writer', revision: 3, status: 'waiting', pendingQuestion: 'Choose a report format.', canAnswer: true, canCancel: true }
+  const agent = { id: 'project', name: 'Project Agent', sessions: ['agent-a', 'agent-b'] }
+  roster.set({ ...snap, agents: [agent], agentsById: { project: agent }, agentOf: { 'agent-a': 'project', 'agent-b': 'project' },
+    work: { ...snap.work, agentDelegations: [work] }, inbox: { ...snap.inbox, items: [item] } })
+  const props = { useSessions: pick => pick({ byId: { 'agent-a': { title: 'Report plan' }, 'agent-b': { title: 'Another report' } } }) }
+  let tree = draw(props)
+  const row = rowOf(tree, item.id)
+  assert.match(textOf(row), /Project Agent·Team work/)
+  assert.match(textOf(row), /Delegated by Project Agent/)
+  assert.match(textOf(row), /Assigned to Writer/)
+  assert.equal(all(row, node => node.props?.['data-agent-work'] === work.id).length, 1)
+  assert.equal(all(row, node => node.type === 'details').length, 0, 'inbox actions are already expanded')
+  const filter = all(tree, node => node.type === 'select' && node.props['aria-label'] === 'Filter by conversation')[0]
+  assert.match(textOf(filter), /Project Agent · Report plan/)
+  assert.match(textOf(filter), /Project Agent · Another report/)
+  filter.props.onChange({ target: { value: 'agent:project:agent-b' } })
+  tree = draw(props)
+  assert.equal(rows(tree).length, 0)
+  all(tree, node => node.type === 'select' && node.props['aria-label'] === 'Filter by conversation')[0].props.onChange({ target: { value: 'agent:project:agent-a' } })
+  tree = draw(props)
+  button(rowOf(tree, item.id), 'Open Agent conversation').props.onClick()
+  assert.deepEqual(opened, ['agent-a'])
+  button(rowOf(tree, item.id), 'Details').props.onClick()
+  await sleep(0)
+  tree = draw(props)
+  assert.equal(all(tree, node => hasClass(node, 'bt-ib-detail-reply')).length, 0, 'Agent detail never creates a Bot reply form')
+  assert.equal(all(tree, node => node.type === 'textarea').length, 1, 'only the delegated question has an answer field')
+})

@@ -1028,24 +1028,24 @@ export function install(rt) {
     entry.resolve(['always', 'once', 'deny'].includes(answer) ? answer : 'deny')
     return true
   }
-  // macOS: the provider's own getApp and system-pointer consent questions reach us as
+  // macOS: the provider's own getApp and system-input consent questions reach us as
   // user-questions requests. For Bot Sessions MoMo bot answers them itself, by the Bot's
   // level and card rules; anything else passes to the next answerer. Prepend like
   // approvals.js: DSH's own answerer is registered first and would hold the request on
   // a card MoMo bot never draws.
   ctx.on('user-questions/request', async function computerConsent(request, next) {
-    const pointerQuestion = request?.questions?.find(item => item?.id === 'cua-mouse-control')
-    const question = pointerQuestion ?? request?.questions?.find(item => item?.id === 'cua-app-access')
+    const inputQuestion = request?.questions?.find(item => item?.id === 'cua-mouse-control' || item?.id === 'cua-system-input')
+    const question = inputQuestion ?? request?.questions?.find(item => item?.id === 'cua-app-access')
     const agent = request?.agent
     if (question === undefined || agent === undefined) return next()
     const sessionId = agent.session?.id ?? agent.id
     await rt.load()
     const bot = rt.botOf(rt.selfOf(sessionId))
     if (bot === undefined || !rt.isBotSession(sessionId)) return next()
-    if (pointerQuestion !== undefined) {
+    if (inputQuestion !== undefined) {
       const allowed = enabled() && levelAllows(levelOf(bot), 'foreground')
-      const choice = allowed ? (pointerQuestion.intent?.approve ?? ALLOW_LABEL) : (pointerQuestion.intent?.reject ?? DENY_LABEL)
-      return { answers: [{ id: 'cua-mouse-control', selected: [choice] }] }
+      const choice = allowed ? (inputQuestion.intent?.approve ?? ALLOW_LABEL) : (inputQuestion.intent?.reject ?? DENY_LABEL)
+      return { answers: [{ id: inputQuestion.id, selected: [choice] }] }
     }
     if (!enabled()) return next()
     const deny = () => ({ answers: [{ id: 'cua-app-access', selected: [DENY_LABEL] }] })

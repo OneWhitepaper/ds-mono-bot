@@ -63,6 +63,7 @@ export function install(rt) {
     // does it answer what the host currently serves this agent.
     const definitions = commands.list(shield.agent)
     for (const definition of definitions) {
+      if (definition.name === 'workflow' && definition.definitionId === 'ds-bot:workflow') continue
       try {
         // Keep the host descriptor's identity and input hint: the client uses them to
         // claim a typed line with arguments and to keep the row's first-party face.

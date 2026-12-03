@@ -421,7 +421,7 @@ export function install(rt) {
     secretStore: rt.secretStoreStatus(),
     secrets: rt.secretsView(),
     activity: rt.activityView(),
-    work: { bots: rt.workView(), sessions: rt.sessionWorkView?.() ?? {}, agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id), approvals: rt.approvalsView(), waiting: rt.waitingView?.() ?? {}, paused: rt.pausedWorksView?.() ?? [], turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
+    work: { agentDelegations: rt.agentTeam?.views() ?? [], bots: rt.workView(), sessions: rt.sessionWorkView?.() ?? {}, agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id), approvals: rt.approvalsView(), waiting: rt.waitingView?.() ?? {}, paused: rt.pausedWorksView?.() ?? [], turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
     memoryNews: rt.memoryNews(),
     memoryReviews: rt.memoryReviews(),
     learning: rt.learningView(),
@@ -502,6 +502,7 @@ export function install(rt) {
   READS.add('capability-install-status')
   READS.add('bot-conversation-status')
   for (const endpoint of WORKFLOW_READS) READS.add(endpoint)
+  for (const endpoint of ['agent-work-list', 'agent-work-read']) READS.add(endpoint)
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0 }
 
@@ -606,6 +607,11 @@ export function install(rt) {
     if (body.enterToSend !== undefined) {
       if (body.enterToSend === false) state.prefs.enterToSend = false
       else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
+    }
+    if (body.workflows !== undefined) {
+      if (body.workflows === false) state.prefs.workflows = false
+      else if (body.workflows === true || body.workflows === null) delete state.prefs.workflows
+      else throw invalid('Choose whether workflows are enabled')
     }
     if (body.runningEnter !== undefined) {
       if (body.runningEnter === 'steer') state.prefs.runningEnter = 'steer'
@@ -1696,6 +1702,7 @@ export function install(rt) {
             if (remote || meta?.localUI !== true) return fail('Capabilities are installed on locally authenticated pages only.', 'bot/refused')
             return ok(await rt.capabilityInstaller.endpoint(endpoint.slice('capability-install-'.length), body, signal, { ...meta, remote: false, local: true }))
           }
+          if (endpoint.startsWith('agent-work-')) return ok(await rt.agentTeam.endpoint(endpoint.slice('agent-work-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('workflow-')) return ok(await rt.workflows.endpoint(endpoint.slice('workflow-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('capability-center-')) return ok(await rt.capabilityCenterEndpoint(endpoint.slice('capability-center-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('agent-automations-')) return ok(await agentAutomations.endpoint(endpoint.slice('agent-automations-'.length), body, signal, { remote }))

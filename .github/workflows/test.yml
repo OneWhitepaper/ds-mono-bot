@@ -744,7 +744,8 @@ jobs:
   publish-docker:
     name: Publish Docker image
     needs: [docker, result]
-    if: ${{ !cancelled() && needs.docker.result == 'success' && needs.result.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'OneWhitepaper/ds-mono-bot' }}
+    # Main merges run verification; publishing images requires an administrator's opt-in.
+    if: ${{ vars.MOMO_AUTO_PUBLISH == 'true' && !cancelled() && needs.docker.result == 'success' && needs.result.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'OneWhitepaper/ds-mono-bot' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -144,6 +144,10 @@ async function runFrom(state, deps) {
     });
   };
   const fail = (step, type, message, detail) => {
+    if (step.kind === "computer") {
+      const counts = [results[step.id]?.detail?.actionsDone, detail?.actionsDone].filter((done) => Number.isSafeInteger(done) && done >= 0 && done <= step.actions.length);
+      detail = { ...detail, actionsDone: Math.max(0, ...counts), actionsTotal: step.actions.length };
+    }
     end(step, { state: "failed", error: message, ...detail ? { detail } : {} });
     deps.save({ ...state, results, waiting: { step: step.id, type: "failed" }, createdAt: now() });
     return envelope({ ok: false, error: { type, message: type === "timeout" ? message : `"${step.label}" failed: ${message}`, step: step.id, resumeToken: id } });
@@ -184,23 +188,31 @@ async function runFrom(state, deps) {
       if (missing) return hand(step, "missing_case", { decide: step.id, case: ruled });
       continue;
     }
-    if (step.kind === "ai" || step.where === "yourComputer") return hand(step, "ai_step");
-    if (step.kind === "delegate") return startDelegation(step, state.delegation?.step === step.id ? state.delegation.who : {});
+    if (step.kind === "ai" || (step.where === "yourComputer" && step.kind !== "computer")) return hand(step, "ai_step");
+    if (step.kind === "delegate") {
+      const chosen = state.delegation?.step === step.id ? state.delegation.who : {};
+      if (step.tasks.every((task) => chosen[task.bot.name] === null)) {
+        end(step, { state: "skipped" });
+        continue;
+      }
+      return startDelegation(step, chosen);
+    }
     deps.events.started(id, name, step);
     const limit = step.timeoutMs ?? STEP_TIMEOUT_MS;
     const outcome = await timed(limit, deps.signal, (signal) => execute(step, args, results, deps.exec, signal)).catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
     if (deps.signal?.aborted) return envelope({ status: "cancelled" });
     if (outcome === "timeout") return fail(step, "timeout", `"${step.label}" took longer than ${Math.round(limit / 1e3)} s and was stopped.`);
-    if (!outcome.ok) return fail(step, outcome.tooLarge ? "output_too_large" : "step_failed", clip(redactSecretsInText(outcome.error), ERROR_MAX));
+    if (!outcome.ok) return fail(step, outcome.tooLarge ? "output_too_large" : "step_failed", clip(redactSecretsInText(outcome.error), ERROR_MAX), step.kind === "computer" ? { actionsDone: outcome.done ?? 0, actionsTotal: step.actions.length } : undefined);
     const output = parsed(outcome.output);
+    const actionDetail = step.kind === "computer" ? { actionsDone: step.actions.length, actionsTotal: step.actions.length } : undefined;
     const check = checkRule(step);
     if (check?.rule) {
-      if (!compare(valueAt(output, check.rule.path), check.rule.op, check.rule.value)) return fail(step, "step_failed", `its check didn't hold: ${check.says}`, { check: { passed: false, says: check.says } });
+      if (!compare(valueAt(output, check.rule.path), check.rule.op, check.rule.value)) return fail(step, "step_failed", `its check didn't hold: ${check.says}`, { ...actionDetail, check: { passed: false, says: check.says } });
     } else if (check) {
-      results[step.id] = { state: "done", output };
+      results[step.id] = { state: "done", output, ...actionDetail ? { detail: actionDetail } : {} };
       return hand(step, "check", void 0, { prompt: `Check this step's result against: "${check.says}". Resume with "pass", or "fail: <why>".`, input: asText(output) });
     }
-    end(step, { state: "done", output, ...check?.rule ? { detail: { check: { passed: true, says: check.says } } } : {} });
+    end(step, { state: "done", output, ...actionDetail || check?.rule ? { detail: { ...actionDetail, ...check?.rule ? { check: { passed: true, says: check.says } } : {} } } : {} });
   }
   const last = [...workflow.steps].reverse().find((step) => results[step.id]?.state === "done" && results[step.id]?.output !== void 0);
   return envelope({ status: "ok", ...last ? { output: results[last.id].output } : {} });
@@ -214,6 +226,13 @@ function takeCase(workflow, index, chosen) {
 }
 async function execute(step, args, results, exec, signal) {
   switch (step.kind) {
+    case "computer": {
+      if (!exec.computer) return { ok: false, done: 0, error: "The computer replay service is unavailable." };
+      const saved = results[step.id]?.detail?.actionsDone;
+      const done = Number.isSafeInteger(saved) && saved >= 0 && saved <= step.actions.length ? saved : 0;
+      const outcome = await exec.computer({ ...step, startAction: done, actions: resolve(step.actions.slice(done), args, results), signal });
+      return outcome.ok ? { ...outcome, output: { actions: step.actions.length } } : { ...outcome, done: done + (outcome.done ?? 0) };
+    }
     case "shell": {
       const stdin = step.stdin ? asText(resolve(step.stdin, args, results)) : void 0;
       const where = step.where === "vm" ? "vm" : "bot";
@@ -268,12 +287,12 @@ async function resumeRun(state, response, deps) {
   if (waiting.type === "check") {
     const verdict = response.trim();
     if (/^pass\b/i.test(verdict)) {
-      results[step.id] = { ...results[step.id], state: "done", detail: { check: { passed: true, says: checkRule(step)?.says ?? "" } } };
+      results[step.id] = { ...results[step.id], state: "done", detail: { ...results[step.id]?.detail, check: { passed: true, says: checkRule(step)?.says ?? "" } } };
       deps.events.ended(state.id, state.name, step, results[step.id]);
       return goOn(index + 1);
     }
     const why = verdict.replace(/^fail[:\s-]*/i, "").slice(0, ERROR_MAX) || "it didn't meet its check";
-    results[step.id] = { state: "failed", error: why, detail: { check: { passed: false, says: checkRule(step)?.says ?? "", why } } };
+    results[step.id] = { state: "failed", error: why, detail: { ...results[step.id]?.detail, check: { passed: false, says: checkRule(step)?.says ?? "", why } } };
     deps.events.ended(state.id, state.name, step, results[step.id]);
     deps.save({ ...state, results, waiting: { step: step.id, type: "failed" }, createdAt: Date.now() });
     return { protocolVersion: 1, ok: false, run: state.id, steps: [], error: { type: "step_failed", message: `"${step.label}" didn't pass its check: ${why}`, step: step.id, resumeToken: state.id } };
@@ -295,7 +314,7 @@ async function resumeRun(state, response, deps) {
       const replies = Object.values(delegation.replies);
       results[step.id] = {
         state: "done",
-        output: { replies: Object.fromEntries(replies.map((reply) => [reply.name, reply.text])), text: repliesText(delegation.replies), rounds: delegation.round, ...unmet.length ? { unmet } : {} },
+        output: { replies: Object.fromEntries(Object.entries(delegation.replies).map(([part, reply]) => [part, reply.text])), text: repliesText(delegation.replies), rounds: delegation.round, ...unmet.length ? { unmet } : {} },
         detail: { rounds: delegation.round, replies: replies.map((reply) => ({ name: reply.name, ok: reply.ok, text: reply.text.slice(0, 600) })) }
       };
       deps.events.ended(state.id, state.name, step, results[step.id]);

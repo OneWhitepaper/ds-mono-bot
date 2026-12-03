@@ -434,6 +434,9 @@ test('desktop turn tails preserve completion and native or PTC action evidence f
     const process = tail.turnInfo.data?.get('turn-process')
     assert.equal(process?.toolCallCount, kind === 'partial' ? undefined : kind === 'native' || kind === 'ptc' ? 1 : 0, kind)
     assert.equal(process?.subagentCount, kind === 'partial' ? undefined : kind === 'subagent' ? 1 : 0, kind)
+    assert.equal(tail.turnInfo.workflowTools?.length, kind === 'partial' ? undefined : ['native', 'ptc', 'subagent'].includes(kind) ? 1 : 0, kind)
+    if (kind === 'native') assert.equal(tail.turnInfo.workflowTools[0].name, 'write_file')
+    if (kind === 'ptc') assert.equal(tail.turnInfo.workflowTools[0].subCalls[0].name, 'write_file')
   }
 })
 

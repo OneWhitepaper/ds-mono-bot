@@ -101,6 +101,30 @@ final class Accessibility {
         }
     }
 
+    static func focusedWindowEvidence(pid: pid_t) -> NativeFocusedWindow? {
+        let attribute: (AXUIElement, String) -> CFTypeRef? = { element, name in
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+            return value
+        }
+        let app = AXUIElementCreateApplication(pid)
+        _ = AXUIElementSetMessagingTimeout(app, 1)
+        guard let raw = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        let focused = raw as! AXUIElement
+        _ = AXUIElementSetMessagingTimeout(focused, 1)
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(focused, &owner) == .success, owner == pid,
+              attribute(focused, kAXRoleAttribute) as? String == kAXWindowRole as String,
+              let title = attribute(focused, kAXTitleAttribute) as? String,
+              let position = attribute(focused, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+              let size = attribute(focused, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero
+        var dimensions = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else { return nil }
+        return NativeFocusedWindow(pid: owner, bounds: CGRect(origin: origin, size: dimensions), title: title)
+    }
+
     func windowRecord(id: String, pid: pid_t) throws -> NativeWindow {
         guard let window = try Self.ownedWindows(pid: pid, appName: "").first(where: { $0.id == id }) else {
             throw NativeFailure("WINDOW_UNAVAILABLE", "The selected window is no longer owned by this application.")
@@ -171,7 +195,7 @@ final class Accessibility {
         let result: JSON = [
             "appHandle": app.handle, "windowId": requestedWindow as Any? ?? NSNull(),
             "focusedWindowId": focusedId as Any? ?? NSNull(), "snapshotId": snapshot.id,
-            "tree": lines.joined(separator: "\n"), "elements": elementOutput,
+            "tree": NativeAccessibilityText.tree(lines, window: requestedWindow != nil), "elements": elementOutput,
             "windows": windows.map(\.json), "truncated": truncated,
         ]
         var final = result
@@ -195,6 +219,8 @@ final class Accessibility {
         let identifier = stringAttribute(element, kAXIdentifierAttribute)
         let value = jsonAttribute(element, kAXValueAttribute)
         let enabled = boolAttribute(element, kAXEnabledAttribute)
+        let focused = boolAttribute(element, kAXFocusedAttribute)
+        let valueWritable = isSettable(element, kAXValueAttribute)
         let frame = try? frame(element)
         var actionNames: CFArray?
         let actionsResult = AXUIElementCopyActionNames(element, &actionNames)
@@ -213,7 +239,8 @@ final class Accessibility {
             "identifier": identifier as Any? ?? NSNull(), "bounds": bounds as Any? ?? NSNull(),
             "actions": actions, "enabled": enabled as Any? ?? NSNull(),
         ]
-        if let valueWritable = isSettable(element, kAXValueAttribute) { item["valueWritable"] = valueWritable }
+        if let valueWritable { item["valueWritable"] = valueWritable }
+        if let focused { item["focused"] = focused }
         if let selected = boolAttribute(element, kAXSelectedAttribute) { item["selected"] = selected }
         if let range = selectedRange(element) {
             item["selectedRange"] = ["location": range.location, "length": range.length]
@@ -221,10 +248,7 @@ final class Accessibility {
         }
         output.append(item)
         let indentation = String(repeating: "  ", count: depth)
-        let name = [title, description].compactMap { $0 }.first ?? ""
-        let valueText = value.flatMap { $0 as? String }.map { " = \(quoted($0))" } ?? ""
-        let idText = " {\(id)}"
-        let nameText = name.isEmpty ? "" : " \(quoted(name))"
+        let name = [title, description].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? ""
         let detailText: String
         if details {
             let boundsText = bounds.map { " bounds=[\($0.map { String(describing: $0) }.joined(separator: ","))]" } ?? ""
@@ -232,7 +256,8 @@ final class Accessibility {
             let actionsText = actions.isEmpty ? "" : " actions=[\(actions.joined(separator: ","))]"
             detailText = identifierText + boundsText + actionsText
         } else { detailText = "" }
-        lines.append("\(indentation)\(role)\(nameText)\(valueText)\(idText)\(detailText)")
+        lines.append(try NativeAccessibilityText.row(depth: depth, id: id, role: role, name: name,
+            value: value as? String, focused: focused, enabled: enabled, valueWritable: valueWritable) + detailText)
         if !includeMenus && role == (kAXMenuBarItemRole as String) { return }
         var children: [AXUIElement] = []
         do { children = try copyElements(element, kAXChildrenAttribute) }
@@ -489,6 +514,29 @@ final class Accessibility {
     }
 }
 
+// CUA's public result retains the text tree and removes provider-only element
+// arrays. Replay therefore needs observed focus and opaque IDs in this text.
+enum NativeAccessibilityText {
+    static func tree(_ lines: [String], window: Bool) -> String {
+        "AX scope=\(window ? "window" : "app") offsets=UTF-16\n" + lines.joined(separator: "\n")
+    }
+
+    static func row(depth: Int, id: String, role: String, name: String, value: String?,
+                    focused: Bool?, enabled: Bool?, valueWritable: Bool?) throws -> String {
+        let quote: (String) throws -> String = { text in
+            String(decoding: try JSONSerialization.data(withJSONObject: text,
+                options: [.fragmentsAllowed, .withoutEscapingSlashes]), as: UTF8.self)
+        }
+        let observedRole = role.range(of: #"\AAX[A-Za-z0-9_]+\z"#, options: .regularExpression) == nil ? "AXUnknown" : role
+        let focus = focused == true ? " focused" : ""
+        let disabled = enabled == false ? " disabled" : ""
+        let writable = valueWritable.map { " valueWritable=\($0)" } ?? ""
+        let label = name.isEmpty ? "" : " " + (try quote(name))
+        let contents = try value.map { " = " + (try quote($0)) } ?? ""
+        return String(repeating: "  ", count: depth) + "- [\(id)] \(observedRole)" + focus + disabled + writable + label + contents
+    }
+}
+
 final class NativeWindowObservations {
     private struct Observation {
         let pid: pid_t
@@ -539,6 +587,21 @@ final class NativeWindowObservations {
             throw NativeFailure("SCREENSHOT_REQUIRED", "Observe this window with getState or take a fresh screenshot before using coordinates.")
         }
         return observation.bounds
+    }
+}
+
+struct NativeFocusedWindow {
+    let pid: pid_t
+    let bounds: CGRect
+    let title: String
+
+    func windowId(pid: pid_t, candidates: [NativeWindow]) -> String? {
+        guard self.pid == pid, bounds.minX.isFinite, bounds.minY.isFinite,
+              bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
+        let matches = candidates.filter { WindowIdentity.boundsEqual(bounds, $0.bounds) }
+        guard matches.count == 1, let window = matches.first,
+              window.json["title"] as? String == title else { return nil }
+        return window.id
     }
 }
 

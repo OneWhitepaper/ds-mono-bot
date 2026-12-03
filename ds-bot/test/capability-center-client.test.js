@@ -94,6 +94,27 @@ test('the library has three tabs, searches source metadata, and never probes on 
   assert.deepEqual(ui.calls.map(call => call.endpoint), ['capability-center-list'])
 })
 
+test('turning workflows off removes its tab and returns an open workflow library to Skills', async () => {
+  const ui = await load(() => snapshot())
+  let roster = { capabilities: [], bots: [], prefs: {} }
+  const draw = () => ui.render({ roster })
+  try {
+    draw(); ui.effects(); await tick()
+    byText(draw(), 'Workflows').props.onClick()
+    assert.equal(byText(draw(), 'Workflows').props['aria-pressed'], true)
+    roster = { ...roster, prefs: { workflows: false } }
+    draw(); ui.effects(); await tick()
+    const hidden = draw()
+    assert.equal(byText(hidden, 'Workflows'), undefined)
+    assert.equal(byText(hidden, 'Skills').props['aria-pressed'], true)
+    assert.equal(nodes(hidden, node => node.type?.name === 'WorkflowLibrary').length, 0)
+    assert.equal(nodes(hidden, node => node.props['data-capability-id'] === skill.id).length, 1)
+    roster = { ...roster, prefs: { workflows: true } }
+    assert.equal(byText(draw(), 'Workflows').props['aria-pressed'], false)
+    assert.deepEqual(ui.calls.map(call => call.endpoint), ['capability-center-list'])
+  } finally { ui.unmount() }
+})
+
 test('context switches discard late snapshots and unmount discards pending requests', async () => {
   let oldResolve, agentResolve
   const ui = await load((_endpoint, payload) => payload.sessionId === 'agent-a'

@@ -1,7 +1,9 @@
 import { isLocalRoute } from '../agent-routes.js'
 import { conversationFor } from '../sources.js'
+import { workflowsEnabled } from '../../shared/workflows/feature.js'
 
 export function workflowTarget(roster, sessionId) {
+  if (!workflowsEnabled(roster?.prefs)) return { allowed: false, reason: 'Workflows are turned off. Enable them in General settings.' }
   if (roster?.readOnly) return { allowed: false, reason: 'Workflows are read-only in this view.' }
   if (!sessionId || !roster?.ready) return { allowed: false, reason: 'Select a conversation to use workflows.' }
   if (roster.agentOf?.[sessionId] !== undefined) return { allowed: true }

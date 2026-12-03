@@ -1,0 +1,37 @@
+# MoMo Agent team delegation
+
+Approved by the user on December 3, 2026; implemented across December 3–4.
+
+An ordinary top-level MoMo Agent Session may ask a public Bot to perform a concrete task. The requester is the actual Agent Session, not a synthetic Bot, and receives no Main Bot, group administration, memory administration or user privileges. Archived, retired, side, subagent and unsupported local CLI requester Sessions remain ineligible. The Bot uses its own model, folder, tool grants and approval policy; delegation never carries the Agent's folder authorization or approval into the worker.
+
+## Durable execution and return
+
+The existing coordination SQLite ledger remains the only execution state machine. Each external request creates a normal Bot `task` work with `originKind: agent`; its immutable metadata contains a typed requester `{kind, agentId, sessionId, displayName, key}` and request fingerprint. The Bot task runs in a fresh lightweight Session and does not fork or interrupt its foreground conversation. No Agent id is stored in `botId` or `callerBotId`, and no fake foreground/call anchor is created.
+
+A named request has a deterministic work id scoped to the exact requester Session. When no `request_id` is supplied, the documented execution context's `callId` is the durable fallback; distinct tool calls remain distinct requests. An explicit name takes precedence. Repeating identical content returns the existing work receipt across retries and restarts; changing its content under the same name or call id is refused. Admission is durable before task creation or wake. An interrupted admission is visible and requires verification instead of silently starting another execution.
+
+Bot-to-Bot descendants continue through the existing calls/waits scheduler. A worker can `ask_back` on its Agent-origin work; an ordinary ask wait and a durable outbound question are recorded together. Only the originating Agent Session may answer, cancel or resume that work. Cancellation cascades through that work's descendants and does not revoke completed side effects. Recovery from `needs_verification` requires an explicit verified action.
+
+Results and questions return only to the recorded Session using public DSH `Agent.followup`, `SessionStore.flush` and cold `queryDeliveryStatus`. Deterministic delivery keys and an outbox checkpoint on the same work prevent duplicate input after a crash. A post-enqueue flush failure is reconciled before retry. Deleted/archived/mismatched requesters have an explicit undeliverable receipt and their remaining work is stopped; no other Agent Session or Bot foreground is substituted. Corrupt or unreadable delivery evidence stays visible for verification.
+
+## Workflow and interface integration
+
+Workflow capture accepts Agent delegation only when a real tracked work matches the current requester and public target. Replay uses the current Agent's public tool pipeline, the same requester-aware receipt lookup and existing receipt-driven workflow continuation. The model cannot forge requester identity or a workflow authorization lease. Ordinary chat text and merely mentioning a workflow do not initiate a run.
+
+`work.agentDelegations` supplies typed views to both UI modes. Trusted local UI endpoints are `agent-work-list`, `agent-work-read`, `agent-work-answer`, `agent-work-cancel` and `agent-work-resume`; each request includes the original `sessionId`, and mutations include the observed work `revision`. Resume also requires `verified: true`. Views expose worker identity, origin Session, question, progress, result, pause reason and receipt delivery status. Questions, paused work and failures share the existing inbox; running work does not create a notification. Bot task approval cards remain owned by the executing Bot.
+
+The UI revision is the ledger's persistent `mutation_revision`, distinct from the execution revision of an amended request. Schema 6 adds an update trigger so repeated identical pauses and uncertain receipt attempts cannot reuse a confirmation token. Mutations are serialized per work and recheck both source eligibility and the revision inside that queue. A stale confirmation cannot admit a second worker or approve a later interruption.
+
+Long results expose their length, completeness, truncation and next offset. `read_team_work` reads bounded pages of only the exact requester's result; it never accepts a path. Receipts use the existing attachment service when available, otherwise explain the truncated preview and provide a paginated-read instruction. A missing saved result is explicitly incomplete. Private or removed peers expose no new question/result body through discovery, result reads, capture or replay. Each worker step and tool execution rechecks its recorded requester and public peer before proceeding.
+
+## Schema upgrade and rollback
+
+Before a file-based schema-5 coordination ledger is migrated, SQLite `VACUUM INTO` creates a consistent adjacent `.schema-5-before-6-<timestamp>-<nonce>` snapshot, including committed WAL data. The destination is created exclusively with owner-only access, adopts the original file's permissions, and must pass the version and integrity checks before migration begins. A collision, disk error or permission failure refuses migration and preserves the old ledger. New and in-memory ledgers need no snapshot; reopening an upgraded ledger creates no additional snapshot.
+
+Rollback requires stopping the host first. Keep the schema-6 ledger and its WAL/SHM files together as a separate recovery set, then restore the complete schema-5 snapshot before starting code that supports only schema 5. Reverting source alone does not downgrade a ledger: the older version guard deliberately refuses schema 6 without changing its rows. This snapshot covers only the Bot coordination ledger; it does not export model credentials or the user's separate DSH profile. Do not replace a live SQLite file or combine its sidecars with another snapshot.
+
+## Validation
+
+Use isolated state and mock models only for automated checks. Cover real public Harness Agent→Bot→Agent delivery, ask/answer, cancellation and descendant isolation, same-request replay/conflict, restart delivery reconciliation, source archival/deletion, private-peer refusal and absence of management tools. Cover Agent workflow capture/replay/receipt continuation, two requester Sessions under one workspace, UI stale revision errors and normal chat without delegation. Run plugin tests, generated client check, lint and the isolated standard smoke after integration; the parent task owns real-model desktop acceptance and Git operations.
+
+`dev/agent-team-check.mjs` mounts the public alpha.3 AgentLoop, scoped tool registries, SessionQuery, native filesystem tools and approval service with a scripted mock model. It covers ordinary chat, real fresh worker Sessions, approved Bot-directory writes, result delivery, ask/answer, exact-session ownership, owned workflow capture/replay and outbox service restoration. Its public Session creation adapter is fixture-owned; `test/bot-tasks.test.js` separately exercises production `openTaskPart` model/permission setup and absence of inherited foreground history. Unit checks cover uncertainty, CAS, concurrency, cancellation descendants, source/peer changes and schema rollback boundaries. These automated checks do not substitute for the parent's real-model desktop acceptance.

@@ -76,6 +76,7 @@ const stubs = {
 
 const entryCode = `
   export { Chat, clearFailedSends, pruneFailedSends } from './ui/src/chat.js'
+  export { ComposerArea } from './ui/src/composer-area.js'
   export { ClassicControls, ClassicModelControl, ClassicPermissionMenu, ClassicPlanChip, classicPresetLabel } from './ui/src/classic-controls.js'
   export { ClassicQuestionDock, ClassicPlanReviewDock, parseRecommendedLabel, extractPlanHeading, stripPlanHeading } from './ui/src/classic-questions.js'
   export { ClassicPlanCard, planStatusOf, registerClassicPlanView } from './ui/src/classic-plan-view.js'
@@ -291,7 +292,7 @@ const sessionReasoning = {
   defaultEffort: 'medium',
 }
 
-function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = false, actions = {} } = {}) {
+function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = false, actions = {}, work = {} } = {}) {
   const fullRoster = {
     ready: true,
     readOnly: null,
@@ -386,7 +387,7 @@ function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = fals
       useSessionQueues: pick => pick(queues),
       useUserQuestions: pick => pick(userQuestions),
       useRescuedDrafts: pick => pick({}),
-      useWork: pick => pick({}),
+      useWork: pick => pick(work),
       useTurnClock: pick => pick({}),
       useCards: pick => pick({}),
       useHeldCards: pick => pick({}),
@@ -397,6 +398,45 @@ function makeTeam({ roster = {}, queues = {}, userQuestions = [], running = fals
     },
   }
 }
+
+test('desktop ComposerArea mounts Agent team work above its actual input and keeps scope boundaries', async () => {
+  const delegated = sessionId => ({ id: `work:${sessionId}`, workRef: 'W1', requester: { kind: 'agent', agentId: 'a1', sessionId, displayName: 'Project Agent' },
+    targetBotId: 'b2', targetName: 'Writer', revision: 8, status: 'waiting', goal: `Only for ${sessionId}`, pendingQuestion: 'Which format?', canAnswer: true, canCancel: true })
+  const work = { agentDelegations: [delegated('classic-1'), delegated('classic-2')] }
+  const team = makeTeam({ work })
+  const props = { activeSessionId: 'classic-1', isRoom: false, isClassic: true, viewingSubagent: false, dmWriting: false, pendingQueue: [],
+    name: 'Agent', locked: false, waitingForModel: false, readOnly: false, actions: team.actions, hooks: team.hooks, feed: team.feed }
+  const view = mount(mod.ComposerArea, props)
+  try {
+    let tree = view.render()
+    assert.equal(all(tree, node => node.props?.['data-agent-work'] === 'work:classic-1').length, 1)
+    assert.equal(all(tree, node => node.props?.['data-agent-work'] === 'work:classic-2').length, 0)
+    const rootChildren = tree.props.children
+    const workAt = rootChildren.findIndex(node => node?.props?.['aria-label'] === 'Team work')
+    const composerAt = rootChildren.findIndex(node => all(node, child => child.props?.['data-bt-composer-input'] !== undefined).length > 0)
+    assert.ok(workAt >= 0 && composerAt > workAt, 'the real desktop composer places collaboration above the message input')
+    assert.match(textOf(tree), /Only for classic-1/)
+    assert.doesNotMatch(textOf(tree), /Only for classic-2/)
+
+    tree = view.render({ ...props, activeSessionId: 'classic-2' })
+    assert.equal(all(tree, node => node.props?.['data-agent-work'] === 'work:classic-2').length, 1)
+    assert.doesNotMatch(textOf(tree), /Only for classic-1/)
+
+    team.roster.readOnly = true
+    tree = view.render(props)
+    assert.equal(all(tree, node => node.type === 'textarea' && node.props?.value === '' && node.props?.disabled === true).length > 0, true)
+    const cancel = all(tree, node => node.type === 'button' && textOf(node) === 'Cancel delegated work')[0]
+    assert.equal(cancel.props.disabled, true)
+
+    tree = view.render({ ...props, viewingSubagent: { sessionId: 'child' } })
+    assert.equal(all(tree, node => node.props?.['data-agent-work'] !== undefined).length, 0)
+    tree = view.render({ ...props, isClassic: false, activeSessionId: 'b1' })
+    assert.equal(all(tree, node => node.props?.['data-agent-work'] !== undefined).length, 0)
+    tree = view.render({ ...props, isRoom: true })
+    assert.equal(all(tree, node => node.props?.['data-agent-work'] !== undefined).length, 0)
+    await tick()
+  } finally { view.unmount() }
+})
 
 test('Classic model controls recover session thinking levels from an empty catalog and update the selected effort', async () => {
   const ref = 'custom-gpt/gpt-6.1-sol'

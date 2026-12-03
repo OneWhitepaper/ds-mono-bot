@@ -342,3 +342,115 @@ test('captured DSH actions feed the upstream drafter without copying source fold
   assert.equal(redacted.workflow.steps[0].kind, 'ai')
   assert.equal(JSON.stringify(redacted).includes('vault-secret-value'), false)
 })
+
+test('workflow drafts exclude internal discovery while keeping reads and unknown actions', async () => {
+  const names = ['list_bots', 'list_bot_models', 'list_capabilities', 'list_agents', 'list_subagent_models', 'ask_user', 'show_view', 'run_workflow', 'mcp__momo__dsbot_list_bots', 'tool_search', 'mcp__catalog__search_tools', 'catalog/list_tools']
+  const events = [start(1), user(2, 'Create a report from the evidence')]
+  let seq = 3
+  for (const [index, name] of names.entries()) {
+    const id = `discovery-${index}`
+    events.push(call(seq++, id, name, {}), result(seq++, id, 'Catalog detail'))
+  }
+  events.push(call(seq++, 'read', 'read', { file_path: 'evidence.txt' }), result(seq++, 'read', 'Evidence'),
+    call(seq++, 'custom', 'custom_report_action', { option: { value: 'Keep this action' } }), result(seq++, 'custom', 'Report processed'),
+    call(seq++, 'write', 'write', { file_path: 'report.txt', content: 'Saved report' }), result(seq++, 'write'), end(seq))
+  const { rt } = runtime(events)
+  const context = await resolveWorkflowContext(rt, 'main')
+  const { workflow } = draftCapturedWorkflow(rt, context, await captureWorkflowTurn(rt, context))
+  assert.deepEqual(workflow.steps.map(step => step.kind), ['app', 'ai', 'file'])
+  assert.equal(workflow.steps[0].tool, 'read')
+  assert.deepEqual(workflow.steps[0].args, { file_path: 'evidence.txt' })
+  assert.match(workflow.steps[1].label, /custom report action/i)
+  assert.equal(workflow.steps[2].path, 'report.txt')
+  assert.equal(JSON.stringify(workflow).includes('Catalog detail'), false)
+})
+
+test('internal discovery alone cannot create a workflow draft', async () => {
+  const events = [start(1), user(2), call(3, 'bots', 'list_bots', {}), result(4, 'bots'), call(5, 'catalog', 'tool_search', { query: 'tools' }), result(6, 'catalog'), end(7)]
+  const { rt } = runtime(events)
+  const context = await resolveWorkflowContext(rt, 'main')
+  const captured = await captureWorkflowTurn(rt, context)
+  assert.throws(() => draftCapturedWorkflow(rt, context, captured), /no completed tool actions/i)
+})
+
+for (const { name, first, last, expected } of [
+  { name: 'file', first: ['write', { file_path: 'greeting.txt', content: 'First version' }], last: ['write', { file_path: 'greeting.txt', content: 'Final version' }], expected: { kind: 'file', content: 'Final version' } },
+  { name: 'shell', first: ['bash', { command: 'printf first > greeting.txt' }], last: ['bash', { command: 'printf final > greeting.txt' }], expected: { kind: 'shell', run: 'printf final > greeting.txt' } },
+  { name: 'mixed file and shell', first: ['write', { file_path: 'greeting.txt', content: 'First version' }], last: ['bash', { command: 'printf final > greeting.txt' }], expected: { kind: 'shell', run: 'printf final > greeting.txt' } },
+]) {
+  test(`workflow drafts keep the final ${name} rewrite without restoring discarded earlier writes`, async () => {
+    const events = [start(1), user(2), call(3, 'first', ...first), result(4, 'first'), call(5, 'last', ...last), result(6, 'last'), end(7)]
+    const { rt } = runtime(events)
+    const context = await resolveWorkflowContext(rt, 'main')
+    const { workflow, draft } = draftCapturedWorkflow(rt, context, await captureWorkflowTurn(rt, context))
+    assert.equal(workflow.steps.length, 1)
+    for (const [key, value] of Object.entries(expected)) assert.equal(workflow.steps[0][key], value)
+    assert.equal(draft.steps[0].tries, 1)
+  })
+}
+
+test('workflow drafts keep append operations between same-file writes', async () => {
+  const events = [start(1), user(2), call(3, 'first', 'write', { file_path: 'greeting.txt', content: 'First version' }), result(4, 'first'),
+    call(5, 'append', 'bash', { command: 'printf middle >> greeting.txt' }), result(6, 'append'),
+    call(7, 'last', 'write', { file_path: 'greeting.txt', content: 'Final version' }), result(8, 'last'), end(9)]
+  const { rt } = runtime(events)
+  const context = await resolveWorkflowContext(rt, 'main')
+  const { workflow } = draftCapturedWorkflow(rt, context, await captureWorkflowTurn(rt, context))
+  assert.deepEqual(workflow.steps.map(step => step.kind), ['file', 'shell', 'file'])
+  assert.equal(workflow.steps[1].run, 'printf middle >> greeting.txt')
+})
+
+test('correction fragments keep complete PTC ancestors and only the paired actions inside saved boundaries', async () => {
+  const events = [start(1), user(2), call(3, 'program', 'run_code'),
+    event(4, 'tool/ptc-dispatch-start', { parentCallId: 'program', subCallId: 'failed-before', name: 'write', arguments: { path: 'failed.txt', content: 'outside' } }),
+    event(5, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'failed-before', name: 'write', isError: true }),
+    event(6, 'assistant/message', { message: { content: text('The workflow stopped') } }),
+    event(7, 'tool/ptc-dispatch-start', { parentCallId: 'program', subCallId: 'correction', name: 'write', arguments: { path: 'setup.txt', content: 'corrected' } }),
+    event(8, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'correction', name: 'write', content: text('Wrote setup.txt'), isError: false }),
+    event(9, 'tool/ptc-dispatch-start', { parentCallId: 'program', subCallId: 'discovery', name: 'list_workflows', arguments: {} }),
+    event(10, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'discovery', name: 'list_workflows', content: text('Workflow list'), isError: false }),
+    event(11, 'tool/ptc-dispatch-start', { parentCallId: 'program', subCallId: 'continued', name: 'write', arguments: { path: 'resumed.txt', content: 'outside' } }),
+    event(12, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'continued', name: 'write', content: text('Wrote resumed.txt'), isError: false }),
+    result(13, 'program'), end(14),
+  ]
+  const { rt } = runtime(events, { pageSize: 3 })
+  const captured = await captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main'), { fromSeq: 7, toSeq: 11 })
+  assert.deepEqual(captured.messages.filter(message => message.tool).map(message => message.tool.itemId), ['correction'])
+  assert.deepEqual(captured.fragment, { fromSeq: 7, toSeq: 11 })
+  assert.equal(captured.firstSeq, 1)
+  assert.equal(captured.lastSeq, 14)
+})
+
+for (const invalid of ['straddled', 'missing-result', 'duplicate-result', 'failed-result', 'missing-parent', 'failed-turn', 'unfinished-turn']) test(`correction fragments refuse ${invalid} evidence`, async () => {
+  let events = [start(1), user(2), call(3, 'program', 'run_code'),
+    event(4, 'tool/ptc-dispatch-start', { parentCallId: 'program', subCallId: 'correction', name: 'write', arguments: { path: 'setup.txt', content: 'correction' } }),
+    event(5, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'correction', name: 'write', content: text('Written'), isError: false }),
+    result(6, 'program'), end(7),
+  ]
+  let toSeq = 6
+  if (invalid === 'straddled') toSeq = 5
+  if (invalid === 'missing-result') events[4] = event(5, 'assistant/message', { message: { content: text('No result') } })
+  if (invalid === 'duplicate-result') { events[5] = event(6, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'correction', name: 'write', content: text('Duplicate'), isError: false }); events.splice(6, 0, result(7, 'program')); events[7] = end(8) }
+  if (invalid === 'failed-result') events[4].data.isError = true
+  if (invalid === 'missing-parent') events[3].data.parentCallId = 'unrecorded'
+  if (invalid === 'failed-turn') events[6] = end(7, 1, 'error')
+  if (invalid === 'unfinished-turn') events.pop()
+  const { rt } = runtime(events)
+  await assert.rejects(captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main'), { fromSeq: 4, toSeq }), error => ['workflow/incomplete-calls', 'workflow/incomplete-turn'].includes(error.code))
+})
+
+test('latest correction capture ignores a later failed turn beyond its authoritative resume boundary', async () => {
+  const events = [...turn(), start(6, 2), user(7, 'Unrelated later turn'), end(8, 2, 'error')]
+  const { rt } = runtime(events)
+  const captured = await captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main'), { fromSeq: 3, toSeq: 5 })
+  assert.equal(captured.turn, 1)
+  assert.equal(captured.messages[1].tool.itemId, 'write-1')
+})
+
+test('latest correction capture skips later text and workflow discovery without inventing actions', async () => {
+  const events = [...turn(), start(6, 2), user(7, 'Explain the report'), call(8, 'discovery', 'read_workflow', {}), result(9, 'discovery', 'Workflow definition'), end(10, 2)]
+  const { rt } = runtime(events)
+  const captured = await captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main'), { fromSeq: 3, toSeq: 11 })
+  assert.equal(captured.turn, 1)
+  assert.equal(captured.messages[1].tool.itemId, 'write-1')
+})

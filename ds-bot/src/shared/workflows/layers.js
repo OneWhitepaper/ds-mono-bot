@@ -19,7 +19,8 @@ const COMPUTER_LOOK = /^(?:screenshot|get_screen_size|exec_status|move|wait|zoom
 const FILE_WRITE = /* @__PURE__ */ new Set(["Write", "write", "write_file", "create_file"]);
 const FILE_EDIT = /* @__PURE__ */ new Set(["Edit", "MultiEdit", "NotebookEdit", "edit", "apply_patch", "str_replace_based_edit_tool"]);
 const BROWSER_OPEN = /(?:^|_)(?:navigate|open|open_url|goto|tab_new)$/;
-const BROWSER_LOOK = /(?:^|_)(?:snapshot|screenshot|read|get_text|status|tabs|wait|check|console|network|close|evaluate_read)$/;
+const BROWSER_LOOK = /(?:^|_)(?:snapshot|screenshot|read|get_text|status|tab_list|wait|console|network|evaluate_read)$/;
+const browserLook = (bare, input) => BROWSER_LOOK.test(bare) || /(?:^|_)tabs$/.test(bare) && input?.action === "list";
 const STATUS_ROW = /^[a-z]+: \S/;
 const COORDINATE = /(?:^|__)coordinate_bots$/;
 function isServerRow(message) {
@@ -91,6 +92,10 @@ function splitName(name) {
   if (!name.startsWith("mcp__")) return { server: null, bare: name };
   const [, server = "", ...rest] = name.split("__");
   return { server, bare: rest.join("__") };
+}
+function isBrowserObservation(message) {
+  const { server, bare } = splitName(message.tool?.name ?? "");
+  return (/browser/i.test(server ?? "") || /^(?:agent_)?browser_/.test(bare)) && browserLook(bare, parse(message.tool?.input));
 }
 function appLayer(base, slug, args, clipped, account) {
   if (APP_META_TOOL.test(slug)) return null;
@@ -231,7 +236,7 @@ function layersIn(message, live) {
     return layer ? [layer] : [];
   }
   if (/browser/i.test(server ?? "") || /^(?:agent_)?browser_/.test(bare)) {
-    if (BROWSER_LOOK.test(bare)) return [];
+    if (browserLook(bare, input)) return [];
     const url = text(input?.url);
     if (BROWSER_OPEN.test(bare) && url) {
       let host = url;
@@ -346,20 +351,16 @@ function looked(message) {
   const tool = message.tool;
   if (message.kind !== "activity" || !tool?.name || isServerRow(message) || tool.ok === false) return false;
   const { bare } = splitName(tool.name);
-  return BROWSER_LOOK.test(bare) || /^(?:Read|WebFetch|read_file|view)$/.test(bare) || bare === "Bash" || bare === "shell";
+  return browserLook(bare, parse(tool.input)) || /^(?:Read|WebFetch|read_file|view)$/.test(bare) || bare === "Bash" || bare === "shell";
 }
 function burgerLayers(messages, live = /* @__PURE__ */ new Set()) {
   const run = messages.slice(askIndex(messages) + 1);
   const layers = [];
   let read = false;
-  let repliesSeen = 0;
-  const round = /* @__PURE__ */ new Map();
   for (const message of run) {
-    if (message.roomRequest?.phase === "result") repliesSeen += 1;
     const found = layersOf(message, live);
     for (const layer of found) {
       if (read) layer.afterRead = true;
-      if (layer.kind === "delegate") round.set(layer.id, repliesSeen);
       layers.push(layer);
     }
     if (!found.length && looked(message)) read = true;
@@ -377,19 +378,29 @@ function burgerLayers(messages, live = /* @__PURE__ */ new Set()) {
     const tries = layers.filter((_, earlier) => earlier < index && replaced(earlier, index)).length;
     kept.push(tries && layer.status !== "failed" ? { ...layer, tries } : layer);
   });
-  return withReview(joinDelegations(joinDesktop(kept), round, repliesIn(run)), run);
+  return groupLayers(kept, run);
+}
+function groupLayers(layers, messages) {
+  let repliesSeen = 0;
+  const repliesAt = new Map();
+  for (const message of messages) {
+    if (message.roomRequest?.phase === "result") repliesSeen += 1;
+    repliesAt.set(message.id, repliesSeen);
+  }
+  const round = new Map(layers.filter(layer => layer.kind === "delegate").map(layer => [layer.id, repliesAt.get(layer.messageId) ?? 0]));
+  return withReview(joinDelegations(joinDesktop(layers), round, repliesIn(messages)), messages);
 }
 function repliesIn(run) {
   const out = /* @__PURE__ */ new Map();
   for (const message of run) {
     const request = message.roomRequest;
-    if (message.kind !== "activity" || request?.phase !== "result" || !request.id) continue;
+    if (request?.phase !== "result" || !request.id) continue;
     out.set(request.id, {
       name: message.from?.name ?? "",
       ...message.from?.botId ? { botId: message.from.botId } : {},
       requestId: request.id,
       ok: message.tool?.ok !== false,
-      text: message.tool?.output ?? message.tool?.name ?? ""
+      text: message.tool?.output ?? message.tool?.name ?? message.text ?? ""
     });
   }
   return out;
@@ -403,16 +414,17 @@ function joinDelegations(layers, round, replies) {
       continue;
     }
     const call = layer.delegation.rounds[0][0];
+    const sameMode = (one) => Boolean(one.delegation?.rounds[0]?.[0]?.consult) === Boolean(call.consult);
     const last = out[out.length - 1];
-    if (last?.kind === "delegate" && last.delegation && round.get(last.id) === round.get(layer.id)) {
+    const ids = call.bots.map((bot) => bot.id ?? bot.name);
+    if (last?.kind === "delegate" && last.delegation && sameMode(last) && round.get(last.id) === round.get(layer.id) && ids.every(id => !botsOf(last).has(id))) {
       const rounds = last.delegation.rounds;
       rounds[rounds.length - 1].push(call);
       out[out.length - 1] = { ...last, words: [.../* @__PURE__ */ new Set([...last.words.split(", "), ...layer.words.split(", ")])].join(", "), status: last.status === "failed" ? layer.status : last.status };
       round.set(out[out.length - 1].id, round.get(layer.id));
       continue;
     }
-    const ids = call.bots.map((bot) => bot.id ?? bot.name);
-    const earlier = [...out].reverse().find((one) => one.kind === "delegate" && ids.every((id) => botsOf(one).has(id)));
+    const earlier = [...out].reverse().find((one) => one.kind === "delegate" && sameMode(one) && ids.every((id) => botsOf(one).has(id)));
     if (earlier?.delegation && round.get(earlier.id) !== round.get(layer.id)) {
       const rounds = earlier.delegation.rounds;
       const lastRoundAt = round.get(`${earlier.id}#last`) ?? round.get(earlier.id);
@@ -468,6 +480,8 @@ export {
   askTextOf,
   burgerLayers,
   burgerWorthy,
+  groupLayers,
+  isBrowserObservation,
   isRunStep,
   isServerRow,
   layersOf,

@@ -1,3 +1,5 @@
 export { WorkflowLibrary } from './library.js'
 export { WorkflowTurnTail } from './turn-tail.js'
 export { WorkflowRun } from './run.js'
+export { WorkflowLearning } from './learning.js'
+export { WorkflowActivity, WorkflowActivityDock } from './activity.js'

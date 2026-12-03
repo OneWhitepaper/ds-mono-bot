@@ -45,6 +45,8 @@ import { AnsweredReply, WidgetDock, WIDGET_CSS } from './widget-cell.js'
 import { CHANGES_CSS } from './changes-card.js'
 import { HandoffDock, HANDOFF_CSS } from './handoff-card.js'
 import { WorkPauseDock } from './work-pause-card.js'
+import { AgentWorkDock, AGENT_WORK_CSS } from './agent-work.js'
+import { AgentWorkNotifications } from './notifications.js'
 import { AppAccessDock, ComputerHandoffDock, ComputerIndicator, COMPUTER_CSS } from './computer.js'
 import { installHeaderNavigation } from './header-navigation.js'
 import { AssistantCell, TriggerCell, TurnProcessCell, Nothing, CellEmpty, TurnTailCell, ToolCell } from './cells.js'
@@ -58,7 +60,7 @@ import { ConnectorDock, MailDock, CONNECTOR_CSS } from './connectors.js'
 import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
 import { PROVIDERS_CSS } from './providers-page.js'
 import { LearningDock, LearningTurnTail, PendingLearning, LEARNING_CSS } from './learning-card.js'
-import { WorkflowTurnTail } from './workflows/index.js'
+import { WorkflowTurnTail, WorkflowActivityDock } from './workflows/index.js'
 import { WORKFLOW_CSS } from './workflows/styles.js'
 import { MODEL_CSS, ModelChoiceDock, DeepSeekSignIn } from './model-menu.js'
 import { AGENT_PRESET_CSS } from './agent-preset-menu.js'
@@ -874,6 +876,15 @@ export function apply(ctx) {
     } }
   }
 
+  const workflowFace = sessionId => {
+    const binding = ctx.sessions.binding(sessionId)
+    if (binding === undefined) throw new Error(`ds-bot: unknown session "${sessionId}"`)
+    const chat = ctx.uiConversation.binding(binding).target('chat')
+    return { ...face(), keyedHooks: {
+      turnTools: turn => chat.getSnapshot()?.nodes.turnDataSource(Number(turn), 'tool-call'),
+    } }
+  }
+
   // The dock lives outside the chat snapshot, so it subscribes for the turn that
   // owns a card. Until that turn closes, the card stays by the composer.
   actions.turnFacts = (sessionId) => {
@@ -1249,7 +1260,11 @@ export function apply(ctx) {
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, 'computer'), 'ds-bot: computer styles')
   ctx.effect(() => installCompiledStyles(CAPABILITY_INSTALL_CSS, 'capability-install'), 'ds-bot: capability install styles')
   ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, 'workflows'), 'ds-bot: workflow styles')
-  shadow('conversation.chat.turnTail', { id: 'momo-workflow', order: 900, inject: face }, WorkflowTurnTail)
+  ctx.effect(() => installCompiledStyles(AGENT_WORK_CSS, 'agent-work'), 'ds-bot: Agent team work styles')
+  shadow('conversation.input.dock', { id: 'momo-agent-work', order: -87, inject: face }, AgentWorkDock)
+  shadow('shell.overlay', { id: 'momo-agent-work-notifications', order: 49, inject: face }, AgentWorkNotifications)
+  shadow('conversation.chat.turnTail', { id: 'momo-workflow', order: 900, inject: workflowFace }, WorkflowTurnTail)
+  shadow('conversation.input.dock', { id: 'momo-workflow-activity', order: 900, inject: face }, WorkflowActivityDock)
   shadow('conversation.input.dock', { id: 'momo-capability-install', order: -82, inject: face }, CapabilitySessionInstallDock)
   shadow('sidebar.footer.action', { id: 'bot-return', order: -300, inject: face }, BotReturn)
 

@@ -18,6 +18,9 @@ import { ConnectorCard, MailSendCard } from './connectors.js'
 import { PendingHandoff } from './handoff-card.js'
 import { PendingComputerHandoff } from './computer.js'
 import { WorkPauseCard } from './work-pause-card.js'
+import { AgentWorkCard } from './agent-work.js'
+import { agentSessionOwner, inboxSourceKey } from './agent-work-model.js'
+import { MoMoMark } from './brand.js'
 import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart } from './text.js'
@@ -102,6 +105,7 @@ function hasOwnAction(item, bot, roster, hooks) {
     case 'mail': return Boolean(bot && (roster.mailRequests?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     case 'handoff': return Boolean(bot && (item.surface === 'computer' ? hooks.computerHolds[item.botId] : hooks.browserHolds[item.botId]))
     case 'paused': return hooks.paused.some(entry => entry.id === item.ref)
+    case 'agent-work': return hooks.agentDelegations.some(entry => entry.id === item.ref && entry.requester?.sessionId === item.sessionId)
     case 'room-paused':
     case 'blocked': return true
     case 'learning': return (roster.learning?.[item.botId] ?? []).some(entry => entry.id === item.ref)
@@ -121,12 +125,16 @@ function openItem(item, actions, keepOpen = false) {
     actions.openSession(item.taskId === undefined ? (item.sessionId ?? item.botId) : item.botId)
     if (!keepOpen || item.taskId !== undefined) actions.closeInbox?.()
     if (item.taskId !== undefined) actions.openTaskDeck?.(item.botId, item.taskId)
+  } else if (item.agentId !== undefined && item.sessionId) {
+    actions.openSession(item.sessionId)
+    if (!keepOpen) actions.closeInbox?.()
   } else {
     actions.closeInbox?.()
   }
 }
 
 function ItemAvatar({ item, bot, room, roster, size = 20 }) {
+  if (item.agentId && agentSessionOwner(roster, item.sessionId, item.agentId)) return h(MoMoMark, { size })
   if (bot && !(item.kind === 'room-paused' || item.kind === 'goal')) {
     return h(BotAvatar, { bot, size, badge: false, live: false })
   }
@@ -172,6 +180,10 @@ function ItemBody({ item, bot, summary, roster, actions, hooks, keepOpen }) {
     } : {}),
   }
   switch (item.kind) {
+    case 'agent-work': {
+      const work = hooks.agentDelegations.find(entry => entry.id === item.ref && entry.requester?.sessionId === item.sessionId)
+      return work ? h(AgentWorkCard, { key: `${item.sessionId}:${work.id}`, work, sessionId: item.sessionId, readOnly: Boolean(roster.readOnly), actions, inline: true }) : compact('Open in chat', open)
+    }
     case 'approval': {
       const approval = hooks.approvals.find(entry => entry.id === item.ref)
       return approval && bot
@@ -234,7 +246,8 @@ function ItemBody({ item, bot, summary, roster, actions, hooks, keepOpen }) {
 function TriageCard({ item, gone, roster, actions, hooks, itemRef, keepOpen, onDetail }) {
   const bot = item.botId === undefined ? undefined : roster.byId?.[item.botId]
   const room = item.roomId === undefined ? undefined : roster.roomsById?.[item.roomId]
-  const who = [bot?.name, room?.name].filter(Boolean).join(' · ')
+  const agent = item.agentId ? agentSessionOwner(roster, item.sessionId, item.agentId) : undefined
+  const who = [bot?.name, room?.name, agent?.name].filter(Boolean).join(' · ')
   const summary = inboxSummary(item, t, id => roster.byId?.[id]?.name)
   const showOpenLink = !gone && hasOwnAction(item, bot, roster, hooks)
   return h('article', {
@@ -323,7 +336,7 @@ function ConversationRow({ entry, roster, onDetail, onOpen, onRead, itemRef }) {
     : entry.bot?.name ?? entry.name
   return h('article', { className: 'bt-ib-row bt-ib-conversation', 'data-item-id': `reply:${entry.key ?? entry.id}` },
     h('button', { ref: itemRef, type: 'button', className: 'bt-ib-reply-row', onClick: onDetail },
-      entry.bot ? h(BotAvatar, { bot: entry.bot, size: 28, badge: false, live: false }) : h(RoomAvatar, { room: entry.room, roster, size: 28 }),
+      entry.bot ? h(BotAvatar, { bot: entry.bot, size: 28, badge: false, live: false }) : entry.agent ? h(MoMoMark, { size: 28 }) : h(RoomAvatar, { room: entry.room, roster, size: 28 }),
       h('span', { className: 'bt-ib-copy' },
         h('span', { className: 'bt-ib-reply-head' },
           h('span', { className: 'bt-ib-reply-top' },
@@ -374,10 +387,11 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   const gone = useLeaving(items)
   const approvals = (useWork ?? useNothing)(work => work?.approvals) ?? NONE
   const paused = (useWork ?? useNothing)(work => work?.paused) ?? NONE
+  const agentDelegations = (useWork ?? useNothing)(work => work?.agentDelegations) ?? NONE
   const asks = (useComputer ?? useNothing)(computer => computer?.asks) ?? {}
   const computerHolds = (useComputer ?? useNothing)(computer => computer?.holds) ?? {}
   const browserHolds = (useBrowserHolds ?? useNothing)(holds => holds) ?? {}
-  const hooks = { approvals, paused, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } }
+  const hooks = { approvals, paused, agentDelegations, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } }
 
   const visible = [...items, ...gone.values()]
     .filter((item, index, all) => all.findIndex(other => other.id === item.id) === index)
@@ -387,8 +401,17 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   const conversations = inboxConversations({ roster, list, statuses, completions })
   const history = inboxHistory(roster)
   const sourceRows = [...visible, ...conversations, ...history]
-  const sources = [...new Set(sourceRows.map(item => item.roomId ?? item.botId).filter(Boolean))]
-  const nameOf = id => roster.byId?.[id]?.name ?? roster.roomsById?.[id]?.name ?? ''
+  const sources = [...new Set(sourceRows.map(inboxSourceKey).filter(Boolean))]
+  const nameOf = id => {
+    const row = sourceRows.find(source => inboxSourceKey(source) === id)
+    const agent = row?.agentId ? agentSessionOwner(roster, row.sessionId, row.agentId) : undefined
+    if (agent) {
+      const session = list.byId?.[row.sessionId]
+      const title = session?.displayTitle || session?.title || t('Agent session {number}', { number: agent.sessions.indexOf(row.sessionId) + 1 })
+      return `${agent.name || t('MoMo agent')} · ${title}`
+    }
+    return roster.byId?.[id]?.name ?? roster.roomsById?.[id]?.name ?? row?.name ?? ''
+  }
   useEffect(() => { if (who !== 'all' && !sources.includes(who)) setWho('all') }, [sources.join('|')])
   useEscape(() => selected ? setSelected(null) : actions.closeInbox?.(), !leaving && (!embedded || overlay || focused), { priority: embedded ? ESCAPE_PRIORITY.PANEL : ESCAPE_PRIORITY.DIALOG })
   const keepOpen = embedded && !overlay
@@ -405,8 +428,9 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
     ...selectedRow,
     bot: selectedRow.bot ?? roster.byId?.[selectedRow.botId],
     room: selectedRow.room ?? roster.roomsById?.[selectedRow.roomId],
+    agent: selectedRow.agent ?? (selectedRow.agentId ? agentSessionOwner(roster, selectedRow.sessionId, selectedRow.agentId) : undefined),
     title: selectedRow.conversation?.isMain && selectedRow.title === 'Main' ? t('Main conversation')
-      : selectedRow.title === 'New conversation' ? t('New conversation') : selectedRow.title || nameOf(selectedRow.roomId ?? selectedRow.botId),
+      : selectedRow.title === 'New conversation' ? t('New conversation') : selectedRow.title || nameOf(inboxSourceKey(selectedRow)),
   } : null
   const selectedConversation = selectedRow && conversations.find(row => row.sessionId === selectedRow.sessionId || (selectedRow.roomId && row.roomId === selectedRow.roomId))
   if (detailRow && selectedConversation) {
@@ -501,7 +525,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
           embedded ? segments : null,
           !selected ? h('div', { className: 'bt-ib-filters' },
             h('input', { type: 'search', value: query, 'aria-label': t('Search inbox'), placeholder: t('Search inbox'), onChange: event => setQuery(event.target.value) }),
-            sources.length > 1 ? h('select', { value: who, 'aria-label': t('Filter by Bot or group chat'), onChange: event => setWho(event.target.value) },
+            sources.length > 1 ? h('select', { value: who, 'aria-label': t(sourceRows.some(row => row.agentId) ? 'Filter by conversation' : 'Filter by Bot or group chat'), onChange: event => setWho(event.target.value) },
               h('option', { value: 'all' }, t('All sources')), sources.map(id => h('option', { key: id, value: id }, nameOf(id)))) : null,
             tab === 'overview' ? h('select', { value: state, 'aria-label': t('Conversation status'), onChange: event => setState(event.target.value) },
               h('option', { value: 'all' }, t('All statuses')), Object.entries(STATE_TEXT).map(([id, label]) => h('option', { key: id, value: id }, t(label)))) : null) : null,

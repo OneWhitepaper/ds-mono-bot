@@ -1,4 +1,5 @@
 import { MOMO_COPY } from './locales/momo-copy.js'
+import { AGENT_WORK_COPY } from './locales/agent-work.js'
 // Interface copy follows the active locale. Keys are the English text so English needs no
 // dictionary; `zh`, `zh-TW`, `ja`, `ko`, `es`, `fr` and `de` load dynamically on demand.
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
@@ -161,7 +162,7 @@ export function isLocaleLoaded(tag) {
 export function registerLocalePack(langId, pack) {
   if (!SUPPORTED_LOCALES.has(langId) || !pack?.dict) return
   loadedPacks.set(langId, pack)
-  DICTIONARY[langId] = { ...pack.dict, ...MOMO_COPY[langId] }
+  DICTIONARY[langId] = { ...pack.dict, ...MOMO_COPY[langId], ...AGENT_WORK_COPY[langId] }
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
   if (pack.dsh) DSH_LOCALE_PACKS[langId] = pack.dsh
   if (pack.convertDict || pack.toTraditional) {

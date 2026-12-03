@@ -18,7 +18,7 @@ function matchTeammates(step, roster, chosen = {}) {
   const who = { ...chosen };
   const missing = [];
   for (const task of step.tasks) {
-    if (task.bot.name in who) continue;
+    if (Object.hasOwn(who, task.bot.name)) continue;
     const byId = task.bot.id ? roster.find((bot) => bot.id === task.bot.id) : void 0;
     const byName = roster.filter((bot) => norm(bot.name) === norm(task.bot.name));
     const byRole = task.bot.role ? roster.filter((bot) => bot.title && norm(bot.title) === norm(task.bot.role)) : [];
@@ -42,7 +42,7 @@ function readReassignment(response, missing, roster) {
     if (!bot) return { error: `${pick} isn't one of your teammates. Answer with a name from list_bots, or "skip".` };
     out[task.bot.name] = { id: bot.id, name: bot.name };
   }
-  const left = missing.filter((task) => !(task.bot.name in out));
+  const left = missing.filter((task) => !Object.hasOwn(out, task.bot.name));
   return left.length ? { error: `Say who does ${teammateNames(left, false)}'s part ("${left[0].bot.name}=<teammate>", or "skip").` } : out;
 }
 function missingPrompt(missing) {
@@ -53,7 +53,7 @@ async function sendRound(step, state, fill, exec, signal, fixes, accepted = [], 
   const calls = /* @__PURE__ */ new Map();
   for (const task of step.tasks) {
     const to = state.who[task.bot.name];
-    if (!to || fixes && !(task.bot.name in fixes) || accepted.some((request) => request.part === task.bot.name)) continue;
+    if (!to || fixes && !Object.hasOwn(fixes, task.bot.name) || accepted.some((request) => request.part === task.bot.name)) continue;
     const base = textOf(task.message, fill);
     const message = fixes ? `${fixes[task.bot.name]}
 

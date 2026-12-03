@@ -1,5 +1,7 @@
 import { posix, win32 } from 'node:path'
+import { lstat, readlink, realpath } from 'node:fs/promises'
 import { redactSecretsForLog } from '../../shared/secret-mask.js'
+import { rootedAccessPath } from '../safe-file.js'
 import { resolveWorkflowContext, workflowDirectoryKey } from './context.js'
 
 const MAX_PAGES = 16
@@ -10,7 +12,7 @@ const TOOL_NAMES = { write: 'Write', edit: 'Edit', read: 'Read', bash: 'Bash', g
 const SECRET_FIELD = /(?:password|passwd|secret|token|cookie|authorization|api[_-]?key|credential|private[_-]?key)/i
 const error = (code, message) => Object.assign(new Error(message), { code: `workflow/${code}` })
 const incomplete = () => error('incomplete-calls', 'The turn contains failed, missing or incomplete tool calls.')
-const ownTool = name => /^(?:workflow(?:_|$)|save_workflow$)/.test(name)
+const ownTool = name => /(?:^|__)(?:workflow(?:_|$)|(?:save|run|read)_workflow$|list_workflows$)/.test(name)
 const unsafeTool = name => /^(?:(?:request|read|write|list|delete|set|store|reveal|unlock|refresh)_secret(?:s|_|$)|secret(?:s|_|$)|api_(?:token|config)|(?:create|update|delete)_bot$|(?:create|update|delete)_group$|(?:set|grant|revoke)_(?:permission|credential)|capability_install|connector_(?:configure|authorize)|schedule_(?:create|edit|delete)|(?:install|remove)_plugin$)/i.test(name)
 const replacement = event => event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : ''
@@ -42,35 +44,69 @@ function sanitizer(rt) {
   return { string, json, get redacted() { return redacted } }
 }
 
-function relativePath(path, context) {
+const leavesRoot = (api, path) => path === '..' || path.startsWith(`..${api.sep}`) || api.isAbsolute(path)
+
+async function checkPathSegments(root, relative, api) {
+  let at = root
+  const segments = relative.split(api.sep).filter(part => part && part !== '.')
+  for (let index = 0; index < segments.length; index++) {
+    at = api.join(at, segments[index])
+    let info
+    try { info = await lstat(at) } catch (failure) {
+      // Deleted outputs and not-yet-created suffixes remain portable; existing
+      // links below the authorized root must never be resolved into another path.
+      if (failure.code === 'ENOENT') return
+      throw error('scope-changed', 'A tool path cannot be verified inside the source working directory.')
+    }
+    const linked = info.isSymbolicLink() || (process.platform === 'win32' && await readlink(at).then(() => true, () => false))
+    if (linked || (index < segments.length - 1 && !info.isDirectory())) throw error('scope-changed', 'A tool path leaves the source working directory.')
+  }
+}
+
+async function relativePath(path, context) {
   if (typeof path !== 'string' || path.includes('\0')) throw error('scope-changed', 'A tool path cannot be bound to the source working directory.')
   const api = /^[a-z]:[\\/]|^\\\\|^\/\//i.test(context.cwd) ? win32 : posix
   // A path from a different OS or drive cannot become relative on this host.
   if (api === posix && win32.isAbsolute(path) && !posix.isAbsolute(path)) throw error('scope-changed', 'A tool path belongs to another workspace.')
   const target = api.resolve(context.cwd, path)
-  const relative = api.relative(workflowDirectoryKey(context.cwd), workflowDirectoryKey(target))
-  if (relative === '..' || relative.startsWith(`..${api.sep}`) || api.isAbsolute(relative)) throw error('scope-changed', 'A tool path leaves the source working directory.')
+  let root = context.cwd
+  let relative = api.relative(workflowDirectoryKey(root), workflowDirectoryKey(target))
+  const native = api === (process.platform === 'win32' ? win32 : posix)
+  if (leavesRoot(api, relative)) {
+    if (!native) throw error('scope-changed', 'A tool path leaves the source working directory.')
+    const realRoot = await realpath(root).catch(() => undefined)
+    if (realRoot === undefined || workflowDirectoryKey(realRoot) !== context.directoryKey) throw error('scope-changed', 'A tool path leaves the source working directory.')
+    // Only an alias of the workspace root is accepted. Keep the suffix intact
+    // so a link below that root cannot silently become a different saved action.
+    const mapped = await rootedAccessPath(target, root, realRoot)
+      ?? (await realpath(target).catch(() => undefined) === realRoot ? realRoot : undefined)
+    if (mapped === undefined) throw error('scope-changed', 'A tool path leaves the source working directory.')
+    root = realRoot
+    relative = api.relative(workflowDirectoryKey(root), workflowDirectoryKey(mapped))
+    if (leavesRoot(api, relative)) throw error('scope-changed', 'A tool path leaves the source working directory.')
+  }
+  if (native) await checkPathSegments(root, relative, api)
   return relative.replaceAll('\\', '/') || '.'
 }
 
-function argumentsOf(call, context) {
+async function argumentsOf(call, context) {
   let args
   try { args = typeof call.args === 'string' ? JSON.parse(call.args) : structuredClone(call.args) } catch { throw incomplete() }
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw incomplete()
   for (const field of ['sandbox_permissions', 'sandboxPermissions', 'prefix_rule', 'prefixRule', 'justification']) delete args[field]
   if (['write', 'read', 'edit'].includes(call.name)) {
-    for (const field of ['path', 'file_path', 'filePath']) if (args[field] !== undefined) args[field] = relativePath(args[field], context)
+    for (const field of ['path', 'file_path', 'filePath']) if (args[field] !== undefined) args[field] = await relativePath(args[field], context)
     if (call.name === 'write' && args.file_path === undefined && typeof args.path === 'string') args.file_path = args.path
   }
   if (call.name === 'bash') {
     const cwd = args.workdir ?? args.cwd ?? context.cwd
-    args.cwd = relativePath(cwd, context)
+    args.cwd = await relativePath(cwd, context)
     if (args.workdir !== undefined) args.workdir = args.cwd
   }
   return args
 }
 
-async function readTurn(rt, sessionId, requestedTurn, signal) {
+async function readTurn(rt, sessionId, requestedTurn, signal, { startedAfter, finishedBefore, fromSeq, toSeq } = {}) {
   if (requestedTurn !== undefined && requestedTurn !== 'latest' && (!Number.isSafeInteger(requestedTurn) || requestedTurn < 1)) throw error('invalid-turn', 'Choose a positive completed turn number.')
   if (typeof rt.sessionEndpoint !== 'function') throw error('capture-unsupported', 'Public session history is unavailable on this host.')
   let beforeSeq
@@ -95,14 +131,23 @@ async function readTurn(rt, sessionId, requestedTurn, signal) {
     }
     if (events.length > 0 && collected.length > 0 && events.at(-1).seq + 1 !== collected[0].seq) throw error('history-gap', 'The source history has a gap between pages.')
     collected = [...events, ...collected]
-    const ending = collected.findLast(item => item.type === 'turn/end' && (requestedTurn === undefined || requestedTurn === 'latest' || item.data?.turn === requestedTurn))
-    if (ending !== undefined) {
+    const bounded = startedAfter !== undefined || finishedBefore !== undefined
+    const endings = collected.filter(item => item.type === 'turn/end' && (requestedTurn === undefined || requestedTurn === 'latest' || item.data?.turn === requestedTurn)
+      && (!bounded || (item.data?.reason?.kind === 'completed' && (finishedBefore === undefined || item.time <= finishedBefore))))
+    for (const ending of endings.reverse()) {
+      if (fromSeq !== undefined && ending.seq < fromSeq) continue
+      if (fromSeq !== undefined && ending.data?.reason?.kind !== 'completed') continue
       if (ending.data?.reason?.kind !== 'completed') throw error('incomplete-turn', 'Only a successfully completed turn can become a workflow.')
       const turnNumber = ending.data?.turn
       if (!Number.isSafeInteger(turnNumber) || turnNumber < 1) throw error('incomplete-turn', 'The completed turn has no reliable identity.')
       const from = collected.findLastIndex(item => item.type === 'turn/start' && item.data?.turn === turnNumber && item.seq < ending.seq)
       if (from !== -1) {
         const selected = collected.filter(item => item.seq >= collected[from].seq && item.seq <= ending.seq)
+        if (toSeq !== undefined && selected[0].seq >= toSeq) continue
+        if (fromSeq !== undefined && (requestedTurn === undefined || requestedTurn === 'latest') && !selected.some(item => item.seq >= fromSeq
+          && (toSeq === undefined || item.seq < toSeq) && ['tool/call', 'tool/ptc-dispatch-start'].includes(item.type)
+          && !ownTool(item.data?.name ?? '') && item.data?.name !== 'run_code')) continue
+        if (startedAfter !== undefined && selected[0].time <= startedAfter) throw error('incomplete-turn', 'No completed correction turn was recorded after this workflow stopped.')
         if (selected.slice(1, -1).some(item => item.type === 'turn/start' || item.type === 'turn/end')) throw error('incomplete-turn', 'The selected turn boundaries are inconsistent.')
         if (collected.some(item => item.seq >= selected[0].seq && item.type === 'working-directory/change')) throw error('scope-changed', 'The working directory changed during or after this turn.')
         return { events: selected, turn: turnNumber }
@@ -114,7 +159,45 @@ async function readTurn(rt, sessionId, requestedTurn, signal) {
   throw error('capture-limit', 'The selected turn exceeds the workflow history page limit.')
 }
 
-function messagesOf(events, context, clean) {
+function fragmentEvents(events, fromSeq, toSeq) {
+  const calls = new Map()
+  const results = new Map()
+  for (const event of events) {
+    if (replacement(event)) continue
+    const data = event.data ?? {}
+    if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') {
+      const ptc = event.type === 'tool/ptc-dispatch-start'
+      const id = ptc ? data.subCallId : data.callId
+      if (typeof id !== 'string' || !id || calls.has(id)) throw incomplete()
+      calls.set(id, { event, parent: ptc ? data.parentCallId ?? data.rootCallId : undefined, name: data.name })
+    } else if (event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
+      const id = event.type === 'tool/ptc-dispatch' ? data.subCallId : callIdOf(event)
+      results.set(id, [...(results.get(id) ?? []), event])
+    }
+  }
+  const within = event => event.seq >= fromSeq && (toSeq === undefined || event.seq < toSeq)
+  const selected = new Set()
+  const add = (id, leaf, visiting = new Set()) => {
+    const call = calls.get(id)
+    const ended = results.get(id)
+    if (!call || visiting.has(id) || ended?.length !== 1 || (leaf && !within(ended[0]))) throw incomplete()
+    visiting.add(id)
+    if (call.parent) add(call.parent, false, visiting)
+    selected.add(call.event.seq)
+    selected.add(ended[0].seq)
+  }
+  let actions = 0
+  for (const [id, call] of calls) {
+    if (!within(call.event) || ownTool(call.name ?? '') || call.name === 'run_code') continue
+    add(id, true)
+    actions++
+  }
+  if (!actions) throw error('no-actions', 'No complete corrective tool actions were recorded between this workflow stopping and continuing.')
+  return events.filter(event => selected.has(event.seq) || ['turn/start', 'turn/end', 'user/message', 'request/context'].includes(event.type)
+    || (event.type === 'assistant/message' && within(event)))
+}
+
+async function messagesOf(events, context, clean, { correction = false } = {}) {
   const messages = []
   const calls = new Map()
   const children = new Map()
@@ -141,7 +224,9 @@ function messagesOf(events, context, clean) {
       calls.set(id, entry)
       if (parentId) children.set(parentId, (children.get(parentId) ?? 0) + 1)
       if (!ownTool(entry.name) && entry.name !== 'run_code') {
-        const tool = { name: TOOL_NAMES[entry.name] ?? entry.name, nativeName: entry.name, itemId: id, input: JSON.stringify(clean.json(argumentsOf(entry, context))) }
+        const args = await argumentsOf(entry, context)
+        entry.localRead = entry.name === 'read' && ['path', 'file_path', 'filePath'].some(field => typeof args[field] === 'string')
+        const tool = { name: TOOL_NAMES[entry.name] ?? entry.name, nativeName: entry.name, itemId: id, input: JSON.stringify(clean.json(args)) }
         entry.message = { id: `${context.sessionId}:${event.seq}`, role: 'bot', kind: 'activity', tool }
         messages.push(entry.message)
       }
@@ -149,9 +234,17 @@ function messagesOf(events, context, clean) {
       const ptc = event.type === 'tool/ptc-dispatch'
       const id = ptc ? data.subCallId : callIdOf(event)
       const entry = calls.get(id)
-      if (!entry || entry.ptc !== ptc || entry.result !== undefined || data.isError === true || data.ok === false || data.error !== undefined || data.message?.isError === true) throw incomplete()
+      if (!entry || entry.ptc !== ptc || entry.result !== undefined) throw incomplete()
       if (ptc && data.parentCallId !== undefined && data.parentCallId !== entry.parentId) throw incomplete()
+      const failed = data.isError === true || data.ok === false || data.error !== undefined || data.message?.isError === true
+      if (failed && !(correction && entry.localRead)) throw incomplete()
       entry.result = event.seq
+      if (failed) {
+        // A completed failed read can diagnose a missing prerequisite inside a
+        // bound correction. Preserve its pairing, but never replay that failure.
+        messages.splice(messages.indexOf(entry.message), 1)
+        continue
+      }
       if (entry.message) {
         const output = textOf(data.message?.content ?? data.content)
         entry.message.tool.output = clean.string(output)
@@ -164,7 +257,7 @@ function messagesOf(events, context, clean) {
   return messages
 }
 
-export async function captureWorkflowTurn(rt, context, { turn, signal } = {}) {
+export async function captureWorkflowTurn(rt, context, { turn, signal, startedAfter, finishedBefore, fromSeq, toSeq } = {}) {
   signal ??= AbortSignal.timeout(30_000)
   const current = await resolveWorkflowContext(rt, context?.sessionId, { signal })
   const check = verified => {
@@ -173,9 +266,12 @@ export async function captureWorkflowTurn(rt, context, { turn, signal } = {}) {
   }
   check(current)
   if (rt.readOnly?.() !== undefined) throw error('read-only', 'Workflow capture is unavailable in a read-only host.')
-  const captured = await readTurn(rt, current.sessionId, turn, signal)
+  if ((fromSeq !== undefined && (!Number.isSafeInteger(fromSeq) || fromSeq < 0))
+    || (toSeq !== undefined && (!Number.isSafeInteger(toSeq) || toSeq <= (fromSeq ?? -1)))) throw error('invalid-turn', 'The recorded correction boundaries are invalid.')
+  const captured = await readTurn(rt, current.sessionId, turn, signal, { startedAfter, finishedBefore, fromSeq, toSeq })
   const clean = sanitizer(rt)
-  const messages = messagesOf(captured.events, current, clean)
+  const selected = fromSeq === undefined ? captured.events : fragmentEvents(captured.events, fromSeq, toSeq)
+  const messages = await messagesOf(selected, current, clean, { correction: fromSeq !== undefined })
   check(await resolveWorkflowContext(rt, current.sessionId, { signal }))
   signal?.throwIfAborted()
   return {
@@ -183,5 +279,6 @@ export async function captureWorkflowTurn(rt, context, { turn, signal } = {}) {
     scopeKey: current.scopeKey, cwd: current.cwd, turn: captured.turn, messages, redacted: clean.redacted,
     startedAt: captured.events[0].time, finishedAt: captured.events.at(-1).time,
     firstSeq: captured.events[0].seq, lastSeq: captured.events.at(-1).seq,
+    ...(fromSeq !== undefined ? { fragment: { fromSeq, ...(toSeq !== undefined ? { toSeq } : {}) } } : {}),
   }
 }

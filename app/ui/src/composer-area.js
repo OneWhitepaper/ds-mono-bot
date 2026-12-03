@@ -4,6 +4,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { agentDraftKey } from './agent-draft.js'
 import { NativeAgentDock, useNativeAgentControls } from './native-agent-controls.js'
 import { CapabilitySessionInstallDock } from '../../../ds-bot/src/client/capability-install-session.js'
+import { AgentWorkDock } from '../../../ds-bot/src/client/agent-work.js'
 import { BtwDock } from '../../../ds-bot/src/client/btw.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import { AppAccessDock, ComputerHandoffDock } from '../../../ds-bot/src/client/computer.js'
@@ -1733,6 +1734,7 @@ export const ComposerArea = memo(function ComposerArea({
 
   return h('div', { ref: composerRootRef, className: 'dsb-composer-root' },
     !isRoom && !viewingSubagent ? h(CapabilitySessionInstallDock, { sessionId: activeSessionId, useRoster: hooks.useRoster }) : null,
+    isClassic && !isRoom && !viewingSubagent ? h(AgentWorkDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, actions }) : null,
     isClassic && !viewingSubagent ? h(AgentGoalDock, { sessionId: activeSessionId, feed, readOnly }) : null,
     !viewingSubagent ? h(MemoMemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions }) : null,
     !viewingSubagent ? h(MemoModelChoiceDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,

@@ -2,13 +2,16 @@ import { draftFromLayers } from '../../shared/workflows/draft.js'
 import { draftView } from '../../shared/workflows/draft-view.js'
 import { applyDecisions, decisionsPrompt, parseDecisions } from '../../shared/workflows/decisions.js'
 import { WORKFLOW_MAX_STEPS } from '../../shared/workflows/format.js'
-import { askTextOf, burgerLayers } from '../../shared/workflows/layers.js'
+import { askTextOf, burgerLayers, groupLayers, isBrowserObservation, layersOf } from '../../shared/workflows/layers.js'
+import { bareToolName, metaToolName } from '../../shared/meta-tools.js'
 import { stableCacheKey } from '../cache-key.js'
 import { hasWorkflowSecret, isRecord, parseWorkflow, portableWorkflowShell, relativeWorkflowPath, safeWorkflowText, workflowData } from './data.js'
 import { captureDelegation, connectorId, HARNESS_ACTIONS, HARNESS_APP } from './replay.js'
 import { workflowError } from './store.js'
+import { computerName } from './computer-target.js'
 
 const EXACT_LAYERS = new Set(['write', 'bash', 'browser_open'])
+const INTERNAL_TOOLS = new Set(['list_bots', 'list_bot_models', 'list_capabilities', 'list_agents', 'list_subagent_models', 'ask_user', 'show_view', 'run_workflow'])
 const READ_ACTIONS = new Set(['read', 'glob', 'grep', 'web_search', 'web_fetch'])
 const ACTION_WORDS = { read: 'read a file', glob: 'find files', grep: 'search file content', edit: 'edit a file', web_search: 'search the web', web_fetch: 'read a web page' }
 
@@ -27,6 +30,10 @@ function manual(message, name) {
 function customLayer(rt, context, message) {
   const tool = message.tool
   const name = tool.nativeName ?? tool.name
+  if (computerName(name)) {
+    const recorded = rt.workflowComputerRecording?.(context, message)
+    return { id: message.id, messageId: message.id, kind: 'ai', tool: 'computer', words: recorded?.words ?? 'Use the computer', where: 'yourComputer', status: 'done', replay: 'ai', read: false, ...(recorded?.computer ? { computer: recorded.computer } : { manualReason: recorded?.reason ?? 'The complete computer recording is unavailable. Perform this step yourself after checking the screen.' }) }
+  }
   const args = capturedArgs(rt, tool)
   if (!args) return manual(message, name)
   const output = typeof tool.output === 'string' && !hasWorkflowSecret(rt, tool.output) ? tool.output.slice(0, 12_000) : undefined
@@ -55,6 +62,8 @@ function customLayer(rt, context, message) {
     }
     return { ...base, kind: 'app', app: HARNESS_APP, words: ACTION_WORDS[name], where: 'bot', read: READ_ACTIONS.has(name), args }
   }
+  const browser = layersOf(message).find(layer => layer.where === 'browser')
+  if (browser?.kind === 'ai') return { ...browser, args, ...(output === undefined ? { output: undefined } : { output }) }
   const app = connectorId(rt, name, context)
   if (app) {
     const operation = name.slice(`mcp__${app}__`.length)
@@ -63,8 +72,12 @@ function customLayer(rt, context, message) {
   return manual(message, name)
 }
 
-function draftCapture(rt, context, captured) {
-  const sourceMessages = captured.messages.filter(message => message.tool || (typeof message.text === 'string' && !hasWorkflowSecret(rt, message.text)))
+function draftCapture(rt, context, captured, options = {}) {
+  const sourceMessages = captured.messages.filter(message => {
+    if (!message.tool) return typeof message.text === 'string' && !hasWorkflowSecret(rt, message.text)
+    const name = message.tool.nativeName ?? message.tool.name
+    return !INTERNAL_TOOLS.has(bareToolName(name)) && !metaToolName(name)
+  })
   const prompts = sourceMessages.filter(message => message.role === 'user' && message.kind === 'text')
   const user = prompts[0] ? { ...prompts[0], text: prompts.map(message => message.text).join('\n').slice(0, 32_000) } : undefined
   const messages = [...(user ? [user] : []), ...sourceMessages.filter(message => message.role !== 'user' || message.kind !== 'text')]
@@ -79,25 +92,31 @@ function draftCapture(rt, context, captured) {
   const nativeLayers = burgerLayers(allowed).filter(layer => layer.status === 'done')
   const indexed = new Map(nativeLayers.map(layer => [layer.messageId, layer]))
   let hasRead = false
-  const layers = messages.filter(message => message.tool).map(message => {
+  const ungrouped = messages.filter(message => message.tool).flatMap(message => {
+    if (isBrowserObservation(message) || (computerName(message.tool?.nativeName ?? message.tool?.name) && rt.workflowComputerRecording?.(context, message)?.read)) { hasRead = true; return [] }
     const single = () => allowed.includes(message) ? burgerLayers(user ? [user, message] : [message]).find(layer => layer.status === 'done') : undefined
-    const layer = indexed.get(message.id) ?? single() ?? customLayer(rt, context, message)
+    const native = indexed.get(message.id)
+    // A recognized action absent from the full run was merged into a later rewrite.
+    if (!native && single()) return []
+    const layer = native ?? customLayer(rt, context, message)
     const final = hasRead ? { ...layer, afterRead: true } : layer
     hasRead ||= layer.read
-    return final
+    return [final]
   })
+  const layers = groupLayers(ungrouped, messages)
   if (layers.length > WORKFLOW_MAX_STEPS) throw workflowError('invalid', `This turn has more than ${WORKFLOW_MAX_STEPS} workflow actions. Capture a shorter turn.`)
   if (layers.length === 0) throw workflowError('invalid', 'There are no completed tool actions to save in this turn.')
   const ask = askTextOf(messages) ?? ''
-  const summary = safeWorkflowText(rt, (ask || layers.map(layer => layer.words).join(', ')).replace(/\s+/g, ' ').trim(), 150) || 'New workflow'
+  const summary = safeWorkflowText(rt, (options.summary || ask || layers.map(layer => layer.words).join(', ')).replace(/\s+/g, ' ').trim(), 150) || 'New workflow'
   const workflow = parseWorkflow(rt, draftFromLayers(layers, ask, summary, {
+    existingArgs: options.existingArgs,
     teammate: id => rt.botOf?.(id) ?? rt.findBot?.(id),
   }))
   return { workflow, draft: draftView(workflow, layers, messages), layers, messages }
 }
 
-export function draftCapturedWorkflow(rt, context, captured) {
-  const { workflow, draft } = draftCapture(rt, context, captured)
+export function draftCapturedWorkflow(rt, context, captured, options = {}) {
+  const { workflow, draft } = draftCapture(rt, context, captured, options)
   return { workflow, draft }
 }
 

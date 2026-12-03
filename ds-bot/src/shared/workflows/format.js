@@ -36,6 +36,70 @@ const common = {
 };
 const caseName = z.string().trim().min(1).max(40).regex(/^[\p{L}\p{N}][\p{L}\p{N} '&-]*$/u);
 const caseRule = condition.extend({ case: caseName });
+const COMPUTER_PLACES = ["yourComputer", "localVm", "cloud"];
+const COMPUTER_ACTION_TOOLS = ["click", "double_click", "right_click", "type_text", "set_value", "press_key", "hotkey", "scroll", "drag", "invoke_menu", "launch_app", "bring_to_front"];
+const COMPUTER_MAX_ACTIONS = 24;
+const coordinate = z.number().finite().min(0).max(32767);
+const point = z.object({ x: coordinate, y: coordinate }).strict();
+const extent = z.number().int().min(1).max(32767);
+const computerActionSchema = z.object({
+  tool: z.enum(COMPUTER_ACTION_TOOLS),
+  app: z.object({ bundleId: z.string().min(1).max(255).optional(), name: z.string().min(1).max(255).optional(), executablePath: z.string().min(1).max(1000).optional() }).strict().optional(),
+  window: z.object({ title: z.string().max(500), width: extent.optional(), height: extent.optional() }).strict().optional(),
+  element: z.object({ role: z.string().min(1).max(100), label: z.string().min(1).max(500), path: z.array(z.string().max(600)).max(40) }).strict().optional(),
+  point: point.optional(),
+  to: point.optional(),
+  screen: z.object({ width: extent, height: extent, scale: z.number().finite().positive().optional() }).strict().optional(),
+  text: z.union([z.string().max(4e3), ref]).optional(),
+  key: z.string().min(1).max(100).optional(),
+  keys: z.array(z.string().min(1).max(40)).min(1).max(8).optional(),
+  modifiers: z.array(z.string().min(1).max(40)).max(6).optional(),
+  button: z.enum(["left", "right", "middle"]).optional(),
+  count: z.number().int().min(1).max(3).optional(),
+  direction: z.enum(["up", "down", "left", "right"]).optional(),
+  amount: z.number().int().min(1).max(50).optional(),
+  by: z.enum(["line", "page"]).optional(),
+  menuPath: z.array(z.string().min(1).max(200)).min(1).max(8).optional(),
+  operation: z.enum(["invoke", "click"]).optional(), foreground: z.literal(true).optional(), relative: z.literal(true).optional(),
+  useSystemInput: z.boolean().optional()
+}).strict().superRefine((action, issue) => {
+  const problem = systemInputActionProblem(action);
+  if (problem) issue.addIssue({ code: "custom", message: problem, path: ["useSystemInput"] });
+});
+const NEEDS_TEXT = /* @__PURE__ */ new Set(["type_text", "set_value"]);
+const POINTER = /* @__PURE__ */ new Set(["click", "double_click", "right_click", "scroll", "drag"]);
+function systemInputActionProblem(action) {
+  if (action.useSystemInput === void 0) return null;
+  if (typeof action.useSystemInput !== "boolean") return "useSystemInput must be a boolean";
+  if (action.tool === "click" && (action.operation === void 0 || action.operation === "click")) return null;
+  if (action.tool === "press_key" && action.operation === void 0) return null;
+  return "useSystemInput is supported only for native click and press_key";
+}
+function computerActionProblem(action, on, provider) {
+  const inputProblem = systemInputActionProblem(action);
+  if (inputProblem) return inputProblem;
+  if (action.useSystemInput !== void 0 && (provider !== "cua" || on !== "yourComputer")) return "useSystemInput requires CUA on your computer";
+  if (NEEDS_TEXT.has(action.tool) && action.text === void 0) return `${action.tool} needs text`;
+  if (action.tool === "press_key" && !action.key) return "press_key needs a key";
+  if (action.tool === "hotkey" && !action.keys) return "hotkey needs keys";
+  if (action.tool === "drag" && (!action.point || !action.to)) return "drag needs a start and an end";
+  if (action.tool === "scroll" && !action.direction) return "scroll needs a direction";
+  if (on === "cloud") {
+    if (action.app || action.window || action.element || action.menuPath) return "a cloud computer action has only a point on the screen";
+    if (["set_value", "invoke_menu", "launch_app", "bring_to_front", "hotkey"].includes(action.tool)) return `the cloud computer has no ${action.tool}`;
+    if (POINTER.has(action.tool) && (!action.point || !action.screen)) return `${action.tool} needs a point and the screen's size`;
+    return null;
+  }
+  if (!action.app?.bundleId && !action.app?.executablePath) return "the action does not name its app";
+  if ((NEEDS_TEXT.has(action.tool) || ["press_key", "hotkey"].includes(action.tool)) && !action.element) return `${action.tool} needs a verified text field`;
+  if (action.tool === "invoke_menu" && (!action.menuPath || !action.window)) return "invoke_menu needs its window and menu path";
+  if (action.element && !action.window) return "an element needs its window";
+  if (action.point && !(action.window?.width && action.window.height)) return "a point needs its window's size";
+  if (POINTER.has(action.tool) && !action.element && !action.point) return `${action.tool} needs an element or a point`;
+  if (["press_key", "hotkey"].includes(action.tool) && !action.element && !action.window) return "a key needs its window";
+  return null;
+}
+
 const workflowStepSchema = z.discriminatedUnion("kind", [
   z.object({ ...common, kind: z.literal("shell"), run: z.string().min(1).max(2e4), cwd: z.string().max(1e3).optional(), stdin: ref.optional() }).strict(),
   z.object({ ...common, kind: z.literal("app"), app: z.string().min(1).max(64), tool: z.string().min(1).max(200), args: z.record(z.string(), z.unknown()), account: z.string().max(200).optional() }).strict(),
@@ -61,6 +125,10 @@ const workflowStepSchema = z.discriminatedUnion("kind", [
     consult: z.boolean().optional(),
     review: z.object({ rounds: z.number().int().min(1).max(DELEGATE_MAX_ROUNDS), example: z.string().max(2e3).optional() }).strict().optional()
   }).strict(),
+  z.object({ ...common, kind: z.literal("computer"), on: z.enum(COMPUTER_PLACES), provider: z.enum(["cua", "cua-driver"]), computerId: z.string().regex(/^[a-f0-9]{64}$/), actions: z.array(computerActionSchema).min(1).max(COMPUTER_MAX_ACTIONS) }).strict().superRefine((step, issue) => {
+    if (step.provider === "cua" && step.on === "yourComputer") return;
+    for (const [index, action] of step.actions.entries()) if (action.useSystemInput !== void 0) issue.addIssue({ code: "custom", message: "useSystemInput requires CUA on your computer", path: ["actions", index, "useSystemInput"] });
+  }),
   z.object({
     ...common,
     kind: z.literal("decide"),
@@ -81,6 +149,10 @@ const workflowSchema = z.object({
   for (const step of workflow.steps) {
     if (seen.has(step.id)) issue.addIssue({ code: "custom", message: `step id ${step.id} is used twice` });
     if (step.kind === "decide" && !step.rules?.length && !step.prompt) issue.addIssue({ code: "custom", message: `decide step ${step.id} needs rules or a prompt` });
+    if (step.kind === "computer") for (const action of step.actions) {
+      const problem = computerActionProblem(action, step.on, step.provider);
+      if (problem) issue.addIssue({ code: "custom", message: `computer step ${step.id}: ${problem}` });
+    }
     const fork = caseOf(step);
     if (fork) {
       const decide = seen.get(fork.decide);
@@ -104,6 +176,9 @@ function textLine(value) {
   return typeof value === "string" ? value : value.map((part) => typeof part === "string" ? part : "$arg" in part ? `{${part.$arg}}` : `{${part.$step}}`).join("");
 }
 export {
+  COMPUTER_MAX_ACTIONS,
+  computerActionProblem,
+  computerActionSchema,
   DELEGATE_MAX_ROUNDS,
   SUMMARY_MAX,
   WORKFLOW_MAX_BYTES,

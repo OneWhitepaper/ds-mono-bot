@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { applyChoices } from '../../shared/workflows/draft-view.js'
 import { runRows } from '../../shared/workflows/run-view.js'
+import { workflowsEnabled } from '../../shared/workflows/feature.js'
 import { previewCapturedWorkflow } from './capture.js'
 import { resolveWorkflowContext } from './context.js'
 import { applyEdit, editSchema } from './core/edit.js'
@@ -10,8 +11,12 @@ import { isRecord, parseWorkflow, safeWorkflowText, workflowData } from './data.
 import { createWorkflowExecutors, supportedStep, TOOL_OUTPUT_BYTES } from './replay.js'
 import { createWorkflowStore, workflowError } from './store.js'
 import { captureWorkflowTurn } from './transcript.js'
+import { createWorkflowLifecycle } from './lifecycle.js'
+import { installWorkflowChatTools, workflowRunText } from './chat-tools.js'
+import { installWorkflowComputerCapture } from './computer-record.js'
+import { SOURCE_KIND } from '../constants.js'
 
-export const WORKFLOW_READS = ['workflow-list', 'workflow-read', 'workflow-run-status']
+export const WORKFLOW_READS = ['workflow-list', 'workflow-read', 'workflow-run-status', 'workflow-runs']
 const MARKER = 'momo-saved-workflow'
 const DRAFT_TTL = 20 * 60_000
 const DRAFT_LIMIT = 48
@@ -20,7 +25,9 @@ const DELEGATION_RESULT_BYTES = 256 * 1024
 // The runner clips handed input to 8,000 characters; eight task checks and JSON escaping add to its byte size.
 const INPUT_ENVELOPE_BYTES = 128 * 1024
 const TERMINAL = new Set(['done', 'cancelled'])
-const WRITES = new Set(['preview', 'save', 'rename', 'edit', 'delete', 'restore', 'run', 'resume', 'cancel'])
+const LIFECYCLE_ACTIONS = new Set(['fix-preview', 'keep-fix', 'path-preview', 'add-path', 'undo'])
+const WRITES = new Set(['preview', 'save', 'rename', 'edit', 'delete', 'restore', 'run', 'resume', 'cancel', ...LIFECYCLE_ACTIONS])
+const CONTINUATION_TTL = 24 * 60 * 60_000
 const recordDigest = workflow => createHash('sha256').update(JSON.stringify(workflow)).digest('hex')
 const notFound = () => workflowError('not-found', 'That workflow is not available here.')
 const changed = () => workflowError('conflict', 'The workflow changed. Refresh it and try again.')
@@ -60,6 +67,37 @@ export function createWorkflowService(rt, options = {}) {
   const bySession = new Map()
   const queued = new Map()
   let disposed = false
+  const MODEL = Symbol('verified workflow Agent')
+  const listeners = new Set()
+  const changes = []
+  const changedLibrary = () => {
+    const failed = () => { try { rt.warn?.('ds-bot: a workflow library change listener failed') } catch {} }
+    for (const listener of listeners) {
+      try { Promise.resolve(listener()).catch(failed) } catch { failed() }
+    }
+  }
+
+  function rememberChange(previous, next, context) {
+    const token = lifecycle.rememberChange(previous, next, context)
+    return typeof token === 'string' ? { token, expiresAt: now() + CONTINUATION_TTL } : token
+  }
+
+  function recordChange(next, context, token) {
+    const undo = { token, expiresAt: now() + CONTINUATION_TTL }
+    changes.unshift({ id: next.id, title: next.title, revision: next.revision, undo, at: now(), turn: turnOf(context), sessionId: context.sessionId, ownerKey: context.ownerKey, scopeKey: context.scopeKey })
+    changes.splice(24)
+  }
+
+  function turnOf(context) {
+    const session = context.agent?.session ?? rt.ctx?.sessions?.get?.(context.sessionId)
+    // Read-only UI contexts can observe a persisted Session without a live Agent.
+    const turn = rt.live?.get(context.sessionId)?.turn ?? (session ? rt.ctx?.get?.('agents')?.turnBoundaryOf?.(session)?.lastTurn : undefined)
+    return Number.isInteger(turn) ? turn : undefined
+  }
+
+  function assertEnabled() {
+    if (!workflowsEnabled(rt.state?.prefs)) throw workflowError('refused', 'Workflows are turned off. Enable them in General settings.')
+  }
 
   function assertWrite() {
     const error = rt.readOnly?.()
@@ -97,6 +135,7 @@ export function createWorkflowService(rt, options = {}) {
   }
 
   function availability(item, context) {
+    if (!workflowsEnabled(rt.state?.prefs)) return 'Workflows are turned off. Enable them in General settings.'
     if (!context) return 'Select an active conversation to run this workflow.'
     if (!context.captureSupported) return 'This local Agent cannot run saved Harness actions.'
     if (context.busy) return 'Wait for the current turn to finish before running the workflow.'
@@ -108,7 +147,7 @@ export function createWorkflowService(rt, options = {}) {
   function itemView(item, context) {
     const runnableReason = availability(item, context)
     const editable = !disposed && rt.readOnly?.() === undefined && Boolean(context?.ownerKey === item.source.ownerKey)
-    return { id: item.id, title: item.title, revision: item.revision, workflow: item.workflow, source: sourceView(item.source), status: item.status, shared: item.shared && !item.source.private && !(item.source.botId && rt.botOf?.(item.source.botId)?.private), createdAt: item.createdAt, updatedAt: item.updatedAt, runnable: runnableReason === undefined && rt.readOnly?.() === undefined, runnableReason, editable }
+    return { id: item.id, title: item.title, revision: item.revision, sha256: recordDigest(item.workflow), workflow: item.workflow, source: sourceView(item.source), status: item.status, shared: item.shared && !item.source.private && !(item.source.botId && rt.botOf?.(item.source.botId)?.private), createdAt: item.createdAt, updatedAt: item.updatedAt, runnable: runnableReason === undefined && rt.readOnly?.() === undefined, runnableReason, editable }
   }
 
   function recover(record) {
@@ -134,20 +173,22 @@ export function createWorkflowService(rt, options = {}) {
       return [step.id, { ...result, state }]
     }))
     const steps = runRows(run.workflow, observed)
+    const { resumeToken: _upstreamToken, ...input } = run.requiresInput ?? {}
     const requiresInput = run.requiresInput?.type === 'teammates'
-      ? { ...run.requiresInput, prompt: 'The teammates have the work. Check here for their replies before continuing.' }
-      : run.requiresInput
-    return { id: run.id, workflowId: run.workflowId, revision: run.revision, title: run.title, sessionId: run.sessionId, status: run.status, steps, startedAt: run.startedAt, updatedAt: run.updatedAt, ...(run.error ? { error: run.error } : {}), ...(requiresInput ? { requiresInput } : {}), ...(run.output !== undefined ? { output: run.output } : {}) }
+      ? { ...input, prompt: 'The teammates have the work. Their replies continue this workflow in the same conversation.' }
+      : run.requiresInput ? input : undefined
+    return { id: run.id, workflowId: run.workflowId, revision: run.revision, title: run.title, sessionId: run.sessionId, turn: run.turn, origin: run.origin, sha256: run.sha256, learning: lifecycle.learningView(run), defaults: run.defaults, status: run.status, steps, startedAt: run.startedAt, updatedAt: run.updatedAt, ...(run.error ? { error: run.error } : {}), ...(requiresInput ? { requiresInput } : {}), ...(run.output !== undefined ? { output: run.output } : {}) }
   }
 
   async function runRecord(entry, runSignal) {
     const { record, controller } = entry
-    const signal = AbortSignal.any([runSignal, controller.signal])
+    const signal = AbortSignal.any([runSignal ?? new AbortController().signal, controller.signal])
     const state = toState(record)
     const pending = new Set()
     const persist = () => {
       assertWrite()
       record.updatedAt = now()
+      lifecycle.noteRun(record)
       return store.write('runs', record)
     }
     const saveCheckpoint = next => {
@@ -158,14 +199,18 @@ export function createWorkflowService(rt, options = {}) {
     }
     const resolveTarget = async stepSignal => {
       signal.throwIfAborted()
+      assertEnabled()
       const context = await getContext(record.sessionId, stepSignal ?? signal, true)
+      assertEnabled()
       if (context.agent !== entry.agent || context.scopeKey !== record.scopeKey || !context.captureSupported) throw workflowError('refused', 'The target session or its workspace changed.')
+      record.turn = turnOf(context) ?? record.turn
       const item = store.read('items', record.workflowId)
       if (!canRead(item, context) || item.status !== 'active') throw notFound()
       return context
     }
     const beforeDispatch = () => {
       signal.throwIfAborted()
+      assertEnabled()
       if (!record.activeStep) throw workflowError('refused', 'This action has no workflow checkpoint.')
       record.inFlight = record.activeStep
       persist()
@@ -174,12 +219,18 @@ export function createWorkflowService(rt, options = {}) {
       if (!record.receipts?.some(item => item.requestId === receipt.requestId)) record.receipts = [...(record.receipts ?? []), receipt]
       persist()
     }
+    const noteComputerAction = ({ stepId, done, total }) => {
+      if (stepId !== record.activeStep || !Number.isSafeInteger(done) || !Number.isSafeInteger(total) || done < 0 || done > total) throw workflowError('refused', 'The computer action checkpoint is invalid.')
+      const previous = record.state.results[stepId]
+      record.state.results[stepId] = { ...previous, state: 'handed', detail: { ...previous?.detail, actionsDone: done, actionsTotal: total } }
+      persist()
+    }
     const track = promise => {
       pending.add(promise)
       void promise.then(() => pending.delete(promise), () => pending.delete(promise))
       return promise
     }
-    const exec = (options.executors ?? createWorkflowExecutors)(rt, { runId: record.id, resolveTarget, beforeDispatch, noteReceipt, track, stepId: () => record.activeStep })
+    const exec = (options.executors ?? createWorkflowExecutors)(rt, { runId: record.id, resolveTarget, beforeDispatch, noteReceipt, noteComputerAction, track, stepId: () => record.activeStep })
     const deps = { exec, signal, now, save: saveCheckpoint, events: {
       started: (_id, _name, step) => { record.activeStep = step.id; persist() },
       ended: (_id, _name, step, result) => {
@@ -274,17 +325,22 @@ export function createWorkflowService(rt, options = {}) {
     if (!disposed && rt.readOnly?.() === undefined) store.write('runs', record)
   }
 
-  function launch(record, context, { response = '', action = '', create = false } = {}) {
+  function launch(record, context, { response = '', action = '', create = false, inline = false, signal } = {}) {
+    if (inline) return launchInline(record, context, { response, action, create, signal })
+    assertEnabled()
     assertWrite()
+    parseWorkflow(rt, record.workflow)
     if (context.busy || bySession.has(context.sessionId)) throw workflowError('conflict', 'Wait for the current conversation action to finish.')
     if (!context.agent?.followup || !context.agent?.whenIdle) throw workflowError('refused', 'The session does not support workflow execution.')
     const marker = createUserMessage({ content: [{ type: 'text', text: 'Run a saved MoMo workflow.' }], source: { kind: MARKER } })
     const prior = { status: create ? undefined : record.status, requiresInput: record.requiresInput, error: record.error }
     const entry = { record, agent: context.agent, response, action, prior, controller: new AbortController(), markerId: marker.id }
+    if (!create) lifecycle.beginContinuation(record, context)
     record.status = 'running'
     record.requiresInput = undefined
     record.error = undefined
     record.updatedAt = now()
+    lifecycle.noteRun(record)
     store.write('runs', record, { create })
     queued.set(marker.id, entry)
     active.set(record.id, entry)
@@ -296,21 +352,118 @@ export function createWorkflowService(rt, options = {}) {
     return runView(record)
   }
 
+  async function launchInline(record, context, { response = '', action = '', create = false, signal } = {}) {
+    assertEnabled()
+    assertWrite()
+    parseWorkflow(rt, record.workflow)
+    if (bySession.has(context.sessionId)) throw workflowError('conflict', 'Wait for the current conversation action to finish.')
+    const entry = { record, agent: context.agent, response, action, controller: new AbortController() }
+    if (!create) lifecycle.beginContinuation(record, context)
+    record.status = 'running'
+    record.requiresInput = undefined
+    record.error = undefined
+    record.continuation = undefined
+    record.updatedAt = now()
+    record.turn = turnOf(context) ?? record.turn
+    lifecycle.noteRun(record)
+    store.write('runs', record, { create })
+    active.set(record.id, entry)
+    bySession.set(context.sessionId, entry)
+    try { await runRecord(entry, signal) } finally { cleanup(entry) }
+    return modelEnvelope(record)
+  }
+
+  function modelEnvelope(record) {
+    const view = runView(record)
+    if (!['waiting', 'needs_verification'].includes(record.status)) return view
+    const token = randomUUID()
+    record.continuation = { hash: recordDigest(token), expiresAt: now() + CONTINUATION_TTL }
+    store.write('runs', record)
+    return { ...view, resumeToken: token, ...(view.requiresInput ? { requiresInput: { ...view.requiresInput, resumeToken: token } } : {}) }
+  }
+
+  function selectItem(context, args) {
+    if (typeof args.id === 'string') {
+      const item = store.read('items', args.id)
+      if (!canRead(item, context)) throw notFound()
+      return item
+    }
+    const name = typeof args.name === 'string' ? args.name.trim() : ''
+    const matches = store.list('items').filter(item => canRead(item, context) && item.status === 'active' && (item.title === name || item.id === name))
+    if (matches.length !== 1) throw workflowError('refused', matches.length ? 'More than one workflow has that name. Read the selected workflow by id.' : 'That workflow is not available here.')
+    return matches[0]
+  }
+
+  async function modelAction(action, args = {}, exec = {}) {
+    if (!isRecord(args)) throw workflowError('invalid', 'Invalid workflow tool arguments.')
+    await rt.load?.()
+    assertEnabled()
+    const sessionId = exec.agent?.session?.id
+    const signal = exec.signal
+    signal?.throwIfAborted()
+    const context = await getContext(sessionId, signal, !['list', 'read'].includes(action))
+    if (!context.agent || context.agent !== exec.agent) throw workflowError('refused', 'This workflow call is not from the current Agent.')
+    if (!context.captureSupported) throw workflowError('refused', 'This local Agent cannot run saved Harness actions.')
+    const meta = { [MODEL]: { agent: exec.agent, scopeKey: context.scopeKey } }
+    const body = { ...args, sessionId }
+    if (action === 'resume') {
+      const token = typeof args.resume === 'string' ? args.resume : ''
+      const run = token && store.list('runs').find(run => run.sessionId === sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey && run.continuation?.expiresAt > now() && run.continuation.hash === recordDigest(token))
+      if (!run) throw workflowError('refused', 'This continuation expired or is not available in this conversation.')
+      return endpoint('resume', { ...body, runId: run.id }, signal, meta)
+    }
+    if (action === 'undo') return endpoint('undo', { sessionId, undo: args.undo ?? args.token }, signal, meta)
+    if (action === 'list') return endpoint('list', body, signal, meta)
+    if (!['read', 'run', 'edit'].includes(action)) throw notFound()
+    const item = selectItem(context, args)
+    return endpoint(action, { ...body, id: item.id }, signal, meta)
+  }
+
+  function continuationMessage(view) {
+    return createUserMessage({ content: [{ type: 'text', text: workflowRunText(view) }], source: { kind: 'momo-workflow-continuation' } })
+  }
+
+  // Receipt metadata is generated by MoMo delivery. Ordinary text cannot select a run to resume.
+  async function teammateContinuations(agent, messages, signal) {
+    const replies = new Set(messages.filter(message => message.source?.kind === SOURCE_KIND && message.source.role === 'reply').map(message => message.source.replyTo).filter(Boolean))
+    if (!replies.size || bySession.has(agent?.session?.id)) return []
+    let context
+    try { context = await getContext(agent?.session?.id, signal, true) } catch { return [] }
+    if (context.agent !== agent) return []
+    const runs = store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey && run.status === 'waiting' && run.state.waiting?.type === 'teammates' && run.state.delegation?.requests?.some(request => replies.has(request.requestId)))
+    const handbacks = []
+    for (const run of runs) {
+      try {
+        const view = await launchInline(run, context, { response: 'back', signal })
+        handbacks.push(continuationMessage(view))
+      } catch { /* the saved manual continuation remains available when a target changes */ }
+    }
+    return handbacks
+  }
+
   // DSH audits approvals inside a real turn. Consume only our issued inbox message, before any model step.
   async function preStep({ agent, messages = [], signal }, next) {
     const markers = messages.filter(message => message.source?.kind === MARKER)
-    if (markers.length === 0) return next()
+    if (markers.length === 0) {
+      const handbacks = await teammateContinuations(agent, messages, signal)
+      const decision = await next()
+      return handbacks.length && decision.kind === 'enter' ? { ...decision, messages: [...decision.messages, ...handbacks] } : decision
+    }
     const present = messages.filter(message => message.source?.kind !== MARKER)
+    const handbacks = []
     for (const marker of markers) {
       const entry = queued.get(marker.id)
       if (!entry || entry.agent !== agent) continue
       if (present.length) { queueFailure(entry); continue }
       queued.delete(marker.id)
-      try { await runRecord(entry, signal) } finally { cleanup(entry) }
+      try {
+        await runRecord(entry, signal)
+        if (['waiting', 'needs_verification'].includes(entry.record.status)) handbacks.push(continuationMessage(modelEnvelope(entry.record)))
+      } finally { cleanup(entry) }
     }
-    if (present.length === 0) return { kind: 'enter', messages: [] }
+    if (present.length === 0 && handbacks.length === 0) return { kind: 'enter', messages: [] }
     const decision = await next()
-    return decision.kind === 'enter' ? { ...decision, messages: decision.messages.filter(message => message.source?.kind !== MARKER) } : decision
+    return decision.kind === 'enter' ? { ...decision, messages: [...decision.messages.filter(message => message.source?.kind !== MARKER), ...handbacks] } : decision
   }
 
   function readRun(context, id) {
@@ -321,12 +474,26 @@ export function createWorkflowService(rt, options = {}) {
   }
 
   async function endpoint(action, body, signal, meta = {}) {
-    if (meta.remote || meta.localUI !== true) throw workflowError('refused', 'Workflows are available from locally authenticated pages only.')
+    if (meta.remote || (meta.localUI !== true && !meta[MODEL])) throw workflowError('refused', 'Workflows are available from locally authenticated pages only.')
     if (!WRITES.has(action) && !WORKFLOW_READS.includes(`workflow-${action}`)) throw notFound()
     if (!isRecord(body)) throw workflowError('invalid', 'Invalid workflow request.')
     if (WRITES.has(action)) assertWrite()
     await rt.load?.()
     signal?.throwIfAborted()
+    if (WRITES.has(action) && action !== 'cancel') assertEnabled()
+    if (meta[MODEL]) {
+      const actor = await getContext(body.sessionId, signal, WRITES.has(action))
+      if (actor.agent !== meta[MODEL].agent || actor.scopeKey !== meta[MODEL].scopeKey) throw workflowError('refused', 'This workflow call is not from the current Agent.')
+    }
+    if (LIFECYCLE_ACTIONS.has(action)) {
+      const result = await lifecycle.endpoint(action, body, signal, meta)
+      if (['keep-fix', 'add-path', 'undo'].includes(action)) changedLibrary()
+      return result
+    }
+    if (action === 'runs') {
+      const context = await getContext(body.sessionId, signal)
+      return { runs: store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey).slice(0, 24).map(runView), changes: changes.filter(change => change.sessionId === context.sessionId && change.ownerKey === context.ownerKey && change.scopeKey === context.scopeKey).map(({ sessionId: _session, ownerKey: _owner, scopeKey: _scope, ...view }) => view), context: publicContext(context) }
+    }
     if (action === 'preview') {
       const context = await getContext(body.sessionId, signal)
       let captured
@@ -336,9 +503,11 @@ export function createWorkflowService(rt, options = {}) {
         throw error
       }
       assertWrite()
+      assertEnabled()
       const view = await previewCapturedWorkflow(rt, context, captured, { signal })
       if ((await getContext(body.sessionId, signal)).scopeKey !== context.scopeKey) throw workflowError('refused', 'The source session changed. Preview the turn again.')
       assertWrite()
+      assertEnabled()
       const created = now()
       for (const [id, draft] of drafts) if (created - draft.at > DRAFT_TTL || drafts.size >= DRAFT_LIMIT) drafts.delete(id)
       const draftId = randomUUID()
@@ -349,6 +518,7 @@ export function createWorkflowService(rt, options = {}) {
     if (action === 'save') {
       const context = await getContext(body.sessionId, signal)
       assertWrite()
+      assertEnabled()
       const draft = drafts.get(body.draftId)
       if (!draft || now() - draft.at > DRAFT_TTL || draft.source.sessionId !== context.sessionId || draft.source.scopeKey !== context.scopeKey) throw workflowError('refused', 'This preview expired or its source changed. Preview the turn again.')
       const selected = body.choices ? applyChoices(draft.workflow, workflowData(rt, body.choices)) : draft.workflow
@@ -359,7 +529,9 @@ export function createWorkflowService(rt, options = {}) {
       const item = { version: 1, id: randomUUID(), revision: 1, title: safeTitle(rt, body.title ?? workflow.summary.slice(0, 120)), workflow, source: draft.source, status: 'active', shared: body.shared === true, createdAt: at, updatedAt: at }
       store.write('items', item, { create: true })
       drafts.delete(body.draftId)
-      return itemView(item, context)
+      const undo = rememberChange(null, item, context)
+      changedLibrary()
+      return { ...itemView(item, context), undo }
     }
     if (['run-status', 'resume', 'cancel'].includes(action)) {
       const context = await getContext(body.sessionId, signal, action === 'resume')
@@ -383,10 +555,13 @@ export function createWorkflowService(rt, options = {}) {
       if (review && (body.verified !== true || !['retry', 'skip'].includes(body.action))) throw workflowError('refused', 'Verify the previous action before choosing whether to continue or retry.')
       const response = workflowData(rt, body.response ?? '', { maxBytes: TOOL_OUTPUT_BYTES })
       if (typeof response !== 'string' || (!review && !response.trim())) throw workflowError('invalid', 'Enter a response to continue.')
-      return launch(run, context, { response, action: review ? body.action : '' })
+      if (meta[MODEL] && (typeof body.resume !== 'string' || run.continuation?.expiresAt <= now()
+        || run.continuation?.hash !== recordDigest(body.resume))) throw workflowError('refused', 'This continuation expired or is not available in this conversation.')
+      return launch(run, context, { response, action: review ? body.action : '', inline: Boolean(meta[MODEL]), signal })
     }
     const requireContext = !['list', 'read'].includes(action)
-    const context = await getContext(body.sessionId, signal, action === 'run', requireContext)
+    const resolved = await getContext(body.sessionId, signal, action === 'run', requireContext)
+    const context = meta[MODEL] && resolved ? { ...resolved, busy: false } : resolved
     if (action === 'list') return { items: store.list('items').filter(item => canRead(item, context)).map(item => itemView(item, context)), context: publicContext(context) }
     const item = store.read('items', body.id)
     if (!canRead(item, context)) throw notFound()
@@ -395,7 +570,8 @@ export function createWorkflowService(rt, options = {}) {
       return { ...itemView(item, context), history }
     }
     assertWrite()
-    if ((body.revision ?? body.expectedRevision) !== item.revision) throw changed()
+    assertEnabled()
+    if ((body.revision ?? body.expectedRevision) !== item.revision || (meta[MODEL] && action === 'edit' && body.sha256 !== recordDigest(item.workflow))) throw changed()
     if (action === 'run') {
       const reason = availability(item, context)
       if (reason) throw workflowError('refused', reason)
@@ -410,8 +586,8 @@ export function createWorkflowService(rt, options = {}) {
       const args = runArgs(item.workflow, provided)
       if (Object.keys(item.workflow.args).some(key => !Object.hasOwn(args, key))) throw workflowError('invalid', 'Fill in the required workflow inputs.')
       const at = now()
-      const run = { version: 1, id: randomUUID(), workflowId: item.id, revision: item.revision, title: item.title, workflow: item.workflow, sha256: recordDigest(item.workflow), sessionId: context.sessionId, ownerKey: context.ownerKey, scopeKey: context.scopeKey, botId: context.botId, status: 'running', startedAt: at, updatedAt: at, state: { args, results: {}, from: 0 } }
-      return launch(run, context, { create: true })
+      const run = { version: 1, id: randomUUID(), workflowId: item.id, revision: item.revision, title: item.title, workflow: item.workflow, sha256: recordDigest(item.workflow), sessionId: context.sessionId, ownerKey: context.ownerKey, scopeKey: context.scopeKey, botId: context.botId, status: 'running', startedAt: at, updatedAt: at, turn: turnOf(context), defaults: Object.entries(item.workflow.args).filter(([name, arg]) => !Object.hasOwn(provided, name) && arg.default !== undefined).map(([name, arg]) => ({ name, value: arg.default })), origin: meta[MODEL] ? 'chat' : 'library', state: { args, results: {}, from: 0 } }
+      return launch(run, context, { create: true, inline: Boolean(meta[MODEL]), signal })
     }
     if (context.ownerKey !== item.source.ownerKey) throw workflowError('refused', 'Open this workflow in its owning Bot or workspace to edit it.')
     const record = { ...item, revision: item.revision + 1, updatedAt: now() }
@@ -432,22 +608,29 @@ export function createWorkflowService(rt, options = {}) {
     if (action === 'delete') record.status = 'deleted'
     if (action === 'restore') record.status = 'active'
     store.write('items', record)
-    return itemView(record, context)
+    const undo = rememberChange(item, record, context)
+    changedLibrary()
+    return { ...itemView(record, context), undo }
   }
 
   function dispose() {
     disposed = true
     drafts.clear()
+    listeners.clear()
+    lifecycle.dispose()
     for (const entry of active.values()) entry.controller.abort()
     queued.clear()
   }
 
-  return { endpoint, preStep, dispose }
+  const lifecycle = createWorkflowLifecycle(rt, { store, now, getContext, capture, assertWrite, assertEnabled, canRead, itemView, onChange: recordChange })
+  return { endpoint, modelAction, preStep, dispose, onChanged: listener => { listeners.add(listener); return () => listeners.delete(listener) } }
 }
 
 export function install(rt) {
   const service = createWorkflowService(rt)
   rt.workflows = service
+  installWorkflowChatTools(rt, service)
+  installWorkflowComputerCapture(rt)
   rt.ctx.effect(() => {
     const off = rt.ctx.on('agent/pre-step', service.preStep, { prepend: true })
     return () => { service.dispose(); off?.() }

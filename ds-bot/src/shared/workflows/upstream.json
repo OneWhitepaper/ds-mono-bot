@@ -13,9 +13,9 @@
     "Unused imports removed to satisfy the repository linter.",
     "User-facing Skill Burger labels use workflow.",
     "Pure draft choices helpers are split from draft-view into draft-choices so browser editors do not import schema or server draft layers.",
-    "Draft views classify actions on the person's computer as manual steps, matching the runner.",
+    "Computer steps use a public DSH recorder and target resolver; unverified or unsafe recordings remain manual with a reason.",
     "Run view projects branch, check and teammate details from MoMo's saved results instead of upstream chat events.",
-    "Skill publication and edit-undo helpers without runtime callers are excluded.",
+    "Saved workflows are published through MoMo's scoped catalogue and /workflow command rather than global SKILL.md files; edits and learning use bounded session-bound Undo.",
     "Output references read only own properties, never object prototypes.",
     "Delegation dispatches call events.started before each actual batch, including rework, so the host can persist intent first."
   ],
@@ -132,5 +132,189 @@
     "Assertions for unpublished skills, the external dispatcher, and unused model summaries are excluded.",
     "Runner tests capture paused state in memory; MoMo's own tests cover the on-disk record store.",
     "Delegation started-event count accounts for intent checkpoints before each outgoing batch."
+  ],
+  "supplements": [
+    {
+      "commit": "e76e23ddec18e3483428c31adebf4b3a5a2b61c3",
+      "reviewedAt": "2026-12-03",
+      "phase": "Pre-closed-loop audit; integration gaps below describe that historical phase and are superseded by the closed-loop supplement and validation report.",
+      "files": [
+        {
+          "source": "shared/skill-burger/layers.ts",
+          "target": "ds-bot/src/shared/workflows/layers.js",
+          "changes": "Browser observation classification, delegation modes and text replies."
+        },
+        {
+          "source": "shared/skill-burger/draft.ts",
+          "target": "ds-bot/src/shared/workflows/draft.js",
+          "changes": "Pipe a full previous result into a delegation."
+        },
+        {
+          "source": "shared/skill-burger/draft-view.ts",
+          "target": "ds-bot/src/shared/workflows/draft-choices.js",
+          "changes": "Rename all input references simultaneously."
+        },
+        {
+          "source": "server/skill-burger/runner.ts",
+          "target": "ds-bot/src/host/workflows/core/runner.js",
+          "changes": "Skip empty delegations and retain original reply reference keys."
+        },
+        {
+          "source": "server/skill-burger/edit.ts",
+          "target": "ds-bot/src/host/workflows/core/edit.js",
+          "changes": "Remove nested descendants of a deleted branch."
+        },
+        {
+          "source": "src/lib/skill-burger.ts",
+          "target": "ds-bot/src/client/workflows/state.js",
+          "changes": "Adapt mutation notifications and saved-turn memory to MoMo bundles."
+        },
+        {
+          "source": "src/components/skill-burger/SkillBurgerSlot.tsx",
+          "target": "ds-bot/src/client/workflows/state.js",
+          "changes": "Adapt close counting and seven-day cooldown without persisting chat content."
+        }
+      ],
+      "tests": [
+        {
+          "source": "server/skill-burger/input-renames.test.ts",
+          "target": "ds-bot/test/workflow-input-renames.test.js"
+        },
+        {
+          "source": "server/skill-burger/nested-cases.test.ts",
+          "target": "ds-bot/test/workflow-nested-cases.test.js"
+        },
+        {
+          "source": [
+            "server/skill-burger/skipped-delegation.test.ts",
+            "server/skill-burger/delegation-output.test.ts",
+            "server/skill-burger/browser-actions.test.ts"
+          ],
+          "target": "ds-bot/test/workflow-upstream-regressions.test.js"
+        },
+        {
+          "source": [
+            "server/skill-burger/delegation-input.test.ts",
+            "server/skill-burger/delegation-mode.test.ts"
+          ],
+          "target": "ds-bot/test/workflow-upstream-delegation-regressions.test.js"
+        }
+      ],
+      "adaptations": [
+        "The shared burgerLayers/burgerWorthy eligibility rule is reused on public DSH ToolCallBlock trees in both hosts.",
+        "Suggestions use the latest completed visible turn; the documented DSH turn-tail integration and MoMo styling are retained.",
+        "Capture still requires a complete successful turn. Incomplete or failed action trees are not offered as reusable tasks.",
+        "Template change events refresh libraries; run updates retain local run cards rather than remounting the library.",
+        "Upstream mounted-computer automation, chat workflow tools, edit undo, fix writeback and learned paths are not imported by these supplemental fixes."
+      ]
+    },
+    {
+      "commit": "f146eefbcc51e51c776625180c288b33c8b84a3f",
+      "version": "0.1.192",
+      "reviewedAt": "2026-12-03",
+      "integration": "closed-loop",
+      "files": [
+        {
+          "source": "server/drivers/agents-workflow-tool.ts",
+          "target": "ds-bot/src/host/workflows/chat-tools.js",
+          "changes": "Run text, current-turn tools and explicit invocation contract; public DSH per-Agent catalogue and command adapter."
+        },
+        {
+          "source": "server/skill-burger/edit.ts",
+          "target": "ds-bot/src/host/workflows/core/learning.js",
+          "changes": "Insert-fix dependency remapping with guard preservation."
+        },
+        {
+          "source": "server/skill-burger/{edit,store,routes}.ts",
+          "target": "ds-bot/src/host/workflows/lifecycle.js",
+          "changes": "Undo/revision/hash semantics and correction preview/writeback; MoMo session-bound evidence."
+        },
+        {
+          "source": "shared/skill-burger/computer.ts",
+          "target": "ds-bot/src/shared/workflows/computer.js",
+          "changes": "TS-to-ESM action labels and views."
+        },
+        {
+          "source": "shared/skill-burger/format.ts",
+          "target": "ds-bot/src/shared/workflows/format.js",
+          "changes": "Computer schema and validation."
+        },
+        {
+          "source": "shared/skill-burger/draft.ts",
+          "target": "ds-bot/src/shared/workflows/draft.js",
+          "changes": "Recorded computer input parameterization."
+        },
+        {
+          "source": "shared/skill-burger/draft-view.ts",
+          "target": "ds-bot/src/shared/workflows/draft-view.js",
+          "changes": "Computer action projection."
+        },
+        {
+          "source": "server/saved-steps/driver-wire.ts",
+          "target": "ds-bot/src/host/workflows/computer-wire.js",
+          "changes": "Pure native driver wire adapters."
+        },
+        {
+          "source": "server/saved-steps/resolve.ts",
+          "target": "ds-bot/src/host/workflows/computer-match.js",
+          "changes": "Pure target match helpers."
+        },
+        {
+          "source": "server/saved-steps/screen-words.ts",
+          "target": "ds-bot/src/host/workflows/computer-words.js",
+          "changes": "Pure screen word matching."
+        },
+        {
+          "source": "server/skill-burger/{desk,desk-record}.ts",
+          "target": "ds-bot/src/host/workflows/computer-record.js",
+          "changes": "Recorder safety rules adapted to verified public DSH tools/execute events."
+        },
+        {
+          "source": "server/skill-burger/computer-step.ts and server/saved-steps/resolve.ts",
+          "target": "ds-bot/src/host/workflows/computer-replay.js",
+          "changes": "Fresh target and geometry checks; all actual calls go through current Agent tools.execute."
+        },
+        {
+          "source": "server/saved-steps/rules.ts",
+          "target": "ds-bot/src/host/workflows/computer-target.js",
+          "changes": "Unsafe action and toggle rules adapted to native CUA targets."
+        }
+      ],
+      "tests": [
+        {
+          "source": "server/skill-burger/{recorded-inputs,fix-history,workflow-revisions}.test.ts",
+          "target": "ds-bot/test/workflow-lifecycle.test.js"
+        }
+      ],
+      "adaptations": [
+        "The public DSH session, current Agent, privacy and workspace remain authoritative.",
+        "Run/edit/Undo cards, lifecycle preview and computer recording are wired into both MoMo hosts through shared components.",
+        "Corrections require server-recorded pause/resume boundaries and complete successful source evidence.",
+        "Computer actions use fresh native snapshots and retain approval and recovery checkpoints; ambiguous or unsafe actions stay manual."
+      ]
+    }
+  ],
+  "audits": [
+    {
+      "commit": "f146eefbcc51e51c776625180c288b33c8b84a3f",
+      "version": "0.1.192",
+      "reviewedAt": "2026-12-03",
+      "report": "docs/plans/2026-12-03-workflow-boundary-review.md",
+      "coverage": "docs/plans/2026-12-03-workflow-audit-coverage.json",
+      "changes": [
+        "Adapt the global feature switch to shared MoMo preferences, both clients and service-side dispatch checks; retain saved records and status/cancel APIs.",
+        "Reuse browser observation classification and delegation grouping in real captured DSH turns, while preserving verified receipt and privacy checks.",
+        "Keep distinct goals sent to the same teammate instead of merging away a task.",
+        "Reuse renamed-field length validation through a server-only schema callback, keeping browser draft choices schema-free.",
+        "Treat teammate choices as own properties, not inherited object members.",
+        "Reject reserved teammate map names before saving and revalidate stored workflows at launch/resume, preventing prototype-key reply loss without weakening JSON validation."
+      ],
+      "retainedBoundaries": [
+        "Explicit sharing and session/workspace-bound run ownership.",
+        "Manual UI initiation; chat run/edit/skill publication and automatic judgement handback are not wired.",
+        "Computer actions remain manual until a trusted recorder/resolver is adapted; no upstream cloud infrastructure or process executor is imported.",
+        "Failure writeback, new-path learning and immediate edit undo remain separate unimplemented integrations, recorded in the report."
+      ]
+    }
   ]
 }

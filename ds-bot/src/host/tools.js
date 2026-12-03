@@ -938,6 +938,7 @@ export function install(rt) {
         refuse('No open delegated work found for this turn.')
       }
       if (resolved.work.to !== sender.id) refuse(`Work #${resolved.work.ref ?? resolved.id} is not assigned to you.`)
+      if (rt.agentTeam?.isAgentWork(resolved.id)) return rt.agentTeam.askBack({ work_id: resolved.id, question }, exec)
       const caller = rt.botOf(resolved.work.from)
       if (caller === undefined) refuse('The calling Bot is no longer on the team.')
       const body = absoluteLinks(question, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))

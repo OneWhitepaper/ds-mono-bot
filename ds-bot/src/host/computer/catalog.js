@@ -6,15 +6,15 @@ export const PROVIDERS = { cua: 'cua', driver: 'cua-driver' }
 export const KINDS = ['observe', 'background', 'foreground']
 
 // The macOS provider's single `cua` tool dispatches on params.method. Pure reads and
-// consent-gated selection need no lease; activate, 0.2.2-rc.1's hover, and mouseMove
-// with useSystemPointer raise an app or move the visible pointer, so they are
-// foreground; permission UI opens on the user's screen. Everything else stays in the
-// app's background.
+// consent-gated selection need no lease. Explicit system input, activation, hover,
+// the legacy system-pointer mouseMove and permission UI use the user's foreground.
+// Other known input retains its application-directed classification.
 const CUA_OBSERVE = new Set([
   'getCapabilities', 'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'listActions',
   'screenshot', 'permissionStatus', 'applicationIcons',
 ])
 const CUA_FOREGROUND = new Set(['activate', 'hover', 'requestPermission', 'openPermissionSettings'])
+const CUA_SYSTEM_INPUT = new Set(['click', 'pressKey', 'sendKeyEvent', 'drag', 'mouseMove', 'toggleMouse'])
 const CUA_BACKGROUND = new Set([
   'click', 'scroll', 'drag', 'setValue', 'selectText', 'invoke', 'performAction',
   'performSecondaryAction', 'typeText', 'paste', 'pressKey', 'sendKeyEvent', 'show', 'launchApp',
@@ -47,7 +47,8 @@ const DRIVER_BACKGROUND = new Set([
 export function classify(name, args = {}) {
   if (name === 'cua') {
     const method = typeof args?.method === 'string' ? args.method : ''
-    const kind = method === 'mouseMove'
+    const kind = CUA_SYSTEM_INPUT.has(method) && args?.params?.useSystemInput === true ? 'foreground'
+      : method === 'mouseMove'
       ? (args?.params?.useSystemPointer === true ? 'foreground' : 'background')
       : CUA_OBSERVE.has(method) ? 'observe'
         : CUA_FOREGROUND.has(method) ? 'foreground'

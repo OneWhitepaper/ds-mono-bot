@@ -1,6 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { call } from '../api.js'
 import { hostText } from '../i18n.js'
+import { onChanged } from './state.js'
+
+const MUTATIONS = new Set(['save', 'edit', 'rename', 'delete', 'restore', 'undo', 'keep-fix', 'add-path'])
 
 export function useWorkflowRequest(scope, readOnly) {
   const pending = useRef(null)
@@ -29,6 +32,7 @@ export function useWorkflowRequest(scope, readOnly) {
       const value = await call(`workflow-${action}`, payload, controller.signal)
       if (pending.current !== controller || !current.current.mounted || current.current.scope !== scope) return
       accept?.(value)
+      if (MUTATIONS.has(action)) onChanged()
     } catch (error) {
       if (pending.current === controller && current.current.mounted && current.current.scope === scope && error?.name !== 'AbortError') setState({ scope, busy: false, error: hostText(error?.message ?? 'Request failed') })
     } finally {

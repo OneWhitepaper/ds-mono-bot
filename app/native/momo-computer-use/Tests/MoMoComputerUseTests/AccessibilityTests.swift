@@ -2,6 +2,27 @@ import XCTest
 @testable import MoMoComputerUse
 
 final class AccessibilityTests: XCTestCase {
+    func testWorkflowTextObservationKeepsOpaqueIDsFocusAndEscapedValues() throws {
+        let row = try NativeAccessibilityText.row(depth: 1, id: "e3", role: "AXTextField", name: "Message",
+            value: "first\nsecond\r\t\"quoted\"", focused: true, enabled: true, valueWritable: true)
+        XCTAssertEqual(row, "  - [e3] AXTextField focused valueWritable=true \"Message\" = \"first\\nsecond\\r\\t\\\"quoted\\\"\"")
+        XCTAssertEqual(NativeAccessibilityText.tree([row], window: true), "AX scope=window offsets=UTF-16\n" + row)
+        let disabled = try NativeAccessibilityText.row(depth: 0, id: "e4", role: "AXButton", name: "Preview",
+            value: nil, focused: nil, enabled: false, valueWritable: nil)
+        XCTAssertEqual(disabled, "- [e4] AXButton disabled \"Preview\"")
+        let unknown = try NativeAccessibilityText.row(depth: 0, id: "e5", role: "AXTextField", name: "Message",
+            value: nil, focused: nil, enabled: nil, valueWritable: nil)
+        XCTAssertEqual(unknown, "- [e5] AXTextField \"Message\"")
+    }
+
+    func testInvalidAccessibilityRolesCannotInjectFocusOrAdditionalRows() throws {
+        for role in ["AXTextField focused", "AXTextField\n  - [other] AXTextField focused", "AXTextField\rdisabled", ""] {
+            let row = try NativeAccessibilityText.row(depth: 0, id: "e1", role: role, name: "Message",
+                value: "", focused: nil, enabled: true, valueWritable: true)
+            XCTAssertEqual(row, "- [e1] AXUnknown valueWritable=true \"Message\" = \"\"")
+        }
+    }
+
     func testNoArgumentActionSchemaMatchesThePublicProtocol() throws {
         let context = NativeContext(applications: NativeApplications(), accessibility: Accessibility(), inputs: NativeInputs(), limits: [:])
         let schema = try XCTUnwrap(try context.accessibility.dispatch("getActionSchema", params: ["action": "AXPress"], context: context) as? JSON)
@@ -51,6 +72,30 @@ final class AccessibilityTests: XCTestCase {
             XCTAssertEqual((error as? NativeFailure)?.code, "WINDOW_UNAVAILABLE")
         }
         XCTAssertNil(try WindowIdentity.match(bounds: CGRect(x: 11, y: 20, width: 800, height: 600), title: "First", candidates: candidates))
+    }
+
+    func testInputFocusRequiresMatchingProcessGeometryAndTitle() {
+        let bounds = CGRect(x: 120, y: 577, width: 640, height: 452)
+        let window = NativeWindow(id: "6024", bounds: bounds, json: ["title": "Editor"])
+        XCTAssertEqual(NativeFocusedWindow(pid: 22820, bounds: bounds, title: "Editor")
+            .windowId(pid: 22820, candidates: [window]), "6024")
+        let invalid = [NativeFocusedWindow(pid: 99, bounds: bounds, title: "Editor"),
+            NativeFocusedWindow(pid: 22820, bounds: bounds, title: "Other document"),
+            NativeFocusedWindow(pid: 22820, bounds: bounds, title: ""),
+            NativeFocusedWindow(pid: 22820, bounds: bounds.offsetBy(dx: 1, dy: 0), title: "Editor"),
+            NativeFocusedWindow(pid: 22820, bounds: CGRect(x: 120, y: 577, width: 0, height: 452), title: "Editor"),
+            NativeFocusedWindow(pid: 22820, bounds: CGRect(x: CGFloat.infinity, y: 577, width: 640, height: 452), title: "Editor")]
+        for evidence in invalid { XCTAssertNil(evidence.windowId(pid: 22820, candidates: [window])) }
+    }
+
+    func testInputFocusCannotResolveTwoIdenticalOwnedWindows() {
+        let bounds = CGRect(x: 120, y: 577, width: 640, height: 452)
+        let first = NativeWindow(id: "6024", bounds: bounds, json: ["title": "Editor"])
+        let second = NativeWindow(id: "6025", bounds: bounds, json: ["title": "Editor"])
+        let focus = NativeFocusedWindow(pid: 22820, bounds: bounds, title: "Editor")
+        XCTAssertNil(focus.windowId(pid: 22820, candidates: [first, second]))
+        let distinct = NativeWindow(id: "6025", bounds: bounds, json: ["title": "Preview"])
+        XCTAssertNil(focus.windowId(pid: 22820, candidates: [distinct, first]))
     }
 
     func testScreenshotAndAccessibilityObservationsRemainIndependent() throws {

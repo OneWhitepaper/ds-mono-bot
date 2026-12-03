@@ -969,7 +969,7 @@ export function install(rt) {
       // `turns.js` knows this branch is settled when the foreground runs next.
       let parentWork
       let workResultSummary
-      if (task.workId !== undefined) {
+      if (task.workId !== undefined && task.origin !== 'agent-handoff') {
         workResultSummary = outcome === 'completed'
           ? (fullText || '(completed with no reply text)')
           : outcome === 'failed'
@@ -987,7 +987,7 @@ export function install(rt) {
         rt.blockTasks?.(task.roomId, bot.id, cause)
       }
 
-      const wantsReport = task.origin !== 'bot-handoff' && task.origin !== 'api' && (notifyForeground || parentWork !== undefined)
+      const wantsReport = task.origin !== 'bot-handoff' && task.origin !== 'agent-handoff' && task.origin !== 'api' && (notifyForeground || parentWork !== undefined)
       let reportAddress
       let reportPayload
       if (wantsReport) {
@@ -1510,9 +1510,10 @@ export function install(rt) {
     return true
   }
 
-  const isAwaitingHandoffInput = (task) => task?.origin === 'bot-handoff'
+  const isAwaitingHandoffInput = (task) => (task?.origin === 'bot-handoff'
     && task.exchangeId !== undefined
-    && ['need_input', 'paused'].includes(rt.workStateOf?.(task.exchangeId))
+    && ['need_input', 'paused'].includes(rt.workStateOf?.(task.exchangeId)))
+    || (task?.origin === 'agent-handoff' && ['waiting', 'paused', 'needs_verification'].includes(existingCoordDb()?.getWork(task.workId)?.status))
 
   // Reconciles active tasks after a host restart:
   //  - tasks still running, resumed, resent, switching parts, or holding queued inbox items stay active;
@@ -3593,6 +3594,21 @@ export function install(rt) {
     return { sessionId: newSid, taskId: moved ? task.id : null, moved }
   }
 
+  async function spawnAgentHandoffTask(target, { workId, workRef, requester, goal }) {
+    const id = newId()
+    const now = Date.now()
+    const from = rt.chatOf(target.id)
+    const baseTask = {
+      id, workId, origin: 'agent-handoff', requester: { ...requester }, from,
+      title: oneLine('From ' + requester.displayName + ': ' + goal, TITLE_MAX),
+      brief: oneLine(goal, BRIEF_KEPT), status: 'running', startedAt: now, updatedAt: now,
+      workRef,
+    }
+    const { sessionId, task } = await rt.openTaskPart(target, from, baseTask, { fork: false })
+    emitTaskEvent('task.started', target, task, { origin: 'agent-handoff' })
+    return { ...task, sessionId }
+  }
+
   // Spawns a dedicated background task (`origin: 'bot-handoff'`) for an incoming peer
   // Bot request while the target Bot's foreground chat is busy, without switching the
   // user's visible foreground session or interrupting desktop drafts/IME.
@@ -4119,6 +4135,7 @@ export function install(rt) {
     handoffForeground,
     moveForegroundToBackground,
     spawnBotHandoffTask,
+    spawnAgentHandoffTask,
     stopTask: async (botId, taskId, reason = 'cancelled by the user') => {
       const bot = rt.botOf(botId)
       const task = findTask(bot, taskId, null)

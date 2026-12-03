@@ -12,7 +12,9 @@ const require = createRequire(import.meta.url)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS, 'package.json'))('jsdom')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const workflow = { version: 1, summary: 'Write the report', args: { text: { label: 'Report text', default: 'old text' } }, steps: [{ id: 's1', kind: 'file', label: 'Write report', path: 'report.txt', content: { $arg: 'text' } }] }
-const completedTurn = (toolCallCount = 1, subagentCount = 0) => ({ turn: 1, status: 'closed', start: { seq: 1 }, end: { seq: 5, data: { reason: { kind: 'completed' } } }, data: new Map([['turn-process', { toolCallCount, subagentCount }]]) })
+const toolResult = (name, overrides = {}) => ({ kind: 'tool-result', phase: 'result', name, call: { name }, argsRaw: JSON.stringify({ path: 'report.txt', content: 'Report' }), isError: false, subCalls: [], ...overrides })
+const writes = () => [toolResult('write'), toolResult('write', { argsRaw: JSON.stringify({ path: 'summary.txt', content: 'Summary' }) })]
+const completedTurn = (toolCallCount = 2, subagentCount = 0) => ({ turn: 1, status: 'closed', start: { seq: 1 }, end: { seq: 5, data: { reason: { kind: 'completed' } } }, data: new Map([['turn-process', { toolCallCount, subagentCount }]]), workflowTools: [...Array.from({ length: toolCallCount }, (_, i) => toolResult('write', { argsRaw: JSON.stringify({ path: `report-${i}.txt`, content: 'Report' }) })), ...Array.from({ length: subagentCount }, () => toolResult('subagent'))] })
 const source = { sessionId: 'session-a', turn: 1, ownerKey: 'bot:a', kind: 'bot' }
 const item = { id: 'flow-1', title: 'Report', revision: 1, workflow, source, status: 'active', shared: false, updatedAt: 1, runnable: true }
 const roster = indexRoster({ bots: [{ id: 'a', name: 'Writer', sessionId: 'session-a' }], agents: [{ id: 'agent', sessions: ['session-b'] }] })
@@ -138,25 +140,129 @@ test('read-only, archived and uncaptured local-agent turns cannot start a workfl
   try {
     assert.equal(ui.button('Save workflow')?.disabled, true)
     await ui.render({ useRoster: pick => pick(indexRoster({ bots: [{ ...roster.bots[0], model: 'local-codex-cli/default' }] })) })
-    assert.equal(ui.button('Save workflow'), undefined)
+    assert.equal(Boolean(ui.button('Save workflow')), false)
     await ui.render({ useRoster: pick => pick(indexRoster({ bots: [{ ...roster.bots[0], conversations: [{ id: 'a', isMain: true, sessionId: 'session-a', archived: true }] }] })) })
-    assert.equal(ui.button('Save workflow'), undefined)
+    assert.equal(Boolean(ui.button('Save workflow')), false)
     assert.equal(ui.calls.length, 0)
   } finally { await ui.close() }
 })
 
-test('workflow capture hides known text-only and unsuccessful turns while keeping native and PTC action turns', async () => {
+test('workflow capture requires completed action evidence and hides partial or text-only history', async () => {
   const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: completedTurn(0), useRoster: pick => pick(roster) }, () => { throw new Error('No automatic preview allowed') })
   try {
-    assert.equal(ui.button('Save workflow'), undefined)
+    assert.equal(Boolean(ui.button('Save workflow')), false)
     for (const reason of ['error', 'aborted', 'interrupted']) {
       await ui.render({ turn: { ...completedTurn(), end: { data: { reason: { kind: reason } } } } })
-      assert.equal(ui.button('Save workflow'), undefined, reason)
+      assert.equal(Boolean(ui.button('Save workflow')), false, reason)
     }
-    for (const turn of [completedTurn(), completedTurn(0, 1), { ...completedTurn(), data: undefined }, { ...completedTurn(), start: undefined, data: new Map([['turn-process', { toolCallCount: 0 }]]) }]) {
+    for (const turn of [
+      { ...completedTurn(), workflowTools: undefined },
+      { ...completedTurn(), start: undefined },
+      { ...completedTurn(), end: { seq: 5 } },
+      { ...completedTurn(), workflowTools: [toolResult('write', { isError: true })] },
+    ]) {
+      await ui.render({ turn })
+      assert.equal(Boolean(ui.button('Save workflow')), false)
+    }
+    for (const turn of [completedTurn(), { ...completedTurn(), data: undefined }, { ...completedTurn(), workflowTools: [toolResult('run_code', { subCalls: writes() })] }]) {
       await ui.render({ turn })
       assert.equal(ui.button('Save workflow')?.disabled, false)
     }
+    assert.equal(ui.calls.length, 0)
+  } finally { await ui.close() }
+})
+
+test('ordinary answers with internal discovery tools do not offer a workflow in Bot or Agent chats', async () => {
+  for (const sessionId of ['session-a', 'session-b']) {
+    const ui = await mount('WorkflowTurnTail', { sessionId, turn: completedTurn(), useRoster: pick => pick(roster) }, () => { throw new Error('No automatic preview allowed') })
+    try {
+      for (const name of ['list_bots', 'list_bot_models', 'list_capabilities', 'list_agents', 'tool_search', 'run_code']) {
+        const root = toolResult(name)
+        for (const workflowTools of [[root], [toolResult('run_code', { subCalls: [root] })]]) {
+          await ui.render({ turn: { ...completedTurn(), workflowTools } })
+          assert.equal(Boolean(ui.button('Save workflow')), false, `${sessionId}: ${name}`)
+        }
+      }
+      await ui.render({ turn: { ...completedTurn(), workflowTools: [toolResult('list_bots'), ...writes()] } })
+      assert.equal(ui.button('Save workflow')?.disabled, false)
+      assert.equal(ui.calls.length, 0)
+    } finally { await ui.close() }
+  }
+})
+
+test('save suggestions reuse Skill Burger action folding and worthiness in both modes', async () => {
+  for (const sessionId of ['session-a', 'session-b']) {
+    const ui = await mount('WorkflowTurnTail', { sessionId, turn: completedTurn(), useRoster: pick => pick(roster) }, () => { throw new Error('No automatic preview allowed') })
+    try {
+      const hidden = [
+        completedTurn(1), completedTurn(0, 1),
+        [toolResult('write'), toolResult('write')],
+        [toolResult('mcp__docs__get_page'), toolResult('mcp__docs__search_pages')],
+        [toolResult('list_bots'), toolResult('write')],
+        [toolResult('tool_search'), toolResult('list_agents')],
+        [toolResult('browser_snapshot'), toolResult('browser_screenshot')],
+        [toolResult('run_code', { subCalls: [toolResult('write')] })],
+      ]
+      for (const value of hidden) {
+        await ui.render({ turn: Array.isArray(value) ? { ...completedTurn(), workflowTools: value } : value })
+        assert.equal(Boolean(ui.button('Save workflow')), false)
+      }
+      for (const workflowTools of [writes(), [toolResult('mcp__docs__get_page'), toolResult('mcp__docs__create_page')], [toolResult('delegate_work', { argsRaw: JSON.stringify({ to: 'Helper', goal: 'Review the report' }) }), toolResult('write')]]) {
+        await ui.render({ turn: { ...completedTurn(), workflowTools } })
+        assert.equal(ui.button('Save workflow')?.disabled, false)
+      }
+      assert.equal(ui.calls.length, 0)
+    } finally { await ui.close() }
+  }
+})
+
+test('only the latest completed task offers a suggestion and saved turns survive remounts', async () => {
+  let facts = { turns: new Map([[1, completedTurn()]]), openTurn: undefined }
+  let notify
+  const actions = { turnFacts: () => facts, watchTurns: (_id, listener) => { notify = listener; return () => {} } }
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: completedTurn(), actions, useRoster: pick => pick(roster) }, endpoint => endpoint === 'workflow-runs' ? { runs: [], changes: [] } : endpoint === 'workflow-preview' ? { draftId: 'draft-1', source, workflow } : item)
+  try {
+    await ui.click('Save workflow')
+    await ui.click('Save workflow')
+    await ui.render({ sessionId: 'session-b' })
+    await ui.render({ sessionId: 'session-a' })
+    assert.match(ui.text(), /Workflow saved/)
+    assert.equal(Boolean(ui.button('Save workflow')), false)
+    facts = { turns: new Map([[1, completedTurn()], [2, { turn: 2, status: 'open' }]]), openTurn: 2 }
+    await React.act(async () => { notify(); await tick() })
+    assert.equal(ui.text(), '')
+    assert.deepEqual(ui.calls.filter(call => call.endpoint !== 'workflow-runs').map(call => call.endpoint), ['workflow-preview', 'workflow-save'])
+  } finally { await ui.close() }
+})
+
+test('closing a workflow suggestion hides only that turn without fetching a draft', async () => {
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: completedTurn(), useRoster: pick => pick(roster) }, () => { throw new Error('No preview allowed') })
+  try {
+    const close = ui.document.querySelector('button[aria-label="Close"]')
+    assert.ok(close)
+    await React.act(async () => { close.click(); await tick() })
+    assert.equal(ui.text(), '')
+    await ui.render({ sessionId: 'session-b' })
+    assert.equal(ui.button('Save workflow')?.disabled, false)
+    await ui.render({ sessionId: 'session-a' })
+    assert.equal(ui.text(), '')
+    assert.equal(ui.calls.length, 0)
+  } finally { await ui.close() }
+})
+
+test('plugin turn tools provide the same action evidence without a desktop projection', async () => {
+  const turn = { ...completedTurn(), workflowTools: undefined }
+  let tools = [{ root: toolResult('list_bots') }]
+  const useTurnTools = key => { assert.equal(key, '1'); return tools }
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn, useTurnTools, useRoster: pick => pick(roster) }, () => { throw new Error('No automatic preview allowed') })
+  try {
+    assert.equal(Boolean(ui.button('Save workflow')), false)
+    tools = [{ root: toolResult('run_code', { subCalls: writes() }) }]
+    await ui.render({})
+    assert.equal(ui.button('Save workflow')?.disabled, false)
+    tools = [{ root: toolResult('run_code', { subCalls: [toolResult('write', { isError: true })] }) }]
+    await ui.render({})
+    assert.equal(Boolean(ui.button('Save workflow')), false)
     assert.equal(ui.calls.length, 0)
   } finally { await ui.close() }
 })
@@ -197,6 +303,21 @@ test('run history keeps cancelled statuses and newly started runs when another r
     await ui.click('Cancel run')
     await ui.click('Run workflow')
     assert.deepEqual(statuses(), ['Waiting for input', 'Cancelled', 'Cancelled'])
+  } finally { await ui.close() }
+})
+
+test('refreshing an open workflow loads runs started in chat without requiring another selection', async () => {
+  let history = []
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, endpoint => endpoint === 'workflow-list' ? { items: [item] } : { ...item, history })
+  try {
+    await ui.click('Report')
+    assert.match(ui.text(), /No runs yet/)
+    history = [{ id: 'chat-started', sessionId: 'session-a', status: 'done', startedAt: 50, updatedAt: 60 }]
+    await ui.click('Refresh')
+    await ui.flush()
+    assert.doesNotMatch(ui.text(), /No runs yet/)
+    assert.equal(ui.document.querySelectorAll('.bt-workflow-history li').length, 1)
+    assert.match(ui.document.querySelector('.bt-workflow-history')?.textContent, /Done/)
   } finally { await ui.close() }
 })
 
@@ -285,6 +406,9 @@ test('a completed run shows the chosen branch and the recorded teammate reply', 
     assert.match(ui.text(), /Selected branch: Team report/)
     assert.match(ui.document.querySelector('summary')?.textContent, /Teammate replies/)
     assert.match(ui.document.querySelector('details')?.textContent, /Reviewer · The report is ready\./)
+    await ui.render({ run: { ...run, defaults: [{ name: 'format', value: 'Markdown' }, { name: 'copies', value: 2 }] } })
+    assert.match(ui.text(), /Saved defaults used/)
+    assert.match(ui.document.querySelector('dl')?.textContent, /formatMarkdowncopies2/)
   } finally { await ui.close() }
 })
 
@@ -400,5 +524,190 @@ test('manual workflow handoffs show resolved context and saved examples before a
     await ui.input('Response', '17 projects completed.')
     await ui.click('Continue run')
     assert.deepEqual(ui.calls[0].payload, { sessionId: 'session-a', runId: 'manual-ai', response: '17 projects completed.' })
+  } finally { await ui.close() }
+})
+
+test('draft details disclose real delegation goals, replies, rounds and retry counts', async () => {
+  const definition = { version: 1, summary: 'Review the report', args: {}, steps: [{ id: 's1', kind: 'delegate', label: 'Ask Reviewer', tasks: [{ bot: { name: 'Reviewer' }, message: 'Check the figures', doneWhen: 'All totals match' }], review: { rounds: 2 } }] }
+  const views = [{ id: 's1', exact: true, who: [{ name: 'Reviewer', role: 'Finance' }], asked: [{ who: 'Reviewer', text: 'Check the figures' }], back: [{ who: 'Reviewer', text: 'The totals match', ok: true, round: 2 }], rounds: 2, tries: 1, doneWhen: 'All totals match', reviewRounds: 2 }]
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: completedTurn(), useRoster: pick => pick(roster) }, () => ({ draftId: 'detail-draft', source, workflow: definition, draft: { steps: views, outcome: 'The report is ready' } }))
+  try {
+    await ui.click('Save workflow')
+    const details = ui.document.querySelector('[data-workflow-step-details="s1"]')
+    assert.ok(details, 'The actual draft has a disclosure for the recorded delegation')
+    assert.equal(details.open, false)
+    assert.match(details.textContent, /Check the figures/)
+    assert.match(details.textContent, /The totals match/)
+    assert.match(details.textContent, /2 rounds/)
+    assert.match(details.textContent, /2 attempts/)
+    assert.match(details.textContent, /All totals match/)
+    assert.match(ui.text(), /The report is ready/)
+  } finally { await ui.close() }
+})
+
+test('saving a workflow offers an explicit one-shot undo using the server token', async () => {
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: completedTurn(), useRoster: pick => pick(roster) }, endpoint => {
+    if (endpoint === 'workflow-preview') return { draftId: 'undo-draft', source, workflow }
+    if (endpoint === 'workflow-save') return { ...item, undo: { token: 'server-undo', expiresAt: Date.now() + 60_000 } }
+    if (endpoint === 'workflow-undo') return { ...item, status: 'deleted', revision: 2 }
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+  try {
+    await ui.click('Save workflow')
+    await ui.click('Save workflow')
+    assert.match(ui.text(), /Workflow saved/)
+    await ui.click('Undo')
+    assert.deepEqual(ui.calls.at(-1).payload, { sessionId: 'session-a', token: 'server-undo' })
+    assert.match(ui.text(), /Change undone/)
+    assert.equal(ui.button('Undo'), undefined)
+    assert.equal(ui.button('Save workflow')?.disabled, false)
+    await ui.render({ sessionId: 'session-b' })
+    await ui.render({ sessionId: 'session-a' })
+    assert.equal(ui.button('Save workflow')?.disabled, false)
+  } finally { await ui.close() }
+})
+
+test('library edits keep the server undo in reach after detail refresh and undo the same revision', async () => {
+  let current = item
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, (endpoint, payload) => {
+    if (endpoint === 'workflow-list') return { items: [current] }
+    if (endpoint === 'workflow-read') return { ...current, history: [] }
+    if (endpoint === 'workflow-rename') return current = { ...current, title: payload.title, revision: 2, undo: { token: 'rename-undo' } }
+    if (endpoint === 'workflow-undo') return current = { ...item, revision: 3 }
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+  try {
+    await ui.click('Report')
+    await ui.click('Rename')
+    await ui.input('Workflow name', 'Updated report')
+    await ui.click('Save name')
+    await ui.click('Undo')
+    assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-undo').payload, { sessionId: 'session-a', token: 'rename-undo' })
+    assert.match(ui.text(), /Report/)
+    assert.match(ui.text(), /Change undone/)
+  } finally { await ui.close() }
+})
+
+test('a run fix is previewed before saving and sends only server draft choices', async () => {
+  const run = { id: 'fixed-run', workflowId: item.id, revision: 4, sessionId: 'session-a', status: 'done', steps: [], learning: { fix: { step: 's1' } } }
+  const ui = await mount('WorkflowLearning', { run, turn: 9, readOnly: false }, endpoint => {
+    if (endpoint === 'workflow-fix-preview') return { draftId: 'fix-draft', kind: 'fix', workflow, draft: { steps: [] }, lockedInputs: ['text'] }
+    if (endpoint === 'workflow-keep-fix') return { ...item, revision: 5, undo: { token: 'fix-undo' } }
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+  try {
+    assert.equal(ui.calls.length, 0)
+    await ui.click('Preview fix')
+    assert.deepEqual(ui.calls[0].payload, { sessionId: 'session-a', id: item.id, revision: 4, runId: run.id, step: 's1' })
+    assert.equal(ui.document.querySelector('[aria-label="Input name: text"]').disabled, true)
+    assert.equal(ui.checkbox('Edit workflow definition (JSON)'), undefined)
+    assert.equal(ui.calls.filter(call => call.endpoint === 'workflow-keep-fix').length, 0)
+    await ui.click('Keep fix')
+    assert.deepEqual(ui.calls.at(-1).payload, { sessionId: 'session-a', id: item.id, revision: 4, runId: run.id, draftId: 'fix-draft', choices: { skip: [], inputs: {} } })
+    assert.match(ui.text(), /Workflow updated/)
+    assert.ok(ui.button('Undo'))
+  } finally { await ui.close() }
+})
+
+test('a missing branch offers only the recorded path and rejects stale preview responses after target changes', async () => {
+  let finish
+  const run = { id: 'branch-run', workflowId: item.id, revision: 4, sessionId: 'session-a', status: 'waiting', steps: [], learning: { path: { decide: 'choose', case: 'receipt' } } }
+  const ui = await mount('WorkflowLearning', { run, turn: 9, readOnly: false }, () => new Promise(resolve => { finish = resolve }))
+  try {
+    assert.equal(ui.button('Preview fix'), undefined)
+    await ui.click('Preview new path')
+    assert.equal(ui.calls[0].payload.decide, 'choose')
+    assert.equal(ui.calls[0].payload.case, 'receipt')
+    await ui.render({ run: { ...run, sessionId: 'session-b' } })
+    assert.equal(ui.calls[0].signal.aborted, true)
+    await React.act(async () => { finish({ draftId: 'old-path', workflow }); await tick() })
+    assert.equal(ui.button('Save new path'), undefined)
+    await ui.render({ readOnly: true })
+    assert.equal(ui.button('Preview new path').disabled, true)
+  } finally { await ui.close() }
+})
+
+test('chat activity keeps run and edit cards folded, exposes undo, and cancels requests on session changes', async () => {
+  const run = { id: 'chat-run', workflowId: item.id, revision: 2, title: 'Report', sessionId: 'session-a', status: 'done', steps: [] }
+  let finish
+  const ui = await mount('WorkflowActivity', { sessionId: 'session-a', turn: 9, roster }, (endpoint, payload) => {
+    if (endpoint === 'workflow-runs') return payload.sessionId === 'session-a' ? { runs: [run], changes: [{ id: 'edit-1', title: 'Report', undo: { token: 'chat-undo' }, at: 1 }] } : new Promise(resolve => { finish = resolve })
+    if (endpoint === 'workflow-undo') return item
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+  try {
+    const cards = ui.document.querySelectorAll('[data-workflow-chat-card]')
+    assert.equal(cards.length, 2)
+    assert.equal([...cards].every(card => !card.open), true)
+    assert.match(ui.text(), /Report/)
+    await ui.click('Undo')
+    assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-undo').payload, { sessionId: 'session-a', token: 'chat-undo' })
+    await ui.render({ sessionId: 'session-b' })
+    const pending = ui.calls.at(-1)
+    await ui.render({ sessionId: 'session-a' })
+    assert.equal(pending.signal.aborted, true)
+    await React.act(async () => { finish({ runs: [{ ...run, title: 'Wrong session' }] }); await tick() })
+    assert.doesNotMatch(ui.text(), /Wrong session/)
+  } finally { await ui.close() }
+})
+
+test('the first live turn exposes a folded run by the composer and releases it when the turn closes', async () => {
+  let facts = { turns: new Map([[1, { turn: 1, status: 'open' }]]), openTurn: 1 }
+  let notify
+  const actions = { turnFacts: () => facts, watchTurns: (_id, listener) => { notify = listener; return () => {} } }
+  const run = { id: 'first-run', title: 'First task', sessionId: 'session-a', status: 'waiting', steps: [] }
+  const ui = await mount('WorkflowActivityDock', { sessionId: 'session-a', actions, useRoster: pick => pick(roster) }, endpoint => {
+    assert.equal(endpoint, 'workflow-runs')
+    return { runs: [run], changes: [] }
+  })
+  try {
+    const card = ui.document.querySelector('[data-workflow-chat-card=run]')
+    assert.ok(card)
+    assert.equal(card.open, false)
+    assert.match(ui.text(), /First task/)
+    facts = { turns: new Map([[1, completedTurn()]]), openTurn: undefined }
+    await React.act(async () => { notify(); await tick() })
+    assert.equal(ui.text(), '')
+    assert.equal(ui.calls[0].signal.aborted, true)
+  } finally { await ui.close() }
+})
+
+test('turn suggestions follow the workflow switch and disabling aborts an open preview', async () => {
+  let finish
+  let current = { ...roster, prefs: { workflows: false } }
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: completedTurn(), useRoster: pick => pick(current) }, () => new Promise(resolve => { finish = resolve }))
+  try {
+    assert.equal(ui.text(), '')
+    assert.equal(ui.calls.length, 0)
+    current = { ...roster, prefs: { workflows: true } }
+    await ui.render({})
+    await ui.click('Save workflow')
+    current = { ...roster, prefs: { workflows: false } }
+    await ui.render({})
+    assert.equal(ui.calls[0].signal.aborted, true)
+    await React.act(async () => { finish({ draftId: 'disabled-draft', source, workflow }); await tick() })
+    assert.equal(ui.text(), '')
+    assert.equal(ui.calls.length, 1)
+    current = { ...roster, prefs: {} }
+    await ui.render({})
+    assert.equal(ui.button('Save workflow')?.disabled, false)
+  } finally { await ui.close() }
+})
+
+test('a directly mounted workflow library makes no requests while switched off', async () => {
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster: { ...roster, prefs: { workflows: false } } }, endpoint => endpoint === 'workflow-list' ? { items: [item] } : { ...item, history: [] })
+  try {
+    assert.equal(ui.calls.length, 0)
+    assert.match(ui.text(), /Workflows are turned off/)
+    assert.equal(ui.button('Run workflow'), undefined)
+    await ui.render({ roster: { ...roster, prefs: {} } })
+    await ui.click('Report')
+    assert.equal(ui.button('Run workflow')?.disabled, false)
+    await ui.render({ roster: { ...roster, prefs: { workflows: false } } })
+    assert.equal(ui.button('Run workflow'), undefined)
+    assert.deepEqual(ui.calls.map(call => call.endpoint), ['workflow-list', 'workflow-read'])
+    await ui.render({ roster: { ...roster, prefs: { workflows: true } } })
+    await ui.click('Report')
+    assert.equal(ui.button('Run workflow')?.disabled, false)
   } finally { await ui.close() }
 })

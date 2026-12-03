@@ -4,6 +4,7 @@ import { hostText } from '../i18n.js'
 import { RUN_STATUS, STEP_STATUS } from './model.js'
 import { useWorkflowRequest } from './request.js'
 import { useLocalText } from './copy.js'
+import { WorkflowLearning } from './learning.js'
 
 function RunStep({ step, text }) {
   const detail = step.detail
@@ -17,7 +18,7 @@ function RunStep({ step, text }) {
       h('p', { key: index, className: reply.ok ? 'bt-set-hint' : 'bt-error' }, h('strong', null, reply.name), ' · ', reply.text))) : null)
 }
 
-export function WorkflowRun({ run, readOnly, onChange }) {
+export function WorkflowRun({ run, readOnly, onChange, turn, onWorkflowChanged }) {
   const text = useLocalText()
   const [response, setResponse] = useState('')
   const [verified, setVerified] = useState(false)
@@ -59,6 +60,7 @@ export function WorkflowRun({ run, readOnly, onChange }) {
   }
   return h('section', { className: 'bt-workflow-run', 'aria-label': text('Run workflow'), 'aria-busy': request.busy },
     h('div', { className: 'bt-workflow-step-head' }, h('h3', null, run.title || text('Run workflow')), h('span', { className: 'bt-tag', role: 'status', 'data-workflow-state': run.status }, text(RUN_STATUS[run.status] ?? run.status))),
+    run.defaults?.length ? h('details', null, h('summary', null, text('Saved defaults used')), h('dl', null, run.defaults.map(one => h('div', { key: one.name }, h('dt', null, one.name), h('dd', { className: 'bt-workflow-output' }, typeof one.value === 'string' ? one.value : JSON.stringify(one.value)))))) : null,
     h('ol', { className: 'bt-workflow-steps', 'aria-label': text('Workflow steps') }, (run.steps ?? []).map(step => h(RunStep, { key: step.id, step, text }))),
     run.error ? h('p', { className: 'bt-error', role: 'alert' }, run.error.message) : null,
     (input || verification) && !['done', 'cancelled'].includes(run.status) ? h('div', { className: 'bt-workflow-response' },
@@ -79,6 +81,7 @@ export function WorkflowRun({ run, readOnly, onChange }) {
         }) : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: !canContinue || !response.trim(), onClick: () => resume() }, text('Continue run')))) : null,
     run.output !== undefined ? h('details', null, h('summary', null, text('Run output')), h('pre', { className: 'bt-workflow-output' }, typeof run.output === 'string' ? run.output : JSON.stringify(run.output, null, 2))) : null,
     request.error || pollError ? h('p', { className: 'bt-error', role: 'alert' }, request.error || pollError) : null,
+    h(WorkflowLearning, { key: scope, run, turn, readOnly, onChanged: onWorkflowChanged }),
     h('div', { className: 'bt-workflow-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: request.busy || !run.sessionId, onClick: check }, text('Check run status')),
       ['running', 'waiting', 'needs_verification'].includes(run.status) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', disabled: !canContinue, onClick: () => { if (canContinue) void request.run('cancel', target, onChange) } }, text('Cancel run')) : null))

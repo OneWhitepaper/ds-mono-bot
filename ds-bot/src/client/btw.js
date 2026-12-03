@@ -7,7 +7,8 @@ import { CloseIcon } from './icons.js'
 import { messageClock } from './text.js'
 import { dockCards, tailCards } from './btw-model.js'
 
-const EMPTY_TURN_FACTS = { turns: undefined, openTurn: undefined }
+import { useTurnFacts } from './turn-facts.js'
+export { useTurnFacts } from './turn-facts.js'
 const EMPTY_CARDS = []
 
 export function failureText(card) {
@@ -71,25 +72,6 @@ export function BtwCardView({ card, compact = false, sessionId, actions, onDelet
     answer !== '' ? h('div', { className: 'bt-btw-answer' }, h(MarkdownText, { text: answer, labels: mdLabels(), variant: 'compact' })) : null) : null)
 }
 
-export function useTurnFacts(sessionId, actions, active = true) {
-  const [facts, setFacts] = useState(() => (active ? actions.turnFacts(sessionId) : EMPTY_TURN_FACTS))
-  useEffect(() => {
-    if (!active) {
-      setFacts(EMPTY_TURN_FACTS)
-      return undefined
-    }
-    let live = true
-    const read = () => {
-      if (!live) return
-      const next = actions.turnFacts(sessionId)
-      setFacts(current => (current.turns === next.turns && current.openTurn === next.openTurn ? current : next))
-    }
-    read()
-    const off = actions.watchTurns(sessionId, read)
-    return () => { live = false; off() }
-  }, [sessionId, actions, active])
-  return facts
-}
 
 function useSessionBtwCards(useRoster, sessionId) {
   const botCards = useRoster((roster) => {

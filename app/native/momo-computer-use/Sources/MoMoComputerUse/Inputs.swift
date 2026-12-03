@@ -112,6 +112,158 @@ enum NativeInputGeometry {
     }
 }
 
+enum NativeInputForeground {
+    struct Snapshot {
+        let pid: pid_t?
+        let windows: [NativeWindow]
+    }
+
+    @discardableResult
+    static func requireWindow(_ window: NativeWindow, pid: pid_t, snapshot: Snapshot,
+                              focusedWindow: () -> NativeFocusedWindow?,
+                              currentSnapshot: () throws -> Snapshot) throws -> NativeWindow {
+        guard snapshot.pid == pid else {
+            throw NativeFailure("FOREGROUND_REQUIRED", "System input requires the selected application to be in the foreground. Activate it and inspect it again first.")
+        }
+        let visible = snapshot.windows.filter { ($0.json["isOnScreen"] as? Bool) == true }
+        let selected = visible.filter { $0.id == window.id }
+        guard selected.count == 1, let current = selected.first,
+              WindowIdentity.boundsEqual(current.bounds, window.bounds) else {
+            throw NativeFailure("FOREGROUND_REQUIRED", "The selected foreground window changed. Inspect it again.")
+        }
+        if visible.first?.id == window.id { return current }
+        // Screen sharing can insert an owned CG decoration before the focused
+        // AX window. It remains an occluder at its actual pointer coordinates.
+        guard focusedWindow()?.windowId(pid: pid, candidates: visible) == window.id else {
+            throw NativeFailure("FOREGROUND_REQUIRED", "System input requires the selected window to be the frontmost window.")
+        }
+        // AX can wait on the target process. Reject any foreground or surface
+        // change during that wait rather than qualifying a newer window state.
+        try requireUnchanged(pid: pid, before: snapshot, after: currentSnapshot())
+        return current
+    }
+
+    static func requireUnchanged(pid: pid_t, before: Snapshot, after: Snapshot) throws {
+        let visible = before.windows.filter { ($0.json["isOnScreen"] as? Bool) == true }
+        let fresh = after
+        let freshVisible = fresh.windows.filter { ($0.json["isOnScreen"] as? Bool) == true }
+        guard before.pid == pid, fresh.pid == pid, visible.count == freshVisible.count,
+              zip(visible, freshVisible).allSatisfy({ before, after in
+                  before.id == after.id && WindowIdentity.boundsEqual(before.bounds, after.bounds) &&
+                      (before.json["title"] as? String) == (after.json["title"] as? String)
+              }) else {
+            throw NativeFailure("FOREGROUND_REQUIRED", "The selected foreground window changed while checking focus. Inspect it again.")
+        }
+    }
+}
+
+enum NativeInputVisibility {
+    struct Hit {
+        let pid: pid_t
+        let windowId: String
+    }
+
+    static func requireTarget(point: CGPoint, windowId: String, pid: pid_t, rows: [[String: Any]],
+                              trustedDock: (pid_t) -> Bool, accessibilityHit: () -> Hit?,
+                              currentRows: () -> [[String: Any]]? = { nil }) throws {
+        let hits = windows(at: point, in: rows)
+        let refusal = NativeFailure("FOREGROUND_REQUIRED", "Another window covers the system pointer target. Inspect the selected window after making it visible.")
+        let selectedIndex: ([[String: Any]]) -> Int? = { candidates in
+            candidates.firstIndex { row in
+                let owner = row[kCGWindowOwnerPID as String] as? NSNumber
+                let id = row[kCGWindowNumber as String] as? NSNumber
+                return owner?.int32Value == pid && id.map { String($0.uint32Value) } == windowId
+            }
+        }
+        guard let selected = selectedIndex(hits) else { throw refusal }
+        if selected == 0 { return }
+        // Dock can report a screen-sized rectangle over an unobstructed app.
+        // Other overlays stay blocking even if accessibility cannot see them.
+        guard hits[..<selected].allSatisfy({ row in
+            guard let owner = row[kCGWindowOwnerPID as String] as? NSNumber else { return false }
+            return trustedDock(owner.int32Value)
+        }), let hit = accessibilityHit(), hit.pid == pid, hit.windowId == windowId else { throw refusal }
+        // AX may wait on another process. Re-read global z-order once, without
+        // another AX query, so a new nonactivating overlay cannot use old rows.
+        guard let current = currentRows() else { throw refusal }
+        let fresh = windows(at: point, in: current)
+        guard let currentSelected = selectedIndex(fresh), sameSurface(fresh[currentSelected], hits[selected]),
+              fresh[..<currentSelected].allSatisfy({ row in
+                  guard let owner = row[kCGWindowOwnerPID as String] as? NSNumber,
+                        trustedDock(owner.int32Value) else { return false }
+                  return hits[..<selected].contains { sameSurface(row, $0) }
+              }) else { throw refusal }
+    }
+
+    private static func windows(at point: CGPoint, in rows: [[String: Any]]) -> [[String: Any]] {
+        rows.filter { row in
+            guard (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+            return rect.contains(point)
+        }
+    }
+
+    private static func sameSurface(_ lhs: [String: Any], _ rhs: [String: Any]) -> Bool {
+        guard let id = lhs[kCGWindowNumber as String] as? NSNumber,
+              let owner = lhs[kCGWindowOwnerPID as String] as? NSNumber,
+              id == rhs[kCGWindowNumber as String] as? NSNumber,
+              owner == rhs[kCGWindowOwnerPID as String] as? NSNumber,
+              let lhsBounds = lhs[kCGWindowBounds as String] as? NSDictionary,
+              let rhsBounds = rhs[kCGWindowBounds as String] as? NSDictionary,
+              let left = CGRect(dictionaryRepresentation: lhsBounds as CFDictionary),
+              let right = CGRect(dictionaryRepresentation: rhsBounds as CFDictionary) else { return false }
+        return WindowIdentity.boundsEqual(left, right) &&
+            (lhs[kCGWindowLayer as String] as? NSNumber) == (rhs[kCGWindowLayer as String] as? NSNumber) &&
+            (lhs[kCGWindowAlpha as String] as? NSNumber) == (rhs[kCGWindowAlpha as String] as? NSNumber)
+    }
+
+    static func isSystemDock(bundleId: String?, bundlePath: String?, executablePath: String?) -> Bool {
+        bundleId == "com.apple.dock" && bundlePath == "/System/Library/CoreServices/Dock.app" &&
+            executablePath == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
+    }
+
+    static func trustedDock(pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return false }
+        return isSystemDock(bundleId: app.bundleIdentifier,
+            bundlePath: app.bundleURL?.resolvingSymlinksInPath().path,
+            executablePath: app.executableURL?.resolvingSymlinksInPath().path)
+    }
+
+    static func accessibilityHit(at point: CGPoint, pid: pid_t, windows: [NativeWindow]) -> Hit? {
+        let system = AXUIElementCreateSystemWide()
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element) == .success,
+              let element else { return nil }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
+        _ = AXUIElementSetMessagingTimeout(element, 1)
+        let window: AXUIElement
+        if attribute(element, kAXRoleAttribute) as? String == kAXWindowRole as String { window = element }
+        else {
+            guard let raw = attribute(element, kAXWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            window = raw as! AXUIElement
+        }
+        _ = AXUIElementSetMessagingTimeout(window, 1)
+        guard AXUIElementGetPid(window, &owner) == .success, owner == pid,
+              let position = attribute(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+              let size = attribute(window, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero
+        var dimensions = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
+              let index = try? WindowIdentity.match(bounds: CGRect(origin: origin, size: dimensions),
+                  title: attribute(window, kAXTitleAttribute) as? String, candidates: windows) else { return nil }
+        return Hit(pid: owner, windowId: windows[index].id)
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+}
+
 enum NativeHeldInput {
     case key(key: String, appHandle: String, windowId: String?, useSystem: Bool, point: CGPoint?)
     case mouse(button: CGMouseButton, name: String, appHandle: String, windowId: String, useSystem: Bool)
@@ -219,21 +371,37 @@ final class NativeInputs {
         }
         if let window {
             let visible = try Accessibility.ownedWindows(pid: pid, appName: app.name).filter { ($0.json["isOnScreen"] as? Bool) == true }
-            guard let front = visible.first, front.id == window.id else {
-                throw NativeFailure("FOREGROUND_REQUIRED", "System input requires the selected window to be the frontmost window.")
-            }
+            let front = try requireForegroundWindow(window, pid: pid, appName: app.name, windows: visible)
             if let point, !front.bounds.contains(point) { throw NativeFailure("FOREGROUND_REQUIRED", "The system pointer target is outside the frontmost window.") }
-            if let point, let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-               let hit = rows.first(where: { row in
-                   guard (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0,
-                         let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                         let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
-                   return rect.contains(point)
-               }), let hitId = hit[kCGWindowNumber as String] as? NSNumber,
-               String(hitId.uint32Value) != window.id {
-                throw NativeFailure("FOREGROUND_REQUIRED", "Another window covers the system pointer target. Inspect the selected window after making it visible.")
+            if let point {
+                guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+                    throw NativeFailure("FOREGROUND_REQUIRED", "The system pointer target could not be verified. Inspect the selected window again.")
+                }
+                try NativeInputVisibility.requireTarget(point: point, windowId: window.id, pid: pid, rows: rows,
+                    trustedDock: NativeInputVisibility.trustedDock,
+                    accessibilityHit: {
+                        guard let hit = NativeInputVisibility.accessibilityHit(at: point, pid: pid, windows: visible),
+                              let current = try? Accessibility.ownedWindows(pid: pid, appName: app.name),
+                              (try? self.requireForegroundWindow(window, pid: pid, appName: app.name, windows: current)) != nil else { return nil }
+                        return hit
+                    },
+                    currentRows: { CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] })
+                let current = try Accessibility.ownedWindows(pid: pid, appName: app.name)
+                try NativeInputForeground.requireUnchanged(pid: pid, before: .init(pid: pid, windows: visible),
+                    after: .init(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier, windows: current))
             }
         }
+    }
+
+    @discardableResult
+    private func requireForegroundWindow(_ window: NativeWindow, pid: pid_t, appName: String,
+                                         windows: [NativeWindow]) throws -> NativeWindow {
+        try NativeInputForeground.requireWindow(window, pid: pid,
+            snapshot: .init(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier, windows: windows),
+            focusedWindow: { Accessibility.focusedWindowEvidence(pid: pid) }, currentSnapshot: {
+                let fresh = try Accessibility.ownedWindows(pid: pid, appName: appName)
+                return .init(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier, windows: fresh)
+            })
     }
 
     private func post(_ event: CGEvent, app: NativeAppRecord, useSystem: Bool) throws {

@@ -2017,6 +2017,7 @@ export function install(rt) {
   Object.assign(rt, {
     workOf,
     openCall: createCall,
+    nextWorkReference: nextWorkRef,
     createCall,
     scanDuplicateAdmission,
     mergeDuplicateRevision,

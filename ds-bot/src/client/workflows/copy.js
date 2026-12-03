@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { language, localeKey, subscribeLocale, t } from '../i18n.js'
+import { LOOP_COPY } from './loop-copy.js'
 
 const keys = [
   'Workflows', 'Save workflow', 'Workflow saved', 'Workflow name', 'Summary', 'Inputs', 'Workflow steps', 'Step name', 'Input name', 'Default value',
@@ -20,6 +21,9 @@ const values = {
   de: ['Arbeitsabläufe','Arbeitsablauf speichern','Arbeitsablauf gespeichert','Name des Arbeitsablaufs','Zusammenfassung','Eingaben','Ablaufschritte','Schrittname','Eingabename','Standardwert','Arbeitsablauf bearbeiten','Arbeitsablauf starten','Arbeitsablauf löschen','Arbeitsablauf wiederherstellen','Gelöschte anzeigen','Aktive anzeigen','Namen speichern','Ausführungsverlauf','Keine gespeicherten Arbeitsabläufe.','Keine gelöschten Arbeitsabläufe.','Noch keine Ausführungen.','Dieser Durchgang enthält keine wiederholbaren Aktionen.','Arbeitsablauf ansehen','Mit anderen Unterhaltungen teilen','Diese Unterhaltung','Mit anderen Unterhaltungen geteilt','In dieser Unterhaltung ausführen','Wähle eine Unterhaltung für Arbeitsabläufe.','Verwende eine aktive Unterhaltung.','Arbeitsabläufe sind hier schreibgeschützt.','Dieser lokale Agent stellt keine wiederholbaren Aktionen bereit.','Ablaufdefinition bearbeiten (JSON)','Ablaufdefinition (JSON)','Prüfe Schritte und Eingaben.','Gib einen Namen ein.','Behalte den Typ des Eingabewerts bei.','Aktion wiederholen','Beurteilung erforderlich','Bedingter Schritt','Abhängig von','Wartet auf Eingabe','Überprüfung erforderlich','Übersprungen','Nicht gewählt','Ausführung abbrechen','Status prüfen','Ausführung fortsetzen','Fehlgeschlagenen Schritt wiederholen','Vor dem Fortsetzen prüfen','Prüfe vor dem Fortsetzen oder Wiederholen, ob der Schritt abgeschlossen wurde.','Ich habe geprüft, ob der Schritt abgeschlossen wurde','Antwort','Ausgabe','Dieser Ablauf kann hier nicht ausgeführt werden.','Arbeitsabläufe suchen'],
 }
 const extra = {
+  ...LOOP_COPY,
+  'Save and run reusable workflows': { zh: '保存并运行可重复使用的工作流', 'zh-TW': '儲存並執行可重複使用的工作流程', ja: '再利用できるワークフローを保存して実行', ko: '재사용 가능한 워크플로 저장 및 실행', es: 'Guarda y ejecuta flujos reutilizables', fr: 'Enregistrez et exécutez des flux réutilisables', de: 'Wiederverwendbare Arbeitsabläufe speichern und starten' },
+  'Workflows are turned off. Enable them in General settings.': { zh: '工作流已关闭。可在通用设置中开启。', 'zh-TW': '工作流程已關閉。可在一般設定中開啟。', ja: 'ワークフローはオフです。一般設定で有効にできます。', ko: '워크플로가 꺼져 있습니다. 일반 설정에서 켤 수 있습니다.', es: 'Los flujos están desactivados. Actívalos en los ajustes generales.', fr: 'Les flux sont désactivés. Activez-les dans les paramètres généraux.', de: 'Arbeitsabläufe sind ausgeschaltet. Aktiviere sie in den allgemeinen Einstellungen.' },
   'Review the suggested conditions before saving.': { zh: '保存前请检查建议的条件。', 'zh-TW': '儲存前請檢查建議的條件。', ja: '保存する前に、提案された条件を確認してください。', ko: '저장하기 전에 제안된 조건을 확인하세요.', es: 'Revisa las condiciones sugeridas antes de guardar.', fr: 'Vérifiez les conditions suggérées avant d’enregistrer.', de: 'Prüfe die vorgeschlagenen Bedingungen vor dem Speichern.' },
   'No conditions were suggested. Verify any conditional steps before saving.': { zh: '未能建议条件。保存前请核实所有条件步骤。', 'zh-TW': '未能建議條件。儲存前請核實所有條件步驟。', ja: '条件は提案されませんでした。保存する前に条件付きの手順を確認してください。', ko: '제안된 조건이 없습니다. 저장하기 전에 조건부 단계를 확인하세요.', es: 'No se sugirieron condiciones. Verifica los pasos condicionales antes de guardar.', fr: 'Aucune condition n’a été suggérée. Vérifiez les étapes conditionnelles avant d’enregistrer.', de: 'Es wurden keine Bedingungen vorgeschlagen. Prüfe bedingte Schritte vor dem Speichern.' },
   'Input context': { zh: '输入上下文', 'zh-TW': '輸入上下文', ja: '入力のコンテキスト', ko: '입력 컨텍스트', es: 'Contexto de entrada', fr: 'Contexte d’entrée', de: 'Eingabekontext' },
@@ -40,11 +44,13 @@ const dictionaries = Object.fromEntries(Object.entries(values).map(([locale, wor
 
 export function useLocalText() {
   useSyncExternalStore(subscribeLocale, localeKey, localeKey)
+  return workflowText
+}
+
+export function workflowText(key, params) {
   const active = language().toLowerCase()
   const locale = /^(zh-tw|zh-hk|zh-hant)/.test(active) ? 'zh-TW' : active.split('-')[0]
-  return (key, params) => {
-    let value = extra[key]?.[locale] ?? dictionaries[locale]?.[key] ?? t(key, params)
-    for (const [name, entry] of Object.entries(params ?? {})) value = value.replaceAll(`{${name}}`, String(entry))
-    return value
-  }
+  let value = extra[key]?.[locale] ?? dictionaries[locale]?.[key] ?? t(key, params)
+  for (const [name, entry] of Object.entries(params ?? {})) value = value.replaceAll(`{${name}}`, String(entry))
+  return value
 }

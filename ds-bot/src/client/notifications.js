@@ -91,6 +91,11 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   return null
 }
 
+export function AgentWorkNotifications({ useSurface, ...props }) {
+  const mode = (useSurface ?? useNoCompletions)(value => value.mode)
+  return mode === 'agent' ? h(NotificationWatcher, props) : null
+}
+
 export function NotificationsRow() {
   const prefs = useNotifyPrefs()
   const [permission, setPermission] = useState(undefined)

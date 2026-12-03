@@ -18,6 +18,7 @@ const react = {
   Component: class {}, createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
   useEffect() {}, useLayoutEffect() {}, useCallback: fn => fn, useRef: current => ({ current }), useMemo: make => make(), useId: () => 'id',
   useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
   createContext: value => ({ Provider: 'Provider', value }), useContext: context => context.value,
 }
 const load = (text) => {

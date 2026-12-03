@@ -18,8 +18,8 @@ function world({ config = {} } = {}) {
     for (const [name, definition] of scoped.get(sessionId) ?? []) map.set(name, definition)
     return map
   }
-  const registerGlobal = (name) => {
-    global.set(name, { name, description: `global ${name}`, handler: () => { dshRuns += 1; return { kind: 'success', text: 'DSH ran' } } })
+  const registerGlobal = (name, extra = {}) => {
+    global.set(name, { name, description: `global ${name}`, handler: () => { dshRuns += 1; return { kind: 'success', text: 'DSH ran' } }, ...extra })
     notify()
   }
   const service = {
@@ -224,4 +224,15 @@ test('unloading the plugin lifts commands from agents that stay alive', async ()
   assert.equal(w.service.find(a, 'plan').description, 'global plan')
   for (const saved of w.rt.saved) saved()
   assert.equal((await w.service.execute(a, '/plan')).result.kind, 'success')
+})
+
+
+test('the DSH command shield leaves MoMo workflow invocation available in Bot chats', async () => {
+  const w = world()
+  install(w.rt)
+  w.rt.chatOwners.set('a', 'a')
+  w.registerGlobal('workflow', { definitionId: 'ds-bot:workflow' })
+  const a = w.agent('a')
+  await w.emit('agent/created', { agent: a })
+  assert.equal((await w.service.execute(a, '/workflow saved-id')).result.kind, 'success')
 })

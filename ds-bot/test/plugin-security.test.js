@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, test } from 'node:test'
@@ -2398,7 +2398,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   assert.equal(escapedApprove.ok, false, 'oversized approval must refuse escaping symlinks past the cap')
   assert.match(escapedApprove.error.message, /escapes|cannot be verified/i)
   assert.equal(bundles.get('fullhash-pkg').enabled, false)
-  rmSync(escapeLink)
+  unlinkSync(escapeLink)
 
   // 2. Hash-only kill-list rule matching the full SHA-256 of the oversized tree must block approval.
   killEntries = [{ id: 'dsh:fullhash-pkg', contentHashes: [fullBefore.hash], reason: 'hash-revoked oversized build' }]

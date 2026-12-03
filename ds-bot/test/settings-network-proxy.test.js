@@ -58,6 +58,7 @@ function makeStatefulReact() {
     useMemo(fn) { return fn() },
     useCallback(fn) { return fn },
     useId() { return 'bt-id' },
+    useSyncExternalStore(_subscribe, snapshot) { nextSlot(); return snapshot() },
     createContext(v) { return { Provider: ({ children }) => children, _v: v } },
     useContext(c) { return c?._v },
     useEffect(fn, deps) { effects.set(nextSlot(), { fn, deps }) },

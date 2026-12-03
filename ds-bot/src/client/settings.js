@@ -18,6 +18,8 @@ import { isLocalRoute } from './agent-routes.js'
 import { noteClientError } from './diagnostics.js'
 import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
+import { useLocalText } from './workflows/copy.js'
+import { workflowsEnabled } from '../shared/workflows/feature.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import { isShortcutRecording } from './shortcuts-model.js'
@@ -179,6 +181,7 @@ function Choice({ label, value, options, pick, className = 'bt-look-seg', disabl
 }
 
 export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
+  const localText = useLocalText()
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
   const more = items.filter(id => !LOOK_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
@@ -204,6 +207,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
         prefs.defaultBotModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotModel: null })) }, t('Reset')) : null),
       h(SetRow, { label: t('Enter sends message') },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
+      h(SetRow, { label: localText('Workflows'), hint: localText('Save and run reusable workflows') },
+        h(Switch, { label: localText('Workflows'), on: workflowsEnabled(prefs), disabled: readOnly, onChange: workflows => run(actions.setPrefs({ workflows })) })),
       !basicDsh.includes('composer-enter')
         ? h(SetRow, { label: t('Enter while running') },
           h(Choice, {

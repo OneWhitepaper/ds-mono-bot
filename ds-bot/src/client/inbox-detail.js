@@ -4,8 +4,9 @@ import { t, hostText } from './i18n.js'
 import { clockLabel } from './text.js'
 import { inboxTag } from './inbox-text.js'
 import { conversationsOf } from './sources.js'
+import { agentSessionOwner } from './agent-work-model.js'
 
-const rowKey = row => JSON.stringify([row.id, row.roomId, row.botId])
+const rowKey = row => JSON.stringify([row.id, row.roomId, row.botId, row.agentId, row.agentId ? row.sessionId : undefined])
 const failureText = error => error?.message ?? String(error)
 const focused = () => typeof document !== 'undefined' && document.visibilityState !== 'hidden' && document.hasFocus?.() !== false
 
@@ -38,14 +39,15 @@ export function InboxDetail({ row, roster, actions, onBack, onOpen, onRead, onUn
   const text = draft.key === key ? draft.text : ''
   const bot = (roster.bots ?? []).find(candidate => candidate.id === row.botId)
   const room = (roster.rooms ?? []).find(candidate => candidate.id === row.roomId)
+  const agent = row.agentId ? agentSessionOwner(roster, row.sessionId, row.agentId) : undefined
   const conversation = bot && conversationsOf(bot).find(candidate => candidate.id === row.conversation?.id || candidate.sessionId === row.sessionId || (candidate.parts ?? []).includes(row.sessionId))
-  const sourceExists = Boolean(row.roomId ? room : bot)
-  const readable = Boolean(row.roomId ? room : bot && conversation)
+  const sourceExists = Boolean(row.roomId ? room : agent ?? bot)
+  const readable = Boolean(row.roomId ? room : agent ?? (bot && conversation))
   const canOpenSource = readable || Boolean(row.kind && !row.resolvedAt && sourceExists)
   const archived = row.archived === true || row.conversation?.archived === true || conversation?.archived === true
   const target = row.roomId ?? row.sessionId
-  const canReply = readable && Boolean(target) && !roster.readOnly && !archived && row.taskId === undefined && typeof actions.send === 'function'
-  const title = row.title || room?.name || bot?.name || t('Conversation')
+  const canReply = readable && !agent && Boolean(target) && !roster.readOnly && !archived && row.taskId === undefined && typeof actions.send === 'function'
+  const title = row.title || room?.name || agent?.name || bot?.name || t('Conversation')
   const busy = sending === key
   const readKey = JSON.stringify([sourceKey, row.turn ?? -1])
   const currentReadKey = useRef(readKey)

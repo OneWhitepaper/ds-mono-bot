@@ -371,6 +371,34 @@ derive from server/skill-burger/. MoMo supplies its own run records and history.
 The workflow-upstream tests and delegation fixture derive from the matching
 upstream tests. See ds-bot/src/shared/workflows/upstream.json for file mappings.
 
+Supplemental fixes and interaction helpers are adapted from commit
+ e76e23ddec18e3483428c31adebf4b3a5a2b61c3 (reviewed December 3, 2026):
+shared/skill-burger/{layers,draft,draft-view}.ts,
+server/skill-burger/{runner,edit}.ts and their regression tests,
+src/lib/skill-burger.ts and src/components/skill-burger/SkillBurgerSlot.tsx.
+The client state helper adapts change notifications, saved-turn memory and
+suggestion dismissal/cooldown. MoMo keeps its documented DSH turn-tail host,
+permissions and scope. Unverified computer steps remain manual.
+
+The complete workflow relationship review also covers version 0.1.192, commit
+ f146eefbcc51e51c776625180c288b33c8b84a3f (December 3, 2026).
+MoMo adapts the feature-switch behavior, connects the shared activity grouping
+to verified DSH captures, and retains renamed-field schema checks on the server.
+MoMo-specific regressions preserve distinct teammate goals and own-property
+choice lookup. See docs/plans/2026-12-03-workflow-boundary-review.md.
+
+The complete closed-loop integration additionally adapts the current-turn tool
+contract from server/drivers/agents-workflow-tool.ts; learning and Undo semantics
+from server/skill-burger/{edit,store,routes}.ts; computer action formatting from
+shared/skill-burger/computer.ts; computer recording rules from
+server/skill-burger/{desk,desk-record}.ts; and the pure wire, matching, word and
+safety helpers from server/skill-burger/computer-step.ts and
+server/saved-steps/{driver-wire,resolve,screen-words,rules}.ts, all at f146eefbcc51e51c776625180c288b33c8b84a3f.
+MoMo supplies the DSH tools/execute journal, current-Agent dispatch, scoped
+catalogue, public command registration, session evidence and shared interface.
+No upstream native process executor, cloud capability or connector token is
+copied. Full mappings remain in ds-bot/src/shared/workflows/upstream.json.
+
 MoMo removes TypeScript annotations, adapts ESM paths and atomic state writes,
 and supplies its own host adapters. No upstream artwork, UI styles, cloud
 capabilities, process executor or connector tokens are included.

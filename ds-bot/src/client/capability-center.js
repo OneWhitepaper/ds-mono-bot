@@ -6,6 +6,7 @@ import { t } from './i18n.js'
 import { SelectMenu } from './select-menu.js'
 import { WorkflowLibrary } from './workflows/index.js'
 import { useLocalText } from './workflows/copy.js'
+import { workflowsEnabled } from '../shared/workflows/feature.js'
 
 const TABS = [['skill', 'Skills'], ['mcp', 'MCP servers'], ['pack', 'Packs'], ['workflow', 'Workflows']]
 const ORIGINS = { user: 'User created', learned: 'Bot learned', workspace: 'Workspace', plugin: 'Plugin provided', bundled: 'Built in', builtin: 'Built in' }
@@ -63,9 +64,11 @@ function rowMeta(item, sessionId) {
 
 export function CapabilityCenter({ roster, actions, sessionId = null }) {
   const localText = useLocalText()
+  const workflowsOn = workflowsEnabled(roster.prefs)
   const installRevision = roster.capabilityInstallRevision
   const [contextId, setContextId] = useState(sessionId ?? '')
-  const [tab, setTab] = useState('skill')
+  const [selectedTab, setTab] = useState('skill')
+  const tab = !workflowsOn && selectedTab === 'workflow' ? 'skill' : selectedTab
   const [installOpen, setInstallOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [snapshot, setSnapshot] = useState(null)
@@ -98,6 +101,7 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
     draftGeneration.current++
   }
   readOnlyRef.current = readOnly
+  useEffect(() => { if (!workflowsOn) setTab(current => current === 'workflow' ? 'skill' : current) }, [workflowsOn])
   useEffect(() => { active.current = true; return () => { active.current = false; epoch.current++; request.current++; detailRequest.current++ } }, [])
   useEffect(() => {
     setContextId(sessionId ?? '')
@@ -267,7 +271,7 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
       h('span', { className: 'bt-set-hint' }, t('Current context')),
       h(SelectMenu, { 'aria-label': t('Current context'), value: contextId, options: [{ value: '', label: t('Library overview') }, ...contexts.map(value => ({ value: value.sessionId, label: value.label }))], onChange: selectContext }),
       h('span', { className: 'bt-set-hint' }, contextId ? t('Availability for the selected conversation.') : t('Select a conversation to check its available capabilities.'))),
-    h('div', { className: 'bt-cap-tabs', role: 'group', 'aria-label': t('Capability types') }, TABS.map(([kind, label]) => h('button', { key: kind, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': tab === kind, onClick: () => { setTab(kind); setSelectedId(''); setDraft(null); setNativeDraft(null) } }, kind === 'workflow' ? localText(label) : t(label)))),
+    h('div', { className: 'bt-cap-tabs', role: 'group', 'aria-label': t('Capability types') }, TABS.filter(([kind]) => workflowsOn || kind !== 'workflow').map(([kind, label]) => h('button', { key: kind, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': tab === kind, onClick: () => { setTab(kind); setSelectedId(''); setDraft(null); setNativeDraft(null) } }, kind === 'workflow' ? localText(label) : t(label)))),
     tab === 'workflow' ? h(WorkflowLibrary, { sessionId: contextId || null, roster, actions }) : h(Fragment, null,
     h('div', { className: 'bt-cap-toolbar' },
       h('input', { type: 'search', className: 'bt-input', value: query, 'aria-label': t('Search skills and MCP servers'), placeholder: t('Search skills and MCP servers'), onChange: event => setQuery(event.target.value) }),

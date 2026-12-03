@@ -6,11 +6,11 @@
 // atomically via BEGIN IMMEDIATE transactions, while secondary windows open the same
 // file with `{ readonly: true }` and never take write locks or mutate state.
 import { createHash, randomUUID } from 'node:crypto'
-import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 const IS_WINDOWS = process.platform === 'win32'
 const CRITICAL_CORRUPT_SUFFIXES = ['', '-wal', '-journal']
@@ -126,6 +126,7 @@ function mapWork(row) {
     status: row.status,
     priority: row.priority,
     revision: row.revision,
+    mutationRevision: row.mutation_revision,
     rootWorkId: row.root_work_id,
     parentWorkId: row.parent_work_id,
     roomId: row.room_id,
@@ -257,6 +258,7 @@ CREATE TABLE IF NOT EXISTS works (
   )),
   priority TEXT NOT NULL DEFAULT 'background' CHECK (priority IN ('foreground', 'interactive', 'background')),
   revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  mutation_revision INTEGER NOT NULL DEFAULT 1,
   root_work_id TEXT NOT NULL,
   parent_work_id TEXT,
   room_id TEXT,
@@ -626,6 +628,28 @@ export function openCoordinationDb({
           )
         }
         if (version < SCHEMA_VERSION) {
+          if (version === 5 && !inMemory) {
+            const stamp = new Date(now()).toISOString().replace(/[:.]/g, '-')
+            const nonce = String(idGenerator()).replace(/[^a-z0-9_-]/gi, '_').slice(0, 12)
+            const backupPath = dbPath + '.schema-5-before-6-' + stamp + '-' + nonce
+            let created = false
+            try {
+              const mode = statSync(dbPath).mode & 0o777
+              closeSync(openSync(backupPath, 'wx', 0o600))
+              created = true
+              // VACUUM snapshots committed WAL content too. An exclusive empty
+              // destination prevents overwriting an earlier rollback snapshot.
+              conn.exec("VACUUM INTO '" + backupPath.replaceAll("'", "''") + "'")
+              chmodSync(backupPath, mode)
+              const snapshot = new DatabaseSync(backupPath, { readOnly: true })
+              try {
+                if (snapshot.prepare('PRAGMA user_version').get()?.user_version !== 5 || snapshot.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Snapshot validation failed')
+              } finally { snapshot.close() }
+            } catch (cause) {
+              if (created) { try { unlinkSync(backupPath) } catch {} }
+              throw new CoordinationError('coordination/migration_backup_failed', 'The existing ledger could not be preserved; schema upgrade was not started.', { cause, backupPath })
+            }
+          }
           conn.exec('BEGIN IMMEDIATE')
           try {
             if (version === 2) {
@@ -642,6 +666,13 @@ export function openCoordinationDb({
                 conn.exec('ALTER TABLE works ADD COLUMN claimed_from_seq INTEGER')
               }
             }
+            const worksColumns = new Set(conn.prepare('PRAGMA table_info(works)').all().map(col => col.name))
+            if (!worksColumns.has('mutation_revision')) conn.exec('ALTER TABLE works ADD COLUMN mutation_revision INTEGER NOT NULL DEFAULT 1')
+            // Execution revision tracks amended requests; UI confirmation must also
+            // distinguish repeated pause/resume cycles, even at the same timestamp.
+            conn.exec(`CREATE TRIGGER IF NOT EXISTS works_mutation_revision
+              AFTER UPDATE ON works WHEN NEW.mutation_revision = OLD.mutation_revision
+              BEGIN UPDATE works SET mutation_revision = OLD.mutation_revision + 1 WHERE work_id = NEW.work_id; END`)
             conn.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
             conn.exec('COMMIT')
           } catch (error) {

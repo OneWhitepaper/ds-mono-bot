@@ -7,6 +7,7 @@ import { isLocalRoute } from './agent-routes.js'
 import { isImeComposing } from './enter-key.js'
 import { ESCAPE_PRIORITY, topEscapePriority, useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
+import { workflowText } from './workflows/copy.js'
 
 // Every page, part, and key control, with English and Chinese keywords.
 export const SEARCH_ENTRIES = [
@@ -15,6 +16,7 @@ export const SEARCH_ENTRIES = [
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', keywords: 'basics language workspace 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', page: 'general', icon: 'general', keywords: 'new bots model 默认模型' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', page: 'general', icon: 'general', keywords: 'input keyboard enter 回车 发送' },
+  { id: 'workflows', label: 'Workflows', group: 'General', page: 'general', icon: 'general', keywords: 'workflow save run reusable steps skill burger 工作流 保存 运行 重用 步骤' },
   { id: 'locations', label: 'Locations', group: 'General', page: 'general', icon: 'general', keywords: 'team workspace data location folder path 目录 位置 文件夹 总工作区 数据位置' },
   { id: 'network', label: 'Proxy', group: 'General', page: 'general', icon: 'general', requiresDesktopProxy: true, keywords: 'network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义' },
   { id: 'memory', label: 'Memory', group: 'General', page: 'general', icon: 'general', expandAdvanced: true, keywords: 'bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回' },
@@ -73,6 +75,7 @@ const ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
 ]
 
 const QUICK_IDS = ['general', 'appearance', 'models', 'bots', 'capabilities', 'plugins', 'connectors', 'usage']
+const entryLabel = entry => entry.id === 'workflows' ? workflowText(entry.label) : t(entry.label)
 const matches = (haystack, tokens) => tokens.every(token => haystack.includes(token))
 const scoreSetting = (entry, raw, tokens) => {
   const titles = [entry.title, entry.label].filter(Boolean).map(text => text.toLowerCase())
@@ -89,7 +92,7 @@ function quickHits({ roster, pageAvailable = () => true, hasSurface = false }) {
   const settings = QUICK_IDS
     .map(id => SEARCH_ENTRIES.find(entry => entry.id === id))
     .filter(entry => entry && pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface))
-    .map(entry => ({ ...entry, kind: 'setting', title: t(entry.label), meta: t(entry.group) }))
+    .map(entry => ({ ...entry, kind: 'setting', title: entryLabel(entry), meta: t(entry.group) }))
   const bots = (roster.bots ?? []).slice(0, 4).map(bot => ({
     id: `bot:${bot.id}`, kind: 'bot', bot, title: bot.name, meta: modelLine(bot, roster), page: 'bots', target: bot.id,
   }))
@@ -140,9 +143,9 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
     ...SEARCH_ENTRIES.filter(entry => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy)).map(entry => ({
       ...entry,
       kind: 'setting',
-      title: t(entry.label),
+      title: entryLabel(entry),
       meta: t(entry.group),
-      haystack: `${entry.label} ${t(entry.label)} ${entry.group} ${t(entry.group)} ${entry.keywords}`.toLowerCase(),
+      haystack: `${entry.label} ${entryLabel(entry)} ${entry.group} ${t(entry.group)} ${entry.keywords}`.toLowerCase(),
     })),
     ...extra.map(row => ({
       id: `dsh:${row.id}`, kind: 'setting', title: row.label, meta: t('Engine'), page: 'dsh', dshId: row.id, dshRow: row,

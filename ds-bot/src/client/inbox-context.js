@@ -1,6 +1,11 @@
 import { conversationsOf } from './sources.js'
+import { agentSessionOwner } from './agent-work-model.js'
 
 export async function readInboxContext(call, roster, row) {
+  if (row.agentId !== undefined && row.botId === undefined && row.roomId === undefined) {
+    if (!agentSessionOwner(roster, row.sessionId, row.agentId)) throw new Error('This conversation is no longer available.')
+    return { messages: [], unavailable: true, openInChat: true }
+  }
   const bot = roster.bots?.find(bot => bot.id === row.botId)
   const room = roster.rooms?.find(room => room.id === row.roomId)
   if (row.roomId && !room) throw new Error('This conversation is no longer available.')

@@ -1,5 +1,6 @@
 import { conversationsOf } from './sources.js'
 import { previewOf, turnOutlineOf } from './text.js'
+import { agentSessionOwner } from './agent-work-model.js'
 
 const EMPTY_LIST = Object.freeze({ byId: {} })
 
@@ -35,12 +36,12 @@ function itemConversation(bot, item) {
 export function inboxConversations({ roster, list = EMPTY_LIST, statuses, completions } = {}) {
   const items = Array.isArray(roster?.inbox?.items) ? roster.inbox.items : []
   const rows = []
-  const add = ({ bot, room, conversation }) => {
+  const add = ({ bot, room, conversation, agent }) => {
     const group = room !== undefined
     const source = group ? room : conversation
     const id = source.id
     const sessionId = source.sessionId ?? source.id
-    const main = !group && (conversation.isMain || conversation.id === bot.id)
+    const main = !group && !agent && (conversation.isMain || conversation.id === bot.id)
     const status = statuses?.get?.(sessionId)
     const row = list.byId?.[sessionId]
     const hidden = group ? [] : (roster.exchangeTurns?.[sessionId] ?? [])
@@ -51,7 +52,7 @@ export function inboxConversations({ roster, list = EMPTY_LIST, statuses, comple
     const turn = inboxTurn({ list, sessionId, status, hidden }) ?? metaTurn
     const marker = inboxReadMarker(roster, sessionId)
     const manualUnread = source.manualUnread === true || marker?.unread === true
-    let completionUnread = !group && completions !== undefined ? completions?.[sessionId] === true : status?.completionUnread === true
+    let completionUnread = !group && !agent && completions !== undefined ? completions?.[sessionId] === true : status?.completionUnread === true
     if (marker && turn !== undefined && turn <= marker.turn) completionUnread = false
     else if (marker && turn === undefined && (!row?.updatedAt || row.updatedAt <= marker.at)) completionUnread = false
     else if (marker?.turn === -1 && Number.isFinite(row?.updatedAt) && row.updatedAt <= marker.at) completionUnread = false
@@ -71,6 +72,7 @@ export function inboxConversations({ roster, list = EMPTY_LIST, statuses, comple
     const unread = manualUnread || completionUnread
     const waiting = items.filter(item => group
       ? item.roomId === room.id
+      : agent ? item.sessionId === sessionId && item.agentId === agent.id && item.botId === undefined && item.roomId === undefined
       : item.roomId === undefined && item.botId === bot.id && itemConversation(bot, item) === conversation.id)
     const interaction = status?.pendingInteraction
     const pending = waiting.length > 0 || interaction !== undefined
@@ -79,9 +81,9 @@ export function inboxConversations({ roster, list = EMPTY_LIST, statuses, comple
     const preview = previewOf(list, sessionId, hidden) || (safeMeta ? meta?.preview : '') || (hidden.length === 0 ? source.preview || (main ? bot.preview : '') || '' : '')
     const title = group ? room.name ?? '' : conversation.title || row?.displayTitle || row?.title || ''
     rows.push({
-      id, sessionId, group, name: group ? room.name ?? '' : bot.name ?? '', title,
-      ...(group ? { room, roomId: room.id } : { bot, botId: bot.id, conversation }),
-      ownerId: group ? room.id : bot.id,
+      id, sessionId, group, name: group ? room.name ?? '' : agent?.name ?? bot?.name ?? 'MoMo agent', title,
+      ...(group ? { room, roomId: room.id } : agent ? { agent, agentId: agent.id, conversation } : { bot, botId: bot.id, conversation }),
+      ownerId: group ? room.id : agent ? `agent:${agent.id}:${sessionId}` : bot.id,
       pinned: source.pinned === true || (main && bot.pinned === true),
       manualUnread, unread, pending, items: waiting, status, state, at, preview, turn,
     })
@@ -93,5 +95,12 @@ export function inboxConversations({ roster, list = EMPTY_LIST, statuses, comple
     }
   }
   for (const room of roster?.rooms ?? []) if (!room.archived) add({ room })
+  for (const agent of roster?.agents ?? []) {
+    for (const sessionId of agent.sessions ?? []) {
+      if (!agentSessionOwner(roster, sessionId, agent.id) || rows.some(row => row.sessionId === sessionId)) continue
+      const session = list.byId?.[sessionId]
+      add({ agent, conversation: { id: sessionId, sessionId, title: session?.displayTitle || session?.title || '', createdAt: session?.createdAt } })
+    }
+  }
   return rows
 }

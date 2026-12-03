@@ -1,0 +1,4252 @@
+{
+  "auditDate": "2026-12-03",
+  "upstream": {
+    "repository": "https://github.com/milind-soni/OpenMausBot",
+    "version": "0.1.192",
+    "commit": "f146eefbcc51e51c776625180c288b33c8b84a3f",
+    "license": "Apache-2.0"
+  },
+  "report": "docs/plans/2026-12-03-workflow-boundary-review.md",
+  "scope": {
+    "completeDirectories": [
+      "shared/skill-burger/",
+      "server/skill-burger/",
+      "src/components/skill-burger/"
+    ],
+    "completeInventory": [
+      "server/skill-burger/app-failures.test.ts",
+      "server/skill-burger/app-results.test.ts",
+      "server/skill-burger/browser-actions.test.ts",
+      "server/skill-burger/browser-location.test.ts",
+      "server/skill-burger/check-output.test.ts",
+      "server/skill-burger/cloud-command-wait.test.ts",
+      "server/skill-burger/composed-fields.test.ts",
+      "server/skill-burger/computer-step.test.ts",
+      "server/skill-burger/computer-step.ts",
+      "server/skill-burger/delegate-run.test.ts",
+      "server/skill-burger/delegate-step.ts",
+      "server/skill-burger/delegation-input.test.ts",
+      "server/skill-burger/delegation-mode.test.ts",
+      "server/skill-burger/delegation-output.test.ts",
+      "server/skill-burger/desk-caller.test.ts",
+      "server/skill-burger/desk-caller.ts",
+      "server/skill-burger/desk-record.test.ts",
+      "server/skill-burger/desk-record.ts",
+      "server/skill-burger/desk.test.ts",
+      "server/skill-burger/desk.ts",
+      "server/skill-burger/edit-id-references.test.ts",
+      "server/skill-burger/edit.test.ts",
+      "server/skill-burger/edit.ts",
+      "server/skill-burger/execution-errors.test.ts",
+      "server/skill-burger/executors.test.ts",
+      "server/skill-burger/executors.ts",
+      "server/skill-burger/file-edits.test.ts",
+      "server/skill-burger/fix-history.test.ts",
+      "server/skill-burger/handed-checks.test.ts",
+      "server/skill-burger/history.ts",
+      "server/skill-burger/input-choices.test.ts",
+      "server/skill-burger/input-renames.test.ts",
+      "server/skill-burger/nested-cases.test.ts",
+      "server/skill-burger/numeric-rules.test.ts",
+      "server/skill-burger/partial-delegation.test.ts",
+      "server/skill-burger/pi-writes.test.ts",
+      "server/skill-burger/recorded-inputs.test.ts",
+      "server/skill-burger/review-validation.test.ts",
+      "server/skill-burger/routes.test.ts",
+      "server/skill-burger/routes.ts",
+      "server/skill-burger/run-disconnect.test.ts",
+      "server/skill-burger/run-state.ts",
+      "server/skill-burger/runner.test.ts",
+      "server/skill-burger/runner.ts",
+      "server/skill-burger/runs.test.ts",
+      "server/skill-burger/runs.ts",
+      "server/skill-burger/shell-stop.test.ts",
+      "server/skill-burger/skipped-delegation.test.ts",
+      "server/skill-burger/store.test.ts",
+      "server/skill-burger/store.ts",
+      "server/skill-burger/switch.test.ts",
+      "server/skill-burger/turn-host.test.ts",
+      "server/skill-burger/turn-host.ts",
+      "server/skill-burger/vm-fallback.test.ts",
+      "server/skill-burger/workflow-revisions.test.ts",
+      "server/skill-burger/working-directory.test.ts",
+      "shared/skill-burger/apps.ts",
+      "shared/skill-burger/computer.test.ts",
+      "shared/skill-burger/computer.ts",
+      "shared/skill-burger/decisions.ts",
+      "shared/skill-burger/delegation.test.ts",
+      "shared/skill-burger/draft-view.test.ts",
+      "shared/skill-burger/draft-view.ts",
+      "shared/skill-burger/draft.test.ts",
+      "shared/skill-burger/draft.ts",
+      "shared/skill-burger/file-writes.test.ts",
+      "shared/skill-burger/fixtures/qa-delegation-run.json",
+      "shared/skill-burger/format.ts",
+      "shared/skill-burger/layers.ts",
+      "shared/skill-burger/run-view.ts",
+      "shared/skill-burger/saved.ts",
+      "shared/skill-burger/summary.ts",
+      "src/components/skill-burger/BurgerPill.dom.test.ts",
+      "src/components/skill-burger/BurgerPill.tsx",
+      "src/components/skill-burger/ComputerRows.dom.test.ts",
+      "src/components/skill-burger/DraftSteps.tsx",
+      "src/components/skill-burger/MiniBurger.tsx",
+      "src/components/skill-burger/RunBurger.dom.test.ts",
+      "src/components/skill-burger/RunBurger.tsx",
+      "src/components/skill-burger/RunExtras.tsx",
+      "src/components/skill-burger/RunInputs.tsx",
+      "src/components/skill-burger/SavedWorkflowsCard.tsx",
+      "src/components/skill-burger/SkillBurger.dom.test.ts",
+      "src/components/skill-burger/SkillBurger.tsx",
+      "src/components/skill-burger/SkillBurgerSlot.tsx",
+      "src/components/skill-burger/SkillBurgersPage.tsx",
+      "src/components/skill-burger/computer-line.ts",
+      "src/components/skill-burger/feature-gate.test.ts"
+    ],
+    "inventoryFiles": 88,
+    "fullReadInventoryFiles": 88,
+    "unreadInventoryFiles": [],
+    "relatedFiles": "External entry points, authorization, settings, skill publication, recording, connector and lifecycle integrations are full reads or explicitly marked excerpts below. This does not claim a full-repository line-by-line review.",
+    "hashes": "SHA-256 of reviewed upstream files and final local files at audit generation; hashes include all existing local changes.",
+    "evidencePaths": "Evidence uses upstream/ for the pinned source repository and momo/ for this repository; files[] paths are relative to their tree."
+  },
+  "counts": {
+    "momo:excerpts": 12,
+    "momo:full": 52,
+    "upstream:excerpts": 19,
+    "upstream:full": 105
+  },
+  "files": [
+    {
+      "tree": "momo",
+      "path": "AGENTS.md",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 94,
+      "sha256": "85abeb9ca2f9a41d332b922bb5a66b80cfdf00578c6dbeef770e92e846077e49"
+    },
+    {
+      "tree": "momo",
+      "path": "app/ui/src/session-chat.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              1220,
+              1260
+            ]
+          ]
+        }
+      ],
+      "lines": 1723,
+      "sha256": "05a2b9beb17958c34bbd85b464e2355199b72b8bf5b6bb4e444c757511dfec9c"
+    },
+    {
+      "tree": "momo",
+      "path": "docs/plans/2026-10-13-dsh-concessions.md",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "30-45"
+          ],
+          "purpose": "DSH读/出站沙箱实际限制"
+        }
+      ],
+      "lines": 74,
+      "sha256": "3c6c08d0509d6db74c094cf37eb6131d0a61cd892088199bb03af06892ca09dc"
+    },
+    {
+      "tree": "momo",
+      "path": "docs/plans/2026-12-02-workflow-port.md",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-37"
+          ],
+          "purpose": "当前decided design与未接功能"
+        }
+      ],
+      "lines": 40,
+      "sha256": "34bc408387ea5cfe11d0841e5cfea74862d9aa204f4270245e68ad0ebabb6a30"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/dev/harness/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "205-260",
+            "330-356"
+          ],
+          "purpose": "public followup/whenIdle/pre-step"
+        }
+      ],
+      "lines": 432,
+      "sha256": "2efd41d7b0e1c52d3b1cada23c4af63d9f6cd58f62812bdc9147bbfb282e3203"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/dev/harness/node_modules/@deepseek-ai/dsh-tools/src/contracts.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "100-165"
+          ],
+          "purpose": "public ToolDefinition guidance/presentation"
+        }
+      ],
+      "lines": 434,
+      "sha256": "d1bb40dcfcd8a14b1cbe3f2e2f938f1b9249addeda8e7942406f1dfd200f3f2b"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/dev/harness/node_modules/@deepseek-ai/dsh-tools/src/index.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "490-540"
+          ],
+          "purpose": "public tools.execute与pipeline/approval语义；未修改/依赖安装内部路径"
+        }
+      ],
+      "lines": 568,
+      "sha256": "a7693d4c97913d06d9bc966c69367de691ad17a6d62d64cebc6da3d6ed79cfe9"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/dev/harness/package.json",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-end"
+          ],
+          "purpose": "固定DSH版本"
+        }
+      ],
+      "lines": 15,
+      "sha256": "90eae99ac5ef22acb8b8a43a086683c8102b92725312695de203f9c4c9dd55ff"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/index.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "17-61",
+            "97-136"
+          ],
+          "purpose": "模块安装/工作流与工具注册关系"
+        }
+      ],
+      "lines": 144,
+      "sha256": "71d85796a3f19fda9e67fdbc2f1f8fdb5f1d9c988d52eb011e0428ab2b827c9e"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/package.json",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 141,
+      "sha256": "b7d7fc32995d51c7460a84771595fb8b7aa56efee1aa22237539ee37055d46ff"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/scripts/lint.mjs",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 25,
+      "sha256": "07c19b7383913aa9cd174d5021f4b5302630eec35596982d95d8d4a9efe62904"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/capability-center.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              224,
+              282
+            ]
+          ]
+        }
+      ],
+      "lines": 331,
+      "sha256": "b58d451bd5fbb9aa1439313547c1461c61a694c9891ed19214cb80edb4cd0d89"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/index.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              868,
+              887
+            ],
+            [
+              1240,
+              1268
+            ]
+          ]
+        }
+      ],
+      "lines": 1433,
+      "sha256": "e84aa62b79dcf2ce1ff053bbe6bfb20c4f5d2aefeefdca9306d6512920e2872d"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/turn-facts.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 24,
+      "sha256": "786a5f7a5c1c4dc9de97584cce1e07b5c4558f80859df39de6e5b8c9d5e7058e"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/copy.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 54,
+      "sha256": "38059e770891f77b5f70f321c60493eb919ebad1ca868259664ff2c5eb2f5fcf"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/editor.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 126,
+      "sha256": "b13a4549e1289187ed77fe61cefa3f5613ac2a19b8a21d6554fcc9a6fc200307"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/index.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 3,
+      "sha256": "d1360be72cf39b8ad11e04662828df7c71bb4da5e23f1237bc1692f9115874be"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/library.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "15-95"
+          ],
+          "purpose": "直接API Run入口"
+        }
+      ],
+      "lines": 140,
+      "sha256": "103b70671ad0fe2650dfeaa67b921f9795302e4f35929821c9ceda7bcbd6d4e7"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/model.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 31,
+      "sha256": "af60c01097cd9b82c65b4076c184bc270ae27b387320c86d4690f4c657021ea8"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/request.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 46,
+      "sha256": "b273aab60e0f617a01602b691bae96ad115dea7ca40fe8ffc892e9d40101c319"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/run.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 85,
+      "sha256": "b09f3abc1d11a660a2c3ee502701b33b0726f5a754b4e2a0e853ce3a143ec4d4"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/state.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 70,
+      "sha256": "965312587b9827004a1a1ac9422e9dc4388e4890cff5af23e281122788d9cd3f"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/styles.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 41,
+      "sha256": "9f5e55470ffbf619fb0b4563d40a96a3e6461427db1b1cb85d605b25da29358a"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/turn-actions.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 35,
+      "sha256": "eedd92699d0a99a39ee28f6daab552eb2dfbe429ddc16dfd31ce3bf2fb43d0b3"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/client/workflows/turn-tail.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 72,
+      "sha256": "c664636d81c639efc22f4eaa1c55b0b4486c8bf88117a50ac78c3fc4641f5ec9"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/channel.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "root"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1690-1710"
+          ],
+          "purpose": "workflow endpoint路由元数据"
+        }
+      ],
+      "lines": 2119,
+      "sha256": "e11c95c3d988ce645840e1ce1e6a8a8154f0669c7e40e30f082e77a393242752"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/computer/catalog.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-95"
+          ],
+          "purpose": "工具分类及禁止native整体录制replay"
+        }
+      ],
+      "lines": 104,
+      "sha256": "1c2df7f13374718d2d2076a4b6128d615460b85476dfba13df3abbf5b7efa34c"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/computer/index.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-220",
+            "1330-1435"
+          ],
+          "purpose": "public provider/per-app consent/lease/takeover"
+        }
+      ],
+      "lines": 1865,
+      "sha256": "1258f70c3573006b74048be58fd5a6938a6a9359aaaab8f132e4506e2b74a016"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/computer/momo-provider.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 102,
+      "sha256": "20e75939aa2174714b0fa5b99744bfc037837ad7f1726b4689ed74401734f413"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/tools.js",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "84-170",
+            "2188-2226"
+          ],
+          "purpose": "工具枚举、scoped registration及现workflow名禁用背景"
+        }
+      ],
+      "lines": 2965,
+      "sha256": "9f13756ade2a3aad6de8d6ba0e8469db3a845753fdab89870a6d44eac3aee430"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/capture.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 191,
+      "sha256": "994a58a775382b78fe1a682d3494a653763e9bcfdbb5f1fc181ae5c59e7c9b80"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/context.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 116,
+      "sha256": "7695f66c164990e240eb02a896510e7045750ec1ea995f97350134b837cd42a5"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/core/delegate-step.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 143,
+      "sha256": "93f219d248bf5f69a34ebca4c8a6049bc60272278b73d09ae5b5dad5a57da93d"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/core/edit.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 102,
+      "sha256": "094f0bb60e126bfadb094dd7c8f13394b2d60f0e81ca791e60b2241920bfaf4f"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/core/runner.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 393,
+      "sha256": "47f14cf89117e58a5ceab3f580332b3216b6e65becd5acfb4ce9d87c3191b80e"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/data.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 132,
+      "sha256": "2197076e09cd8e301e5d9224017077bb3975ad367bb59f641e9ee094e720a619"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/replay.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 209,
+      "sha256": "986c71dd901d1725a50cc62e09bea257a7bff4f65a944992f1843b0fd0af4c2c"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/service.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 471,
+      "sha256": "c3bb4a8e235a80facfc9e9158d16847a7ffa8e2928bdb5f3651179566613196b"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/store.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 65,
+      "sha256": "037185c3a3da16f0cd129b51f34661b77dad6805a51fe2f9d3342c67c3f8ad76"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/host/workflows/transcript.js",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-145"
+          ],
+          "purpose": "公开session page、敏感动作过滤/完整完成turn"
+        }
+      ],
+      "lines": 187,
+      "sha256": "a27ea84158f3d6bdbd204315103d7284c6ff939c3dff2ffabdd0cebd2feb3adf"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/apps.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 46,
+      "sha256": "85b18533bbcdd7e9d441f707da333cd7bb58f3417a3b872a2e79a81c4ed50a78"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/decisions.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 75,
+      "sha256": "13a4b0ebf7f80d4c352a7e86e6c3f9eaa8189af8c7b71d675be360ce086a1cc4"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/draft-choices.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 84,
+      "sha256": "693b79a39e97350841b30c4c37bd2471ff5ca7a392bdba8f8d1328a82ff199f1"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/draft-view.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 68,
+      "sha256": "a569b3bb527a77ddd813e395220deabd41e78a2fbca6c7d92ab0e4a23d85cfa6"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/draft.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 404,
+      "sha256": "2fb501057e79404b80dd26d9a66ee867762bb4e3e0a336391b36b30adddbbd42"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/feature.js",
+      "coverage": "full",
+      "reviewers": [
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 1,
+      "sha256": "d7204cf571b845e38b39b508ab3dca956d8eb6995551cdb68a04ee12161ada00"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/format.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 119,
+      "sha256": "12b30dfea27b711b5e627d1cb95ce3d907da38decd57ffd832235cb76b274a99"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/layers.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 489,
+      "sha256": "187740357649632bd6c991cd66ba1c04416b902b9b2ae7e231fb622aa41c6cc8"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/redact.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 165,
+      "sha256": "1f80052b412bb1cd85236c69428208b96c28f645347cf45a6e3f588d8a1ebc6a"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/run-view.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 23,
+      "sha256": "4f4d77b4ca2260bd8b32ce4792e82a0f0d04ea075970a93d74575524a54e74ad"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/src/shared/workflows/upstream.json",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 234,
+      "sha256": "b974bd910620d5fa9bdf65a82b50e9940ea817add8ea939b2d08939378b1f3b0"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/appearance.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 567,
+      "sha256": "5e7740e412dc2c11710afe4b13a8c195859bad3bdb3dc0b3e9d820a334f1095e"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/harness-resolve.mjs",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 126,
+      "sha256": "ba55fb35f42dbc2fea6e9c50b439eb3f76e5b8c185d4b147e59707d535755db5"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/settings-network-proxy.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 250,
+      "sha256": "b8e053e69147853e7c3c5b92c8bd299cf355d885044c2ca4552c8ff095e1bb07"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-capture-regressions.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 133,
+      "sha256": "51618e85e7fea6220b34860ba4d33982cee2625d26384ec3fb02e06904233559"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-client.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 550,
+      "sha256": "4b3cb9e86e9c563bf1fd971e486959622937298d3faae718b375d439259636ab"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-service.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "root",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 468,
+      "sha256": "676bfd206068fb071331cdf43c23133299212c79759b7f2bd564074bde9f6ade"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-state.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 85,
+      "sha256": "37dc23238248df0cf74bc22ca9161bf8d22f9951a747e80dc64ccfb856cb0b91"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-sync.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 174,
+      "sha256": "97efb8a6483ed0644e1ae030113807850f98bc4f68398570c631f22ef032f03c"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-teammate-names.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 64,
+      "sha256": "978cd0334263f234e34b48c255683625857658e16aa784d4600da423f67e1009"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-transcript.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 401,
+      "sha256": "6ead643a3571705895b5447b26166f0ae9fdf2ee0d910f02f2cd07512d37ff6b"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-upstream-delegation-regressions.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 130,
+      "sha256": "175a0b658608bcc7eabadff700959f03a3679eacd39e915140b2a68576c3081e"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-upstream-draft-view.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 88,
+      "sha256": "03923ae7f912cfb57a28d9fd584e7553c34945968cbf6f9d86d4a2421b97c8aa"
+    },
+    {
+      "tree": "momo",
+      "path": "ds-bot/test/workflow-upstream-regressions.test.js",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 158,
+      "sha256": "fb94cb358a8fa5f198c21b5f9d1bb228564881f79c000384c60d4efb78fdea60"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/agents-turn.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              1,
+              73
+            ]
+          ]
+        }
+      ],
+      "lines": 138,
+      "sha256": "07803180457d3bc853807dc2a10d043b2cecec2ef7a8e50a4be045cd20f06418"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/drivers/agents-call.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "416",
+            "905-955"
+          ],
+          "purpose": "workflow handler分派与普通技能authoring"
+        }
+      ],
+      "lines": 1000,
+      "sha256": "7663b5a5a5c7f40f2707bed771130d90de568ce490e32e4b46e3ef4918552851"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/drivers/agents-catalog-profile.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-66"
+          ],
+          "purpose": "workflow开关presentation范围"
+        }
+      ],
+      "lines": 75,
+      "sha256": "5b123160950c3f8c91e79b8e2d6095c7f26a55ffe17265f20e350cf4ee4ab168"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/drivers/agents-catalog.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              870,
+              895
+            ]
+          ]
+        },
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "263",
+            "733-774",
+            "880-916"
+          ],
+          "purpose": "工具mount与skill_manage不同语义"
+        }
+      ],
+      "lines": 917,
+      "sha256": "18d311659de0867fd6c4502cdaf74f6fd20dd07a6b36506d49d5a1df5c92b9d9"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/drivers/agents-workflow-tool.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 101,
+      "sha256": "6f446f897abec9609d11a068f27bfe4a72eb3fe40f169115afb53ee57e8161c0"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/host/skills-library.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "320-385"
+          ],
+          "purpose": "skills prompt与slash expansion"
+        }
+      ],
+      "lines": 500,
+      "sha256": "7247ec1bbb8f089581918cf2c4ad54d03ed354204411019120b06f97c3e0bd1c"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/host/team-connections-host.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "284-350"
+          ],
+          "purpose": "acting person与own/team apps隔离"
+        }
+      ],
+      "lines": 476,
+      "sha256": "6dee00ba5307b2df455a5423fdb36fd6b75db11e4c2f52484d7ea7f46cad4b52"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/index.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1485",
+            "1640-1795",
+            "8289",
+            "11888",
+            "12620-12765",
+            "12868-12935",
+            "13015-13105",
+            "14107-14276"
+          ],
+          "purpose": "mount生命周期、capability mint/revoke/auth/kind、run routes、browser/computer/VM与connector gate"
+        }
+      ],
+      "lines": 15152,
+      "sha256": "d4a13372d1f1515b813094dbaa2dfb3283089b91056220ad08f1eb1f96c847b0"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/local-computer.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-125"
+          ],
+          "purpose": "gated MCP mount与journal env"
+        }
+      ],
+      "lines": 435,
+      "sha256": "c05bce63e8be411afa55c645baebf3489887c35b9ca11d458276eb3b06a089c0"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/outbound-hold.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 118,
+      "sha256": "133b91da4a6e02750d3f334125a4a035256085e6b21ad2f320cc83912c95b5ef"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/procs.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "175-280",
+            "332-355",
+            "408-455"
+          ],
+          "purpose": "shell spawn与bot box/进程组"
+        }
+      ],
+      "lines": 743,
+      "sha256": "9ef0d9292c4ed0989b8c92155528523336ff79589d83f123be349ad5be6d0cf7"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/request-auth.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "515-572",
+            "630-710"
+          ],
+          "purpose": "public scope、CSRF/loopback/session授权"
+        }
+      ],
+      "lines": 798,
+      "sha256": "23eb7ab4385af5576ebfb7a8162219451b2f47530a529b9ac030be00e1be5dde"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/routes/computer-journal.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 39,
+      "sha256": "eb785caebe8720dbfaef9995f8db74e9b94c816095b4104ca0c33c2f2573b99a"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/saved-steps/journal-tap.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 86,
+      "sha256": "1a47be57e3d7bdfeeac7ee1870a694f5204caf8edd6c2dd0eada517607aece88"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/saved-steps/journal.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 145,
+      "sha256": "46b4face0587d5e460b63a0bc04534184de0ac7175cc5fd77d33088ebf5c80d1"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/saved-steps/rules.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "35-215"
+          ],
+          "purpose": "不可逆/secret识别语义及saved-steps区别"
+        }
+      ],
+      "lines": 324,
+      "sha256": "bd84bfe002f88b9a3bab0d732fad2245f0a76523a516b00487d1beb0071150a4"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/saved-steps/saved-steps.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "80-159"
+          ],
+          "purpose": "gate计数、taint、settled bridge"
+        }
+      ],
+      "lines": 159,
+      "sha256": "2cda83a13f1974671d53a324c5460e51736f5f924f9c87943887ebb8c55b7830"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/app-failures.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 56,
+      "sha256": "9fb2ca3f2f4e733a931ee0bc847745f792bd2fd47dae19c8443f5d128a370f87"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/app-results.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 73,
+      "sha256": "3d02c7df18027a90dcd66fda333557ce90b92cd8323680814944aec7b08bc3c5"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/browser-actions.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 132,
+      "sha256": "930dd885fa5696b1f896f6b5f1378ec2d14055d46ad967ad123dd63983da4f7f"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/browser-location.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 160,
+      "sha256": "a181844ae8c5c9b8b4a20c1034c700187d153524463fab225ab2cd4fc542c0d2"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/check-output.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 71,
+      "sha256": "f5dda8c75fa1597d0400de5623c02d7745b2cd7924e06e873ea391b4c6569908"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/cloud-command-wait.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 204,
+      "sha256": "62135c12e2a9182cb43789ce147baad9a0a0a2618e13ea36d46a9d20dfb93c78"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/composed-fields.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 100,
+      "sha256": "e9b113af8d6285d699fc4ba2547715172f14760684e6429e02ac4c54d12e61c2"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/computer-step.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 260,
+      "sha256": "793981ac9b8e1698884ddc139295dd084ae55dad0ceb7a77a21afca6ba54bb05"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/computer-step.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 180,
+      "sha256": "8120386ff972f15fc68a5374932342d5afb1244f09f847282762da97afea7646"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/delegate-run.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 191,
+      "sha256": "74aa05fe77e2c750b3d321c68265f81083d1aa9b160f9551173fe7b24e7df521"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/delegate-step.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 162,
+      "sha256": "d28734e1f10403f4ef7757a8db16fb54fbd9d80918382694338c01b752ba5555"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/delegation-input.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 141,
+      "sha256": "59b5d5f23c6f35c49aabec1f427d829ad2fb0c0f361c6a9351416005a70c7d18"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/delegation-mode.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 117,
+      "sha256": "e5e9dfde6aa850566bb40bc066ee0e70ea6d3160ab31c52046b20a97ce508b61"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/delegation-output.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 131,
+      "sha256": "06681f44416785761d1bb276b5fb3ba558fe523e872108958f9818c51c8e7159"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/desk-caller.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 68,
+      "sha256": "8561a054374d4d8ee9e03b38c887eee377bc112bc58152fcfc48414d06d480c9"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/desk-caller.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 119,
+      "sha256": "ec38743bd9c9513bded5b295a97144ac8d626158ec79079916d5180e5c329162"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/desk-record.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 234,
+      "sha256": "c46d9e0cf4f6eaf8184503e5c56f4f7ba904b6300b7903484b171d5b33ee0609"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/desk-record.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 290,
+      "sha256": "88ba2a17408728824139a6d04da4d2695fbf16a182434dcf72089815344c5d5a"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/desk.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 101,
+      "sha256": "00ee14e91d2058d989be4bc8c748c5c186482ce216d9c0181a948f8392fbe00a"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/desk.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 166,
+      "sha256": "4b21205fc02510fcf6dc1024826c216faaff7d7ff9b0c8d441182b70f51733bc"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/edit-id-references.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 75,
+      "sha256": "107379ecf6264c899b7436ec506adabdb4469bd134d5a72a5ff7050ebd3227fc"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/edit.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 69,
+      "sha256": "ebb50ad96d784d90e6c33e16733cde5748452a489ad2e44a8d1a6403d2ad26d8"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/edit.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 151,
+      "sha256": "ada36a2bfb31ecaad20e1a82a175d6da65fd018e4bfd7d53f8a73d64c61b8bf5"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/execution-errors.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 93,
+      "sha256": "e5d897ce405275cff685ffa46a727f075f95fc858339b1365c1bd9c0078aa1d5"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/executors.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 128,
+      "sha256": "10caa1a8a3db4e3028f980a863de62a2d94a3bbcbf2923e523bf387b2f2d431a"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/executors.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 289,
+      "sha256": "20d517d62a188e975d41af1dc04fcc591270690ee26bb792670bc23d433ca38f"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/file-edits.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 142,
+      "sha256": "d8f17ef5ae6ada0ddf4d42597e4db289e9746545c23784f76ac44c1f932a9524"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/fix-history.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 85,
+      "sha256": "3e982eb05d6015c45430f2f01a769d8666e73287d2d8cff6b089b5dd48065661"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/handed-checks.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 112,
+      "sha256": "a22bd760108cd6be93bb321d19572daff0c7b786e7c3f6142eb5f33fad700abb"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/history.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 83,
+      "sha256": "0cc18ca881c0f5f1a457f98b5ad46a6da153f1c412f7c1026038d02ec1700cad"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/input-choices.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 67,
+      "sha256": "79f5c6c9d0dcbbf196a64bc881d0759a7615543abb427bb379099dfd3be3261d"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/input-renames.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 100,
+      "sha256": "d4f807ed8651adf0f60fafa42fb7352f01251e7321e1b1cc0208dec9c269fb9e"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/nested-cases.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 106,
+      "sha256": "c8d293dbfcd609f414a4737cdc43742450a058e4ebe1c6f51fee7c481c340d2e"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/numeric-rules.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 117,
+      "sha256": "5283d1fe3b37d6fb01bb09095cf5da90e85f8efd2187cbf8d9dada913c33f572"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/partial-delegation.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 147,
+      "sha256": "db88ba09a3e9806a083100bd221950a2e2dd5fa5a215414e294a5e66d0b72806"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/pi-writes.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 140,
+      "sha256": "6a471104cca8a6ca9041bbb793f9b5250ca679ef9efc296a266b88cd536f9f6d"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/recorded-inputs.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 147,
+      "sha256": "ea29f31ca40c29b001ce3369f341b356f37b881afe048da00bf21c7ed270d074"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/review-validation.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 95,
+      "sha256": "fdfa58bff7ff2777082173512e7e0a6af4bd26495e1577fa35303eae1e4c3bfb"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/routes.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 161,
+      "sha256": "11b7eb434222ecbe79cc3c5fbcb0070d7a8bd968ccde98601d1328f908a3261b"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/routes.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 286,
+      "sha256": "85f987c120b3da83625dee89421c07611685d4b05041cc9b7e12d7305333cf88"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/run-disconnect.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 114,
+      "sha256": "408aea1db18f0e1eb09678fe69bd8e7b80cdc1dc17142c0b23c11ff3b4edb726"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/run-state.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 73,
+      "sha256": "f69b72c4c3b00763676e5846b1dd819191bc83d51c5c572feb8d2efadafe8a67"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/runner.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 192,
+      "sha256": "5898d873c4ee2867f5bba49b6a79a37d1f9c159b6ddb4aaca5260888baee13f0"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/runner.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "110-245"
+          ],
+          "purpose": "args、安全引用、timeout、handed执行语义"
+        }
+      ],
+      "lines": 534,
+      "sha256": "b5b21b49eebb435721dde53bc4ce7510a8bae00eeec9f744395c0c11a25e8be8"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/runs.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 95,
+      "sha256": "d6ca752ff6088cc0170b7f02acd4fbb92494d59fcbd9f053dd61901a6c7df148"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/runs.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 166,
+      "sha256": "b26c9cb9a89e837ac74c59d46258f3d350e613326d161f179d8c5cd3cb7c5919"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/shell-stop.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 105,
+      "sha256": "21344c99d13f987c90210af18d2cec9defbc197f08caa03f36e08faadfa839ef"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/skipped-delegation.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 110,
+      "sha256": "d01846d9b79c8c79026e9adfd4fad7c1450c7c3e82c1f806f16ae14a9c2427b4"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/store.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 117,
+      "sha256": "a3cd4a6ae4e146be111b1a8e14c719eab7096607c1303841c01775c40a8ba158"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/store.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 253,
+      "sha256": "8f34a52f438bc64a7c05ff2a2e1fcbefe937cef1a56cac474de7c9f78a58e3a4"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/switch.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 45,
+      "sha256": "cb3eb5605db88de8ffec77b98da158893f93ae74a2dcf1762f497ebd2769e3c2"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/turn-host.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 52,
+      "sha256": "681d1df7ee4ab3992a3ea4082be50595fd9b169c9c10a50c9e8db73ca15a89b9"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/turn-host.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 67,
+      "sha256": "aab6efab2e3e5d27148f1021e8f56b2f547960a7b8e29b01a6c05bf6de6abcad"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/vm-fallback.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions"
+      ],
+      "excerpts": [],
+      "lines": 103,
+      "sha256": "e7976ed6fef35c6d950dbbeccbb09f2401272c6826b4619e18ea0b8fb987f46f"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/workflow-revisions.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 120,
+      "sha256": "af39b8faa9528fa164d662a84e498c6400cb9bcedfd3c43352673e565ae1dae1"
+    },
+    {
+      "tree": "upstream",
+      "path": "server/skill-burger/working-directory.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 47,
+      "sha256": "bcbd6a00aae78ab4e90c6aad5c7f67f6174f3a578ea104d552b6e1cd6935b401"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/apps.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 46,
+      "sha256": "860097e83d2d1b7472124147e3fb345608bb863767a3518105e60e1d74b992e8"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/computer.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 38,
+      "sha256": "a21a54e8715821a755d4d5c27a43fb64c4ced96cbee911fae64b59a960b48554"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/computer.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-131"
+          ],
+          "purpose": "action/view与录制secret/final契约"
+        }
+      ],
+      "lines": 131,
+      "sha256": "08aef644af3f62e340ce0416456a5cce894c7e08b55b387e7cdc90760b96ab5f"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/decisions.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 81,
+      "sha256": "92611bcad19def7bdc9d8c45180ea5e42c928516497ab3e343d2a99d1aa4ad4f"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/delegation.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 182,
+      "sha256": "271a0d001dd06c4101ad0f383812c524d08b0c8b62e9f5af45142c39c2adfbfb"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/draft-view.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 99,
+      "sha256": "8249830f037cbe4a7bfb710944ab0d26a3f090671d95478329a961fc01cbabcd"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/draft-view.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 193,
+      "sha256": "07767683afa22b8338f9f0b184f576f017510411948e4899296d548f8e4967e3"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/draft.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 224,
+      "sha256": "d0c52cc220ec28abf5c814b8c967a2f37147155d68f68a82d758216321900224"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/draft.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 439,
+      "sha256": "08fcc7423bdaa17308a81e1443f0cb5daaa04689d50c0f28d8a117cb5bd48cbe"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/file-writes.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 94,
+      "sha256": "27d2ffb6429aeb948e25f01249d8cb84cc2a5023ca34ad1d535d46029aed5663"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/fixtures/qa-delegation-run.json",
+      "coverage": "full",
+      "reviewers": [
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 361,
+      "sha256": "09f77da779ff090bd1f5383c711ebd6d78ceee563002a70c5f84480bf52d1cb8"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/format.ts",
+      "coverage": "full",
+      "reviewers": [
+        "runtime-permissions",
+        "core"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "250-283"
+          ],
+          "purpose": "render SKILL.md"
+        }
+      ],
+      "lines": 272,
+      "sha256": "7dee73fc0977308098351f2cc69896a3d6ea179d32c0d0de363c79f0bb62b408"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/layers.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "core"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              355,
+              587
+            ]
+          ]
+        }
+      ],
+      "lines": 587,
+      "sha256": "b1137b866b3b10724a23c88a105aa7f6fc56a80ef32ce2b8c8fac6b3852eedef"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/run-view.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "core"
+      ],
+      "excerpts": [],
+      "lines": 117,
+      "sha256": "d24470fa4909112f634849c4dd8c3f6c3496676485632874cb8cfe20336c513a"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/saved.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 34,
+      "sha256": "f60abb08f8244e74bb8cd3391a79b3ab7c51b8b03e4de05f312e62b6e7726c2c"
+    },
+    {
+      "tree": "upstream",
+      "path": "shared/skill-burger/summary.ts",
+      "coverage": "full",
+      "reviewers": [
+        "core",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 30,
+      "sha256": "4d24b22e1473f1a41bf77c78fe435868903cf9cdc972bde5acadbe0c67f200d9"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/App.tsx",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              451,
+              467
+            ]
+          ]
+        }
+      ],
+      "lines": 603,
+      "sha256": "953ca6e9b36fbe06a5a9d016a9304226a36335c9b57f45a1081b99cfa1e3141f"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/ActivityRun.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 57,
+      "sha256": "82868901ae139036d272ba59de9de65fa4ff353cfc4bdae260b95afd8b5aa743"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/ActivitySection.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 157,
+      "sha256": "ec131d153dd2762d0b90f56f6273d3474c9f2322690cc93b807da54fd9dee479"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/ChatView.switch.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 210,
+      "sha256": "f8fc6ef6eb3bf234149812748fc6d3de8d837beb86c74f76df5f0dd84c52bc0f"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/ChatView.tsx",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              300,
+              425
+            ],
+            [
+              575,
+              790
+            ],
+            [
+              1010,
+              1055
+            ],
+            [
+              1095,
+              1175
+            ]
+          ]
+        }
+      ],
+      "lines": 1180,
+      "sha256": "c2c8d98bccc51bea178d4e1f6987f7f769713a3cf3b28e035539599ecec0c068"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/MessageActions.tsx",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              1,
+              330
+            ]
+          ]
+        }
+      ],
+      "lines": 345,
+      "sha256": "e201222c497bf3c113671a9e0fc0f8df9b7c18096d581f706284a32d95ac885e"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/RoomTextMessage.tsx",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              100,
+              157
+            ]
+          ]
+        }
+      ],
+      "lines": 247,
+      "sha256": "61ce583017ed4d51e0e3b8d9e27473e2f9da91e5c5698ea1e00ac54c907d904b"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/SidebarPhoneBar.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 109,
+      "sha256": "18d1e1660fdabf6ad16848a938f056172e5a11deb685e1c04bff66498e3869cd"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/SidebarProfileMenu.tsx",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              314,
+              340
+            ],
+            [
+              600,
+              625
+            ]
+          ]
+        }
+      ],
+      "lines": 721,
+      "sha256": "99521bda358102846aeaf2326029713802a49e201232973e434e43bacb350e90"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/ToolActivity.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 82,
+      "sha256": "614c6827dce57fe431ad97fa11993b73215221ee9550984e2d685ffaca5dfcd8"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/bot-panel/Keeps.dom.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 69,
+      "sha256": "294c9822923f61dbf2cb7dc623cfdea544a88f9d0b80af4ed4cb7b6b0ba929b1"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/bot-panel/Keeps.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 53,
+      "sha256": "7c9d35c9fbe9089a108222057ad61122a6811e9911b5b8d47c8f56103e396f14"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/bot-panel/pages.tsx",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              230,
+              305
+            ]
+          ]
+        }
+      ],
+      "lines": 458,
+      "sha256": "91fc2849c3857693169a698df6a213c5aca6b368718d315d07421a81e6b8fece"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/message-menu.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 117,
+      "sha256": "b4b42d964db1a6d21717faca50728abf0aa833ce165006031d8d49a940e3e1c3"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/settings/SettingsWindow.test.ts",
+      "coverage": "excerpts",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "ui",
+          "ranges": [
+            [
+              272,
+              310
+            ]
+          ]
+        }
+      ],
+      "lines": 362,
+      "sha256": "c88ce37bedb399dfc9c76efe4a06c5feb1975ff72fbfa6a8b062496761113c72"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/settings/pages/FeaturesPage.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 62,
+      "sha256": "998ceffe4d20e5c17b93ce6608323045c3385fdb14b46a906ea315c188de6c6c"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/BurgerPill.dom.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 34,
+      "sha256": "69c72d16535e4f6cd25af747804b11b68219afecfea14e82b0bd2c4f274138e7"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/BurgerPill.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 114,
+      "sha256": "5087bfed28eafc4b0e05c2a03eae5a579dfaa898a65806e1f8dd0a7b758cb588"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/ComputerRows.dom.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 79,
+      "sha256": "5283ee713635d9a8405e0c0c389e3e6acfd50bec0ab53b90758badbdb1b18e4c"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/DraftSteps.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 174,
+      "sha256": "dad5a31a8961d3e81b4e25356202eccbb27862e3b2ca2ab3b6399e99fc3c5bcc"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/MiniBurger.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 19,
+      "sha256": "b4fa12f847983e75da527e83dc35ff0295b42eb6cecd7298f3f1c3025b9b0d41"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/RunBurger.dom.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 141,
+      "sha256": "4ddc1f4bf242541c303740eb5684dc27bbf1c167a069b229f0a2b769f5d5c9fc"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/RunBurger.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 197,
+      "sha256": "686f4dffa477df45992012e606c1d931f48bf8d93da8868bcb4f1b17597db21f"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/RunExtras.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 100,
+      "sha256": "2d0de89232dd9521f2696b289eaf11f8fbff65bc1fa9f25dba24dba9e15d0e51"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/RunInputs.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 56,
+      "sha256": "1d8052361e8c75af7356ddd21af8cb20cedf11f63c5f54522e8cb30d676f9791"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/SavedWorkflowsCard.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "76"
+          ],
+          "purpose": "Run事件"
+        }
+      ],
+      "lines": 101,
+      "sha256": "530153e0b86ca8f26194b156a3b98f0afebd655c8e80aedf6d961300d1660f71"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/SkillBurger.dom.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 202,
+      "sha256": "d54389de6421ef50c91a24bf19c16bdef5f15078de9546f0e349fb9a195872e0"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/SkillBurger.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 271,
+      "sha256": "9a82842fcb29c2c660fc6fc47724bae8a521dad5a999befe9113235b541669a0"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/SkillBurgerSlot.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 124,
+      "sha256": "5964128514e8b52f806cc78e22da328c365c2b4892f0a8bba0d0c86d8668749d"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/SkillBurgersPage.tsx",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "18",
+            "84"
+          ],
+          "purpose": "Run目标Bot"
+        }
+      ],
+      "lines": 134,
+      "sha256": "39d71399e86e45607f1c65675ac75eab2a0b324d71e8fa47859bcbdc8e1845c2"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/computer-line.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 37,
+      "sha256": "c6275b24268a615bc98f2c882f127e4483423ff74e633a7adec47366260cddca"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/components/skill-burger/feature-gate.test.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 62,
+      "sha256": "96ea133d65574ca358168c77b2730b36dabebe9bfc97194a1b3f51785725d59c"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/lib/feature-flags.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "root"
+      ],
+      "excerpts": [],
+      "lines": 129,
+      "sha256": "73a8dc53d146b17321efc57bef0dca549095b2f2021b53ce8d16b5185416eaa5"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/lib/skill-burger.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui",
+        "runtime-permissions"
+      ],
+      "excerpts": [
+        {
+          "reviewer": "runtime-permissions",
+          "ranges": [
+            "1-195"
+          ],
+          "purpose": "save/undo/path/run UI到chat链路"
+        }
+      ],
+      "lines": 195,
+      "sha256": "8aa7df56c64fee5f1ce84ba97fdc92fd2b8596850af4b787fc2d298d6d77771f"
+    },
+    {
+      "tree": "upstream",
+      "path": "src/lib/use-feature.ts",
+      "coverage": "full",
+      "reviewers": [
+        "ui"
+      ],
+      "excerpts": [],
+      "lines": 19,
+      "sha256": "d36035b6172e5b542eb9aa8057e2a5dfb2bf5f57d6f1df07d832f73be9e4aabd"
+    }
+  ],
+  "relatedCallGraphs": {
+    "ui": {
+      "capture": "ChatView.currentTaskBot -> visibleMessages(allMessages, activeLeafId) -> SkillBurgerSlot(messages, liveTools, bot.busy, mayWrite, transcriptKey) -> burgerLayers(since last nonempty user text) -> burgerWorthy(>=2 folded layers and >=1 non-read); busy+>=1 layer also mounts pill -> finished fetchBurgerSummary + fetchBurgerDraft automatically -> SkillBurger -> saveBurger POST /api/skill-burgers -> window CHANGED + clear close count -> bot panel/page lists refresh",
+      "savedRun": "SavedWorkflowsCard(current bot/thread) OR SkillBurgersPage(origin bot else first visible bot) -> RunWithInputs -> args empty: onRun({}) immediately; args present: GET workflow, populate saved defaults, Run now -> runBurgerIn select bot + dispatch send /name key: value -> model run_workflow -> internal run/resume API -> synthetic skillBurgerRun activity rows -> latestRun -> useRunnable(name, runner bot) -> runView -> RunBurger -> RunHistory",
+      "edit": "User asks in chat -> model workflow_edit -> internal edit route -> successful activity output undo UUID -> SkillBurgerSlot.editIn scans backward until latest user-text -> useRunnable -> RunBurger edited -> undoBurgerEdit PATCH {undo}",
+      "newCase": "RunBurger.runView.missing + !busy + !live -> Add path -> POST /name/paths with run/thread/decide/case -> Undo token -> PATCH {undo}",
+      "fix": "RunBurger when !live -> RunHistory GET /name/runs -> first matching same-thread nonfailed run with fixedBy -> keepBurgerFix POST /name/fix -> success text; returned undo token is discarded by the component",
+      "feature": "Settings Features FeatureRow skillBurger -> PATCH /api/config {features:{skillBurger:boolean}} -> dispatch configStatus -> useFeature skillBurgerEnabled(default true) -> ChatView slot, App page, profile/phone menu, bot SkillsPage saved card, Keeps count. Server host flag -> OMB_SKILL_BURGER -> catalog removes run_workflow + workflow_edit; root backend audit validates remaining route enforcement.",
+      "momoCapture": "DSH public conversation.chat.turnTail slot (plugin) OR app TurnTailRow -> WorkflowTurnTail -> useTurnFacts latest complete success only + workflowActions completed root/subCalls -> burgerLayers/burgerWorthy -> collapsed Save workflow trigger -> click preview RPC -> WorkflowEditor -> save RPC -> markSaved + window changed -> WorkflowLibrary refresh",
+      "momoRun": "Capability center Workflows tab -> WorkflowLibrary selected qualifying session -> read item -> prefilled typed args -> Run workflow -> workflow-run RPC -> WorkflowRun polls status -> explicit response/branch/teammate back or verified skip/retry -> workflow-resume RPC; run remains bound to saved session ID"
+    },
+    "runtimePermissions": {
+      "chatRun": [
+        "skills index / SKILL.md / slash expansion / run_workflow description",
+        "agents-catalog.ts WORKFLOW_TOOL_DEFINITIONS -> agents-call.ts callWorkflowTool",
+        "agents-workflow-tool.ts -> POST internal run/resume with current turn agents bearer",
+        "index.ts authorizedInternalCapability + kind=agents + route fences -> skillBurgerRuns.routesFor",
+        "burgerTurn derives bot/thread/cwd, browser and sibling-kind capabilities",
+        "runner -> createExecutors -> native shell(bot box) | file(containment) | connectors original gate | browser original route | computer mounted turn replay",
+        "needs_input -> runText supplies prompt -> same model does judgement -> resume once -> next step; teammate replies carry waitingNote"
+      ],
+      "uiSave": [
+        "SkillBurgerSlot -> saveBurger({botId,threadId,choices}) -> POST /api/skill-burgers",
+        "request-auth scopes/CSRF/owner authentication -> routes owns + sees + mayAdd(chat/edit)",
+        "stored activePath + desk snapshot -> draftWorkflow -> decisions/choices -> saveWorkflowSkill",
+        "SKILL.md + workflow.json in shared skill library, everyBot enabled and reviewState approved"
+      ],
+      "desktop": [
+        "normal turn mounts gated local/LocalVM driver or cloud computer capability",
+        "control gate counted; journal-tap posts slim raw tool input/output with same computer capability",
+        "ComputerJournal tracks bot/thread/generation counts, taint and bytes -> requestSettled",
+        "deskRecording only accepts last request ID, complete untainted one-place journal and exact row-for-row agreement",
+        "stable app/window/element identities or size-constrained coordinates -> workflow computer step",
+        "runComputerStep -> deskReach current turn+generation -> full approval/tool scope -> server-only replay token -> same gated driver/cloud route"
+      ],
+      "momoUi": [
+        "library.js form -> useWorkflowRequest('run') -> api/bot workflow-run",
+        "channel.js forwards localUI metadata -> service.endpoint refuses remote/nonlocalUI",
+        "resolveWorkflowContext + ownership/revision/private checks -> durable run",
+        "agent.followup(host marker) -> agent/pre-step consumes only issued marker -> runRecord",
+        "beforeDispatch durable inFlight -> ctx.tools.execute({agent,calls,signal}) or verified run_code wrapper -> existing DSH/MoMo policies",
+        "needs input waits for localUI user response; no model judgement handler currently installed"
+      ]
+    },
+    "coreLifecycle": [
+      {
+        "stage": "observed run to layers",
+        "upstream": [
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 257,
+            "end": 353
+          },
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 475,
+            "end": 580
+          }
+        ],
+        "momo": [
+          {
+            "file": "momo/ds-bot/src/host/workflows/transcript.js",
+            "start": 1,
+            "end": 187
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 17,
+            "end": 117
+          }
+        ],
+        "assessment": "Public DSH completed-turn capture and strict call/result matching replace upstream chat rows. Only safe native actions and verified delegation receipts become exact steps; unknown actions remain manual."
+      },
+      {
+        "stage": "layer-to-workflow drafting",
+        "upstream": [
+          {
+            "file": "upstream/shared/skill-burger/draft.ts",
+            "start": 53,
+            "end": 124
+          },
+          {
+            "file": "upstream/shared/skill-burger/draft.ts",
+            "start": 177,
+            "end": 291
+          },
+          {
+            "file": "upstream/shared/skill-burger/draft.ts",
+            "start": 326,
+            "end": 438
+          }
+        ],
+        "momo": [
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft.js",
+            "start": 45,
+            "end": 87
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft.js",
+            "start": 166,
+            "end": 222
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft.js",
+            "start": 293,
+            "end": 395
+          }
+        ],
+        "assessment": "Output-to-input references, typed inputs, shell variables, fresh composers, delegation tasks and bounded examples are reused; recorded computer actions remain outside the port."
+      },
+      {
+        "stage": "choice and save",
+        "upstream": [
+          {
+            "file": "upstream/shared/skill-burger/draft-view.ts",
+            "start": 149,
+            "end": 193
+          },
+          {
+            "file": "upstream/server/skill-burger/routes.ts",
+            "start": 190,
+            "end": 198
+          },
+          {
+            "file": "upstream/server/skill-burger/store.ts",
+            "start": 142,
+            "end": 159
+          }
+        ],
+        "momo": [
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft-choices.js",
+            "start": 48,
+            "end": 83
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft-view.js",
+            "start": 13,
+            "end": 23
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 348,
+            "end": 390
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/store.js",
+            "start": 13,
+            "end": 64
+          }
+        ],
+        "assessment": "Pure browser choices are split from server schema validation. MoMo stores bounded UUID records with source scope and owner rather than upstream global SKILL.md directories."
+      },
+      {
+        "stage": "exact execution and handoff",
+        "upstream": [
+          {
+            "file": "upstream/server/skill-burger/runner.ts",
+            "start": 237,
+            "end": 359
+          },
+          {
+            "file": "upstream/server/skill-burger/turn-host.ts",
+            "start": 31,
+            "end": 65
+          },
+          {
+            "file": "upstream/server/skill-burger/executors.ts",
+            "start": 1,
+            "end": 289
+          }
+        ],
+        "momo": [
+          {
+            "file": "momo/ds-bot/src/host/workflows/core/runner.js",
+            "start": 125,
+            "end": 200
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 149,
+            "end": 244
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/replay.js",
+            "start": 1,
+            "end": 209
+          }
+        ],
+        "assessment": "Pure runner semantics are reused; direct upstream process/file/internal-RPC executors are intentionally replaced with documented DSH action execution, approvals, fresh target validation and persisted dispatch intent."
+      },
+      {
+        "stage": "resume, fix and learn",
+        "upstream": [
+          {
+            "file": "upstream/server/skill-burger/runs.ts",
+            "start": 118,
+            "end": 161
+          },
+          {
+            "file": "upstream/server/skill-burger/edit.ts",
+            "start": 108,
+            "end": 148
+          },
+          {
+            "file": "upstream/server/skill-burger/routes.ts",
+            "start": 205,
+            "end": 243
+          }
+        ],
+        "momo": [
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 120,
+            "end": 146
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 212,
+            "end": 244
+          }
+        ],
+        "assessment": "MoMo resumes scoped durable records through the workflow service. Automatic run_workflow wakeup, captured fix insertion, learned case writeback and edit undo routes are not wired into the port."
+      }
+    ]
+  },
+  "baselineAuditFindings": {
+    "note": "These records describe the audit baseline. Findings marked missing before this task may now be fixed; the current state and remaining integrations are in the companion report.",
+    "ui": [
+      {
+        "id": "UI01",
+        "topic": "Ordinary chat automatic appearance",
+        "upstream": "The slot mounts in ordinary ChatView regardless of advanced/simple mode and without explicit workflow request. Pure Q&A/no real layers never mounts. While busy it shows after the first real layer even if read-only; once idle it remains only if burgerWorthy. This is an activity heuristic, not evidence of repeated use or learning. Failed ordinary steps can still produce an offer; save enable is !busy and canWrite, not all-success.",
+        "evidence": [
+          "src/components/ChatView.tsx:728-761",
+          "src/components/ChatView.tsx:1147-1148",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:62-68",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:105-120",
+          "shared/skill-burger/layers.ts:475-506",
+          "shared/skill-burger/layers.ts:583-587"
+        ],
+        "momo": "Current MoMo additionally requires latest closed completed turn, turn start, no newer/open turn and all root/subcalls successful; only completed evidence gets suggested. Preserve this DSH-specific reliability restriction.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/turn-tail.js:55-69",
+          "ds-bot/src/client/workflows/turn-actions.js:7-34",
+          "ds-bot/test/workflow-client.test.js:150-217"
+        ]
+      },
+      {
+        "id": "UI02",
+        "topic": "Latest/current turn and scroll",
+        "upstream": "Offer uses full visible active-branch messages, not viewport-window rows; burgerLayers stops at the latest nonempty user text. latestRun and editIn reset on any user text. New user ask replaces/hides former offer. No per-historical-message capture action. Group room message renderer has no SkillBurgerSlot callsite.",
+        "evidence": [
+          "src/components/ChatView.tsx:756-780",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:35-45",
+          "shared/skill-burger/layers.ts:370-395",
+          "shared/skill-burger/run-view.ts:58-84",
+          "src/components/message-menu.tsx:52-117",
+          "src/components/RoomTextMessage.tsx:114-150"
+        ],
+        "momo": "Explicit useTurnFacts gating hides old turn-tail buttons even though DSH renders multiple completed tails. Both plugin and desktop share it.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/turn-tail.js:58-67",
+          "ds-bot/src/client/turn-facts.js:5-22",
+          "ds-bot/src/client/index.js:877-883",
+          "ds-bot/src/client/index.js:1261",
+          "app/ui/src/session-chat.js:1250-1255"
+        ]
+      },
+      {
+        "id": "UI03",
+        "topic": "Fold versus preview loading",
+        "upstream": "Capture and saved-run/edit cards always start folded and never auto-open on finish or failure. However finished capture triggers summary and full draft API calls automatically, even while folded/closed/cooling (effects precede render returns). RUN_CARD_KEY/burgerStartsFolded helper is currently unused.",
+        "evidence": [
+          "src/components/skill-burger/SkillBurger.tsx:75-76",
+          "src/components/skill-burger/RunBurger.tsx:96-97",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:70-87",
+          "src/lib/skill-burger.ts:13-22",
+          "src/components/skill-burger/SkillBurger.dom.test.ts:87-128",
+          "src/components/skill-burger/RunBurger.dom.test.ts:81-92"
+        ],
+        "momo": "MoMo loads preview only on explicit click and aborts on source change/cancel; current behavior is deliberate and tested.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/turn-tail.js:23-36",
+          "ds-bot/src/client/workflows/request.js:13-43",
+          "ds-bot/test/workflow-client.test.js:67-78",
+          "ds-bot/test/workflow-client.test.js:125-135"
+        ]
+      },
+      {
+        "id": "UI04",
+        "topic": "Close and cooldown",
+        "upstream": "Close sets local per-transcript last closed run/edit key and increments browser localStorage count/time. At >=3 closes ordinary offers rest 7 days. Saved-run/edit cards bypass cooldown but their Close still increments the same count. Save clears count. Saved-run memory is module-local; closed state is component-local and not persisted.",
+        "evidence": [
+          "src/components/skill-burger/SkillBurgerSlot.tsx:9-32",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:63-65",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:89-106",
+          "src/lib/skill-burger.ts:28-32",
+          "src/lib/skill-burger.ts:134-140"
+        ],
+        "momo": "Already reused with module saved/dismissed Sets, strict stored-number validation and nonbrowser fallback; count/time only persist, save clears it.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/state.js:3-10",
+          "ds-bot/src/client/workflows/state.js:26-70",
+          "ds-bot/src/client/workflows/turn-tail.js:21-24",
+          "ds-bot/src/client/workflows/turn-tail.js:42-44",
+          "ds-bot/test/workflow-state.test.js:19-85"
+        ]
+      },
+      {
+        "id": "UI05",
+        "topic": "Global switch and capability boundaries",
+        "upstream": "Feature enabled unless false; switch is ordinary Settings Features, visible once server reports a boolean. Turns off dock/page/list/menu/count, retains saved data, removes run/edit tools via server catalog; computer recording desk is also gated. These UI findings do not prove all direct HTTP endpoints refuse when off.",
+        "evidence": [
+          "src/lib/use-feature.ts:5-18",
+          "src/lib/feature-flags.ts:105-107",
+          "src/components/settings/pages/FeaturesPage.tsx:18-43",
+          "src/components/settings/pages/FeaturesPage.tsx:54",
+          "src/components/skill-burger/feature-gate.test.ts:36-60",
+          "src/components/bot-panel/Keeps.tsx:19-21",
+          "server/agents-turn.ts:38-47",
+          "server/drivers/agents-catalog.ts:880-888",
+          "server/index.ts:1485",
+          "server/index.ts:11888"
+        ],
+        "momo": "Missing equivalent in current audited working tree: turn-tail registration and capability TABS are unconditional. Most direct reusable missing relationship; should implement coherent DSH config/UI/service gate, after backend scope review.",
+        "momoEvidence": [
+          "ds-bot/src/client/index.js:1261",
+          "ds-bot/src/client/capability-center.js:10",
+          "ds-bot/src/client/capability-center.js:270-271",
+          "ds-bot/src/client/workflows/turn-tail.js:55-69"
+        ]
+      },
+      {
+        "id": "UI06",
+        "topic": "Save and editing draft",
+        "upstream": "One Add saves current server-reconstructed run with optional summary/name, skip IDs and input rename/default changes. Summary inline edit supports Enter/Escape/blur; slug only in advanced mode. Draft shows inputs, dependency-aware include checkboxes, exact-versus-judgement summary, step detail, asked/back, doneWhen, rounds/tries and outcome. Add disabled busy/nonwriter; no separate confirmation. Undo DELETE protects exact hash.",
+        "evidence": [
+          "src/components/skill-burger/SkillBurger.tsx:97-135",
+          "src/components/skill-burger/SkillBurger.tsx:171-181",
+          "src/components/skill-burger/SkillBurger.tsx:202-209",
+          "src/components/skill-burger/SkillBurger.tsx:239-267",
+          "src/components/skill-burger/DraftSteps.tsx:32-73",
+          "src/components/skill-burger/DraftSteps.tsx:75-174",
+          "src/lib/skill-burger.ts:37-40"
+        ],
+        "momo": "Already has title/summary, args rename/default type handling, dependency selection, step rename, sharing and advanced JSON editor. Missing rich draft display (asked/back/outcome/rounds/tries, fold-composed rendering and combined exact/judgement summary), and immediate save Undo. Useful reusable behavior while retaining MoMo styling; not all of these fields reach current server capture yet.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/editor.js:18-37",
+          "ds-bot/src/client/workflows/editor.js:39-57",
+          "ds-bot/src/client/workflows/editor.js:59-126",
+          "ds-bot/src/client/workflows/turn-tail.js:34-48"
+        ]
+      },
+      {
+        "id": "UI07",
+        "topic": "Run arguments and execution initiation",
+        "upstream": "List entry only has arg names; Run GETs full saved Workflow args and prepopulates saved defaults (nonstring becomes JSON string). Inputs max 2000; Run now passes strings. runCommand filters blank strings, flattens whitespace, formats /name key: value; select+send goes through model, whose tool definition says fill args from user request and omitted args keep saved defaults. No-arg Run dispatches immediately.",
+        "evidence": [
+          "src/components/skill-burger/RunInputs.tsx:21-51",
+          "src/lib/skill-burger.ts:151-155",
+          "src/lib/skill-burger.ts:189-195",
+          "server/drivers/agents-workflow-tool.ts:67-79"
+        ],
+        "momo": "Prefills saved defaults too, preserves original JSON types and required missing args, posts explicit input object directly to host service bound to current qualified session+revision. Preserve typed safety and target binding. No initial all-purpose confirmation in current MoMo either.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/model.js:15-25",
+          "ds-bot/src/client/workflows/library.js:15-34",
+          "ds-bot/src/client/workflows/library.js:45-52",
+          "ds-bot/src/client/workflows/library.js:71-77"
+        ]
+      },
+      {
+        "id": "UI08",
+        "topic": "Chat-driven run/edit and run pill",
+        "upstream": "Model tools run_workflow and workflow_edit are first-class; workflow_edit applies immediately with Undo. Slot prefers marked run over successful edit, loads runnable for current bot, displays branch/state/actions/check/replies. Card is evidence of synthetic run step rows, not a general tool-card confirmation.",
+        "evidence": [
+          "server/drivers/agents-workflow-tool.ts:44-64",
+          "server/drivers/agents-workflow-tool.ts:67-99",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:35-45",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:59-61",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:94-102",
+          "shared/skill-burger/run-view.ts:58-117",
+          "src/components/skill-burger/RunBurger.tsx:30-79"
+        ],
+        "momo": "Chat-side workflow invocation/edit tools and transcript run/edit dock cards are not wired. MoMo library host-driven run status already reuses core run view semantics. Add through documented DSH plugin tools/events only.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/index.js:1-3",
+          "ds-bot/src/client/workflows/run.js:8-17",
+          "ds-bot/src/client/workflows/turn-tail.js:55-69",
+          "docs/plans/2026-12-02-workflow-port.md:17",
+          "docs/plans/2026-12-02-workflow-port.md:37"
+        ]
+      },
+      {
+        "id": "UI09",
+        "topic": "New branch and fix learning",
+        "upstream": "Unseen chosen case can be added after busy/live end; Add path keeps Undo. Run history selects matching same-thread run with fixedBy, offers one-click fix replacement, shows latest five statuses and default reuse; fix API undo token is not rendered. UI has no confirmation before either writeback.",
+        "evidence": [
+          "src/components/skill-burger/RunBurger.tsx:103-127",
+          "src/components/skill-burger/RunBurger.tsx:140-144",
+          "src/components/skill-burger/RunBurger.tsx:167-179",
+          "src/components/skill-burger/RunExtras.tsx:51-99",
+          "src/lib/skill-burger.ts:124-131",
+          "src/lib/skill-burger.ts:158-171"
+        ],
+        "momo": "Current UI lacks fix/path writeback and edit undo, as documented. Restore deleted templates and verify/resume failed run exist but are different operations.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/library.js:65-82",
+          "ds-bot/src/client/workflows/run.js:54-84",
+          "docs/plans/2026-12-02-workflow-port.md:37"
+        ]
+      },
+      {
+        "id": "UI10",
+        "topic": "Saved library, sharing, ownership",
+        "upstream": "Every saved Burger is used across bots/chats. Page runs origin bot else first nonhidden bot; bot panel runs panel bot. Library removes immediately after GET backup, hash DELETE; Undo POST restore. canChange false hides rename/delete. Rename UI only advanced; source bot shown advanced.",
+        "evidence": [
+          "src/components/skill-burger/SkillBurgersPage.tsx:14-34",
+          "src/components/skill-burger/SkillBurgersPage.tsx:73-85",
+          "src/components/skill-burger/SkillBurgersPage.tsx:92-127",
+          "src/components/skill-burger/SavedWorkflowsCard.tsx:13-38",
+          "src/components/skill-burger/SavedWorkflowsCard.tsx:40-98",
+          "src/lib/skill-burger.ts:67-79"
+        ],
+        "momo": "Scope defaults same Bot/workspace with explicit share and private restriction; chosen conversation is displayed and session qualifies before actions; delete has explicit confirm and soft-deleted list+restore. Keep these privacy/ownership differences rather than switching to globally shared library.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/model.js:4-12",
+          "ds-bot/src/client/workflows/editor.js:123",
+          "ds-bot/src/client/workflows/library.js:15-34",
+          "ds-bot/src/client/workflows/library.js:55-75",
+          "ds-bot/src/client/workflows/library.js:121-132",
+          "docs/plans/2026-12-02-workflow-port.md:14-16"
+        ]
+      },
+      {
+        "id": "UI11",
+        "topic": "Generic tools and permissions",
+        "upstream": "ToolActivity is read-only details with input/output/status, no approval action. ChatView may hide generic activity via showToolCalls; burger slot is independently gated only by skillBurger and uses unfiltered visible messages. Capture may save only when canWrite; run/edit card receives no canWrite prop, so final mutation authority lives on backend. Generic card appearance is not permission or confirmation.",
+        "evidence": [
+          "src/components/ToolActivity.tsx:17-60",
+          "src/components/ChatView.tsx:622-675",
+          "src/components/ChatView.tsx:756-761",
+          "src/components/ChatView.tsx:1147-1148",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:94-101",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:116"
+        ],
+        "momo": "Keep DSH tool execution and approval service as authority; UI readOnly and workflowTarget checks are supplementary. Backend agent audits executor path and actual enforcement separately.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/model.js:4-12",
+          "ds-bot/src/client/workflows/request.js:26-43",
+          "docs/plans/2026-12-02-workflow-port.md:23"
+        ]
+      },
+      {
+        "id": "UI12",
+        "topic": "Failure and interrupt verification",
+        "upstream": "Run pill remains folded when failed, shows failure and history; model tool output says no step tried twice automatically, fix cause then resume. No UI checkbox requiring verification of possibly-completed side effect.",
+        "evidence": [
+          "src/components/skill-burger/RunBurger.tsx:96-101",
+          "src/components/skill-burger/RunBurger.tsx:129-144",
+          "src/components/skill-burger/RunBurger.dom.test.ts:81-92",
+          "server/drivers/agents-workflow-tool.ts:24-26"
+        ],
+        "momo": "MoMo adds needs_verification, explicit checked-completed checkbox, skip/retry actions with verified:true bound to run target, and hides controls on terminal launch failure. This is an important intentional strengthening and should remain.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/run.js:20-35",
+          "ds-bot/src/client/workflows/run.js:54-79",
+          "ds-bot/test/workflow-client.test.js:350-367",
+          "ds-bot/test/workflow-client.test.js:473-482"
+        ]
+      },
+      {
+        "id": "UI13",
+        "topic": "Refresh and stale requests",
+        "upstream": "Window changed event refreshes saved lists and useRunnable. savedRun module map keeps saved display across chat visits. Summary/draft effects use current=false to ignore stale response but do not abort network.",
+        "evidence": [
+          "src/lib/skill-burger.ts:24-25",
+          "src/lib/skill-burger.ts:51-64",
+          "src/lib/skill-burger.ts:134-140",
+          "src/lib/skill-burger.ts:174-186",
+          "src/components/skill-burger/SkillBurgerSlot.tsx:70-87"
+        ],
+        "momo": "Already reused global change event for all five mutations and preserves pending run/unsaved edit revision under library refresh; AbortController cancels source changes. Preserve stronger stale-request controls.",
+        "momoEvidence": [
+          "ds-bot/src/client/workflows/request.js:6-43",
+          "ds-bot/src/client/workflows/library.js:85-119",
+          "ds-bot/test/workflow-sync.test.js:76-174"
+        ]
+      }
+    ],
+    "runtimePermissions": [
+      {
+        "id": "A01",
+        "type": "upstream-behavior",
+        "title": "模型可以按任务自然匹配直接运行，意图条件在提示层",
+        "evidence": [
+          "server/drivers/agents-workflow-tool.ts:67-84",
+          "server/skill-burger/store.ts:239-252",
+          "server/host/skills-library.ts:353-379",
+          "shared/skill-burger/format.ts:255-270"
+        ],
+        "details": "description 明确/person writes /name or asks for what one does；索引要求when one fits the task run it。run route仅校验name/args+存在性，不校验原始人类请求；这是授权模型在现有回合内执行的产品约定，而非服务端防误触发规则。"
+      },
+      {
+        "id": "A02",
+        "type": "upstream-behavior",
+        "title": "没有独立save_workflow工具，保存由人类UI提交",
+        "evidence": [
+          "server/drivers/agents-workflow-tool.ts:7-9",
+          "server/drivers/agents-workflow-tool.ts:67-101",
+          "src/lib/skill-burger.ts:28-32",
+          "server/skill-burger/routes.ts:177-201",
+          "server/drivers/agents-catalog.ts:741-768"
+        ],
+        "details": "workflow工具集合只有run/edit。普通skill_manage只接SKILL.md和references/*.md，语义另有明确请求+审批，不等于把聊天记录保存为workflow.json。workflow POST的workflow分支为删除Undo用，也经mayAdd/admin检查。"
+      },
+      {
+        "id": "A03",
+        "type": "upstream-behavior",
+        "title": "Run UI走聊天，执行内部工具API；MoMo UI直接走宿主运行API",
+        "evidence": [
+          "src/lib/skill-burger.ts:151-195",
+          "src/components/skill-burger/SavedWorkflowsCard.tsx:76",
+          "src/components/skill-burger/SkillBurgersPage.tsx:84",
+          "ds-bot/src/client/workflows/library.js:45-52",
+          "ds-bot/src/host/workflows/service.js:277-314"
+        ],
+        "details": "上游select目标bot并send '/name arg: value' 到其thread。MoMo宿主排host marker真实turn，pre-step执行但不会把/name交给模型。UI动作相似，运行入口和AI步骤承担者不同。"
+      },
+      {
+        "id": "A04",
+        "type": "upstream-behavior",
+        "title": "聊天编辑立刻生效，凭权限和Undo限制而非再确认",
+        "evidence": [
+          "server/drivers/agents-workflow-tool.ts:57-64",
+          "server/skill-burger/runs.ts:125-149",
+          "server/index.ts:11888"
+        ],
+        "details": "workflow_edit提示仅when person asks；local/non-TeamCloud mayEditBurgers=true，任何当前Bot可改所有全局burger。TeamCloud bot禁改，由保存人或admin在UI改。replace以sha256防过期；Undo单次且拒绝旧修订。"
+      },
+      {
+        "id": "A05",
+        "type": "authentication",
+        "title": "内部工具能力绑定当前Bot、会话、generation与服务种类",
+        "evidence": [
+          "server/index.ts:1669-1684",
+          "server/index.ts:1697-1705",
+          "server/index.ts:1750-1785",
+          "server/index.ts:12687-12745",
+          "server/skill-burger/turn-host.ts:31-65"
+        ],
+        "details": "opaque bearer不接受伪造bot/thread查询字段；默认agents种类才能进run/edit。computer/browser token依挂载/turn和generation；退出/换代撤销。连接器/电脑能力从现turn派生；后续原路由再次验证active，不能复制保存旧token。"
+      },
+      {
+        "id": "A06",
+        "type": "desktop-authorization",
+        "title": "电脑确定性重放只在当前turn full access及工具scope允许时运行",
+        "evidence": [
+          "server/skill-burger/desk-caller.ts:96-117",
+          "server/skill-burger/computer-step.ts:125-165",
+          "server/index.ts:8289",
+          "server/skill-burger/desk-caller.test.ts:22-53",
+          "server/skill-burger/computer-step.test.ts:138-181"
+        ],
+        "details": "place必须相同；每动作复查approvalFull与工具scope；每次都经gate。server-only replay token仅避免自录制/计数，不代表跳过gate。request settled时mount与token引用从desk清除。"
+      },
+      {
+        "id": "A07",
+        "type": "desktop-recording",
+        "title": "确定性电脑录制需要可信完整低层journal，不能只按聊天摘要重放",
+        "evidence": [
+          "server/skill-burger/desk.ts:81-162",
+          "server/skill-burger/desk-record.ts:47-69",
+          "server/skill-burger/desk-record.ts:263-289",
+          "server/saved-steps/journal.ts:105-143",
+          "server/routes/computer-journal.ts:20-23"
+        ],
+        "details": "只保留最后结束request、完整无taint、一个place、row/call精确相配。raw journal在内存有16MiB总预算，快照最多64/16MiB，turn最多256；不满足降级AI。上游自己注明engine可读环境bearer并伪造journal的known open risk，依计数、row match和保存前显示减轻，不能称为密码学可信录制。"
+      },
+      {
+        "id": "A08",
+        "type": "desktop-privacy",
+        "title": "录制剔除密码、未知焦点敏感文字、toggle及无法解释参数",
+        "evidence": [
+          "server/skill-burger/desk-record.ts:172-229",
+          "server/skill-burger/desk-record.test.ts:99-151",
+          "server/skill-burger/desk-record.test.ts:226-233",
+          "shared/skill-burger/computer.ts:80-93"
+        ],
+        "details": "安全字段/被脱敏文本触发整步AI且不保留原text；未知焦点text只能由请求/前步输入替代，不能固定保存。window/element只保存role+label+ancestor等身份，不保存原pid/token或field value。"
+      },
+      {
+        "id": "A09",
+        "type": "irreversible-boundary",
+        "title": "不可逆动作识别是启发式录制降级，不是全局不可逆保证",
+        "evidence": [
+          "server/saved-steps/rules.ts:62-93",
+          "server/skill-burger/desk-record.ts:72-97",
+          "server/skill-burger/desk-record.ts:203-208",
+          "server/skill-burger/computer-step.ts:125-165",
+          "server/skill-burger/computer-step.test.ts:81-93"
+        ],
+        "details": "标签/祖先/window危险词及delete/ctrl-return等键识别后整步交AI。local/cloud坐标click没有按钮语义；云click只保屏幕尺寸。运行器不重新unsafeStep，合法手写computer动作也可能含final键；test:87甚至直接运行Cmd+Return以校验schema。因此只能说明已识别final action不会从录制自动化。"
+      },
+      {
+        "id": "A10",
+        "type": "desktop-replay",
+        "title": "重放重找实时对象并严格尺寸校验，失败不自行重试副作用",
+        "evidence": [
+          "server/skill-burger/computer-step.ts:94-115",
+          "server/skill-burger/computer-step.ts:142-169",
+          "server/skill-burger/computer-step.ts:173-179",
+          "server/skill-burger/computer-step.test.ts:68-117",
+          "server/skill-burger/computer-step.test.ts:216-248"
+        ],
+        "details": "app bundle/name、window title和element role/label/path唯一匹配后拿新pid/window/token。像素需同window尺寸；云需同screen尺寸。已执行数量保留，下一失败动作及余下交给模型，resume继续下一步而不重放已做动作。cursor状态恢复。尺寸校验不能证明页面内容未变。"
+      },
+      {
+        "id": "A11",
+        "type": "connector-boundary",
+        "title": "App执行复用原授权与外发门并重新检查权限",
+        "evidence": [
+          "server/skill-burger/executors.ts:221-230",
+          "server/skill-burger/executors.ts:261-278",
+          "server/index.ts:14107-14216",
+          "server/index.ts:14218-14264",
+          "server/outbound-hold.ts:31-43",
+          "server/outbound-hold.ts:51-115"
+        ],
+        "details": "plain dotted app工具映射原slug，其他Composio走multi-execute，可带保存account。原gate检查composio开关、connectorTools grants、connectorScopes读写、managedPolicy、team个人app隔离、opaque限制、文件根。outbound按rule/full access自动批准或出Allow/Deny卡，dispatch前重新读Bot与active并检查policy改变。full且无单独rule可无卡发出，不存在每个write必确认。"
+      },
+      {
+        "id": "A12",
+        "type": "connector-identity",
+        "title": "个人账号权限仍受当前turn acting person约束",
+        "evidence": [
+          "server/host/team-connections-host.ts:298-348",
+          "server/index.ts:11888",
+          "server/skill-burger/turn-host.ts:54-64"
+        ],
+        "details": "connectorsFor若与turnPerson不符拒绝；个人桥不能用team app，team桥不能用person app，opaque执行也有inventories验证。workflow自身不拥有账号session，不保存bearer。"
+      },
+      {
+        "id": "A13",
+        "type": "working-directory",
+        "title": "file强目录约束，本地shell cwd不是同等containment",
+        "evidence": [
+          "server/skill-burger/executors.ts:22-73",
+          "server/skill-burger/executors.ts:119-160",
+          "server/procs.ts:332-352",
+          "server/procs.ts:408-455",
+          "server/index.ts:11888"
+        ],
+        "details": "file realpath检查root/已有ancestor、拒绝symlink、普通文件名、O_NOFOLLOW。本地shell以当前conversation cwd或resolve(cwd, recorded cwd)运行并spawnCli owner bot；实际OS隔离依bot-box是否开启，不能将cwd说成沙箱。此原生spawn/host-write路径不适用于MoMo约定，MoMo应继续ctx.tools.execute走DSH工具审批。"
+      },
+      {
+        "id": "A14",
+        "type": "resume-boundary",
+        "title": "上游resume只绑Bot，不绑原会话和目录",
+        "evidence": [
+          "server/skill-burger/run-state.ts:51-68",
+          "server/skill-burger/runs.ts:118-123",
+          "server/skill-burger/run-state.ts:26-29",
+          "ds-bot/src/host/workflows/service.js:316-320",
+          "ds-bot/src/host/workflows/service.js:380-386"
+        ],
+        "details": "take用botId+UUID+24h，atomic rename保证同暂停单取；runs将state.threadId替换为当前turn.threadId，使用当前目录。MoMo现精确session+owner读取run，scopeKey变更拒绝，较严且符合自己的私有Bot设计。"
+      },
+      {
+        "id": "A15",
+        "type": "disconnect-recovery",
+        "title": "HTTP断开取消后续步骤，未知云进程不被当完成或重启",
+        "evidence": [
+          "server/skill-burger/runs.ts:104-108",
+          "server/skill-burger/executors.ts:139-159",
+          "server/skill-burger/executors.ts:163-212",
+          "server/skill-burger/run-disconnect.test.ts:89-114",
+          "server/skill-burger/shell-stop.test.ts:29-103",
+          "server/skill-burger/cloud-command-wait.test.ts:136-204",
+          "server/skill-burger/vm-fallback.test.ts:54-102"
+        ],
+        "details": "disconnect abort signal并停后续；local shell killCliTree处理abort/timeout/output overflow。云exec保存processId用exec_status等到exitCode已知；lost/missing/unknown失败；取消停止等待并阻止consumer，但云命令可能继续运行。只有服务器明确no_vm_for_turn才fallback一次，普通409/502不重试。MoMo没有云executor，已有durable inFlight+needs_verification应保留。"
+      },
+      {
+        "id": "A16",
+        "type": "library-privacy",
+        "title": "上游全局共享语义与MoMo私有Bot语义不同",
+        "evidence": [
+          "server/skill-burger/store.ts:91-129",
+          "server/skill-burger/store.ts:140-174",
+          "server/skill-burger/routes.ts:126-137",
+          "server/skill-burger/routes.ts:245-259",
+          "server/skill-burger/routes.test.ts:144-160",
+          "ds-bot/src/host/workflows/service.js:92-111",
+          "ds-bot/src/host/workflows/context.js:24-48"
+        ],
+        "details": "上游任何有chat/edit的人可保存给every chat/every bot；list/read workflow不按来源Bot可见性过滤（run history按可见bot过滤），保存者/admin修改。MoMo默认own Bot/workspace、shared显式且private永不共享，不能直接迁成everyBot。MoMo排task/group/side/subagent/archived，local CLI capture unsupported；这是现设计范围。"
+      },
+      {
+        "id": "A17",
+        "type": "momo-product-gap",
+        "title": "聊天run/edit/AI回交可用公开DSH实现，但现localUI与busy策略需重构",
+        "evidence": [
+          "ds-bot/src/host/workflows/service.js:99-105",
+          "ds-bot/src/host/workflows/service.js:277-314",
+          "ds-bot/src/host/workflows/service.js:323-325",
+          "ds-bot/src/host/workflows/service.js:448-454",
+          "ds-bot/src/host/workflows/replay.js:64-81",
+          "ds-bot/src/host/tools.js:2198-2220",
+          "ds-bot/dev/harness/node_modules/@deepseek-ai/dsh-tools/src/index.ts:490-525",
+          "ds-bot/dev/harness/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts:247-252",
+          "ds-bot/dev/harness/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts:339-351"
+        ],
+        "details": "defineTool/register、tools.execute、prompt hooks、agent/pre-step/followup均公开且已使用。不能让模型伪造meta.localUI=true或在正在运行的同Agent中调用现launch(它拒busy)。应提取受Bot/session scope约束的内部服务；chat tool在当前turn内运行/回交，UI另用host marker。审批沿DSH pipeline保留。需要设计批准因为2026-12-02方案明确将聊天交互列后续。"
+      },
+      {
+        "id": "A18",
+        "type": "momo-infrastructure-gap",
+        "title": "精确电脑录制/重放属适配工程，云电脑基础设施属真实缺失",
+        "evidence": [
+          "ds-bot/src/host/workflows/replay.js:25-31",
+          "ds-bot/src/host/workflows/replay.js:168-176",
+          "ds-bot/src/host/workflows/capture.js:24-26",
+          "ds-bot/src/host/computer/momo-provider.js:13-19",
+          "ds-bot/src/host/computer/momo-provider.js:48-51",
+          "ds-bot/src/host/computer/momo-provider.js:99-102",
+          "ds-bot/src/host/computer/catalog.js:83-89",
+          "docs/plans/2026-12-02-workflow-port.md:15-23",
+          "docs/plans/2026-12-02-workflow-port.md:37"
+        ],
+        "details": "当前无computer step schema/executor/desk journal；desktop工具降级manual。MoMo已有公开DSH CUA provider、app consent、lease、takeover，可以通过工具事件记录并设计稳定标识resolver，必须验证public结果能满足完整tree/identity，不能直接取上游mounted MCP env/proxy。native录屏replay_trajectory在MoMo明确禁用，不能借此绕开per-app consent。Boat/VPS/localVM租约与云进程恢复并不存在通用DSH对应服务，需要新provider/service基础设施，不能硬搬。"
+      },
+      {
+        "id": "A19",
+        "type": "momo-integration-gap",
+        "title": "Composio专有桥不可硬搬，普通MCP connector回放已可用",
+        "evidence": [
+          "ds-bot/src/host/workflows/replay.js:17-31",
+          "ds-bot/src/host/workflows/replay.js:171-175",
+          "ds-bot/src/host/workflows/capture.js:60-64",
+          "server/skill-burger/executors.ts:221-230",
+          "server/skill-burger/turn-host.ts:54-65"
+        ],
+        "details": "MoMo通过自身connectorId与目标Agent真实可见tools执行MCP，不支持上游plain app alias、Composio multi-execute、Step.account、personal/team桥。这不是所有账号工具的API阻塞；逐connector schema适配可做。只有上游Composio服务+连接卡+team身份基础设施需另接或保留不支持，不能只复制executors实现。"
+      },
+      {
+        "id": "A20",
+        "type": "momo-recovery-strength",
+        "title": "MoMo已有真实turn审批、checkpoint和显式核实，不宜退回上游简单pause文件",
+        "evidence": [
+          "ds-bot/src/host/workflows/service.js:114-125",
+          "ds-bot/src/host/workflows/service.js:143-175",
+          "ds-bot/src/host/workflows/service.js:198-257",
+          "ds-bot/src/host/workflows/service.js:380-386",
+          "ds-bot/src/host/workflows/replay.js:8-37",
+          "ds-bot/src/client/workflows/run.js:55-79"
+        ],
+        "details": "副作用dispatch前持久inFlight，等待所有已发出tool settle，crash后needs_verification。用户勾选verified才retry/skip；阻止保存审批/escalation/background选项。portability filter明确不是shell parser或sandbox，依DSH实际工具边界；privacy也不是OS级隔离。"
+      }
+    ],
+    "core": [
+      {
+        "id": "capture-browser-observation",
+        "status": "fixed",
+        "severity": "P2",
+        "title": "Real DSH capture treated browser observations as manual actions and lost browser action arguments",
+        "evidence": [
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 95,
+            "end": 97
+          },
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 330,
+            "end": 353
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 60,
+            "end": 61
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 89,
+            "end": 101
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/layers.js",
+            "start": 94,
+            "end": 100
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-capture-regressions.test.js",
+            "start": 44,
+            "end": 65
+          }
+        ],
+        "explanation": "The custom capture adapter bypassed the shared browser classifier. A tab list/snapshot became a manual step with read:false, and checkbox modifications lost the selector/checked arguments. Capture now shares the browser observation classifier, sets afterRead for later fresh composition, and preserves sanitized modification arguments in manual instructions. No direct browser replay was introduced."
+      },
+      {
+        "id": "capture-parallel-delegation",
+        "status": "fixed",
+        "severity": "P2",
+        "title": "Real DSH capture emitted one sequential pause for each adjacent teammate delegation",
+        "evidence": [
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 509,
+            "end": 565
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 36,
+            "end": 45
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 89,
+            "end": 101
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/layers.js",
+            "start": 383,
+            "end": 394
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-capture-regressions.test.js",
+            "start": 79,
+            "end": 122
+          }
+        ],
+        "explanation": "Verified native delegations were produced only after upstream burgerLayers processing, so they never passed through its grouping. Exported pure groupLayers is now reused after DSH custom mapping. Different teammates are sent before one wait; actual replies are still required. No roomRequest/reply history is invented; requests and replies remain empty when capture lacks them."
+      },
+      {
+        "id": "capture-same-teammate-goals",
+        "status": "fixed",
+        "severity": "P2",
+        "title": "Grouping two adjacent same-teammate requests dropped the second goal",
+        "evidence": [
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 509,
+            "end": 540
+          },
+          {
+            "file": "upstream/shared/skill-burger/draft.ts",
+            "start": 326,
+            "end": 341
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/layers.js",
+            "start": 411,
+            "end": 437
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-capture-regressions.test.js",
+            "start": 124,
+            "end": 133
+          }
+        ],
+        "explanation": "Upstream same-round grouping combined the calls, then the drafter unique-by-teammate-name discarded the second task. Same-round grouping now requires disjoint teammate ids/names. Distinct same-teammate goals remain separate steps; later rework rounds still group from observed replies."
+      },
+      {
+        "id": "rename-length-feedback",
+        "status": "fixed",
+        "severity": "P2",
+        "title": "Input rename could exceed a bounded prompt/check/command field without the upstream helpful error",
+        "evidence": [
+          {
+            "file": "upstream/shared/skill-burger/draft-view.ts",
+            "start": 181,
+            "end": 191
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft-choices.js",
+            "start": 80,
+            "end": 83
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/draft-view.js",
+            "start": 13,
+            "end": 23
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-upstream-draft-view.test.js",
+            "start": 51,
+            "end": 70
+          }
+        ],
+        "explanation": "Browser pure applyChoices now accepts an optional rename validator; server draft-view wrapper validates the chosen workflow and names the affected step and limit. Four field limits are tested above and exactly at the boundary; the source workflow remains unchanged. Browser code does not import Zod."
+      },
+      {
+        "id": "delegation-inherited-name",
+        "status": "fixed",
+        "severity": "P2",
+        "title": "Object prototype names were mistaken for selected teammates or review corrections",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/delegate-step.ts",
+            "start": 52,
+            "end": 81
+          },
+          {
+            "file": "upstream/server/skill-burger/delegate-step.ts",
+            "start": 91,
+            "end": 99
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/core/delegate-step.js",
+            "start": 17,
+            "end": 29
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/core/delegate-step.js",
+            "start": 31,
+            "end": 46
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/core/delegate-step.js",
+            "start": 52,
+            "end": 56
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-teammate-names.test.js",
+            "start": 1,
+            "end": 64
+          }
+        ],
+        "explanation": "Three inherited-property checks used in. matchTeammates skipped names such as constructor/toString, readReassignment silently omitted missing parts, and sendRound sent inherited function text as a redo. All three now require Object.hasOwn. Seven first-failing regressions cover initial dispatch, reassignment, review, absent correction and an ordinary missing part. Generic workflowData key prohibitions remain intact; no new dangerous-key support was added."
+      },
+      {
+        "id": "read-only-shell-classification",
+        "status": "disproved-by-real-transcript-regression",
+        "severity": "info",
+        "title": "Real captured shell observations already refresh later composed output",
+        "evidence": [
+          {
+            "file": "momo/ds-bot/src/host/workflows/transcript.js",
+            "start": 9,
+            "end": 9
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/transcript.js",
+            "start": 140,
+            "end": 146
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 79,
+            "end": 99
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/layers.js",
+            "start": 350,
+            "end": 367
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-capture-regressions.test.js",
+            "start": 67,
+            "end": 77
+          }
+        ],
+        "explanation": "The earlier source-only stale-output inference was incorrect and is withdrawn. Root added a genuine DSH transcript regression for bash cat report.txt followed by a long summary, without changing production code; it already passes. The transcript keeps nativeName=bash for capture allowlisting and canonical tool.name=Bash for burgerLayers. Upstream looked(Bash) marks the later native write afterRead=true, and custom manual fallback for the shell does not erase the write flag. The draft therefore contains a manual shell step, a fresh AI composer and the file steps; its composer requests current reading instead of copying saved values. This agent independently reran the regression: 1/1 passes."
+      },
+      {
+        "id": "native-executor-port-boundary",
+        "status": "intentional-adaptation",
+        "severity": "info",
+        "title": "Upstream native executors are not portable into a DSH plugin",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/executors.ts",
+            "start": 1,
+            "end": 289
+          },
+          {
+            "file": "upstream/server/skill-burger/turn-host.ts",
+            "start": 31,
+            "end": 65
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/replay.js",
+            "start": 1,
+            "end": 209
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 165,
+            "end": 191
+          }
+        ],
+        "explanation": "Direct upstream filesystem/process/computer/internal RPC dispatch would bypass the documented DSH API boundary. Preserve MoMo executors, permissions, context validation and durable dispatch checkpoints."
+      },
+      {
+        "id": "recorded-computer",
+        "status": "intentionally-unported",
+        "severity": "info",
+        "title": "Recorded desktop workflow schema, recording capture and per-action execution progress are absent",
+        "evidence": [
+          {
+            "file": "upstream/shared/skill-burger/format.ts",
+            "start": 66,
+            "end": 129
+          },
+          {
+            "file": "upstream/shared/skill-burger/draft.ts",
+            "start": 305,
+            "end": 317
+          },
+          {
+            "file": "momo/ds-bot/src/shared/workflows/format.js",
+            "start": 39,
+            "end": 79
+          }
+        ],
+        "explanation": "Requires a DSH-supported computer recording and execution interface; do not import native OpenMausBot computer adapters or patch DSH. Sibling security audit covers the complete upstream desk execution boundary."
+      },
+      {
+        "id": "fix-learn-undo",
+        "status": "intentionally-unported",
+        "severity": "info",
+        "title": "Captured fix insertion, learned case writeback and edit undo are not exposed",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/edit.ts",
+            "start": 108,
+            "end": 148
+          },
+          {
+            "file": "upstream/server/skill-burger/routes.ts",
+            "start": 205,
+            "end": 243
+          },
+          {
+            "file": "upstream/server/skill-burger/routes.ts",
+            "start": 261,
+            "end": 282
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/core/edit.js",
+            "start": 1,
+            "end": 102
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 348,
+            "end": 470
+          }
+        ],
+        "explanation": "Pure branch editing helpers alone do not provide this lifecycle. A future design must bind captured repair intervals, revision checks, user ownership and undo records to DSH sessions; upstream text scanning must not be copied blindly."
+      },
+      {
+        "id": "chat-tool-wakeup",
+        "status": "intentionally-unported",
+        "severity": "info",
+        "title": "Agent run_workflow/workflow_edit tool and automatic teammate resume wakeup are not wired",
+        "evidence": [
+          {
+            "file": "upstream/server/drivers/agents-workflow-tool.ts",
+            "start": 1,
+            "end": 96
+          },
+          {
+            "file": "upstream/server/skill-burger/runs.ts",
+            "start": 158,
+            "end": 161
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/core/runner.js",
+            "start": 99,
+            "end": 108
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 142,
+            "end": 146
+          }
+        ],
+        "explanation": "MoMo supplies user-driven scoped workflow service operations; some upstream runner prompt strings still mention run_workflow but service view overrides the teammates wait prompt. Actual tool registration/automatic wakeup requires a DSH session and permissions design."
+      },
+      {
+        "id": "shared-skill-publication",
+        "status": "intentionally-unported",
+        "severity": "info",
+        "title": "Global Skill library publication, migration, rendered SKILL.md and prompt injection differ",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/store.ts",
+            "start": 213,
+            "end": 253
+          },
+          {
+            "file": "upstream/shared/skill-burger/format.ts",
+            "start": 199,
+            "end": 272
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/store.js",
+            "start": 13,
+            "end": 64
+          }
+        ],
+        "explanation": "MoMo uses a bounded private workflow record library under its own DSH_HOME, plus source ownership/private rules. Rendering into upstream global skills and global prompt injection is not part of this port."
+      },
+      {
+        "id": "summary-pass",
+        "status": "intentional-adaptation",
+        "severity": "info",
+        "title": "Separate upstream small-model title summary pass is absent",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/routes.ts",
+            "start": 153,
+            "end": 173
+          },
+          {
+            "file": "upstream/shared/skill-burger/summary.ts",
+            "start": 1,
+            "end": 30
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 104,
+            "end": 109
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 136,
+            "end": 186
+          }
+        ],
+        "explanation": "MoMo takes a bounded title from the user ask and retains bounded optional decision extraction. This is not missing deterministic replay semantics."
+      },
+      {
+        "id": "upstream-resume-scope",
+        "status": "upstream-reference-hazard",
+        "severity": "info",
+        "title": "Upstream resume binds token to Bot while substituting the current thread",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/run-state.ts",
+            "start": 52,
+            "end": 69
+          },
+          {
+            "file": "upstream/server/skill-burger/runs.ts",
+            "start": 118,
+            "end": 123
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/service.js",
+            "start": 165,
+            "end": 173
+          }
+        ],
+        "explanation": "Do not weaken MoMo session/workspace/scope binding to match upstream. Parent security agent independently confirmed this boundary."
+      },
+      {
+        "id": "upstream-undo-ttl",
+        "status": "source-review-only",
+        "severity": "info",
+        "title": "Upstream edit undo take does not check the stated one-day lifetime",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/edit.ts",
+            "start": 133,
+            "end": 148
+          }
+        ],
+        "explanation": "keep sweeps old records; take returns a record without comparing its timestamp. No runtime reproduction performed, and the route is unported in MoMo."
+      },
+      {
+        "id": "upstream-fix-interval",
+        "status": "source-review-only",
+        "severity": "info",
+        "title": "Upstream repair interval scanning chooses the first matching run row",
+        "evidence": [
+          {
+            "file": "upstream/server/skill-burger/routes.ts",
+            "start": 74,
+            "end": 92
+          }
+        ],
+        "explanation": "judgementLayers/fixLayers use findIndex on run id text. Repeated handoffs for the same run can select an earlier interval. No runtime reproduction performed. A DSH integration should use structured run/step/pause identities and bounded committed history."
+      },
+      {
+        "id": "reserved-teammate-name-at-save",
+        "status": "fixed",
+        "severity": "P1",
+        "title": "A reserved teammate name could lose a collected reply before a later file was written",
+        "evidence": [
+          {
+            "file": "momo/ds-bot/src/host/workflows/data.js",
+            "start": 102,
+            "end": 103
+          },
+          {
+            "file": "momo/ds-bot/test/workflow-service.test.js",
+            "start": 66,
+            "end": 117
+          }
+        ],
+        "explanation": "Independent UI review reproduced __proto__ across real preview/save/run/preStep/resume/collection: the delegation was sent, then the reply assigned to a non-own prototype property disappeared during persistence and a following file received empty content. parseWorkflow now rejects delegate task.bot.name exactly when it is __proto__, constructor or prototype, reusing UNSAFE_KEY with an explicit rename-first error. Three service save regressions verify rejection before item/run/send/file side effects; toString still completes the actual service dispatch/collection/file flow. workflowData and runner maps remain unchanged."
+      },
+      {
+        "id": "unregistered-connector-read-classification",
+        "status": "implementation-difference",
+        "severity": "info",
+        "title": "Unregistered connector calls retain the conservative manual fallback",
+        "evidence": [
+          {
+            "file": "upstream/shared/skill-burger/layers.ts",
+            "start": 344,
+            "end": 353
+          },
+          {
+            "file": "momo/ds-bot/src/host/workflows/capture.js",
+            "start": 62,
+            "end": 67
+          }
+        ],
+        "explanation": "Upstream may classify arbitrary MCP server read-like calls as app layers. MoMo grants connector replay only to registered supported connectors; other calls use manual read:false fallback. This is a known classification/adapter difference. No stale downstream output or other behavioral defect has been reproduced for unknown MCP calls, and no production change is proposed from the classification alone."
+      }
+    ]
+  },
+  "independentServiceReview": {
+    "reviewDate": "2026-12-03",
+    "scope": [
+      "ds-bot/src/host/workflows/service.js",
+      "ds-bot/src/host/channel.js",
+      "ds-bot/src/shared/workflows/feature.js",
+      "ds-bot/test/workflow-service.test.js:76-135",
+      "ds-bot/test/appearance.test.js:67-87"
+    ],
+    "result": "No actionable host/service findings in the reviewed feature-switch change.",
+    "checks": [
+      "preview/save/run/resume recheck the feature preference after their awaited work and before publishing a draft, saving a template, or queueing execution.",
+      "Queued execution rechecks in runRecord resolveTarget before any action; active execution rechecks resolveTarget and beforeDispatch for every native/PTC/connector call and each teammate handoff.",
+      "Cancel and read/status endpoint branches remain available while disabled; toggling the preference does not delete template/run data.",
+      "Preference validation uses the existing synchronous snapshot/restore around applyPrefs, preventing partial field mutations on an invalid workflows value."
+    ],
+    "wordingBoundary": "Already issued tool actions can finish. Later tool dispatches are blocked. Issued means passed to ctx.tools.execute, so an existing approval wait may still complete. Pure condition processing or a manual/AI handoff may still advance to a waiting state; do not claim that every state transition is immediately stopped.",
+    "uiObservation": "WorkflowLibrary hides its contents when disabled. Service read/status/cancel remain available; this host-only review does not claim those controls remain visible in the disabled UI.",
+    "test": {
+      "command": "node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit --test-name-pattern=workflow(s| switch)|pending preview|switching workflows test/workflow-service.test.js test/appearance.test.js",
+      "passed": 5,
+      "failed": 0
+    },
+    "readCoverage": [
+      "channel.js:475-755,805-865",
+      "service.js:1-495",
+      "replay.js:1-214",
+      "workflow-service.test.js:1-155",
+      "appearance.test.js:67-87",
+      "library.js:85-140",
+      "settings.js feature toggle diff",
+      "workflow design note diff"
+    ]
+  },
+  "independentCaptureReview": {
+    "scope": [
+      "ds-bot/src/host/workflows/capture.js",
+      "ds-bot/src/shared/workflows/layers.js",
+      "ds-bot/src/shared/workflows/draft-choices.js",
+      "ds-bot/src/shared/workflows/draft-view.js",
+      "ds-bot/src/host/workflows/core/delegate-step.js"
+    ],
+    "findings": [
+      {
+        "issue": "__proto__ teammate name bypasses JSON own-key validation through plain-object map assignment and loses collected replies.",
+        "reproduction": "An isolated real service preview/save/run/preStep/resume/preStep dispatched the delegate and wrote an empty file after receiving a nonempty reply, then reported done.",
+        "resolution": "Reject reserved teammate map names at parseWorkflow before dispatch; retain existing workflowData unsafe-key restrictions.",
+        "status": "fixed and independently verified with the real service; reserved names rejected before save/dispatch, toString retains live reply through file write"
+      }
+    ],
+    "otherChanges": "No actionable issues found in browser argument capture, rewrite folding, distinct-goal preservation or simultaneous rename/validation separation.",
+    "verification": {
+      "regressionFiles": 7,
+      "regressionTestsPassed": 95,
+      "postFixServiceAndNamesTestsPassed": 27
+    },
+    "legacyRecordFollowup": {
+      "change": "Common launch validates the stored workflow before queueing or state writes, covering new runs and resumption of saved runs.",
+      "regressions": "Two real on-disk legacy item/run reproductions failed before the fix and pass afterward without new dispatch, file writes, queued messages or paused-state changes.",
+      "independentServiceTestsPassed": 22,
+      "productionChange": "One parseWorkflow call in service.launch; no record rewrite."
+    }
+  },
+  "verification": {
+    "date": "2026-12-03",
+    "completedAt": "2026-12-03T03:51:44.885346+00:00",
+    "bench": "workflow-boundaries-dec3",
+    "node": "24.22.3",
+    "publicDshCli": "0.2.3-alpha.3",
+    "ports": {
+      "web": 3100,
+      "mock": 8800
+    },
+    "standardSmoke": {
+      "passedSteps": 58,
+      "failedSteps": 0,
+      "exitCode": 0,
+      "summary": "smoke: all 58 steps passed",
+      "includes": "Final data.js reserved teammate-name save validation",
+      "sourceHashesAtStart": "/tmp/momo-workflow-boundaries-final-code-dec3.json"
+    },
+    "finalCodeDeltaAfterStandardSmoke": {
+      "files": [
+        "ds-bot/src/host/workflows/service.js"
+      ],
+      "exactAddedLine": "    parseWorkflow(rt, record.workflow)",
+      "location": "common launch after assertWrite",
+      "allOtherFilesUnchanged": true
+    },
+    "finalFrozenCodeIntegration": {
+      "node": "v24.22.3",
+      "publicDshCli": "0.2.3-alpha.3",
+      "tests": 3,
+      "passed": 3,
+      "failed": 0,
+      "sessionId": "session-ddb446b9-f9f2-46dc-951e-181742f9f086",
+      "validWorkflowId": "f140073b-f96c-4537-b7d6-0c936cad2f6e",
+      "validRunId": "df257afc-a63d-41d0-9581-6f7d7c2c367a",
+      "legacyItemId": "1f709137-31c0-4da3-adb0-786a3420803d",
+      "legacyPausedRunId": "afc55d1c-fb57-4801-b8aa-3b7883b792db",
+      "results": [
+        "PASS final real launch: valid file workflow completed and wrote the expected isolated target file",
+        "PASS final real launch: a persisted older template with reserved teammate name is rejected before a run is queued",
+        "PASS final real launch: a persisted paused run with reserved teammate name is rejected before resume and remains waiting"
+      ]
+    },
+    "priorFeatureSwitchApi": {
+      "result": {
+        "workflowsFalse": "preview/run refused with bot/refused and correct disabled message",
+        "listAndState": "available while off",
+        "ordinaryChat": "completed with mock model text reply while off",
+        "workflowsTrue": "preference resets to default enabled; run reaches valid missing-template lookup with bot/not-found"
+      },
+      "node": "24.13.0",
+      "log": "/tmp/momo-workflow-boundaries-smoke-before-final-data-dec3.log",
+      "note": "Completed before the final independent teammate-name and launch-validation changes; unchanged feature-switch behavior was not rerun, as requested."
+    },
+    "cleanup": {
+      "allTrackedProcessGroupsStopped": true,
+      "trackedProcessGroups": 14,
+      "ports3100And8800Free": true,
+      "protectedDailyProcessIds": "43902/43912 never targeted"
+    },
+    "log": "/tmp/momo-workflow-boundaries-smoke-dec3.log",
+    "processes": "/tmp/momo-workflow-boundaries-processes-dec3.json",
+    "finalSourceHashesUnchangedAfterIntegration": true,
+    "productionFilesModifiedByThisAgent": false,
+    "probeNotes": [
+      "The first final-launch fixture chose a working directory under isolated DSH_HOME. The product correctly refused it; the temporary probe was moved to a separate mkdtemp workspace and all three final launch checks then passed."
+    ]
+  },
+  "automatedVerification": {
+    "pluginBuild": "passed",
+    "generatedClientCheck": "passed",
+    "pluginUnit": {
+      "node": "24.22.3",
+      "tests": 7695,
+      "passed": 7689,
+      "skipped": 6,
+      "failed": 0
+    },
+    "appUnit": {
+      "tests": 1296,
+      "passed": 1293,
+      "skipped": 3,
+      "failed": 0
+    },
+    "appBuild": "passed with existing warnings",
+    "targetedBrowser": {
+      "tests": 45,
+      "passed": 45,
+      "failed": 0
+    },
+    "lint": "passed with existing warnings",
+    "diffWhitespaceCheck": "passed",
+    "isolatedSmoke": {
+      "passed": 58,
+      "failed": 0,
+      "node": "24.22.3",
+      "codeDelta": "The common launch parseWorkflow validation was added after standard smoke; all other 10 workflow host files matched their startup hashes. The final code was covered by 3 real launch API cases."
+    },
+    "finalCodeLaunchApi": {
+      "passed": 3,
+      "failed": 0,
+      "cases": [
+        "valid file workflow completes and writes current content",
+        "legacy reserved-name item rejected without creating a run",
+        "legacy reserved-name paused run rejected without changing waiting state"
+      ]
+    }
+  },
+  "closedLoopIntegration": {
+    "historicalSnapshotNote": "This field preserves the December 3 integration snapshot. December 4 final test counts, Agent team delegation, signed native acceptance and cleanup are recorded in 2026-12-03-workflow-closed-loop-validation.md; finalFrozenCode below refers to the historical snapshot only.",
+    "date": "2026-12-03",
+    "design": "docs/plans/2026-12-03-workflow-closed-loop.md",
+    "validation": "docs/plans/2026-12-03-workflow-closed-loop-validation.md",
+    "node": "24.22.3",
+    "sourceHashes": {
+      "ds-bot/src/client/workflows/activity.js": "0ef15e87cd7fb0b356bc6a2af0f243b616e642683fc7a272be08ee6733583067",
+      "ds-bot/src/client/workflows/copy.js": "0f1472916a56689521905d7bda9fad756c8955149144da43c89151077a468be8",
+      "ds-bot/src/client/workflows/details.js": "2da8ec4965923aba62ef07881d6c609970424156098805dc1aa196d0fb8f092f",
+      "ds-bot/src/client/workflows/editor.js": "514244e0cf413d7e8a08378a459eabcf6a0e32f3e24eeecd3b98add668df3a7c",
+      "ds-bot/src/client/workflows/index.js": "5d740b70b1e67e6d8ca63e50c73d6b95d10b4c644ed504189ebe62c759957f7e",
+      "ds-bot/src/client/workflows/learning.js": "4aa0579f647025a567b84a2370872743c9522687d3f8d7a4a733d7ed722d5cf2",
+      "ds-bot/src/client/workflows/library.js": "e8d14af5e9c17bf25ad4463ced6a55065571395a19e0cf3409eae9108c4e5be8",
+      "ds-bot/src/client/workflows/loop-copy.js": "62fa50b4ce8571d665aef6d761d0734306f5551c2b63faaf0c95a067b64c4583",
+      "ds-bot/src/client/workflows/model.js": "af60c01097cd9b82c65b4076c184bc270ae27b387320c86d4690f4c657021ea8",
+      "ds-bot/src/client/workflows/request.js": "eb5dbb6619637074be33adf5ab93403e5c77c57a490a9c7345a11d1f1155e2f9",
+      "ds-bot/src/client/workflows/run.js": "738335e943e0bfd51e0a36a0664a0558c4b47fb53a93818b82b6653ca7e3cb1a",
+      "ds-bot/src/client/workflows/state.js": "965312587b9827004a1a1ac9422e9dc4388e4890cff5af23e281122788d9cd3f",
+      "ds-bot/src/client/workflows/styles.js": "39d5ebe701c8d486f0df3f7ce187c4840919b5bdf0e161e4c3978d639a2aa67c",
+      "ds-bot/src/client/workflows/turn-actions.js": "eedd92699d0a99a39ee28f6daab552eb2dfbe429ddc16dfd31ce3bf2fb43d0b3",
+      "ds-bot/src/client/workflows/turn-tail.js": "00d5911becf0421bbb721400fd30b893ff1e6f285cfb31631a65b9c0d38b2e5c",
+      "ds-bot/src/client/workflows/undo.js": "a1808ababba09536d69c17419403dd10b0a09444c789571299babb0bd9f43c74",
+      "ds-bot/src/host/workflows/capture.js": "d93ec96b801cb116e9ca02d7582f4a890efa3dc4361a8544b745c51a658d038c",
+      "ds-bot/src/host/workflows/chat-tools.js": "6a5184af9a7c94864b2aa1add6f7fe6a54569c8ea32373c4ad69387df0e591e1",
+      "ds-bot/src/host/workflows/computer-match.js": "73baca43d649cffbb4b630946f8f43a66f32f76ea4e8226177ebb0c1b5cdf219",
+      "ds-bot/src/host/workflows/computer-record.js": "9e9044879094cefb2790d382c111181619afc47f0f492de3ecb4efa4471c7e91",
+      "ds-bot/src/host/workflows/computer-replay.js": "decd2cae434cb1c36de8d780b16207b283ceb03ec0ebd4f433bc2683135255b2",
+      "ds-bot/src/host/workflows/computer-target.js": "08d9849790fd9d98dcc4a5cd889b70c9a9c2668b81f856b2701ebb3669beefe5",
+      "ds-bot/src/host/workflows/computer-wire.js": "9c389ec5608669234e141cf42bf2d046be1f10536babef00519791ab93c69619",
+      "ds-bot/src/host/workflows/computer-words.js": "b9ab37a0288eee7d78d98763f656d52945ba941f2a7d3a8c31bb0c01beccf1a2",
+      "ds-bot/src/host/workflows/context.js": "7695f66c164990e240eb02a896510e7045750ec1ea995f97350134b837cd42a5",
+      "ds-bot/src/host/workflows/core/atomic.js": "b7bcf8f6ee6c2c229260d373da934d0fe2788986e57c02d5dfe83a2172f082ae",
+      "ds-bot/src/host/workflows/core/delegate-step.js": "93f219d248bf5f69a34ebca4c8a6049bc60272278b73d09ae5b5dad5a57da93d",
+      "ds-bot/src/host/workflows/core/edit.js": "094f0bb60e126bfadb094dd7c8f13394b2d60f0e81ca791e60b2241920bfaf4f",
+      "ds-bot/src/host/workflows/core/learning.js": "9ca8a493aab04cf9c623fefd8b0d91d9c4f7166995311694a06e9686792f5d3f",
+      "ds-bot/src/host/workflows/core/runner.js": "a053068fdd89a3fcc2ceb1d6af1738feb4401d1a12d17a7ddfd157bac9041f99",
+      "ds-bot/src/host/workflows/data.js": "2197076e09cd8e301e5d9224017077bb3975ad367bb59f641e9ee094e720a619",
+      "ds-bot/src/host/workflows/lifecycle.js": "07990e0056ad78584a96bfe5d983e615734cb9d54663d91434e5d8cdf52cbbcb",
+      "ds-bot/src/host/workflows/replay.js": "693b80ad790598d373a9a7390bcc4fd87256a70b3efbe3ca9f83b51ae5bf21fa",
+      "ds-bot/src/host/workflows/service.js": "92d0943580db7ad9cf4ed2037b468451d872ed055b7373d162fc2ca68501a029",
+      "ds-bot/src/host/workflows/store.js": "037185c3a3da16f0cd129b51f34661b77dad6805a51fe2f9d3342c67c3f8ad76",
+      "ds-bot/src/host/workflows/transcript.js": "a7c194fcfeccd1ecb40f8ac350a152edd12823f2e3fe748a956a736afce14dff",
+      "ds-bot/src/shared/workflows/apps.js": "85b18533bbcdd7e9d441f707da333cd7bb58f3417a3b872a2e79a81c4ed50a78",
+      "ds-bot/src/shared/workflows/computer.js": "9879430875dd2874ff90326032d1d550df48807657ec7d4f759040bee757b2df",
+      "ds-bot/src/shared/workflows/connector-scopes.js": "4ab847aa3ff68d9c3cbed67832ecbf284f25e1d520e7b86fe4e6a4007a4f379e",
+      "ds-bot/src/shared/workflows/decisions.js": "13a4b0ebf7f80d4c352a7e86e6c3f9eaa8189af8c7b71d675be360ce086a1cc4",
+      "ds-bot/src/shared/workflows/draft-choices.js": "693b79a39e97350841b30c4c37bd2471ff5ca7a392bdba8f8d1328a82ff199f1",
+      "ds-bot/src/shared/workflows/draft-view.js": "e9fce146415002263d6baf8a16ccb1db31874ac58a84eb1ca83b72868fe56f98",
+      "ds-bot/src/shared/workflows/draft.js": "e49042b75a381f74372d5aa6f0217026c42003faedac8cf5483c42114e7e56eb",
+      "ds-bot/src/shared/workflows/feature.js": "d7204cf571b845e38b39b508ab3dca956d8eb6995551cdb68a04ee12161ada00",
+      "ds-bot/src/shared/workflows/format.js": "60151a907d3d88331222a610e6a5796477436457389739391ec3e06701a2c395",
+      "ds-bot/src/shared/workflows/layers.js": "187740357649632bd6c991cd66ba1c04416b902b9b2ae7e231fb622aa41c6cc8",
+      "ds-bot/src/shared/workflows/outbound.js": "6a47afff57031633d208b98301a056e545b2ebb3cc53be2c3d1496fe527aa555",
+      "ds-bot/src/shared/workflows/own-apps.js": "09bee57c4365815f53c83475d6e8e74b3b9b2a47bcc9215b68bed386f7a6b347",
+      "ds-bot/src/shared/workflows/redact.js": "1f80052b412bb1cd85236c69428208b96c28f645347cf45a6e3f588d8a1ebc6a",
+      "ds-bot/src/shared/workflows/run-command.js": "6007ef8038c26d85bbe945458d557d2f4168a5986dd8e38831f6419bb4b08150",
+      "ds-bot/src/shared/workflows/run-view.js": "4f4d77b4ca2260bd8b32ce4792e82a0f0d04ea075970a93d74575524a54e74ad",
+      "ds-bot/src/shared/workflows/tool-name.js": "a441c6f0e5f6f4833ea4e7cd635f3da44cd842ca9dcf5f1bc32a3f7141c0a189",
+      "ds-bot/src/host/agent-commands.js": "d89bc2216be68b0d87992938fdd7e2499c9f2e87b9ea9c5153b840d7e0c539b3",
+      "ds-bot/src/client/index.js": "645da25cc6136bcc8933ad461bb321bdbe802fc566df0c8bd1637dee8c43a4ac",
+      "ds-bot/dev/workflow-loop-check.mjs": "581685ed798931969a26478d838cca61f144e707c3f0beeb1dcf833665fcbaea",
+      "ds-bot/dev/workflow-native-check.mjs": "1f4268671e3f19134416016627a3892d5991455882aea0a81ed17ccbf7bbe03f",
+      "ds-bot/client.js": "36f58a554059391766b79f68a1cf02ab45ae36aa2888fe780227101670bf3c4c"
+    },
+    "checks": {
+      "pluginUnit": {
+        "total": 7788,
+        "passed": 7782,
+        "skipped": 6,
+        "failed": 0
+      },
+      "appUnit": {
+        "total": 1296,
+        "passed": 1293,
+        "skipped": 3,
+        "failed": 0
+      },
+      "browser": {
+        "total": 115,
+        "passed": 115,
+        "skipped": 0,
+        "failed": 0
+      },
+      "pluginBuild": "passed",
+      "generatedClientCheck": "passed",
+      "appBuild": "passed with existing warnings",
+      "lint": "passed with existing warnings",
+      "diffWhitespaceCheck": "passed",
+      "finalMockSmoke": {
+        "passed": 58,
+        "failed": 0,
+        "featureSwitchRealApi": "passed",
+        "finalFrozenCode": true
+      }
+    },
+    "realAgentLoop": {
+      "harness": "@deepseek-ai/dsh 0.2.3-alpha.3",
+      "results": [
+        "Standalone Agent: visible discovery → read → run → AI handback → one-use resume → actual approved filesystem write PASS",
+        "Actual workflow_edit tool → revision/hash checked edit → actual workflow_edit Undo PASS",
+        "Public DSH /workflow registration and command execution → model tools → actual write PASS",
+        "Bot chat shares the same workflow discovery/run/AI/resume path PASS",
+        "Actual AgentLoop same-turn failed read → actual write correction → verified retry → completed turn → public SessionQuery capture → fix preview/apply → fresh replay of saved fix PASS",
+        "Actual AgentLoop missing_case → same-turn actual write → resume → completed turn → public capture → path preview/apply → new-case replay restores exact file content PASS",
+        "Production delegate_work → SQLite openCall → actual scheduler/peer Agent → settled receipt delivery → automatic fixed-step continuation PASS"
+      ],
+      "approvalCount": 12,
+      "modelRequests": 42,
+      "runs": [
+        {
+          "title": "Peer report",
+          "status": "done",
+          "turn": 3
+        },
+        {
+          "title": "Report with a new path",
+          "status": "done",
+          "turn": 7
+        },
+        {
+          "title": "Report with a new path",
+          "status": "done",
+          "turn": 6
+        },
+        {
+          "title": "Report with required setup",
+          "status": "done",
+          "turn": 5
+        },
+        {
+          "title": "Report with required setup",
+          "status": "done",
+          "turn": 4
+        },
+        {
+          "title": "bot report",
+          "status": "done",
+          "turn": 1
+        },
+        {
+          "title": "agent report",
+          "status": "done",
+          "turn": 3
+        },
+        {
+          "title": "agent report",
+          "status": "done",
+          "turn": 1
+        }
+      ],
+      "realDelegation": "W1",
+      "learningEvidence": {
+        "turn": 4,
+        "fragment": {
+          "fromSeq": 102,
+          "toSeq": 114
+        },
+        "capturedPaths": [
+          "required.txt"
+        ],
+        "learnedRevision": 2
+      },
+      "pathEvidence": {
+        "turn": 6,
+        "fragment": {
+          "fromSeq": 162,
+          "toSeq": 174
+        },
+        "capturedPaths": [
+          "new-path.txt"
+        ],
+        "learnedRevision": 2
+      },
+      "warnings": []
+    },
+    "nativeComputer": {
+      "provider": "@deepseek-ai/dsh-cua-macos 0.2.3-alpha.3",
+      "actualActions": 5,
+      "readBack": [
+        "Hello fixture",
+        "Previewed"
+      ],
+      "permissions": {
+        "accessibility": true,
+        "screenRecording": false
+      },
+      "verified": [
+        "fresh AppKit fixture",
+        "public Agent/session/registry",
+        "record and parameterize",
+        "fresh target replay",
+        "actual text and button result"
+      ],
+      "notNativeVerified": [
+        "absolute screenshot coordinate actions",
+        "Windows/Linux provider",
+        "signed MoMo helper upgrade continuity"
+      ]
+    },
+    "processCleanup": {
+      "benchProcessGroupsStopped": true,
+      "portsReleased": [
+        3100,
+        8800
+      ],
+      "agentLoopNativeBrowserFixturesCleaned": true,
+      "untouchedDesktopPids": [
+        43902,
+        43912
+      ]
+    }
+  }
+}

@@ -547,7 +547,13 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
           seq: item.seq,
           time: null,
           turn,
-          turnInfo: { turn, status: 'closed', start: turnStarts.get(turn) ?? endMark, end: endMark, ...(process ? { data: process } : {}) },
+          turnInfo: {
+            turn, status: 'closed', start: turnStarts.get(turn) ?? endMark, end: endMark,
+            ...(process ? {
+              data: process,
+              workflowTools: [...callsById.values()].filter(handle => handle.turn === turn && !handle.block.parentCallId).map(handle => handle.block),
+            } : {}),
+          },
         })
       }
       currentTurn = undefined

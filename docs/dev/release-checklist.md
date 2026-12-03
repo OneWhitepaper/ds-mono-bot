@@ -4,6 +4,8 @@ CI 按改动范围运行单元测试、浏览器测试、桌面打包与更新�
 
 每一项记「通过 / 不通过 / 备注」。不通过的截图，抄下错误原文，开 Issue。结果贴在 Release PR 的评论里。
 
+合并到 `main` 默认只执行 CI 检查，不自动发布 Docker 镜像或 Nightly 预发布。只有管理员在仓库 **Settings → Secrets and variables → Actions → Variables** 中将仓库变量 `MOMO_AUTO_PUBLISH` 设为 `true`，才允许这两种自动发布；变量未配置或设为 `false` 时保持关闭，手动触发 Nightly 也受此限制。`Test` 和 `Package & Native` 的测试、打包验证照常运行。手动 `Release`、`Cut Release` 的现有操作流程不受这个变量影响。
+
 ## 准备
 
 - Windows 10 / 11 x64，或 macOS（Apple 芯片）。

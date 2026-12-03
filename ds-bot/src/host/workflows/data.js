@@ -99,6 +99,8 @@ export function parseWorkflow(rt, value) {
     Object.values(node).forEach(checkRefs)
   }
   for (const step of workflow.steps) {
+    const reserved = step.kind === 'delegate' && step.tasks.find(task => UNSAFE_KEY.has(task.bot.name))
+    if (reserved) throw workflowError('invalid', `The teammate name "${reserved.bot.name}" is reserved and cannot be saved in a workflow. Rename the teammate first.`)
     if (step.kind === 'shell' && (!portableWorkflowShell(step.run)
       || (step.cwd !== undefined && relativeWorkflowPath('/', step.cwd, { allowRoot: true }) === undefined))) {
       throw workflowError('invalid', 'Use relative workspace paths in a replayable shell step; keep other commands as a manual step.')

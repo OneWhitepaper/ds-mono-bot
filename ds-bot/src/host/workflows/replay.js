@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { replayWorkflowComputer, workflowComputerReason } from './computer-replay.js'
+import { computerName } from './computer-target.js'
 import { isRecord, portableWorkflowShell, relativeWorkflowPath, safeWorkflowText, workflowData } from './data.js'
 
 export const HARNESS_APP = 'momo-harness'
@@ -23,9 +25,10 @@ export function connectorId(rt, name, context) {
 }
 
 export function supportedStep(rt, step, context) {
+  if (step.kind === 'computer') return !workflowComputerReason(rt, step)
   if (step.kind === 'decide' || step.kind === 'ai' || step.where === 'yourComputer') return true
   if (step.where === 'vm') return false
-  if (step.kind === 'delegate') return context?.kind === 'bot'
+  if (step.kind === 'delegate') return context?.kind === 'bot' || (context?.kind === 'agent' && Boolean(rt.agentTeam))
   if (step.kind === 'shell') return portableWorkflowShell(step.run)
   if (step.kind === 'file' || step.kind === 'browser') return true
   return step.kind === 'app' && ((step.app === HARNESS_APP && HARNESS_ACTIONS.has(step.tool)) || (!step.account && connectorId(rt, step.tool, context) === step.app))
@@ -43,7 +46,7 @@ function ptcCall(rt, context, tools, name, args) {
   if (!tools.get?.('run_code', agent) || runtime?.language !== 'typescript') return undefined
   const owned = rt.codeModeRegistryFor?.(agent)
   if (owned && !owned.program.bindings(agent).some(tool => tool.name === name)) return undefined
-  if (!PROGRAM_ACTIONS.has(name) && connectorId(rt, name, context) === undefined) return undefined
+  if (!PROGRAM_ACTIONS.has(name) && !computerName(name) && connectorId(rt, name, context) === undefined) return undefined
   // This program is fixed; the tool name and inputs are JSON literals, never executable input.
   return {
     name: 'run_code',
@@ -134,7 +137,9 @@ function cleanResult(rt, result) {
   }
 }
 
-function findReceipt(rt, reference, from, to) {
+function findReceipt(rt, reference, context, to) {
+  if (context.kind === 'agent') return rt.agentTeam?.receiptFor(context, reference, to)
+  const from = context.botId
   const active = rt.resolveWork?.(reference)
   const closed = !active ? rt.closedWorkOf?.(reference) : undefined
   const result = active ?? closed
@@ -144,28 +149,30 @@ function findReceipt(rt, reference, from, to) {
 }
 
 export function captureDelegation(rt, context, input, output) {
-  if (context.kind !== 'bot' || input.deliver_to === 'user' || input.follow_up_to || typeof input.goal !== 'string') return undefined
+  if (!['bot', 'agent'].includes(context.kind) || input.deliver_to === 'user' || input.follow_up_to || typeof input.goal !== 'string') return undefined
   const target = rt.findBot?.(input.to)
   const reference = WORK_REF.exec(output ?? '')?.[1]
-  const receipt = target && target.private !== true && reference ? findReceipt(rt, reference, context.botId, target.id) : undefined
+  const receipt = target && target.private !== true && reference ? findReceipt(rt, reference, context, target.id) : undefined
   if (!receipt) return undefined
   return { bot: { id: target.id, name: target.name }, message: input.goal }
 }
 
-export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispatch, noteReceipt, stepId, track = promise => promise }) {
-  async function invoke(name, signal, argsOf, map = value => ({ ok: true, output: value })) {
+export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispatch, noteReceipt, noteComputerAction = () => {}, stepId, track = promise => promise }) {
+  async function invoke(name, signal, argsOf, map = value => ({ ok: true, output: value }), retain = true) {
     try {
       const context = await resolveTarget(signal)
       const args = argsOf(context)
       beforeDispatch()
       const outcome = await track(dispatch(rt, context, name, args, signal))
-      return cleanResult(rt, outcome.ok ? map(outcome.output) : outcome)
+      const mapped = outcome.ok ? map(outcome.output) : outcome
+      return retain ? cleanResult(rt, mapped) : mapped
     } catch (error) {
       return denied(safeWorkflowText(rt, error?.message ?? 'The tool could not be executed.'))
     }
   }
 
   return {
+    computer: input => replayWorkflowComputer(rt, { ...input, completed: done => noteComputerAction({ stepId: stepId(), done: (input.startAction ?? 0) + done, total: (input.startAction ?? 0) + input.actions.length }) }, (name, signal, args) => invoke(name, signal, () => args, value => ({ ok: true, output: value }), false)),
     shell: input => input.where !== 'bot' ? denied('Cloud computer commands cannot run in this session.') : invoke('bash', input.signal, context => shellArgs(context, input), value => shellOutput(rt, value)),
     file: input => invoke('write', input.signal, context => ({ file_path: pathOf(context, input.path), content: input.content })),
     app: input => invoke(input.tool, input.signal, context => {
@@ -176,7 +183,7 @@ export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispat
     browser: input => input.where !== 'browser' ? denied('Cloud computer navigation is unavailable in this session.') : invoke('browser_open', input.signal, () => ({ url: safeUrl(input.url) })),
     teammates: async signal => {
       const context = await resolveTarget(signal, { allowBusy: true })
-      if (context.kind !== 'bot') return []
+      if (context.kind !== 'bot' && !(context.kind === 'agent' && rt.agentTeam)) return []
       return Object.values(rt.state?.bots ?? {}).filter(bot => bot.id !== context.botId && bot.private !== true).map(bot => ({ id: bot.id, name: bot.name, title: bot.role }))
     },
     async delegate({ botIds, message, doneWhen, rework, round = 1, consult, signal }) {
@@ -184,13 +191,14 @@ export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispat
       for (const botId of botIds) {
         const context = await resolveTarget(signal)
         const target = rt.botOf?.(botId)
-        if (!target || target.private === true || context.kind !== 'bot' || target.id === context.botId) return { ...denied('Choose an available teammate.'), receipts }
+        if (!target || target.private === true || !['bot', 'agent'].includes(context.kind) || target.id === context.botId) return { ...denied('Choose an available teammate.'), receipts }
         const goal = [message, doneWhen ? `Done when: ${doneWhen}` : '', consult ? 'Return advice; do not take action.' : ''].filter(Boolean).join('\n\n')
         const fingerprint = createHash('sha256').update(JSON.stringify([stepId(), round, botId, goal, rework === true])).digest('hex').slice(0, 24)
         beforeDispatch()
-        const result = await track(dispatch(rt, context, 'delegate_work', { to: target.name, goal, request_id: `momo-workflow:${runId}:${fingerprint}` }, signal))
+        const send = () => track(dispatch(rt, context, 'delegate_work', { to: target.name, goal, request_id: `momo-workflow:${runId}:${fingerprint}` }, signal))
+        const result = context.kind === 'agent' && rt.agentTeam ? await rt.agentTeam.withWorkflowDelegation(context, send) : await send()
         const match = result.ok && typeof result.output === 'string' ? WORK_REF.exec(result.output) : undefined
-        const receipt = match ? findReceipt(rt, match[1], context.botId, target.id) : undefined
+        const receipt = match ? findReceipt(rt, match[1], context, target.id) : undefined
         if (!receipt) return { ...denied(result.error ?? 'The Bot did not return a tracked delegation receipt.'), receipts }
         const accepted = { botId, name: safeWorkflowText(rt, target.name, 80), requestId: receipt.id }
         noteReceipt(accepted)
@@ -200,7 +208,7 @@ export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispat
     },
     async assignment(requestId, signal) {
       const context = await resolveTarget(signal, { allowBusy: true })
-      const receipt = findReceipt(rt, requestId, context.botId)
+      const receipt = findReceipt(rt, requestId, context)
       if (!receipt || !receipt.status) return undefined
       const text = rt.readResultFile?.(receipt.work.resultRef) ?? receipt.work.resultSummary ?? ''
       return { status: receipt.status === 'closed' ? 'completed' : receipt.status === 'failed' ? 'failed' : 'cancelled', result: safeWorkflowText(rt, text, 8_000) }

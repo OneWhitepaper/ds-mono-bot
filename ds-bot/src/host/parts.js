@@ -5113,7 +5113,7 @@ export function install(rt) {
     // to the parent foreground part bounded to branch time so read_own_chat (including
     // call_id recall) can reach pre-branch history without leaking post-branch turns.
     let inheritedSegments = Array.isArray(task.inheritedSegments) ? [...task.inheritedSegments] : []
-    if (!dshForked && room === undefined && task.origin !== 'bot-handoff' && typeof fromSessionId === 'string' && fromSessionId !== '' && fromSessionId !== sessionId) {
+    if (!dshForked && room === undefined && task.origin !== 'bot-handoff' && task.origin !== 'agent-handoff' && typeof fromSessionId === 'string' && fromSessionId !== '' && fromSessionId !== sessionId) {
       if (!inheritedSegments.some(seg => seg?.sessionId === fromSessionId)) {
         inheritedSegments.push({
           sessionId: fromSessionId,

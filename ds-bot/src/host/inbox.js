@@ -31,7 +31,7 @@ const identifier = value => typeof value === 'string' && value !== '' && value.l
 function recordOf(item) {
   if (!item || !identifier(item.id) || !identifier(item.kind) || !identifier(item.ref) || !INBOX_GROUPS.includes(item.group)) return undefined
   const record = { id: item.id, kind: item.kind, group: item.group, ref: item.ref, at: time(item.at) }
-  for (const key of ['botId', 'roomId', 'sessionId', 'taskId']) if (identifier(item[key])) record[key] = item[key]
+  for (const key of ['botId', 'roomId', 'sessionId', 'taskId', 'agentId']) if (identifier(item[key])) record[key] = item[key]
   return record
 }
 
@@ -48,6 +48,9 @@ function sourceItem(raw) {
     ...(typeof raw.roomId === 'string' ? { roomId: raw.roomId } : {}),
     ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
     ...(typeof raw.taskId === 'string' && raw.taskId !== '' ? { taskId: raw.taskId } : {}),
+    ...(typeof raw.agentId === 'string' ? { agentId: raw.agentId } : {}),
+    ...(raw.requester?.kind === 'agent' ? { requester: raw.requester } : {}),
+    ...(typeof raw.to === 'string' ? { to: raw.to } : {}),
     ...(clip(raw.text) ? { text: clip(raw.text) } : {}),
   }
 }
@@ -73,7 +76,8 @@ export function install(rt) {
   const archived = sessionId => rt.pastOwners?.has?.(sessionId) === true
   // A card asked in a background task does not stop the Bot's own chat.
   const task = ({ taskId }) => (taskId === undefined ? {} : { taskId })
-  const known = (botId, roomId) => (typeof botId === 'string' && rt.botOf(botId) !== undefined) || (typeof roomId === 'string' && rt.roomOf(roomId) !== undefined)
+  const known = (botId, roomId, requester) => (typeof botId === 'string' && rt.botOf(botId) !== undefined) || (typeof roomId === 'string' && rt.roomOf(roomId) !== undefined)
+    || (requester?.kind === 'agent' && rt.agentTeam?.activeRequester(requester) === true)
   const where = ({ botId, roomId, sessionId }) => ({
     ...(typeof botId === 'string' && rt.botOf(botId) !== undefined ? { botId } : {}),
     ...(typeof roomId === 'string' && rt.roomOf(roomId) !== undefined ? { roomId } : {}),
@@ -187,10 +191,20 @@ export function install(rt) {
 
     // Work handed to another Bot that stopped on a loop or a question for the user.
     for (const work of rt.pausedWorksView?.() ?? []) {
+      if (rt.agentTeam?.isAgentWork(work.id)) continue
       add('paused', work.id, work.at, { botId: work.from ?? work.to ?? undefined, ...(work.roomId ? { roomId: work.roomId } : {}) }, {
         text: clip(work.question || work.goal),
         ...(work.to ? { to: work.to } : {}),
         ...(work.kind ? { reason: String(work.kind) } : {}),
+      })
+    }
+
+    for (const work of rt.agentTeam?.views() ?? []) {
+      if (!rt.agentTeam.activeRequester(work.requester) || (!work.canAnswer && !['paused', 'needs_verification', 'failed'].includes(work.status))) continue
+      items.push({
+        id: 'agent-work:' + work.id, kind: 'agent-work', group: work.canAnswer ? 'decide' : 'fix', ref: work.id,
+        at: time(work.updatedAt), sessionId: work.requester.sessionId, agentId: work.requester.agentId,
+        requester: work.requester, to: work.targetBotId, text: clip(work.pendingQuestion || work.reason || work.goal),
       })
     }
 
@@ -208,7 +222,7 @@ export function install(rt) {
       try { extra = source() } catch (error) { rt.warn?.('ds-bot: an inbox source failed: %s', error?.message ?? error); continue }
       for (const raw of Array.isArray(extra) ? extra : []) {
         const item = sourceItem(raw)
-        if (item !== undefined && known(item.botId, item.roomId)) items.push(item)
+        if (item !== undefined && known(item.botId, item.roomId, item.requester)) items.push(item)
       }
     }
 
@@ -226,9 +240,11 @@ export function install(rt) {
       for (const conversation of bot.conversations ?? []) if (!conversation.archived) ids.add(conversation.sessionId)
     }
     for (const room of Object.values(state.rooms ?? {})) ids.add(rt.sessionOfRoom?.(room) ?? room.sessionId ?? room.id)
+    for (const work of rt.agentTeam?.views() ?? []) if (rt.agentTeam.activeRequester(work.requester)) ids.add(work.requester.sessionId)
     return ids
   }
   const recordSourceExists = item => {
+    if (item.agentId !== undefined) return state.agents?.[item.agentId]?.sessions?.includes(item.sessionId) === true
     if (item.roomId !== undefined) return rt.roomOf(item.roomId) !== undefined
     const bot = rt.botOf(item.botId)
     if (!bot) return false

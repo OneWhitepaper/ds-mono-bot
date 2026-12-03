@@ -100,6 +100,89 @@ test('levels admit their kinds and nothing above', () => {
   assert.equal(levelAllows('foreground', 'foreground'), true)
 })
 
+test('explicit public CUA system input requires foreground without upgrading default routes', () => {
+  for (const method of ['click', 'pressKey', 'sendKeyEvent', 'drag', 'mouseMove', 'toggleMouse']) {
+    assert.equal(classify('cua', { method, params: { useSystemInput: true } }).kind, 'foreground', method)
+    const unchanged = method === 'toggleMouse' ? 'foreground' : 'background'
+    for (const mode of [false, undefined, 'true', 1]) {
+      assert.equal(classify('cua', { method, params: mode === undefined ? {} : { useSystemInput: mode } }).kind, unchanged, `${method}: ${mode}`)
+    }
+  }
+  assert.equal(classify('cua', { method: 'mouseMove', params: { useSystemInput: false, useSystemPointer: true } }).kind, 'foreground')
+})
+
+test('production computer gate applies levels, user presence and foreground leases to explicit system input', async t => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const passed = []
+  const call = (botId, method, mode, next = async () => { passed.push({ botId, method, mode }); return 'allowed' }) => gate({ name: 'cua', arguments: { method, params: { appHandle: `h-${botId}`, ...(mode === undefined ? {} : { useSystemInput: mode }) } }, agent: { id: botId }, callId: `system-${botId}-${method}` }, next)
+  for (const [botId, name, id] of [['w1', 'Notes', 'com.apple.Notes'], ['m1', 'Mail', 'com.apple.Mail']]) {
+    await rt.computerEndpoint('set-level', { botId, level: 'background' })
+    const bot = rt.botOf(botId)
+    bot.computer = { ...bot.computer, apps: { [id]: { name, id, grantedAt: 0 } } }
+    await track({ name: 'cua', arguments: { method: 'getApp', params: { selector: name } }, agent: { id: botId }, callId: `system-get-${botId}` }, async () => ({ isError: false, value: { appHandle: `h-${botId}`, authorization: { id, name } } }))
+  }
+  for (const method of ['click', 'pressKey']) {
+    const refused = await call('w1', method, true)
+    assert.equal(refused.kind, 'deny')
+    assert.match(refused.reason, /foreground/)
+    assert.equal(passed.length, 0)
+  }
+  for (const mode of [false, undefined]) for (const method of ['click', 'pressKey']) assert.equal(await call('w1', method, mode), 'allowed')
+  assert.equal(rt.computerLive().leases.some(lease => lease.kind === 'foreground'), false)
+  for (const botId of ['w1', 'm1']) await rt.computerEndpoint('set-level', { botId, level: 'foreground' })
+  await rt.computerEndpoint('user-active', { idleSeconds: 0 })
+  const allowedBeforeBusy = passed.length
+  for (const method of ['click', 'pressKey']) {
+    const refused = await call('w1', method, true)
+    assert.equal(refused.kind, 'deny')
+    assert.match(refused.reason, /user is using/)
+  }
+  assert.equal(passed.length, allowedBeforeBusy)
+  assert.equal(rt.computerLive().leases.some(lease => lease.kind === 'foreground'), false)
+  for (const mode of [false, undefined]) assert.equal(await call('w1', 'click', mode), 'allowed')
+  await rt.computerEndpoint('user-active', { idleSeconds: 10 })
+  assert.equal(await call('w1', 'click', true), 'allowed')
+  assert.equal(rt.computerLive().leases.find(lease => lease.kind === 'foreground')?.botId, 'w1')
+  for (const method of ['click', 'pressKey']) {
+    const refused = await call('m1', method, true)
+    assert.equal(refused.kind, 'deny')
+    assert.match(refused.reason, /Writer is using the foreground/)
+  }
+  for (const mode of [false, undefined]) assert.equal(await call('m1', 'pressKey', mode), 'allowed')
+  for (const fn of ctx.listeners.get('session/event') ?? []) if (fn.length >= 2) fn({ id: 'w1' }, { type: 'turn/end' })
+  const approval = { kind: 'ask', reason: 'The next public approval still decides' }
+  let nextCalled = 0
+  assert.equal(await call('m1', 'pressKey', true, async () => { nextCalled++; return approval }), approval)
+  assert.equal(nextCalled, 1)
+})
+
+test('explicit system input does not bypass production app consent refusal', async t => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const pending = track({ name: 'cua', arguments: { method: 'getApp', params: { selector: 'Notes' } }, agent: { id: 'w1' }, callId: 'system-consent' }, async () => ({ isError: false, value: { appHandle: 'denied-system-app', authorization: { id: 'com.apple.Notes', name: 'Notes' } } }))
+  for (let i = 0; i < 50 && Object.keys(rt.computerLive().asks).length === 0; i++) await new Promise(resolve => setImmediate(resolve))
+  const asks = Object.keys(rt.computerLive().asks)
+  assert.equal(asks.length, 1)
+  await rt.computerEndpoint('app-answer', { id: asks[0], answer: 'deny' })
+  await pending
+  for (const method of ['click', 'pressKey']) {
+    const decision = await gate({ name: 'cua', arguments: { method, params: { appHandle: 'denied-system-app', useSystemInput: true } }, agent: { id: 'w1' }, callId: `system-denied-${method}` }, async () => assert.fail('Denied consent must not reach public approval or dispatch'))
+    assert.equal(decision.kind, 'deny')
+    assert.match(decision.reason, /did not allow|revoked/)
+  }
+  assert.equal(rt.computerLive().leases.some(lease => lease.kind === 'foreground'), false)
+})
+
 test('leases: one Bot per app, release on turn end, idle and release', async () => {
   const leases = createLeases({ idleMs: 50 })
   assert.equal(leases.takeApp('notes', 'w1', 'w1'), undefined)
@@ -291,6 +374,52 @@ test('macOS consent answerer: grants allow, the card answers, Always records onl
   assert.deepEqual(await askMouse('w1'), { answers: [{ id: 'cua-mouse-control', selected: ['Deny'] }] })
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
   assert.deepEqual(await askMouse('w1'), { answers: [{ id: 'cua-mouse-control', selected: ['Allow for this session'] }] })
+})
+
+for (const id of ['cua-mouse-control', 'cua-system-input']) {
+  test(`macOS ${id} approval follows the Bot foreground level and public intent labels`, async t => {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.load()
+    const answerer = ctx.listeners.get('user-questions/request').find(fn => fn.name === 'computerConsent')
+    const approve = 'Allow system input for this session'
+    const reject = 'Decline system input'
+    const ask = () => answerer({
+      agent: { id: 'runtime-agent', session: { id: 'w1' } },
+      questions: [{ id, intent: { kind: 'approval', approve, reject }, options: [{ label: approve }, { label: reject }] }],
+    }, async () => assert.fail('Bot system input approval must not fall through to a hidden Harness card'))
+    const expected = choice => ({ answers: [{ id, selected: [choice] }] })
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    for (const level of ['off', 'view', 'background']) {
+      await rt.computerEndpoint('set-level', { botId: 'w1', level })
+      assert.deepEqual(await ask(), expected(reject), level)
+    }
+    await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+    assert.deepEqual(await ask(), expected(approve))
+    await rt.computerEndpoint('set-enabled', { enabled: false })
+    assert.deepEqual(await ask(), expected(reject), 'Disabling computer use revokes system input approval')
+    assert.deepEqual(rt.computerLive().asks, {})
+  })
+}
+
+test('macOS system input consent leaves non-Bot and unknown requests to the next answerer', async t => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+  const answerer = ctx.listeners.get('user-questions/request').find(fn => fn.name === 'computerConsent')
+  let passed = 0
+  const next = async () => { passed++; return 'next' }
+  for (const id of ['cua-mouse-control', 'cua-system-input']) {
+    const questions = [{ id, intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' } }]
+    assert.equal(await answerer({ agent: { id: 'plain' }, questions }, next), 'next')
+    assert.equal(await answerer({ questions }, next), 'next')
+  }
+  assert.equal(await answerer({ agent: { id: 'w1' }, questions: [{ id: 'other-approval' }] }, next), 'next')
+  assert.equal(await answerer({ agent: { id: 'w1' }, questions: [] }, next), 'next')
+  assert.equal(passed, 6)
+  assert.deepEqual(rt.computerLive().asks, {})
 })
 
 test('legacy macOS getApp accepts task approval and records grants under the returned app identity (#2308)', async (t) => {

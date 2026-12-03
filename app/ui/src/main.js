@@ -2,6 +2,7 @@ import './office-preview.css'
 import { Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AGENT_CARDS_CSS } from '../../../ds-bot/src/client/agent-cards.js'
+import { AGENT_WORK_CSS } from '../../../ds-bot/src/client/agent-work.js'
 import { AGENT_PRESET_CSS } from '../../../ds-bot/src/client/agent-preset-menu.js'
 import { AVATAR_LIBRARY_CSS } from '../../../ds-bot/src/client/avatar-library.js'
 import { BOT_SETTINGS_CSS } from '../../../ds-bot/src/client/bot-settings.js'
@@ -99,7 +100,7 @@ if (/mac/iu.test(navigator.userAgentData?.platform ?? navigator.platform)) docum
 // Settings-only stylesheets install lazily alongside their pages (`settings-pages-lazy.js`).
 for (const [tag, text] of [
   ['shell', SHELL_CSS], ['settings-shell', SETTINGS_SHELL_CSS], ['sidebar', SIDEBAR_CSS + RETURN_CSS + INBOX_CSS],
-  ['conversation', CONVERSATION_CSS + PASTE_CSS + OPENING_CSS + USER_MESSAGE_CSS + WIDGET_CSS + CHANGES_CSS + HANDOFF_CSS + TURN_ERROR_CSS + QUEUE_CSS + ANNOTATION_CSS],
+  ['conversation', CONVERSATION_CSS + PASTE_CSS + OPENING_CSS + USER_MESSAGE_CSS + WIDGET_CSS + CHANGES_CSS + HANDOFF_CSS + TURN_ERROR_CSS + QUEUE_CSS + ANNOTATION_CSS + AGENT_WORK_CSS],
   ['secrets', SECRET_CSS], ['connectors', CONNECTOR_CSS],
   ['models', MODEL_CSS + FOLDER_CSS + PERMISSION_CSS + BOT_SETTINGS_CSS + AGENT_CARDS_CSS + AGENT_PRESET_CSS + AVATAR_LIBRARY_CSS + GROUP_SETTINGS_CSS],
   ['panel', BROWSER_CSS + COMPUTER_CSS + SIDE_CSS + GOAL_CSS + TASK_CSS + TASKS_CSS + LEARNING_CSS + INBOX_PANEL_CSS],

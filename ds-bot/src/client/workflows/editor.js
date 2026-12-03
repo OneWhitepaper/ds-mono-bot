@@ -2,6 +2,7 @@ import { createElement as h, useState } from 'react'
 import { applyChoices, composedFor, dependents, needsOf } from '../../shared/workflows/draft-choices.js'
 import { inputText, inputValue } from './model.js'
 import { useLocalText } from './copy.js'
+import { WorkflowDraftDetails } from './details.js'
 
 // Check only what the editor renders; the host owns full workflow validation.
 function editableShape(value) {
@@ -17,11 +18,13 @@ function editableShape(value) {
 
 export function WorkflowSteps({ workflow, views = [], skipped, onToggleStep, onRenameStep, disabled }) {
   const text = useLocalText()
-  return h('ol', { className: 'bt-workflow-steps', 'aria-label': text('Workflow steps') }, (workflow?.steps ?? []).map(step => {
+  const steps = workflow?.steps ?? []
+  return h('ol', { className: 'bt-workflow-steps', 'aria-label': text('Workflow steps') }, steps.filter(step => !steps.some(parent => parent.id === composedFor(step.id))).map(step => {
     const view = views.find(entry => entry.id === step.id)
+    const composed = steps.filter(one => composedFor(one.id) === step.id)
     const exact = view?.exact ?? (step.kind !== 'ai' && !(step.kind === 'decide' && !step.rules?.length))
     const included = !skipped?.has(step.id)
-    const status = step.where === 'yourComputer' ? 'Manual step' : exact ? 'Repeat action' : 'Needs judgement'
+    const status = step.where === 'yourComputer' && step.kind !== 'computer' ? 'Manual step' : exact && !composed.length ? 'Repeat action' : 'Needs judgement'
     const includeLabel = text('Include step: {name}', { name: step.label })
     return h('li', { key: step.id },
       h('div', { className: `bt-workflow-step-head${onRenameStep ? ' bt-workflow-edit-step' : ''}`, 'data-workflow-state': included ? undefined : 'skipped' },
@@ -32,7 +35,8 @@ export function WorkflowSteps({ workflow, views = [], skipped, onToggleStep, onR
       step.when ? h('p', { className: 'bt-set-hint' }, text('Conditional step'), ' · ', JSON.stringify(step.when)) : null,
       view?.needs?.length ? h('p', { className: 'bt-set-hint' }, text('Depends on'), ': ', view.needs.join(', ')) : null,
       step.check && typeof step.check === 'object' ? h('p', { className: 'bt-set-hint' }, step.check.says) : null,
-      step.kind === 'delegate' ? step.tasks.map((task, index) => h('p', { className: 'bt-set-hint', key: index }, task.bot.name, task.doneWhen ? ` · ${task.doneWhen}` : '')) : null)
+      step.kind === 'delegate' ? step.tasks.map((task, index) => h('p', { className: 'bt-set-hint', key: index }, task.bot.name, task.doneWhen ? ` · ${task.doneWhen}` : '')) : null,
+      h(WorkflowDraftDetails, { step, view, composed }))
   }))
 }
 
@@ -56,7 +60,7 @@ function toggleStep(steps, skipped, id) {
   return next
 }
 
-export function WorkflowEditor({ initial, title: initialTitle, views, disabled, busy, onSave, onCancel, saveLabel = 'Save workflow', allowSharing = false, shared: initialShared = false }) {
+export function WorkflowEditor({ initial, title: initialTitle, views, disabled, busy, onSave, onCancel, saveLabel = 'Save workflow', allowSharing = false, shared: initialShared = false, fragment = false, lockedInputs = [] }) {
   const text = useLocalText()
   const [title, setTitle] = useState(initialTitle ?? initial.summary ?? '')
   const [workflow, setWorkflow] = useState(initial)
@@ -87,24 +91,30 @@ export function WorkflowEditor({ initial, title: initialTitle, views, disabled, 
       if (!editableShape(value)) throw new Error(text('Check the workflow steps and inputs.'))
       if (!title.trim()) throw new Error(text('Enter a workflow name.'))
       setError('')
-      onSave({ title: title.trim(), workflow: value, shared })
+      if (fragment) {
+        const inputs = Object.fromEntries(Object.entries(workflow.args ?? {}).filter(([name]) => !lockedInputs.includes(name)).map(([name, argument]) => [name, {
+          ...(choices[name]?.name ? { name: choices[name].name } : {}),
+          ...(argument.default === undefined && !defaults[name] ? {} : { value: inputValue(defaults[name] ?? '', argument) }),
+        }]))
+        onSave({ choices: { skip: [...skipped], inputs } })
+      } else onSave({ title: title.trim(), workflow: value, shared })
     } catch (failure) { setError(failure.message) }
   }
   return h('form', { className: 'bt-workflow-editor', onSubmit: submit, 'aria-label': text('Edit workflow') },
-    h('label', null, text('Workflow name'), h('input', { className: 'bt-input', 'aria-label': text('Workflow name'), value: title, maxLength: 120, required: true, disabled: disabled || busy, onChange: event => setTitle(event.target.value) })),
-    h('label', null, text('Summary'), h('input', { className: 'bt-input', value: workflow.summary, maxLength: 160, disabled: disabled || busy || advanced, onChange: event => change({ ...workflow, summary: event.target.value }) })),
+    !fragment ? h('label', null, text('Workflow name'), h('input', { className: 'bt-input', 'aria-label': text('Workflow name'), value: title, maxLength: 120, required: true, disabled: disabled || busy, onChange: event => setTitle(event.target.value) })) : null,
+    !fragment ? h('label', null, text('Summary'), h('input', { className: 'bt-input', value: workflow.summary, maxLength: 160, disabled: disabled || busy || advanced, onChange: event => change({ ...workflow, summary: event.target.value }) })) : h('p', { className: 'bt-set-hint' }, workflow.summary),
     Object.entries(workflow.args ?? {}).length ? h('fieldset', { disabled: disabled || busy || advanced }, h('legend', null, text('Inputs')),
       Object.entries(workflow.args).map(([name]) => h('div', { className: 'bt-workflow-input-row', key: name },
-        h('label', null, text('Input name'), h('input', { className: 'bt-input', 'aria-label': `${text('Input name')}: ${name}`, value: choices[name]?.name ?? name, onChange: event => setChoices(previous => ({ ...previous, [name]: { name: event.target.value } })) })),
-        h('label', null, text('Default value'), h('input', { className: 'bt-input', 'aria-label': `${text('Default value')}: ${name}`, value: defaults[name] ?? '', onChange: event => setDefaults(previous => ({ ...previous, [name]: event.target.value })) }))))) : null,
+        h('label', null, text('Input name'), h('input', { className: 'bt-input', disabled: lockedInputs.includes(name), 'aria-label': `${text('Input name')}: ${name}`, value: choices[name]?.name ?? name, onChange: event => setChoices(previous => ({ ...previous, [name]: { name: event.target.value } })) })),
+        h('label', null, text('Default value'), h('input', { className: 'bt-input', disabled: lockedInputs.includes(name), 'aria-label': `${text('Default value')}: ${name}`, value: defaults[name] ?? '', onChange: event => setDefaults(previous => ({ ...previous, [name]: event.target.value })) }))))) : null,
     h('fieldset', { disabled: disabled || busy || advanced }, h('legend', null, text('Workflow steps')),
       h(WorkflowSteps, {
         workflow, views, skipped,
         onToggleStep: id => { setSkipped(previous => toggleStep(workflow.steps, previous, id)); setError('') },
-        onRenameStep: (id, label) => change({ ...workflow, steps: workflow.steps.map(step => step.id === id ? { ...step, label } : step) }),
+        onRenameStep: fragment ? undefined : (id, label) => change({ ...workflow, steps: workflow.steps.map(step => step.id === id ? { ...step, label } : step) }),
         disabled: disabled || busy || advanced,
       })),
-    h('label', { className: 'bt-workflow-check' }, h('input', { type: 'checkbox', checked: advanced, disabled: disabled || busy, onChange: event => {
+    !fragment ? h('label', { className: 'bt-workflow-check' }, h('input', { type: 'checkbox', checked: advanced, disabled: disabled || busy, onChange: event => {
       try {
         if (event.target.checked) setDefinition(JSON.stringify(edited(), null, 2))
         else {
@@ -118,7 +128,7 @@ export function WorkflowEditor({ initial, title: initialTitle, views, disabled, 
         setAdvanced(event.target.checked)
         setError('')
       } catch { setError(text('Check the workflow steps and inputs.')) }
-    } }), text('Edit workflow definition (JSON)')),
+    } }), text('Edit workflow definition (JSON)')) : null,
     advanced ? h('label', null, text('Workflow definition (JSON)'), h('textarea', { className: 'bt-input bt-input-area bt-workflow-json', 'aria-label': text('Workflow definition (JSON)'), value: definition, spellCheck: false, disabled: disabled || busy, onChange: event => setDefinition(event.target.value) })) : null,
     allowSharing ? h('label', { className: 'bt-workflow-check' }, h('input', { type: 'checkbox', checked: shared, disabled: disabled || busy, onChange: event => setShared(event.target.checked) }), text('Share with other conversations')) : null,
     error ? h('p', { className: 'bt-error', role: 'alert' }, error) : null,

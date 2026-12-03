@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -154,6 +155,85 @@ test('a MoMo v4 ledger adds claim watermarks without losing existing conversatio
   assert.equal(claim.work.workId, project.workId)
   assert.equal(claim.work.claimedFromSeq, 0)
   assert.equal(claim.claimedInboxSeq, 1)
+})
+
+function v5Ledger() {
+  const dir = tempDir('momo-coord-v5-'), path = join(dir, 'coordination.sqlite')
+  const seed = openCoordinationDb({ path })
+  const work = seed.createWork({ workId: 'v5-work', botId: 'writer', kind: 'task', status: 'idle' }).work
+  seed.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'Existing request before migration' })
+  seed.close()
+  const raw = new DatabaseSync(path)
+  raw.exec('DROP TRIGGER works_mutation_revision; ALTER TABLE works DROP COLUMN mutation_revision; PRAGMA user_version = 5;')
+  raw.close()
+  chmodSync(path, 0o600)
+  return { dir, path, work }
+}
+
+test('v5 upgrade preserves a permission-matched rollback snapshot and durable mutation revisions across reopen', () => {
+  const { dir, path, work } = v5Ledger()
+  const db = openCoordinationDb({ path, now: () => 1700000000000, idGenerator: () => 'migration-check' })
+  assert.equal(db.schemaVersion(), 6)
+  assert.equal(db.getWork(work.workId).revision, 1)
+  const first = db.getWork(work.workId).mutationRevision
+  db.pauseWork(work.workId, { status: 'needs_verification', reason: 'interrupted_tools' })
+  const paused = db.getWork(work.workId).mutationRevision
+  db.resumeWork(work.workId)
+  db.pauseWork(work.workId, { status: 'needs_verification', reason: 'interrupted_tools' })
+  assert.ok(first < paused && paused < db.getWork(work.workId).mutationRevision)
+  const last = db.getWork(work.workId).mutationRevision
+  db.close()
+  const backups = readdirSync(dir).filter(name => name.includes('.schema-5-before-6-'))
+  assert.equal(backups.length, 1)
+  const backupPath = join(dir, backups[0])
+  assert.equal(statSync(backupPath).mode & 0o777, statSync(path).mode & 0o777)
+  const old = new DatabaseSync(backupPath, { readOnly: true })
+  try {
+    assert.equal(old.prepare('PRAGMA user_version').get().user_version, 5)
+    assert.equal(old.prepare('SELECT body_preview FROM inbox WHERE work_id = ?').get(work.workId).body_preview, 'Existing request before migration')
+    assert.equal(old.prepare('PRAGMA quick_check').get().quick_check, 'ok')
+  } finally { old.close() }
+  const reopened = openCoordinationDb({ path })
+  assert.equal(reopened.getWork(work.workId).mutationRevision, last)
+  assert.equal(reopened.listInbox(work.workId)[0].bodyPreview, 'Existing request before migration')
+  reopened.close()
+  assert.equal(readdirSync(dir).filter(name => name.includes('.schema-5-before-6-')).length, 1)
+  const reader = openCoordinationDb({ path, readonly: true })
+  assert.equal(reader.getWork(work.workId).mutationRevision, last)
+  reader.close()
+})
+
+test('schema-cap-5 readers refuse migrated v6 and preserve both original work and rollback data', async () => {
+  const { path, work } = v5Ledger()
+  const db = openCoordinationDb({ path }); db.close()
+  const source = readFileSync(new URL('../src/host/coordination-db.js', import.meta.url), 'utf8').replace('export const SCHEMA_VERSION = 6', 'export const SCHEMA_VERSION = 5')
+  const oldReader = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+  for (const readonly of [true, false]) assert.throws(() => oldReader.openCoordinationDb({ path, readonly }), cause => cause.code === 'coordination/schema_newer')
+  const current = openCoordinationDb({ path, readonly: true })
+  try { assert.equal(current.getWork(work.workId).botId, 'writer'); assert.equal(current.listInbox(work.workId).length, 1) } finally { current.close() }
+})
+
+test('snapshot destination collision, disk-full and permission failures leave v5 data unmigrated', () => {
+  for (const failure of ['EEXIST', 'ENOSPC', 'EACCES']) {
+    const { dir, path, work } = v5Ledger()
+    const backupPath = path + '.schema-5-before-6-2023-11-14T22-13-20-000Z-migration-ch'
+    if (failure === 'EEXIST') writeFileSync(backupPath, 'Existing snapshot must remain untouched')
+    const original = fs.openSync
+    fs.openSync = (...args) => {
+      if (String(args[0]).includes('.schema-5-before-6-') && failure !== 'EEXIST') throw Object.assign(new Error('Fixture snapshot failure'), { code: failure })
+      return original(...args)
+    }
+    syncBuiltinESMExports()
+    try { assert.throws(() => openCoordinationDb({ path, now: () => 1700000000000, idGenerator: () => 'migration-check' }), cause => cause.code === 'coordination/migration_backup_failed' && cause.details.cause.code === failure) } finally { fs.openSync = original; syncBuiltinESMExports() }
+    const raw = new DatabaseSync(path, { readOnly: true })
+    try {
+      assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 5)
+      assert.equal(raw.prepare('SELECT bot_id FROM works WHERE work_id = ?').get(work.workId).bot_id, 'writer')
+      assert.equal(raw.prepare('SELECT count(*) AS n FROM inbox').get().n, 1)
+    } finally { raw.close() }
+    if (failure === 'EEXIST') assert.equal(readFileSync(backupPath, 'utf8'), 'Existing snapshot must remain untouched')
+    else assert.equal(readdirSync(dir).filter(name => name.includes('.schema-5-before-6-')).length, 0)
+  }
 })
 
 test('an imported upstream v4 ledger permits independent MoMo conversations', (t) => {

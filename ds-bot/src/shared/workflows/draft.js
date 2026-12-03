@@ -1,6 +1,7 @@
 // Adapted from OpenMausBot shared/skill-burger/draft.ts at 238f2c67eae3018c17ee4ac2431f7a818d279fff.
 // Copyright 2026 Milind Soni and OpenMausBot contributors. Apache-2.0; see NOTICE.
 // Port adaptations and exact source paths: ./upstream.json.
+import { computerLabel } from "./computer.js";
 import { redactSecretsInText } from "./redact.js";
 import { DELEGATE_MAX_ROUNDS, textLine } from "./format.js";
 import { appMeta, BARE_READ } from "./apps.js";
@@ -285,7 +286,7 @@ class Drafter {
       kind: "ai",
       deterministic: false,
       label,
-      prompt: `Do this step again: ${label}${where ? ` ${where}` : ""}.${why}${desktop}${call ? ` Last time the call was ${layer.tool} with ${call}` : ""}`.slice(0, 4e3)
+      prompt: `Do this step again: ${label}${where ? ` ${where}` : ""}.${why}${layer.manualReason ? ` ${layer.manualReason}` : ""}${desktop}${call ? ` Last time the call was ${layer.tool} with ${call}` : ""}`.slice(0, 4e3)
     };
   }
   teammate(bot) {
@@ -296,7 +297,11 @@ class Drafter {
   }
   delegate(id, layer, label) {
     const [first = [], ...later] = layer.delegation.rounds;
-    const tasks = first.flatMap((call) => call.bots.map((bot) => ({ bot: this.teammate(bot), message: this.text(call.message), ...call.doneWhen ? { doneWhen: call.doneWhen.slice(0, 1e3) } : {} })));
+    const tasks = first.flatMap((call) => {
+      const from = this.pipe(call.message);
+      const message = from ? [from] : this.text(call.message);
+      return call.bots.map((bot) => ({ bot: this.teammate(bot), message, ...call.doneWhen ? { doneWhen: call.doneWhen.slice(0, 1e3) } : {} }));
+    });
     const unique = tasks.filter((task, index) => tasks.findIndex((other) => other.bot.name === task.bot.name) === index).slice(0, 8);
     const example = later.flat().map((call) => `${namesLine(call.bots.map((bot) => this.teammate(bot).name))}: ${textLine(this.text(call.message))}`).join("\n").slice(0, EXAMPLE_MAX);
     const rounds = Math.min(DELEGATE_MAX_ROUNDS, Math.max(later.length, unique.some((task) => task.doneWhen) ? 1 : 0));
@@ -315,7 +320,10 @@ class Drafter {
     const raw = layer.args === void 0 ? "" : JSON.stringify(layer.args);
     const command = layer.kind === "shell" ? String(layer.args?.command ?? "") : "";
     const heredoc = command ? HEREDOC.exec(command) : null;
-    if (raw && !layer.review && (MASKED.test(raw) || redactSecretsInText(raw) !== raw)) {
+    if (layer.computer) {
+      const actions = layer.computer.actions.map(action => ({ ...action, ...(action.text === undefined ? {} : { text: this.pipe(action.text) ?? (this.inAsk(action.text) ? this.askArg(action.text, undefined) : action.text) }) }));
+      this.steps.push({ id, kind: "computer", label: computerLabel(actions, layer.computer.on), ...layer.computer, actions });
+    } else if (raw && !layer.review && (MASKED.test(raw) || redactSecretsInText(raw) !== raw)) {
       this.steps.push({ id, kind: "ai", deterministic: false, label, prompt: `Do this step again: ${label}. It used a secret, so it isn't saved here.` });
     } else if (layer.kind === "delegate" && layer.delegation) {
       this.steps.push(this.delegate(id, layer, label));

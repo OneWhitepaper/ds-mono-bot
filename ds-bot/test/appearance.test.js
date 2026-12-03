@@ -64,6 +64,28 @@ function team(t) {
   return { home, ...started }
 }
 
+test('the workflows preference is validated, saved and shared after a host restart', async t => {
+  const { rt, home, call, stop } = team(t)
+  assert.equal((await call('set-prefs', { workflows: false })).ok, true)
+  assert.equal(rt.state.prefs.workflows, false)
+  for (const workflows of ['false', 0, {}, []]) {
+    const result = await call('set-prefs', { workflows, enterToSend: false })
+    assert.equal(result.ok, false)
+    assert.equal(rt.state.prefs.workflows, false)
+    assert.equal(rt.state.prefs.enterToSend, undefined)
+  }
+  await stop()
+  const restarted = start(home)
+  t.after(() => restarted.stop())
+  await restarted.rt.load()
+  assert.equal(restarted.rt.state.prefs.workflows, false)
+  assert.equal((await restarted.call('set-prefs', { workflows: true })).ok, true)
+  assert.equal(restarted.rt.state.prefs.workflows, undefined)
+  assert.equal((await restarted.call('set-prefs', { workflows: false })).ok, true)
+  assert.equal((await restarted.call('set-prefs', { workflows: null })).ok, true)
+  assert.equal(restarted.rt.state.prefs.workflows, undefined)
+})
+
 test('an appearance change keeps only the fields that differ from the defaults', () => {
   const appearance = patchAppearance(undefined, { radius: 60, density: 'compact', fontSize: 14, lineHeight: 1.72, mode: 'system', css: '  ' })
   assert.deepEqual(appearance, { radius: 60, density: 'compact', lineHeight: 1.7 })

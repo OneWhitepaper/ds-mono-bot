@@ -62659,7 +62659,7 @@ var import_react_dom9 = require("react-dom");
 var PHRASE_HOLD_MS = 800;
 var STREAM_PAUSE_MS = 3e3;
 var drawPhrase = (pool) => t(pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))]);
-var rowVisible = ({ running, streaming, tools, relaying, bot, room: room2 }) => running && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
+var rowVisible = ({ running, streaming, tools, relaying, bot, room: room2, agent = false }) => running && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0 || agent === true);
 function pickActivity({ tools, localNote, localAt = 0, streaming = false, streamPaused = false }) {
   const chatTool = tools.at(-1);
   const hostTool = localNote && (!streaming || tools.length > 0 || localNote.waiting === true && streamPaused) ? { ...localNote, at: localAt, source: "local" } : void 0;
@@ -62819,7 +62819,7 @@ function useRowEntrances(replacing) {
     };
   }, []);
 }
-function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useSession, useWork, actions }) {
+function ActivityIndicator({ sessionId, away = false, agent = false, useRoster, useSessionStatus, useLive: useLive2, useSession, useWork, actions }) {
   const roster = useRoster((value) => value);
   const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
   const turnAt = useWork?.((work) => work.turns?.[sessionId]);
@@ -62885,7 +62885,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
   const relaying = tools.some((entry) => entry.relay);
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
+  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2, agent });
   const bgTask = !away && bot !== void 0 && !running && moveAt === 0 ? backgroundActivity(bot, bgApprovals) : null;
   const visible = moveAt !== 0 || fgVisible || bgTask !== null;
   const inputRef = (0, import_react50.useRef)(0);
@@ -62990,7 +62990,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     (0, import_react50.createElement)(
       "span",
       { className: "bt-typing-mark", "aria-hidden": true },
-      bot ? (0, import_react50.createElement)(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : (0, import_react50.createElement)(RoomAvatar, { room: room2, roster, size: 28 })
+      bot ? (0, import_react50.createElement)(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : agent ? (0, import_react50.createElement)(MoMoMark, { size: 28, state: markState.current }) : (0, import_react50.createElement)(RoomAvatar, { room: room2, roster, size: 28 })
     ),
     canOpenTasks ? (0, import_react50.createElement)("button", {
       type: "button",

@@ -123,6 +123,8 @@ const stubs = {
     export const Shimmer = ({ children }) => h('span', null, children)
     export const Elapsed = () => null
     export const workPhrase = () => ''
+    export const PHRASES = { thinking: ['Thinking'], working: ['Working'] }
+    export const localActivityNote = () => null
     export const ToolCell = () => h('span', { hidden: true, 'data-bt-empty': '' })
     export const isBotTool = () => false
   `,
@@ -161,11 +163,12 @@ const realComposerAreaPath = join(appDir, 'ui/src/composer-area.js')
 const realTranscriptPath = join(appDir, 'ui/src/chat-transcript.js')
 
 const entryCode = `
-  export { createElement, act, Profiler } from 'react'
+  export { createElement, act, Profiler, Fragment, useSyncExternalStore } from 'react'
   export { createRoot } from 'react-dom/client'
   export { Chat } from './ui/src/chat.js'
   export { buildSessionRowParts } from './ui/src/session-transcript.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
+  export { ActivityIndicator } from '../ds-bot/src/client/activity-row.js'
 `
 
 const reactEntry = fileURLToPath(import.meta.resolve('react'))
@@ -284,23 +287,32 @@ const { outputFiles } = await build({
 
 const bundlePath = join(dir, 'bundle.mjs')
 writeFileSync(bundlePath, outputFiles[0].text)
-const { createElement: h, act, createRoot, Chat, buildSessionRowParts, applyFrame, emptyLog } = await import(pathToFileURL(bundlePath).href)
+const { createElement: h, act, createRoot, Chat, buildSessionRowParts, applyFrame, emptyLog, ActivityIndicator, Fragment, useSyncExternalStore } = await import(pathToFileURL(bundlePath).href)
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-function makeTeam(sessionRunning = true) {
+function makeTeam(sessionRunning = true, { agent = false } = {}) {
+  const bot = { id: 'b1', name: 'Bot', sessionId: 'b1' }
   const roster = {
     ready: true,
     prefs: { enterToSend: true },
-    bots: [{ id: 'b1', name: 'Bot', sessionId: 'b1' }],
-    byId: { b1: { id: 'b1', name: 'Bot', sessionId: 'b1' } },
+    bots: agent ? [] : [bot],
+    byId: agent ? {} : { b1: bot },
+    ...(agent ? { agentOf: { b1: 'default', a2: 'default' }, agentsById: { default: { id: 'default', name: 'MoMo agent' } } } : {}),
     rooms: [],
     roomsById: {},
     questions: {},
     exchangeTurns: {},
     closedCards: {},
   }
-  const statusMap = new Map([['b1', { running: sessionRunning }]])
+  let statusMap = new Map([['b1', { running: sessionRunning }], ['a2', { running: false }]])
+  let live = {}
+  const liveListeners = new Set()
+  const statusListeners = new Set()
+  const watchLive = notify => { liveListeners.add(notify); return () => liveListeners.delete(notify) }
+  const watchStatus = notify => { statusListeners.add(notify); return () => statusListeners.delete(notify) }
+  const getLive = () => live
+  const getStatus = () => statusMap
   const emptyObj = {}
   const emptyList = []
   const emptyWork = { bots: {}, approvals: [] }
@@ -309,7 +321,18 @@ function makeTeam(sessionRunning = true) {
   return {
     actions: {
       noteSent() {},
-      noteLive() {},
+      noteLive(id, key, value) {
+        const entries = { ...live[id] }
+        if (value) entries[key] = value
+        else delete entries[key]
+        live = { ...live, [id]: entries }
+        for (const notify of liveListeners) notify()
+      },
+      clearLive(id) {
+        if (!live[id] || Object.keys(live[id]).length === 0) return
+        live = { ...live, [id]: {} }
+        for (const notify of liveListeners) notify()
+      },
       noteTurnTime() {},
       noteTurnFacts() {},
       noteReplyArrival() {},
@@ -326,7 +349,8 @@ function makeTeam(sessionRunning = true) {
       useRoster: select => select(roster),
       useUi: select => select(emptyObj),
       useTurnClock: select => select(emptyObj),
-      useSessionStatus: select => select(statusMap),
+      useSessionStatus: select => select(useSyncExternalStore(watchStatus, getStatus, getStatus)),
+      useLive: select => select(useSyncExternalStore(watchLive, getLive, getLive)),
       useSessions: select => select(sessions),
       useWork: select => select(emptyWork),
       useUserQuestions: select => select(emptyList),
@@ -340,15 +364,21 @@ function makeTeam(sessionRunning = true) {
       useRescuedDrafts: select => select(emptyObj),
       useConnection: select => select({ status: 'connected' }),
     },
+    sessionHook: () => select => select({ pendingSubmissions: [] }),
+    setRunning(id, running) {
+      statusMap = new Map(statusMap).set(id, { running })
+      for (const notify of statusListeners) notify()
+    },
     chat: { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
 }
 
-test('200 stream frames across 10 animation frames: ComposerArea renders 0 times and Transcript commits <= animation frames', async () => {
+for (const agent of [false, true]) {
+test(`${agent ? 'Agent' : 'Bot'}: 200 stream frames show intermediate text before completion without re-rendering ComposerArea`, async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
-  const team = makeTeam(true)
+  const team = makeTeam(true, { agent })
   try {
     act(() => {
       root.render(h(Chat, { sessionId: 'b1', team }))
@@ -404,6 +434,8 @@ test('200 stream frames across 10 animation frames: ComposerArea renders 0 times
         })
       }
       flushRafFrame(act)
+      assert.match(container.textContent, new RegExp(`tok${f}_19`), 'each intermediate frame is visible before the final assistant/message')
+      if (f < animFrames - 1) assert.doesNotMatch(container.textContent, new RegExp(`tok${f + 1}_0`), 'future text is never synthesized')
     }
 
     const composerCommits = commitCount('ComposerArea')
@@ -428,6 +460,131 @@ test('200 stream frames across 10 animation frames: ComposerArea renders 0 times
     rafQueue.clear()
   }
 })
+}
+
+function AgentChatWithFeedback({ team, sessionId = 'b1', away = false }) {
+  return h(Fragment, null,
+    h(Chat, { key: sessionId, sessionId, team, classic: true }),
+    h(ActivityIndicator, {
+      key: `activity:${sessionId}`,
+      sessionId,
+      agent: true,
+      away,
+      ...team.hooks,
+      useSession: team.sessionHook(sessionId),
+      actions: team.actions,
+    }))
+}
+
+const activeFeedback = container => container.querySelectorAll('.bt-typing').find(node => !node.hasAttribute('data-exiting'))
+
+async function pushFrames(stream, frames) {
+  await act(async () => {
+    for (const frame of frames) stream.push('frame', frame)
+    await tick()
+  })
+  flushRafFrame(act)
+}
+
+const openingAgentTurn = () => ({
+  type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 1, hasMore: false,
+  records: [
+    { type: 'event', event: { type: 'turn/start', seq: 0, time: 100, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'user/message', seq: 1, time: 101, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } } },
+  ],
+})
+
+test('real Agent transcript shows waiting with hidden thinking, yields to each text delta, and returns during tool work', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const team = makeTeam(true, { agent: true })
+  try {
+    await act(async () => { root.render(h(AgentChatWithFeedback, { team })); await tick() })
+    assert.ok(activeFeedback(container), 'a running Agent with no reply text has visible feedback')
+    assert.ok(container.querySelector('.bt-typing-mark').querySelector('svg'), 'Agent feedback uses the MoMo mark')
+    const stream = sse.get('b1')
+    await pushFrames(stream, [
+      openingAgentTurn(),
+      { type: 'assistant-stream', frame: { type: 'start', attemptId: 'agent-wait', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } },
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 2, index: 0, time: 110, chunk: { type: 'block-start', index: 0, blockType: 'reasoning' } } },
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 3, index: 1, time: 111, chunk: { type: 'reasoning-delta', index: 0, text: 'hidden reasoning content' } } },
+    ])
+    assert.doesNotMatch(container.textContent, /hidden reasoning content/)
+    assert.ok(activeFeedback(container), 'hiding reasoning must not hide the running feedback')
+    assert.equal(container.querySelectorAll('.dsb-dsh-asst').length, 0, 'no reply is fabricated while waiting')
+
+    await pushFrames(stream, [
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 4, index: 2, time: 112, chunk: { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'hidden reasoning content' } } } },
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 5, index: 3, time: 113, chunk: { type: 'block-start', index: 1, blockType: 'text' } } },
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 6, index: 4, time: 114, chunk: { type: 'text-delta', index: 1, text: 'first visible chunk' } } },
+    ])
+    assert.match(container.textContent, /first visible chunk/)
+    assert.equal(activeFeedback(container), undefined, 'the real Transcript noteLive yields to the first visible text')
+    await pushFrames(stream, [
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 7, index: 5, time: 115, chunk: { type: 'text-delta', index: 1, text: ' and next chunk' } } },
+    ])
+    assert.match(container.textContent, /first visible chunk and next chunk/)
+    assert.equal(activeFeedback(container), undefined)
+
+    await pushFrames(stream, [
+      { type: 'event', event: { type: 'assistant/message', seq: 2, time: 120, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'first visible chunk and next chunk' }] } } } },
+      { type: 'assistant-stream', frame: { type: 'end', attemptId: 'agent-wait', revision: 8, index: 6 } },
+      { type: 'event', event: { type: 'tool/call', seq: 3, time: 121, data: { turn: 1, step: 1, callId: 'tool-1', name: 'read_file', arguments: '{"path":"example.txt"}' } } },
+    ])
+    assert.ok(activeFeedback(container), 'the same running turn remains visible after text settles and tool work starts')
+    assert.match(container.textContent, /Running/)
+    await pushFrames(stream, [
+      { type: 'event', event: { type: 'tool/result', seq: 4, time: 122, data: { turn: 1, step: 1, callId: 'tool-1', message: { source: { kind: 'tool', callId: 'tool-1' }, toolCallId: 'tool-1', content: [{ type: 'text', text: 'fixture result' }], isError: false } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 5, time: 123, data: { turn: 1, reason: { kind: 'completed' } } } },
+    ])
+    act(() => team.setRunning('b1', false))
+    assert.equal(activeFeedback(container), undefined, 'a completed turn stops reporting activity')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    sse.clear()
+    rafQueue.clear()
+  }
+})
+
+for (const reason of [{ kind: 'aborted', reason: { kind: 'user' } }, { kind: 'error', error: { message: 'provider disconnected', code: 'DISCONNECTED' } }]) {
+test(`Agent ${reason.kind} removes waiting feedback and a late reply cannot enter a different session`, async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const team = makeTeam(true, { agent: true })
+  try {
+    await act(async () => { root.render(h(AgentChatWithFeedback, { team })); await tick() })
+    const first = sse.get('b1')
+    await pushFrames(first, [openingAgentTurn()])
+    assert.ok(activeFeedback(container))
+    await pushFrames(first, [{ type: 'event', event: { type: 'turn/end', seq: 2, time: 120, data: { turn: 1, reason } } }])
+    act(() => team.setRunning('b1', false))
+    assert.equal(activeFeedback(container), undefined)
+    if (reason.kind === 'error') assert.match(container.textContent, /provider disconnected/, 'a failed turn keeps its error visible after waiting ends')
+
+    act(() => team.setRunning('b1', true))
+    assert.ok(activeFeedback(container), 'a new running turn can show feedback again')
+    await act(async () => { root.render(h(AgentChatWithFeedback, { team, sessionId: 'a2' })); await tick() })
+    assert.equal(activeFeedback(container), undefined, 'an idle destination never inherits the previous session running state')
+    await pushFrames(first, [{ type: 'event', event: { type: 'assistant/message', seq: 3, time: 121, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'late old-session reply' }] } } } }])
+    assert.doesNotMatch(container.textContent, /late old-session reply/)
+
+    act(() => team.setRunning('a2', true))
+    assert.ok(activeFeedback(container), 'the destination reports only its own subsequent work')
+    await act(async () => { root.render(h(AgentChatWithFeedback, { team, sessionId: 'a2', away: true })); await tick() })
+    assert.equal(activeFeedback(container), undefined, 'read-only or child transcript views withdraw parent feedback')
+    await act(async () => { root.render(h(AgentChatWithFeedback, { team, sessionId: 'a2' })); await tick() })
+    assert.ok(activeFeedback(container), 'returning to the parent restores its still-running feedback')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    sse.clear()
+    rafQueue.clear()
+  }
+})
+}
 
 test('200 stream frames in a single animation frame coalesce into 1 Transcript commit, and non-stream event flushes pending chunks immediately', async () => {
   const container = document.createElement('div')

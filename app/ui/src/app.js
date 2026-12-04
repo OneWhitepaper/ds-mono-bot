@@ -1,6 +1,7 @@
 import { Component, createElement as h, Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/client/characters.js'
+import { ActivityIndicator } from '../../../ds-bot/src/client/activity-row.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { HeaderPill } from '../../../ds-bot/src/client/header.js'
@@ -952,7 +953,7 @@ export function App() {
           }) : null))) : shown ? h(Fragment, { key: chatKey },
       h('div', { className: shownAgent ? 'dsb-head dsb-head-classic' : 'dsb-head' },
         shownAgent
-          ? h(ClassicHeader, {
+          ? h(Fragment, null, h(ClassicHeader, {
             sessionId: shown,
             agent: shownAgent,
             useSessions: hooks.useSessions,
@@ -966,7 +967,14 @@ export function App() {
                 'aria-label': t('Change requests and worktrees'), title: t('Change requests and worktrees'),
                 onClick: () => actions.setRightPanelTab('forge'),
               }, h(DiffIcon))),
-          })
+          }), h(ActivityIndicator, {
+            ...views,
+            key: `activity:${shown}`,
+            sessionId: shown,
+            agent: true,
+            away: readOnly || Boolean(viewingSubagent),
+            useSession: team.sessionHook(shown),
+          }))
           : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), PendingLearning, dockOwnsForegroundApprovals: !viewingSubagent })),
       h(Chat, { key: chatKey, sessionId: shown, team, classic: Boolean(shownAgent), onViewingSubagentChange: setViewingSubagent }))
       : (inClassicMode

@@ -4,6 +4,7 @@ import { hostText } from '../i18n.js'
 import { onChanged } from './state.js'
 
 const MUTATIONS = new Set(['save', 'edit', 'rename', 'delete', 'restore', 'undo', 'keep-fix', 'add-path'])
+const ACTIVITY = new Set(['run', 'resume', 'cancel'])
 
 export function useWorkflowRequest(scope, readOnly) {
   const pending = useRef(null)
@@ -32,7 +33,7 @@ export function useWorkflowRequest(scope, readOnly) {
       const value = await call(`workflow-${action}`, payload, controller.signal)
       if (pending.current !== controller || !current.current.mounted || current.current.scope !== scope) return
       accept?.(value)
-      if (MUTATIONS.has(action)) onChanged()
+      if (MUTATIONS.has(action) || ACTIVITY.has(action)) onChanged(payload.sessionId)
     } catch (error) {
       if (pending.current === controller && current.current.mounted && current.current.scope === scope && error?.name !== 'AbortError') setState({ scope, busy: false, error: hostText(error?.message ?? 'Request failed') })
     } finally {

@@ -1205,6 +1205,7 @@ const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, onOpenFi
 function turnFactsSignature(facts) {
   if (!facts?.turns && !Array.isArray(facts?.userMessages)) return ''
   const parts = [`open:${facts.openTurn ?? ''}`]
+  if (facts.workflowActivity) parts.push(`workflow:${facts.workflowActivity.turn}:${facts.workflowActivity.key}`)
   for (const entry of facts.turns?.values() ?? []) {
     const replyLen = facts.closingReplies?.get(entry.turn)?.length ?? 0
     parts.push(`${entry.turn}:${entry.status}:${entry.start?.seq ?? ''}:${entry.start?.time ?? ''}:${entry.end?.seq ?? ''}:${entry.end?.time ?? ''}:${replyLen}`)
@@ -1460,8 +1461,8 @@ export function SessionTranscript({
   const resolvedUseBrowserTabs = typeof useBrowserTabs === 'function' ? useBrowserTabs : NO_OBJECT_HOOK
   const resolvedUseBrowserPages = typeof useBrowserPages === 'function' ? useBrowserPages : NO_OBJECT_HOOK
   const resolvedUseComputer = typeof useComputer === 'function' ? useComputer : NO_OBJECT_HOOK
-  // Sync turn facts (`{ turns, openTurn }`) only when turn boundaries actually change so
-  // non-turn streaming events do not fan out re-renders across every turn tail.
+  // Turn boundaries and workflow tool progress update the docks; ordinary stream
+  // chunks do not fan out re-renders across every turn tail.
   useEffect(() => {
     if (typeof actions?.noteTurnFacts !== 'function' || !sessionId) return undefined
     actions.noteTurnFacts(sessionId, turnFactsRef.current)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -88,6 +89,194 @@ async function delegatedFixture(t, name) {
   const draft = await api('preview', { sessionId: 'source', turn: 12 })
   return { ...f, sent, service, api, save: () => api('save', { sessionId: 'source', draftId: draft.draftId, workflow: definition }) }
 }
+
+test('a queued workflow anchors to its first actual execution rather than the previous chat turn', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 3 }]])
+  const item = await f.save()
+  const queued = await f.start(item)
+  assert.equal(queued.turn, 3)
+  assert.equal(queued.anchorTurn, null)
+
+  f.rt.live.set('target', { turn: 4 })
+  await f.flush()
+  const run = await f.status(queued)
+  assert.equal(run.status, 'done')
+  assert.equal(run.turn, 4)
+  assert.equal(run.anchorTurn, 4)
+  assert.equal(f.store.read('runs', run.id).anchorTurn, 4)
+})
+
+test('a workflow cancelled before execution does not anchor to the preceding chat turn', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 3 }]])
+  const item = await f.save()
+  const queued = await f.start(item)
+  await f.api('cancel', { sessionId: 'target', runId: queued.id })
+  await f.flush()
+
+  const cancelled = await f.status(queued)
+  assert.equal(cancelled.status, 'cancelled')
+  assert.equal(cancelled.turn, 3)
+  assert.equal(cancelled.anchorTurn, null)
+  assert.equal((await f.api('runs', { sessionId: 'target' })).runs[0].anchorTurn, null)
+  assert.deepEqual(f.calls, [])
+  assert.equal(Object.hasOwn(f.store.read('runs', queued.id), 'anchorTurn'), false)
+})
+
+test('a workflow queue failure does not anchor to the preceding chat turn', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 3 }]])
+  const item = await f.save()
+  const queued = await f.start(item)
+  await f.flush('target', f.service, [f.agents.get('target').marker, { id: 'normal', source: { kind: 'user' } }])
+
+  const failed = await f.status(queued)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.turn, 3)
+  assert.equal(failed.anchorTurn, null)
+  assert.equal((await f.api('runs', { sessionId: 'target' })).runs[0].anchorTurn, null)
+  assert.deepEqual(f.calls, [])
+  assert.equal(Object.hasOwn(f.store.read('runs', queued.id), 'anchorTurn'), false)
+})
+
+test('workflow continuation after service restart keeps its first execution anchor and current evidence turn', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 7 }]])
+  const item = await f.save({ definition: { ...workflow, steps: [
+    { id: 'draft', kind: 'ai', deterministic: false, label: 'Draft', prompt: 'Write.' }, inputStep,
+  ] } })
+  const exec = { agent: f.agents.get('target') }
+  const waiting = await f.service.modelAction('run', { id: item.id, revision: item.revision }, exec)
+  assert.equal(waiting.status, 'waiting')
+  assert.equal(waiting.anchorTurn, 7)
+  f.service.dispose()
+
+  const service = createWorkflowService(f.rt, f.options)
+  t.after(() => service.dispose())
+  f.rt.live.set('target', { turn: 9 })
+  const done = await service.modelAction('resume', { resume: waiting.resumeToken, response: 'Current draft' }, exec)
+  assert.equal(done.status, 'done')
+  assert.equal(done.turn, 9)
+  assert.equal(done.anchorTurn, 7)
+  assert.equal(f.store.read('runs', done.id).anchorTurn, 7)
+  assert.equal(f.calls.length, 1)
+})
+
+test('resuming an executed legacy pause retains its last reliable turn as the card anchor', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 7 }]])
+  const item = await f.save({ definition: { ...workflow, steps: [
+    { id: 'draft', kind: 'ai', deterministic: false, label: 'Draft', prompt: 'Write.' }, inputStep,
+  ] } })
+  const exec = { agent: f.agents.get('target') }
+  const waiting = await f.service.modelAction('run', { id: item.id, revision: item.revision }, exec)
+  const legacy = f.store.read('runs', waiting.id)
+  assert.equal(legacy.status, 'waiting')
+  assert.equal(legacy.turn, 7)
+  assert.ok(Object.keys(legacy.state.results).length)
+  delete legacy.anchorTurn
+  f.store.write('runs', legacy)
+  f.service.dispose()
+
+  const service = createWorkflowService(f.rt, f.options)
+  t.after(() => service.dispose())
+  f.rt.live.set('target', { turn: 9 })
+  const done = await service.modelAction('resume', { resume: waiting.resumeToken, response: 'Current draft' }, exec)
+  assert.equal(done.status, 'done')
+  assert.equal(done.turn, 9)
+  assert.equal(done.anchorTurn, 7)
+  assert.equal(f.store.read('runs', done.id).anchorTurn, 7)
+})
+
+test('recovery of a never-executed legacy queue does not anchor to the preceding chat turn', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 3 }]])
+  const item = await f.save()
+  const queued = await f.start(item)
+  const legacy = f.store.read('runs', queued.id)
+  assert.equal(legacy.turn, 3)
+  assert.deepEqual(legacy.state.results, {})
+  assert.equal(legacy.activeStep, undefined)
+  assert.equal(legacy.inFlight, undefined)
+  assert.equal(legacy.state.waiting, undefined)
+  f.service.dispose()
+
+  const service = createWorkflowService(f.rt, f.options)
+  t.after(() => service.dispose())
+  const target = { sessionId: 'target', runId: queued.id }
+  const recovered = await service.endpoint('run-status', target, undefined, allowed)
+  assert.equal(recovered.status, 'needs_verification')
+  assert.equal(recovered.anchorTurn, null)
+  f.rt.live.set('target', { turn: 4 })
+  await service.endpoint('resume', { ...target, action: 'retry', verified: true }, undefined, allowed)
+  await f.flush('target', service)
+  const done = await service.endpoint('run-status', target, undefined, allowed)
+  assert.equal(done.status, 'done')
+  assert.equal(done.turn, 4)
+  assert.equal(done.anchorTurn, 4)
+})
+
+test('real teammate receipt continuation keeps the original workflow card anchor', async t => {
+  const f = await delegatedFixture(t, 'Helper')
+  f.rt.live = new Map([['target', { turn: 5 }]])
+  const item = await f.save()
+  const exec = { agent: f.agents.get('target') }
+  const waiting = await f.service.modelAction('run', { id: item.id, revision: item.revision }, exec)
+  assert.equal(waiting.status, 'waiting')
+  assert.equal(waiting.anchorTurn, 5)
+
+  f.rt.live.set('target', { turn: 8 })
+  const reply = { id: 'tracked-reply', role: 'user', source: { kind: 'bot', role: 'reply', replyTo: 'review' } }
+  await f.flush('target', f.service, [reply])
+  const done = await f.api('run-status', { sessionId: 'target', runId: waiting.id })
+  assert.equal(done.status, 'done')
+  assert.equal(done.turn, 8)
+  assert.equal(done.anchorTurn, 5)
+  assert.equal(f.calls.length, 1)
+})
+
+test('workflow activity includes older waiting runs without admitting other sessions or workspace scopes', async t => {
+  const f = await fixture(t)
+  const item = await f.save({ definition: { ...workflow, steps: [
+    { id: 'draft', kind: 'ai', deterministic: false, label: 'Draft', prompt: 'Write.' },
+  ] } })
+  const queued = await f.start(item)
+  await f.flush()
+  const waiting = f.store.read('runs', queued.id)
+  assert.equal(waiting.status, 'waiting')
+  for (let index = 1; index <= 26; index += 1) {
+    f.store.write('runs', { ...waiting, id: randomUUID(), status: 'done', updatedAt: waiting.updatedAt + index }, { create: true })
+  }
+  f.store.write('runs', { ...waiting, id: randomUUID(), scopeKey: 'other-workspace' }, { create: true })
+  f.store.write('runs', { ...waiting, id: randomUUID(), sessionId: 'other' }, { create: true })
+  f.store.write('runs', { ...waiting, id: randomUUID(), ownerKey: 'bot:other' }, { create: true })
+
+  const activity = await f.api('runs', { sessionId: 'target' })
+  assert.equal(activity.runs.length, 27)
+  assert.ok(activity.runs.some(run => run.id === waiting.id && run.status === 'waiting'))
+  assert.equal(activity.runs[0].updatedAt, waiting.updatedAt + 26)
+})
+
+test('activity views reject non-positive turns and expose only reliable legacy anchors without writing them back', async t => {
+  const f = await fixture(t)
+  f.rt.live = new Map([['target', { turn: 0 }]])
+  const item = await f.save()
+  const queued = await f.start(item)
+  await f.flush()
+  const done = await f.status(queued)
+  assert.equal(done.anchorTurn, null)
+
+  const legacy = f.store.read('runs', done.id)
+  delete legacy.anchorTurn
+  legacy.turn = 12
+  f.store.write('runs', legacy)
+  const activity = await f.api('runs', { sessionId: 'target' })
+  assert.equal(activity.runs[0].turn, 12)
+  assert.equal(activity.runs[0].anchorTurn, 12)
+  assert.equal((await f.status(done)).anchorTurn, 12)
+  assert.equal(Object.hasOwn(f.store.read('runs', done.id), 'anchorTurn'), false)
+})
 
 for (const name of ['__proto__', 'constructor', 'prototype']) test(`rejects the reserved teammate name ${name} before saving or dispatching a workflow`, async t => {
   const f = await delegatedFixture(t, name)

@@ -28,6 +28,7 @@ import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { quoteMarkdown } from '../../../ds-bot/src/client/text-annotation.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
 import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
+import { WorkflowActivityDock } from '../../../ds-bot/src/client/workflows/activity.js'
 import { ApprovalDock } from './approval-dock.js'
 import { ClassicControls, ClassicModelControl } from './classic-controls.js'
 import { ClassicPlanReviewDock, ClassicQuestionDock } from './classic-questions.js'
@@ -94,6 +95,7 @@ const MemoClassicPlanReviewDock = memo(ClassicPlanReviewDock)
 const MemoClassicQuestionDock = memo(ClassicQuestionDock)
 const MemoBtwDock = memo(BtwDock)
 const MemoLearningDock = memo(LearningDock)
+const MemoWorkflowActivityDock = memo(WorkflowActivityDock)
 const MemoDesktopQueueDock = memo(DesktopQueueDock)
 const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
 
@@ -1752,6 +1754,7 @@ export const ComposerArea = memo(function ComposerArea({
     !isRoom && !viewingSubagent ? h(MemoClassicQuestionDock, { sessionId: activeSessionId, useUserQuestions, useRoster: hooks.useRoster, useConnection: hooks.useConnection, actions, readOnly }) : null,
     !isRoom && !viewingSubagent && typeof actions.turnFacts === 'function' && typeof actions.watchTurns === 'function' ? h(MemoBtwDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
     !isRoom && !viewingSubagent && typeof actions.turnFacts === 'function' && typeof actions.watchTurns === 'function' ? h(MemoLearningDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
+    !isRoom && !viewingSubagent ? h(MemoWorkflowActivityDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
     !viewingSubagent ? h(MemoDesktopQueueDock, {
       sessionId: activeSessionId,
       running,

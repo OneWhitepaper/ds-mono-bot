@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import * as React from 'react'
 import { indexRoster } from '../src/client/sources.js'
+import { workflowActivityRows, workflowToolEvidence } from '../src/client/workflows/activity-model.js'
+import { sessionWorkflowScope, watchWorkflowScope } from '../src/client/workflows/scope.js'
 
 const require = createRequire(import.meta.url)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS, 'package.json'))('jsdom')
@@ -19,7 +21,7 @@ const source = { sessionId: 'session-a', turn: 1, ownerKey: 'bot:a', kind: 'bot'
 const item = { id: 'flow-1', title: 'Report', revision: 1, workflow, source, status: 'active', shared: false, updatedAt: 1, runnable: true }
 const roster = indexRoster({ bots: [{ id: 'a', name: 'Writer', sessionId: 'session-a' }], agents: [{ id: 'agent', sessions: ['session-b'] }] })
 
-async function mount(name, props, rpc) {
+async function mount(name, props, rpc, timers = {}) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
   const previous = {}
   for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) {
@@ -31,7 +33,7 @@ async function mount(name, props, rpc) {
   const module = { exports: {} }
   runInNewContext(outputFiles[0].text, {
     module, exports: module.exports, require, window: dom.window, document: dom.window.document,
-    AbortController, setTimeout, clearTimeout, console,
+    AbortController, setTimeout: timers.setTimeout ?? setTimeout, clearTimeout: timers.clearTimeout ?? clearTimeout, console,
     fetch: async (_url, init) => {
       const { endpoint, payload } = JSON.parse(init.body)
       calls.push({ endpoint, payload, signal: init.signal })
@@ -41,7 +43,10 @@ async function mount(name, props, rpc) {
   })
   const { createRoot } = require('react-dom/client')
   const root = createRoot(dom.window.document.getElementById('root'))
-  const render = async next => { props = { ...props, ...next }; await React.act(async () => { root.render(React.createElement(module.exports[name], props)); await tick() }) }
+  const render = async next => { props = { ...props, ...next }; await React.act(async () => {
+    const view = Array.isArray(name) ? React.createElement(React.Fragment, null, ...name.map((entry, key) => React.createElement(module.exports[entry.name], { ...props, ...entry.props, key }))) : React.createElement(module.exports[name], props)
+    root.render(view); await tick()
+  }) }
   await render()
   const button = label => [...dom.window.document.querySelectorAll('button')].find(node => node.textContent.trim() === label)
   const checkbox = label => [...dom.window.document.querySelectorAll('input[type=checkbox]')].find(node => node.getAttribute('aria-label') === label || [...node.labels].some(element => element.textContent.trim() === label))
@@ -57,7 +62,13 @@ async function mount(name, props, rpc) {
       await tick()
     })
   }
-  return { calls, render, click, input, button, checkbox, document: dom.window.document, text: () => dom.window.document.body.textContent, flush: async () => React.act(async () => { await tick() }), close: async () => {
+  const changed = async sessionId => React.act(async () => {
+    const event = new dom.window.Event('momo:workflows-changed')
+    event.sessionId = sessionId
+    dom.window.dispatchEvent(event)
+    await tick()
+  })
+  return { calls, render, click, input, button, checkbox, changed, document: dom.window.document, text: () => dom.window.document.body.textContent, flush: async () => React.act(async () => { await tick() }), close: async () => {
     await React.act(async () => { root.unmount(); await tick() })
     dom.window.close()
     for (const [key, descriptor] of Object.entries(previous)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key] }
@@ -628,10 +639,10 @@ test('a missing branch offers only the recorded path and rejects stale preview r
 })
 
 test('chat activity keeps run and edit cards folded, exposes undo, and cancels requests on session changes', async () => {
-  const run = { id: 'chat-run', workflowId: item.id, revision: 2, title: 'Report', sessionId: 'session-a', status: 'done', steps: [] }
+  const run = { id: 'chat-run', workflowId: item.id, revision: 2, title: 'Report', sessionId: 'session-a', anchorTurn: 9, turn: 9, status: 'done', steps: [] }
   let finish
   const ui = await mount('WorkflowActivity', { sessionId: 'session-a', turn: 9, roster }, (endpoint, payload) => {
-    if (endpoint === 'workflow-runs') return payload.sessionId === 'session-a' ? { runs: [run], changes: [{ id: 'edit-1', title: 'Report', undo: { token: 'chat-undo' }, at: 1 }] } : new Promise(resolve => { finish = resolve })
+    if (endpoint === 'workflow-runs') return payload.sessionId === 'session-a' ? { runs: [run], changes: [{ id: 'edit-1', title: 'Report', undo: { token: 'chat-undo' }, turn: 9, at: 1 }] } : new Promise(resolve => { finish = resolve })
     if (endpoint === 'workflow-undo') return item
     throw new Error(`Unexpected request: ${endpoint}`)
   })
@@ -651,14 +662,15 @@ test('chat activity keeps run and edit cards folded, exposes undo, and cancels r
   } finally { await ui.close() }
 })
 
-test('the first live turn exposes a folded run by the composer and releases it when the turn closes', async () => {
+test('the first live turn keeps a paused run by the composer until completion returns it to its original turn', async () => {
   let facts = { turns: new Map([[1, { turn: 1, status: 'open' }]]), openTurn: 1 }
-  let notify
-  const actions = { turnFacts: () => facts, watchTurns: (_id, listener) => { notify = listener; return () => {} } }
-  const run = { id: 'first-run', title: 'First task', sessionId: 'session-a', status: 'waiting', steps: [] }
-  const ui = await mount('WorkflowActivityDock', { sessionId: 'session-a', actions, useRoster: pick => pick(roster) }, endpoint => {
+  const watchers = new Set()
+  const actions = { turnFacts: () => facts, watchTurns: (_id, listener) => { watchers.add(listener); return () => watchers.delete(listener) } }
+  let run = { id: 'first-run', title: 'First task', sessionId: 'session-a', anchorTurn: 1, turn: 1, status: 'waiting', steps: [] }
+  let hold = false, finish
+  const ui = await mount([{ name: 'WorkflowActivityDock' }, { name: 'WorkflowActivity', props: { turn: 1 } }], { sessionId: 'session-a', roster, actions, useRoster: pick => pick(roster) }, endpoint => {
     assert.equal(endpoint, 'workflow-runs')
-    return { runs: [run], changes: [] }
+    return hold ? new Promise(resolve => { finish = resolve }) : { runs: [run], changes: [] }
   })
   try {
     const card = ui.document.querySelector('[data-workflow-chat-card=run]')
@@ -666,9 +678,22 @@ test('the first live turn exposes a folded run by the composer and releases it w
     assert.equal(card.open, false)
     assert.match(ui.text(), /First task/)
     facts = { turns: new Map([[1, completedTurn()]]), openTurn: undefined }
-    await React.act(async () => { notify(); await tick() })
+    await React.act(async () => { for (const notify of watchers) notify(); await tick() })
+    assert.match(ui.document.querySelector('[data-workflow-placement=dock]').textContent, /First task/)
+    assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card=run]').length, 1)
+    run = { ...run, status: 'done', turn: 2 }
+    await ui.changed('session-a')
+    assert.equal(ui.document.querySelector('[data-workflow-placement=dock]'), null)
+    assert.match(ui.document.querySelector('[data-workflow-turn="1"]').textContent, /First task/)
+    assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card=run]').length, 1)
+    hold = true
+    await ui.changed('session-a')
+    const pending = ui.calls.at(-1)
+    await ui.render({ roster: { ...roster, prefs: { workflows: false } }, useRoster: pick => pick({ ...roster, prefs: { workflows: false } }) })
     assert.equal(ui.text(), '')
-    assert.equal(ui.calls[0].signal.aborted, true)
+    assert.equal(pending.signal.aborted, true)
+    await React.act(async () => { finish({ runs: [run], changes: [] }); await tick() })
+    assert.equal(ui.text(), '')
   } finally { await ui.close() }
 })
 
@@ -710,4 +735,228 @@ test('a directly mounted workflow library makes no requests while switched off',
     await ui.click('Report')
     assert.equal(ui.button('Run workflow')?.disabled, false)
   } finally { await ui.close() }
+})
+
+
+test('plain greetings do not inherit completed or cancelled workflow history', async () => {
+  const greeting = { ...completedTurn(0), turn: 2 }
+  const facts = { turns: new Map([[1, completedTurn()], [2, greeting]]), openTurn: undefined }
+  const actions = { turnFacts: () => facts, watchTurns: () => () => {} }
+  const runs = ['done', 'done', 'cancelled'].map((status, i) => ({ id: `old-${i}`, title: 'Bot QA files', sessionId: 'session-a', anchorTurn: 1, turn: 1, status, steps: [] }))
+  const ui = await mount('WorkflowTurnTail', { sessionId: 'session-a', turn: greeting, actions, useRoster: pick => pick(roster) }, () => ({ runs, changes: [] }))
+  try {
+    assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card]').length, 0)
+    assert.doesNotMatch(ui.text(), /Bot QA files/)
+    assert.equal(ui.calls.filter(call => call.endpoint !== 'workflow-runs').length, 0)
+  } finally { await ui.close() }
+})
+
+test('idle conversations keep paused workflows available in the actual activity dock', async () => {
+  const facts = { turns: new Map([[1, completedTurn()]]), openTurn: undefined }
+  const actions = { turnFacts: () => facts, watchTurns: () => () => {} }
+  const run = { id: 'idle-paused', title: 'Verify task', sessionId: 'session-a', anchorTurn: 1, turn: 1, status: 'needs_verification', steps: [] }
+  const ui = await mount('WorkflowActivityDock', { sessionId: 'session-a', actions, useRoster: pick => pick(roster) }, () => ({ runs: [run], changes: [] }))
+  try { assert.match(ui.text(), /Verify task/); assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card=run]').length, 1) }
+  finally { await ui.close() }
+})
+
+test('multiple workflow tails share one session read and place each terminal run once', async () => {
+  const runs = [1, 2].map(turn => ({ id: `run-${turn}`, title: `Task ${turn}`, sessionId: 'session-a', anchorTurn: turn, turn, status: 'done', steps: [] }))
+  const ui = await mount([{ name: 'WorkflowActivity', props: { turn: 1 } }, { name: 'WorkflowActivity', props: { turn: 2 } }], { sessionId: 'session-a', roster }, () => ({ runs, changes: [] }))
+  try { assert.equal(ui.calls.length, 1); assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card=run]').length, 2) }
+  finally { await ui.close() }
+})
+
+function activityClock() {
+  const pending = new Map()
+  let id = 0
+  return { pending, setTimeout: (callback, ms) => { pending.set(++id, { callback, ms }); return id }, clearTimeout: id => pending.delete(id) }
+}
+
+function factsSource(initial) {
+  let facts = initial
+  const listeners = new Set()
+  return {
+    actions: { turnFacts: () => facts, watchTurns: (_sessionId, listener) => { listeners.add(listener); return () => listeners.delete(listener) } },
+    set: async value => React.act(async () => { facts = value; for (const listener of listeners) listener(); await tick() }),
+  }
+}
+
+test('history anchors remain independent of resume turns and unknown history stays out of ordinary replies', () => {
+  const snapshot = {
+    runs: [{ id: 'resumed', status: 'done', anchorTurn: 1, turn: 9 }, { id: 'legacy', status: 'cancelled', turn: 1 }, { id: 'never-executed', status: 'cancelled', anchorTurn: null, turn: 1 }, { id: 'unknown', status: 'done' }, { id: 'invalid', status: 'done', turn: 0 }, ...Array.from({ length: 40 }, (_, i) => ({ id: `done-${i}`, status: 'done', turn: 8 })), { id: 'waiting', status: 'waiting', anchorTurn: 1, turn: 9 }, { id: 'verify', status: 'needs_verification' }],
+    changes: [{ id: 'known-edit', turn: 1 }, { id: 'open-edit', turn: 9 }, { id: 'unknown-edit' }],
+  }
+  assert.deepEqual(workflowActivityRows(snapshot, { turn: 1 }).runs.map(row => row.id), ['resumed', 'legacy'])
+  assert.deepEqual(workflowActivityRows(snapshot, { turn: 9 }).runs, [])
+  assert.deepEqual(workflowActivityRows(snapshot, { turn: undefined }).runs, [])
+  assert.deepEqual(workflowActivityRows(snapshot, { dock: true }).runs.map(row => row.id), ['waiting', 'verify'])
+  assert.deepEqual(workflowActivityRows(snapshot, { dock: true, openTurn: 9 }).changes.map(row => row.id), ['open-edit', 'unknown-edit'])
+  assert.deepEqual(workflowActivityRows(snapshot, { turn: 1 }).changes.map(row => row.id), ['known-edit'])
+})
+
+test('ordinary greeting starts and closes without polling terminal workflow history or launching tools', async () => {
+  for (const sessionId of ['session-a', 'session-b']) {
+    const clock = activityClock()
+    const evidence = { turn: 1, key: 'workflow-call:result' }
+    const source = factsSource({ turns: new Map([[1, completedTurn(0)]]), workflowActivity: evidence })
+    const run = { id: 'old-done', title: 'Previous report', sessionId, anchorTurn: 1, turn: 1, status: 'done', steps: [] }
+    const ui = await mount([{ name: 'WorkflowActivityDock' }, { name: 'WorkflowActivity', props: { turn: 1 } }, { name: 'WorkflowActivity', props: { turn: 2 } }], { sessionId, roster, useRoster: pick => pick(roster), actions: source.actions }, () => ({ runs: [run], changes: [] }), clock)
+    try {
+      assert.equal(ui.calls.length, 1)
+      await source.set({ turns: new Map([[1, completedTurn(0)], [2, { turn: 2, status: 'open' }]]), openTurn: 2, workflowActivity: evidence })
+      await source.set({ turns: new Map([[1, completedTurn(0)], [2, { ...completedTurn(0), turn: 2 }]]), openTurn: undefined, workflowActivity: evidence })
+      assert.deepEqual(ui.calls.map(call => call.endpoint), ['workflow-runs'], sessionId)
+      assert.equal(clock.pending.size, 0)
+      assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card=run]').length, 1)
+      assert.equal(ui.document.querySelector('[data-workflow-turn="2"]'), null)
+    } finally { await ui.close() }
+  }
+})
+
+test('workflow tool progress refreshes a shared in-flight read and uses one activity poll until completion', async () => {
+  const clock = activityClock()
+  const source = factsSource({ turns: new Map([[1, { turn: 1, status: 'open' }]]), openTurn: 1 })
+  const run = { id: 'new-running', title: 'New report', sessionId: 'session-a', anchorTurn: 1, turn: 1, status: 'running', steps: [] }
+  let finish, reads = 0, current = run
+  const ui = await mount([{ name: 'WorkflowActivityDock' }, { name: 'WorkflowActivity', props: { turn: 1 } }], { sessionId: 'session-a', roster, useRoster: pick => pick(roster), actions: source.actions }, endpoint => {
+    assert.equal(endpoint, 'workflow-runs')
+    if (++reads === 1) return new Promise(resolve => { finish = resolve })
+    return { runs: [current], changes: [] }
+  }, clock)
+  try {
+    await source.set({ turns: new Map([[1, { turn: 1, status: 'open' }]]), openTurn: 1, workflowActivity: { turn: 1, key: 'run-call:start' } })
+    assert.equal(reads, 1, 'one request remains in flight')
+    await React.act(async () => { finish({ runs: [], changes: [] }); await tick() })
+    assert.equal(reads, 2, 'tool evidence invalidates the earlier snapshot')
+    assert.match(ui.text(), /New report/)
+    assert.deepEqual([...clock.pending.values()].map(row => row.ms), [1800], 'folded runs do not start individual 1200 ms polls')
+    current = { ...run, status: 'done' }
+    await source.set({ turns: new Map([[1, completedTurn(0)]]), workflowActivity: { turn: 1, key: 'run-call:result' } })
+    assert.equal(reads, 3)
+    assert.equal(clock.pending.size, 0)
+    assert.equal(ui.document.querySelector('[data-workflow-placement=dock]'), null)
+    assert.match(ui.document.querySelector('[data-workflow-turn="1"]').textContent, /New report/)
+  } finally { await ui.close() }
+})
+
+test('plugin tool evidence tracks native and nested workflow writes but ignores discovery and argument streaming', () => {
+  assert.equal(workflowToolEvidence([toolResult('list_workflows'), toolResult('read_workflow'), toolResult('tool_search')], 1), undefined)
+  assert.equal(workflowToolEvidence([toolResult('run_workflow')], -1), undefined)
+  const running = { kind: 'tool-call', phase: 'running', name: 'run_code', subCalls: [{ id: 'nested', kind: 'tool-call', phase: 'running', name: 'workflow_edit', argsRaw: '{' }] }
+  const initial = workflowToolEvidence([running], 2)
+  running.subCalls[0].argsRaw = '{"more":"streaming"}'
+  assert.deepEqual(workflowToolEvidence([running], 2), initial)
+  running.subCalls[0] = { ...running.subCalls[0], kind: 'tool-result', phase: 'result' }
+  assert.notEqual(workflowToolEvidence([running], 2).key, initial.key)
+  assert.ok(workflowToolEvidence([toolResult('run_workflow', { callId: 'native' })], 2))
+})
+
+test('accepted cancellation survives a late status response or error without resurrecting the run', async () => {
+  for (const failed of [false, true]) {
+    const clock = activityClock()
+    const running = { id: 'cancel-race', title: 'Cancel race', sessionId: 'session-a', anchorTurn: 1, turn: 1, status: 'running', steps: [] }
+    const cancelled = { ...running, status: 'cancelled' }
+    let finish, reject, settle, reads = 0
+    const ui = await mount([{ name: 'WorkflowActivity', props: { dock: true } }, { name: 'WorkflowActivity', props: { turn: 1 } }], { sessionId: 'session-a', roster }, endpoint => {
+      if (endpoint === 'workflow-cancel') return cancelled
+      assert.equal(endpoint, 'workflow-runs')
+      reads++
+      if (reads === 1) return { runs: [running], changes: [] }
+      if (reads === 2) return new Promise((resolve, fail) => { finish = resolve; reject = fail })
+      return new Promise(resolve => { settle = resolve })
+    }, clock)
+    try {
+      await ui.changed('session-a')
+      await ui.click('Cancel run')
+      assert.equal(ui.document.querySelector('[data-workflow-placement=dock]'), null)
+      await React.act(async () => { if (failed) reject(new Error('Stale failure')); else finish({ runs: [running], changes: [] }); await tick() })
+      assert.equal(reads, 3)
+      assert.doesNotMatch(ui.text(), /Stale failure/)
+      assert.equal(ui.document.querySelector('[data-workflow-placement=dock]'), null)
+      assert.match(ui.document.querySelector('[data-workflow-turn="1"]').textContent, /Cancelled/)
+      await React.act(async () => { settle({ runs: [cancelled], changes: [] }); await tick() })
+      assert.equal(clock.pending.size, 0)
+    } finally { await ui.close() }
+  }
+})
+
+test('failed refresh clears stale history, reports once in the dock and can retry pending tasks', async () => {
+  const clock = activityClock()
+  const done = { id: 'was-done', title: 'Old record', sessionId: 'session-a', anchorTurn: 1, turn: 1, status: 'done', steps: [] }
+  const pending = { ...done, id: 'paused', title: 'Pending review', status: 'needs_verification' }
+  let reads = 0
+  const ui = await mount([{ name: 'WorkflowActivity', props: { dock: true } }, { name: 'WorkflowActivity', props: { turn: 1 } }, { name: 'WorkflowActivity', props: { turn: 2 } }], { sessionId: 'session-a', roster }, () => {
+    if (++reads === 2) throw new Error('Scope temporarily unavailable')
+    return { runs: reads === 1 ? [done] : [pending], changes: [] }
+  }, clock)
+  try {
+    assert.match(ui.text(), /Old record/)
+    await ui.changed('session-a')
+    assert.doesNotMatch(ui.text(), /Old record/)
+    assert.equal(ui.document.querySelectorAll('[role=alert]').length, 1)
+    assert.equal(ui.document.querySelector('[data-workflow-placement=turn]'), null)
+    assert.equal(clock.pending.size, 0)
+    await ui.click('Retry')
+    assert.match(ui.document.querySelector('[data-workflow-placement=dock]').textContent, /Pending review/)
+    assert.equal(ui.document.querySelectorAll('[role=alert]').length, 0)
+    assert.equal(reads, 3)
+  } finally { await ui.close() }
+})
+
+test('unknown edit feedback retains Undo in the dock without attaching to the latest greeting', async () => {
+  let undone = false
+  const ui = await mount([{ name: 'WorkflowActivity', props: { dock: true } }, { name: 'WorkflowActivity', props: { turn: 9 } }], { sessionId: 'session-a', roster }, endpoint => {
+    if (endpoint === 'workflow-undo') { undone = true; return item }
+    return { runs: [{ id: 'unknown', title: 'Unknown old run', status: 'done' }], changes: undone ? [] : [{ id: item.id, title: 'Unknown edit', undo: { token: 'unanchored-undo' } }] }
+  })
+  try {
+    assert.match(ui.document.querySelector('[data-workflow-placement=dock]').textContent, /Unknown edit/)
+    assert.equal(ui.document.querySelector('[data-workflow-placement=turn]'), null)
+    assert.doesNotMatch(ui.text(), /Unknown old run/)
+    await ui.click('Undo')
+    assert.equal(undone, true)
+    assert.equal(ui.calls.filter(call => call.endpoint === 'workflow-runs').length, 2)
+    assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-undo').payload, { sessionId: 'session-a', token: 'unanchored-undo' })
+  } finally { await ui.close() }
+})
+
+test('public plugin scope signals follow projected directories and ignore unrelated metadata changes', () => {
+  const listeners = new Set(), workspaceListeners = new Set()
+  let workspaceId = 'project-a'
+  let list = { byId: { 'session-b': { cwd: '/old', projectionValues: { workingDirectory: '/projected' } } } }
+  const read = sessionId => sessionWorkflowScope(list, sessionId, workspaceId)
+  let changes = 0
+  const off = watchWorkflowScope(read, [{ subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) } }, { subscribe: listener => { workspaceListeners.add(listener); return () => workspaceListeners.delete(listener) } }], 'session-b', () => { changes++ })
+  const notify = () => { for (const listener of listeners) listener() }
+  assert.deepEqual(JSON.parse(read('session-b')), ['project-a', '/projected'])
+  list = { ...list, byId: { ...list.byId, other: { cwd: '/another' }, 'session-b': { ...list.byId['session-b'], title: 'Renamed' } } }
+  notify(); assert.equal(changes, 0)
+  list = { ...list, projectionsBySession: { 'session-b': { values: { workingDirectory: '/new' } } } }
+  notify(); assert.equal(changes, 1)
+  workspaceId = 'project-b'
+  for (const listener of workspaceListeners) listener()
+  assert.equal(changes, 2)
+  off(); assert.equal(listeners.size, 0); assert.equal(workspaceListeners.size, 0)
+})
+
+test('changing the current workspace scope aborts and discards prior session activity', async () => {
+  let scope = '["project-a","/a"]'
+  const listeners = new Set()
+  const actions = { workflowScope: () => scope, watchWorkflowScope: (_id, listener) => { listeners.add(listener); return () => listeners.delete(listener) } }
+  let finish, reads = 0
+  const ui = await mount([{ name: 'WorkflowActivity', props: { dock: true } }, { name: 'WorkflowActivity', props: { turn: 1 } }], { sessionId: 'session-b', roster, actions }, () => {
+    if (++reads === 1) return new Promise(resolve => { finish = resolve })
+    return { runs: [{ id: 'current', title: 'Current workspace task', sessionId: 'session-b', status: 'needs_verification' }], changes: [] }
+  })
+  try {
+    const old = ui.calls[0]
+    await React.act(async () => { scope = '["project-b","/b"]'; for (const listener of listeners) listener(); await tick() })
+    assert.equal(old.signal.aborted, true)
+    assert.equal(reads, 2, 'the tails and dock still share the new scope read')
+    await React.act(async () => { finish({ runs: [{ id: 'old', title: 'Private old workspace', sessionId: 'session-b', status: 'needs_verification' }], changes: [] }); await tick() })
+    assert.match(ui.text(), /Current workspace task/)
+    assert.doesNotMatch(ui.text(), /Private old workspace/)
+  } finally { await ui.close() }
+  assert.equal(listeners.size, 0)
 })

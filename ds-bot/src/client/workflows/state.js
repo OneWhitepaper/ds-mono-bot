@@ -18,9 +18,12 @@ export function subscribe(listener) {
   return () => listeners.delete(listener)
 }
 
-export function onChanged() {
-  if (typeof window !== 'undefined') window.dispatchEvent(new window.Event(CHANGED))
-  else for (const listener of listeners) listener()
+export function onChanged(sessionId) {
+  if (typeof window !== 'undefined') {
+    const event = new window.Event(CHANGED)
+    event.sessionId = sessionId
+    window.dispatchEvent(event)
+  } else for (const listener of listeners) listener({ sessionId })
 }
 
 function closeState() {

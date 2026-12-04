@@ -13,6 +13,7 @@ export const workflowError = (code, message) => Object.assign(new Error(message)
 export function createWorkflowStore(home, writable) {
   const root = join(home, 'workflows')
   const directory = kind => join(root, kind)
+  let catalogSnapshot
   function path(kind, id) {
     if (typeof id !== 'string' || !UUID.test(id)) throw workflowError('invalid', 'Invalid workflow identifier.')
     return join(directory(kind), `${id}.json`)
@@ -45,6 +46,44 @@ export function createWorkflowStore(home, writable) {
     return ids(kind).map(id => read(kind, id)).filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  function catalogStamp() {
+    const names = ids('items').sort()
+    const stamps = names.map(id => {
+      const stat = lstatSync(path('items', id), { bigint: true })
+      if (!stat.isFile() || stat.size > BigInt(MAX_BYTES.items)) throw workflowError('refused', 'A workflow record could not be read.')
+      return [id, stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].join(':')
+    })
+    return { names, key: stamps.join('|') }
+  }
+
+  function catalog() {
+    try {
+      const before = catalogStamp()
+      if (catalogSnapshot?.key === before.key) return catalogSnapshot.rows
+      catalogSnapshot = undefined
+      const rows = before.names.map(id => {
+        const item = read('items', id)
+        if (!item || typeof item.title !== 'string' || typeof item.workflow?.summary !== 'string'
+          || typeof item.source?.ownerKey !== 'string' || !['active', 'deleted'].includes(item.status)
+          || (item.source.private !== undefined && typeof item.source.private !== 'boolean')
+          || (item.source.botId !== undefined && typeof item.source.botId !== 'string')
+          || (item.shared !== undefined && typeof item.shared !== 'boolean')) throw workflowError('refused', 'A workflow record could not be read.')
+        return Object.freeze({
+          id: item.id, title: item.title, summary: item.workflow.summary, status: item.status, updatedAt: item.updatedAt,
+          shared: item.shared === true, source: Object.freeze({ ownerKey: item.source.ownerKey, private: item.source.private === true, botId: item.source.botId }),
+        })
+      }).sort((a, b) => b.updatedAt - a.updatedAt)
+      // An external editor may replace a file while the snapshot is being read.
+      if (catalogStamp().key !== before.key) throw workflowError('refused', 'The workflow library changed while it was being read. Try again.')
+      catalogSnapshot = { key: before.key, rows: Object.freeze(rows) }
+      return catalogSnapshot.rows
+    } catch (error) {
+      catalogSnapshot = undefined
+      if (error?.code?.startsWith?.('bot/')) throw error
+      throw workflowError('refused', 'A workflow record could not be read.')
+    }
+  }
+
   function write(kind, record, { create = false } = {}) {
     const readOnly = writable()
     if (readOnly !== undefined) throw workflowError('read-only', typeof readOnly === 'string' ? readOnly : 'The workflow library is read-only.')
@@ -58,8 +97,9 @@ export function createWorkflowStore(home, writable) {
     }
     mkdirSync(directory(kind), { recursive: true, mode: 0o700 })
     writeFileAtomic(file, serialized, { mode: 0o600 })
+    if (kind === 'items') catalogSnapshot = undefined
     return record
   }
 
-  return { list, read, write }
+  return { list, read, write, catalog }
 }

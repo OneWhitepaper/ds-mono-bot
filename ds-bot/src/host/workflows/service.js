@@ -95,6 +95,13 @@ export function createWorkflowService(rt, options = {}) {
     return Number.isInteger(turn) ? turn : undefined
   }
 
+  function legacyAnchorOf(record) {
+    if (record.anchorTurn !== undefined || !Number.isSafeInteger(record.turn) || record.turn < 1) return undefined
+    // Recovery can synthesize a wait for a never-executed queue, so waiting alone is not evidence.
+    const executed = Object.keys(record.state?.results ?? {}).length > 0 || record.activeStep || record.inFlight || record.learningStops?.length
+    return executed ? record.turn : undefined
+  }
+
   function assertEnabled() {
     if (!workflowsEnabled(rt.state?.prefs)) throw workflowError('refused', 'Workflows are turned off. Enable them in General settings.')
   }
@@ -177,7 +184,7 @@ export function createWorkflowService(rt, options = {}) {
     const requiresInput = run.requiresInput?.type === 'teammates'
       ? { ...input, prompt: 'The teammates have the work. Their replies continue this workflow in the same conversation.' }
       : run.requiresInput ? input : undefined
-    return { id: run.id, workflowId: run.workflowId, revision: run.revision, title: run.title, sessionId: run.sessionId, turn: run.turn, origin: run.origin, sha256: run.sha256, learning: lifecycle.learningView(run), defaults: run.defaults, status: run.status, steps, startedAt: run.startedAt, updatedAt: run.updatedAt, ...(run.error ? { error: run.error } : {}), ...(requiresInput ? { requiresInput } : {}), ...(run.output !== undefined ? { output: run.output } : {}) }
+    return { id: run.id, workflowId: run.workflowId, revision: run.revision, title: run.title, sessionId: run.sessionId, turn: run.turn, anchorTurn: run.anchorTurn ?? legacyAnchorOf(run) ?? null, origin: run.origin, sha256: run.sha256, learning: lifecycle.learningView(run), defaults: run.defaults, status: run.status, steps, startedAt: run.startedAt, updatedAt: run.updatedAt, ...(run.error ? { error: run.error } : {}), ...(requiresInput ? { requiresInput } : {}), ...(run.output !== undefined ? { output: run.output } : {}) }
   }
 
   async function runRecord(entry, runSignal) {
@@ -203,9 +210,15 @@ export function createWorkflowService(rt, options = {}) {
       const context = await getContext(record.sessionId, stepSignal ?? signal, true)
       assertEnabled()
       if (context.agent !== entry.agent || context.scopeKey !== record.scopeKey || !context.captureSupported) throw workflowError('refused', 'The target session or its workspace changed.')
-      record.turn = turnOf(context) ?? record.turn
       const item = store.read('items', record.workflowId)
       if (!canRead(item, context) || item.status !== 'active') throw notFound()
+      const turn = turnOf(context)
+      record.turn = turn ?? record.turn
+      // Library runs are queued before their execution turn exists; keep learning on the current turn.
+      if (record.anchorTurn === undefined && Number.isSafeInteger(turn) && turn > 0) {
+        record.anchorTurn = entry.legacyAnchorTurn ?? turn
+        persist()
+      }
       return context
     }
     const beforeDispatch = () => {
@@ -334,7 +347,7 @@ export function createWorkflowService(rt, options = {}) {
     if (!context.agent?.followup || !context.agent?.whenIdle) throw workflowError('refused', 'The session does not support workflow execution.')
     const marker = createUserMessage({ content: [{ type: 'text', text: 'Run a saved MoMo workflow.' }], source: { kind: MARKER } })
     const prior = { status: create ? undefined : record.status, requiresInput: record.requiresInput, error: record.error }
-    const entry = { record, agent: context.agent, response, action, prior, controller: new AbortController(), markerId: marker.id }
+    const entry = { record, agent: context.agent, response, action, prior, legacyAnchorTurn: create ? undefined : legacyAnchorOf(record), controller: new AbortController(), markerId: marker.id }
     if (!create) lifecycle.beginContinuation(record, context)
     record.status = 'running'
     record.requiresInput = undefined
@@ -357,7 +370,7 @@ export function createWorkflowService(rt, options = {}) {
     assertWrite()
     parseWorkflow(rt, record.workflow)
     if (bySession.has(context.sessionId)) throw workflowError('conflict', 'Wait for the current conversation action to finish.')
-    const entry = { record, agent: context.agent, response, action, controller: new AbortController() }
+    const entry = { record, agent: context.agent, response, action, legacyAnchorTurn: create ? undefined : legacyAnchorOf(record), controller: new AbortController() }
     if (!create) lifecycle.beginContinuation(record, context)
     record.status = 'running'
     record.requiresInput = undefined
@@ -417,6 +430,21 @@ export function createWorkflowService(rt, options = {}) {
     if (!['read', 'run', 'edit'].includes(action)) throw notFound()
     const item = selectItem(context, args)
     return endpoint(action, { ...body, id: item.id }, signal, meta)
+  }
+
+  async function catalogFor(exec = {}) {
+    await rt.load?.()
+    if (disposed) throw notFound()
+    assertEnabled()
+    const context = await getContext(exec.agent?.session?.id, exec.signal)
+    exec.signal?.throwIfAborted()
+    if (disposed) throw notFound()
+    assertEnabled()
+    if (!context.agent || context.agent !== exec.agent) throw workflowError('refused', 'This workflow call is not from the current Agent.')
+    if (!context.captureSupported) throw workflowError('refused', 'This local Agent cannot run saved Harness actions.')
+    const rows = store.catalog ? store.catalog() : store.list('items').map(item => ({ ...item, summary: item.workflow.summary }))
+    return { items: rows.filter(item => item.status === 'active' && canRead(item, context))
+      .map(item => ({ id: item.id, title: item.title, summary: item.summary, status: item.status })) }
   }
 
   function continuationMessage(view) {
@@ -492,7 +520,7 @@ export function createWorkflowService(rt, options = {}) {
     }
     if (action === 'runs') {
       const context = await getContext(body.sessionId, signal)
-      return { runs: store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey).slice(0, 24).map(runView), changes: changes.filter(change => change.sessionId === context.sessionId && change.ownerKey === context.ownerKey && change.scopeKey === context.scopeKey).map(({ sessionId: _session, ownerKey: _owner, scopeKey: _scope, ...view }) => view), context: publicContext(context) }
+      return { runs: store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey).map(runView), changes: changes.filter(change => change.sessionId === context.sessionId && change.ownerKey === context.ownerKey && change.scopeKey === context.scopeKey).map(({ sessionId: _session, ownerKey: _owner, scopeKey: _scope, ...view }) => view), context: publicContext(context) }
     }
     if (action === 'preview') {
       const context = await getContext(body.sessionId, signal)
@@ -623,7 +651,7 @@ export function createWorkflowService(rt, options = {}) {
   }
 
   const lifecycle = createWorkflowLifecycle(rt, { store, now, getContext, capture, assertWrite, assertEnabled, canRead, itemView, onChange: recordChange })
-  return { endpoint, modelAction, preStep, dispose, onChanged: listener => { listeners.add(listener); return () => listeners.delete(listener) } }
+  return { endpoint, modelAction, catalogFor, preStep, dispose, onChanged: listener => { listeners.add(listener); return () => listeners.delete(listener) } }
 }
 
 export function install(rt) {

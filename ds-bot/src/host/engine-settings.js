@@ -1607,6 +1607,7 @@ export function install(rt) {
             updatedAt: meta?.updatedAt ?? 0,
             running: meta?.running === true,
             blank: meta?.blank === true,
+            ...(typeof meta?.cwd === 'string' ? { cwd: meta.cwd } : {}),
             ...(bySession.has(id) ? { workspaceId: bySession.get(id).id,
               ...(bySession.get(id).name ? { workspaceName: bySession.get(id).name } : {}) } : {}),
           }

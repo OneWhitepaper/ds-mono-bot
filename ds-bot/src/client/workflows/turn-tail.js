@@ -11,6 +11,7 @@ import { useTurnFacts } from '../turn-facts.js'
 import { workflowsEnabled } from '../../shared/workflows/feature.js'
 import { WorkflowUndo } from './undo.js'
 import { WorkflowActivity } from './activity.js'
+import { workflowToolEvidence } from './activity-model.js'
 
 const useNoTools = () => undefined
 
@@ -66,10 +67,10 @@ export function WorkflowTurnTail({ sessionId, turn, useRoster, useTurnTools = us
   const hasFacts = typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   const facts = useTurnFacts(sessionId, actions, hasFacts && enabled)
   if (!enabled || !sessionId || turn?.status !== 'closed' || !Number.isInteger(turn.turn)) return null
-  const laterClosed = facts.turns?.values && [...facts.turns.values()].some(value => value.turn > turn.turn && value.status === 'closed')
-  const activity = hasFacts && !laterClosed ? h(OverlayBoundary, { name: 'workflow-activity', reset: sessionId, actions },
-    h(WorkflowActivity, { sessionId, turn: turn.turn, roster, busy: facts.openTurn !== undefined })) : null
-  if (facts.openTurn !== undefined) return null
+  const evidence = workflowToolEvidence(tools?.map(value => value.root) ?? turn.workflowTools, turn.turn)
+  const activity = hasFacts ? h(OverlayBoundary, { name: 'workflow-activity', reset: sessionId, actions },
+    h(WorkflowActivity, { sessionId, turn: turn.turn, roster, actions, evidence })) : null
+  if (facts.openTurn !== undefined) return activity
   if (facts.turns?.values && [...facts.turns.values()].some(value => value.turn > turn.turn)) return activity
   if (roster.ready && !workflowTarget({ ...roster, readOnly: false }, sessionId).allowed) return null
   const reason = turn.end?.data?.reason?.kind

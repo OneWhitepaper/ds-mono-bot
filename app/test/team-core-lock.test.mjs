@@ -790,3 +790,37 @@ test('behavior lock: desktop ui defaults, cross-window storage sync, and setChat
     p.dispose()
   }
 })
+
+test('workflow scope follows Agent workspace and directory without treating title updates as scope changes', async () => {
+  let item = { id: 'cs-1', workspaceId: 'ws-one', cwd: '/workspace/one', title: 'First' }
+  const d = await bootDesktop({ callHandler: async endpoint => {
+    if (endpoint === 'state') return makeRealHostState()
+    if (endpoint === 'engine-classic-sessions') return { sessions: [item], workspaces: [] }
+    return {}
+  } })
+  const stop = d.team.start()
+  let off = () => {}
+  try {
+    await d.team.actions.refreshClassicSessions()
+    const initial = d.team.actions.workflowScope('cs-1')
+    const notices = []
+    off = d.team.actions.watchWorkflowScope('cs-1', () => notices.push(d.team.actions.workflowScope('cs-1')))
+    item = { ...item, title: 'Renamed' }
+    await d.team.actions.refreshClassicSessions()
+    assert.equal(d.team.actions.workflowScope('cs-1'), initial)
+    assert.equal(notices.length, 0)
+    item = { ...item, workspaceId: 'ws-two' }
+    await d.team.actions.refreshClassicSessions()
+    assert.notEqual(d.team.actions.workflowScope('cs-1'), initial)
+    assert.equal(notices.length, 1)
+    const moved = d.team.actions.workflowScope('cs-1')
+    item = { ...item, cwd: '/workspace/two' }
+    await d.team.actions.refreshClassicSessions()
+    assert.notEqual(d.team.actions.workflowScope('cs-1'), moved)
+    assert.equal(notices.length, 2)
+    off()
+    item = { ...item, cwd: '/workspace/three' }
+    await d.team.actions.refreshClassicSessions()
+    assert.equal(notices.length, 2)
+  } finally { off(); stop() }
+})

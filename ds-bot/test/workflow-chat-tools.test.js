@@ -28,7 +28,7 @@ test('workflow tools and catalog mount only for an eligible session with visible
   const prompts = []
   const agent = { session: { id: 'top-agent' }, ctx: { tools: { register(tool) { registered.push(tool); return () => {} } } } }
   let visible = []
-  const service = { async modelAction() { return { items: visible } }, onChanged: () => () => {} }
+  const service = { async catalogFor() { return { items: visible } }, onChanged: () => () => {} }
   const rt = { ctx: {
     get: name => name === 'agents' ? { list: () => [agent] } : undefined,
     on(name, handler) { handlers.set(name, handler); return () => {} },
@@ -38,7 +38,7 @@ test('workflow tools and catalog mount only for an eligible session with visible
   const sync = installWorkflowChatTools(rt, service)
   await sync(agent)
   assert.equal(registered.length, 0)
-  visible = [{ id: 'saved', status: 'active', title: 'Ship report', revision: 2, workflow: { summary: 'Write the report' } }]
+  visible = [{ id: 'saved', status: 'active', title: 'Ship report', summary: 'Write the report' }]
   await sync(agent)
   assert.equal(registered.length, 4)
   assert.match(prompts[0].text({ agent }), /Ship report/)

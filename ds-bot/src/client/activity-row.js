@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark, RoomAvatar } from './mark.js'
+import { MoMoMark } from './brand.js'
 import { isActiveTask, tasksForChat } from './bot-tasks.js'
 import { Elapsed, Shimmer, PHRASES, localActivityNote } from './cells.js'
 import { MoveIcon } from './icons.js'
@@ -23,8 +24,8 @@ export { reducedMotion }
 
 // A turn that streams text first and runs a tool after keeps its row once the
 // tool starts: streaming alone hides it, but running work must not.
-export const rowVisible = ({ running, streaming, tools, relaying, bot, room }) =>
-  running && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined)
+export const rowVisible = ({ running, streaming, tools, relaying, bot, room, agent = false }) =>
+  running && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined || agent === true)
 
 // Pick the newest in-flight activity across chat live-notes and host work status,
 // so visibility, steer freshness, and copy all agree on the same entry. Host work
@@ -211,7 +212,7 @@ function useRowEntrances(replacing) {
   }, [])
 }
 
-export function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive, useSession, useWork, actions }) {
+export function ActivityIndicator({ sessionId, away = false, agent = false, useRoster, useSessionStatus, useLive, useSession, useWork, actions }) {
   const roster = useRoster(value => value)
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
   const turnAt = useWork?.(work => work.turns?.[sessionId])
@@ -284,7 +285,7 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   // Group chats show who is typing on their own while members speak.
   const relaying = tools.some(entry => entry.relay)
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused })
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
+  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room, agent })
   const bgTask = !away && bot !== undefined && !running && moveAt === 0 ? backgroundActivity(bot, bgApprovals) : null
   const visible = moveAt !== 0 || fgVisible || bgTask !== null
   const inputRef = useRef(0)
@@ -393,7 +394,9 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     onClick: tapRow,
   },
     h('span', { className: 'bt-typing-mark', 'aria-hidden': true },
-      bot ? h(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : h(RoomAvatar, { room, roster, size: 28 })),
+      bot ? h(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true })
+        : agent ? h(MoMoMark, { size: 28, state: markState.current })
+          : h(RoomAvatar, { room, roster, size: 28 })),
     canOpenTasks
       ? h('button', {
           type: 'button',

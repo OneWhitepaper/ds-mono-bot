@@ -163,6 +163,16 @@ test('the row shows while a turn runs, also when text streamed before a tool', (
   for (const [input, expected] of cases) assert.equal(rowVisible(input), expected, JSON.stringify(input))
 })
 
+test('a standalone Agent has waiting feedback before text and keeps active tool feedback', () => {
+  const base = { agent: true, running: true, streaming: false, tools: [], relaying: false }
+  assert.equal(rowVisible(base), true, 'an Agent waiting for first text has visible feedback')
+  assert.equal(rowVisible({ ...base, streaming: true }), false, 'reply text replaces the waiting row')
+  assert.equal(rowVisible({ ...base, streaming: true, tools: [{ label: 'Reading' }] }), true, 'active tools remain visible')
+  assert.equal(rowVisible({ ...base, running: false }), false, 'stopped or failed turns have no working row')
+  assert.equal(rowVisible({ ...base, relaying: true }), false, 'relay activity owns its existing feedback')
+  assert.equal(rowVisible({ ...base, agent: false }), false, 'an unknown session is not treated as Agent')
+})
+
 // A queued message waits for the next turn; a transcript or steering send counts
 // as fresh input, and a steer the host saw counts from when it landed.
 test('fresh input ignores queued sends and takes the newest of the rest', () => {

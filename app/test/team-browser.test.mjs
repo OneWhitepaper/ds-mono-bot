@@ -925,8 +925,9 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.doesNotMatch(macosCss, /\.bt-title-toggle|\.bt-leftcol/)
 })
 
-test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores focus only on dismiss', async () => {
+test('App keeps drawer focus and wires Agent response feedback to the exact writable parent session', async () => {
   const appStubs = {
+    'activity-row.js': 'export const ActivityIndicator = () => null',
     'characters.js': 'export const maskOf = () => ""',
     'enter-key.js': 'export const sendsOnEnter = () => true',
     'feedback.js': 'export const ErrorToast = () => null',
@@ -1042,12 +1043,18 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
 
   let surfaceMode = 'bot'
   let shownId = 'chat-1'
+  let appRoster = { ready: true, readOnly: false, browser: false, bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }
+  const sessionHooks = new Map()
+  const sessionHook = (id) => {
+    if (!sessionHooks.has(id)) sessionHooks.set(id, selector => selector({ id }))
+    return sessionHooks.get(id)
+  }
   let settingsOpens = 0
   let inboxOpens = 0
   let chatCovered = false
   const team = {
     start: () => () => {},
-    sessionHook: () => selector => selector({}),
+    sessionHook,
     snapshots: {
       ui: () => ({}),
       roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
@@ -1061,10 +1068,12 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       useSurface: selector => selector({ mode: surfaceMode }),
       useShown: selector => selector(shownId),
       useUi: selector => selector({}),
-      useRoster: selector => selector({ ready: true, readOnly: false, browser: false, bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
+      useRoster: selector => selector(appRoster),
       useRegistry: selector => selector(0),
       useSessions: selector => selector({ byId: {}, ids: [] }),
       useSessionStatus: selector => selector(new Map()),
+      useLive: selector => selector({}),
+      useWork: selector => selector({}),
       usePrefs: selector => selector({}),
       useConnection: selector => selector({ status: 'connected' }),
     },
@@ -1348,4 +1357,46 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   tree = render()
   assert.equal(panelNode(), undefined)
   assert.equal(chatCovered, false)
+
+  const feedback = () => findAll(tree, n => n.type?.name === 'ActivityIndicator')
+  assert.equal(feedback().length, 0, 'Bot mode keeps its existing HeaderPill-owned feedback')
+  const agent = { id: 'default', name: 'MoMo agent', sessions: ['agent-one', 'agent-two'] }
+  appRoster = { ...appRoster, agents: [agent], agentsById: { default: agent }, agentOf: { 'agent-one': 'default', 'agent-two': 'default' } }
+  shownId = 'agent-one'
+  tree = render()
+  assert.equal(feedback().length, 1, 'Agent mode must mount response feedback even without a Bot identity')
+  let activity = feedback()[0]
+  assert.equal(activity.props.agent, true)
+  assert.equal(activity.props.sessionId, 'agent-one')
+  assert.equal(activity.props.away, false)
+  assert.equal(activity.props.useSession, sessionHook('agent-one'))
+  assert.equal(activity.props.useSessionStatus, team.hooks.useSessionStatus)
+  assert.equal(activity.props.useRoster, team.hooks.useRoster)
+  assert.equal(activity.props.useLive, team.hooks.useLive)
+  assert.equal(activity.props.useWork, team.hooks.useWork)
+  assert.equal(activity.props.actions, team.actions)
+
+  const parentChat = findAll(tree, n => n.type?.name === 'Chat')[0]
+  parentChat.props.onViewingSubagentChange(true)
+  tree = render()
+  assert.equal(feedback()[0].props.away, true, 'opening a child transcript must withdraw parent feedback')
+  parentChat.props.onViewingSubagentChange(false)
+  tree = render()
+  assert.equal(feedback()[0].props.away, false, 'returning to the parent restores its own feedback')
+
+  appRoster = { ...appRoster, readOnly: true }
+  tree = render()
+  assert.equal(feedback()[0].props.away, true, 'read-only windows must not report live parent work')
+  appRoster = { ...appRoster, readOnly: false }
+  shownId = 'agent-two'
+  tree = render()
+  activity = feedback()[0]
+  assert.equal(activity.props.sessionId, 'agent-two')
+  assert.equal(activity.props.useSession, sessionHook('agent-two'), 'switching sessions replaces the pending-input subscription')
+  assert.equal(activity.props.away, false)
+
+  shownId = 'chat-1'
+  surfaceMode = 'bot'
+  tree = render()
+  assert.equal(feedback().length, 0, 'returning to a Bot leaves no duplicate Agent indicator')
 })

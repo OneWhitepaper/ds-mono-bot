@@ -136,6 +136,87 @@ test('explicit request_id wins over callId and remains stable under a different 
   assert.equal(f.spawned.length, 2)
 })
 
+test('Agent delegation keeps its original requester turn across retries, resume and service restart', async t => {
+  const f = await fixture(t)
+  const get = f.rt.ctx.get
+  f.rt.ctx.get = name => name === 'agents' ? { ...get(name), turnBoundaryOf: () => ({ lastTurn: 99 }) } : get(name)
+  f.rt.live.set('agent-one', { turn: 7 })
+  f.rt.live.set('agent-two', { turn: 41 })
+  const args = { to: 'Writer', goal: 'Keep the original conversation position', request_id: 'anchored-request' }
+  await f.service.modelAction('delegate', args, { ...f.exec('agent-one'), callId: 'original-call' })
+  const [initial] = (await f.api('list')).items
+  assert.equal(initial.anchorTurn, 7)
+  assert.equal(initial.requestCallId, 'original-call')
+  assert.equal(f.db.getWork(initial.id).meta.requestTurn, 7)
+  assert.equal(f.service.views().find(item => item.id === initial.id).anchorTurn, 7)
+  assert.equal((await f.api('list', { sessionId: 'agent-two' })).items.length, 0)
+
+  f.rt.live.set('agent-one', { turn: 8 })
+  await f.service.modelAction('delegate', args, { ...f.exec('agent-one'), callId: 'later-retry' })
+  const restarted = f.createService()
+  const read = body => restarted.endpoint('read', { sessionId: 'agent-one', id: initial.id, ...body }, undefined, { localUI: true })
+  assert.equal((await read()).anchorTurn, 7)
+  assert.equal((await read()).requestCallId, 'original-call')
+  f.db.pauseWork(initial.id, { status: 'needs_verification', reason: 'interrupted_tools' })
+  const paused = await read()
+  const resumed = await restarted.endpoint('resume', { sessionId: 'agent-one', id: initial.id, revision: paused.revision, verified: true }, undefined, { localUI: true })
+  assert.equal(resumed.anchorTurn, 7)
+  assert.equal(resumed.requestCallId, 'original-call')
+  assert.equal(f.db.getWork(initial.id).meta.requestTurn, 7)
+
+  await restarted.modelAction('delegate', { ...args, request_id: 'next-request' }, { ...f.exec('agent-one'), callId: 'next-call' })
+  const next = restarted.views().find(item => item.id !== initial.id)
+  assert.equal(next.anchorTurn, 8)
+  assert.equal(next.requestCallId, 'next-call')
+  assert.equal(f.spawned.length, 2)
+})
+
+test('Agent delegation reads its own public turn boundary when no live turn exists', async t => {
+  const f = await fixture(t)
+  const get = f.rt.ctx.get
+  f.rt.ctx.get = name => name === 'agents' ? { ...get(name), turnBoundaryOf: session => ({ lastTurn: session.id === 'agent-one' ? 5 : 21 }) } : get(name)
+  await f.service.modelAction('delegate', { to: 'Writer', goal: 'Use the requester boundary' }, { ...f.exec('agent-one'), callId: 'boundary-call' })
+  const [view] = (await f.api('list')).items
+  assert.equal(view.anchorTurn, 5)
+  assert.equal(f.db.getWork(view.id).meta.requestTurn, 5)
+})
+
+test('Agent delegation leaves absent or invalid requester turns explicitly unanchored', async t => {
+  for (const turn of [undefined, null, 0, -1, 1.5, '7', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    await t.test(String(turn), async t => {
+      const f = await fixture(t)
+      const get = f.rt.ctx.get
+      f.rt.ctx.get = name => name === 'agents' ? { ...get(name), turnBoundaryOf: () => ({ lastTurn: turn }) } : get(name)
+      const args = { to: 'Writer', goal: 'Do not guess a requester turn', request_id: 'unanchored' }
+      await f.service.modelAction('delegate', args, f.exec('agent-one'))
+      const [view] = (await f.api('list')).items
+      assert.equal(view.anchorTurn, null)
+      assert.equal(view.requestCallId, null)
+      assert.equal(f.db.getWork(view.id).meta.requestTurn, undefined)
+      f.rt.live.set('agent-one', { turn: 100 })
+      await f.service.modelAction('delegate', args, f.exec('agent-one'))
+      assert.equal((await f.api('read', { id: view.id })).anchorTurn, null)
+      assert.equal(f.spawned.length, 1)
+    })
+  }
+})
+
+test('legacy Agent work exposes its saved tool call without borrowing a newer chat turn', async t => {
+  const f = await fixture(t)
+  const requester = { kind: 'agent', agentId: 'owner', sessionId: 'agent-one', displayName: 'MoMo Agent', key: 'agent:owner:agent-one' }
+  for (const [index, callId, turn] of [[1, 'legacy-call', undefined], [2, '', 0], [3, 123, '9'], [4, '  ', -1]]) {
+    f.db.createWork({ workId: 'legacy-' + index, workRef: 'W' + index, botId: 'peer', kind: 'task', originKind: 'agent', status: 'done',
+      meta: { agentRequester: requester, targetName: 'Writer', requestCallId: callId, ...(turn !== undefined ? { requestTurn: turn } : {}) } })
+  }
+  f.rt.live.set('agent-one', { turn: 50 })
+  const rows = (await f.api('list')).items
+  assert.equal(rows.find(item => item.id === 'legacy-1').requestCallId, 'legacy-call')
+  for (const row of rows) {
+    assert.equal(row.anchorTurn, null)
+    if (row.id !== 'legacy-1') assert.equal(row.requestCallId, null)
+  }
+})
+
 test('worker ask_back returns to the origin Agent and only that session can answer or cancel', async t => {
   const f = await fixture(t)
   await f.service.modelAction('delegate', { to: 'Writer', goal: 'Ask which format' }, f.exec('agent-one'))

@@ -1,6 +1,7 @@
 const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
 const rows = [
   ['Team work', '团队协作', '團隊協作', 'チームの作業', '팀 협업', 'Trabajo en equipo', 'Travail d’équipe', 'Teamarbeit'],
+  ['Team work history', '团队委派历史', '團隊委派歷史', 'チームの作業履歴', '팀 협업 기록', 'Historial de trabajo en equipo', 'Historique du travail d’équipe', 'Verlauf der Teamarbeit'],
   ['Agent session', 'Agent 会话', 'Agent 對話', 'Agent の会話', 'Agent 대화', 'Conversación de Agent', 'Conversation Agent', 'Agent-Unterhaltung'],
   ['Agent session {number}', 'Agent 会话 {number}', 'Agent 對話 {number}', 'Agent の会話 {number}', 'Agent 대화 {number}', 'Conversación de Agent {number}', 'Conversation Agent {number}', 'Agent-Unterhaltung {number}'],
   ['Delegated by {name}', '由 {name} 委派', '由 {name} 委派', '{name} からの依頼', '{name}의 위임', 'Delegado por {name}', 'Délégué par {name}', 'Beauftragt von {name}'],

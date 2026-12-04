@@ -438,6 +438,44 @@ test('desktop ComposerArea mounts Agent team work above its actual input and kee
   } finally { view.unmount() }
 })
 
+test('desktop ComposerArea keeps settled Agent work out of the active dock and opens history explicitly', () => {
+  const delegated = (id, status, extra = {}) => ({
+    id, workRef: id.toUpperCase(), requester: { kind: 'agent', agentId: 'a1', sessionId: 'classic-1', displayName: 'Project Agent' },
+    targetBotId: 'b2', targetName: 'Writer', revision: 8, status, goal: `Task ${id}`, canAnswer: false, canResume: false, canCancel: false,
+    receiptDelivery: { status: 'delivered' }, ...extra,
+  })
+  const work = { agentDelegations: [
+    delegated('w11', 'done', { anchorTurn: 1 }),
+    delegated('w8', 'stopped', { anchorTurn: 1 }),
+    delegated('w5', 'failed', { anchorTurn: 1 }),
+    delegated('active', 'waiting', { canAnswer: true, canCancel: true, pendingQuestion: 'Choose a format.' }),
+    delegated('sibling', 'done', { requester: { kind: 'agent', agentId: 'a1', sessionId: 'classic-2' } }),
+  ] }
+  const team = makeTeam({ work })
+  const props = { activeSessionId: 'classic-1', isRoom: false, isClassic: true, viewingSubagent: false, dmWriting: false, pendingQueue: [],
+    name: 'Agent', locked: false, waitingForModel: false, readOnly: false, actions: team.actions, hooks: team.hooks, feed: team.feed }
+  const view = mount(mod.ComposerArea, props)
+  const ids = tree => all(tree, node => node.props?.['data-agent-work'] !== undefined).map(node => node.props['data-agent-work'])
+  const historyOf = tree => all(tree, node => node.type === 'details' && node.props?.children?.some?.(child => child?.type === 'summary' && /Team work history/.test(textOf(child))))[0]
+  try {
+    let tree = view.render()
+    assert.deepEqual(ids(tree), ['active'], 'idle composer mounts only actionable work, not completed, cancelled or failed history')
+    const history = historyOf(tree)
+    assert.ok(history, 'settled work remains available from one explicit history entry')
+    assert.equal(Boolean(history.props.open), false, 'history starts collapsed')
+    assert.doesNotMatch(textOf(tree), /Task w11|Task w8|Task w5|Task sibling/)
+    history.props.onToggle({ currentTarget: { open: true } })
+    tree = view.render()
+    assert.deepEqual(new Set(ids(tree)), new Set(['active', 'w11', 'w8', 'w5']))
+    assert.equal(ids(tree).includes('sibling'), false)
+    historyOf(tree).props.onToggle({ currentTarget: { open: false } })
+    assert.deepEqual(ids(view.render()), ['active'], 'closing history unmounts settled result readers')
+    tree = view.render({ ...props, activeSessionId: 'classic-2' })
+    assert.deepEqual(ids(tree), [], 'switching to a sibling conversation resets the history expansion')
+    assert.ok(historyOf(tree))
+  } finally { view.unmount() }
+})
+
 test('Classic model controls recover session thinking levels from an empty catalog and update the selected effort', async () => {
   const ref = 'custom-gpt/gpt-6.1-sol'
   const other = { ref: 'other/chat', reasoning: { efforts: [] } }

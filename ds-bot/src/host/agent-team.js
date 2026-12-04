@@ -86,6 +86,8 @@ export function createAgentTeamService(rt) {
     const shown = result.text.slice(offset, offset + limit)
     return {
       id: work.workId, workRef: work.workRef, requester: { ...requester }, targetBotId: work.botId,
+      anchorTurn: Number.isSafeInteger(work.meta?.requestTurn) && work.meta.requestTurn > 0 ? work.meta.requestTurn : null,
+      requestCallId: typeof work.meta?.requestCallId === 'string' && work.meta.requestCallId.trim() !== '' ? work.meta.requestCallId : null,
       targetName: safe(rt, work.meta?.targetName ?? rt.botOf(work.botId)?.name ?? 'Bot', 120),
       workerSessionId: work.sessionId, taskId: work.apiMeta?.taskId ?? null, status: work.status, revision: revisionOf(work),
       goal: safe(rt, work.meta?.goal ?? work.title), pendingQuestion: question && target && target.private !== true ? safe(rt, question.meta.question) : null,
@@ -169,6 +171,8 @@ export function createAgentTeamService(rt) {
     }
     const trigger = triggers.get(exec.agent)
     if (trigger?.reply && !trigger.user && !workflowDispatch.has(exec.agent) && args.follow_up_to !== trigger.reply) throw error('This is a completed result. Report it; only a distinct next task may cite ' + trigger.reply + ' in follow_up_to.')
+    const turn = rt.live?.get(requester.sessionId)?.turn ?? rt.ctx.get?.('agents')?.turnBoundaryOf?.(exec.agent.session)?.lastTurn
+    const requestTurn = Number.isSafeInteger(turn) && turn > 0 ? turn : undefined
     const task = (async () => {
       const workRef = rt.nextWorkReference?.()
       if (!workRef) throw error('Tracked team work references are unavailable.')
@@ -177,7 +181,7 @@ export function createAgentTeamService(rt) {
         originKind: 'agent', priority: args.when === 'queue' ? 'background' : 'interactive',
         visibility: 'direct', executionKind: rt.isLocalAgentRef?.(target.model) ? 'local_cli' : 'dsh',
         workspaceDir: target.workDir ?? rt.teamFolder?.(), title: goal.replace(/\s+/g, ' ').slice(0, 80),
-        meta: { agentRequester: requester, targetName: target.name, goal, requestFingerprint: fingerprint, ...(name ? { requestId: name } : {}), ...(callId ? { requestCallId: callId } : {}) },
+        meta: { agentRequester: requester, targetName: target.name, goal, requestFingerprint: fingerprint, ...(name ? { requestId: name } : {}), ...(callId ? { requestCallId: callId } : {}), ...(requestTurn !== undefined ? { requestTurn } : {}) },
         apiMeta: { agentAdmission: 'prepared', agentReceipt: { status: 'pending' } },
       })
       try { await bind(work) } catch (cause) {

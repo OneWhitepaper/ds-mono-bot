@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { call } from './api.js'
 import { hostText, t } from './i18n.js'
-import { AGENT_WORK_STATUS, agentWorkForSession, agentWorkTarget } from './agent-work-model.js'
+import { AGENT_WORK_STATUS, agentWorkForSession, agentWorkTarget, agentWorkAtTurn, pendingAgentWork } from './agent-work-model.js'
 import { AgentWorkResult } from './agent-work-result.js'
 
 const EMPTY = Object.freeze([])
@@ -88,17 +88,42 @@ export function AgentWorkCard({ work, sessionId, readOnly = false, actions, inli
     : h('details', { className: 'bt-agent-work', 'aria-busy': busy, 'data-agent-work': value.id }, h('summary', null, heading), body)
 }
 
-export function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
+export function AgentWorkTurnTail({ sessionId, turn, useRoster, useWork, useTurnTools = useNothing, actions }) {
   const roster = useRoster(value => value)
   const items = (useWork ?? useNothing)(value => value.agentDelegations ?? EMPTY) ?? EMPTY
-  const own = agentWorkForSession(items, sessionId)
+  const tools = useTurnTools(String(turn?.turn))
+  if (turn?.status !== 'closed') return null
+  const roots = tools?.map(value => value.root) ?? turn.agentWorkTools ?? turn.workflowTools
+  const own = agentWorkForSession(items, sessionId).filter(work => !pendingAgentWork(work) && agentWorkAtTurn(work, turn.turn, roots))
   if (!own.length) return null
-  return h('section', { className: 'bt-agent-work-dock', 'aria-label': t('Team work') },
+  return h('section', { className: 'bt-agent-work-tail', 'aria-label': t('Team work'), 'data-agent-work-turn': turn.turn },
     own.map(work => h(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions })))
 }
 
+export function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
+  const roster = useRoster(value => value)
+  const items = (useWork ?? useNothing)(value => value.agentDelegations ?? EMPTY) ?? EMPTY
+  const [historySession, setHistorySession] = useState(null)
+  useLayoutEffect(() => { setHistorySession(null) }, [sessionId])
+  const own = agentWorkForSession(items, sessionId)
+  if (!own.length) return null
+  const pending = own.filter(pendingAgentWork)
+  const history = own.filter(work => !pendingAgentWork(work))
+  const open = historySession === sessionId
+  const cards = values => values.map(work => h(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions }))
+  return h('section', { className: 'bt-agent-work-dock', 'aria-label': t('Team work') },
+    cards(pending),
+    history.length ? h('details', { key: sessionId, className: 'bt-agent-work-history', open, onToggle: event => setHistorySession(event.currentTarget.open ? sessionId : null) },
+      h('summary', null, t('Team work history'), ` (${history.length})`),
+      open ? h('div', { className: 'bt-agent-work-history-list' }, cards(history)) : null) : null)
+}
+
 export const AGENT_WORK_CSS = `
-.bt-agent-work-dock{display:flex;flex-direction:column;gap:8px;min-width:0;margin:8px 0}
+.bt-agent-work-dock,.bt-agent-work-tail{display:flex;flex-direction:column;gap:8px;min-width:0;margin:8px 0}
+.bt-agent-work-history{min-width:0;color:var(--bt-ink-2,var(--dsw-alias-label-secondary,CanvasText));font:12px/18px var(--bt-font,var(--dsw-font-family,system-ui))}
+.bt-agent-work-history>summary{cursor:pointer;min-height:28px;align-content:center}
+.bt-agent-work-history>summary:focus-visible{outline:2px solid var(--bt-accent,var(--dsw-alias-brand-primary,Highlight));outline-offset:2px}
+.bt-agent-work-history-list{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;overscroll-behavior:contain;padding:4px;min-width:0}
 .bt-agent-work{--agent-work-line:var(--bt-line,var(--dsw-alias-border-l2,GrayText));--agent-work-card:var(--bt-card,var(--dsw-alias-bg-layer-1,Canvas));--agent-work-ink:var(--bt-ink,var(--dsw-alias-label-primary,CanvasText));--agent-work-muted:var(--bt-ink-2,var(--dsw-alias-label-secondary,CanvasText));--agent-work-font:var(--bt-font,var(--dsw-font-family,system-ui));--agent-work-hover:var(--bt-hover,var(--dsw-alias-bg-layer-2,Canvas));--agent-work-active:var(--bt-active,var(--dsw-alias-bg-layer-3,Canvas));--agent-work-accent:var(--bt-accent,var(--dsw-alias-brand-primary,Highlight));--agent-work-danger:var(--bt-danger,var(--dsw-alias-state-error-primary,CanvasText));box-sizing:border-box;min-width:0;max-width:100%;padding:10px 12px;border:1px solid var(--agent-work-line);border-radius:12px;background:var(--agent-work-card);color:var(--agent-work-ink);font:13px/18px var(--agent-work-font);overflow-wrap:anywhere}
 .bt-agent-work>summary{cursor:pointer;min-height:28px}
 .bt-agent-work-heading{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%}

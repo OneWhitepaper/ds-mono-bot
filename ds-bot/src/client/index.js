@@ -45,7 +45,7 @@ import { AnsweredReply, WidgetDock, WIDGET_CSS } from './widget-cell.js'
 import { CHANGES_CSS } from './changes-card.js'
 import { HandoffDock, HANDOFF_CSS } from './handoff-card.js'
 import { WorkPauseDock } from './work-pause-card.js'
-import { AgentWorkDock, AGENT_WORK_CSS } from './agent-work.js'
+import { AgentWorkDock, AgentWorkTurnTail, AGENT_WORK_CSS } from './agent-work.js'
 import { AgentWorkNotifications } from './notifications.js'
 import { AppAccessDock, ComputerHandoffDock, ComputerIndicator, COMPUTER_CSS } from './computer.js'
 import { installHeaderNavigation } from './header-navigation.js'
@@ -1265,6 +1265,7 @@ export function apply(ctx) {
   ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, 'workflows'), 'ds-bot: workflow styles')
   ctx.effect(() => installCompiledStyles(AGENT_WORK_CSS, 'agent-work'), 'ds-bot: Agent team work styles')
   shadow('conversation.input.dock', { id: 'momo-agent-work', order: -87, inject: face }, AgentWorkDock)
+  shadow('conversation.chat.turnTail', { id: 'momo-agent-work', order: 880, inject: workflowFace }, AgentWorkTurnTail)
   shadow('shell.overlay', { id: 'momo-agent-work-notifications', order: 49, inject: face }, AgentWorkNotifications)
   shadow('conversation.chat.turnTail', { id: 'momo-workflow', order: 900, inject: workflowFace }, WorkflowTurnTail)
   shadow('conversation.input.dock', { id: 'momo-workflow-activity', order: 900, inject: workflowFace }, WorkflowActivityDock)

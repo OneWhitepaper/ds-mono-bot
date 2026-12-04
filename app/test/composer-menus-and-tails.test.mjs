@@ -1098,6 +1098,63 @@ test('extractTurnFacts, turn-tail BtwTurnTail/LearningTurnTail, deliverables Sav
   }
 })
 
+test('desktop Agent delegation records stay at their original transcript turn when a new greeting arrives', async () => {
+  const sessionId = 'agent-delegation-chat'
+  const siblingId = 'agent-delegation-sibling'
+  const requester = id => ({ kind: 'agent', agentId: 'project', sessionId: id, displayName: 'Project Agent' })
+  const delegated = (id, status, extra = {}) => ({ id, workRef: id.toUpperCase(), requester: requester(sessionId), targetBotId: 'writer',
+    targetName: 'Writer', revision: 8, status, canAnswer: false, canResume: false, canCancel: false,
+    result: `Saved result ${id}`, receiptDelivery: { status: 'delivered' }, ...extra })
+  const work = { agentDelegations: [
+    delegated('w11', 'done', { anchorTurn: 1 }),
+    delegated('w8', 'stopped', { anchorTurn: 1 }),
+    delegated('legacy', 'done', { requestCallId: 'delegate-at-turn-1' }),
+    delegated('unplaced', 'done'),
+    delegated('waiting', 'waiting', { anchorTurn: 1, canAnswer: true, canCancel: true, pendingQuestion: 'Which format?' }),
+    delegated('sibling', 'done', { anchorTurn: 1, requester: requester(siblingId) }),
+  ] }
+  const roster = { ready: true, readOnly: false, bots: [{ id: 'writer', name: 'Writer', sessionId: 'writer', parts: [] }],
+    byId: { writer: { id: 'writer', name: 'Writer', sessionId: 'writer', parts: [] } }, rooms: [], roomsById: {},
+    agents: [{ id: 'project', name: 'Project Agent', sessions: [sessionId, siblingId] }],
+    agentOf: { [sessionId]: 'project', [siblingId]: 'project' }, prefs: { workflows: false }, exchangeTurns: {} }
+  const records = [
+    { seq: 1, time: 1000, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'ORIGINAL-DELEGATION-REQUEST' }] } },
+    { seq: 2, time: 1010, type: 'turn/start', data: { turn: 1 } },
+    { seq: 3, time: 1020, type: 'tool/call', data: { turn: 1, callId: 'delegate-at-turn-1', name: 'delegate_work', arguments: { to: 'Writer', goal: 'Make a report.' } } },
+    { seq: 4, time: 1030, type: 'tool/result', data: { turn: 1, message: { toolCallId: 'delegate-at-turn-1', content: [{ type: 'text', text: 'Delegated work #W11 to Writer.' }] } } },
+    { seq: 5, time: 1040, type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'ORIGINAL-ACKNOWLEDGEMENT' }] } } },
+    { seq: 6, time: 1050, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const logOf = events => applyFrame(emptyLog(), { type: 'snapshot', header: { id: sessionId, cwd: '/isolated/project' }, cursor: events.at(-1).seq,
+    hasMore: false, records: events.map(event => ({ type: 'event', event })) }).log
+  const team = createTeam()
+  const props = { log: logOf(records), sessionId, bot: undefined, classic: true, roster,
+    useRoster: pick => pick(roster), useWork: pick => pick(work), actions: team.actions }
+  const view = mount(SessionTranscript, props)
+  const ids = tree => all(tree, node => node.props?.['data-agent-work'] !== undefined).map(node => node.props['data-agent-work'])
+  try {
+    view.render()
+    let tree = view.render()
+    assert.deepEqual(new Set(ids(tree)), new Set(['w11', 'w8', 'legacy']), 'real transcript mounts settled cards only at proven original delegation turn')
+    const nextRecords = [...records,
+      { seq: 7, time: 2000, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'NEW-ORDINARY-GREETING' }] } },
+      { seq: 8, time: 2010, type: 'turn/start', data: { turn: 2 } },
+      { seq: 9, time: 2020, type: 'assistant/message', data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'NEW-ORDINARY-ANSWER' }] } } },
+      { seq: 10, time: 2030, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    ]
+    tree = view.render({ ...props, log: logOf(nextRecords) })
+    assert.deepEqual(new Set(ids(tree)), new Set(['w11', 'w8', 'legacy']))
+    assert.equal(ids(tree).length, 3, 'newest greeting cannot duplicate old delegation cards')
+    const text = textOf(tree)
+    assert.ok(text.indexOf('#W11') < text.indexOf('NEW-ORDINARY-GREETING'), 'old completed card stays before the new message')
+    assert.ok(text.indexOf('#W8') < text.indexOf('NEW-ORDINARY-GREETING'), 'cancelled card also stays in history')
+    assert.doesNotMatch(text, /Saved result unplaced|Which format\?|Saved result sibling/)
+    tree = view.render({ ...props, sessionId: siblingId, log: logOf(nextRecords) })
+    assert.deepEqual(plain(ids(tree)), ['sibling'], 'the original conversation cannot leak its work into a sibling session')
+    await tick()
+  } finally { view.unmount() }
+})
+
 test('Composer persists drafts across switches, folds long pastes into PasteCard with Put back, and runs @ / reference menus', async () => {
   storageMap.clear()
   forgetKeptFiles()

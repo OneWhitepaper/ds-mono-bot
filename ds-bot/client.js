@@ -27811,6 +27811,7 @@ var MOMO_COPY = {
 var locales = ["zh", "zh-TW", "ja", "ko", "es", "fr", "de"];
 var rows = [
   ["Team work", "团队协作", "團隊協作", "チームの作業", "팀 협업", "Trabajo en equipo", "Travail d’équipe", "Teamarbeit"],
+  ["Team work history", "团队委派历史", "團隊委派歷史", "チームの作業履歴", "팀 협업 기록", "Historial de trabajo en equipo", "Historique du travail d’équipe", "Verlauf der Teamarbeit"],
   ["Agent session", "Agent 会话", "Agent 對話", "Agent の会話", "Agent 대화", "Conversación de Agent", "Conversation Agent", "Agent-Unterhaltung"],
   ["Agent session {number}", "Agent 会话 {number}", "Agent 對話 {number}", "Agent の会話 {number}", "Agent 대화 {number}", "Conversación de Agent {number}", "Conversation Agent {number}", "Agent-Unterhaltung {number}"],
   ["Delegated by {name}", "由 {name} 委派", "由 {name} 委派", "{name} からの依頼", "{name}의 위임", "Delegado por {name}", "Délégué par {name}", "Beauftragt von {name}"],
@@ -38604,6 +38605,46 @@ function needsIdleSample(computer, settings) {
   return Object.values(computer?.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle") || Object.values(settings?.bots ?? {}).some((bot) => bot?.level === "foreground");
 }
 
+// src/shared/meta-tools.js
+var META_TOOL_NAMES = Object.freeze([
+  "search_tool",
+  "search_tools",
+  "use_tool",
+  "list_tools",
+  "tool_search",
+  "toolsearch",
+  "load_tool",
+  "discover_tool",
+  "discover_tools"
+]);
+var META_TOOL_SET = new Set(META_TOOL_NAMES);
+function bareToolName(name) {
+  const text2 = String(name ?? "").trim();
+  if (text2 === "") return "";
+  const withoutMcp = text2.replace(/^mcp(?:__|_)/i, "");
+  const parts = withoutMcp.split(/__|[:/]/).map((part) => part.trim()).filter((part) => part !== "");
+  let base = parts.length > 0 ? parts.at(-1) : "";
+  if (base.toLowerCase().startsWith("dsbot_") && base.toLowerCase() !== "dsbot") base = base.slice("dsbot_".length);
+  return base;
+}
+function metaToolName(name) {
+  const base = bareToolName(name).toLowerCase();
+  return META_TOOL_SET.has(base) ? base : void 0;
+}
+function metaToolTextName(text2) {
+  let value = String(text2 ?? "").trim();
+  if (value === "") return void 0;
+  value = value.replace(/^mcp(?:__|_)/i, "");
+  const prefixed = /^([^\s:()[\]]+?)(?:__|:|\/)/.exec(value);
+  if (prefixed !== null) {
+    const prefixName = metaToolName(prefixed[1]);
+    if (prefixName !== void 0) return prefixName;
+    value = value.slice(prefixed[0].length).trim();
+  }
+  const [first = ""] = value.split(/[\s:()[\]]+/);
+  return metaToolName(first);
+}
+
 // src/client/agent-work-model.js
 var AGENT_WORK_STATUS = {
   idle: "Queued",
@@ -38625,6 +38666,20 @@ function agentSessionOwner(roster, sessionId, agentId) {
 function agentWorkForSession(items, sessionId) {
   if (!sessionId || !Array.isArray(items)) return [];
   return items.filter((work) => work?.requester?.kind === "agent" && work.requester.sessionId === sessionId).sort((a, b2) => (b2.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+var pendingAgentWork = (work) => !["done", "failed", "stopped"].includes(work.status) || work.canAnswer === true || work.canResume === true || ["pending", "needs_verification"].includes(work.receiptDelivery?.status);
+function agentWorkAtTurn(work, turn, roots) {
+  if (!Number.isSafeInteger(turn) || turn < 1) return false;
+  if (Number.isSafeInteger(work.anchorTurn) && work.anchorTurn > 0) return work.anchorTurn === turn;
+  if (typeof work.requestCallId !== "string" || !work.requestCallId || !Array.isArray(roots)) return false;
+  const seen = /* @__PURE__ */ new Set();
+  const matches3 = (tool) => {
+    if (!tool || seen.has(tool)) return false;
+    seen.add(tool);
+    if ((tool.callId ?? tool.call?.callId) === work.requestCallId && bareToolName(tool.name || tool.call?.name || "") === "delegate_work") return true;
+    return Array.isArray(tool.subCalls) && tool.subCalls.some(matches3);
+  };
+  return roots.some(matches3);
 }
 var agentWorkNeedsAttention = (work) => work?.canAnswer === true || work?.canResume === true || ["paused", "needs_verification", "failed"].includes(work?.status);
 function agentWorkTarget(work, sessionId) {
@@ -57973,46 +58028,6 @@ var presentedFiles = (value) => (Array.isArray(value) ? value : []).filter((file
   ...Number.isInteger(file.index) ? { index: file.index } : {}
 }));
 
-// src/shared/meta-tools.js
-var META_TOOL_NAMES = Object.freeze([
-  "search_tool",
-  "search_tools",
-  "use_tool",
-  "list_tools",
-  "tool_search",
-  "toolsearch",
-  "load_tool",
-  "discover_tool",
-  "discover_tools"
-]);
-var META_TOOL_SET = new Set(META_TOOL_NAMES);
-function bareToolName(name) {
-  const text2 = String(name ?? "").trim();
-  if (text2 === "") return "";
-  const withoutMcp = text2.replace(/^mcp(?:__|_)/i, "");
-  const parts = withoutMcp.split(/__|[:/]/).map((part) => part.trim()).filter((part) => part !== "");
-  let base = parts.length > 0 ? parts.at(-1) : "";
-  if (base.toLowerCase().startsWith("dsbot_") && base.toLowerCase() !== "dsbot") base = base.slice("dsbot_".length);
-  return base;
-}
-function metaToolName(name) {
-  const base = bareToolName(name).toLowerCase();
-  return META_TOOL_SET.has(base) ? base : void 0;
-}
-function metaToolTextName(text2) {
-  let value = String(text2 ?? "").trim();
-  if (value === "") return void 0;
-  value = value.replace(/^mcp(?:__|_)/i, "");
-  const prefixed = /^([^\s:()[\]]+?)(?:__|:|\/)/.exec(value);
-  if (prefixed !== null) {
-    const prefixName = metaToolName(prefixed[1]);
-    if (prefixName !== void 0) return prefixName;
-    value = value.slice(prefixed[0].length).trim();
-  }
-  const [first = ""] = value.split(/[\s:()[\]]+/);
-  return metaToolName(first);
-}
-
 // src/client/fold.js
 var import_react41 = require("react");
 var FOLD_AT = { chars: 1500, lines: 25 };
@@ -63642,19 +63657,51 @@ function AgentWorkCard({ work, sessionId, readOnly = false, actions, inline = fa
   );
   return inline ? (0, import_react54.createElement)("section", { className: "bt-agent-work", "aria-busy": busy, "data-agent-work": value.id }, heading, body2) : (0, import_react54.createElement)("details", { className: "bt-agent-work", "aria-busy": busy, "data-agent-work": value.id }, (0, import_react54.createElement)("summary", null, heading), body2);
 }
-function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
+function AgentWorkTurnTail({ sessionId, turn, useRoster, useWork, useTurnTools = useNothing, actions }) {
   const roster = useRoster((value) => value);
   const items = (useWork ?? useNothing)((value) => value.agentDelegations ?? EMPTY3) ?? EMPTY3;
-  const own = agentWorkForSession(items, sessionId);
+  const tools = useTurnTools(String(turn?.turn));
+  if (turn?.status !== "closed") return null;
+  const roots = tools?.map((value) => value.root) ?? turn.agentWorkTools ?? turn.workflowTools;
+  const own = agentWorkForSession(items, sessionId).filter((work) => !pendingAgentWork(work) && agentWorkAtTurn(work, turn.turn, roots));
   if (!own.length) return null;
   return (0, import_react54.createElement)(
     "section",
-    { className: "bt-agent-work-dock", "aria-label": t("Team work") },
+    { className: "bt-agent-work-tail", "aria-label": t("Team work"), "data-agent-work-turn": turn.turn },
     own.map((work) => (0, import_react54.createElement)(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions }))
   );
 }
+function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
+  const roster = useRoster((value) => value);
+  const items = (useWork ?? useNothing)((value) => value.agentDelegations ?? EMPTY3) ?? EMPTY3;
+  const [historySession, setHistorySession] = (0, import_react54.useState)(null);
+  (0, import_react54.useLayoutEffect)(() => {
+    setHistorySession(null);
+  }, [sessionId]);
+  const own = agentWorkForSession(items, sessionId);
+  if (!own.length) return null;
+  const pending = own.filter(pendingAgentWork);
+  const history = own.filter((work) => !pendingAgentWork(work));
+  const open = historySession === sessionId;
+  const cards = (values2) => values2.map((work) => (0, import_react54.createElement)(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions }));
+  return (0, import_react54.createElement)(
+    "section",
+    { className: "bt-agent-work-dock", "aria-label": t("Team work") },
+    cards(pending),
+    history.length ? (0, import_react54.createElement)(
+      "details",
+      { key: sessionId, className: "bt-agent-work-history", open, onToggle: (event) => setHistorySession(event.currentTarget.open ? sessionId : null) },
+      (0, import_react54.createElement)("summary", null, t("Team work history"), ` (${history.length})`),
+      open ? (0, import_react54.createElement)("div", { className: "bt-agent-work-history-list" }, cards(history)) : null
+    ) : null
+  );
+}
 var AGENT_WORK_CSS = `
-.bt-agent-work-dock{display:flex;flex-direction:column;gap:8px;min-width:0;margin:8px 0}
+.bt-agent-work-dock,.bt-agent-work-tail{display:flex;flex-direction:column;gap:8px;min-width:0;margin:8px 0}
+.bt-agent-work-history{min-width:0;color:var(--bt-ink-2,var(--dsw-alias-label-secondary,CanvasText));font:12px/18px var(--bt-font,var(--dsw-font-family,system-ui))}
+.bt-agent-work-history>summary{cursor:pointer;min-height:28px;align-content:center}
+.bt-agent-work-history>summary:focus-visible{outline:2px solid var(--bt-accent,var(--dsw-alias-brand-primary,Highlight));outline-offset:2px}
+.bt-agent-work-history-list{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;overscroll-behavior:contain;padding:4px;min-width:0}
 .bt-agent-work{--agent-work-line:var(--bt-line,var(--dsw-alias-border-l2,GrayText));--agent-work-card:var(--bt-card,var(--dsw-alias-bg-layer-1,Canvas));--agent-work-ink:var(--bt-ink,var(--dsw-alias-label-primary,CanvasText));--agent-work-muted:var(--bt-ink-2,var(--dsw-alias-label-secondary,CanvasText));--agent-work-font:var(--bt-font,var(--dsw-font-family,system-ui));--agent-work-hover:var(--bt-hover,var(--dsw-alias-bg-layer-2,Canvas));--agent-work-active:var(--bt-active,var(--dsw-alias-bg-layer-3,Canvas));--agent-work-accent:var(--bt-accent,var(--dsw-alias-brand-primary,Highlight));--agent-work-danger:var(--bt-danger,var(--dsw-alias-state-error-primary,CanvasText));box-sizing:border-box;min-width:0;max-width:100%;padding:10px 12px;border:1px solid var(--agent-work-line);border-radius:12px;background:var(--agent-work-card);color:var(--agent-work-ink);font:13px/18px var(--agent-work-font);overflow-wrap:anywhere}
 .bt-agent-work>summary{cursor:pointer;min-height:28px}
 .bt-agent-work-heading{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%}
@@ -96985,6 +97032,7 @@ function apply(ctx) {
   ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, "workflows"), "ds-bot: workflow styles");
   ctx.effect(() => installCompiledStyles(AGENT_WORK_CSS, "agent-work"), "ds-bot: Agent team work styles");
   shadow("conversation.input.dock", { id: "momo-agent-work", order: -87, inject: face2 }, AgentWorkDock);
+  shadow("conversation.chat.turnTail", { id: "momo-agent-work", order: 880, inject: workflowFace }, AgentWorkTurnTail);
   shadow("shell.overlay", { id: "momo-agent-work-notifications", order: 49, inject: face2 }, AgentWorkNotifications);
   shadow("conversation.chat.turnTail", { id: "momo-workflow", order: 900, inject: workflowFace }, WorkflowTurnTail);
   shadow("conversation.input.dock", { id: "momo-workflow-activity", order: 900, inject: workflowFace }, WorkflowActivityDock);

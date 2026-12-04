@@ -16,6 +16,7 @@ import { CheckIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../.
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { WorkflowTurnTail } from '../../../ds-bot/src/client/workflows/index.js'
+import { AgentWorkTurnTail } from '../../../ds-bot/src/client/agent-work.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { noHover } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
@@ -1248,11 +1249,12 @@ const SessionChangesRow = memo(function SessionChangesRow({ row, sessionId, acti
   return changes ? h(ChangesCard, { changes, actions }) : null
 })
 
-const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions }) {
+const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, useWork, actions }) {
   const hasFacts = typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   return h(Fragment, null,
     hasFacts ? h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }) : null,
     hasFacts ? h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }) : null,
+    h(AgentWorkTurnTail, { turn: row.turnInfo, sessionId, useRoster, useWork, actions }),
     h(WorkflowTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
 })
 
@@ -1358,7 +1360,7 @@ function renderTranscriptRows({
         case 'deliverables': return h(DeliverablesRow, { row, sessionId, onOpenFile: openSessionFile, lang })
         case 'changes': return h(SessionChangesRow, { row, sessionId, actions, lang })
         case 'turn-error': return h(TurnErrorRow, { row, bot, sessionId, useRoster, useTurnClock, actions, lang })
-        case 'turn-tail': return h(TurnTailRow, { row, sessionId, useRoster: resolvedUseRoster, actions, lang })
+        case 'turn-tail': return h(TurnTailRow, { row, sessionId, useRoster: resolvedUseRoster, useWork: resolvedUseWork, actions, lang })
         default: return null
       }
     }

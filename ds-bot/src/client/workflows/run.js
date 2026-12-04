@@ -18,7 +18,7 @@ function RunStep({ step, text }) {
       h('p', { key: index, className: reply.ok ? 'bt-set-hint' : 'bt-error' }, h('strong', null, reply.name), ' · ', reply.text))) : null)
 }
 
-export function WorkflowRun({ run, readOnly, onChange, turn, onWorkflowChanged }) {
+export function WorkflowRun({ run, readOnly, onChange, turn, onWorkflowChanged, managed = false }) {
   const text = useLocalText()
   const [response, setResponse] = useState('')
   const [verified, setVerified] = useState(false)
@@ -35,7 +35,7 @@ export function WorkflowRun({ run, readOnly, onChange, turn, onWorkflowChanged }
   const canContinue = !readOnly && !request.busy && Boolean(run.sessionId)
   useEffect(() => { setResponse(''); setVerified(false) }, [scope, run.status, input?.type, input?.step, input?.label])
   useEffect(() => {
-    if (!run.sessionId || run.status !== 'running') return undefined
+    if (managed || !run.sessionId || run.status !== 'running') return undefined
     const controller = new AbortController()
     let timer
     const poll = () => {
@@ -51,7 +51,7 @@ export function WorkflowRun({ run, readOnly, onChange, turn, onWorkflowChanged }
     }
     timer = setTimeout(poll, 1200)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [scope, run.status, refresh])
+  }, [scope, run.status, refresh, managed])
   const target = { sessionId: run.sessionId, runId: run.id }
   const check = () => { setPollError(''); void request.run('run-status', target, value => { setRefresh(previous => previous + 1); onChange(value) }, { write: false }) }
   const resume = (action, selected = response) => {

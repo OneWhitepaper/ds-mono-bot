@@ -258,6 +258,7 @@ export function createTeam() {
             blank: titleChanged ? prev.blank === true : item.blank === true && !title,
             workspaceId: item.workspaceId,
             workspaceName: item.workspaceName,
+            cwd: item.cwd,
           }
         }
         return { ids: nextIds, byId: nextById, workspaces }
@@ -266,6 +267,10 @@ export function createTeam() {
   }
 
   const foldWrites = sectionFoldWrites()
+  const workflowScope = sessionId => {
+    const row = sessions.getSnapshot().byId[sessionId]
+    return JSON.stringify([row?.workspaceId, row?.cwd])
+  }
   const { pull, reset: resetPull } = createTeamPull({
     call,
     store,
@@ -1183,6 +1188,16 @@ export function createTeam() {
     closingReply: (sessionId, turn) => sessionStore.closingReply(sessionId, turn),
     turnFacts: sessionId => sessionStore.turnFacts(sessionId),
     watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
+    workflowScope,
+    watchWorkflowScope: (sessionId, listener) => {
+      let previous = workflowScope(sessionId)
+      return sessions.subscribe(() => {
+        const next = workflowScope(sessionId)
+        if (next === previous) return
+        previous = next
+        listener()
+      })
+    },
     noteSent: (sessionId, meta) => sessionStore.noteSent(sessionId, meta),
     noteReplyArrival: (sessionId, delta) => sessionStore.noteReplyArrival(sessionId, delta),
     reconnectFeed: () => { restartFeed() },

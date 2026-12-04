@@ -8,6 +8,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { transcriptOf, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { contentText, isHiddenTurn, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
+import { isWorkflowMutationTool } from '../../../ds-bot/src/client/workflows/activity-model.js'
 
 const ACTIVITY_PREFIX = '▸ '
 const HIDDEN_BOT_ROLES = new Set(['kickoff', 'room', 'goal', 'task-handoff', 'handback', 'secret'])
@@ -242,12 +243,25 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
   const lastAssistantText = new Map()
   const closingReplies = new Map()
   const userMessages = []
+  const workflowCalls = new Map()
+  let workflowActivity
+  let workflowEvent = 0
   const hidden = turn => (roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
   let openTurn
   let currentTurn
+  let toolTurn
   for (const event of Array.isArray(events) ? events : []) {
     if (!event || typeof event !== 'object') continue
+    if (event.type === 'turn/start' && Number.isSafeInteger(event.data?.turn)) toolTurn = event.data.turn
     const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
+    if (['tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch'].includes(event.type)) {
+      const id = event.data?.subCallId ?? event.data?.callId ?? event.data?.message?.toolCallId
+      const starts = event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start'
+      if (id && starts) workflowCalls.delete(id)
+      if (id && !workflowCalls.has(id) && isWorkflowMutationTool(event.data?.name)) workflowCalls.set(id, Number.isSafeInteger(event.data?.turn) ? event.data.turn : toolTurn)
+      const activityTurn = workflowCalls.get(id)
+      if (workflowCalls.has(id) && Number.isSafeInteger(activityTurn) && activityTurn > 0 && !hidden(activityTurn)) workflowActivity = { turn: activityTurn, key: `${event.seq ?? ++workflowEvent}:${event.type}:${id}` }
+    }
     if (event.type === 'user/message') {
       if (event.data?.source?.kind !== 'user') continue
       const content = Array.isArray(event.data?.content) ? event.data.content : []
@@ -294,7 +308,7 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
       currentTurn = undefined
     }
   }
-  return { turns, openTurn, closingReplies, userMessages }
+  return { turns, openTurn, closingReplies, userMessages, ...(workflowActivity ? { workflowActivity } : {}) }
 }
 
 const hiddenTurn = (roster, sessionId, turn) => (roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)

@@ -3,21 +3,21 @@ import { useEffect, useState } from 'react'
 const EMPTY_TURN_FACTS = { turns: undefined, openTurn: undefined }
 
 export function useTurnFacts(sessionId, actions, active = true) {
-  const [facts, setFacts] = useState(() => (active ? actions.turnFacts(sessionId) : EMPTY_TURN_FACTS))
+  const [state, setState] = useState(() => ({ sessionId, actions, facts: active ? actions.turnFacts(sessionId) : EMPTY_TURN_FACTS }))
   useEffect(() => {
     if (!active) {
-      setFacts(EMPTY_TURN_FACTS)
+      setState({ sessionId, actions, facts: EMPTY_TURN_FACTS })
       return undefined
     }
     let live = true
     const read = () => {
       if (!live) return
       const next = actions.turnFacts(sessionId)
-      setFacts(current => (current.turns === next.turns && current.openTurn === next.openTurn ? current : next))
+      setState(current => (current.sessionId === sessionId && current.actions === actions && current.facts.turns === next.turns && current.facts.openTurn === next.openTurn && current.facts.workflowActivity?.turn === next.workflowActivity?.turn && current.facts.workflowActivity?.key === next.workflowActivity?.key ? current : { sessionId, actions, facts: next }))
     }
     read()
     const off = actions.watchTurns(sessionId, read)
     return () => { live = false; off() }
   }, [sessionId, actions, active])
-  return facts
+  return active && state.sessionId === sessionId && state.actions === actions ? state.facts : EMPTY_TURN_FACTS
 }

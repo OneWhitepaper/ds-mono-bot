@@ -1,59 +1,41 @@
-import { createElement as h, useEffect, useState } from 'react'
-import { call } from '../api.js'
-import { hostText } from '../i18n.js'
+import { createElement as h } from 'react'
 import { WorkflowRun } from './run.js'
 import { WorkflowUndo } from './undo.js'
 import { workflowTarget, RUN_STATUS } from './model.js'
-import { subscribe } from './state.js'
 import { useLocalText } from './copy.js'
 import { useTurnFacts } from '../turn-facts.js'
 import { workflowsEnabled } from '../../shared/workflows/feature.js'
+import { workflowActivityRows, workflowToolEvidence } from './activity-model.js'
+import { useWorkflowActivityState, useWorkflowActivityScope } from './activity-state.js'
 
-export function WorkflowActivityDock({ sessionId, useRoster, actions }) {
+const useNoTools = () => undefined
+
+export function WorkflowActivityDock({ sessionId, useRoster, actions, useTurnTools = useNoTools }) {
   const roster = useRoster(value => value)
-  const enabled = workflowsEnabled(roster.prefs)
-  const active = enabled && typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
+  const active = workflowsEnabled(roster.prefs) && typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   const facts = useTurnFacts(sessionId, actions, active)
-  if (!active || facts.openTurn === undefined) return null
-  return h(WorkflowActivity, { sessionId, turn: facts.openTurn, roster, busy: true })
+  const turn = facts.openTurn ?? (facts.turns?.values ? Math.max(-1, ...[...facts.turns.values()].map(row => row.turn)) : -1)
+  const tools = useTurnTools(String(turn))
+  const evidence = workflowToolEvidence(tools?.map(value => value.root), turn) ?? facts.workflowActivity
+  if (!active) return null
+  return h(WorkflowActivity, { sessionId, roster, actions, dock: true, openTurn: facts.openTurn, evidence })
 }
 
-export function WorkflowActivity({ sessionId, turn, roster, busy = false }) {
+export function WorkflowActivity({ sessionId, turn, roster, actions, dock = false, openTurn, evidence }) {
   const text = useLocalText()
-  const [state, setState] = useState({ sessionId, runs: [], changes: [] })
-  const [error, setError] = useState('')
-  const [refresh, setRefresh] = useState(0)
   const target = workflowTarget(roster, sessionId)
-  const runs = state.sessionId === sessionId ? state.runs : []
-  const changes = state.sessionId === sessionId ? state.changes : []
-  useEffect(() => subscribe(() => setRefresh(value => value + 1)), [])
-  useEffect(() => {
-    if (!sessionId || !workflowTarget({ ...roster, readOnly: false }, sessionId).allowed) return undefined
-    const controller = new AbortController()
-    let timer
-    const poll = async () => {
-      try {
-        const value = await call('workflow-runs', { sessionId }, controller.signal)
-        if (controller.signal.aborted) return
-        const next = { sessionId, runs: value.runs ?? [], changes: value.changes ?? [] }
-        setState(next)
-        setError('')
-        if (busy || next.runs.some(run => ['running', 'waiting'].includes(run.status))) timer = setTimeout(poll, 1800)
-      } catch (failure) {
-        if (!controller.signal.aborted && failure?.name !== 'AbortError') setError(hostText(failure.message))
-      }
-    }
-    void poll()
-    return () => { clearTimeout(timer); controller.abort() }
-  }, [sessionId, turn, busy, refresh, roster.ready, roster.prefs?.workflows])
-  if (!workflowTarget({ ...roster, readOnly: false }, sessionId).allowed || (!runs.length && !changes.length)) return null
-  const update = next => setState(previous => previous.sessionId !== sessionId ? previous : { ...previous, runs: previous.runs.map(run => run.id === next.id ? next : run) })
-  return h('section', { className: 'bt-workflow-activity', 'aria-label': text('Workflow activity') },
-    changes.slice(0, 3).map(change => h('details', { key: `edit:${change.id}:${change.revision ?? change.at}`, className: 'bt-set-card bt-workflow-chat-card', 'data-workflow-chat-card': 'edit' },
+  const allowed = workflowTarget({ ...roster, readOnly: false }, sessionId).allowed
+  const scope = useWorkflowActivityScope(roster, sessionId, actions, allowed)
+  const state = useWorkflowActivityState(sessionId, allowed, scope, evidence)
+  const { runs, changes } = workflowActivityRows(state, { turn, dock, openTurn })
+  const error = dock ? state.error : ''
+  if (!allowed || (!runs.length && !changes.length && !error)) return null
+  return h('section', { className: 'bt-workflow-activity', 'aria-label': text('Workflow activity'), 'data-workflow-placement': dock ? 'dock' : 'turn', ...(dock ? {} : { 'data-workflow-turn': turn }) },
+    changes.map(change => h('details', { key: `edit:${change.id}:${change.revision ?? change.at}`, className: 'bt-set-card bt-workflow-chat-card', 'data-workflow-chat-card': 'edit' },
       h('summary', null, text('Workflow updated'), ' · ', change.title),
-      h(WorkflowUndo, { sessionId, undo: change.undo, readOnly: !target.allowed, onUndone: () => setRefresh(value => value + 1) }))),
-    runs.slice(0, 3).map(run => h('details', { key: run.id, className: 'bt-set-card bt-workflow-chat-card', 'data-workflow-chat-card': 'run' },
+      h(WorkflowUndo, { sessionId, undo: change.undo, readOnly: !target.allowed }))),
+    runs.map(run => h('details', { key: run.id, className: 'bt-set-card bt-workflow-chat-card', 'data-workflow-chat-card': 'run', 'data-workflow-run-id': run.id },
       h('summary', null, run.title, ' · ', text(RUN_STATUS[run.status] ?? run.status)),
-      h(WorkflowRun, { run, turn, readOnly: !target.allowed, onChange: update, onWorkflowChanged: () => setRefresh(value => value + 1) }))),
-    error ? h('p', { className: 'bt-error', role: 'alert' }, error) : null)
+      h(WorkflowRun, { run, turn, managed: true, readOnly: !target.allowed, onChange: state.update }))),
+    error ? h('div', null, h('p', { className: 'bt-error', role: 'alert' }, error), h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: state.refresh }, text('Retry'))) : null)
 }

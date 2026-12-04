@@ -391,6 +391,39 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.deepEqual(adopted, [{ agentId: 'a1', sessionId: 's-archived-1' }])
 })
 
+test('engine-classic-sessions exposes the actual session cwd without inventing a workspace cwd', async () => {
+  const { rt } = makeHarness({
+    agents: { a1: { id: 'a1', sessions: ['s-project', 's-unknown'] } },
+    workspaceRegistry: {
+      list: () => [{
+        id: 'ws-project',
+        title: 'Project',
+        cwd: '/registered-workspace',
+        sessionIds: ['s-project', 's-unknown'],
+      }],
+    },
+    sessionController: {
+      list: async () => ({ items: [
+        { sessionId: 's-project', cwd: '/actual-session-directory', blank: true },
+        { sessionId: 's-unknown', cwd: null, blank: true },
+      ] }),
+    },
+  })
+
+  const result = await rt.channelCall('engine-classic-sessions', {})
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.value.sessions, [
+    {
+      id: 's-project', title: '', updatedAt: 0, running: false, blank: true,
+      cwd: '/actual-session-directory', workspaceId: 'ws-project', workspaceName: 'Project',
+    },
+    {
+      id: 's-unknown', title: '', updatedAt: 0, running: false, blank: true,
+      workspaceId: 'ws-project', workspaceName: 'Project',
+    },
+  ])
+})
+
 test('classic workspace registration accepts only existing directories outside Harness data', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'momo-classic-workspace-'))
   t.after(() => rm(root, { recursive: true, force: true }))

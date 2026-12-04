@@ -61,6 +61,7 @@ import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
 import { PROVIDERS_CSS } from './providers-page.js'
 import { LearningDock, LearningTurnTail, PendingLearning, LEARNING_CSS } from './learning-card.js'
 import { WorkflowTurnTail, WorkflowActivityDock } from './workflows/index.js'
+import { sessionWorkflowScope, watchWorkflowScope } from './workflows/scope.js'
 import { WORKFLOW_CSS } from './workflows/styles.js'
 import { MODEL_CSS, ModelChoiceDock, DeepSeekSignIn } from './model-menu.js'
 import { AGENT_PRESET_CSS } from './agent-preset-menu.js'
@@ -881,7 +882,7 @@ export function apply(ctx) {
     if (binding === undefined) throw new Error(`ds-bot: unknown session "${sessionId}"`)
     const chat = ctx.uiConversation.binding(binding).target('chat')
     return { ...face(), keyedHooks: {
-      turnTools: turn => chat.getSnapshot()?.nodes.turnDataSource(Number(turn), 'tool-call'),
+      turnTools: turn => Number.isSafeInteger(Number(turn)) && Number(turn) > 0 ? chat.getSnapshot()?.nodes.turnDataSource(Number(turn), 'tool-call') : undefined,
     } }
   }
 
@@ -910,6 +911,8 @@ export function apply(ctx) {
       return () => {}
     }
   }
+  actions.workflowScope = sessionId => sessionWorkflowScope(ctx.sessions.list.getSnapshot(), sessionId, workspaceOf(sessionId))
+  actions.watchWorkflowScope = (sessionId, listener) => watchWorkflowScope(actions.workflowScope, [ctx.sessions.list, readServiceMember(ctx, 'workspaces', 'list')], sessionId, listener)
   // Enter on an empty composer while the Bot works sends the user's queued
   // messages into the running turn (the "+" owns the key; #839).
   actions.steerQueued = async (sessionId) => {
@@ -1264,7 +1267,7 @@ export function apply(ctx) {
   shadow('conversation.input.dock', { id: 'momo-agent-work', order: -87, inject: face }, AgentWorkDock)
   shadow('shell.overlay', { id: 'momo-agent-work-notifications', order: 49, inject: face }, AgentWorkNotifications)
   shadow('conversation.chat.turnTail', { id: 'momo-workflow', order: 900, inject: workflowFace }, WorkflowTurnTail)
-  shadow('conversation.input.dock', { id: 'momo-workflow-activity', order: 900, inject: face }, WorkflowActivityDock)
+  shadow('conversation.input.dock', { id: 'momo-workflow-activity', order: 900, inject: workflowFace }, WorkflowActivityDock)
   shadow('conversation.input.dock', { id: 'momo-capability-install', order: -82, inject: face }, CapabilitySessionInstallDock)
   shadow('sidebar.footer.action', { id: 'bot-return', order: -300, inject: face }, BotReturn)
 

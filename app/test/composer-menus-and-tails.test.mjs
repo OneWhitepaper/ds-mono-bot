@@ -82,9 +82,10 @@ const { outputFiles } = await build({
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'chunk2-stub' }
       })
-      bundler.onResolve({ filter: /^\.\/(cells|widget-cell|model-menu|api)\.js$/ }, (args) => {
-        if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
-        return { path: args.path.slice(2), namespace: 'chunk2-stub' }
+      bundler.onResolve({ filter: /^(\.\/|\.\.\/)(cells|widget-cell|model-menu|api)\.js$/ }, (args) => {
+        const directory = args.resolveDir.replace(/\\/g, '/')
+        if (!directory.endsWith('/ds-bot/src/client') && !(directory.endsWith('/ds-bot/src/client/workflows') && args.path === '../api.js')) return null
+        return { path: args.path.split('/').pop(), namespace: 'chunk2-stub' }
       })
       bundler.onLoad({ filter: /.*/, namespace: 'chunk2-stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
     },
@@ -1564,4 +1565,67 @@ test('plugin update requires review and a server-issued build approval before re
     assert.equal(requests.filter(([endpoint]) => endpoint === 'engine-plugins-update').length, 2)
     assert.deepEqual(plain(requests.at(-1)[1]), { name: 'one', version: '2.0.0', buildApproval: 'receipt' })
   } finally { inst.unmount(); sandbox.__testCall = savedCall }
+})
+
+
+test('production desktop Bot and Agent composers expose idle paused workflow tasks', async () => {
+  const savedCall = sandbox.__testCall
+  try {
+    for (const kind of ['bot', 'agent']) {
+      const sessionId = `workflow-dock-${kind}`
+      const bot = { id: 'writer', name: 'Writer', sessionId }
+      const roster = { ready: true, speech: false, bots: kind === 'bot' ? [bot] : [], byId: kind === 'bot' ? { [sessionId]: bot } : {}, rooms: [], roomsById: {}, prefs: {}, agentOf: kind === 'agent' ? { [sessionId]: 'owner' } : {}, agentsById: { owner: { name: 'MoMo agent' } } }
+      const calls = []
+      const team = {
+        actions: { speech: () => undefined, noteSent() {}, noteLive() {}, clearQuote() {}, canReferenceChat: () => false, turnFacts: () => ({ turns: new Map([[1, { turn: 1, status: 'closed' }]]), openTurn: undefined }), watchTurns: () => () => {} },
+        hooks: { useRoster: select => select(roster), useUi: select => select({}), useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()) },
+        chat: { on: () => () => {} },
+      }
+      sandbox.__testCall = async (endpoint, payload) => {
+        calls.push([endpoint, payload])
+        return endpoint === 'workflow-runs' ? { runs: [{ id: 'paused-run', title: 'Review before continuing', sessionId, anchorTurn: 1, turn: 1, status: 'needs_verification', steps: [] }], changes: [] } : {}
+      }
+      const chat = mount(Chat, { sessionId, team })
+      try {
+        chat.render(); await tick()
+        const tree = chat.render()
+        assert.match(textOf(tree), /Review before continuing/, kind)
+        assert.equal(calls.filter(([endpoint]) => endpoint === 'workflow-runs').length, 1, kind)
+      } finally { chat.unmount() }
+    }
+  } finally { sandbox.__testCall = savedCall }
+})
+
+test('desktop workflow evidence tracks native and PTC writes without refreshing on discovery or greetings', () => {
+  const start = { seq: 1, type: 'turn/start', data: { turn: 1 } }
+  const native = { seq: 2, type: 'tool/call', data: { callId: 'native', name: 'run_workflow' } }
+  const result = { seq: 3, type: 'tool/result', data: { message: { toolCallId: 'native', content: [] } } }
+  const events = [start, native]
+  const initial = extractTurnFacts(events).workflowActivity
+  assert.deepEqual(plain(initial), { turn: 1, key: '2:tool/call:native' })
+  events.push(result)
+  const completed = extractTurnFacts(events).workflowActivity
+  assert.deepEqual(plain(completed), { turn: 1, key: '3:tool/result:native' })
+  events.push({ seq: 4, type: 'turn/end', data: { turn: 1 } }, { seq: 5, type: 'turn/start', data: { turn: 2 } }, { seq: 6, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Hello!' }] } } })
+  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), plain(completed))
+  events.push({ seq: 7, type: 'tool/call', data: { callId: 'search', name: 'tool_search' } }, { seq: 8, type: 'tool/call', data: { callId: 'read', name: 'read_workflow' } })
+  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), plain(completed))
+  events.push({ seq: 9, type: 'tool/ptc-dispatch-start', data: { subCallId: 'nested', name: 'workflow_edit' } })
+  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), { turn: 2, key: '9:tool/ptc-dispatch-start:nested' })
+  events.push({ seq: 10, type: 'tool/ptc-dispatch', data: { subCallId: 'nested', name: 'workflow_edit' } })
+  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), { turn: 2, key: '10:tool/ptc-dispatch:nested' })
+  events.push({ seq: 11, type: 'turn/start', data: { turn: 3 } }, { seq: 12, type: 'tool/ptc-dispatch-start', data: { subCallId: 'hidden', name: 'run_workflow' } })
+  const options = { roster: { exchangeTurns: { 'chat': [3] } }, sessionId: 'chat' }
+  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 2, key: '10:tool/ptc-dispatch:nested' })
+  events.push({ seq: 13, type: 'tool/ptc-dispatch', data: { subCallId: 'hidden', name: 'run_workflow' } })
+  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 2, key: '10:tool/ptc-dispatch:nested' })
+  events.push({ seq: 14, type: 'turn/start', data: { turn: 4 } }, { seq: 15, type: 'tool/ptc-dispatch', data: { subCallId: 'nested', name: 'workflow_edit' } })
+  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 2, key: '15:tool/ptc-dispatch:nested' }, 'late results retain the original tool turn')
+  events.push({ seq: 16, type: 'tool/ptc-dispatch-start', data: { subCallId: 'nested', name: 'workflow_edit' } })
+  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 4, key: '16:tool/ptc-dispatch-start:nested' }, 'a new invocation may reuse an earlier call id')
+  events.push({ seq: 17, type: 'tool/ptc-dispatch-start', data: { subCallId: 'nested', name: 'read_workflow' } }, { seq: 18, type: 'tool/ptc-dispatch', data: { subCallId: 'nested', name: 'read_workflow' } })
+  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 4, key: '16:tool/ptc-dispatch-start:nested' }, 'a reused discovery id cannot refresh workflow activity')
+  events.push({ seq: 19, type: 'tool/call', data: { callId: 'native', name: 'run_workflow', turn: 4 } })
+  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 4, key: '19:tool/call:native' })
+  assert.equal(extractTurnFacts([{ seq: 1, type: 'tool/call', data: { callId: 'unknown', name: 'run_workflow' } }]).workflowActivity, undefined)
 })

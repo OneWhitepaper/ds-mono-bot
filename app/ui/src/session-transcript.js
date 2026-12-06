@@ -13,6 +13,11 @@ import { isWorkflowMutationTool } from '../../../ds-bot/src/client/workflows/act
 const ACTIVITY_PREFIX = '▸ '
 const HIDDEN_BOT_ROLES = new Set(['kickoff', 'room', 'goal', 'task-handoff', 'handback', 'secret'])
 const INTERRUPTED_ERROR = Object.freeze({ name: 'Interrupted', code: 'interrupted' })
+const REPLY_CONTINUATIONS = new Set([
+  'turn/start', 'step/start', 'assistant/attempt', 'llm/retry', 'llm/retry-started',
+  'tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch',
+])
+const REPLY_ENDS = new Set(['completed', 'done', 'max-tokens'])
 
 // Strips a leading `<signature>...</signature>` reasoning prefix meant for the model,
 // matching ds-bot/src/client/turn-reasoning.js.
@@ -389,6 +394,7 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
   const turnStarts = new Map()
   const turnToolCalls = new Map()
   const turnReasoningTotals = new Map()
+  const closingReplies = agentCommands ? new Map() : undefined
   const startsAtZero = events[0]?.seq === 0
   let minSeenTurn
   let currentTurn
@@ -485,6 +491,8 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
     && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
 
   for (const item of items) {
+    // A committed assistant message can still be followed by work in the same turn.
+    if (closingReplies?.size && REPLY_CONTINUATIONS.has(item.type)) closingReplies.delete(item.data?.turn ?? currentTurn)
     if (agentCommands && item.type === 'command/run') {
       const { commandId, name } = item.data ?? {}
       if ((name === 'goal' || name === 'plan') && typeof commandId === 'string') commandsById.set(commandId, name)
@@ -540,6 +548,9 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
 
     if (item.type === 'turn/end') {
       const turn = item.data?.turn ?? currentTurn
+      const reply = closingReplies?.get(turn)
+      if (reply && REPLY_ENDS.has(item.data?.reason?.kind)) reply.isClosingReply = true
+      closingReplies?.delete(turn)
       settleOpenCalls({ turn, step: undefined, time: item.time, dropPreparing: true })
       const failure = turnEndFailure(item.data?.reason)
       if (!hidden(turn) && failure !== undefined) {
@@ -625,7 +636,10 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
 
     if (item.type === 'user/message') {
       const row = classifyUserMessage(item, { turn: item.data?.turn ?? currentTurn, roster, sessionId, agentCommands })
-      if (row !== null) rows.push(row)
+      if (row !== null) {
+        if (row.kind === 'user' || row.kind === 'answer') closingReplies?.delete(row.turn)
+        rows.push(row)
+      }
       continue
     }
 
@@ -634,6 +648,7 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
       const step = item.data?.step ?? currentStep
       if (Number.isInteger(turn) && (minSeenTurn === undefined || turn < minSeenTurn)) minSeenTurn = turn
       if (hidden(turn)) continue
+      closingReplies?.delete(turn)
       const content = Array.isArray(item.data?.message?.content) ? item.data.message.content : []
       const { reasoning, activity } = splitReasoning(content)
       const stepReasoningMs = streamReasoningMs(item.data?.stream)
@@ -674,6 +689,8 @@ function buildCommittedRows(events, roster, sessionId, agentCommands) {
           bucket.rows.push(row)
         }
         rows.push(row)
+        if (closingReplies && Number.isSafeInteger(turn) && turn >= 0 && (texts.length > 0 || images.length > 0)
+          && item.data?.interrupted !== true && !content.some(block => block?.type === 'tool-call')) closingReplies.set(turn, row)
       }
       // Keep tool-call blocks committed on assistant/message in `preparing` until `tool/call`
       // arrives so cards never unmount and flicker between assistant/message and tool/call.

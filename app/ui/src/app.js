@@ -1,7 +1,6 @@
 import { Component, createElement as h, Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/client/characters.js'
-import { ActivityIndicator } from '../../../ds-bot/src/client/activity-row.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { HeaderPill } from '../../../ds-bot/src/client/header.js'
@@ -10,12 +9,11 @@ import { DiffIcon, SearchIcon, SidebarIcon, SideIcon } from '../../../ds-bot/src
 import { inkText, paintCss } from '../../../ds-bot/src/client/inks.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { lookOf } from '../../../ds-bot/src/client/mark.js'
-import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
 import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
 import { ESCAPE_PRIORITY, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
-import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
+import { AccountLauncher, BotReturn, TeamSidebar } from '../../../ds-bot/src/client/sidebar.js'
 import { installStyles } from '../../../ds-bot/src/client/styles.js'
 import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
 import { allThemes, effectsOf, flatWidthOf, layoutOf, themeCss, themesOf, widthOf } from '../../../ds-bot/src/client/themes.js'
@@ -417,12 +415,16 @@ export function App() {
     newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.newAgentSession?.(...args) },
     openInbox: (...args) => { closeDrawer(); return actions.openInbox?.(...args) },
     openSettings: (...args) => { closeDrawer(); return actions.openSettings(...args) },
+    openMoMoAccount: () => { closeDrawer(); return actions.openMoMoAccount() },
     selectPanel: (...args) => { closeDrawer(); return actions.selectPanel(...args) },
     openNewChat: (...args) => { closeDrawer(); return actions.openNewChat(...args) },
     openPalette: (...args) => { closeDrawer(); return actions.openPalette(...args) },
   }), [actions, isNarrow, openDrawer, closeDrawer, closeSidebarPanel])
   const classicSidebarActions = useMemo(() => ({
     ...actions,
+    openSettings: teamSidebarActions.openSettings,
+    openMoMoAccount: teamSidebarActions.openMoMoAccount,
+    selectPanel: teamSidebarActions.selectPanel,
     toggleSidebar: () => {
       if (isNarrow) closeDrawer({ restoreFocus: true })
       else actions.toggleLeftHidden()
@@ -443,7 +445,7 @@ export function App() {
       if (id === 'plugins') return actions.openSettings('plugins', subTarget ? `dsh:${subTarget}` : undefined)
       setAgentPage(previous => ({ id, subTarget, navigationKey: (previous?.navigationKey ?? 0) + 1 }))
     },
-  }), [actions, isNarrow, closeDrawer, closeSidebarPanel])
+  }), [actions, isNarrow, closeDrawer, closeSidebarPanel, teamSidebarActions])
   const useTeamUi = useMemo(
     () => makeTeamUiHook(hooks.useUi, isNarrow, drawerOpen),
     [hooks.useUi, isNarrow, drawerOpen],
@@ -910,13 +912,7 @@ export function App() {
           h('div', { className: 'dsb-side-list' },
             h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, page, pluginRows: renderPluginRows(true) })),
           h('div', { className: 'dsb-side-foot' },
-            h('button', {
-              type: 'button',
-              className: 'dsb-settings',
-              'aria-label': t('Settings'),
-              title: t('Settings'),
-              onClick: () => { closeDrawer(); actions.openSettings() },
-            }, h(YouAvatar)),
+            h(AccountLauncher, { seat: false, settingsOpen, actions: classicSidebarActions }),
             h(BotReturn, { ...views, wide: true }),
             h(SidebarFooterActions, { wide: true, className: 'dsb-sidebar-footer-actions' }))))
     : h(TeamSidebar, {
@@ -953,7 +949,7 @@ export function App() {
           }) : null))) : shown ? h(Fragment, { key: chatKey },
       h('div', { className: shownAgent ? 'dsb-head dsb-head-classic' : 'dsb-head' },
         shownAgent
-          ? h(Fragment, null, h(ClassicHeader, {
+          ? h(ClassicHeader, {
             sessionId: shown,
             agent: shownAgent,
             useSessions: hooks.useSessions,
@@ -967,14 +963,7 @@ export function App() {
                 'aria-label': t('Change requests and worktrees'), title: t('Change requests and worktrees'),
                 onClick: () => actions.setRightPanelTab('forge'),
               }, h(DiffIcon))),
-          }), h(ActivityIndicator, {
-            ...views,
-            key: `activity:${shown}`,
-            sessionId: shown,
-            agent: true,
-            away: readOnly || Boolean(viewingSubagent),
-            useSession: team.sessionHook(shown),
-          }))
+          })
           : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), PendingLearning, dockOwnsForegroundApprovals: !viewingSubagent })),
       h(Chat, { key: chatKey, sessionId: shown, team, classic: Boolean(shownAgent), onViewingSubagentChange: setViewingSubagent }))
       : (inClassicMode
@@ -982,7 +971,6 @@ export function App() {
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
     h(Overlays, { ...views, renderInbox: renderInboxPanel, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
-    h(DeepSeekSignIn, views),
     h(ShortcutsDialog, {
       open: shortcutsOpen,
       enterToSend: sendsOnEnter(prefs),

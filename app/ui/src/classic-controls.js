@@ -293,13 +293,14 @@ export function ClassicModelControl({ sessionId, controls, roster, actions, disa
     effort: modelEffort,
   }), [sessionId, modelRef, modelEffort])
 
-  // A session can discover thinking levels before the catalog refreshes its empty entry.
+  // A session can discover custom thinking levels early. Cloud capabilities are
+  // authoritative, so a session snapshot must not restore revoked levels.
   const effectiveRoster = useMemo(() => {
     const reasoning = controls?.model?.reasoning
     if (!reasoning || !modelRef || !Array.isArray(roster?.models)) return roster
     let changed = false
     const models = roster.models.map((entry) => {
-      if (entry?.ref !== modelRef || (entry.reasoning?.efforts?.length ?? 0) > 0) return entry
+      if (entry?.ref !== modelRef || entry.source === 'momo-cloud' || (entry.reasoning?.efforts?.length ?? 0) > 0) return entry
       changed = true
       return { ...entry, reasoning }
     })

@@ -1,4 +1,5 @@
 import { MOMO_COPY } from './locales/momo-copy.js'
+import { ACCOUNT_COPY } from './locales/account-copy.js'
 import { AGENT_WORK_COPY } from './locales/agent-work.js'
 // Interface copy follows the active locale. Keys are the English text so English needs no
 // dictionary; `zh`, `zh-TW`, `ja`, `ko`, `es`, `fr` and `de` load dynamically on demand.
@@ -162,7 +163,7 @@ export function isLocaleLoaded(tag) {
 export function registerLocalePack(langId, pack) {
   if (!SUPPORTED_LOCALES.has(langId) || !pack?.dict) return
   loadedPacks.set(langId, pack)
-  DICTIONARY[langId] = { ...pack.dict, ...MOMO_COPY[langId], ...AGENT_WORK_COPY[langId] }
+  DICTIONARY[langId] = { ...pack.dict, ...MOMO_COPY[langId], ...AGENT_WORK_COPY[langId], ...ACCOUNT_COPY[langId] }
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
   if (pack.dsh) DSH_LOCALE_PACKS[langId] = pack.dsh
   if (pack.convertDict || pack.toTraditional) {
@@ -363,8 +364,7 @@ export function hostText(message) {
   if (typeof message === 'string') message = message.replaceAll('DS Bot', 'MoMo bot')
   const lang = resolveLangKey(language())
   if (lang === 'en') return message
-  const pack = loadedPacks.get(lang)
-  if (pack?.dict && Object.hasOwn(pack.dict, message)) return t(message)
+  if (DICTIONARY[lang] && Object.hasOwn(DICTIONARY[lang], message)) return t(message)
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
     if (pattern.test(message)) return message.replace(pattern, template)
   }

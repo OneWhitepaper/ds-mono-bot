@@ -167,8 +167,12 @@ export function install(rt) {
       ;(bot.conversations ??= []).push(entry)
       rt.indexSessions()
       await rt.applyPermission(bot, sessionId)
-      const route = splitRef(bot.model ?? bot.appliedModel)
-      if (route) await rt.selectSessionModel(sessionId, { ...route, ...(bot.effort ? { reasoningEffort: bot.effort } : {}) })
+      const ref = bot.model ?? bot.appliedModel
+      const route = splitRef(ref)
+      if (route) {
+        const effort = rt.isMoMoProvider?.(route.provider) ? await rt.desiredEffort(bot, ref) : bot.effort
+        await rt.selectSessionModel(sessionId, { ...route, ...(effort ? { reasoningEffort: effort } : {}) })
+      }
       await rt.ensureCapabilities(sessionId)
       const agent = await rt.resolveAgent(sessionId)
       if (explicitTitle) await ctx.sessionTitle.rename(agent.session, title)

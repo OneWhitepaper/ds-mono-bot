@@ -32,6 +32,16 @@ Android document previews use these MIT-licensed dependencies:
 DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness)
 MIT License, Copyright (c) 2026 DeepSeek
 
+  - app/ui/src/agent-turn-presentation.js, agent-turn-view.js and the compact
+    context-row.js presentation adapt the reply/process ordering, disclosure and
+    running-clock behavior from packages/client/ui-chat/src/client/ in tag
+    dsh-v0.2.3-alpha.3: conversation-nodes/{process-groups,chat-snapshot-builder}.ts,
+    contract/{turn-process,chat-visibility}.ts, chat/TurnProcessNodeView.tsx,
+    RunningStatus.tsx, ContextInjectionRow.tsx and SystemPromptRow.tsx, plus
+    packages/client/ui-conversation/src/client/contract/system-prompt.ts.
+    MoMo retains its own artwork
+    and theme; the implementation uses public session events without patching DSH.
+
   - app/ui/src/cjk-friendly-strong.js adapts
     packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts for standalone
     use. TypeScript-only annotations were removed. It uses the MIT terms below.

@@ -38,9 +38,6 @@ import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { openFeed } from './api.js'
-import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
-
-export { publishDesktopAccountState, subscribeDesktopAccountState }
 import { pruneFailedSends } from './failed-send-bar.js'
 import { slots } from './slots.js'
 
@@ -328,12 +325,6 @@ export function createTeam() {
     }).panel === 'folded'
   }
 
-  const accountBridge = createDesktopAccountBridge({
-    call,
-    after,
-    work,
-    refreshModels: () => pull().catch(() => {}),
-  })
   const nav = createNavigationActions({
     call,
     after,
@@ -997,9 +988,14 @@ export function createTeam() {
     },
     holdSettingsLook: () => () => {},
     watchAgentTerminals: sessionId => watchAgentTerminals(slots, sessionId, error => actions.reportError?.(error, 'right-sidebar')),
-    signInEntry: () => accountBridge.signInEntry(),
-    canSignIn: () => accountBridge.canSignIn(),
-    accountT: () => accountBridge.accountT(),
+    openMoMoAccount: target => actions.openSettings('momo-account', target === 'momo-cloud-models' ? target : null),
+    getMoMoAccountStatus: async () => roster.getSnapshot().readOnly ? null : (await call('momo-account-connection'))?.state,
+    refreshMoMoModelSetup: async () => {
+      const endpoint = roster.getSnapshot().momoAccountConnection?.state === 'connected' ? 'momo-account-refresh' : 'momo-account-status'
+      try { await call(endpoint) }
+      finally { await pull().catch(() => {}) }
+    },
+    signIn: () => actions.openMoMoAccount(),
     toggleSidebar: () => actions.toggleLeftHidden(),
     setSidebarWide: next => actions.setSidebarPref(next ? 'open' : 'hidden'),
     openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),
@@ -1258,8 +1254,6 @@ export function createTeam() {
     }
     read()
     const stopUpdates = updateCtrl.start()
-    const stopAccountExternal = accountBridge.subscribeExternal()
-    void accountBridge.refresh()
     const stopBotCompletions = watchBotCompletions({
       roster,
       sessions,
@@ -1297,7 +1291,6 @@ export function createTeam() {
       stopped = true
       stopUpdates()
       restartFeed = () => {}
-      stopAccountExternal()
       stopBotCompletions()
       stopInboxReads()
       resetPull()

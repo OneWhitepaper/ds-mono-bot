@@ -29,10 +29,9 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [library, setLibrary] = useState(false)
   const [name, setName] = useState(start?.name ?? '')
   const [mode, setMode] = useState('model')
-  const [model, setModel] = useState(() => startModel(roster))
+  const [modelPick, setModelPick] = useState(undefined)
   const [agentModel, setAgentModel] = useState('')
   const [ownLook, setOwnLook] = useState(false)
-  const [effort, setEffort] = useState(undefined)
   const [agentEffort, setAgentEffort] = useState(undefined)
   const [agentPreset, setAgentPreset] = useState(null)
   const { presets, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
@@ -44,8 +43,9 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const localAgents = useLocalAgents(mode === 'local')
   const [reading, readModels, probedModels, modelError] = useAgentModels(actions, mode === 'local' ? routeOf(agentModel) : '')
   const local = mode === 'local'
+  const model = modelPick?.ref ?? startModel(roster)
   const chosen = local ? agentModel : model
-  const chosenEffort = local ? agentEffort : effort
+  const chosenEffort = local ? agentEffort : modelPick?.effort
   useEscape(onBack)
   const fallbackName = freshBotName(roster, t('New Bot'))
   const finalName = name.trim() || fallbackName
@@ -57,7 +57,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setError('')
     setBusy(true)
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, agentPreset: local ? undefined : agentPreset, ownLook, sectionId: start?.sectionId }))
+      const pickModel = !local && !chosen && (roster.models ?? []).some(entry => entry.pickerHidden)
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, agentPreset: local ? undefined : agentPreset, ownLook, sectionId: start?.sectionId, pickModel }))
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -115,7 +116,15 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
     !local || chosen !== '' ? h('div', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
-      h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, localModels: probedModels, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
+      h(ModelMenu, {
+        bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort },
+        roster, actions, wide: true, localModels: probedModels, portalRef,
+        onPick: (ref) => {
+          if (!local) { setModelPick({ ref, effort: ref === model ? modelPick?.effort : undefined }); return }
+          if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) }
+        },
+        onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setModelPick({ ref: model, effort: picked ?? null })),
+      }),
       local && modelError ? h('span', { className: 'bt-note bt-danger', role: 'status' }, t('Could not refresh models. Open the model list again to retry.')) : null,
       h('span', { className: 'bt-note' }, chosen
         ? t('The Bot runs on this model. You can change it later in its details.')

@@ -3,6 +3,7 @@ import { BotAvatar, RoomAvatar } from './mark.js'
 import { LayersIcon, SearchIcon, SwitchIcon } from './icons.js'
 import { IconSettingsOutlineMedium } from './dsh-primitives.js'
 import { modelLine, modelName } from './bot-models-page.js'
+import { filterModelGroups } from './model-menu.js'
 import { isLocalRoute } from './agent-routes.js'
 import { isImeComposing } from './enter-key.js'
 import { ESCAPE_PRIORITY, topEscapePriority, useEscape } from './overlay-hooks.js'
@@ -12,6 +13,7 @@ import { workflowText } from './workflows/copy.js'
 // Every page, part, and key control, with English and Chinese keywords.
 export const SEARCH_ENTRIES = [
   { id: 'overview', label: 'Overview', group: 'Overview', page: 'overview', icon: 'overview', keywords: 'home status summary 概览 首页 状态' },
+  { id: 'momo-account', label: 'MoMo account', group: 'MoMo account', page: 'momo-account', icon: 'momo-account', keywords: 'account profile login sign in sign out register sync wallet billing balance top up 账户 账号 登录 退出 注册 个人资料 钱包 余额 账单 充值' },
   { id: 'account', label: 'Account', group: 'Account', page: 'account', icon: 'account', keywords: 'account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值' },
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', keywords: 'basics language workspace 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', page: 'general', icon: 'general', keywords: 'new bots model 默认模型' },
@@ -163,16 +165,16 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
     haystack: `${room.name} ${t('Group chats')}`.toLowerCase(),
   })).filter(entry => matches(entry.haystack, tokens)).slice(0, PER_KIND)
   const usable = (roster.models ?? []).filter(entry => !entry.needsKey && !isLocalRoute(entry.ref))
-  const models = usable
-    .filter(entry => matches(`${entry.name ?? ''} ${entry.ref} ${entry.providerName ?? ''}`.toLowerCase(), tokens))
+  const models = filterModelGroups(usable, query, { defaultModel: roster.defaultModel })
+    .flatMap(([label, entries]) => entries.map(entry => ({ label, entry })))
     .slice(0, 3)
-    .flatMap((entry) => {
+    .flatMap(({ label, entry }) => {
       const name = modelName(entry, usable)
       // The switch is offered only when some Bot would move: not one on a local agent, not
       // one already on the model.
       const movers = (roster.bots ?? []).filter(bot => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref)
       return [
-        { id: `model:${entry.ref}`, kind: 'model', title: entry.name ?? entry.ref, meta: entry.providerName ?? entry.ref.split('/')[0], page: 'models', icon: 'models' },
+        { id: `model:${entry.ref}`, kind: 'model', title: entry.name ?? entry.ref, meta: label, page: 'models', icon: 'models' },
         movers.length > 0 ? { id: `switch:${entry.ref}`, kind: 'action', title: t('Switch Bots to {model}…', { model: name }), meta: t('Bot models'), page: 'bot-models', target: entry.ref } : null,
       ].filter(Boolean)
     })

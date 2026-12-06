@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
@@ -96,6 +96,7 @@ const entryCode = `
   export { buildSessionRows, makeToolArgs, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
   export { SessionTranscript, advanceReplyWatermark, useSessionFollow } from './ui/src/session-chat.js'
+  export { buildSessionTrace } from './ui/src/session-trace-model.js'
   export { Chat } from './ui/src/chat.js'
   export { ClassicSidebar, ClassicHeader } from './ui/src/classic-sidebar.js'
   export { createTeam } from './ui/src/team.js'
@@ -231,6 +232,8 @@ function createFetchControl() {
 
 const fetchCtrl = createFetchControl()
 const recordedTimers = []
+const activeIntervals = new Set()
+after(() => { for (const timer of activeIntervals) clearInterval(timer) })
 const portalTargets = []
 const module = { exports: {} }
 const sandbox = {
@@ -248,6 +251,12 @@ const sandbox = {
   navigator: { language: 'en' },
   setTimeout: (fn, ms, ...args) => { recordedTimers.push(ms); return setTimeout(fn, ms, ...args) },
   clearTimeout,
+  setInterval: (fn, ms, ...args) => {
+    const timer = setInterval(fn, ms, ...args)
+    activeIntervals.add(timer)
+    return timer
+  },
+  clearInterval: timer => { activeIntervals.delete(timer); clearInterval(timer) },
   requestAnimationFrame: fn => setImmediate(() => fn(0)), cancelAnimationFrame: id => clearImmediate(id), performance: { now: () => 0 },
   fetch: (...args) => fetchCtrl.fetch(...args),
 }
@@ -255,9 +264,9 @@ runInNewContext(outputFiles[0].text, sandbox)
 const {
   applyFrame, addPage, emptyLog,
   openSessionFollow,
-  createSlotRegistry, TOOL_VIEW_SLOT,
+  createSlotRegistry, TOOL_VIEW_SLOT, CHAT_NODE_SLOT,
   buildSessionRows, makeToolArgs, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, useSessionFollow, Chat, ClassicSidebar, ClassicHeader, createTeam,
+  SessionTranscript, advanceReplyWatermark, useSessionFollow, buildSessionTrace, Chat, ClassicSidebar, ClassicHeader, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -1875,6 +1884,596 @@ test('retry and failure Inspect buttons point to their recorded turn and event',
   } finally { instance.unmount() }
 })
 
+const hasClass = (node, name) => String(node?.props?.className ?? '').split(/\s+/).includes(name)
+
+function agentReplyLog(events, sessionId = 'agent-native-reply') {
+  return applyFrame(emptyLog(), {
+    type: 'snapshot', header: { id: sessionId, cwd: '/repo' }, cursor: events.length, hasMore: false,
+    records: events.map((event, index) => ({
+      type: 'event', event: { seq: index + 1, time: 1_700_000_000_000 + index * 1000, ...event },
+    })),
+  }).log
+}
+
+const agentReplyRoster = { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: { thinking: true } }
+
+test('Agent folds completed context and tool process while retaining every assistant reply and turn-tail controls outside the disclosure', () => {
+  const log = agentReplyLog([
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect the folder and summarize.' }] } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'developer/message', data: { turn: 1, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Context body available for inspection.' }] } } },
+    { type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: 'Check the folder first.' }, { type: 'text', text: 'I will inspect the folder.' }] } } },
+    { type: 'tool/call', data: { turn: 1, step: 1, callId: 'read-folder', name: 'list_directory', arguments: '{"path":"."}' } },
+    { type: 'tool/result', data: { turn: 1, step: 1, callId: 'read-folder', message: { toolCallId: 'read-folder', content: [{ type: 'text', text: 'app/ ds-bot/' }], isError: false } } },
+    { type: 'assistant/message', data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'The repository contains app/ and ds-bot/.' }] } } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ])
+  const registry = createSlotRegistry()
+  const tailRows = []
+  registry.register({ name: CHAT_NODE_SLOT, key: 'turn-tail' }, ({ row }) => {
+    tailRows.push(row)
+    return react.createElement('button', { className: 'native-tail-control' }, 'Review task result')
+  })
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {}, registry,
+  })
+  try {
+    let tree = instance.render()
+    const processes = all(tree, n => hasClass(n, 'dsb-agent-process'))
+    assert.ok(processes.length > 0, 'recorded process gets an inspectable native disclosure')
+    const toggles = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))
+    assert.ok(toggles.length > 0)
+    assert.ok(toggles.every(n => n.props['aria-expanded'] === false), 'successful process is folded by default')
+    const replies = all(tree, n => hasClass(n, 'dsb-dsh-asst'))
+    assert.equal(replies.length, 2, 'every text-bearing assistant step remains visible once')
+    assert.match(textOf(replies[0]), /I will inspect the folder\./)
+    assert.match(textOf(replies[1]), /The repository contains app\/ and ds-bot\/\./)
+    for (const process of processes) {
+      assert.equal(all(process, n => hasClass(n, 'dsb-dsh-asst')).length, 0, 'reply bodies never disappear into the process disclosure')
+      assert.equal(all(process, n => hasClass(n, 'native-tail-control')).length, 0, 'task and learning actions stay at their original turn tail')
+    }
+    assert.equal(all(tree, n => hasClass(n, 'native-tail-control')).length, 1)
+    assert.equal(tailRows[0].turnInfo.end.data.reason.kind, 'completed')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 0)
+    toggles[0].props.onClick()
+    tree = instance.render()
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0].props['aria-expanded'], true, 'completed process can be inspected without hiding the reply')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 2)
+  } finally { instance.unmount() }
+})
+
+test('Agent shows reply actions only once the turn ends and only below the final answer', async () => {
+  const previousCall = sandbox.__testCall
+  sandbox.__testCall = async (endpoint, body) => endpoint === 'engine-feedback-list'
+    ? { available: true, items: [{ messageId: 'final-answer', rating: 'positive', version: 1 }] }
+    : previousCall(endpoint, body)
+  const message = (turn, step, id, text) => ({
+    type: 'assistant/message', data: { turn, step, message: { id, content: [{ type: 'text', text }] } },
+  })
+  const earlierReply = 'The previous answer.'
+  const progress = 'I will inspect the project.'
+  const moreProgress = 'I found the relevant files.'
+  const finalAnswer = 'The project has two applications.'
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    message(1, 1, 'earlier-answer', earlierReply),
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'user/message', data: { turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: 'What is in this project?' }] } },
+    message(2, 1, 'first-progress', progress),
+    { type: 'tool/call', data: { turn: 2, step: 1, callId: 'inspect', name: 'read_file', arguments: '{"path":"README.md"}' } },
+    { type: 'tool/result', data: { turn: 2, step: 1, callId: 'inspect', message: { toolCallId: 'inspect', content: [{ type: 'text', text: 'Read the project.' }], isError: false } } },
+    message(2, 2, 'second-progress', moreProgress),
+  ]
+  let log = agentReplyLog(events)
+  const props = {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: true,
+    roster: { ...agentReplyRoster, prefs: { deepseekServices: { tts: 'deepseek' } } },
+    actions: { synthesizeSpeech: () => assert.fail('showing reply actions should not start playback') },
+  }
+  const instance = mount(SessionTranscript, props)
+  const controls = (tree) => plain(all(tree, node => hasClass(node, 'dsb-dsh-asst')).map(reply => [
+    textOf(all(reply, node => hasClass(node, 'dsb-dsh-asst-body'))[0]),
+    all(all(reply, node => hasClass(node, 'dsb-dsh-asst-actions')), node => node.type === 'button')
+      .map(node => node.props['aria-label']),
+  ]))
+  const append = (event) => {
+    const result = applyFrame(log, { type: 'event', event: { seq: log.cursor + 1, time: 1_700_000_010_000, ...event } })
+    assert.equal(result.reopen, false)
+    log = result.log
+  }
+  const earlier = [earlierReply, ['Copy', 'Read aloud', 'Good response', 'Poor response']]
+  try {
+    instance.render()
+    await tick()
+    assert.deepEqual(controls(instance.render()), [earlier, [progress, []], [moreProgress, []]],
+      'durable progress steps stay readable without their own actions while the turn runs')
+
+    append(message(2, 3, 'final-answer', finalAnswer))
+    assert.deepEqual(controls(instance.render({ ...props, log })), [earlier, [progress, []], [moreProgress, []], [finalAnswer, []]],
+      'the final assistant message is durable before the turn itself ends')
+
+    append({ type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+    assert.deepEqual(controls(instance.render({ ...props, log })), [
+      earlier, [progress, []], [moreProgress, []], [finalAnswer, ['Copy', 'Read aloud', 'Remove positive feedback', 'Poor response']],
+    ], 'the durable end enables only the final answer controls, with feedback from its own message ID')
+  } finally {
+    instance.unmount()
+    sandbox.__testCall = previousCall
+  }
+})
+
+test('Agent leaves partial and progress replies without actions when a turn closes without an answer', async t => {
+  const completed = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+  const cases = [
+    ['stopped', [{ type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } } }]],
+    ['failed', [{ type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { message: 'Connection lost' } } } }]],
+    ['tool-only close', [
+      { type: 'tool/call', data: { turn: 1, step: 1, callId: 'read', name: 'read_file', arguments: '{"path":"README.md"}' } },
+      { type: 'tool/result', data: { turn: 1, step: 1, callId: 'read', message: { toolCallId: 'read', content: [{ type: 'text', text: 'Read the file.' }], isError: false } } },
+      completed,
+    ]],
+    ['after user steering', [
+      { type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Skip that.' }] } },
+      completed,
+    ]],
+  ]
+  for (const [name, tail] of cases) await t.test(name, () => {
+    const log = agentReplyLog([
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'assistant/message', data: { turn: 1, step: 1, ...(name === 'stopped' ? { interrupted: true } : {}), message: { content: [{ type: 'text', text: 'I am reading the file.' }] } } },
+      ...tail,
+    ])
+    const instance = mount(SessionTranscript, {
+      log, sessionId: 'agent-native-reply', classic: true, agentCommands: true,
+      roster: agentReplyRoster, actions: {},
+    })
+    try {
+      const tree = instance.render()
+      assert.match(textOf(tree), /I am reading the file\./)
+      assert.equal(all(tree, node => hasClass(node, 'dsb-dsh-asst-actions')).length, 0)
+    } finally { instance.unmount() }
+  })
+})
+
+test('Agent retains reply actions for a completed answer when a history page omits its turn start', () => {
+  const { log } = applyFrame(emptyLog(), {
+    type: 'snapshot', header: { id: 'agent-native-reply', cwd: '/repo' }, cursor: 43, hasMore: true,
+    records: [
+      { type: 'event', event: { type: 'assistant/message', seq: 42, data: { turn: 7, step: 2, message: { content: [{ type: 'text', text: 'The saved answer.' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 43, data: { turn: 7, reason: { kind: 'completed' } } } },
+    ],
+  })
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const tree = instance.render()
+    const reply = all(tree, node => hasClass(node, 'dsb-dsh-asst'))[0]
+    assert.match(textOf(reply), /The saved answer\./)
+    assert.equal(all(reply, node => node.props?.['aria-label'] === 'Copy').length, 1)
+  } finally { instance.unmount() }
+})
+
+test('Agent shows compact context and running feedback before a reply while Bot mode keeps its existing presentation', () => {
+  const log = agentReplyLog([
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please continue.' }] } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'developer/message', data: { turn: 1, message: { source: { kind: 'skill-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'Available skills for this turn.' }] } } },
+  ])
+  const props = { log, sessionId: 'agent-native-reply', roster: agentReplyRoster, actions: {} }
+  const agent = mount(SessionTranscript, { ...props, classic: true, agentCommands: true, running: true })
+  const bot = mount(SessionTranscript, { ...props, classic: false, agentCommands: false, running: true })
+  try {
+    const tree = agent.render()
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 1, 'the current turn visibly waits before its first output')
+    assert.equal(all(tree, n => n.props?.['data-context-compact'] !== undefined).length, 1, 'Agent context is a compact native-style row')
+    assert.match(textOf(tree), /skill-catalog/)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 0, 'status must not fabricate an assistant reply')
+    const botTree = bot.render()
+    assert.equal(all(botTree, n => hasClass(n, 'dsb-agent-running') || hasClass(n, 'dsb-agent-process')).length, 0, 'native Agent process UI does not affect Bot chat')
+    assert.doesNotMatch(textOf(botTree), /skill-catalog|Available skills for this turn/)
+    assert.equal(all(botTree, n => hasClass(n, 'bt-umsg')).length, 1)
+  } finally {
+    agent.unmount()
+    bot.unmount()
+  }
+})
+
+test('Agent failure and retry controls remain visible and retain exact event targets beside an expanded process', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'developer/message', data: { turn: 2, message: { source: { kind: 'time-context', form: 'notice' }, content: [{ type: 'text', text: 'Current time context.' }] } } },
+    { type: 'llm/retry', data: { turn: 2, retry: 1 } },
+    { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: 'Provider is unavailable.' } } } },
+  ])
+  const opened = []
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: { openSessionTrace: (...args) => opened.push(args) },
+  })
+  try {
+    const tree = instance.render()
+    const toggles = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))
+    assert.ok(toggles.length > 0)
+    assert.ok(toggles.every(n => n.props['aria-expanded'] === true), 'failed process stays expanded for inspection')
+    const inspect = all(tree, n => n.type === 'button' && textOf(n) === 'Inspect')
+    assert.equal(inspect.length, 2)
+    for (const process of all(tree, n => hasClass(n, 'dsb-agent-process'))) {
+      assert.equal(all(process, n => n.type === 'button' && textOf(n) === 'Inspect').length, 0, 'retry and failure actions cannot be hidden by process collapse')
+    }
+    for (const button of inspect) button.props.onClick()
+    assert.deepEqual(plain(opened), [['agent-native-reply', { turn: 2, seq: 3 }], ['agent-native-reply', { turn: 2, seq: 4 }]])
+    assert.match(textOf(tree), /Too many requests\. Wait a moment, then try again\./, 'the existing actionable failure message remains visible')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 0)
+  } finally { instance.unmount() }
+})
+
+test('Agent preserves assistant replies whose turn metadata is outside the history window', () => {
+  const log = agentReplyLog([
+    { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'Earlier process evidence.' }, { type: 'text', text: 'This reply has no retained turn metadata.' }] } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const tree = instance.render()
+    const replies = all(tree, n => hasClass(n, 'dsb-dsh-asst'))
+    assert.equal(replies.length, 1, 'missing turn metadata cannot drop or duplicate the reply')
+    assert.match(textOf(replies[0]), /This reply has no retained turn metadata\./)
+    assert.equal(all(tree, n => n.type === 'markdown').length, 1)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle')).length, 0, 'unknown history is not labeled as a completed turn')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 0)
+  } finally { instance.unmount() }
+})
+
+test('Agent folds successful turn zero when its opening user message follows turn/start', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', seq: 0, data: { turn: 0 } },
+    { type: 'user/message', seq: 1, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'Opening message after the turn starts.' }] } },
+    { type: 'developer/message', seq: 2, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Opening runtime context.' }] } } },
+    { type: 'assistant/message', seq: 3, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'Turn zero finished successfully.' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const tree = instance.render()
+    const toggles = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))
+    assert.equal(toggles.length, 1)
+    assert.equal(toggles[0].props['aria-expanded'], false, 'an opening input is not misclassified as interleaved user input')
+    const processes = all(tree, n => hasClass(n, 'dsb-agent-process'))
+    assert.ok(processes.length > 0)
+    assert.ok(processes.every(n => n.props.hidden === true))
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-user-bubble')).length, 1)
+    for (const process of processes) {
+      assert.equal(all(process, n => hasClass(n, 'dsb-dsh-user-bubble') || hasClass(n, 'dsb-dsh-asst')).length, 0)
+    }
+    assert.match(textOf(toggles[0]), /Completed in 4s/)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 1)
+  } finally { instance.unmount() }
+})
+
+test('Agent keeps the complete opening system prompt in the trace and starts chat with the user before one successful turn header', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', seq: 0, data: { turn: 0 } },
+    { type: 'system/message', seq: 1, data: { turn: 0, message: { source: { kind: 'system-prompt', form: 'instructions' }, content: [{ type: 'text', text: 'Opening system instructions.' }] } } },
+    { type: 'user/message', seq: 2, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'The opening desktop user message.' }] } },
+    { type: 'developer/message', seq: 3, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Runtime context after the user.' }] } } },
+    { type: 'assistant/message', seq: 4, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'The desktop opening turn is complete.' }] } } },
+    { type: 'turn/end', seq: 5, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const tree = instance.render()
+    const toggles = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))
+    assert.equal(toggles.length, 1, 'the opening system prompt must not create a second completion header')
+    assert.equal(toggles[0].props['aria-expanded'], false, 'the opening prompt is not treated as interleaved work')
+    const timeline = textOf(tree)
+    assert.doesNotMatch(timeline, /system-prompt|Opening system instructions\./, 'the full model prompt does not appear in normal chat')
+    assert.ok(timeline.indexOf('The opening desktop user message.') < timeline.indexOf('Completed in 5s'), 'the turn completion header belongs after the opening user input')
+    const processes = all(tree, n => hasClass(n, 'dsb-agent-process'))
+    assert.ok(processes.length > 0)
+    assert.ok(processes.every(n => n.props.hidden === true))
+    const contextGroups = all(tree, n => hasClass(n, 'dsb-agent-context-group'))
+    assert.equal(contextGroups.length, 1)
+    assert.match(textOf(contextGroups[0]), /runtime-context/)
+    assert.doesNotMatch(textOf(contextGroups[0]), /system-prompt|Opening system instructions/)
+    const trace = buildSessionTrace(log)
+    const prompt = trace.find(entry => entry.type === 'system/message')
+    assert.equal(prompt.seq, 1)
+    assert.equal(prompt.context.source.kind, 'system-prompt')
+    assert.equal(prompt.context.content[0].text, 'Opening system instructions.', 'diagnostics retain the original prompt')
+    assert.equal(log.events.find(event => event.seq === 1).data.message.content[0].text, 'Opening system instructions.', 'presentation does not mutate raw history')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 1)
+    assert.match(timeline, /The desktop opening turn is complete\./)
+  } finally { instance.unmount() }
+})
+
+const injectedContextEvents = [
+  { type: 'turn/start', seq: 0, data: { turn: 0 } },
+  { type: 'system/message', seq: 1, data: { turn: 0, message: { source: { kind: 'system-prompt', form: 'instructions' }, content: [{ type: 'text', text: 'Complete initial system prompt.' }] } } },
+  { type: 'user/message', seq: 2, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'The visible user request.' }] } },
+  { type: 'developer/message', seq: 3, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Runtime context details.' }] } } },
+  { type: 'developer/message', seq: 4, data: { turn: 0, message: { source: { kind: 'skill-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'Available skill details.' }] } } },
+  { type: 'developer/message', seq: 5, data: { turn: 0, message: { source: { kind: 'time-context', form: 'notice' }, content: [{ type: 'text', text: 'Current time details.' }] } } },
+  { type: 'assistant/message', seq: 6, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'The visible assistant answer.' }] } } },
+]
+
+test('Agent groups injected context behind a secondary disclosure while generating and leaves the user and reply outside it', () => {
+  const instance = mount(SessionTranscript, {
+    log: agentReplyLog(injectedContextEvents), sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: true,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    let tree = instance.render()
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle')).length, 0, 'an active turn has no completion header')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 1)
+    let groups = all(tree, n => hasClass(n, 'dsb-agent-context-group'))
+    assert.equal(groups.length, 1, 'consecutive machine injections share one secondary disclosure')
+    let contextToggle = all(tree, n => hasClass(n, 'dsb-agent-context-toggle'))[0]
+    assert.ok(contextToggle)
+    assert.match(textOf(contextToggle), /Injected context/)
+    assert.equal(contextToggle.props['aria-expanded'], false)
+    let contextItems = all(tree, n => hasClass(n, 'dsb-agent-context-items'))[0]
+    assert.equal(contextItems.props.hidden, true, 'generating does not force every injected producer open')
+    assert.equal(all(groups[0], n => n.props?.['data-context-compact'] !== undefined).length, 3)
+    assert.equal(all(tree, n => n.props?.['data-context-compact'] !== undefined).length, 3, 'context rows are not repeated outside their group')
+    assert.equal(all(groups[0], n => hasClass(n, 'dsb-dsh-user-bubble') || hasClass(n, 'dsb-dsh-asst')).length, 0)
+    assert.ok(textOf(tree).indexOf('The visible user request.') < textOf(tree).indexOf('Injected context'))
+    assert.doesNotMatch(textOf(tree), /system-prompt|Complete initial system prompt/)
+    contextToggle.props.onClick()
+    tree = instance.render()
+    contextToggle = all(tree, n => hasClass(n, 'dsb-agent-context-toggle'))[0]
+    contextItems = all(tree, n => hasClass(n, 'dsb-agent-context-items'))[0]
+    assert.equal(contextToggle.props['aria-expanded'], true)
+    assert.equal(contextItems.props.hidden, false)
+    for (const producer of ['runtime-context', 'skill-catalog', 'time-context']) assert.match(textOf(contextItems), new RegExp(producer))
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 1)
+  } finally { instance.unmount() }
+})
+
+test('Agent completion and injected context have independent disclosure states without hiding the answer', () => {
+  const log = agentReplyLog([
+    ...injectedContextEvents,
+    { type: 'turn/end', seq: 7, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    let tree = instance.render()
+    let processToggle = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0]
+    assert.equal(processToggle.props['aria-expanded'], false)
+    assert.ok(all(tree, n => hasClass(n, 'dsb-agent-process')).every(n => n.props.hidden === true))
+    let contextToggle = all(tree, n => hasClass(n, 'dsb-agent-context-toggle'))[0]
+    assert.ok(contextToggle, 'the completed process retains its secondary context control')
+    assert.equal(contextToggle.props['aria-expanded'], false)
+    processToggle.props.onClick()
+    tree = instance.render()
+    contextToggle = all(tree, n => hasClass(n, 'dsb-agent-context-toggle'))[0]
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0].props['aria-expanded'], true)
+    assert.equal(contextToggle.props['aria-expanded'], false, 'opening the process does not force open injected details')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-context-items'))[0].props.hidden, true)
+    contextToggle.props.onClick()
+    tree = instance.render()
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-context-items'))[0].props.hidden, false)
+    const reply = all(tree, n => hasClass(n, 'dsb-dsh-asst'))
+    assert.equal(reply.length, 1)
+    assert.match(textOf(reply[0]), /The visible assistant answer\./)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 0)
+    processToggle = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0]
+    processToggle.props.onClick()
+    tree = instance.render()
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0].props['aria-expanded'], false)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 1)
+  } finally { instance.unmount() }
+})
+
+test('Agent can display opening injected context after its user without rewriting raw event order', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', seq: 0, data: { turn: 0 } },
+    { type: 'developer/message', seq: 1, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Opening context recorded before the user.' }] } } },
+    { type: 'user/message', seq: 2, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'The opening user owns this turn.' }] } },
+    { type: 'assistant/message', seq: 3, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'This is the reply.' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const tree = instance.render()
+    const rendered = textOf(tree)
+    assert.ok(rendered.indexOf('The opening user owns this turn.') < rendered.indexOf('Injected context'), 'the initial user is not sandwiched between machine context rows')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle')).length, 1)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0].props['aria-expanded'], false)
+    assert.deepEqual(plain(log.events.map(event => [event.seq, event.type])), [[0, 'turn/start'], [1, 'developer/message'], [2, 'user/message'], [3, 'assistant/message'], [4, 'turn/end']])
+    assert.equal(buildSessionTrace(log)[1].data.message.content[0].text, 'Opening context recorded before the user.')
+  } finally { instance.unmount() }
+})
+
+test('Agent keeps a mid-turn user in place after tool evidence instead of hoisting it before prior context and output', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', seq: 0, data: { turn: 0 } },
+    { type: 'developer/message', seq: 1, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Context preceding ongoing work.' }] } } },
+    { type: 'assistant/message', seq: 2, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'Earlier assistant progress.' }] } } },
+    { type: 'tool/call', seq: 3, data: { turn: 0, step: 0, callId: 'before-steer', name: 'read_file', arguments: '{"path":"README.md"}' } },
+    { type: 'tool/result', seq: 4, data: { turn: 0, step: 0, callId: 'before-steer', message: { toolCallId: 'before-steer', content: [{ type: 'text', text: 'Earlier tool output.' }], isError: false } } },
+    { type: 'user/message', seq: 5, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'Mid-turn user guidance.' }] } },
+    { type: 'developer/message', seq: 6, data: { turn: 0, message: { source: { kind: 'time-context', form: 'notice' }, content: [{ type: 'text', text: 'Context after the guidance.' }] } } },
+    { type: 'assistant/message', seq: 7, data: { turn: 0, step: 1, message: { content: [{ type: 'text', text: 'Later assistant answer.' }] } } },
+    { type: 'turn/end', seq: 8, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const tree = instance.render()
+    const timeline = textOf(tree)
+    assert.ok(timeline.indexOf('Context preceding ongoing work.') < timeline.indexOf('Mid-turn user guidance.'))
+    assert.ok(timeline.indexOf('Earlier assistant progress.') < timeline.indexOf('Mid-turn user guidance.'))
+    assert.ok(timeline.indexOf('Mid-turn user guidance.') < timeline.indexOf('Context after the guidance.'))
+    assert.ok(timeline.indexOf('Mid-turn user guidance.') < timeline.indexOf('Later assistant answer.'))
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-user-bubble')).length, 1)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 2)
+    for (const group of all(tree, n => hasClass(n, 'dsb-agent-context-group'))) {
+      assert.equal(all(group, n => hasClass(n, 'dsb-dsh-user-bubble') || hasClass(n, 'dsb-dsh-asst')).length, 0)
+    }
+  } finally { instance.unmount() }
+})
+
+test('Agent retains section-attributed system prompt updates at their mid-turn position while hiding the initial full prompt', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', seq: 0, data: { turn: 0 } },
+    { type: 'system/message', seq: 1, surfaceOp: 'append', data: { turn: 0, message: {
+      role: 'system', source: { kind: 'system-prompt', reset: true, sections: [{ name: 'identity', state: 'active', order: 1, contentIndex: 0 }] },
+      content: [{ type: 'text', text: 'Initial identity is not normal chat.' }],
+    } } },
+    { type: 'user/message', seq: 2, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect and update the plan.' }] } },
+    { type: 'developer/message', seq: 3, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Runtime before the plan update.' }] } } },
+    { type: 'assistant/message', seq: 4, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'Progress before the system update.' }] } } },
+    { type: 'tool/call', seq: 5, data: { turn: 0, step: 0, callId: 'inspect-plan', name: 'read_file', arguments: '{"path":"plan.md"}' } },
+    { type: 'tool/result', seq: 6, data: { turn: 0, step: 0, callId: 'inspect-plan', message: { toolCallId: 'inspect-plan', content: [{ type: 'text', text: 'Previous plan.' }], isError: false } } },
+    { type: 'system/message', seq: 7, surfaceOp: 'append', data: { turn: 0, message: {
+      role: 'system', source: { kind: 'system-prompt', reset: false, sections: [{ name: 'plan', state: 'active', order: 100, contentIndex: 0 }] },
+      content: [{ type: 'text', text: 'The section-attributed plan changed.' }],
+    } } },
+    { type: 'assistant/message', seq: 8, data: { turn: 0, step: 1, message: { content: [{ type: 'text', text: 'Final answer after the system update.' }] } } },
+    { type: 'turn/end', seq: 9, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    let tree = instance.render()
+    let timeline = textOf(tree)
+    assert.doesNotMatch(timeline, /Initial identity is not normal chat/)
+    assert.ok(timeline.indexOf('Progress before the system update.') < timeline.indexOf('The section-attributed plan changed.'), 'the update cannot move into the opening context batch')
+    assert.ok(timeline.indexOf('The section-attributed plan changed.') < timeline.indexOf('Final answer after the system update.'))
+    const processToggle = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0]
+    if (processToggle?.props['aria-expanded'] === false) processToggle.props.onClick()
+    tree = instance.render()
+    const updateRow = all(tree, n => hasClass(n, 'dsb-context-row') && textOf(n).includes('The section-attributed plan changed.'))[0]
+    assert.ok(updateRow, 'the retained update remains independently inspectable at its recorded position')
+    assert.equal(updateRow.type, 'details')
+    assert.equal(updateRow.props['data-context-compact'], '')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-context-group') && textOf(n).includes('The section-attributed plan changed.')).length, 0, 'a system instruction update is not merged into the opening injection group')
+    timeline = textOf(tree)
+    assert.equal(timeline.split('The section-attributed plan changed.').length - 1, 1)
+    assert.equal(all(tree, n => hasClass(n, 'dsb-dsh-asst')).length, 2)
+    const tracePrompts = buildSessionTrace(log).filter(entry => entry.type === 'system/message')
+    assert.deepEqual(plain(tracePrompts.map(entry => [entry.seq, entry.context.source.reset, entry.context.source.sections[0].name])), [[1, true, 'identity'], [7, false, 'plan']])
+  } finally { instance.unmount() }
+})
+
+test('Agent separates injected context groups around assistant and tool rows without nesting interactive tool controls inside context', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', seq: 0, data: { turn: 0 } },
+    { type: 'user/message', seq: 1, data: { turn: 0, source: { kind: 'user' }, content: [{ type: 'text', text: 'Check this file.' }] } },
+    { type: 'developer/message', seq: 2, data: { turn: 0, message: { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'First injected batch.' }] } } },
+    { type: 'assistant/message', seq: 3, data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: 'Progress separating the injected batches.' }] } } },
+    { type: 'tool/call', seq: 4, data: { turn: 0, step: 0, callId: 'read-between-contexts', name: 'read_file', arguments: '{"path":"README.md"}' } },
+    { type: 'tool/result', seq: 5, data: { turn: 0, step: 0, callId: 'read-between-contexts', message: { toolCallId: 'read-between-contexts', content: [{ type: 'text', text: 'File contents.' }], isError: false } } },
+    { type: 'developer/message', seq: 6, data: { turn: 0, message: { source: { kind: 'skill-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'Second injected batch.' }] } } },
+    { type: 'assistant/message', seq: 7, data: { turn: 0, step: 1, message: { content: [{ type: 'text', text: 'Final answer after both batches.' }] } } },
+    { type: 'turn/end', seq: 8, data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const registry = createSlotRegistry()
+  let clicks = 0
+  registry.register({ name: TOOL_VIEW_SLOT, key: 'read_file' }, ({ callId }) => react.createElement('button', {
+    className: 'tool-approval-control', 'data-tool-call': callId, onClick: () => { clicks += 1 },
+  }, 'Inspect file action'))
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster: agentReplyRoster, actions: {}, registry,
+  })
+  try {
+    let tree = instance.render()
+    const groups = all(tree, n => hasClass(n, 'dsb-agent-context-group'))
+    assert.equal(groups.length, 2, 'only consecutive context rows share a secondary disclosure')
+    assert.match(textOf(groups[0]), /runtime-context/)
+    assert.match(textOf(groups[1]), /skill-catalog/)
+    for (const group of groups) {
+      assert.equal(all(group, n => hasClass(n, 'tool-approval-control') || hasClass(n, 'dsb-dsh-asst')).length, 0, 'context folding cannot contain a reply or interactive tool view')
+    }
+    let controls = all(tree, n => hasClass(n, 'tool-approval-control'))
+    assert.equal(controls.length, 1)
+    assert.equal(controls[0].props['data-tool-call'], 'read-between-contexts')
+    const timeline = textOf(tree)
+    assert.ok(timeline.indexOf('First injected batch.') < timeline.indexOf('Progress separating the injected batches.'))
+    assert.ok(timeline.indexOf('Progress separating the injected batches.') < timeline.indexOf('Inspect file action'))
+    assert.ok(timeline.indexOf('Inspect file action') < timeline.indexOf('Second injected batch.'))
+    all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0].props.onClick()
+    tree = instance.render()
+    controls = all(tree, n => hasClass(n, 'tool-approval-control'))
+    assert.equal(controls.length, 1)
+    assert.equal(controls[0].props['data-tool-call'], 'read-between-contexts')
+    controls[0].props.onClick()
+    assert.equal(clicks, 1, 'the preserved tool control still operates after process disclosure')
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-context-group')).length, 2)
+  } finally { instance.unmount() }
+})
+
+test('Agent legacy assistant slots own each complete row once and react to registration changes without duplicating reasoning', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', data: { turn: 0 } },
+    { type: 'assistant/message', data: { turn: 0, step: 0, message: { content: [{ type: 'reasoning', text: 'Reasoning bundled with the reply.' }, { type: 'text', text: 'A complete assistant reply.' }] } } },
+    { type: 'assistant/message', data: { turn: 0, step: 1, message: { content: [{ type: 'reasoning', text: 'A reasoning-only assistant step.' }] } } },
+    { type: 'turn/end', data: { turn: 0, reason: { kind: 'completed' } } },
+  ])
+  const roster = { ...agentReplyRoster, prefs: { thinking: false } }
+  const registry = createSlotRegistry()
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
+    roster, actions: {}, registry,
+  })
+  let unregister
+  try {
+    let tree = instance.render()
+    assert.equal(all(tree, n => n.type === 'markdown').length, 1)
+    const received = []
+    unregister = registry.register({ name: CHAT_NODE_SLOT, key: 'assistant' }, ({ row, groupPart }) => {
+      received.push({ row, groupPart })
+      return react.createElement('div', { className: 'legacy-assistant-view' }, row.reasoning, ...row.texts)
+    })
+    tree = instance.render()
+    assert.equal(received.length, 2, 'the legacy extension receives each complete assistant row exactly once')
+    assert.ok(received.every(item => item.groupPart === 'full'))
+    assert.equal(received[0].row.reasoning, 'Reasoning bundled with the reply.')
+    assert.deepEqual(plain(received[0].row.texts), ['A complete assistant reply.'])
+    assert.equal(received[1].row.reasoning, 'A reasoning-only assistant step.', 'reasoning-only rows still reach the extension when default thinking is hidden')
+    assert.deepEqual(plain(received[1].row.texts), [])
+    assert.equal(all(tree, n => hasClass(n, 'legacy-assistant-view')).length, 2)
+    assert.equal(all(tree, n => n.type === 'thinking' || n.type === 'markdown').length, 0, 'default reasoning and reply renderers do not duplicate the extension output')
+    const rendered = textOf(tree)
+    for (const line of ['Reasoning bundled with the reply.', 'A complete assistant reply.', 'A reasoning-only assistant step.']) {
+      assert.equal(rendered.split(line).length - 1, 1)
+    }
+    unregister()
+    unregister = undefined
+    tree = instance.render()
+    assert.equal(all(tree, n => hasClass(n, 'legacy-assistant-view')).length, 0)
+    assert.equal(all(tree, n => n.type === 'markdown').length, 1, 'removing the extension restores the default reply without data loss')
+    assert.equal(all(tree, n => n.type === 'thinking').length, 0, 'the restored default renderer still respects hidden thinking')
+    assert.match(textOf(tree), /A complete assistant reply\./)
+  } finally {
+    unregister?.()
+    instance.unmount()
+  }
+})
+
 test('finished Agent replies offer shared system reading and silence it when the transcript unmounts', () => {
   const utterances = []
   let cancelled = 0
@@ -1889,7 +2488,7 @@ test('finished Agent replies offer shared system reading and silence it when the
     ],
   })
   const instance = mount(SessionTranscript, {
-    log, sessionId: 'agent-reading', classic: true,
+    log, sessionId: 'agent-reading', classic: true, agentCommands: true,
     roster: { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: { deepseekServices: { tts: 'system' } } },
     actions: { synthesizeSpeech() { assert.fail('the system preference must not call a cloud service') } },
   })

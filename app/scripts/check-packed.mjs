@@ -457,7 +457,12 @@ async function chat(cdp) {
     if (stale.length > 0) throw new Error(`src/${file} no longer matches the page: ${stale.join(' | ')}`)
   }
   const main = await evaluate("fetch('api/bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'state', payload: {} }) }).then(r => r.json()).then(r => r.value.mainBotId)")
-  await evaluate(`document.querySelector(${JSON.stringify(`[data-bot-id="${main}"]`)}).click()`)
+  const mainRow = `document.querySelector(${JSON.stringify(`.bt-row[data-bot-id="${main}"]`)})`
+  await until(mainRow, 'the Main Bot')
+  await evaluate(`if (${mainRow}.getAttribute('aria-expanded') === 'false') ${mainRow}.click()`)
+  const mainChat = `${mainRow}?.closest('.bt-bot-row-group')?.querySelector('.bt-bot-conversation-open')`
+  await until(mainChat, 'the Main Bot conversation')
+  await evaluate(`${mainChat}.click()`)
   await until("document.querySelector('.bt-model-chip[aria-label]')", 'the model choice')
   // Wait for a real model chip: setup actions share the chip class while the catalog is
   // still loading, but only model choices carry an aria-label. The chip is rebound while the

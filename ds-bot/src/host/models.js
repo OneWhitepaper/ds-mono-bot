@@ -6,6 +6,8 @@ import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
 import { serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
+import { CHATGPT_PROVIDER } from './chatgpt.js'
+import { adjustableCloudAlternative } from '../shared/cloud-model-routes.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
 
@@ -160,6 +162,19 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
     if (delayMs === undefined) return assembler
     if (!await waitRetryDelay(delayMs, fused)) return abortedAssembler({ code: 'ABORTED', message: failure?.message ?? 'aborted' })
   }
+}
+
+function customApiRoutes(service) {
+  try {
+    return new Set((service.listConfigurableProviders?.() ?? [])
+      .filter(entry => entry.settingsNs === 'llm-pi-ai' && entry.declared === true && entry.provider !== CHATGPT_PROVIDER)
+      .map(entry => entry.provider))
+  } catch { return new Set() }
+}
+
+export function modelCatalogKey(entries, defaultRef) {
+  const key = entries.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoningWritable === false ? ':managed' : ''}${entry.source ? `:${entry.source}` : ''}${entry.pickerHidden ? ':hidden' : ''}${entry.reasoningKey ? `:${entry.reasoningKey}` : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')
+  return `${key}|${defaultRef ?? ''}`
 }
 
 export function install(rt) {
@@ -367,8 +382,13 @@ export function install(rt) {
   // A model's thinking levels, resolved once and kept for a short while: they change
   // only with the provider, which also drops the catalog cache.
   const reasoningCache = new Map()
+  let catalogEpoch = 0
   let syncedKey
-  const dropCatalog = () => { catalogCache = { at: 0, value: [] }; reasoningCache.clear() }
+  const dropCatalog = () => {
+    catalogEpoch += 1
+    catalogCache = { at: 0, value: [] }
+    reasoningCache.clear()
+  }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
   // key removed or a sign-out is not. A provider added or removed changes whether a
   // Session's selection names a real adapter, so the team's models are applied again:
@@ -434,7 +454,10 @@ export function install(rt) {
     const route = splitRef(ref)
     const service = llm()
     if (service === undefined) return undefined
+    const epoch = catalogEpoch
     const info = route === undefined ? undefined : await service.resolveModelInfo?.(route.provider, route.model).catch(() => undefined)
+    if (closing) return undefined
+    if (epoch !== catalogEpoch) return reasoningOf(ref, scope)
     let names
     try {
       names = route === undefined || info?.reasoning === undefined ? undefined : rt.reasoningNamesOf?.(route.provider, route.model)
@@ -459,19 +482,30 @@ export function install(rt) {
     // The host is gone: the last answer stands, and no service is read again.
     const service = llm()
     if (service === undefined) return answerable(catalogCache.value)
+    const epoch = catalogEpoch
     const entries = []
+    const customRoutes = customApiRoutes(service)
     for (const provider of service.listProviders()) {
       // A local-agent route owned by another adapter is not offered by MoMo bot.
-      if (rt.isLocalAgentRoute?.(provider.id) && rt.isLocalAgentAvailable?.(provider.id) === false) continue
+      const local = rt.isLocalAgentRoute?.(provider.id) === true
+      if (local && rt.isLocalAgentAvailable?.(provider.id) === false) continue
       let models = []
       try { models = await service.listModels(provider.id) } catch { continue }
+      const managed = rt.isMoMoProvider?.(provider.id) === true
+      const source = managed ? 'momo-cloud' : (!local && customRoutes.has(provider.id) ? 'custom-api' : undefined)
       for (const model of models) {
+        const ref = `${provider.id}/${model.id}`
+        const reasoningKey = managed ? rt.momoCloudReasoningKey?.(ref) : undefined
         entries.push({
-          ref: `${provider.id}/${model.id}`,
+          ref,
           provider: provider.id,
           providerName: provider.name ?? provider.id,
           id: model.id,
           name: model.name ?? model.id,
+          ...(source === undefined ? {} : { source }),
+          ...(managed ? { reasoningWritable: false } : {}),
+          ...(reasoningKey === undefined ? {} : { reasoningKey }),
+          ...(managed && rt.isMoMoModelHidden?.(model.id) === true ? { pickerHidden: true } : {}),
           ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
         })
       }
@@ -479,9 +513,11 @@ export function install(rt) {
     // The host was disposed while the models were listed: keep the answer, skip the
     // work that would read other services.
     if (llm() === undefined) return answerable(entries)
+    if (epoch !== catalogEpoch) return catalog({ localReasoning })
     // DSH serves a provider's models whether or not its key is set; without one, every
     // turn on them fails.
     const missing = await rt.missingKeys?.([...new Set(entries.map(entry => entry.provider))]) ?? new Set()
+    if (epoch !== catalogEpoch) return catalog({ localReasoning })
     for (const entry of entries) if (missing.has(entry.provider)) entry.needsKey = true
     // A key can arrive without an event (an environment variable at the next start), so
     // a provider listed with its key again lifts what its missing key blocked.
@@ -494,6 +530,7 @@ export function install(rt) {
       const reasoning = await reasoningOf(entry.ref)
       if (reasoning !== undefined) entry.reasoning = reasoning
     }))
+    if (epoch !== catalogEpoch) return catalog({ localReasoning })
     if (localReasoning) catalogCache = { at: Date.now(), value: entries }
     return answerable(entries)
   }
@@ -545,14 +582,24 @@ export function install(rt) {
   }
   const defaultModel = async () => pickDefault(await catalog())
 
-  // The model a create that names none starts on: the team's pick while the catalog
-  // still serves it, else the DSH default. A create fixes the ref then, so a later
-  // change of either default leaves the Bot alone.
-  const pickBotDefault = (entries) => {
-    const preferred = state.prefs.defaultBotModel
-    return !isLocal(preferred) && entries.some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
-  }
+  const teamDefault = entries => entries.find(entry => entry.ref === state.prefs?.defaultBotModel && !isLocal(entry.ref))
+  const pickBotDefault = entries => teamDefault(entries)?.ref ?? pickDefault(entries)
   const defaultBotModel = async () => pickBotDefault(await catalog())
+
+  // A new Bot fixes its chosen ref at creation. Only automatic choices can prefer
+  // a different protocol for the same cloud model.
+  async function newBotModel(creatorModel) {
+    const available = usableOf(await catalog())
+    const preferred = teamDefault(available)
+    if (preferred) return preferred.ref
+    const inherited = available.find(entry => entry.ref === creatorModel)
+    if (inherited) return (adjustableCloudAlternative(inherited, available) ?? inherited).ref
+    const profile = defaultRef()
+    const configured = available.find(entry => entry.ref === profile)
+    if (configured) return configured.ref
+    const fallback = available.find(entry => !entry.pickerHidden) ?? available[0]
+    return (adjustableCloudAlternative(fallback, available) ?? fallback)?.ref
+  }
 
   // A local agent's model, by its full ref only, so a short name never moves a Bot onto
   // a CLI. Its CLI is asked only when MoMo bot does not know the model yet.
@@ -1165,6 +1212,23 @@ export function install(rt) {
   // Session's record is cleared by its own successful write, inside applyModel.
   const retryBot = (bot, { syncGroups = false } = {}) => applyModel(bot, { syncGroups, forceSessions: forcedSessionsOf(bot.id) })
     .catch(error => rt.warn('ds-bot: model for %s not applied: %s', bot.name, error))
+  const syncMoMoBotEfforts = (refs, repurposed) => {
+    if (readOnly()) return modelsSynced ?? Promise.resolve()
+    const affected = Object.values(state.bots).filter(bot => (bot.effort !== undefined || bot.appliedEffort !== undefined) && (refs.has(bot.model) || refs.has(bot.appliedModel)))
+    let reset = false
+    for (const bot of affected) {
+      // A withdrawn level can return. A reused slot represents a different user choice.
+      if (bot.effort === undefined || !repurposed(bot.model ?? bot.appliedModel, bot.effort)) continue
+      delete bot.effort
+      reset = true
+    }
+    const sync = async () => {
+      if (reset) await rt.save({ required: true })
+      for (const bot of affected) if (state.bots[bot.id] === bot) await retryBot(bot)
+    }
+    modelsSynced = modelsSynced?.then(sync, sync) ?? sync()
+    return modelsSynced
+  }
   async function syncAll() {
     if (readOnly()) return
     pruneOrphanBotRetries()
@@ -1314,7 +1378,7 @@ export function install(rt) {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
-    defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel,
+    defaultRef, defaultModel, defaultBotModel, newBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
+    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, syncMoMoBotEfforts, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel,
   })
 }

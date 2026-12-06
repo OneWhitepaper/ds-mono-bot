@@ -37,7 +37,9 @@ import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
 import { buildSessionRowParts, extractTurnFacts } from './session-transcript.js'
 import { ContextRow } from './context-row.js'
-import { CHAT_NODE_SLOT, SlotOutlet, slots as defaultSlots } from './slots.js'
+import { buildAgentTurnSections } from './agent-turn-presentation.js'
+import { AgentRunningStatus, AgentTurnView } from './agent-turn-view.js'
+import { CHAT_NODE_SLOT, SlotOutlet, slots as defaultSlots, useSlotEntries } from './slots.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { UserMessageText, copyableUserText } from './user-text.js'
 
@@ -904,6 +906,7 @@ function AssistantImages({ images, sessionId, parent, mode, ancestors }) {
 
 const AssistantRow = memo(function AssistantRow({
   row, showSpeaker, bot, sessionId, parent, mode, ancestors, roster, actions, useUi, thinkingAt, lang, classic = false, readOnly = false,
+  groupPart = 'full', showReplyActions,
   onOpenFile, onRevealFolder, fileMentions,
   feedbackAvailable = false, feedbackItem = null, feedbackPending = false, onSelectFeedback, onRetractFeedback,
 }) {
@@ -926,10 +929,10 @@ const AssistantRow = memo(function AssistantRow({
   const legacyMsgKeys = reactionId?.legacy
   const classicBodyRef = useRef(null)
 
-  const hasThinking = showThinking && row.reasoning !== ''
-  const hasActivity = row.activity.length > 0
-  const hasTexts = row.texts.length > 0
-  const hasImages = Array.isArray(row.images) && row.images.length > 0
+  const hasThinking = groupPart !== 'reply' && showThinking && row.reasoning !== ''
+  const hasActivity = groupPart !== 'reply' && row.activity.length > 0
+  const hasTexts = groupPart !== 'reasoning' && row.texts.length > 0
+  const hasImages = groupPart !== 'reasoning' && Array.isArray(row.images) && row.images.length > 0
   // Only the primary (final) reasoning row in a multi-step turn displays the cumulative turn total;
   // earlier steps show their own step duration so a 2-step turn does not repeat the same total twice.
   const showCumulativeTurnMs = row.isPrimaryTurnThinking !== false
@@ -957,7 +960,8 @@ const AssistantRow = memo(function AssistantRow({
     const combinedText = row.texts.join('\n\n')
     const mdLabels = { code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }
     const hasTime = Number.isFinite(row.time)
-    const showFeedback = !row.streaming && feedbackAvailable && typeof row.messageId === 'string' && row.messageId !== ''
+    const showActions = showReplyActions && !row.streaming
+    const showFeedback = feedbackAvailable && typeof row.messageId === 'string' && row.messageId !== ''
     return h(Fragment, null,
       hasActivity ? h('div', { className: 'bt-agent-activity' }, row.activity.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
         h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
@@ -991,8 +995,8 @@ const AssistantRow = memo(function AssistantRow({
           fileMentions,
         }))),
       imageNodes),
-      hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
-      !row.streaming ? h('div', { className: 'dsb-dsh-asst-actions' },
+      hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: showActions }) : null,
+      showActions ? h('div', { className: 'dsb-dsh-asst-actions' },
         hasTexts ? h(CopyTextButton, { text: combinedText, className: 'dsb-dsh-act-btn' }) : null,
         hasTexts ? h(ReadAloudButton, { text: combinedText, prefs: roster.prefs, actions, sessionId, className: 'dsb-dsh-act-btn' }) : null,
         showFeedback ? h(ClassicFeedbackActions, {
@@ -1267,6 +1271,7 @@ function wrapEarlierBotReply(reply, sessionId, key) {
 
 function renderTranscriptRows({
   rows, initialSpeakers = EMPTY_SPEAKERS, canLoadEarlierParts, firstUnreadKey = null,
+  groupPart = 'full', compactContext = false, customAssistant = false, agentCommands = false,
   sessionId, bot, roster, actions, toolActions, classic, useUi, useRoster, useTurnClock, useWork, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, thinkingAt, registry, lang,
   resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
@@ -1313,8 +1318,9 @@ function renderTranscriptRows({
     // Track whether a flat-layout turn still needs its opening Bot avatar+name line.
     let showSpeaker = false
     if (row.kind === 'assistant') {
-      const visible = row.texts.length > 0 || (row.images?.length ?? 0) > 0 || row.activity.length > 0 || (showThinking && row.reasoning !== '')
-      if (!visible) return []
+      const visible = (groupPart !== 'reasoning' && (row.texts.length > 0 || (row.images?.length ?? 0) > 0))
+        || (groupPart !== 'reply' && (row.activity.length > 0 || (showThinking && row.reasoning !== '')))
+      if (!visible && !customAssistant) return []
       const turnKey = row.turn ?? row.key
       if (!seenTurnSpeaker.has(turnKey)) {
         seenTurnSpeaker.add(turnKey)
@@ -1327,7 +1333,7 @@ function renderTranscriptRows({
 
     const renderDefault = () => {
       switch (row.kind) {
-        case 'context': return h(ContextRow, { row })
+        case 'context': return h(ContextRow, { row, compact: compactContext })
         case 'model-retry': return h('div', { className: 'bt-event' }, t('Retry scheduled'), row.retry ? ` · #${row.retry}` : '',
           typeof actions?.openSessionTrace === 'function' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSessionTrace(sessionId, { turn: row.turn, seq: row.seq }) }, t('Inspect')) : null)
         case 'user': return h(UserRow, { row, sessionId, parent, mode, ancestors, roster, actions, lang, classic, onOpenFile: openSessionFile, onRevealFolder: revealSessionFolder })
@@ -1335,7 +1341,8 @@ function renderTranscriptRows({
         case 'assistant': {
           const feedbackEnabled = Boolean(classic && !readOnly && !parent)
           return h(AssistantRow, {
-            row, showSpeaker, bot, sessionId, parent, mode, ancestors, roster, actions, useUi, thinkingAt, lang, classic, readOnly,
+            row, groupPart, showSpeaker, bot, sessionId, parent, mode, ancestors, roster, actions, useUi, thinkingAt, lang, classic, readOnly,
+            showReplyActions: !agentCommands || row.isClosingReply === true,
             onOpenFile: openSessionFile,
             onRevealFolder: revealSessionFolder,
             fileMentions: turnFileMentions.get(row.turn ?? 'none'),
@@ -1365,13 +1372,16 @@ function renderTranscriptRows({
       }
     }
 
+    // The assistant slot still owns each reply once; its reasoning uses our default
+    // process view so an extension that replaces the reply is never duplicated.
+    if (groupPart === 'reasoning') return [h(Fragment, { key: `${row.key}:reasoning` }, renderDefault())]
     const node = h(SlotOutlet, {
       key: row.key,
       registry,
       name: CHAT_NODE_SLOT,
       slotKey: row.kind,
       resetKey: row.key,
-      props: { row, sessionId, bot, roster, actions, useUi },
+      props: { row, sessionId, bot, roster, actions, useUi, groupPart },
       fallback: renderDefault,
     })
 
@@ -1383,6 +1393,18 @@ function renderTranscriptRows({
     out.push(node)
     return out
   })
+}
+
+function renderAgentTranscriptRows(props) {
+  const elements = new Map()
+  for (const row of props.rows) {
+    const modes = row.kind === 'assistant' && !props.customAssistant ? ['reasoning', 'reply'] : ['full']
+    for (const groupPart of modes) {
+      const nodes = renderTranscriptRows({ ...props, rows: [row], groupPart, compactContext: true })
+      if (nodes.length > 0) elements.set(groupPart === 'full' ? row.key : `${row.key}:${groupPart}`, nodes)
+    }
+  }
+  return elements
 }
 
 // Advances the tail-reply watermark for a DM session. Prepended historical pages
@@ -1427,6 +1449,7 @@ export function advanceReplyWatermark(state, sessionId, ready, rows, options = {
 
 export function SessionTranscript({
   log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, agentCommands = false, feed, readOnly = false, onOpenSubagent,
+  running = false, connectionPaused = false, waiting = false,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, registry = defaultSlots,
@@ -1434,6 +1457,8 @@ export function SessionTranscript({
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
   const lang = useUiLanguage()
+  const nodeSlots = useSlotEntries(registry, CHAT_NODE_SLOT)
+  const customAssistant = agentCommands && nodeSlots.some(entry => entry.key === 'assistant')
   const rowParts = useMemo(() => buildSessionRowParts(log, { roster, sessionId, agentCommands }), [log, roster, sessionId, agentCommands])
   const subagentProjection = log?.projections?.values?.subagentCatalog
   const subagentCatalog = useMemo(
@@ -1671,19 +1696,19 @@ export function SessionTranscript({
     selfId, cwd, showThinking, flat,
     openSessionFile, revealSessionFolder, turnFileMentions, feedback,
     onSelectFeedback: handleSelectFeedback, onRetractFeedback: handleRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments,
-    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
+    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, customAssistant, agentCommands,
   }
 
   // Committed and live rows must be siblings in one keyed list: a live tool call that
   // commits keeps the same component instance instead of unmounting into another subtree.
   // The committed elements are memoized without `thinkingAt`, so stream chunks and
   // reasoning clocks never repaint finished history.
-  const committedElements = useMemo(() => renderTranscriptRows({
+  const committedElements = useMemo(() => (agentCommands ? renderAgentTranscriptRows : renderTranscriptRows)({
     ...rowProps,
     thinkingAt: undefined,
     rows: rowParts.committed,
   }), [
-    rowParts.committed, canLoadEarlierParts, firstUnreadKey, sessionId, bot, roster, actions, toolActions, classic,
+    rowParts.committed, canLoadEarlierParts, firstUnreadKey, sessionId, bot, roster, actions, toolActions, classic, agentCommands, customAssistant,
     useUi, useRoster, useTurnClock, useWork, useHeldCards,
     useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, registry, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
@@ -1693,10 +1718,15 @@ export function SessionTranscript({
     handleSelectFeedback, handleRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   ])
-  const liveElements = rowParts.live.length === 0
-    ? []
-    : renderTranscriptRows({ ...rowProps, rows: rowParts.live, initialSpeakers: committedSpeakers })
-  const projected = [...committedElements, ...liveElements]
+  const liveElements = (agentCommands ? renderAgentTranscriptRows : renderTranscriptRows)({ ...rowProps, rows: rowParts.live, initialSpeakers: committedSpeakers })
+  const agentSections = useMemo(() => agentCommands ? buildAgentTurnSections({
+    committed: rowParts.committed, live: rowParts.live, events: log?.events, sessionId, running, customAssistant,
+  }) : [], [agentCommands, rowParts, log?.events, sessionId, running, customAssistant])
+  const agentElements = agentCommands ? new Map([...committedElements, ...liveElements]) : null
+  const projected = agentCommands ? agentSections.map(section => section.kind === 'turn'
+    ? h(AgentTurnView, { key: section.key, section, elements: agentElements, lang })
+    : h(Fragment, { key: section.key }, agentElements.get(section.key))) : [...committedElements, ...liveElements]
+  const openStart = turnFacts.turns.get(turnFacts.openTurn)?.start?.time
 
   const feedbackDialog = feedbackEnabled ? h(ClassicFeedbackDialog, {
     key: 'classic-feedback-dialog',
@@ -1721,6 +1751,7 @@ export function SessionTranscript({
       wrapBotReply: classic ? undefined : wrapEarlierBotReply,
     })] : []),
     ...projected,
+    ...(agentCommands && running ? [h(AgentRunningStatus, { key: `running:${sessionId}`, startTime: openStart, paused: connectionPaused, waiting })] : []),
     ...(feedbackDialog ? [feedbackDialog] : []),
   ]
 }

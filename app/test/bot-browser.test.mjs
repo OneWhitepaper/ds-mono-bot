@@ -70,6 +70,20 @@ function attach(owner, src, partition) {
   return { event, preferences }
 }
 
+test('the same Bot browser key has separate cookies across cloud accounts and guest mode', async () => {
+  const electron = fakeElectron()
+  const options = { session: electron.session, origin: () => ORIGIN, devTools: false }
+  const guest = new BotBrowserGuests(options)
+  const a = new BotBrowserGuests({ ...options, accountScope: 'account-a' })
+  const b = new BotBrowserGuests({ ...options, accountScope: 'account-b' })
+  const partitions = [guest, a, b].map(value => value.storageFor('bot:same-id').partition)
+  assert.equal(new Set(partitions).size, 3)
+  await a.forget(electron.owner, 'bot:same-id')
+  assert.equal(electron.sessions.get(partitions[1]).cleared, 1)
+  assert.equal(electron.sessions.get(partitions[0]).cleared, 0)
+  assert.equal(electron.sessions.get(partitions[2]).cleared, 0)
+})
+
 test('only a leased webview attaches, with fixed preferences, and its new windows become tab requests', async () => {
   const electron = fakeElectron()
   const guests = new BotBrowserGuests({ session: electron.session, origin: () => ORIGIN, devTools: false })

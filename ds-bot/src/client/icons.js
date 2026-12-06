@@ -117,6 +117,7 @@ export const TrashIcon = lineIcon(['M3.5 5.5h13', 'M8 5.5V4a1 1 0 0 1 1-1h2a1 1 
 export const DuplicateIcon = lineIcon(['M7 7h8.5v9.5H7z', 'M4.5 13V3.5H13', 'M11.25 9.5v4.5M9 11.75h4.5'])
 // For the desktop window, in place of DSH's settings icons (app/ui/src/primitives.js):
 // a head and shoulders; a box with its lid; a stack of three cards; a ring with a gap.
+export const CloudAccountIcon = lineIcon(['M5.5 15.5H5a3.5 3.5 0 0 1-.3-7A5.4 5.4 0 0 1 15 7a4.3 4.3 0 0 1 .3 8.5h-.8', 'M10 7.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z', 'M7 16c.3-1.6 1.4-2.5 3-2.5s2.7.9 3 2.5'])
 export const PersonIcon = lineIcon(['M10 3.5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z', 'M4 16.5c.7-3 3.1-4.8 6-4.8s5.3 1.8 6 4.8'])
 export const ArchiveIcon = lineIcon(['M3.5 4.5h13v3h-13z', 'M4.5 7.5v8h11v-8', 'M8.5 10.5h3'])
 export const StackIcon = lineIcon(['M10 3.5l6.5 3.25L10 10 3.5 6.75z', 'M3.5 10L10 13.25 16.5 10', 'M3.5 13.25L10 16.5l6.5-3.25'])

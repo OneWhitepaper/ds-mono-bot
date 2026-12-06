@@ -1,5 +1,6 @@
 import { createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { ChevronRightIcon } from '../../../ds-bot/src/client/icons.js'
 import { maskSecrets } from '../../../ds-bot/src/shared/secret-mask.js'
 
 const FORMS = new Set(['instructions', 'catalog', 'snapshot', 'notice', 'relay', 'recall'])
@@ -37,14 +38,18 @@ export function contextPresentation(source, content) {
   }
 }
 
-export function ContextRow({ row }) {
+export function ContextRow({ row, compact = false }) {
   const view = contextPresentation(row.source, row.content)
   const labels = { instructions: 'Instructions', catalog: 'Available capabilities', snapshot: 'Context snapshot', notice: 'Context notice', relay: 'Agent message', recall: 'Recalled context', opaque: 'Context' }
-  return h('details', { className: 'dsb-context-row', 'data-context-form': view.form },
+  return h('details', { className: 'dsb-context-row', 'data-context-form': view.form, 'data-context-compact': compact ? '' : undefined },
     h('summary', null,
-      h('span', null, t(labels[view.form])),
-      h('code', null, view.producer),
-      view.summary ? h('span', { className: 'bt-note' }, view.summary) : null),
+      compact ? h('span', { className: 'dsb-context-icon', 'aria-hidden': true }, h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4 },
+        h('path', { d: 'M5 3.5h7l3 3V17H5zM12 3.5V7h3M8 10h4M8 13h4' }))) : null,
+      h('span', null, t(compact ? view.producer === 'system-prompt' ? 'System prompt' : 'Context injection' : labels[view.form])),
+      compact && view.producer !== 'system-prompt' ? h('span', { className: 'dsb-context-sep', 'aria-hidden': true }, '·') : null,
+      !compact || view.producer !== 'system-prompt' ? h('code', null, view.producer) : null,
+      view.summary ? h('span', { className: 'bt-note' }, view.summary) : null,
+      compact ? h('span', { className: 'dsb-context-chevron', 'aria-hidden': true }, h(ChevronRightIcon)) : null),
     view.sections.map((section, index) => h('section', { key: index }, h('strong', null, section.name), h('pre', null, section.text))),
     view.text ? h('pre', null, view.text) : null,
     h('details', null, h('summary', null, t('Source details')), h('pre', null, JSON.stringify(view.source, null, 2))))

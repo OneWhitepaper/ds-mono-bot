@@ -8,6 +8,7 @@ import { installNativeAgentControls } from './native-agent-controls.js'
 import { installSubagentControls } from './subagent-controls.js'
 import { install as installSide } from './side.js'
 import { AGENT_FORGE_PREFIX, installAgentChangeRequests, isForgeRead } from './agent-change-requests.js'
+import { modelCatalogKey } from './models.js'
 import { handoffReply, questionReply, viewReply } from './parts.js'
 import { addressedSession, fallbackReturnAddress, ownChatSessions, returnAddress, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
@@ -148,7 +149,7 @@ export function install(rt) {
   const fail = (message, code = 'bot/error', details = {}) => ({ ok: false, error: { code, message, details } })
   // Models come from DSH, not state.json, so a provider added on the Models pages of Settings
   // changes the view without a new revision.
-  const modelsKey = () => `${rt.cachedCatalog().map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${rt.cachedDefault() ?? ''}`
+  const modelsKey = () => modelCatalogKey(rt.cachedCatalog(), rt.cachedDefault())
   const publicCards = cards => Object.fromEntries(Object.entries(cards ?? {}).map(([sessionId, { imOrigin, ...card }]) => [sessionId, card]))
 
   // Secondary (read-only) windows read coordination.sqlite directly in readonly mode
@@ -479,19 +480,22 @@ export function install(rt) {
   // still names it gets only the key back, not the fields again. The key carries
   // a per-run prefix: a window can outlive the host, and a counter that restarts
   // at 1 would let its stale key name a different answer.
-  const liveRun = randomUUID()
-  let liveSeq = 0
-  let liveCache = null
-  const liveAnswer = () => {
+  const sharedLive = { run: randomUUID(), seq: 0 }
+  const desktopLive = { run: randomUUID(), seq: 0 }
+  const liveAnswer = (momoAccountConnection) => {
     const value = live()
+    const withAccount = momoAccountConnection !== undefined
+    if (withAccount) value.momoAccountConnection = momoAccountConnection
     const json = JSON.stringify(value)
-    if (liveCache?.json === json) return liveCache
-    return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
+    const cache = withAccount ? desktopLive : sharedLive
+    if (cache.answer?.json === json) return cache.answer
+    return cache.answer = { key: `${cache.run}:${++cache.seq}`, value, json }
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
   const READS = new Set(['conversation-search', 'conversation-read', 'conversation-memory-view', 'secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-side-list', 'session-mentions', 'workspace-list', 'workspace-read', 'workspace-changes', 'engine-settings-list', 'engine-runtime-options', 'engine-account-state', 'engine-plugins-list', 'engine-plugins-check-version', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail', 'engine-plugin-market-list', 'engine-plugin-market-search', 'engine-agent-permission', 'presets', 'provider-detail', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-search', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-account-running-tasks', 'engine-plugins-inventory', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog'])
   READS.add('chatgpt')
+  for (const name of ['status', 'models', 'model-selection', 'usage', 'connection']) READS.add(`momo-account-${name}`)
   READS.add('agent-automations-list')
   READS.add('agent-automations-history')
   READS.add('agent-controls-state')
@@ -734,7 +738,10 @@ export function install(rt) {
           if (readOnly === undefined) await rt.bootstrap()
           await rt.catalog()
           await rt.loadSecrets()
-          const answer = liveAnswer()
+          const local = !remote && meta?.localUI === true
+          if (local) rt.recoverMoMoCatalog?.()
+          const connection = local ? rt.momoAccountConnection?.() : undefined
+          const answer = liveAnswer(connection)
           const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sessionQueues: _sq, ...remoteLive } = answer.value
           const liveValue = remote
             ? {
@@ -936,7 +943,7 @@ export function install(rt) {
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId, pickModel: !remote && body.pickModel === true })
           return ok(bot)
         }
         case 'update-bot':
@@ -1698,6 +1705,10 @@ export function install(rt) {
           })
           return ok(true)
         default:
+          if (endpoint.startsWith('momo-account-')) {
+            if (remote || meta?.localUI !== true) return fail('MoMo account management is available on this computer only.', 'bot/refused')
+            return ok(await rt.momoAccountEndpoint(endpoint.slice('momo-account-'.length), body))
+          }
           if (endpoint.startsWith('capability-install-')) {
             if (remote || meta?.localUI !== true) return fail('Capabilities are installed on locally authenticated pages only.', 'bot/refused')
             return ok(await rt.capabilityInstaller.endpoint(endpoint.slice('capability-install-'.length), body, signal, { ...meta, remote: false, local: true }))

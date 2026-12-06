@@ -1529,6 +1529,31 @@ test('create_bot inherits the creator’s model when no team default is set', as
   assert.equal((await botNamed('Inherited')).model, 'deepseek/deepseek-v4-pro')
 })
 
+test('a Chief-created Bot can adjust the thinking level of its inherited cloud model', async (t) => {
+  const id = 'future-model'
+  const chat = `momo-cloud/${id}`
+  const provider = 'momo-cloud-responses'
+  const responses = `${provider}/${id}`
+  const team = { ...TEAM_MODEL, bots: { chief: { ...TEAM_MODEL.bots.chief, model: chat } } }
+  const { call, ctx, stop } = start(team)
+  t.after(stop)
+  ctx.llm.listProviders = () => ['momo-cloud', provider].map(id => ({ id }))
+  ctx.llm.listModels = async () => [{ id }]
+  ctx.llm.resolveModelInfo = async route => (route === provider ? { reasoning: { efforts: [{ id: 'high', name: 'High' }] } } : {})
+  rt.isMoMoProvider = () => true
+  rt.momoCloudReasoningKey = ref => ref === responses ? 'advertised' : undefined
+
+  assert.match(await createBotAs('Adjustable'), /^Created Adjustable/)
+  const bot = await botNamed('Adjustable')
+  assert.equal(bot.model, responses)
+  assert.equal(rt.state.bots.chief.model, chat)
+  const saved = await call('update-bot', { id: bot.id, effort: 'high' })
+  assert.equal(saved.ok, true, saved.error?.message)
+  assert.equal(rt.state.bots[bot.id].effort, 'high')
+  assert.equal((await call('update-bot', { id: bot.id, effort: null })).ok, true)
+  assert.equal(rt.state.bots[bot.id].effort, undefined)
+})
+
 test('set-prefs stores a served default model, clears it, and refuses an unknown one', async (t) => {
   const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
   t.after(stop)
@@ -1565,6 +1590,13 @@ test('a model-less create-bot starts the Bot on the saved team default model', a
   await call('set-prefs', { defaultBotModel: null })
   const plain = (await call('create-bot', { name: 'Plain' })).value
   assert.equal(plain.model, 'deepseek/deepseek-v4-flash')
+})
+
+test('a local create form can leave the model for the Bot’s first chat', async (t) => {
+  const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  assert.equal((await call('create-bot', { name: 'Wait for selection', pickModel: true })).value.model, undefined)
+  assert.equal((await call('create-bot', { name: 'Keep explicit selection', model: 'deepseek/deepseek-v4-pro', pickModel: true })).value.model, 'deepseek/deepseek-v4-pro')
 })
 
 // A window opened while the old dsh was still running reads the team read-only. When

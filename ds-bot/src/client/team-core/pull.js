@@ -31,6 +31,7 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'speech', mode: 'boolean', fallback: false },
   { key: 'telemetryPrompt', mode: 'boolean', fallback: false },
   { key: 'releaseNotes', mode: 'json', fallback: null },
+  { key: 'momoAccountConnection', mode: 'json', fallback: null },
 ]
 
 export function diffLiveRosterFields(value, base) {

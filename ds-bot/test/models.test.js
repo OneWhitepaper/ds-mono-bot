@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { install } from '../src/host/models.js'
+import * as models from '../src/host/models.js'
+
+const { install } = models
 
 const PROVIDERS = {
   deepseek: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'deepseek-v4-pro' }],
@@ -137,6 +139,100 @@ test('the catalog is every model DSH serves, with no lab', async () => {
     ['deepseek/v4-flash', 'DEEPSEEK', false],
     ['stepfun/step-5', 'STEPFUN', false],
   ])
+})
+
+test('only verified account-managed models disable local thinking configuration', async () => {
+  const { rt } = bench({ providers: { 'momo-cloud': ['custom-model'], managed: ['cloud-model'] } })
+  rt.isMoMoProvider = provider => provider === 'managed'
+  const entries = await rt.catalog()
+  assert.equal(entries.find(entry => entry.provider === 'managed').reasoningWritable, false)
+  assert.equal(entries.find(entry => entry.provider === 'momo-cloud').reasoningWritable, undefined, 'a provider name does not establish managed ownership')
+})
+
+test('source and picker visibility distinguish providers without replacing equal model IDs', async () => {
+  const { rt } = bench({
+    providers: {
+      'momo-cloud': ['shared', 'visible'],
+      'momo-cloud-responses': ['shared'],
+      'openai-chatgpt': ['subscription-model'],
+      'local-claude-code': ['default'],
+      'harness-internal': ['starter'],
+      openai: ['first-party'],
+    },
+    fallback: { provider: 'momo-cloud', model: 'shared' },
+  })
+  let customDeclared = true
+  let hidden = false
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ['momo-cloud', 'llm-pi-ai', true],
+    ['momo-cloud-responses', 'llm-pi-ai', customDeclared],
+    ['openai-chatgpt', 'llm-pi-ai', true],
+    ['local-claude-code', 'llm-pi-ai', true],
+    ['harness-internal', 'llm-other', true],
+    ['openai', 'llm-pi-ai', false],
+  ].map(([provider, settingsNs, declared]) => ({ provider, settingsNs, declared, displayName: provider, settingsPath: ['providers', provider] }))
+  rt.isLocalAgentRoute = provider => provider === 'local-claude-code'
+  rt.isMoMoProvider = provider => provider === 'momo-cloud'
+  rt.isMoMoModelHidden = id => hidden && id === 'shared'
+  rt.state.prefs = { defaultBotModel: 'momo-cloud-responses/shared' }
+
+  const before = await rt.catalog()
+  assert.deepEqual(before.map(({ ref, source }) => [ref, source]), [
+    ['momo-cloud/shared', 'momo-cloud'],
+    ['momo-cloud/visible', 'momo-cloud'],
+    ['momo-cloud-responses/shared', 'custom-api'],
+    ['openai-chatgpt/subscription-model', undefined],
+    ['local-claude-code/default', undefined],
+    ['harness-internal/starter', undefined],
+    ['openai/first-party', undefined],
+  ])
+  assert.ok(before.every(entry => entry.pickerHidden === undefined))
+  const beforeKey = models.modelCatalogKey(before, rt.cachedDefault())
+
+  hidden = true
+  const curated = await rt.catalog({ fresh: true })
+  assert.deepEqual(curated.filter(entry => entry.pickerHidden).map(entry => entry.ref), ['momo-cloud/shared'])
+  const curatedKey = models.modelCatalogKey(curated, rt.cachedDefault())
+  assert.notEqual(curatedKey, beforeKey, 'changing picker visibility changes the state poll key')
+  assert.equal(await rt.resolveModel('momo-cloud/shared'), 'momo-cloud/shared')
+  assert.equal(await rt.resolveModel('momo-cloud-responses/shared'), 'momo-cloud-responses/shared')
+  assert.equal(await rt.defaultModel(), 'momo-cloud/shared')
+  assert.equal(await rt.defaultBotModel(), 'momo-cloud-responses/shared')
+
+  customDeclared = false
+  const changed = await rt.catalog({ fresh: true })
+  assert.equal(changed.find(entry => entry.ref === 'momo-cloud-responses/shared').source, undefined)
+  assert.notEqual(models.modelCatalogKey(changed, rt.cachedDefault()), curatedKey, 'changing the source changes the state poll key')
+})
+
+test('new Bots prefer declared cloud efforts only when choosing a route automatically', async () => {
+  const id = 'future/model'
+  const chat = `momo-cloud/${id}`
+  const responses = `momo-cloud-responses/${id}`
+  const providers = { 'momo-cloud': [id, 'plain'], 'momo-cloud-responses': [id], personal: [id] }
+  const { rt } = bench({ providers, fallback: {} })
+  rt.state.prefs = {}
+  rt.isMoMoProvider = provider => provider !== 'personal'
+  rt.momoCloudReasoningKey = ref => ref === responses || ref.startsWith('personal/') ? 'advertised' : undefined
+  assert.equal(await rt.newBotModel(), responses)
+  assert.equal(await rt.newBotModel(chat), responses)
+  assert.equal(await rt.newBotModel('momo-cloud/plain'), 'momo-cloud/plain')
+  assert.equal(await rt.desiredModel({ model: chat }), chat)
+
+  rt.state.prefs.defaultBotModel = chat
+  assert.equal(await rt.newBotModel(), chat)
+  assert.equal(await rt.newBotModel(responses), chat)
+  delete rt.state.prefs.defaultBotModel
+  rt.missingKeys = async () => new Set(['momo-cloud-responses'])
+  rt.dropCatalog()
+  assert.equal(await rt.newBotModel(), chat)
+  assert.equal(await rt.newBotModel(chat), chat)
+
+  const pinned = bench({ providers, fallback: { provider: 'momo-cloud', model: id } }).rt
+  pinned.state.prefs = {}
+  pinned.isMoMoProvider = rt.isMoMoProvider
+  pinned.momoCloudReasoningKey = rt.momoCloudReasoningKey
+  assert.equal(await pinned.newBotModel(), chat)
 })
 
 test('a fresh catalog sees a model list changed in DSH settings at once', async () => {

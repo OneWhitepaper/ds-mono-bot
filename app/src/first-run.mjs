@@ -129,8 +129,8 @@ function backUpCorruptLocations(file) {
  * free space of the data's drive when the data goes to a folder is kept as long as it stays
  * there: a later start shows the place line again once a fifth of it is left (start-window §5).
  */
-export function saveLocations({ dataDir, workspace }) {
-  const file = locationsFile(app.getPath('userData'))
+export function saveLocations({ dataDir, workspace }, { userData = app.getPath('userData') } = {}) {
+  const file = locationsFile(userData)
   mkdirSync(dirname(file), { recursive: true })
   const saved = readSavedLocations(file)
   const kept = saved && resolve(saved.dataDir) === resolve(dataDir) && roomOf(saved.freeAtStart) !== undefined

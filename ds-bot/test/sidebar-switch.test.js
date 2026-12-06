@@ -70,6 +70,7 @@ function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name
   const agent = { id: 'agent', sessions: ['session'], createdAt: 3 }
   const roster = { bots: [bot], rooms: [room], agents: [agent], byId: { writer: bot }, ready: true }
   const actions = Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession'].map(name => [name, id => { calls.push([name, id]); return id }]))
+  actions.openConversation = (botId, conversationId) => { calls.push(['openConversation', botId, conversationId]); return conversationId }
   actions.toggleSidebar = () => { calls.push(['toggleSidebar']) }
   actions.setLeftDrawer = (on) => { calls.push(['setLeftDrawer', on]) }
   const rows = []
@@ -123,6 +124,13 @@ test('a row picked from the floating drawer closes it', () => {
   const side = navigationSidebar(false, { leftDrawer: true })
   side.rows[0].props.actions.openSession('picked')
   assert.deepEqual(side.calls, [['openSession', 'picked'], ['setLeftDrawer', false]])
+})
+
+test('a Bot conversation picked from the drawer navigates and closes it', () => {
+  viewport.innerWidth = 390
+  const side = navigationSidebar(false, { leftDrawer: true })
+  assert.equal(side.rows[0].props.actions.openConversation('writer', 'project'), 'project')
+  assert.deepEqual(side.calls, [['openConversation', 'writer', 'project'], ['setLeftDrawer', false]])
 })
 
 test('a row picked outside the drawer leaves it alone', () => {
@@ -313,7 +321,7 @@ test('a sidebar row shows its name on hover when the name is hidden or cut', () 
   const botLine = wide.BotRowTree.props.children[0]
   assert.equal(botLine.props.className, 'bt-bot-row-line')
   assert.deepEqual(botLine.props.children.map(node => node?.props?.className), ['bt-row', 'bt-bot-row-actions'])
-  assert.deepEqual(botLine.props.children[1].props.children.map(node => node?.props?.className), ['bt-bot-row-toggle', 'bt-icon-btn'])
+  assert.deepEqual(botLine.props.children[1].props.children.map(node => node?.props?.className), ['bt-bot-row-chevron', 'bt-icon-btn'])
   const conversations = wide.BotRowTree.props.children[1]
   assert.equal(conversations.type.name, 'BotConversations')
   assert.equal(conversations.props.showHeading, false)

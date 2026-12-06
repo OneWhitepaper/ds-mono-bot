@@ -101,17 +101,18 @@
     "settings.launcher::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/deepseek-account.js",
-        "pattern": "export function createDesktopAccountBridge"
-      }
+        "file": "ds-bot/src/client/sidebar.js",
+        "pattern": "export function AccountLauncher"
+      },
+      "note": "Both desktop modes use the same account launcher. The standalone Harness plugin keeps the upstream account."
     },
     "settings.models.sign-in::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/deepseek-account.js",
-        "pattern": "function DesktopDeepSeekSignInModal"
+        "file": "ds-bot/src/client/momo-account-page.js",
+        "pattern": "export function MoMoAccountPage"
       },
-      "note": "Provided by the Models settings page and DesktopDeepSeekSignInModal."
+      "note": "Desktop model setup sends the user to the existing MoMo account page for browser sign-in or registration."
     },
     "settings.onboarding::deepseek-official::dsh-client-ui-settings-models": {
       "status": "implemented",
@@ -135,7 +136,7 @@
         },
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "pattern": "{ id: 'account', label: 'DeepSeek account', icon: 'account', pages: [['account', 'DeepSeek account']], section: 'main' }"
         }
       ]
     },
@@ -1278,19 +1279,19 @@
     },
     "ia.rail-account": {
       "status": "implemented",
-      "location": "Settings -> Account",
+      "location": "Settings -> MoMo account",
       "anchors": [
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "pattern": "{ id: 'momo-account', label: 'MoMo account'"
         },
         {
           "file": "ds-bot/src/client/settings-palette.js",
-          "pattern": "id: 'account'"
+          "pattern": "id: 'momo-account'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
-          "pattern": "export function AccountSettingsPage"
+          "file": "ds-bot/src/client/momo-account-page.js",
+          "pattern": "export function MoMoAccountPage"
         }
       ]
     },
@@ -1411,12 +1412,8 @@
       }
     },
     "account.signout-running-tasks-guard": {
-      "status": "implemented",
-      "location": "Settings -> Account",
-      "anchor": {
-        "file": "ds-bot/src/host/engine-settings.js",
-        "pattern": "case 'account-running-tasks':"
-      }
+      "status": "excluded",
+      "reason": "Applies to the upstream DeepSeek account form. MoMo sign-out returns to a separate local guest profile and uses the desktop relaunch flow."
     }
   }
 }

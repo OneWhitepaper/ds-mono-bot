@@ -426,17 +426,16 @@ test('SettingsDialog opens on Overview, lists 11 nav groups, and switches discre
       findAll(accountTree, n => n.type === 'nav' && n.props?.className === 'bt-settings-nav')[0],
       n => n.props?.className === 'bt-settings-label',
     ).map(textOf)
-    assert.deepEqual(accountNavLabels.slice(0, 3), ['Overview', 'Account', 'General'])
+    assert.deepEqual(accountNavLabels.slice(0, 3), ['Overview', 'MoMo account', 'General'])
+    assert.equal(accountNavLabels.includes('DeepSeek account'), false)
     assert.deepEqual(accountNavLabels.slice(-2), ['Agent presets', 'About MoMo bot'])
-    assert.equal(textOf(findAll(accountTree, n => n.type === 'h2')[0]), 'Account')
-    const accountCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'account')
-    assert.ok(accountCall, 'Account renders its settings.section slot')
-    assert.equal(typeof accountCall.props.openModels, 'function', 'Account passes openModels callback')
+    assert.equal(textOf(findAll(accountTree, n => n.type === 'h2')[0]), 'MoMo account')
+    assert.equal(desktopSlotCalls.some(c => c.name === 'settings.section' && c.opts.only === 'account'), false)
 
     desktopSlotCalls.length = 0
     const legacyAccountTree = renderPage('dsh', 'account', { dsh: desktopDshStub })
-    assert.equal(textOf(findAll(legacyAccountTree, n => n.type === 'h2')[0]), 'Account')
-    assert.ok(desktopSlotCalls.some(c => c.name === 'settings.section' && c.opts.only === 'account'))
+    assert.equal(textOf(findAll(legacyAccountTree, n => n.type === 'h2')[0]), 'MoMo account')
+    assert.equal(desktopSlotCalls.some(c => c.name === 'settings.section' && c.opts.only === 'account'), false)
 
     desktopSlotCalls.length = 0
     const toolsTree = renderPage('dsh', 'plugins:web-search', { dsh: desktopDshStub })
@@ -1350,6 +1349,24 @@ test('search names a model by provider when two share a name, and offers no swit
   assert.deepEqual(titles, ['Switch Bots to DeepSeek Chat · Router…'])
   const local = [{ id: 'l', name: 'L', model: 'local-codex-cli/default' }]
   assert.equal(searchHits('deepseek chat', { roster: { bots: local, rooms: [], models } }).filter(hit => hit.kind === 'action').length, 0)
+})
+
+test('settings search uses the same cloud shortlist and source labels as the model picker', async () => {
+  const code = await loadBundle("export { searchHits } from './src/client/settings-palette.js'")
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => makeStatefulReact().React)
+  const { searchHits } = mod.exports
+  const model = (provider, id, source, pickerHidden = false) => ({ ref: `${provider}/${id}`, provider, providerName: provider, id, name: id, source, pickerHidden })
+  const cloud = model('cloud-chat', 'test-gpt', 'momo-cloud')
+  const alt = model('cloud-responses', 'test-gpt', 'momo-cloud')
+  const hidden = model('cloud-chat', 'test-gpt-hidden', 'momo-cloud', true)
+  const custom = model('personal', 'test-gpt', 'custom-api')
+  const roster = { models: [cloud, alt, hidden, custom], defaultModel: alt.ref }
+  const hits = query => searchHits(query, { roster }).filter(hit => hit.kind === 'model')
+  assert.deepEqual(hits('test-gpt').map(hit => [hit.id, hit.meta]), [
+    [`model:${alt.ref}`, 'MoMo Cloud'], [`model:${custom.ref}`, 'Custom API · personal'],
+  ])
+  assert.equal(hits('test-gpt-hidden').length, 0)
 })
 
 test('searchHits indexes Engine settings subpages when DSH plugins/models sections exist and respects surfaceMode', async () => {

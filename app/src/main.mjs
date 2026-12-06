@@ -9,6 +9,9 @@ import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, Menu, nativeImag
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { createChatGPTBridge } from './chatgpt-bridge.mjs'
+import { createMoMoAccount } from './momo-account.mjs'
+import { createMoMoAccountBridge } from './momo-account-bridge.mjs'
+import { momoAccountKey, momoAccountPlaces, momoAccountShellData } from './momo-account-profile.mjs'
 import { createProxyBridge } from './proxy-bridge.mjs'
 import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfig, writeProxyPrefs } from './proxy-prefs.mjs'
 import { createWebFetchBridge } from './web-fetch.mjs'
@@ -126,7 +129,7 @@ const preferredSystemLanguage = () => pickPreferredLanguageTag(
 )
 
 // Loaded once the start window is up (loadModules).
-let BotBrowserGuests, partitionOf, BotViews, isBotId, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
+let BotBrowserGuests, BotViews, isBotId, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
 let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
 let watchReleases, watchUpdates, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readAutoUpdate, writeAutoUpdate, getDshRuntimeVersion, electronUpdater
@@ -140,6 +143,9 @@ let logs
 let rawOutput
 let host
 let chatgpt
+let momoAccount
+let cloudIdentity
+let cloudRelaunchTimer
 let webFetch
 let proxyBridge
 let appFetch
@@ -205,6 +211,7 @@ async function applyProxyToAllSessions() {
   const updaterSession = session.fromPartition?.('electron-updater', { cache: false })
   await Promise.allSettled([
     Promise.resolve(session.defaultSession?.setProxy?.(config)),
+    Promise.resolve(mainWindow?.webContents.session?.setProxy?.(config)),
     Promise.resolve(updaterSession?.setProxy?.(config)),
     browserGuests ? browserGuests.applyProxy(ses => ses?.setProxy?.(config)) : Promise.resolve(),
   ])
@@ -313,7 +320,7 @@ app.on('login', (event, _webContents, details, authInfo, callback) => {
   else callback()
 })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
-app.once('will-quit', () => { shell.dispose(); botViews?.dispose(); updates?.stop(); webFetch?.close(); void chatgpt?.close(); void proxyBridge?.close() })
+app.once('will-quit', () => { shell.dispose(); botViews?.dispose(); updates?.stop(); webFetch?.close(); void chatgpt?.close(); void momoAccount?.close(); void proxyBridge?.close(); clearTimeout(cloudRelaunchTimer) })
 
 // A packaged app started through an 8.3 short path or a junction restarts once on the
 // canonical path: the lock below and every path the Host sees then agree with the long
@@ -440,7 +447,7 @@ function ensureChatGPT() {
       getSignIn: async () => {
         const since = Date.now()
         const signIn = await createChatGPTSignIn({
-          userData: app.getPath('userData'),
+          userData: momoAccountShellData(app.getPath('userData'), cloudIdentity),
           safeStorage,
           mockKeychain: process.platform === 'darwin' && Boolean(app.commandLine?.hasSwitch('use-mock-keychain')),
           fetch: routedFetch,
@@ -459,6 +466,27 @@ function ensureChatGPT() {
     })
   }
   return chatgpt
+}
+
+function ensureMoMoAccount() {
+  momoAccount ??= createMoMoAccountBridge({
+    getAccount: () => createMoMoAccount({
+      userData: app.getPath('userData'), safeStorage,
+      defaultIssuer: 'https://39.107.37.149',
+      mockKeychain: process.platform === 'darwin' && Boolean(app.commandLine?.hasSwitch('use-mock-keychain')),
+      fetch: routedFetch,
+      canUseIdentity: identity => momoAccountKey(identity) === momoAccountKey(cloudIdentity),
+      onChange: status => host?.send({ type: 'momo-account:changed', status }),
+      onIdentityChange: () => {
+        // A fresh process also closes browser partitions and local-agent credentials.
+        // Leave the host time to deliver the successful account operation's reply.
+        clearTimeout(cloudRelaunchTimer)
+        cloudRelaunchTimer = setTimeout(() => { relaunching = true; app.relaunch(); app.quit() }, 250)
+      },
+    }),
+    fetch: routedFetch, openExternal: url => electronShell.openExternal(url),
+  })
+  return momoAccount
 }
 
 function stopHost() {
@@ -528,6 +556,7 @@ async function prepare() {
     : Promise.resolve()
   const modulesWork = (modulesLoading ??= (async () => {
     const modulesAt = Date.now()
+    cloudIdentity = (await ensureMoMoAccount().ensureAccount()).identity()
     await loadModules()
     startupStep('loadModules', modulesAt)
     const ipcAt = Date.now()
@@ -538,6 +567,13 @@ async function prepare() {
     throw error
   }))
   await Promise.all([proxyWork, portWork, modulesWork])
+  if (cloudIdentity) {
+    const storage = session.fromPartition(`persist:momo-account-${momoAccountKey(cloudIdentity)}`)
+    await applySessionProxy(storage)
+    installMediaPermissions({ storage, appOrigin: () => origin, windowContents: () => mainWindow?.webContents,
+      systemPreferences, platform: process.platform,
+      geolocationDisabled: process.platform === 'darwin' && app.commandLine.hasSwitch('disable-geolocation') })
+  }
   // The team window is made once the start window has painted, already on its final rect, and
   // made again when it is gone for good (a cancelled shutdown kept the app without one), so
   // that the next engine has a window to load into.
@@ -551,13 +587,14 @@ async function loadModules() {
     import('./import.mjs'), import('./import-flow.mjs'), import('./move-data.mjs'), import('./profile.mjs'), import('./updates.mjs'),
     import('./mac-updater.mjs'), import('./update-prefs.mjs'), import('@deepseek-ai/dsh-app-boot'), import('electron-updater'),
   ])
-  ;({ BotBrowserGuests, partitionOf } = browser)
+  ;({ BotBrowserGuests } = browser)
   ;({ BotViews, isBotId } = views)
   ;({ probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary } = sources)
   ;({ applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports } = cookies)
   ;({ parseCookieFile } = cookieFiles)
   ;({ downloadSaver } = downloads)
   ;({ chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx } = firstRun)
+  saveLocations = next => firstRun.saveLocations(next, { userData: momoAccountShellData(app.getPath('userData'), cloudIdentity) })
   ;({ HostProcess } = hostProcess)
   ;({ copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome } = imports)
   ;({ ImportFlow } = flows)
@@ -574,10 +611,11 @@ async function loadModules() {
     devTools: !app.isPackaged,
     configureSession: applySessionProxy,
     onProxyLogin: resolveProxyLogin,
+    accountScope: momoAccountKey(cloudIdentity) ?? '',
   })
   botViews = new BotViews({
     window: () => mainWindow, WebContentsView, guests: browserGuests, origin: () => origin, devTools: !app.isPackaged,
-    statePath: join(app.getPath('userData'), 'bot-views.json'),
+    statePath: join(momoAccountShellData(app.getPath('userData'), cloudIdentity), 'bot-views.json'),
     onChange: state => mainWindow?.webContents.send(IPC.browserViewChanged, state),
     onProxyLogin: resolveProxyLogin,
     onInputShortcut: (input) => {
@@ -684,8 +722,9 @@ async function boot(mine) {
       if (teams.team === undefined) tellPlace(defaultPlaces().dataDir)
     }
     const where = chooseLocations()
-    setPlaces({ dataDir: where.dataDir, workspace: where.workspace })
-    importOffer = where.offer
+    const accountSaved = cloudIdentity ? readSavedLocations(locationsFile(momoAccountShellData(app.getPath('userData'), cloudIdentity))) : undefined
+    setPlaces(accountSaved || momoAccountPlaces({ dataDir: where.dataDir, workspace: where.workspace }, cloudIdentity))
+    importOffer = cloudIdentity ? undefined : where.offer
     if (first) startWindow.explain(explainOf({ offered: importOffer !== undefined, team: teamIn(where.dataDir) }))
     else if (importOffer === undefined) tellLowSpace(where.freeAtStart)
   }
@@ -870,6 +909,7 @@ function newHost() {
   })
   child.onMessage(message => {
     if (message?.type === 'ds-bot:chatgpt') ensureChatGPT().handle(message, response => child.send(response))
+    if (message?.type === 'ds-bot:momo-account') ensureMoMoAccount().handle(message, response => child.send(response))
     webFetch?.handle(message, response => child.send(response))
   })
   return child
@@ -1367,7 +1407,7 @@ function handleIpc() {
       options,
       store: cookieImports,
       applyOne: async (key, pending, { sites, persistSession }) => {
-        const partition = partitionOf(key)
+        const partition = browserGuests.storageFor(key).partition
         const storage = session.fromPartition(partition)
         const report = await applyCookies(storage, pending.cookies, { sites, persistSession })
         const storageReport = (pending.origins ?? []).length > 0
@@ -2055,6 +2095,7 @@ function createWindow() {
     // under them.
     ...frameOptions(process.platform, material, { color: sidebarFill(), symbolColor: colors.text }),
     webPreferences: {
+      ...(cloudIdentity ? { partition: `persist:momo-account-${momoAccountKey(cloudIdentity)}` } : {}),
       preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, webviewTag: true,
       additionalArguments: [`--ds-bot-origin=${origin}`, ...(frameless ? [`--ds-bot-caption=${String(CAPTION_HEIGHT)}`, ...(material ? [`--ds-bot-material=${material}`] : [])] : [])],
     },
@@ -2227,7 +2268,7 @@ async function connectHost(win) {
 // its name, only whether the browser holds one for the Host's address.
 async function hostCookie() {
   try {
-    const cookies = await session.defaultSession.cookies.get({ url: `${origin}/` })
+    const cookies = await (mainWindow?.webContents.session?.cookies ?? session.defaultSession.cookies).get({ url: `${origin}/` })
     return cookies.length > 0
   } catch (error) {
     console.error(error)

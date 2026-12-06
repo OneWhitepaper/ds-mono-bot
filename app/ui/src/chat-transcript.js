@@ -426,6 +426,7 @@ export const Transcript = memo(function Transcript({
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
   const messageJump = hooks.useUi?.(state => (state?.messageJump?.viewSessionId ?? state?.messageJump?.sessionId) === sessionId ? state.messageJump : null)
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
+  const viewedSessionRunning = hooks.useSessionStatus(map => map.get(viewedSessionId)?.running === true)
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
 
   const earlierTopRef = useRef(null)
@@ -833,6 +834,9 @@ export const Transcript = memo(function Transcript({
               actions,
               classic: isClassic,
               agentCommands: isAgent,
+              running: viewedSessionRunning,
+              connectionPaused: feedDisconnected,
+              waiting: Boolean(roster.questions?.[viewedSessionId]),
               feed,
               readOnly: readOnly || Boolean(viewingSubagent),
               onOpenSubagent: onOpenSubagent,

@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { currentConversationPart } from './sources.js'
-import { CheckIcon, SlidersIcon } from './icons.js'
+import { CheckIcon, CloudAccountIcon, SlidersIcon } from './icons.js'
 import { BotMark } from './mark.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_TAP, spring, stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
@@ -12,6 +12,8 @@ import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { lruGet, lruSet } from './memo.js'
 import { AgentBadge } from './agent-badge.js'
 import { matchProviderId, ProviderLogo } from './provider-logos.js'
+import { cloudModelFamily } from './cloud-model-presentation.js'
+import { adjustableCloudAlternative, adjustableCloudRoute, cloudEfforts, cloudSource, modelIdOf } from '../shared/cloud-model-routes.js'
 import { ModelReasoningSetup, MODEL_REASONING_CSS } from './model-reasoning.js'
 
 const MENU_EXIT_MS = 120
@@ -21,23 +23,23 @@ const MAX_EFFORT_CACHE = 200
 // A Bot's model: the picker in its details panel and settings, and the message its
 // chat opens on while it has none. Models come from DeepSeek Harness, grouped by provider.
 
-export function groupModels(models) {
-  const groups = new Map()
-  for (const model of models ?? []) {
-    const provider = model.provider ?? model.providerName ?? model.ref.split('/')[0]
-    if (!groups.has(provider)) groups.set(provider, [])
-    groups.get(provider).push(model)
-  }
-  const names = new Map()
-  for (const [provider, list] of groups) {
-    const name = list[0].providerName ?? provider
-    names.set(name, (names.get(name) ?? 0) + 1)
-  }
-  return [...groups].map(([provider, list]) => {
-    const name = list[0].providerName ?? provider
-    return [names.get(name) > 1 ? `${name} (${provider})` : name, list]
-  })
+const providerIdOf = model => model.provider ?? (routeOf(model.ref) || model.providerName || '')
+const pickerVisible = model => !model.pickerHidden
+const groupIdOf = model => cloudSource(model) ? 'source:momo-cloud' : providerIdOf(model)
+const cloudProtocols = new Map([
+  ['momo-cloud', 'OpenAI Chat'],
+  ['momo-cloud-responses', 'OpenAI Responses'],
+  ['momo-cloud-anthropic', 'Anthropic Messages'],
+])
+const cloudProtocol = model => cloudProtocols.get(providerIdOf(model)) ?? providerIdOf(model)
+
+export function modelSourceLabel(model, provider = model?.providerName ?? (model && providerIdOf(model))) {
+  if (model?.source === 'momo-cloud') return t('MoMo Cloud')
+  if (model?.source === 'custom-api') return provider ? `${t('Custom API')} · ${provider}` : t('Custom API')
+  return undefined
 }
+
+export const groupModels = (models, refs) => filterModelGroups(models, '', refs)
 
 const servedOf = (roster, ref) => (roster.models ?? []).find(model => model.ref === ref)
 const nameOf = model => (model.id === 'default' && isLocalRoute(model.ref) ? t('CLI default') : model.name)
@@ -48,27 +50,43 @@ export function modelOf(bot, roster) {
   if (!ref) return undefined
   const served = servedOf(roster, ref)
   const [provider, ...rest] = ref.split('/')
-  return { ref, name: served === undefined ? rest.join('/') : nameOf(served), provider: served?.providerName ?? provider, served: served !== undefined }
+  const source = modelSourceLabel(served)
+  return { ref, name: served === undefined ? rest.join('/') : nameOf(served), provider: served?.providerName ?? provider, served: served !== undefined, ...(source ? { source } : {}) }
 }
 
 // The thinking levels of one model, `{efforts, defaultEffort?}` or undefined when it
 // has none. The catalog carries them for models Bots use; any other ref asks the host.
 export const effortCache = new Map()
-function useEfforts(served, ref, actions, version = 0) {
+function useEfforts(served, ref, actions, version, isOpen) {
   const [fetched, setFetched] = useState(undefined)
+  const catalogReasoning = served?.reasoning
+  // An open cloud picker can outlive a catalog refresh. Its last lookup belongs to
+  // the capabilities it saw at the time, which can change without a new model ref.
+  const cloudKey = version > 0 && served?.source === 'momo-cloud'
+    ? JSON.stringify([served.reasoningKey, catalogReasoning?.defaultEffort, catalogReasoning?.efforts?.map(effort => [effort.id, effort.name, effort.description])])
+    : undefined
+  const catalogKey = cloudKey ?? catalogReasoning
+  const shared = cloudKey === undefined
+  const shouldRead = shared || isOpen
   useEffect(() => {
-    if (ref === undefined || actions?.efforts === undefined) return undefined
-    if (version === 0 && served?.reasoning?.efforts?.length > 0) return undefined
+    if (!shouldRead || ref === undefined || actions?.efforts === undefined) return undefined
+    if (version === 0 && catalogReasoning?.efforts?.length > 0) return undefined
+    if (!shared) setFetched(undefined)
     let live = true
-    if (effortCache.has(ref)) setFetched({ ref, version, reasoning: lruGet(effortCache, ref) })
+    if (shared && effortCache.has(ref)) setFetched({ ref, version, reasoning: lruGet(effortCache, ref) })
     else void Promise.resolve(actions.efforts(ref)).then((value) => {
+      if (!live) return
       const reasoning = value?.efforts ? value : null
-      lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
-      if (live) setFetched({ ref, version, reasoning })
-    }).catch(() => {})
+      if (shared) lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
+      setFetched({ ref, version, cloudKey, reasoning })
+    }).catch(() => { if (live && !shared) setFetched({ ref, version, cloudKey, failed: true }) })
     return () => { live = false }
-  }, [ref, served?.reasoning, actions, version])
-  return fetched !== undefined && fetched.ref === ref && fetched.version === version ? fetched.reasoning : served?.reasoning
+  }, [ref, catalogKey, actions, version, shouldRead])
+  const current = fetched?.ref === ref && fetched?.version === version && fetched?.cloudKey === cloudKey ? fetched : undefined
+  return {
+    reasoning: current && !current.failed ? current.reasoning : catalogReasoning,
+    status: current?.failed ? 'failed' : current === undefined && !shared && isOpen && actions?.efforts ? 'reading' : undefined,
+  }
 }
 
 const EFFORT_RANK = new Map(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((id, rank) => [id, rank]))
@@ -293,16 +311,12 @@ export function EffortBar({ reasoning, current, onPick, card = false, modelName,
       stops.length > 1 ? h('span', null, stops[stops.length - 1].label) : null))
 }
 
-// The stable id of a provider group: the models' provider, never the display name,
-// which repeats when two providers carry the same name.
-const groupIdOf = list => list[0]?.provider ?? (typeof list[0]?.ref === 'string' ? list[0].ref.split('/')[0] : '')
-
 // The group that holds the Bot's model, by that id; undefined when the model is no
 // longer served, or the Bot has none.
 function currentGroupId(groups, current) {
   if (current === undefined || current === null) return undefined
   const found = groups.find(([, list]) => list.some(model => model.ref === current))
-  return found === undefined ? undefined : groupIdOf(found[1])
+  return found === undefined ? undefined : groupIdOf(found[1][0])
 }
 
 // A group is open when the user opened or closed it during this opening of the menu.
@@ -329,8 +343,20 @@ function claudeModelDetail(model, repeatedName) {
   return [...new Set(details)].filter(Boolean).join(' ') || undefined
 }
 
+function distinctModelDetail(model, repeatedName) {
+  const id = modelIdOf(model)
+  return model.pickerProtocol ?? claudeModelDetail(model, repeatedName)
+    ?? (repeatedName && model.source && id !== nameOf(model) ? id : undefined)
+}
+
+const nameCounts = models => {
+  const names = new Map()
+  for (const model of models) names.set(nameOf(model), (names.get(nameOf(model)) ?? 0) + 1)
+  return names
+}
+
 function modelRowLabel(model, repeatedName) {
-  const detail = claudeModelDetail(model, repeatedName)
+  const detail = distinctModelDetail(model, repeatedName)
   const label = h('span', { className: 'bt-menu-label' }, nameOf(model))
   return detail ? h('span', { className: 'bt-model-flat-copy' }, label,
     h('span', { className: 'bt-model-flat-provider' }, detail)) : label
@@ -341,10 +367,9 @@ function modelRowLabel(model, repeatedName) {
 // Kept apart from the state so a test can open and close a group the way its heading does.
 export function ModelGroupList({ groups, current, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
   return groups.map(([provider, list], index) => {
-    const id = groupIdOf(list)
+    const id = groupIdOf(list[0])
     const open = groupOpen({ id, index, currentId, filtering, manual })
-    const names = new Map()
-    for (const model of list) names.set(nameOf(model), (names.get(nameOf(model)) ?? 0) + 1)
+    const names = nameCounts(list)
     return h(Fragment, { key: `group:${id || provider}` },
       filtering
         ? h('div', { className: 'bt-model-group', role: 'presentation' }, provider)
@@ -370,24 +395,65 @@ const NO_MANUAL = {}
 // the new opening number then reads the default again instead of the old choices.
 export const manualFor = (state, opening) => (state.opening === opening ? state.manual : NO_MANUAL)
 
-// A free-text query over the model list. Every token must match part of the
-// name, ref, provider id or provider display name; groups left empty are dropped
-// so the menu never shows a bare provider heading. Exported for the tests.
-export function filterModelGroups(models, query) {
+const describeCloudProtocol = model => ({
+  ...model,
+  pickerProtocol: cloudEfforts(model) ? `${cloudProtocol(model)} · ${t('Adjustable thinking')}` : cloudProtocol(model),
+})
+
+function cloudChoices(list, matches, current, defaultModel) {
+  const byId = new Map()
+  for (const model of list) {
+    const id = modelIdOf(model)
+    if (!byId.has(id)) byId.set(id, [])
+    byId.get(id).push(model)
+  }
+  return [...byId.values()].flatMap(routes => {
+    const matching = routes.filter(matches)
+    if (matching.length === 0) return []
+    const preferred = adjustableCloudRoute(matching, defaultModel)
+    const selected = matching.find(model => model.ref === current)
+    if (selected && preferred && !cloudEfforts(selected)) return [selected, preferred].map(describeCloudProtocol)
+    const choice = selected ?? preferred ?? matching.find(model => model.ref === defaultModel) ?? matching[0]
+    return [matching.length < routes.length ? describeCloudProtocol(choice) : choice]
+  })
+}
+
+// Keep provider labels stable through a search, including when two providers share a name.
+export function filterModelGroups(models, query, { current, defaultModel } = {}) {
   const tokens = typeof query === 'string' ? query.trim().toLowerCase().split(/\s+/).filter(Boolean) : []
-  const groups = groupModels(models)
-  if (tokens.length === 0) return groups
-  return groups.map(([provider, list]) => [provider, list.filter((model) => {
-    // nameOf carries the display label, including a translated CLI default;
-    // the catalog fields keep the raw searchable values behind it.
-    const hay = `${model.name ?? ''} ${nameOf(model) ?? ''} ${model.ref ?? ''} ${model.provider ?? ''} ${model.providerName ?? ''} ${claudeRoute(routeOf(model.ref)) ? model.resolvedModel ?? '' : ''}`.toLowerCase()
-    return tokens.every(token => hay.includes(token))
-  })]).filter(([, list]) => list.length > 0)
+  const groups = new Map()
+  for (const model of models ?? []) {
+    if (!pickerVisible(model)) continue
+    const id = groupIdOf(model)
+    if (!groups.has(id)) groups.set(id, [])
+    groups.get(id).push(model)
+  }
+  const providerNames = new Map()
+  for (const [id, list] of groups) {
+    if (cloudSource(list[0])) continue
+    const name = list[0].providerName ?? id
+    providerNames.set(name, (providerNames.get(name) ?? 0) + 1)
+  }
+  return [...groups].flatMap(([id, list]) => {
+    const cloud = cloudSource(list[0])
+    const name = list[0].providerName ?? id
+    const provider = providerNames.get(name) > 1 ? `${name} (${id})` : name
+    const label = modelSourceLabel(list[0], provider) ?? provider
+    const matches = model => {
+      if (tokens.length === 0) return true
+      const source = cloud ? 'MoMo Cloud' : model.source === 'custom-api' ? 'Custom API' : ''
+      const protocol = cloud ? cloudProtocol(model) : ''
+      const hay = `${nameOf(model) ?? ''} ${model.name ?? ''} ${model.ref} ${model.provider ?? ''} ${model.providerName ?? ''} ${label} ${source} ${protocol} ${claudeRoute(routeOf(model.ref)) ? model.resolvedModel ?? '' : ''}`.toLowerCase()
+      return tokens.every(token => hay.includes(token))
+    }
+    const shown = cloud ? cloudChoices(list, matches, current, defaultModel) : list.filter(matches)
+    return shown.length > 0 ? [[label, shown]] : []
+  })
 }
 
 export function ModelRows({ roster, current, onPick, query = '', filtering = false, opening = 0 }) {
   const trimmed = typeof query === 'string' ? query.trim() : ''
-  const groups = filterModelGroups(roster.models, trimmed)
+  const groups = filterModelGroups(roster.models, trimmed, { current, defaultModel: roster.defaultModel })
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   if (groups.length === 0) return h('div', { className: 'bt-model-none', role: 'status' }, t('No matching models.'))
   const manual = manualFor(state, opening)
@@ -397,27 +463,29 @@ export function ModelRows({ roster, current, onPick, query = '', filtering = fal
   })
 }
 
-export function FlatModelRows({ models, current, onPick, query = '', defaultModel, disabled = false }) {
-  const available = models ?? []
-  const matches = new Set(filterModelGroups(available, query).flatMap(([, list]) => list.map(model => model.ref)))
-  const names = new Map()
-  for (const model of available) names.set(nameOf(model), (names.get(nameOf(model)) ?? 0) + 1)
-  const shown = available.filter(model => matches.has(model.ref))
-  if (shown.length === 0) return h('div', { className: 'bt-model-none', role: 'status' }, t('No matching models.'))
-  return shown.map(model => {
-    const detail = claudeModelDetail(model, names.get(nameOf(model)) > 1)
-      ?? (names.get(nameOf(model)) > 1 ? model.providerName ?? model.provider ?? routeOf(model.ref) : undefined)
+export function FlatModelRows({ models, current, onPick, query = '', defaultModel, disabled = false, noModelsSelected = false }) {
+  const refs = { current, defaultModel }
+  const all = groupModels(models, refs)
+  const groups = typeof query === 'string' && query.trim() ? filterModelGroups(models, query, refs) : all
+  if (groups.length === 0) return h('div', { className: 'bt-model-none', role: 'status' }, t(noModelsSelected ? 'No cloud models are selected.' : 'No matching models.'))
+  const names = nameCounts(all.flatMap(([, list]) => list))
+  const namesByGroup = new Map(all.map(([, list]) => [groupIdOf(list[0]), nameCounts(list)]))
+  return groups.flatMap(([label, list]) => list.map(model => {
+    const source = model.source && label
+    const repeated = (source ? namesByGroup.get(groupIdOf(list[0])) : names)?.get(nameOf(model)) > 1
+    const distinct = distinctModelDetail(model, repeated)
+    const detail = source ? [source, distinct].filter(Boolean).join(' · ') : distinct ?? (repeated ? label : undefined)
     return h('button', {
-    key: model.ref, type: 'button', role: 'menuitemradio', className: 'bt-model-flat-row',
-    'aria-checked': model.ref === current, 'aria-description': model.ref, disabled,
-    onClick: () => onPick(model.ref),
-  },
-  h('span', { className: 'bt-model-flat-copy' },
-    h('span', { className: 'bt-menu-label' }, nameOf(model)),
-    detail ? h('span', { className: 'bt-model-flat-provider' }, detail) : null),
-  model.ref === defaultModel ? h('span', { className: 'bt-menu-hint' }, t('Default')) : null,
-  h('span', { className: 'bt-model-tick', 'aria-hidden': true }, model.ref === current ? h(CheckIcon) : null))
-  })
+      key: model.ref, type: 'button', role: 'menuitemradio', className: 'bt-model-flat-row',
+      'aria-checked': model.ref === current, 'aria-description': model.ref, disabled,
+      onClick: () => onPick(model.ref),
+    },
+    h('span', { className: 'bt-model-flat-copy' },
+      h('span', { className: 'bt-menu-label' }, nameOf(model)),
+      detail ? h('span', { className: 'bt-model-flat-provider' }, detail) : null),
+    model.ref === defaultModel ? h('span', { className: 'bt-menu-hint' }, t('Default')) : null,
+    h('span', { className: 'bt-model-tick', 'aria-hidden': true }, model.ref === current ? h(CheckIcon) : null))
+  }))
 }
 
 export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, height: 12, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M5.5 8l4.5 4.5L14.5 8' }))
@@ -634,7 +702,7 @@ function localCatalog(route, models, probed, authoritative = false) {
 }
 
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, localModels: suppliedModels, disabled = false }) {
+function useModelPicker({ bot, roster, actions, run, isOpen, onPick, onPickEffort, withEfforts, fallbackModel, localModels: suppliedModels, disabled = false }) {
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const local = isLocalRoute(current)
@@ -652,18 +720,23 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const served = servedOf(modelRoster, current)
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
-  const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, opening)
+  const { reasoning, status: effortStatus } = useEfforts(served, withEfforts ? current : undefined, actions, opening, isOpen)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort
   const effortLabel = currentEffort === undefined
     ? (reasoning?.efforts?.length > 0 ? t('Default') : undefined)
     : effortName(reasoning.efforts.find(effort => effort.id === currentEffort) ?? { id: currentEffort })
-  const models = modelsFor(catalog, current)
-  const configureEfforts = Boolean(withEfforts && current && shown?.served && !local && actions?.providerDetail && actions?.saveProvider)
+  const routeModels = modelsFor(catalog, current)
+  const models = routeModels.filter(pickerVisible)
+  const cloud = routeModels.some(cloudSource)
+  const configureEfforts = Boolean(withEfforts && current && shown?.served && served?.reasoningWritable !== false && !local && actions?.providerDetail && actions?.saveProvider)
   return {
-    bot, roster, shown, current, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery, reading, modelError, withEfforts, disabled,
+    bot, roster, shown, served, current, inherited, local, reasoning, picked, effortLabel, effortStatus, models, opening, query, setQuery, reading, modelError, withEfforts, disabled,
+    modelCount: routeModels.length,
+    noModelsSelected: models.length === 0 && cloud,
     manage: local ? undefined : manageModels(actions),
+    chooseCloud: cloud ? chooseCloudModels(actions) : undefined,
     hasEfforts: withEfforts && effortStops(reasoning).length > 0,
     configureEfforts,
     configuredEfforts: async () => {
@@ -695,24 +768,35 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   }
 }
 
+function compactModelMark({ shown, served, current, local }) {
+  if (local) return h(AgentBadge, { engine: routeOf(current), size: 16 })
+  if (served && cloudSource(served)) {
+    const logoId = cloudModelFamily({ id: modelIdOf(served), name: served.name })
+    return logoId ? h(ProviderLogo, { logoId, size: 16 }) : h('span', { className: 'bt-model-monogram' }, 'M')
+  }
+  const mark = { provider: routeOf(current), providerName: shown?.provider, model: current, name: shown?.name }
+  return matchProviderId(mark) ? h(ProviderLogo, { ...mark, size: 16 })
+    : h('span', { className: 'bt-model-monogram' }, (shown?.provider ?? shown?.name ?? 'M').slice(0, 1).toUpperCase())
+}
+
 const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick }) => {
-  const { shown, models, withEfforts, effortLabel, inherited } = picker
-  const mark = { provider: routeOf(picker.current), providerName: shown?.provider, model: picker.current, name: shown?.name }
+  const { shown, modelCount, withEfforts, effortLabel, inherited } = picker
+  const provider = shown?.source ?? shown?.provider
+  const label = shown?.source ? `${shown.name} · ${shown.source}` : shown?.name ?? t('none')
   return h('button', {
     ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': wide || undefined, 'data-compact': compact || undefined, disabled: disabled || picker.disabled,
-    'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': t('Model: {model}', { model: shown?.name ?? t('none') }),
-    'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined, onClick,
+    'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': t('Model: {model}', { model: label }),
+    'data-source': shown?.source ? '' : undefined,
+    'data-missing': shown !== undefined && !shown.served && modelCount > 0 ? '' : undefined, onClick,
     'data-empty': !shown || undefined,
   },
-  compact ? h('span', { className: 'bt-model-mark', 'aria-hidden': true }, picker.local
-    ? h(AgentBadge, { engine: routeOf(picker.current), size: 16 })
-    : matchProviderId(mark) ? h(ProviderLogo, { ...mark, size: 16 }) : h('span', { className: 'bt-model-monogram' }, (shown?.provider ?? shown?.name ?? 'M').slice(0, 1).toUpperCase())) : null,
+  compact ? h('span', { className: 'bt-model-mark', 'aria-hidden': true }, compactModelMark(picker)) : null,
   h('span', { className: 'bt-model-copy' },
     h(wide ? 'span' : Fragment, wide ? { className: 'bt-model-label' } : null,
     h('span', { className: 'bt-model-name' }, shown?.name ?? t('Choose a model')),
-    shown ? h('span', { className: 'bt-model-provider' }, shown.served || models.length === 0
-      ? (!withEfforts || effortLabel === undefined ? shown.provider : `${shown.provider} · ${effortLabel}`)
-      : t('{provider} · not available', { provider: shown.provider })) : null),
+    shown ? h('span', { className: 'bt-model-provider' }, shown.served || modelCount === 0
+      ? (compact || !withEfforts || effortLabel === undefined ? provider : `${provider} · ${effortLabel}`)
+      : t('{provider} · not available', { provider })) : null),
     inherited ? h('span', { className: 'bt-model-default' }, t('Default')) : null),
   compact && effortLabel ? h('span', { className: 'bt-model-effort-current', 'aria-label': t('Thinking level') }, effortLabel) : null,
   h(Caret))
@@ -736,13 +820,17 @@ const modelSearch = ({ models, query, setQuery }, menu) => {
     })) : null
 }
 
-const modelScroll = ({ roster, models, current, local, reading, opening, query }, pick) => h('div', { className: 'bt-model-scroll' },
+const modelScroll = ({ roster, models, current, local, reading, opening, query, noModelsSelected }, pick) => h('div', { className: 'bt-model-scroll' },
   models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
-    : local ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
+    : local ? null : h('div', { className: 'bt-model-none', role: 'status' }, t(noModelsSelected ? 'No cloud models are selected.' : 'No models are set up in DeepSeek Harness yet.')),
   reading ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
 
-const manageButton = (manage, close) => h('button', { type: 'button', role: 'menuitem', onClick: () => { close(); manage() } },
-  h(SlidersIcon), h('span', { className: 'bt-menu-label' }, t('Models and providers…')))
+const settingsButton = (open, close, Icon, label) => h('button', { type: 'button', role: 'menuitem', onClick: () => { close(); open() } },
+  h(Icon), h('span', { className: 'bt-menu-label' }, t(label)))
+
+const modelSettingsButtons = ({ chooseCloud, manage }, close) => h(Fragment, null,
+  chooseCloud ? settingsButton(chooseCloud, close, CloudAccountIcon, 'Choose cloud models') : null,
+  manage ? settingsButton(manage, close, SlidersIcon, 'Models and providers…') : null)
 
 const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
 const modelDiscoveryError = picker => picker.modelError
@@ -765,8 +853,8 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(compact ? 280 : wide ? 260 : 240, align)
   const [view, setView] = useState('strength')
   const [selecting, setSelecting] = useState(false)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, localModels, disabled: disabled || busy || selecting })
-  const { manage, hasEfforts } = picker
+  const picker = useModelPicker({ bot, roster, actions, run, isOpen, onPick, onPickEffort, withEfforts, fallbackModel, localModels, disabled: disabled || busy || selecting })
+  const { chooseCloud, manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
   const canShowStrength = compact && withEfforts && Boolean(picker.current && picker.shown?.served)
   const shownView = canShowStrength && view === 'strength' ? 'strength' : 'models'
@@ -783,7 +871,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     observer.observe(provider)
     update()
     return () => observer.disconnect()
-  }, [wide, button, picker.shown?.provider, picker.shown?.served, picker.effortLabel, withEfforts, hasModels])
+  }, [wide, button, picker.shown?.provider, picker.shown?.source, picker.shown?.served, picker.effortLabel, withEfforts, hasModels])
   const toggle = () => {
     if (picker.disabled) return
     if (isOpen) { close(); return }
@@ -803,10 +891,18 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     return Promise.resolve(saving).catch(error => { actions?.reportError?.(error, 'model'); return false }).finally(() => setSelecting(false))
   }
   const openModels = () => { if (!picker.disabled) { picker.setQuery(''); setView('models') } }
+  const alternative = shownView === 'strength' && !hasEfforts
+    ? adjustableCloudAlternative(picker.served, picker.models, roster.defaultModel)
+    : undefined
+  const cloudNote = !hasEfforts && cloudSource(picker.served) && (picker.effortStatus === 'reading' ? 'Reading thinking levels…'
+    : picker.effortStatus === 'failed' ? 'Could not read thinking levels. Reopen the menu to retry.'
+      : 'No adjustable thinking levels are listed for this route.')
   const strength = hasEfforts
     ? h(EffortBar, { key: picker.current, reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, card: true, modelName: picker.shown?.name, onOpenModels: openModels, disabled: picker.disabled })
     : h('div', { className: 'bt-strength-empty' },
       strengthHeading({ label: picker.configureEfforts ? t('Not configured') : t('Default'), modelName: picker.shown?.name, onOpenModels: openModels, resetDisabled: true, disabled: picker.disabled }),
+      cloudNote ? h('p', { className: 'bt-strength-note', role: 'status' }, alternative ? `${cloudProtocol(picker.served)} · ${t(cloudNote)}` : t(cloudNote)) : null,
+      alternative ? h('button', { type: 'button', role: 'menuitem', className: 'bt-strength-alternative', disabled: picker.disabled, onClick: () => pick(alternative.ref) }, describeCloudProtocol(alternative).pickerProtocol) : null,
       modelThinking(picker, actions))
   return h(Fragment, null,
     modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle }),
@@ -817,12 +913,12 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
           h('span', null, t('Choose a model'))) : null,
         modelSearch(picker, menu),
         compact ? h('div', { className: 'bt-model-scroll' },
-          h(FlatModelRows, { models: picker.models, current: picker.current, query: picker.query, defaultModel: roster.defaultModel, disabled: picker.disabled, onPick: pick }),
+          h(FlatModelRows, { models: picker.models, current: picker.current, query: picker.query, defaultModel: roster.defaultModel, disabled: picker.disabled, noModelsSelected: picker.noModelsSelected, onPick: pick }),
           picker.reading ? h('div', { className: 'bt-model-none', role: 'status' }, t('Reading models…')) : null) : modelScroll(picker, pick),
-        (!compact && (hasEfforts || picker.configureEfforts)) || manage ? h('div', { className: 'bt-model-foot' },
+        (!compact && (hasEfforts || picker.configureEfforts)) || chooseCloud || manage ? h('div', { className: 'bt-model-foot' },
           compact ? null : modelThinking(picker, actions),
-          !compact && (hasEfforts || picker.configureEfforts) && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
-          manage ? manageButton(manage, close) : null) : null),
+          !compact && (hasEfforts || picker.configureEfforts) && (chooseCloud || manage) ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
+          modelSettingsButtons(picker, close)) : null),
       modelDiscoveryError(picker)), portalRef?.current ?? document.body) : null)
 }
 
@@ -830,8 +926,8 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
 // stays under the trigger, or under the list while it is open.
 function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, localModels }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu()
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, localModels, disabled })
-  const { manage, hasEfforts } = picker
+  const picker = useModelPicker({ bot, roster, actions, run, isOpen, onPick, onPickEffort, withEfforts, localModels, disabled })
+  const { chooseCloud, manage, hasEfforts } = picker
   useEffect(() => { if (disabled) close() }, [disabled])
   const toggle = () => {
     if (disabled) return
@@ -851,7 +947,7 @@ function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = f
         modelSearch(picker, menu),
         modelScroll(picker, pick),
         modelDiscoveryError(picker),
-        manage ? h('div', { className: 'bt-model-foot' }, manageButton(manage, close)) : null)),
+        chooseCloud || manage ? h('div', { className: 'bt-model-foot' }, modelSettingsButtons(picker, close)) : null)),
     h(Collapse, { open: hasEfforts || picker.configureEfforts },
       hasEfforts || picker.configureEfforts ? h('div', { className: 'bt-model-effort' }, modelThinking(picker, actions)) : null))
 }
@@ -870,12 +966,14 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
   if (isLocalRoute(bot.model)) return null
   const models = modelsFor(roster.models)
   // A model whose provider has no API key fails every turn, so it is no choice.
-  const usable = models.filter(model => !model.needsKey)
+  const usable = models.filter(model => !model.needsKey && pickerVisible(model))
+  const chooseCloud = models.some(cloudSource) ? chooseCloudModels(actions) : undefined
+  const noCloudSelected = models.some(model => cloudSource(model) && model.pickerHidden) && !usable.some(cloudSource)
   const lost = bot.model ? !models.some(model => model.ref === bot.model) : false
   // An unknown catalog (none listed) cannot tell a lost model from a slow provider.
   if (bot.model && (!lost || models.length === 0)) return null
   // The missing key is taken here, through the host.
-  const keyFor = usable.length === 0 && actions.setProviderKey ? models.find(model => model.needsKey) : undefined
+  const keyFor = usable.length === 0 && !actions.openMoMoAccount && actions.setProviderKey ? models.find(model => model.needsKey) : undefined
   const manage = manageModels(actions)
   const pick = (ref) => {
     setBusy(ref)
@@ -884,18 +982,29 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
       .catch((failure) => { setError(failure?.message ?? String(failure)); void actions.refreshModels?.() })
       .finally(() => setBusy(''))
   }
+  const refresh = actions.refreshMoMoModelSetup ? async () => {
+    setBusy('momo-account')
+    setError('')
+    try { await actions.refreshMoMoModelSetup() }
+    catch (failure) { setError(hostText(failure?.message ?? String(failure))) }
+    finally { setBusy('') }
+  } : undefined
+  const momo = usable.length === 0 && actions.openMoMoAccount
+    ? (noCloudSelected && chooseCloud
+        ? { text: t('No cloud models are selected.'), action: [t('Choose cloud models'), chooseCloud] }
+        : momoModelSetup(roster.momoAccountConnection, actions.openMoMoAccount, refresh, busy === 'momo-account')) : null
   // The pick reads as the Bot's own first message, with the choices as replies under it.
-  const text = lost
+  const text = momo?.text ?? (lost
     ? t('{model} is not available anymore. Pick another model for me.', { model: bot.model.split('/').slice(1).join('/') })
     : keyFor
       ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider })
       : usable.length === 0
         ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name })
-        : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name })
+        : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name }))
   const choices = usable.length === 0
-    ? setupChoices(actions).map(([label, run]) => h('button', { key: label, type: 'button', className: 'bt-model-chip', onClick: run }, label))
+    ? setupChoices(actions, momo).map(([label, run]) => h('button', { key: label, type: 'button', className: 'bt-model-chip', onClick: run }, label))
     : [
-        ...groupModels(usable).map(([provider, list]) => h('div', { key: list[0].provider ?? provider, className: 'bt-model-choice-group', role: 'group', 'aria-label': provider },
+        ...groupModels(usable, { defaultModel: roster.defaultModel }).map(([provider, list]) => h('div', { key: groupIdOf(list[0]), className: 'bt-model-choice-group', role: 'group', 'aria-label': provider },
           h('div', { className: 'bt-model-choice-provider', 'aria-hidden': true }, provider),
           h('div', { className: 'bt-model-choice-chips' }, list.map(model => h('button', {
             key: model.ref, type: 'button', className: 'bt-model-chip', disabled: busy !== '', 'aria-busy': busy === model.ref || undefined,
@@ -903,6 +1012,7 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
             title: model.ref === roster.defaultModel ? `${model.ref} · ${t('Harness default')}` : model.ref,
             onClick: () => pick(model.ref),
           }, model.name, busy === model.ref ? h('span', { className: 'bt-model-spin', 'aria-label': t('Saving…') }) : null))))),
+        chooseCloud ? h('button', { key: 'cloud', type: 'button', className: 'bt-model-chip bt-model-chip-quiet', onClick: chooseCloud }, h(CloudAccountIcon), t('Choose cloud models')) : null,
         manage ? h('button', { key: 'manage', type: 'button', className: 'bt-model-chip bt-model-chip-quiet', onClick: manage }, h(SlidersIcon), t('Manage models')) : null,
       ]
   return h('div', { className: 'bt-model-dock' },
@@ -910,7 +1020,7 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
       h('div', { className: 'bt-msg' },
         h('div', { className: 'bt-msg-line' },
           h(BotMark, { bot, size: 22 }),
-          h('div', { className: 'bt-bubble' }, text)))),
+          h('div', { className: 'bt-bubble', role: momo ? 'status' : undefined }, text)))),
     keyFor
       ? h(ModelKeyCard, { key: keyFor.provider, model: keyFor, actions })
       : h('div', { className: 'bt-model-chips', role: 'group', 'aria-label': t('Choose a model') }, choices),
@@ -950,14 +1060,33 @@ export function ModelKeyCard({ model, actions, onSaved }) {
 
 // Where the providers are set up: the Models page of Settings.
 export const manageModels = actions => actions.openModels ?? (actions.openSettings ? () => actions.openSettings('models') : undefined)
+const chooseCloudModels = actions => actions.openMoMoAccount ? () => actions.openMoMoAccount('momo-cloud-models') : undefined
 
-// Ways to get a first model. The DeepSeek sign-in exists only where the shell carries
-// its account plugin; the API key uses the shell's own editor.
-function setupChoices(actions) {
+function momoModelSetup(connection, open, refresh, refreshing) {
+  const view = (text, label, run) => ({ text: t(text), action: run ? [t(label), run] : null })
+  const state = connection?.state
+  if (!state || state === 'unknown') return view('Checking MoMo account…')
+  if (state === 'signed-out') return view('Sign in to use your MoMo cloud models and wallet.', 'Sign in to MoMo', open)
+  if (state === 'expired') return view('Your desktop authorization expired. Sign in again.', 'Sign in to MoMo', open)
+  if (state === 'unconfigured') return view('Set the HTTPS address of your MoMo model website to continue.', 'Set up MoMo account', open)
+  if (state === 'authorizing') return view('Complete sign-in and desktop authorization in your browser.')
+  if (state !== 'connected') return view('The MoMo account service is unavailable. Retry to refresh its status.', 'Retry', refreshing ? null : refresh)
+  if (refreshing || connection.catalog === 'syncing' || connection.catalog === 'checking') return view('Syncing MoMo cloud models…')
+  const text = connection.catalog === 'empty' ? 'No cloud models are available for this account.'
+    : connection.catalog === 'failed' ? 'Could not load cloud models. Retry.'
+      : 'MoMo is connected. Refresh your model list to continue.'
+  return view(text, 'Refresh cloud models', refresh)
+}
+
+// The desktop uses its own account. A standalone Harness plugin uses the shell's sign-in.
+function setupChoices(actions, momo) {
   const custom = manageModels(actions)
+  const account = actions.openMoMoAccount
+    ? momo?.action
+    : actions.canSignIn?.() ? [t('Sign in to DeepSeek'), () => actions.signIn()] : null
   return [
-    actions.canSignIn?.() ? [t('Sign in to DeepSeek'), () => actions.signIn()] : null,
-    actions.openHarnessOnboarding ? [t('Enter a DeepSeek API key'), () => actions.openHarnessOnboarding('deepseek-official')] : null,
+    account,
+    !actions.openMoMoAccount && actions.openHarnessOnboarding ? [t('Enter a DeepSeek API key'), () => actions.openHarnessOnboarding('deepseek-official')] : null,
     custom ? [t('Open settings to set up a custom model'), () => custom()] : null,
   ].filter(Boolean)
 }
@@ -1005,6 +1134,8 @@ export const MODEL_CSS = MODEL_REASONING_CSS + `
 .bt-model-trigger[data-compact]:hover:not(:disabled),.bt-model-trigger[data-compact][aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-model-trigger[data-compact] .bt-model-provider,.bt-model-trigger[data-compact] .bt-model-default{display:none}
 .bt-model-trigger[data-compact] .bt-model-name{font-weight:400}
+.bt-model-trigger[data-compact][data-source] .bt-model-name{line-height:16px}
+.bt-model-trigger[data-compact][data-source] .bt-model-provider{display:block;line-height:12px}
 .bt-model-effort-current{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-model-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--bt-accent)}
 .bt-model-mark .bt-agent-badge{margin-left:0!important}
@@ -1105,6 +1236,10 @@ export const MODEL_CSS = MODEL_REASONING_CSS + `
 .bt-effort-card[data-peak] .bt-effort-fill::after{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(circle at 9% 70%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 17% 34%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 29% 58%,var(--bt-accent-ink) 0 .75px,transparent 1.25px),radial-gradient(circle at 41% 29%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 52% 63%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 62% 39%,var(--bt-accent-ink) 0 .75px,transparent 1.25px),radial-gradient(circle at 74% 66%,var(--bt-accent-ink) 0 1px,transparent 1.5px),radial-gradient(circle at 85% 31%,var(--bt-accent-ink) 0 1px,transparent 1.5px);opacity:.45}
 .bt-effort-track[aria-disabled=true]{opacity:.5;cursor:default}
 .bt-strength-empty{padding:12px 14px 14px}
+.bt-strength-note{margin:4px 0 0;color:var(--bt-ink-2);font-size:12px;line-height:16px;text-align:center}
+.bt-model-menu button.bt-strength-alternative{width:100%;min-height:32px;margin:8px 0 0;padding:5px 8px;border:0;border-radius:8px;background:var(--bt-hover);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;text-align:center;cursor:pointer}
+.bt-model-menu button.bt-strength-alternative:hover:not(:disabled){background:var(--bt-active)}
+.bt-model-menu button.bt-strength-alternative:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-strength-empty .bt-reasoning-setup{margin-top:8px;padding:4px 0}
 .bt-model-list-head{display:flex;align-items:center;gap:6px;min-height:32px;padding:6px 12px 2px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
 .bt-model-menu button.bt-model-back{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-2);cursor:pointer}

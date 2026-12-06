@@ -8,7 +8,7 @@ import { isMainOf, sectionCollapsed, conversationsOf, conversationFor, currentCo
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, PencilIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, PencilIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, CloudAccountIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { characterMarkup, lookOf, MAIN_LOOK, MASK_ID, nextMarkSerial } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -102,6 +102,7 @@ const sameBotRow = (a, b) => a.bot === b.bot
 const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, onDragStart }) {
   const id = bot.id
   const featured = roster.mainBotId === id
+  const hasConversationList = wide && typeof actions.openConversation === 'function'
   const [conversationsExpanded, setConversationsExpanded] = useState(!featured)
   const part = currentPart(bot)
   const conversations = featured ? conversationsOf(bot) : []
@@ -174,40 +175,46 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const pinned = bot.pinned === true && !featured
   const openTasks = () => { actions.openSession(id); actions.openTaskDeck?.(id) }
   const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', taskCounts.active > 0 ? t('{count} background tasks running', { count: taskCounts.active }) : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const chiefCard = wide && featured
+  const engineBadge = bot.engine ? h(AgentBadge, { engine: bot.engine }) : null
+  const taskPill = h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })
   const row = h('button', {
-    type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
+    type: 'button', className: chiefCard ? 'bt-row bt-chief-row' : 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
+    'aria-expanded': hasConversationList ? conversationsExpanded : undefined,
     'data-bot-id': id, title: wide ? undefined : bot.name,
     draggable: wide && !featured && onDragStart ? true : undefined,
     onDragStart: wide && !featured && onDragStart ? event => onDragStart(event, id) : undefined,
-    onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
+    onMouseEnter: wide ? nameIfCut : undefined, onContextMenu,
+    onClick: hasConversationList ? () => setConversationsExpanded(value => !value) : () => actions.openSession(id),
   },
-  h(BotAvatar, { bot, size: wide ? featured ? 48 : 36 : 44, state, main }),
+  h(BotAvatar, { bot, size: chiefCard ? 64 : wide ? 36 : 44, state, main }),
   pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
-    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null, h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })),
-    featured ? bot.role ? h('span', { className: 'bt-row-preview' }, bot.role) : null
+    h('span', { className: 'bt-row-name' },
+      h('span', { className: 'bt-row-title' }, bot.name), chiefCard ? null : engineBadge, pinned ? h(PinMark) : null, chiefCard ? null : taskPill),
+    featured ? bot.role ? h('span', { className: 'bt-chip bt-chief-role', title: bot.role }, bot.role) : null
       : waitLine ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
       : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
         : awayLine ? h('span', { className: 'bt-row-preview' }, awayLine)
           : deferredWaitLine ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, deferredWaitLine)
             : waitsFor ? h('span', { className: 'bt-row-preview' }, waitsFor)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
+  chiefCard && (engineBadge || taskCounts.active > 0) ? h('span', { className: 'bt-chief-badges' }, engineBadge, taskPill) : null,
   wide && alert && (!active || featured) ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
     : wide && unread && (!active || featured) ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && (!active || featured) && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
-  if (!wide || typeof actions.openConversation !== 'function') return row
+  if (!hasConversationList) return row
   return h('div', { className: 'bt-bot-row-group', 'data-featured': featured || undefined },
     h('div', { className: 'bt-bot-row-line' },
       row,
       h('div', { className: 'bt-bot-row-actions' },
-        h('button', {
-          type: 'button', className: 'bt-bot-row-toggle', 'aria-label': t('{name} conversations', { name: bot.name }),
-          'aria-expanded': conversationsExpanded, title: t('{name} conversations', { name: bot.name }),
-          onClick: () => setConversationsExpanded(value => !value),
-        }, h('span', { className: 'bt-bot-conversations-chevron', 'data-open': conversationsExpanded || undefined, 'aria-hidden': true }, h(ChevronRightIcon))),
+        h('span', { className: 'bt-bot-row-chevron', 'data-open': conversationsExpanded || undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
         !roster.readOnly ? h('button', {
           type: 'button', className: 'bt-icon-btn', 'aria-label': t('New conversation with {name}', { name: bot.name }),
-          title: t('New conversation'), onClick: () => actions.newBotConversation(bot.id),
+          title: t('New conversation'), onClick: () => {
+            setConversationsExpanded(true)
+            actions.newBotConversation(id)
+          },
         }, h(PlusIcon)) : null)),
     h(BotConversations, {
       bot, roster, actions, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork,
@@ -1115,14 +1122,17 @@ export function TeamSidebar(props) {
   const leftDrawerRef = useRef(leftDrawer)
   leftDrawerRef.current = leftDrawer
   const rowActions = useMemo(() => {
-    const navigate = (open, id) => {
-      const result = open(id)
+    const navigate = (open, ...args) => {
+      const result = open(...args)
       if (leftDrawerRef.current) actions.setLeftDrawer?.(false)
       return result
     }
     return {
       ...actions,
       openSession: id => navigate(actions.openSession, id),
+      openConversation: typeof actions.openConversation === 'function'
+        ? (botId, conversationId) => navigate(actions.openConversation, botId, conversationId)
+        : undefined,
       openAgent: id => navigate(actions.openAgent, id),
       openAgentSession: id => navigate(actions.openAgentSession, id),
       newAgentSession: id => navigate(actions.newAgentSession, id),
@@ -1375,13 +1385,22 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
   // The shell's account plugin lends its sign-out operation; the item shows only
   // when the plugin's entry is there and its account snapshot says signed in. The
   // entry can arrive after this mounts, so its operations follow the entry.
-  const signIn = actions.signInEntry?.() ?? null
+  const openMoMoAccount = actions.openMoMoAccount
+  const signIn = openMoMoAccount ? null : actions.signInEntry?.() ?? null
   const ops = useMemo(() => signIn?.inject?.() ?? {}, [signIn])
   const accountSource = ops.hooks?.account
   const account = useSyncExternalStore(accountSource?.subscribe ?? NO_SUBSCRIBE, accountSource ? () => accountSource.getSnapshot() : NO_SNAPSHOT)
   const signedIn = signIn !== null && typeof ops.signOut === 'function' && account?.view?.status === 'credential-stored'
   const signedOut = signIn !== null && typeof actions.signIn === 'function' && account?.view?.status === 'signed-out'
   const accountT = actions.accountT?.() ?? (key => key)
+  const [momoState, setMoMoState] = useState(null)
+  const getMoMoAccountStatus = actions.getMoMoAccountStatus
+  useEffect(() => {
+    if (!open || !openMoMoAccount || !getMoMoAccountStatus) return undefined
+    let active = true
+    void Promise.resolve().then(getMoMoAccountStatus).then(state => { if (active) setMoMoState(state) }, () => { if (active) setMoMoState(null) })
+    return () => { active = false }
+  }, [open, openMoMoAccount, getMoMoAccountStatus])
   const [confirm, setConfirm] = useState(null)
   const [busy, setBusy] = useState(false)
   const [signOutError, setSignOutError] = useState('')
@@ -1413,7 +1432,10 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
     if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 })
   }
   useLayoutEffect(() => { if (open) anchor() }, [open, tick])
-  const toggle = () => { if (!open) anchor(); setOpen(value => !value) }
+  const toggle = () => {
+    if (!open) { anchor(); setMoMoState(null) }
+    setOpen(value => !value)
+  }
   // Closing the menu drops a half-finished sign-out confirm with it.
   useEffect(() => {
     if (open) return
@@ -1431,7 +1453,10 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
       [t('Settings'), GearIcon, () => actions.openSettings('overview')],
     ].filter(Boolean),
   ]
-  if (signedIn) groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
+  if (openMoMoAccount) {
+    const needsSignIn = momoState === 'signed-out' || momoState === 'expired'
+    groups.push([[t(needsSignIn ? 'Sign in to MoMo' : 'MoMo account'), needsSignIn ? SignInIcon : CloudAccountIcon, openMoMoAccount]])
+  } else if (signedIn) groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
   else if (signedOut) groups.push([[t('Sign in to DeepSeek'), SignInIcon, () => actions.signIn()]])
   return h(Fragment, null,
     h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },

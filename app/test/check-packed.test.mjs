@@ -45,11 +45,24 @@ async function runChat(delivery, mode = 'textarea') {
       parentElement: { querySelector: () => button },
     }
   const control = { click() {} }
+  let expanded = false
+  let chatOpened = false
+  const mainChat = { click() { chatOpened = true } }
+  const botGroup = { querySelector: selector => (expanded && selector === '.bt-bot-conversation-open') ? mainChat : null }
+  const botRow = {
+    getAttribute: name => name === 'aria-expanded' ? String(expanded) : null,
+    click() { expanded = !expanded },
+    closest: selector => selector === '.bt-bot-row-group' ? botGroup : null,
+  }
   const document = {
     activeElement: field, visibilityState: 'visible', hasFocus: () => focused,
     elementFromPoint: () => field,
     body: { get innerText() { return '先让团队帮你做哪块 ' + (mode === 'textarea' ? '' : field.innerText) + ' ' + reply } },
-    querySelector: selector => selector === '[role=listbox]' ? null : control,
+    querySelector: selector => {
+      if (selector === '.bt-row[data-bot-id="chief"]') return botRow
+      if (selector === '.bt-model-chip[aria-label]') return chatOpened ? control : null
+      return selector === '[role=listbox]' ? null : control
+    },
     querySelectorAll: selector => selector === '[role=dialog] button' ? [] : [field],
   }
   const page = createContext({

@@ -83,6 +83,12 @@ const send = async (text) => {
   await page.keyboard.press('Enter')
 }
 const openRow = selector => page.locator(selector).first().click().then(() => page.waitForTimeout(1200))
+const openBotChat = async (id) => {
+  const selector = `.bt-row[data-bot-id="${id}"]`
+  const row = page.locator(selector).first()
+  if (await row.getAttribute('aria-expanded') === 'false') await row.click()
+  await openRow(`.bt-bot-row-group:has(${selector}) .bt-bot-conversation-open`)
+}
 
 await shot('team')
 
@@ -90,7 +96,7 @@ let state = await api('state', {})
 // A fresh team's Main Bot opens on the model card and greets once a model is picked.
 const main = state.bots.find(bot => bot.id === state.mainBotId)
 if (main && !main.model) {
-  await openRow(`.bt-tile[data-bot-id="${main.id}"]`)
+  await openBotChat(main.id)
   const card = page.locator('.bt-model-card')
   check(await card.waitFor({ timeout: 30_000 }).then(() => true, () => false), `${main.name} opens on a model card`)
   await page.waitForTimeout(600)
@@ -118,7 +124,7 @@ check(await page.locator(`${writerRow} .bt-pin`).waitFor({ timeout: 10_000 }).th
 await page.waitForTimeout(600)
 await shot('sidebar')
 
-await openRow(writerRow)
+await openBotChat(writer.id)
 await send('你好，介绍一下你自己')
 check(await page.getByText('收到：你好', { exact: false }).last().waitFor({ timeout: 30_000 }).then(() => true, () => false), 'Writer answers in its private chat')
 await page.waitForTimeout(1500)
@@ -150,12 +156,12 @@ await send('团队记住 周报在周五下午五点前交')
 check(await waits(page.getByText('没记成：Only Main Bots and group admins write the team memory', { exact: false }).last()), 'a Bot that is neither a Main Bot nor a group admin cannot write the team memory')
 await page.waitForTimeout(1200)
 await shot('memory-saved')
-await openRow(`.bt-tile[data-bot-id="${state.mainBotId}"]`)
+await openBotChat(state.mainBotId)
 await send('团队记住 周报在周五下午五点前交')
 check(await waits(page.locator('.bt-event button', { hasText: 'Team memory updated' }).last()), 'the Main Bot writes the team memory, and the chat says so')
 await page.waitForTimeout(1200)
 await shot('memory-team')
-await openRow(writerRow)
+await openBotChat(writer.id)
 await page.getByRole('button', { name: 'View conversation details' }).first().click()
 const memoryRow = page.locator('.bt-panel .bt-mem-row')
 check(await waits(memoryRow.filter({ hasText: '2 entries' }), 10_000), 'the details panel counts 2 memory entries')
@@ -296,7 +302,7 @@ await page.keyboard.press('Escape')
 await harness.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {})
 await page.waitForTimeout(400)
 
-await openRow(writerRow)
+await openBotChat(writer.id)
 await page.getByRole('button', { name: 'View conversation details' }).first().click()
 await page.locator('.bt-panel .bt-model-trigger').click()
 await page.locator('.bt-model-menu').getByRole('menuitem', { name: 'Models and providers…' }).click()

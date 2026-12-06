@@ -925,7 +925,7 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.doesNotMatch(macosCss, /\.bt-title-toggle|\.bt-leftcol/)
 })
 
-test('App keeps drawer focus and wires Agent response feedback to the exact writable parent session', async () => {
+test('App keeps drawer focus and routes Agent transcripts without duplicate header feedback', async () => {
   const appStubs = {
     'activity-row.js': 'export const ActivityIndicator = () => null',
     'characters.js': 'export const maskOf = () => ""',
@@ -942,7 +942,7 @@ test('App keeps drawer focus and wires Agent response feedback to the exact writ
     'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
     'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useInert = () => {}',
-    'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
+    'sidebar.js': 'export const AccountLauncher = () => null; export const BotReturn = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
     'styles.js': 'export const installStyles = () => {}',
     'text.js': 'export const MENTION_ORIGIN = "https://bot.mention.invalid/"',
     'themes.js': 'export const allThemes = () => ({ deepseek: {} }); export const effectsOf = () => "full"; export const flatWidthOf = () => 100; export const layoutOf = () => "bubbles"; export const themeCss = () => ""; export const themesOf = () => ({}); export const widthOf = () => 100',
@@ -1364,39 +1364,41 @@ test('App keeps drawer focus and wires Agent response feedback to the exact writ
   appRoster = { ...appRoster, agents: [agent], agentsById: { default: agent }, agentOf: { 'agent-one': 'default', 'agent-two': 'default' } }
   shownId = 'agent-one'
   tree = render()
-  assert.equal(feedback().length, 1, 'Agent mode must mount response feedback even without a Bot identity')
-  let activity = feedback()[0]
-  assert.equal(activity.props.agent, true)
-  assert.equal(activity.props.sessionId, 'agent-one')
-  assert.equal(activity.props.away, false)
-  assert.equal(activity.props.useSession, sessionHook('agent-one'))
-  assert.equal(activity.props.useSessionStatus, team.hooks.useSessionStatus)
-  assert.equal(activity.props.useRoster, team.hooks.useRoster)
-  assert.equal(activity.props.useLive, team.hooks.useLive)
-  assert.equal(activity.props.useWork, team.hooks.useWork)
-  assert.equal(activity.props.actions, team.actions)
+  assert.equal(feedback().length, 0, 'Agent activity belongs to the transcript, so the header must not mount a duplicate')
+  const currentChat = () => findAll(tree, n => n.type?.name === 'Chat')[0]
+  const currentHeader = () => findAll(tree, n => n.type?.name === 'ClassicHeader')[0]
+  assert.equal(currentChat().props.sessionId, 'agent-one')
+  assert.equal(currentChat().props.classic, true)
+  assert.equal(currentChat().props.team, team)
+  assert.equal(currentHeader().props.sessionId, 'agent-one')
 
-  const parentChat = findAll(tree, n => n.type?.name === 'Chat')[0]
+  const parentChat = currentChat()
   parentChat.props.onViewingSubagentChange(true)
   tree = render()
-  assert.equal(feedback()[0].props.away, true, 'opening a child transcript must withdraw parent feedback')
+  assert.equal(feedback().length, 0, 'opening a child transcript must not restore parent activity in the header')
+  assert.equal(currentChat().props.sessionId, 'agent-one', 'Chat retains the parent identity while its own viewer selects the child')
   parentChat.props.onViewingSubagentChange(false)
   tree = render()
-  assert.equal(feedback()[0].props.away, false, 'returning to the parent restores its own feedback')
+  assert.equal(feedback().length, 0)
 
   appRoster = { ...appRoster, readOnly: true }
   tree = render()
-  assert.equal(feedback()[0].props.away, true, 'read-only windows must not report live parent work')
+  assert.equal(feedback().length, 0)
+  assert.equal(currentChat().props.team, team, 'read-only transcripts still receive the team that owns their viewed-session status')
+  assert.equal(currentHeader().props.readOnly, true)
   appRoster = { ...appRoster, readOnly: false }
   shownId = 'agent-two'
   tree = render()
-  activity = feedback()[0]
-  assert.equal(activity.props.sessionId, 'agent-two')
-  assert.equal(activity.props.useSession, sessionHook('agent-two'), 'switching sessions replaces the pending-input subscription')
-  assert.equal(activity.props.away, false)
+  assert.equal(feedback().length, 0)
+  assert.equal(currentChat().props.sessionId, 'agent-two', 'switching sessions routes the transcript to the destination')
+  assert.equal(currentHeader().props.sessionId, 'agent-two')
+  assert.equal(currentHeader().props.readOnly, false)
 
   shownId = 'chat-1'
   surfaceMode = 'bot'
   tree = render()
   assert.equal(feedback().length, 0, 'returning to a Bot leaves no duplicate Agent indicator')
+  const botPill = findAll(tree, n => n.type?.name === 'HeaderPill')[0]
+  assert.equal(botPill.props.sessionId, 'chat-1')
+  assert.equal(botPill.props.useSession, sessionHook('chat-1'), 'Bot mode retains its existing HeaderPill-owned feedback')
 })

@@ -109,6 +109,28 @@ test('providers with the same display name stay distinct, and unnamed providers 
   ])
 })
 
+test('the grouped picker shows one Cloud provider containing GPT and Claude alongside Custom API', () => {
+  const entry = (provider, source, id, name, providerName = 'MoMo cloud') => ({ ref: `${provider}/${id}`, provider, source, id, name, providerName })
+  const claudeMessage = entry('momo-cloud-anthropic', 'momo-cloud', 'claude-opus', 'Claude Opus')
+  const claudeChat = entry('momo-cloud-openai', 'momo-cloud', 'claude-opus', 'Claude Opus')
+  const gpt = entry('momo-cloud-openai', 'momo-cloud', 'gpt-5.2', 'GPT 5.2')
+  const customGpt = entry('personal', 'custom-api', 'gpt-5.2', 'GPT 5.2', 'Personal')
+  const hidden = { ...entry('momo-cloud-openai', 'momo-cloud', 'gpt-hidden', 'Hidden'), pickerHidden: true }
+  const picked = []
+  const render = (query = '') => ModelRows({ roster: { models: [claudeMessage, claudeChat, gpt, customGpt, hidden] }, current: claudeChat.ref, query, onPick: ref => picked.push(ref) })
+  const tree = render()
+  const cloudHeading = headingOf(tree, 'MoMo Cloud')
+  assert.equal(cloudHeading?.props['aria-expanded'], true)
+  assert.equal(headingOf(tree, 'Custom API · Personal').props['aria-expanded'], false)
+  const listed = tree => inside(tree, node => node.props.role === 'menuitemradio')
+  assert.deepEqual(listed(tree).map(row => row.props['aria-description']), [claudeChat.ref, gpt.ref])
+  assert.equal(listed(tree)[0].props['aria-checked'], true)
+  const search = listed(render('gpt'))
+  assert.deepEqual(search.map(row => row.props['aria-description']), [gpt.ref, customGpt.ref])
+  search.forEach(row => row.props.onClick())
+  assert.deepEqual(picked, [gpt.ref, customGpt.ref])
+})
+
 test('an unavailable model offers the same provider groups', () => {
   const { tree } = dock(models, { model: 'gone/flash' })
   assert.deepEqual(nodes(tree, node => node.props.className === 'bt-model-choice-group').map(group => group.props['aria-label']), ['DeepSeek', 'Ollama'])

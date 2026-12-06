@@ -1054,7 +1054,7 @@ test('registerEngineSettingsPlugin registers web-search and engine-diagnostics s
   mod.registerEngineSettingsPlugin(runtime)
 
   const sectionIds = Array.from(slots.list(mod.SETTINGS_SECTION_SLOT), entry => entry.id)
-  assert.deepEqual(sectionIds, ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
+  assert.deepEqual(sectionIds, ['web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
   assert.equal(slots.list(mod.SETTINGS_SECTION_ICON_SLOT).some(entry => entry.id === 'engine-config'), false)
 
   const Probe = () => {

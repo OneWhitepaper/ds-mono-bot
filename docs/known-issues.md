@@ -2,25 +2,41 @@
 
 English | [中文](known-issues.zh.md)
 
-## A Bot session will not open after upgrading from DS Bot 0.4.1 or 0.4.2
+## Kiro CLI models are missing behind a local proxy (macOS)
 
-If the session fails with `tool/result is outside an open turn`, an older version may have pruned a tool result after closing its turn ([#2649](https://github.com/Fei-Craft/DS-Bot/issues/2649)). To recover the history:
+If `kiro-cli chat --list-models` shows the expected models only when you set a proxy in the terminal, configure MoMo bot to start Kiro with that same proxy ([#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)).
 
-1. Quit DS Bot and any DSH instances using the same data folder.
-2. Create a new empty folder outside any DSH installation or npm project, and open a terminal in that folder. With Node.js 24 or later, run the command below there so npm does not reuse a locally installed `ds-bot`:
+1. Open **Settings → Models → Local agents → Custom agents → Add agent**.
+2. Enter the following values. Replace `7890` with your local HTTP proxy's port. Arguments are saved in the agent settings, so use a local proxy URL without credentials.
+
+   | Field | Value |
+   | --- | --- |
+   | Name | Kiro (local proxy) |
+   | Command | `/usr/bin/env` |
+   | Arguments | `HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NO_PROXY=127.0.0.1,localhost,::1 kiro-cli acp` |
+
+   `NO_PROXY` lets Kiro reach MoMo bot's local team tools directly.
+   If your proxy bypass list already includes other hosts, keep them in the comma-separated list alongside the three loopback addresses.
+   If your environment uses lowercase variables, add `http_proxy=http://127.0.0.1:7890`, `https_proxy=http://127.0.0.1:7890`, and `no_proxy=127.0.0.1,localhost,::1` before `kiro-cli`, matching your port and full bypass list in both cases.
+
+3. Save the agent and select **Kiro (local proxy)** for the Bot. The built-in **Kiro CLI** entry uses its own launch settings.
+4. Pick a model from the custom agent's list and send a message to check model access. Then ask the Bot to call `list_bots` and confirm the tool returns the team roster.
+
+## A Bot session will not open (`tool/result is outside an open turn` or out-of-step orphan `tool/result`)
+
+If a session fails to load with `tool/result is outside an open turn` or `tool/result does not match an open turn and step`, an older version may have written tool-result replacements after closing a turn ([#2649](https://github.com/Fei-Craft/DS-Bot/issues/2649)) or left orphan `tool/result` rows between turns ([#2666](https://github.com/Fei-Craft/DS-Bot/issues/2666)). MoMo bot quarantines the session read-only without modifying the original log. To inspect and recover the history:
+
+1. Quit MoMo bot and any DSH instances using the same data folder.
+2. From a separate checkout of this repository, install the pinned offline repair dependencies and run the checker. Use the raw log path from the error.
 
    ```sh
-   npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
-     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
-     -- ds-bot repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
+   npm run harness --prefix ds-bot
+   node --import ./ds-bot/test/harness-resolve.mjs ./ds-bot/bin/ds-bot-cli.mjs repair-session --check "/path/to/session.v4.jsonl.zstd"
+   node --import ./ds-bot/test/harness-resolve.mjs ./ds-bot/bin/ds-bot-cli.mjs repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
    ```
 
-   This installs the listed DSH libraries only for offline repair, without changing your installed plugin or DSH. Use the raw log path reported in the error and a new output path. The command validates the repaired copy without modifying the original. It refuses ordinary out-of-turn results and other damage it cannot repair safely.
-3. Keep the original somewhere outside the session store as a backup. Put the repaired copy at the original path, with the original filename. If the session has a cached projection, move its JSON file in `storages/session_projcache/sessions/` aside as well so DSH rebuilds it. Then restart DS Bot.
+   Choose a new output path (or pass `--in-place "/path/to/session.v4.jsonl.zstd"` to save a SHA-256-verified `.corrupt-*.bak` backup beside the file before replacing it). The command repairs post-turn replacement blocks, prunes unreferenced orphan `tool/result` clusters, renumbers `seq` and all event references, and validates the result through DSH's strict v4 reader before writing. Unrecoverable damage is refused with the full violation list.
+3. Keep the original (or `.corrupt-*.bak` backup) somewhere outside the session store. Put the repaired copy at the original path with the original filename. If the session has a cached projection, move its JSON file in `storages/session_projcache/sessions/` aside as well so DSH rebuilds it. Then restart MoMo bot.
 
 ## "@Name" shows as a file in a message that is not sent yet
 
@@ -56,10 +72,10 @@ Installing another version of MoMo bot does not help.
 
 1. Quit DSH.
 2. Open `cordis.patch.yml` in the profile folder. Look for a row with `id: bot` that has no `name: ds-bot` line, and remove that row. Keep a copy of the file first.
-3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add MoMo bot again: `npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`.
+3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add MoMo bot again following [the plugin instructions](../README.md#install).
 4. Start DSH again.
 
-To see where the row comes from, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
+To see where the row comes from, run `npx @deepseek-ai/dsh@0.2.3-alpha.4 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
 
 Deleting the whole profile folder also fixes it, but it removes the profile's other plugins and its settings, such as models. The Bot team is in `~/.dsh/bot/` and is not affected either way.
 
@@ -95,7 +111,7 @@ The standalone desktop app reconciles this selector on its next launch when its 
 
 3. Start DSH again.
 
-To check the result, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
+To check the result, run `npx @deepseek-ai/dsh@0.2.3-alpha.4 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
 
 See also [Web search](../ds-bot/README.md#web-search) in the plugin README and issue [#128](https://github.com/OneWhitepaper/ds-mono-bot/issues/128).
 

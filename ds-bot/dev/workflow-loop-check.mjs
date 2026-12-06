@@ -256,7 +256,7 @@ try {
   results.push('Production delegate_work → SQLite openCall → actual scheduler/peer Agent → settled receipt delivery → automatic fixed-step continuation PASS')
   assert.equal(approvalCount,12)
   assert.ok(modelRequests.filter(one=>one.sessionId==='solo-session').every(one=>one.tools.includes('run_workflow')))
-  const report={harness:'@deepseek-ai/dsh 0.2.3-alpha.3',results,approvalCount,modelRequests:modelRequests.length,runs:store.list('runs').map(run=>({title:run.title,status:run.status,turn:run.turn})),realDelegation:realWork.workRef,learningEvidence:{turn:fixPreview.source.turn,fragment:fixPreview.source.fragment,capturedPaths:fixPreview.workflow.steps.map(step=>step.path),learnedRevision:learned.revision},pathEvidence:{turn:pathPreview.source.turn,fragment:pathPreview.source.fragment,capturedPaths:pathPreview.workflow.steps.map(step=>step.path),learnedRevision:learnedPath.revision},warnings}
+  const report={harness:'@deepseek-ai/dsh 0.2.3-alpha.4',results,approvalCount,modelRequests:modelRequests.length,runs:store.list('runs').map(run=>({title:run.title,status:run.status,turn:run.turn})),realDelegation:realWork.workRef,learningEvidence:{turn:fixPreview.source.turn,fragment:fixPreview.source.fragment,capturedPaths:fixPreview.workflow.steps.map(step=>step.path),learnedRevision:learned.revision},pathEvidence:{turn:pathPreview.source.turn,fragment:pathPreview.source.fragment,capturedPaths:pathPreview.workflow.steps.map(step=>step.path),learnedRevision:learnedPath.revision},warnings}
   if (reportPath) await writeFile(reportPath,JSON.stringify(report,null,2))
   console.log(JSON.stringify(report,null,2))
 } catch(error) {

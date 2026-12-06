@@ -16,6 +16,10 @@ function start(t) {
     return register(options)
   }
   const rt = createRuntime(ctx, { home })
+  // This rig tests admission and provenance; storage confirmation is covered by
+  // web-dm-send-durability with a real persisted session.
+  const send = rt.sendUser
+  rt.sendUser = async input => ({ ...await send(input), sessionId: input.sessionId, durable: true, userMessage: true })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   const call = async (endpoint, payload = {}) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', {
@@ -59,7 +63,10 @@ test('only the local send endpoint passes host-held direct installation intent p
   const { rt, call } = start(t)
   await rt.load()
   const sent = []
-  rt.sendUser = async request => { sent.push(request) }
+  rt.sendUser = async request => {
+    sent.push(request)
+    return { sessionId: request.sessionId, durable: true, userMessage: true }
+  }
   const body = { sessionId: 'fixture', text: 'Install npx demo', local: true, confirmed: true }
   assert.equal((await call('send', body)).ok, true)
   assert.equal(typeof sent[0].installIntent, 'symbol')

@@ -3,6 +3,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { addPage, applyFrame, emptyLog, pageBefore } from '../../../ds-bot/src/client/session-log.js'
 import { clockLabel } from '../../../ds-bot/src/client/text.js'
+import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
 import { openSessionFollow } from './api.js'
 import { ContextRow } from './context-row.js'
 import { buildSessionTrace, traceFocusSeq } from './session-trace-model.js'
@@ -48,7 +49,7 @@ export function SessionTraceView({ log, loading, failed, hasMore, paging, target
       h('p', null, t('Read-only session events. Credentials are hidden.')),
       log?.header?.id ? h('code', null, log.header.id) : null,
       h('div', { className: 'dsb-trace-filters' },
-        h('select', { className: 'bt-input', value: filter, 'aria-label': t('Filter trajectory'), onChange: event => setFilter(event.target.value) },
+        h(NativeSelect, { className: 'bt-input', value: filter, 'aria-label': t('Filter trajectory'), onChange: event => setFilter(event.target.value) },
           Object.entries(CATEGORY_LABELS).map(([id, label]) => h('option', { key: id, value: id }, t(label)))),
         h('input', { className: 'bt-input', type: 'search', value: query, placeholder: t('Search events'), 'aria-label': t('Search events'), onChange: event => setQuery(event.target.value) }))),
     hasMore ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging || loading, onClick: onLoadEarlier }, paging ? t('Loading…') : t('Load earlier')) : null,

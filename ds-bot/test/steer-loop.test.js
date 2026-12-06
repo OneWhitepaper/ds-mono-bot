@@ -4,12 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as realDelay } from 'node:timers/promises'
-import { Context, Service, symbols as cordisSymbols } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
-import { install as installSteer } from '../src/host/steer.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -288,9 +287,9 @@ test('real DSH ReactLoopAgent: rapid followup + steer during preStep never swall
 
 test('real DSH ReactLoopAgent: burst of three rapid commands keeps all messages in FIFO order', async (t) => {
   const rig = await createSteerLoopRig(t)
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'r1', mode: 'queue', content: [{ type: 'text', text: 'CMD_1' }] })
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'r2', mode: 'steer', content: [{ type: 'text', text: 'CMD_2' }] })
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'r3', mode: 'steer', content: [{ type: 'text', text: 'CMD_3' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'r1', mode: 'queue', content: [{ type: 'text', text: 'CMD_1' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'r2', mode: 'steer', content: [{ type: 'text', text: 'CMD_2' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'r3', mode: 'steer', content: [{ type: 'text', text: 'CMD_3' }] })
   await rig.agent.whenIdle()
 
   assert.deepEqual(committedUserTexts(rig.agent), ['CMD_1', 'CMD_2', 'CMD_3'])
@@ -365,18 +364,18 @@ test('real DSH ReactLoopAgent: rapid steers arriving during STEER_CUT abort wind
   await rig.callStarted.get(1).promise
 
   // Unsteered queued message waiting for a later turn.
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'q0', mode: 'queue', content: [{ type: 'text', text: 'QUEUED_LATER' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'q0', mode: 'queue', content: [{ type: 'text', text: 'QUEUED_LATER' }] })
 
   // First steer triggers STEER_CUT; deterministically pause Turn 1 unwind at abort gate.
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 's1', mode: 'steer', content: [{ type: 'text', text: 'STEER_1' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 's1', mode: 'steer', content: [{ type: 'text', text: 'STEER_1' }] })
   await rig.abortStarted.get(1).promise
 
   const splicesBefore = rig.agent.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced').length
   // Second and third steers arrive while Turn 1 is still aborting (`wakingAfterAbort`),
   // plus a plain queued prompt that must stay behind them.
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 's2', mode: 'steer', content: [{ type: 'text', text: 'STEER_2' }] })
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'q1', mode: 'queue', content: [{ type: 'text', text: 'QUEUED_AFTER' }] })
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 's3', mode: 'steer', content: [{ type: 'text', text: 'STEER_3' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 's2', mode: 'steer', content: [{ type: 'text', text: 'STEER_2' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'q1', mode: 'queue', content: [{ type: 'text', text: 'QUEUED_AFTER' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 's3', mode: 'steer', content: [{ type: 'text', text: 'STEER_3' }] })
   const splicesAdded = rig.agent.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced').length - splicesBefore
 
   rig.abortGates.get(1).resolve()
@@ -411,13 +410,13 @@ test('real DSH ReactLoopAgent: updateQueue steer (including re-steering active c
 
   // Re-steering the active cut anchor itself via updateQueue must keep it pinned at nextTurn[0],
   // never demoting it behind unsteered qKeep.
-  await rig.sessionController.updateQueue({ sessionId: 'dm-a', itemId: anchor.id, action: { kind: 'steer' } })
+  await rig.rt.updateSessionQueue({ sessionId: 'dm-a', itemId: anchor.id, action: { kind: 'steer' } })
   assert.equal(rig.agent.inbox.nextTurn[0]?.id, anchor.id)
 
   // Simulate QueueDock deleting the anchor while STEER_CUT is still unwinding,
   // then steering q1 via updateQueue and q2 via bot-steer-queue.
   assert.equal(rig.agent.inbox.remove(anchor.id), true)
-  await rig.sessionController.updateQueue({ sessionId: 'dm-a', itemId: q1.id, action: { kind: 'steer' } })
+  await rig.rt.updateSessionQueue({ sessionId: 'dm-a', itemId: q1.id, action: { kind: 'steer' } })
   const batchRes = await rig.rt.channelCall('bot-steer-queue', { sessionId: 'dm-a', ids: [q2.id] })
   assert.deepEqual(batchRes, { ok: true, value: { steered: 1 } })
 
@@ -513,14 +512,14 @@ test('real DSH ReactLoopAgent: bot-steer-queue rejects a retired foreground part
   // Concurrent same-requestId steer RPCs: the first finishing must not clear tracking
   // while the second is still in flight before inserting into the STEER_CUT abort window.
   rig.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'KEEP_QUEUED' }], source: { kind: 'user' } }))
-  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 's-cut', mode: 'steer', content: [{ type: 'text', text: 'STEER_1' }] })
+  await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 's-cut', mode: 'steer', content: [{ type: 'text', text: 'STEER_1' }] })
   await rig.abortStarted.get(1).promise
 
   // While a foreground handoff is active, steer.js must NOT fold/mutate the retiring inbox.
   const origHandingOff = rig.rt.isHandingOff
   rig.rt.isHandingOff = () => true
   try {
-    await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'handoff-steer', mode: 'steer', content: [{ type: 'text', text: 'HANDOFF_MSG' }] })
+    await rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'handoff-steer', mode: 'steer', content: [{ type: 'text', text: 'HANDOFF_MSG' }] })
     // Must remain at tail of nextTurn (not folded ahead of KEEP_QUEUED).
     assert.equal(rig.agent.inbox.nextTurn.at(-1)?.content?.[0]?.text, 'HANDOFF_MSG')
     assert.equal(rig.agent.inbox.nextStep.length, 0)
@@ -530,8 +529,8 @@ test('real DSH ReactLoopAgent: bot-steer-queue rejects a retired foreground part
     rig.rt.isHandingOff = origHandingOff
   }
 
-  const p1 = rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'dup-req', mode: 'steer', content: [{ type: 'text', text: 'STEER_DUP_1' }] })
-  const p2 = rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 'dup-req', mode: 'steer', content: [{ type: 'text', text: 'STEER_DUP_2' }] })
+  const p1 = rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'dup-req', mode: 'steer', content: [{ type: 'text', text: 'STEER_DUP_1' }] })
+  const p2 = rig.rt.promptSession({ sessionId: 'dm-a', requestId: 'dup-req', mode: 'steer', content: [{ type: 'text', text: 'STEER_DUP_2' }] })
   await secondEntered.promise
   await p1
   secondRelease.resolve()
@@ -545,69 +544,44 @@ test('real DSH ReactLoopAgent: bot-steer-queue rejects a retired foreground part
   assert.deepEqual(committedUserTexts(rig.agent), ['BASE', 'STEER_1', 'STEER_DUP_1', 'STEER_DUP_2', 'KEEP_QUEUED'])
 })
 
-test('real Cordis Service proxy: steer wrappers intercept through proxy and restore cleanly on plugin reload without leaking', async (t) => {
-  class RealSessionController extends Service {
-    constructor(ctx) {
-      super(ctx, 'sessionController')
-      this.calls = []
-    }
-    async prompt(request) {
-      this.calls.push(['prompt', request.requestId])
-      return { accepted: true }
-    }
-    async updateQueue(request) {
-      this.calls.push(['updateQueue', request.itemId])
-      return { accepted: true }
-    }
-  }
+test('real DSH ReactLoopAgent: MoMo composer steers are queued during hidden peer delegations', async (t) => {
+  const rig = await createSteerLoopRig(t, { holdCallNumbers: new Set([1]) })
+  const origHidden = rig.rt.isHiddenBotWorkTurn
+  // Exercise the queue guard when foreground isolation cannot move the running turn.
+  const { capabilitiesFor } = rig.rt.contextRuntime
+  rig.rt.contextRuntime.capabilitiesFor = scope => ({ ...capabilitiesFor(scope), canMoveToBackground: false })
+  let hidden = true
+  rig.rt.isHiddenBotWorkTurn = () => hidden
+  t.after(() => { rig.rt.isHiddenBotWorkTurn = origHidden })
 
-  const root = new Context()
-  await root.plugin(RealSessionController)
-  t.after(() => root.fiber.dispose())
+  rig.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'DELEGATED_WORK' }], source: { kind: 'user' } }))
+  await rig.callStarted.get(1).promise
 
-  const rawTarget = root.sessionController[cordisSymbols.original]
-  assert.ok(rawTarget instanceof RealSessionController)
-  assert.notEqual(root.sessionController.prompt, root.sessionController.prompt, 'Cordis traceable proxy returns fresh shadow functions per read')
-  assert.equal(Object.hasOwn(rawTarget, 'prompt'), false)
-
-  const makeRt = (ctx) => ({
-    ctx,
-    state: { prefs: {} },
-    chatOwners: new Map([['dm-a', 'a']]),
-    groupOwners: new Map(),
-    taskOwners: new Map(),
-    live: new Map(),
-    isBotSession: id => id === 'dm-a',
+  // MoMo composer prompt with mode='steer' must be demoted to 'queue' (never entering nextStep).
+  await rig.rt.promptSession({
+    sessionId: 'dm-a',
+    requestId: 'steer-during-hidden',
+    mode: 'steer',
+    content: [{ type: 'text', text: 'USER_QUESTION' }],
   })
+  assert.equal(rig.agent.inbox.nextStep.length, 0, 'MoMo steer must not enter hidden delegation nextStep')
+  assert.equal(rig.agent.inbox.nextTurn.length, 1, 'MoMo steer must stay queued in nextTurn')
+  const queuedId = rig.agent.inbox.nextTurn[0].id
 
-  // First plugin mount wraps on the unwrapped Cordis target.
-  const fiber1 = root.plugin({
-    name: 'steer-reload-1',
-    inject: ['sessionController'],
-    apply(ctx) { installSteer(makeRt(ctx)) },
-  })
-  await fiber1
-  assert.equal(Object.hasOwn(rawTarget, 'prompt'), true)
-  assert.equal(Object.hasOwn(rawTarget, 'updateQueue'), true)
-  await root.sessionController.prompt({ sessionId: 'dm-a', requestId: 'r1', mode: 'steer', content: [] })
-  await root.sessionController.updateQueue({ sessionId: 'dm-a', itemId: 'm1', action: { kind: 'steer' } })
+  // MoMo queue promotion via updateQueue steer must also reject cleanly with session/steer-unavailable.
+  await assert.rejects(
+    () => rig.rt.updateSessionQueue({ sessionId: 'dm-a', itemId: queuedId, action: { kind: 'steer' } }),
+    err => err?.code === 'session/steer-unavailable',
+  )
+  assert.equal(rig.agent.inbox.nextStep.length, 0)
+  assert.equal(rig.agent.inbox.nextTurn.length, 1)
 
-  // Disposing the plugin must cleanly delete own wrappers and expose prototype methods again.
-  await fiber1.dispose()
-  assert.equal(Object.hasOwn(rawTarget, 'prompt'), false, 'prompt wrapper must be removed on plugin unload')
-  assert.equal(Object.hasOwn(rawTarget, 'updateQueue'), false, 'updateQueue wrapper must be removed on plugin unload')
-  assert.equal(rawTarget.prompt, RealSessionController.prototype.prompt)
-  assert.equal(rawTarget.updateQueue, RealSessionController.prototype.updateQueue)
+  // Once the hidden delegation completes, the queued user message runs in its own subsequent turn.
+  hidden = false
+  rig.callGates.get(1).resolve()
+  await rig.agent.whenIdle()
 
-  // Reinstalling a second time must not stack or leak the first instance.
-  const fiber2 = root.plugin({
-    name: 'steer-reload-2',
-    inject: ['sessionController'],
-    apply(ctx) { installSteer(makeRt(ctx)) },
-  })
-  await fiber2
-  await root.sessionController.prompt({ sessionId: 'dm-a', requestId: 'r2', mode: 'steer', content: [] })
-  await fiber2.dispose()
-  assert.equal(Object.hasOwn(rawTarget, 'prompt'), false)
-  assert.deepEqual(rawTarget.calls, [['prompt', 'r1'], ['updateQueue', 'm1'], ['prompt', 'r2']])
+  assert.equal(rig.seenPrompts.length, 2, 'delegation and queued user question must execute as two separate turns')
+  assert.deepEqual(rig.seenPrompts[0].users, ['DELEGATED_WORK'])
+  assert.deepEqual(rig.seenPrompts[1].users, ['DELEGATED_WORK', 'USER_QUESTION'])
 })

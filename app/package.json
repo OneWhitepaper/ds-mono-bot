@@ -1,7 +1,7 @@
 {
   "name": "momobot",
   "productName": "MoMo bot",
-  "version": "0.4.3",
+  "version": "0.4.7",
   "private": true,
   "description": "MoMo bot desktop app: the ds-bot team on its own pinned DeepSeek Harness.",
   "author": "OneWhitepaper and the MoMo bot contributors",
@@ -58,6 +58,7 @@
     "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-llm-deepseek": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-output-retention": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-plugin-manager": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-plugin-market-index": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-ptc-runtime": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-sandbox": "0.2.3-alpha.4",
@@ -65,10 +66,12 @@
     "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-sdk-protocol": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-format": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-format-catalog": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-persistence": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-query": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-telemetry": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-title-llm": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-shell": "0.2.3-alpha.4",
@@ -91,8 +94,7 @@
     "pnpm": "11.7.0",
     "undici": "8.11.2",
     "ws": "8.22.0",
-    "yaml": "2.9.1",
-    "@deepseek-ai/dsh-plugin-manager": "0.2.3-alpha.4"
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "0.129.0",

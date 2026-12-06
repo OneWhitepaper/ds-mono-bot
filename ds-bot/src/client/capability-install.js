@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as api from './api.js'
 import { hostText, t } from './i18n.js'
-import { SelectMenu } from './select-menu.js'
+import { NativeSelect, SelectMenu } from './ui/controls.js'
 
 const kinds = { skill: 'Skill', mcp: 'MCP server', plugin: 'DSH plugin' }
 const statuses = {
@@ -177,7 +177,7 @@ function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection 
     h(Details, { view }),
     choose && candidates.length ? h('div', { className: 'bt-install-field' },
       h('span', null, t(chooseLabel)),
-      h('select', { className: 'bt-select', 'aria-label': t(chooseLabel), value: selection ?? '', disabled, onChange: event => setSelection(event.target.value) },
+      h(NativeSelect, { className: 'bt-select', 'aria-label': t(chooseLabel), value: selection ?? '', disabled, onChange: event => setSelection(event.target.value) },
         h('option', { value: '', disabled: true }, t('Choose an item')),
         candidates.map(({ path, name }) => h('option', { key: path, value: path }, name && name !== path ? `${name} (${path})` : path))), candidate?.description ? hint(candidate.description) : null) : null,
     approval ? h('div', { className: 'bt-install-approval' }, hint(t('These packages request permission to run install scripts.')),

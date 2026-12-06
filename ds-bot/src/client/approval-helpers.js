@@ -1,5 +1,5 @@
 import { language, t } from './i18n.js'
-import { toTraditional } from './locales/zh-tw.js'
+import { toTraditional } from './locales/traditional-chinese.js'
 
 const ESCALATION_PREFIX = /^(?:Allow this operation with danger-full-access permissions:|escalate sandbox to danger-full-access:)\s*/i
 

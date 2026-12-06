@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { t, hostText } from './i18n.js'
 import { CloseIcon, TrashIcon, PencilIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
+import { DialogSurface } from './ui/dialog.js'
 
 const EXIT_MS = 160
 
@@ -79,7 +80,7 @@ export function ConversationMemoryPanel({ actions, botId, conversationId, title,
   }
   return h('div', { className: 'bt-mem-layer', 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-scrim bt-mem-scrim', onMouseDown: close }),
-    h('section', { className: 'bt-mem', role: 'dialog', 'aria-modal': true, 'aria-label': t('Conversation notes') },
+    h(DialogSurface, { as: 'section', className: 'bt-mem', 'aria-label': t('Conversation notes') },
       h('div', { className: 'bt-mem-head' }, h('h2', null, t('Conversation notes')), h('span', { className: 'bt-mem-status' }, title), h('span', { className: 'bt-mem-head-gap' }),
         h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),
       h('div', { className: 'bt-mem-body' },

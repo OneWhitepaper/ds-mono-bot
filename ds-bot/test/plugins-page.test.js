@@ -21,7 +21,7 @@ async function loadBundle(contents) {
 
 const bundleCode = await loadBundle("export { PluginsPage } from './src/client/plugins-page.js'")
 
-function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow } = {}) {
+function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow, viewCache } = {}) {
   const states = new Map()
   const effects = new Map()
   const memos = new Map()
@@ -132,8 +132,11 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, ...(ownWindow === undefined ? {} : { ownWindow }) }))
-  return { draw, calls, copied }
+  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const unmount = () => {
+    for (const effect of effects.values()) effect.cleanup?.()
+  }
+  return { draw, unmount, calls, copied }
 }
 
 function findAll(node, pred, out = []) {
@@ -152,6 +155,27 @@ function textOf(node) {
 }
 
 const flush = () => new Promise(r => setTimeout(r, 0))
+
+test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
+  const viewCache = { current: null }
+  const first = mountPluginsPage({ viewCache })
+  first.draw()
+  await flush()
+  const expected = textOf(first.draw())
+  assert.match(expected, /Browser control/)
+  first.unmount()
+
+  let requests = 0
+  const second = mountPluginsPage({
+    viewCache,
+    actions: { pluginsList: () => { requests++; return new Promise(() => {}) } },
+  })
+  try {
+    assert.equal(textOf(second.draw()), expected)
+    assert.equal(requests, 1)
+  } finally { second.unmount() }
+})
+
 const DEFAULT_ROSTER = { bots: [{ id: 'chief', name: 'Chief' }, { id: 'writer', name: 'Writer' }] }
 
 const SAMPLE_VIEW = {
@@ -602,7 +626,7 @@ test('PluginsPage shows consent-required with an Approve action, the reason bann
 })
 
 test('PluginsPage shows oversized content-hash consent reason in detail banner with Approve CTA', async () => {
-  const oversizedError = 'Plugin files exceed the content hash limit (Plugin directory exceeds the 52428800 byte content hash limit.). Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin.'
+  const oversizedError = 'Plugin files exceed the content hash limit (Plugin directory exceeds the 256 MB content hash limit.). Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin.'
   const oversizedView = {
     ...SAMPLE_VIEW,
     plugins: SAMPLE_VIEW.plugins.map(p => (p.id === 'dsh:dsh-ego-browser'

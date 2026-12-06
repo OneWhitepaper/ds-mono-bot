@@ -97,6 +97,7 @@ const bundle = await build({
   stdin: {
     contents: `
       export * from './src/client/model-menu.js'
+      export { Slider } from './src/client/ui/slider.js'
       export { ProviderLogo } from './src/client/provider-logos.js'
       export { ModelReasoningSetup } from './src/client/model-reasoning.js'
       export { ClassicModelControl } from '../app/ui/src/classic-controls.js'
@@ -112,7 +113,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   module, exports: module.exports,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
 })
-const { ClassicModelControl, ModelMenu, EffortBar, ModelReasoningSetup, FlatModelRows, ModelChoiceDock, MODEL_CSS, effortCache, ProviderLogo } = module.exports
+const { Slider, ModelGroupList, ClassicModelControl, ModelMenu, EffortBar, ModelReasoningSetup, FlatModelRows, ModelChoiceDock, MODEL_CSS, effortCache, ProviderLogo } = module.exports
 
 const emptyChief = { ready: true, byId: { chief: { id: 'chief', name: 'Chief' } }, models: [] }
 const dockButtons = (view, text) => nodes(view.tree, node => node.type === 'button' && node.children?.includes(text))
@@ -180,7 +181,25 @@ test('Chief distinguishes an empty authorized catalog from a sync failure and ca
   assert.deepEqual(calls, ['sync', 'sync', ['chief', model.ref]])
 })
 
-const nodes = (tree, match) => (!tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))])
+const nodes = (tree, match) => {
+  if (!tree || typeof tree !== 'object') return []
+  return [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
+}
+function mountEffortBar(props) {
+  const bar = mount(EffortBar, props)
+  const sliderNode = () => bar.tree.children.find(node => node?.type === Slider)
+  const slider = mount(Slider, sliderNode().props)
+  let last = null
+  return {
+    get tree() {
+      const current = sliderNode()
+      if (last !== current) { slider.rerender(current.props); last = current }
+      return { ...bar.tree, children: bar.tree.children.map(child => child === current ? slider.tree : child) }
+    },
+    rerender: bar.rerender,
+    unmount() { slider.unmount(); bar.unmount() },
+  }
+}
 const settle = () => new Promise(done => setImmediate(done))
 const keydown = key => ({ key, preventDefault() {}, stopPropagation() {} })
 const listener = name => listeners.findLast(entry => entry.name === name)?.fn
@@ -208,6 +227,39 @@ test('the Settings default picker labels the inherited usable model without chan
   const explicit = render([model], { bot: { id: 'new-bots', model: 'gone/model' } })
   assert.deepEqual(text(explicit, 'bt-model-name'), ['model'])
   assert.deepEqual(text(explicit, 'bt-model-default'), [])
+})
+
+test('an API model picker keeps the unset choice separate and marks keys that need setup', () => {
+  const api = { ref: 'api/review', provider: 'api', name: 'Review', needsKey: true }
+  const local = { ref: 'local-codex-cli/default', provider: 'local-codex-cli', name: 'CLI default' }
+  const picks = []
+  const element = ModelMenu({
+    bot: { id: 'review-model', name: 'Automatic memory review model', model: api.ref },
+    roster: { models: [api, local] }, actions: {}, withEfforts: false, unsetLabel: 'Use Bot model', onPick: ref => picks.push(ref),
+  })
+  const view = mount(element.type, element.props)
+  const [trigger] = nodes(view.tree, n => n.props.className === 'bt-model-trigger')
+  trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 280, right: 420, width: 140, top: 300, bottom: 332 }) }
+  trigger.props.onClick()
+
+  const [fallback] = nodes(view.tree, n => n.props.role === 'menuitemradio')
+  assert.equal(fallback.children[0].children[0], 'Use Bot model')
+  assert.equal(fallback.props['aria-checked'], false)
+  const [rows] = nodes(view.tree, n => n.type.name === 'ModelRows')
+  assert.deepEqual(Array.from(rows.props.roster.models, model => model.ref), [api.ref])
+  const groups = ModelGroupList({
+    groups: [['API', [api]]], current: api.ref, currentId: 'api', onPick: rows.props.onPick, manual: {},
+  })
+  const [hint] = nodes(groups[0], n => n.props.className === 'bt-menu-hint')
+  assert.equal(hint.children[0], 'Needs an API key')
+  nodes(groups[0], n => n.props.role === 'menuitemradio')[0].props.onClick()
+  fallback.props.onClick()
+  assert.deepEqual(picks, [api.ref, null])
+
+  view.rerender({ ...element.props, bot: { ...element.props.bot, model: undefined }, roster: { models: [] } })
+  nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0].props.onClick()
+  assert.equal(nodes(view.tree, n => n.props.role === 'menuitemradio')[0].props['aria-checked'], true)
+  view.unmount()
 })
 
 test('a wide picker hides a squeezed provider rather than showing a stub', () => {
@@ -260,7 +312,7 @@ test('a save still under way keeps the slider on the newest pick', async () => {
   const saves = []
   const picked = []
   const onPick = (effort) => { picked.push(effort); return new Promise(resolve => saves.push(resolve)) }
-  const bar = mount(EffortBar, { reasoning: thinking, current: 'high', onPick })
+  const bar = mountEffortBar({ reasoning: thinking, current: 'high', onPick })
   const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
   const shown = () => slider().props['aria-valuetext']
 
@@ -289,7 +341,7 @@ test('the slider returns to the Bot\'s level when its save fails, and a pick tha
   const saves = []
   const picked = []
   const onPick = (effort) => { picked.push(effort); return new Promise(resolve => saves.push(resolve)) }
-  const bar = mount(EffortBar, { reasoning: thinking, current: 'high', onPick })
+  const bar = mountEffortBar({ reasoning: thinking, current: 'high', onPick })
   const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
 
   slider().props.onKeyDown(keydown('ArrowRight'))
@@ -308,7 +360,7 @@ test('dragging previews levels without saving, and release commits its final poi
   }
   const picked = []
   let finishSave
-  const bar = mount(EffortBar, {
+  const bar = mountEffortBar({
     reasoning, current: 'low',
     onPick: effort => { picked.push(effort); return new Promise(resolve => { finishSave = resolve }) },
   })
@@ -343,7 +395,7 @@ test('dragging previews levels without saving, and release commits its final poi
 test('cancelling a drag or losing its pointer capture restores the confirmed level without saving', () => {
   for (const cancel of ['onPointerCancel', 'onLostPointerCapture']) {
     const picked = []
-    const bar = mount(EffortBar, { reasoning: thinking, current: 'low', onPick: effort => picked.push(effort) })
+    const bar = mountEffortBar({ reasoning: thinking, current: 'low', onPick: effort => picked.push(effort) })
     const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
     const track = { getBoundingClientRect: () => ({ left: 100, width: 240 }), focus() {}, setPointerCapture() {}, releasePointerCapture() {} }
     slider().props.ref.current = track
@@ -375,7 +427,7 @@ test('rapid effort picks collapse onto the latest level and save in order', asyn
     maxActive = Math.max(maxActive, active)
     return new Promise((resolve) => { saves.push((ok) => { active -= 1; resolve(ok) }) })
   }
-  const bar = mount(EffortBar, { reasoning, current: 'low', onPick })
+  const bar = mountEffortBar({ reasoning, current: 'low', onPick })
   const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
   const shown = () => slider().props['aria-valuetext']
 
@@ -584,7 +636,7 @@ test('compact chat pickers open the strength card, then switch models without cl
     assert.equal(picker.rows(), undefined, 'the initial card keeps the model list out of the strength controls')
     assert.equal(picker.bar().props.card, true)
     assert.equal(picker.bar().props.modelName, 'Flash')
-    strength = mount(EffortBar, picker.bar().props)
+    strength = mountEffortBar(picker.bar().props)
     const header = nodes(strength.tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a model')[0]
     assert.ok(header, 'the centered strength and model region is a direct model-picker entry')
     header.props.onClick()
@@ -1244,7 +1296,7 @@ test('Fable cloud efforts reach the slider and save on the selected route, while
     await fableRows[0].props.onClick()
     assert.deepEqual(updates, [], 'reselecting the current cloud model must not switch protocol')
 
-    strength = mount(EffortBar, picker.bar().props)
+    strength = mountEffortBar(picker.bar().props)
     const slider = () => nodes(strength.tree, node => node.props.role === 'slider')[0]
     const track = { getBoundingClientRect: () => ({ left: 0, width: 222 }) }
     slider().props.ref.current = track

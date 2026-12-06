@@ -3,6 +3,7 @@ import { conversationsOf } from './sources.js'
 import { t, hostText } from './i18n.js'
 import { ArchiveIcon, ChevronRightIcon, CloseIcon, CopyIcon, DotsIcon, FolderIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, UnreadIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
+import { dialogSurfaceProps } from './ui/dialog.js'
 import { conversationTitle as titleOf } from './text.js'
 import { inboxReadMarker } from './inbox-model.js'
 import { SPRING_POP, spring } from './motion.js'
@@ -127,7 +128,7 @@ export function ConversationEditor({ editor, roster, actions, leaving = false })
   }
   return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('form', { className: 'bt-palette bt-conversation-editor', role: 'dialog', 'aria-modal': true, 'aria-label': t(existing ? 'Rename conversation' : 'New conversation'), onSubmit: save },
+    h('form', { ...dialogSurfaceProps(), className: 'bt-palette bt-conversation-editor', 'aria-label': t(existing ? 'Rename conversation' : 'New conversation'), onSubmit: save },
       h('div', { className: 'bt-conversation-editor-heading' },
         h('h2', null, t(existing ? 'Rename conversation' : 'New conversation')),
         h('button', { type: 'button', className: 'bt-icon-btn', disabled: busy, onClick: close, 'aria-label': t('Close') }, h(CloseIcon))),

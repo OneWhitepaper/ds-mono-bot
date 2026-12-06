@@ -6,8 +6,9 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { useOptionKeys } from 'deep-view/react'
 import { BotAvatar, RoomAvatar } from './mark.js'
-import { Segmented } from './motion.js'
-import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { NativeSelect, Segmented } from './ui/controls.js'
+import { DialogSurface } from './ui/dialog.js'
+import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from './overlay-hooks.js'
 import { CheckIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { Elapsed } from './cells.js'
 import { ApprovalCard, ComputerAppApprovalCard } from './member-status.js'
@@ -24,13 +25,16 @@ import { MoMoMark } from './brand.js'
 import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart } from './text.js'
-import { inboxConversations } from './inbox-model.js'
+import { inboxConversations, itemConversation } from './inbox-model.js'
 import { filterInbox, inboxHistory, inboxOverview } from './inbox-filter.js'
 import { InboxDetail, INBOX_DETAIL_CSS } from './inbox-detail.js'
 import { t } from './i18n.js'
 import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
+import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
 
-const NONE = Object.freeze([])
+export { InboxEntry, InboxIcon, inboxItems, waitLineOf, waitsOf }
+
+const NONE = []
 const useNothing = () => undefined
 const noop = () => {}
 
@@ -46,52 +50,6 @@ function OptionKeyGuard() {
   return null
 }
 
-/** The host's list, or none while it has not answered yet. */
-export const inboxItems = roster => (Array.isArray(roster?.inbox?.items) ? roster.inbox.items : NONE)
-
-// An item stops the chat it was asked in until the user answers; one from a background
-// task, a proposal or something to fix does not stop the chat itself.
-const blocks = item => item.group === 'decide' && item.taskId === undefined
-
-/**
- * What waits in one chat, for the sidebar's marks: in a Bot's own chat (`botId`) or in
- * a group chat (`roomId`). `blocking` is the first item that stops it, `deferred` the
- * first that does not; the host's order puts the longest wait first.
- */
-export function waitsOf(roster, { botId, roomId }) {
-  const items = inboxItems(roster).filter(item => (roomId !== undefined ? item.roomId === roomId : item.roomId === undefined && item.botId === botId))
-  return { blocking: items.find(blocks), deferred: items.find(item => !blocks(item)), any: items.length > 0 }
-}
-
-const LINES = {
-  approval: 'Waiting for your approval', computer: 'Waiting for your approval', secret: 'Waiting for your approval',
-  connector: 'Waiting for your approval', mail: 'Waiting for your approval', learning: 'Waiting for your approval',
-  question: 'Waiting for your answer', view: 'Waiting for your answer',
-  paused: 'Paused', 'room-paused': 'Paused',
-}
-/** The row's line for an item that waits, or null. */
-export const waitLineOf = item => (item === undefined ? null : t(LINES[item.kind] ?? (item.group === 'fix' ? 'Needs a fix' : 'Waiting for you')))
-
-// Original stroke-only tray on the 20 × 20 canvas (ui-standard §7).
-export function InboxIcon({ size = 16 }) {
-  return h('svg', { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-    h('path', { d: 'M3.5 11.5L5.2 4.8A1.5 1.5 0 0 1 6.65 3.7h6.7a1.5 1.5 0 0 1 1.45 1.1l1.7 6.7' }),
-    h('path', { d: 'M3.5 11.5h3.6l1.1 2h3.6l1.1-2h3.6v3.3a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5v-3.3z' }))
-}
-
-export function InboxEntry({ roster, open, rail, actions }) {
-  const count = roster?.inbox?.count ?? 0
-  const label = count > 0 ? t('Inbox, {count} waiting for you', { count }) : t('Inbox')
-  const toggle = () => (open ? actions.closeInbox?.() : actions.openInbox?.())
-  return h('button', {
-    type: 'button', className: rail ? 'bt-round bt-ib-trigger' : 'bt-row bt-ib-trigger bt-ib-nav', 'aria-label': label, title: label,
-    'aria-current': open ? 'page' : undefined, 'data-has': count > 0 || undefined, 'data-rail': rail || undefined, onClick: toggle,
-  },
-  h(InboxIcon, { size: 16 }),
-  rail ? null : h('span', { className: 'bt-row-title' }, t('Inbox')),
-  count > 0 ? h('span', { className: 'bt-ib-badge', 'aria-hidden': true }, count > 99 ? '99+' : String(count)) : null)
-}
-
 // Resolve whether this item renders its own actionable card/step here (as opposed to
 // falling back to the single Open-in-chat prompt), so the header never duplicates it.
 function hasOwnAction(item, bot, roster, hooks) {
@@ -100,7 +58,7 @@ function hasOwnAction(item, bot, roster, hooks) {
     case 'computer': return Boolean(bot && hooks.asks[item.ref])
     case 'question': return Boolean(roster.questions?.[item.sessionId])
     case 'view': return Boolean(roster.views?.[item.sessionId])
-    case 'secret': return Boolean(bot && (roster.secretRequests?.[item.botId] ?? []).some(entry => entry.id === item.ref))
+    case 'secret': return Boolean(bot && secretRequestOf(roster, item))
     case 'connector': return Boolean(bot && (roster.connectorRequests?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     case 'mail': return Boolean(bot && (roster.mailRequests?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     case 'handoff': return Boolean(bot && (item.surface === 'computer' ? hooks.computerHolds[item.botId] : hooks.browserHolds[item.botId]))
@@ -114,7 +72,8 @@ function hasOwnAction(item, bot, roster, hooks) {
 }
 
 // A card asked in a group lives in that group's chat, not in the member's own.
-function openItem(item, actions, keepOpen = false) {
+function openItem(item, actions, keepOpen = false, roster) {
+  if (roster && isInboxOnlySecret(roster, item)) return
   if (item.roomId !== undefined) {
     actions.openSession(item.roomId)
     if (!keepOpen || item.taskId !== undefined || item.kind === 'approval' || item.kind === 'computer' || item.kind === 'goal') actions.closeInbox?.()
@@ -122,9 +81,11 @@ function openItem(item, actions, keepOpen = false) {
     else if (item.kind === 'approval' || item.kind === 'computer') actions.openApproval?.(item.roomId)
     else if (item.kind === 'goal') actions.openGoal?.(item.roomId)
   } else if (item.botId !== undefined) {
-    actions.openSession(item.taskId === undefined ? (item.sessionId ?? item.botId) : item.botId)
+    const bot = roster?.byId?.[item.botId]
+    const target = item.taskId === undefined ? (item.sessionId ?? item.botId) : bot ? itemConversation(bot, item) : item.botId
+    actions.openSession(target)
     if (!keepOpen || item.taskId !== undefined) actions.closeInbox?.()
-    if (item.taskId !== undefined) actions.openTaskDeck?.(item.botId, item.taskId)
+    if (item.taskId !== undefined) actions.openTaskDeck?.(target, item.taskId)
   } else if (item.agentId !== undefined && item.sessionId) {
     actions.openSession(item.sessionId)
     if (!keepOpen) actions.closeInbox?.()
@@ -155,7 +116,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks, keepOpen }) {
     inFlightRef.current = pending
     return pending
   }
-  const open = () => openItem(item, actions, keepOpen)
+  const open = () => openItem(item, actions, keepOpen, roster)
   const compact = (label, onClick, disabled = false) => h('div', { className: 'bt-ib-compact' },
     h('span', { className: 'bt-ib-compact-text' }, summary),
     h('button', { type: 'button', className: 'bt-send bt-ib-btn', disabled, onClick }, t(label)))
@@ -193,7 +154,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks, keepOpen }) {
     case 'computer': {
       const ask = hooks.asks[item.ref]
       return ask && bot
-        ? h(ComputerAppApprovalCard, { ask, bot, actions: guardedActions })
+        ? h(ComputerAppApprovalCard, { ask, bot, actions: guardedActions, readOnly: Boolean(roster?.readOnly) })
         : compact('Open in chat', open)
     }
     case 'question': {
@@ -205,7 +166,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks, keepOpen }) {
       return view ? h(PendingView, { sessionId: item.sessionId, view, actions, inline: true }) : compact('Open in chat', open)
     }
     case 'secret': {
-      const request = (roster.secretRequests?.[item.botId] ?? []).find(entry => entry.id === item.ref)
+      const request = secretRequestOf(roster, item)
       return request && bot ? h(SecretCard, { sessionId: request.sessionId ?? currentPart(bot), bot, request, roster, actions, inline: true }) : compact('Open in chat', open)
     }
     case 'connector': {
@@ -249,7 +210,7 @@ function TriageCard({ item, gone, roster, actions, hooks, itemRef, keepOpen, onD
   const agent = item.agentId ? agentSessionOwner(roster, item.sessionId, item.agentId) : undefined
   const who = [bot?.name, room?.name, agent?.name].filter(Boolean).join(' · ')
   const summary = inboxSummary(item, t, id => roster.byId?.[id]?.name)
-  const showOpenLink = !gone && hasOwnAction(item, bot, roster, hooks)
+  const showOpenLink = !gone && !isInboxOnlySecret(roster, item) && hasOwnAction(item, bot, roster, hooks)
   return h('article', {
     ref: itemRef,
     tabIndex: gone ? undefined : -1,
@@ -269,7 +230,7 @@ function TriageCard({ item, gone, roster, actions, hooks, itemRef, keepOpen, onD
       ? h('span', { className: 'bt-ib-ok' }, h(CheckIcon), t('Handled'))
       : h('span', { className: 'bt-ib-head-actions' },
           onDetail ? h('button', { type: 'button', className: 'bt-ib-link', onClick: onDetail }, t('Details')) : null,
-          showOpenLink ? h('button', { type: 'button', className: 'bt-ib-link', onClick: () => openItem(item, actions, keepOpen) },
+          showOpenLink ? h('button', { type: 'button', className: 'bt-ib-link', onClick: () => openItem(item, actions, keepOpen, roster) },
             t('Open in chat'), h(ChevronRightIcon)) : null)),
   gone
     ? h('div', { className: 'bt-ib-gone-summary' }, summary || who)
@@ -415,6 +376,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   useEffect(() => { if (who !== 'all' && !sources.includes(who)) setWho('all') }, [sources.join('|')])
   useEscape(() => selected ? setSelected(null) : actions.closeInbox?.(), !leaving && (!embedded || overlay || focused), { priority: embedded ? ESCAPE_PRIORITY.PANEL : ESCAPE_PRIORITY.DIALOG })
   const keepOpen = embedded && !overlay
+  useCloseLayer(() => actions.closeInbox?.(), !leaving && !keepOpen, { priority: ESCAPE_PRIORITY.DIALOG })
   const filters = { query, source: who, roster }
   const shown = filterInbox(visible, filters)
   const replies = filterInbox(conversations.filter(row => row.unread), filters).sort((a, b) => b.at - a.at)
@@ -447,9 +409,10 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
     finally { readFlight.current = false; setReadBusy(false) }
   }
   const openSource = (row, message) => {
+    if (isInboxOnlySecret(roster, row)) return
     const sessionId = message?.sessionId ?? row.sessionId ?? row.roomId ?? row.botId
     if (message && sessionId) actions.openInboxMessage?.(row, message)
-    else if (row.kind && !row.resolvedAt) { openItem(row, actions, keepOpen); return }
+    else if (row.kind && !row.resolvedAt) { openItem(row, actions, keepOpen, roster); return }
     else actions.openSession(sessionId)
     if (!keepOpen) actions.closeInbox?.()
   }
@@ -505,7 +468,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
 
   return h(embedded ? Fragment : 'div', embedded ? null : { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
     h(OptionKeyGuard),
-    h('div', { ref: paneRef, tabIndex: -1, className: 'bt-ib-page', role: embedded ? 'region' : 'dialog', 'aria-modal': !embedded && modal || undefined, 'aria-label': t('Inbox'), onKeyDown: onKey,
+    h(embedded ? 'div' : DialogSurface, { ...(embedded ? { ref: paneRef, role: 'region' } : { dialogRef: paneRef, modal }), tabIndex: -1, className: 'bt-ib-page', 'aria-label': t('Inbox'), onKeyDown: onKey,
       onFocusCapture: () => setFocused(true),
       onBlurCapture: event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) },
     },
@@ -525,9 +488,9 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
           embedded ? segments : null,
           !selected ? h('div', { className: 'bt-ib-filters' },
             h('input', { type: 'search', value: query, 'aria-label': t('Search inbox'), placeholder: t('Search inbox'), onChange: event => setQuery(event.target.value) }),
-            sources.length > 1 ? h('select', { value: who, 'aria-label': t(sourceRows.some(row => row.agentId) ? 'Filter by conversation' : 'Filter by Bot or group chat'), onChange: event => setWho(event.target.value) },
+            sources.length > 1 ? h(NativeSelect, { value: who, 'aria-label': t(sourceRows.some(row => row.agentId) ? 'Filter by conversation' : 'Filter by Bot or group chat'), onChange: event => setWho(event.target.value) },
               h('option', { value: 'all' }, t('All sources')), sources.map(id => h('option', { key: id, value: id }, nameOf(id)))) : null,
-            tab === 'overview' ? h('select', { value: state, 'aria-label': t('Conversation status'), onChange: event => setState(event.target.value) },
+            tab === 'overview' ? h(NativeSelect, { value: state, 'aria-label': t('Conversation status'), onChange: event => setState(event.target.value) },
               h('option', { value: 'all' }, t('All statuses')), Object.entries(STATE_TEXT).map(([id, label]) => h('option', { key: id, value: id }, t(label)))) : null) : null,
           !selected && tab === 'replies' && replies.length > 0 ? h('div', { className: 'bt-ib-batch' },
             h('button', { type: 'button', className: 'bt-ib-link', disabled: readBusy || Boolean(roster.readOnly), onClick: () => { void read(replies) } }, t('Mark shown as read')),

@@ -320,6 +320,7 @@ class ElementMini extends NodeMini {
   set defaultChecked(value) { if (value) this._attrs.set('checked', ''); else this._attrs.delete('checked') }
   get value() { return this._value ?? this._attrs.get('value') ?? '' }
   set value(value) { this._value = String(value ?? '') }
+  get options() { return this.localName === 'select' ? this.querySelectorAll('option') : undefined }
   get defaultValue() { return this._attrs.get('value') ?? '' }
   set defaultValue(value) { this.setAttribute('value', value) }
 

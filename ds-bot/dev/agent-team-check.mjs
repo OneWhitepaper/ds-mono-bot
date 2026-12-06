@@ -179,7 +179,7 @@ try {
   results.push('Restarted receipt service reconciles durable public Session evidence without duplicate input and preserves two-session ownership')
   assert.ok(approvalCount >= 2)
   assert.equal(warnings.length, 0, warnings.join('\n'))
-  const report = { harness: '@deepseek-ai/dsh 0.2.3-alpha.3', model: 'scripted mock, no API keys', results, approvalCount, modelRequests: modelRequests.length, agentWorks: rt.agentTeam.views().map(view => ({ workRef: view.workRef, status: view.status, receiptDelivery: view.receiptDelivery.status })), warnings }
+  const report = { harness: '@deepseek-ai/dsh 0.2.3-alpha.4', model: 'scripted mock, no API keys', results, approvalCount, modelRequests: modelRequests.length, agentWorks: rt.agentTeam.views().map(view => ({ workRef: view.workRef, status: view.status, receiptDelivery: view.receiptDelivery.status })), warnings }
   if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
 } catch (cause) {

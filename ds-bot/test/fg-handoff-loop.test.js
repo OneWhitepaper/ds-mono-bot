@@ -1731,7 +1731,7 @@ test('real DSH ReactLoopAgent: confirmSessionFlushed waits through idle inbox.cl
 
   // Repeat lookup must now remember durable: true for that session.
   const repeat = await rig.rt.findAdmittedForSend({ ref: 'a', requestId, callerSupplied: true })
-  assert.deepEqual(repeat, { admitted: true, sessionId: 'dm-a', durable: true })
+  assert.deepEqual(repeat, { admitted: true, sessionId: 'dm-a', durable: true, userMessage: true })
 
   rig.firstModelGate.resolve()
   await dmA.whenIdle()

@@ -2,9 +2,9 @@
 // engine's `state` endpoint and live feed. The views also read a few Session facts that
 // DSH keeps for them in the plugin; here the window keeps those as well.
 import { useRef, useSyncExternalStore } from 'react'
+import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
@@ -35,9 +35,12 @@ import {
   teamActions,
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
+import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { openFeed } from './api.js'
+import { consumeInitialStatePrefetch } from './boot-prefetch.js'
+import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { pruneFailedSends } from './failed-send-bar.js'
 import { slots } from './slots.js'
 
@@ -61,7 +64,7 @@ function useSelect(source, selector) {
   return useSyncExternalStore(source.subscribe, read)
 }
 
-const setChanged = (source, value) => { if (JSON.stringify(source.getSnapshot()) !== JSON.stringify(value)) source.set(value) }
+const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
 export function createTeam() {
   const store = createTeamStore({ extraUi: { rightPanel: null, inboxDocked: true, inboxOverlay: false }, initialViewport: 1280 })
@@ -79,6 +82,7 @@ export function createTeam() {
     botCompletions,
     update,
     surface,
+    sidebarPref,
     layout,
     questionDrafts,
     partFor,
@@ -268,8 +272,15 @@ export function createTeam() {
     const row = sessions.getSnapshot().byId[sessionId]
     return JSON.stringify([row?.workspaceId, row?.cwd])
   }
+  const pullCall = (endpoint, payload, signal) => {
+    if (endpoint === 'state' && payload?.since === -1 && signal === undefined) {
+      const prefetched = consumeInitialStatePrefetch(payload?.locale)
+      if (prefetched !== null) return prefetched
+    }
+    return call(endpoint, payload, signal)
+  }
   const { pull, reset: resetPull } = createTeamPull({
-    call,
+    call: pullCall,
     store,
     foldWrites,
     onLiveValue: (value) => {
@@ -306,7 +317,7 @@ export function createTeam() {
   })
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
 
-  const panelFolded = (view) => {
+  const currentFrameMetrics = () => {
     const state = ui.getSnapshot()
     const rawViewport = typeof window === 'undefined' ? 1280 : window.innerWidth
     const isNarrow = rawViewport <= 768
@@ -316,15 +327,51 @@ export function createTeam() {
       : Math.min(lay.width, Math.max(264, rawViewport - 420))
     const viewport = isNarrow ? Math.min(rawViewport, 680) : rawViewport
     const pref = isNarrow ? (state.leftDrawer ? 'open' : 'hidden') : lay.pref
+    return { viewport, sidebarWidth: effectiveSideW, pref }
+  }
+
+  const panelFolded = (view) => {
+    const state = ui.getSnapshot()
+    const metrics = currentFrameMetrics()
     return frameLayout({
-      viewport,
-      sidebarWidth: effectiveSideW,
-      pref,
+      viewport: metrics.viewport,
+      sidebarWidth: metrics.sidebarWidth,
+      pref: metrics.pref,
       drawer: state.leftDrawer === true,
       panel: { view: view ?? state.view, yielded: state.panelYield === true },
     }).panel === 'folded'
   }
 
+  // The panel's yield flag and the drawer's flag follow the frame: opening a panel
+  // that does not fit yields the column to the rail; a panel that fits again, or is
+  // closed, and a drawer that no longer applies drop their flags.
+  const installFrameSync = () => {
+    let lastDetails = ui.getSnapshot().details
+    const sync = () => {
+      const s = ui.getSnapshot()
+      const metrics = currentFrameMetrics()
+      const opened = s.details !== null && lastDetails === null
+      lastDetails = s.details
+      const computed = frameLayout({
+        viewport: metrics.viewport,
+        sidebarWidth: metrics.sidebarWidth,
+        pref: metrics.pref,
+        drawer: s.leftDrawer === true,
+        panel: s.details === null ? null : { view: s.view, yielded: false },
+      })
+      if (s.details === null) {
+        if (s.panelYield) actions.setPanelYield(false)
+      } else if (!s.panelYield && opened && computed.panel === 'folded') actions.setPanelYield(true)
+      else if (s.panelYield && computed.panel === 'shown') actions.setPanelYield(false)
+      if (s.leftDrawer === true && computed.left !== 'drawer') actions.setLeftDrawer(false)
+    }
+    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync)]
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', sync)
+      offs.push(() => window.removeEventListener('resize', sync))
+    }
+    return () => { for (const off of offs) off() }
+  }
   const nav = createNavigationActions({
     call,
     after,
@@ -361,8 +408,131 @@ export function createTeam() {
 
   // Unified right sidebar workspace state: coexists with Bot/Group details, browser, side
   // chats, and tasks inside one shared `BotPanel` strip.
-  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, terminalNonce: 0 }
+  const WORKSPACE_TABS_STORAGE_KEY = 'dsb.workspace.tabs.v1'
+  const MAX_SAVED_WORKSPACE_SESSIONS = 30
+  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, terminalNonce: 0 }
   const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
+  const loadSavedWorkspaceMap = () => {
+    const out = new Map()
+    try {
+      const raw = globalThis.localStorage?.getItem(WORKSPACE_TABS_STORAGE_KEY)
+      if (!raw) return out
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out
+      for (const [key, entry] of Object.entries(parsed)) {
+        if (!key || !entry || typeof entry !== 'object') continue
+        const previews = {}
+        for (const [pid, meta] of Object.entries(entry.previews ?? {})) {
+          if (!isPreviewTabId(pid) || pid.startsWith('preview:doc:') || meta?.virtual === true || !meta || typeof meta.path !== 'string' || meta.path === '') continue
+          previews[pid] = {
+            id: pid,
+            path: meta.path,
+            line: Number.isInteger(meta.line) && meta.line > 0 ? meta.line : null,
+            endLine: Number.isInteger(meta.endLine) && meta.endLine > 0 ? meta.endLine : null,
+            lineNonce: 0,
+            sessionId: typeof meta.sessionId === 'string' && meta.sessionId !== '' ? meta.sessionId : null,
+            botId: typeof meta.botId === 'string' && meta.botId !== '' ? meta.botId : null,
+            root: typeof meta.root === 'string' && meta.root !== '' ? meta.root : null,
+            fallback: null,
+          }
+        }
+        const previewTabs = Array.isArray(entry.tabs)
+          ? entry.tabs.filter(id => typeof id === 'string' && isPreviewTabId(id) && Boolean(previews[id]))
+          : Object.keys(previews)
+        if (previewTabs.length === 0) continue
+        out.set(key, {
+          tabs: previewTabs,
+          tab: typeof entry.tab === 'string' && entry.tab !== '' ? entry.tab : null,
+          previews,
+        })
+      }
+    } catch { /* ignore storage errors */ }
+    return out
+  }
+  const savedWorkspaceBySession = loadSavedWorkspaceMap()
+  const persistSavedWorkspaceMap = () => {
+    try {
+      const obj = {}
+      for (const [key, entry] of savedWorkspaceBySession.entries()) obj[key] = entry
+      globalThis.localStorage?.setItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify(obj))
+    } catch { /* ignore storage errors */ }
+  }
+  const workspaceScopeKey = (sid) => {
+    if (!sid || typeof sid !== 'string') return ''
+    const snap = roster.getSnapshot?.()
+    return snap?.byId?.[sid]?.id ?? snap?.roomsById?.[sid]?.id ?? sid
+  }
+  const saveSessionWorkspace = (sid, panel) => {
+    const key = workspaceScopeKey(sid)
+    if (!key) return
+    if (!panel) {
+      if (savedWorkspaceBySession.delete(key)) persistSavedWorkspaceMap()
+      return
+    }
+    const normalized = normalizeRightPanel(panel)
+    const previews = {}
+    for (const id of normalized.tabs) {
+      if (!isPreviewTabId(id) || id.startsWith('preview:doc:')) continue
+      const entry = normalized.previews?.[id]
+      if (!entry || entry.virtual === true || typeof entry.path !== 'string' || entry.path === '') continue
+      previews[id] = {
+        id,
+        path: entry.path,
+        line: Number.isInteger(entry.line) && entry.line > 0 ? entry.line : null,
+        endLine: Number.isInteger(entry.endLine) && entry.endLine > 0 ? entry.endLine : null,
+        lineNonce: 0,
+        sessionId: typeof entry.sessionId === 'string' && entry.sessionId !== '' ? entry.sessionId : null,
+        botId: typeof entry.botId === 'string' && entry.botId !== '' ? entry.botId : null,
+        root: typeof entry.root === 'string' && entry.root !== '' ? entry.root : null,
+        fallback: null,
+      }
+    }
+    const previewTabs = normalized.tabs.filter(id => isPreviewTabId(id) && Boolean(previews[id]))
+    if (previewTabs.length === 0) {
+      if (savedWorkspaceBySession.delete(key)) persistSavedWorkspaceMap()
+      return
+    }
+    savedWorkspaceBySession.delete(key)
+    savedWorkspaceBySession.set(key, {
+      tabs: previewTabs,
+      tab: normalized.tab && normalized.tab !== 'changes' ? normalized.tab : null,
+      previews,
+    })
+    while (savedWorkspaceBySession.size > MAX_SAVED_WORKSPACE_SESSIONS) {
+      const oldest = savedWorkspaceBySession.keys().next().value
+      if (oldest === undefined) break
+      savedWorkspaceBySession.delete(oldest)
+    }
+    persistSavedWorkspaceMap()
+  }
+  const switchWorkspaceForSession = (prevSid, nextSid, currentPanel, panelOpen = Boolean(currentPanel)) => {
+    if (prevSid && currentPanel) saveSessionWorkspace(prevSid, currentPanel)
+    const pruned = pruneStaleWorkspace(currentPanel)
+    const nextKey = workspaceScopeKey(nextSid)
+    const saved = nextKey ? savedWorkspaceBySession.get(nextKey) : null
+    if (!saved || saved.tabs.length === 0) return pruned
+    // Only restore saved preview tabs when the right panel is open; if the panel
+    // was completely closed, keep it closed until reopened.
+    if (!panelOpen && !currentPanel) return null
+    const baseTabs = pruned?.tabs ?? []
+    const mergedTabs = [...baseTabs]
+    for (const id of saved.tabs) {
+      if (!mergedTabs.includes(id)) mergedTabs.push(id)
+    }
+    const restoredPreviews = { ...saved.previews }
+    const activeTab = saved.tab && mergedTabs.includes(saved.tab)
+      ? saved.tab
+      : (pruned?.tab && mergedTabs.includes(pruned.tab) ? pruned.tab : mergedTabs[mergedTabs.length - 1])
+    return syncActivePreviewFields({
+      ...(pruned ?? EMPTY_RIGHT_PANEL),
+      tabs: mergedTabs,
+      tab: activeTab,
+      previews: restoredPreviews,
+      collapsedPreviewTabs: [],
+      revealDir: null,
+      changes: null,
+    })
+  }
   const normalizePreviewPosix = (raw) => {
     if (typeof raw !== 'string' || raw === '') return ''
     const isUnc = raw.startsWith('\\\\') || raw.startsWith('//')
@@ -410,6 +580,7 @@ export function createTeam() {
         ...panel,
         file: activePreview.path,
         fileLine: activePreview.line ?? null,
+        fileEndLine: activePreview.endLine ?? null,
         fileSessionId: activePreview.sessionId ?? null,
         fileRoot: activePreview.root ?? null,
         fileFallback: activePreview.fallback ?? null,
@@ -421,6 +592,7 @@ export function createTeam() {
       ...panel,
       file: fallbackPreview?.path ?? null,
       fileLine: fallbackPreview?.line ?? null,
+      fileEndLine: fallbackPreview?.endLine ?? null,
       fileSessionId: fallbackPreview?.sessionId ?? null,
       fileRoot: fallbackPreview?.root ?? null,
       fileFallback: fallbackPreview?.fallback ?? null,
@@ -438,6 +610,7 @@ export function createTeam() {
         id: 'preview',
         path: prev.file,
         line: prev.fileLine ?? null,
+        endLine: prev.fileEndLine ?? null,
         sessionId: prev.fileSessionId ?? null,
         root: prev.fileRoot ?? null,
         fallback: prev.fileFallback ?? null,
@@ -457,6 +630,7 @@ export function createTeam() {
       || hadPreviews
       || prev.file !== null
       || prev.fileLine !== null
+      || prev.fileEndLine !== null
       || prev.fileSessionId !== null
       || prev.fileRoot !== null
       || prev.revealDir !== null
@@ -470,12 +644,14 @@ export function createTeam() {
       collapsedPreviewTabs: [],
       file: null,
       fileLine: null,
+      fileEndLine: null,
       fileSessionId: null,
       fileRoot: null,
       fileFallback: null,
       revealDir: null,
       changes: null,
       trace: null,
+      sideChats: {},
     }
   }
   const openWorkspaceTab = (tabId, updateFn, fallbackSubject = null) => {
@@ -493,6 +669,8 @@ export function createTeam() {
       const inheritsCollapse = isNewTab && isPreviewTabId(tabId) && fromCollapsed
       const collapsedPreviewTabs = nextPanel.tabs.filter(id => prev.collapsedPreviewTabs.includes(id) || (inheritsCollapse && id === tabId))
       const details = state.details ?? fallbackId
+      const nextRightPanel = { ...nextPanel, collapsedPreviewTabs }
+      saveSessionWorkspace(shown.getSnapshot() ?? fallbackSubject, nextRightPanel)
       return {
         ...state,
         inbox: false,
@@ -503,14 +681,14 @@ export function createTeam() {
         renaming: false,
         tab: null,
         panelYield: true,
-        rightPanel: { ...nextPanel, collapsedPreviewTabs },
+        rightPanel: nextRightPanel,
       }
     })
   }
 
   const actions = {
     ...baseActions,
-    ...createStoreActions({ store }),
+    ...createStoreActions({ store, clearPanelYieldOnToggle: true }),
     ...nav.actions,
     ...updateCtrl.actions,
     ...browserCtrl.actions,
@@ -575,11 +753,11 @@ export function createTeam() {
         return
       }
       if (
-        id === 'overview' || id === 'general' || id === 'shortcuts' || id === 'appearance'
+        id === 'overview' || id === 'account' || id === 'general' || id === 'shortcuts' || id === 'appearance'
         || id === 'models' || id === 'local-agents' || id === 'bot-models' || id === 'deepseek-services'
         || id === 'bots' || id === 'groups' || id === 'schedules'
         || id === 'connectors' || id === 'im' || id === 'phone' || id === 'api'
-        || id === 'computer' || id === 'browser' || id === 'capabilities' || id === 'secrets'
+        || id === 'computer' || id === 'browser' || id === 'web-search' || id === 'capabilities' || id === 'secrets'
         || id === 'plugins' || id === 'usage' || id === 'about' || id === 'privacy' || id === 'feedback'
       ) {
         actions.openSettings(id)
@@ -702,15 +880,16 @@ export function createTeam() {
         surface.set({ mode: 'bot' })
       }
       lastTeamSession = id
+      const prevShown = shown.getSnapshot()
       const next = partFor(id)
-      const switched = next !== shown.getSnapshot()
+      const switched = next !== prevShown
       const fromInbox = inboxCoversChat(ui.getSnapshot()) && ui.getSnapshot().inboxDocked !== true
       show(next)
       ui.set((state) => {
         const messageJump = next === id ? messageJumpTarget(id, message) : null
         const keepInbox = state.inbox === true && state.inboxDocked === true && !inboxCoversChat(state)
         const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
-        const rp = switched && !keepInbox ? pruneStaleWorkspace(state.rightPanel) : state.rightPanel
+        const rp = switched && !keepInbox ? switchWorkspaceForSession(prevShown, next, state.rightPanel, Boolean(state.details)) : state.rightPanel
         const foldWorkspace = switched && state.view === 'workspace' && rp === null
         if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump) return state
         return {
@@ -743,7 +922,8 @@ export function createTeam() {
         surface.set({ mode: 'agent' })
       }
       nav.bumpNavSeq()
-      const switched = sessionId !== shown.getSnapshot()
+      const prevShown = shown.getSnapshot()
+      const switched = sessionId !== prevShown
       const fromInbox = ui.getSnapshot().inbox === true
       lastAgentSession = sessionId
       const hasClassicBrowser = Boolean(
@@ -753,7 +933,7 @@ export function createTeam() {
       )
       show(sessionId)
       ui.set((state) => {
-        const rp = switched ? pruneStaleWorkspace(state.rightPanel) : state.rightPanel
+        const rp = switched ? switchWorkspaceForSession(prevShown, sessionId, state.rightPanel, Boolean(state.details)) : state.rightPanel
         const hasWorkspace = rp !== null && rp.tabs.length > 0
         const keepBrowser = Boolean(state.details && state.view === 'browser' && hasClassicBrowser)
         const keepWorkspace = Boolean(state.details && hasWorkspace)
@@ -814,9 +994,10 @@ export function createTeam() {
       const latest = latestAgentSession(agentId)
       const byId = sessions.getSnapshot().byId
       const workspaceId = options.workspaceId ?? byId[shown.getSnapshot()]?.workspaceId ?? byId[latest]?.workspaceId
-      const flightKey = JSON.stringify([agentId, agentPreset, workspaceId, options.draftText])
+      const workDir = typeof options.workDir === 'string' ? options.workDir : undefined
+      const flightKey = JSON.stringify([agentId, agentPreset, workspaceId, workDir, options.draftText])
       return singleFlight(agentNewInFlight, flightKey, async () => {
-        if (!agentPreset && !options.draftText) {
+        if (!agentPreset && workDir === undefined && !options.draftText) {
           const list = sessions.getSnapshot()
           // A successful create can precede the roster update that lists its owner.
           const pending = [...pendingAgentSessions].filter(([, owner]) => owner === agentId).map(([id]) => id).reverse()
@@ -834,14 +1015,14 @@ export function createTeam() {
         }
         const { sessionId } = await call('agent-session', {
           agentId,
-          ...(workspaceId ? { workspaceId } : {}),
+          ...(workDir !== undefined ? { workDir } : workspaceId ? { workspaceId } : {}),
           ...(agentPreset ? { agentPreset } : {}),
         })
         pendingAgentSessions.set(sessionId, agentId)
         seedAgentDraft(sessionId, options.draftText)
         await pull().catch(() => {})
-        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true,
-          ...(workspaceId ? { workspaceId } : {}) }))
+        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: row.blank ?? true,
+          ...(workspaceId && workDir === undefined && !row.workspaceId ? { workspaceId } : {}) }))
         actions.openAgentSession(sessionId)
         void refreshClassicSessions()
         return sessionId
@@ -869,9 +1050,40 @@ export function createTeam() {
       noteSessionTitle({ sessionId, title: clean })
       void refreshClassicSessions()
     },
+    forkSession: async (sessionId, options = {}) => {
+      if (!sessionId) return undefined
+      const res = await after(call('session-fork', {
+        sessionId,
+        ...(Number.isSafeInteger(options?.atSeq) && options.atSeq >= 0 ? { atSeq: options.atSeq } : {}),
+      }))
+      const forkedId = res?.sessionId
+      if (typeof forkedId === 'string' && forkedId !== '') {
+        editRow(forkedId, row => ({ ...row, id: forkedId, updatedAt: Date.now(), blank: false }))
+        actions.openAgentSession(forkedId)
+        void refreshClassicSessions()
+      }
+      return forkedId
+    },
+    setClassicWorkDir: async (sessionId, path) => {
+      const snap = roster.getSnapshot()
+      if (snap.readOnly) return undefined
+      const agentId = (sessionId && (snap.agentOf?.[sessionId] ?? pendingAgentSessions.get(sessionId))) ?? (snap.agents ?? [])[0]?.id
+      if (!agentId) return undefined
+      const prevRow = sessionId ? sessions.getSnapshot().byId?.[sessionId] : undefined
+      const wasBlank = prevRow?.blank === true && !prevRow.projectionValues?.turnOutline?.length && !hasAgentDraft(sessionId)
+      const nextId = await actions.newAgentSession(agentId, { workDir: typeof path === 'string' ? path : '' })
+      if (wasBlank && nextId && sessionId !== nextId) {
+        void actions.archiveAgentSession(agentId, sessionId).catch(() => {})
+      }
+      return nextId
+    },
     removeAgent: async (agentId) => {
-      const owned = roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []
+      const owned = [...new Set([
+        ...(roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []),
+        ...[...pendingAgentSessions].filter(([, owner]) => owner === agentId).map(([id]) => id),
+      ])]
       const result = await after(call('remove-agent', { agentId }))
+      for (const id of owned) pendingAgentSessions.delete(id)
       if (owned.length > 0) {
         pruneRemovedChatDrafts(owned, questionDrafts)
         pruneFailedSends(owned)
@@ -887,6 +1099,10 @@ export function createTeam() {
       return result
     },
     stopAgent: (agentId, sessionId) => after(call('stop-agent', sessionId ? { agentId, sessionId } : { agentId })),
+    stopSubagent: (sessionId, parentSessionId) => after(call('stop-subagent', {
+      sessionId,
+      ...(parentSessionId ? { parentSessionId } : {}),
+    })),
     sessionControls: sessionId => call('session-controls', { sessionId }),
     subagentControls: context => call('session-subagent-controls', context),
     sendSubagent: (context, text, options = {}) => call('session-subagent-send', { ...context, text, ...options }),
@@ -911,8 +1127,15 @@ export function createTeam() {
     sessionSkills: sessionId => call('session-skills', { sessionId }),
     sessionPlugins: () => call('engine-plugins-list'),
     sessionFiles: (sessionId, query = '') => call('session-files', { sessionId, query }),
+    recordSessionFeedback: (sessionId, { text, category } = {}) => after(call('session-feedback', {
+      sessionId,
+      ...(typeof text === 'string' && text.trim() !== '' ? { text: text.trim() } : {}),
+      ...(typeof category === 'string' && category !== '' ? { category } : {}),
+    })),
+    uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
     answerUserQuestion: (sessionId, requestId, answers) => after(call('session-question-answer', { sessionId, requestId, answers })),
     dismissUserQuestion: (sessionId, requestId) => after(call('session-question-dismiss', { sessionId, requestId })),
+    holdUserQuestion: (sessionId, requestId, held = true) => after(call('session-question-hold', { sessionId, requestId, held })),
     updateSessionQueue: (sessionId, itemId, action) => after(call('session-queue-update', { sessionId, itemId, action })),
     steerSessionQueue: (sessionId, itemIds) => after(call('session-queue-update', {
       sessionId,
@@ -1027,6 +1250,7 @@ export function createTeam() {
       const target = typeof path === 'string' ? path : (typeof path?.path === 'string' ? path.path : '')
       if (target === '') return
       const fileSessionId = typeof path?.sessionId === 'string' && path.sessionId !== '' ? path.sessionId : null
+      const fileBotId = typeof path?.botId === 'string' && path.botId !== '' ? path.botId : null
       const isDir = path?.isDir === true || (/[\\/]$/.test(target) && target !== '/' && !/^[A-Za-z]:[\\/]$/.test(target))
       if (isDir) {
         actions.revealFolder({ path: target, sessionId: fileSessionId })
@@ -1034,17 +1258,49 @@ export function createTeam() {
       }
       const fileRoot = typeof path?.root === 'string' && path.root !== '' ? path.root : null
       const fileLine = Number.isInteger(path?.line) && path.line > 0 ? path.line : null
+      const fileEndLine = Number.isInteger(path?.endLine) && path.endLine > 0 ? path.endLine : null
       const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
       const currentPanel = ui.getSnapshot().rightPanel
       const existingEntries = Object.values(currentPanel?.previews ?? {})
-      const inferredRoot = fileRoot ?? existingEntries.find(e => typeof e?.root === 'string' && e.root !== '')?.root ?? null
-      const targetCanon = canonicalPreviewPath(target, inferredRoot)
+      const normTarget = normalizePreviewPosix(target)
+      const targetIsAbs = normTarget.startsWith('/') || /^[a-z]:\//.test(normTarget)
+      const activeSid = fileSessionId ?? currentPanel?.sessionId ?? ui.getSnapshot().subject ?? null
+      const rosterSnap = roster.getSnapshot?.() ?? null
+      const resolvePrimaryRootFor = (sid, botId) => {
+        if (!sid || !rosterSnap) return null
+        const room = rosterSnap.roomsById?.[sid]
+          ?? (rosterSnap.rooms ?? []).find(item => item.id === sid || item.sessionId === sid || (item.parts ?? []).includes(sid))
+          ?? null
+        if (room) {
+          if (room.workDir) return room.workDir
+          if (botId && Array.isArray(room.members) && room.members.includes(botId)) {
+            return rosterSnap.byId?.[botId]?.workDir || null
+          }
+          return null
+        }
+        const bot = rosterSnap.byId?.[sid]
+          ?? (rosterSnap.bots ?? []).find(item => item.id === sid || item.sessionId === sid || (item.parts ?? []).includes(sid))
+          ?? null
+        return bot?.workDir || null
+      }
+      const primaryRoot = resolvePrimaryRootFor(activeSid, fileBotId)
+      // Never borrow an arbitrary open preview's root for an unqualified relative chat link:
+      // resolve relative links only against an explicit `fileRoot` or the session's primary root.
+      const effectiveRoot = fileRoot ?? (targetIsAbs ? null : primaryRoot)
+      const targetCanon = canonicalPreviewPath(target, effectiveRoot)
       const matchedExisting = existingEntries.find((entry) => {
         if (!entry) return false
-        const entryCanon = canonicalPreviewPath(entry.path, entry.root ?? inferredRoot)
+        const entryNorm = normalizePreviewPosix(entry.path)
+        const entryIsAbs = entryNorm.startsWith('/') || /^[a-z]:\//.test(entryNorm)
+        const entryPrimaryRoot = resolvePrimaryRootFor(entry.sessionId ?? activeSid, entry.botId ?? null)
+        const entryRoot = entry.root ?? (entryIsAbs ? null : entryPrimaryRoot)
+        // Without a known primary root, do not match an unqualified relative link against an explicit-root tab.
+        if (!targetIsAbs && effectiveRoot === null && entryRoot !== null) return false
+        if (!targetIsAbs && effectiveRoot === null && entryRoot === null && (entry.botId ?? null) !== fileBotId) return false
+        const entryCanon = canonicalPreviewPath(entry.path, entryRoot)
         return entryCanon !== '' && entryCanon === targetCanon
       })
-      const tabId = matchedExisting?.id ?? previewTabIdFor(target, fileSessionId, inferredRoot)
+      const tabId = matchedExisting?.id ?? previewTabIdFor(target, fileBotId ? `${fileSessionId ?? activeSid ?? ''}:${fileBotId}` : fileSessionId, effectiveRoot)
       openWorkspaceTab(tabId, (prev) => {
         const prevEntry = prev.previews?.[tabId] ?? null
         const nextLineNonce = fileLine !== null ? ((prevEntry?.lineNonce ?? 0) + 1) : (prevEntry?.lineNonce ?? 0)
@@ -1052,16 +1308,38 @@ export function createTeam() {
           ...prev.previews,
           [tabId]: {
             id: tabId,
-            path: prevEntry?.root && !fileRoot ? prevEntry.path : target,
+            path: matchedExisting && prevEntry?.root && !fileRoot ? prevEntry.path : target,
             line: fileLine ?? prevEntry?.line ?? null,
+            endLine: fileLine !== null ? fileEndLine : (prevEntry?.endLine ?? null),
             lineNonce: nextLineNonce,
             sessionId: fileSessionId ?? prevEntry?.sessionId ?? null,
-            root: fileRoot ?? prevEntry?.root ?? null,
+            botId: fileBotId ?? prevEntry?.botId ?? null,
+            root: fileRoot ?? (matchedExisting ? (prevEntry?.root ?? null) : null),
             fallback: fileFallback ?? prevEntry?.fallback ?? null,
           },
         }
         return syncActivePreviewFields({ ...prev, previews: nextPreviews })
       }, fileSessionId)
+    },
+    openMarkdownPreview: ({ id, title, content, sessionId: docSessionId = null } = {}) => {
+      if (typeof content !== 'string' || content.trim() === '') return
+      const label = typeof title === 'string' && title.trim() !== '' ? title.trim() : t('Plan')
+      const rawId = typeof id === 'string' && id.trim() !== '' ? id.trim() : label
+      const tabId = `preview:doc:${rawId}`
+      openWorkspaceTab(tabId, (prev) => {
+        const nextPreviews = {
+          ...prev.previews,
+          [tabId]: {
+            id: tabId,
+            path: label,
+            virtual: true,
+            kind: 'markdown',
+            text: content,
+            sessionId: docSessionId ?? prev.sessionId ?? null,
+          },
+        }
+        return syncActivePreviewFields({ ...prev, previews: nextPreviews })
+      }, docSessionId)
     },
     openChanges: async (changes) => {
       if (!changes || typeof changes !== 'object' || typeof changes.sessionId !== 'string' || !Number.isInteger(changes.seq)) return
@@ -1105,20 +1383,26 @@ export function createTeam() {
         const nextPreviews = { ...prev.previews }
         if (isPreviewTabId(targetId)) delete nextPreviews[targetId]
         if (remaining.length > 0) {
+          const sideChats = { ...prev.sideChats }
+          delete sideChats[targetId]
+          const nextRightPanel = syncActivePreviewFields({
+            ...prev,
+            tabs: remaining,
+            tab: prev.tab === targetId ? remaining[remaining.length - 1] : prev.tab,
+            previews: nextPreviews,
+            collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
+            ...(targetId === 'changes' ? { changes: null } : {}),
+            ...(targetId === 'trajectory' ? { trace: null } : {}),
+            ...(targetId.startsWith('agent-side:') ? { sideChats } : {}),
+            ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
+          })
+          saveSessionWorkspace(shown.getSnapshot(), nextRightPanel)
           return {
             ...state,
-            rightPanel: syncActivePreviewFields({
-              ...prev,
-              tabs: remaining,
-              tab: prev.tab === targetId ? remaining[remaining.length - 1] : prev.tab,
-              previews: nextPreviews,
-              collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
-              ...(targetId === 'changes' ? { changes: null } : {}),
-              ...(targetId === 'trajectory' ? { trace: null } : {}),
-              ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
-            }),
+            rightPanel: nextRightPanel,
           }
         }
+        saveSessionWorkspace(shown.getSnapshot(), null)
         if (state.view !== 'workspace') return { ...state, rightPanel: null }
         const subjectId = state.details
         const bot = subjectId ? snap.byId?.[subjectId] : undefined
@@ -1167,6 +1451,54 @@ export function createTeam() {
         }
       })
     },
+    closeOtherWorkspaceTabs: (keepTabId) => {
+      if (typeof keepTabId !== 'string' || keepTabId === '') return
+      ui.set((state) => {
+        if (!state.rightPanel) return state
+        const prev = normalizeRightPanel(state.rightPanel)
+        if (!prev.tabs.includes(keepTabId)) return state
+        const remaining = [keepTabId]
+        const nextPreviews = {}
+        if (isPreviewTabId(keepTabId) && prev.previews?.[keepTabId]) nextPreviews[keepTabId] = prev.previews[keepTabId]
+        const nextRightPanel = syncActivePreviewFields({
+          ...prev,
+          tabs: remaining,
+          tab: keepTabId,
+          previews: nextPreviews,
+          collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id === keepTabId),
+          ...(keepTabId !== 'changes' ? { changes: null } : {}),
+          ...(keepTabId !== 'terminal' ? { terminalNonce: 0 } : {}),
+        })
+        saveSessionWorkspace(shown.getSnapshot(), nextRightPanel)
+        return { ...state, rightPanel: nextRightPanel }
+      })
+    },
+    closeWorkspaceTabsToRight: (anchorTabId) => {
+      if (typeof anchorTabId !== 'string' || anchorTabId === '') return
+      ui.set((state) => {
+        if (!state.rightPanel) return state
+        const prev = normalizeRightPanel(state.rightPanel)
+        const idx = prev.tabs.indexOf(anchorTabId)
+        if (idx < 0 || idx === prev.tabs.length - 1) return state
+        const remaining = prev.tabs.slice(0, idx + 1)
+        const keepSet = new Set(remaining)
+        const nextPreviews = {}
+        for (const [id, entry] of Object.entries(prev.previews ?? {})) {
+          if (keepSet.has(id)) nextPreviews[id] = entry
+        }
+        const nextRightPanel = syncActivePreviewFields({
+          ...prev,
+          tabs: remaining,
+          tab: keepSet.has(prev.tab) ? prev.tab : anchorTabId,
+          previews: nextPreviews,
+          collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => keepSet.has(id)),
+          ...(!keepSet.has('changes') ? { changes: null } : {}),
+          ...(!keepSet.has('terminal') ? { terminalNonce: 0 } : {}),
+        })
+        saveSessionWorkspace(shown.getSnapshot(), nextRightPanel)
+        return { ...state, rightPanel: nextRightPanel }
+      })
+    },
     closeRightPanel: () => actions.closePanel(),
     toggleRightPanel: () => {
       const state = ui.getSnapshot()
@@ -1175,6 +1507,12 @@ export function createTeam() {
     },
     canReferenceChat: () => true,
     referenceChat: (sessionId, insertion) => chat.emit('reference-chat', { sessionId, insertion }),
+    mentionWorkspaceFile: (sessionId, relPath) => {
+      const clean = String(relPath ?? '').trim()
+      if (!clean) return
+      const text = /\s/.test(clean) ? `@"${clean}" ` : `@${clean} `
+      chat.emit('insert-file-mention', { sessionId: sessionId ?? shown.getSnapshot(), path: clean, text })
+    },
     speech: () => (roster.getSnapshot().speech === true ? speechClient : undefined),
     hasPluginMic: () => false,
     voiceSetup: (providerId) => (roster.getSnapshot().speech === true && providerId !== undefined
@@ -1217,11 +1555,20 @@ export function createTeam() {
   const start = () => {
     let stopped = false
     let timer
+    let bootMisses = 0
     const read = () => {
-      void pull().catch((error) => {
+      void pull().then(() => {
+        if (stopped) return
+        bootMisses = 0
+        ui.set(state => (state.bootFailed ? { ...state, bootFailed: false } : state))
+      }, (error) => {
         if (stopped) return
         console.warn('[ds-bot] state', error)
-        if (!roster.getSnapshot().ready) actions.reportError(error, 'state')
+        if (!roster.getSnapshot().ready) {
+          bootMisses += 1
+          if (bootMisses >= 10) ui.set(state => (state.bootFailed ? state : { ...state, bootFailed: true }))
+          actions.reportError(error, 'state')
+        }
       })
     }
     const feed = createFeedController({
@@ -1263,18 +1610,53 @@ export function createTeam() {
       onReconcile: sessionStore.onOutlineReconcile,
     })
     const stopInboxReads = watchInboxReads({ roster, sessions, statuses: status, ui, actions })
+    const stopTakeoverNotice = chat.on(event => {
+      if (event === 'team-lock-takeover' && roster.getSnapshot().ready) {
+        actions.notice(t('This window now saves changes to the team.'))
+      }
+    })
     const stopFeed = feed.start()
     const stopApprovalNotices = noticeApprovals({
       work,
       roster,
       shownSession: () => shown.getSnapshot(),
-      chatCovered: () => isCovered(ui.getSnapshot()) || Boolean(ui.getSnapshot().settings),
+      chatCovered: () => {
+        const snap = ui.getSnapshot()
+        return Boolean(snap.settings || snap.memory || isCovered(snap))
+      },
       openSession: (id) => {
         actions.closeSettings()
+        actions.closeMemory()
         actions.openSession(id)
       },
     })
     const stopBrowsers = browserCtrl.start()
+    const blockingQuestionKey = (entry) => {
+      const token = entry?.callId !== undefined && entry?.callId !== null && entry?.callId !== ''
+        ? entry.callId
+        : entry?.id
+      if (token === undefined || token === null || token === '') return ''
+      return typeof entry?.sessionId === 'string' && entry.sessionId !== ''
+        ? `${entry.sessionId}:${token}`
+        : String(token)
+    }
+    const reconcileBlockingQuestions = () => {
+      // Never falsely rescue in-progress Classic question text while the live feed is disconnected.
+      if ((connection.getSnapshot()?.status ?? 'connected') !== 'connected') return
+      const list = userQuestions.getSnapshot()
+      const statusMap = new Map()
+      for (const item of Array.isArray(list) ? list : []) {
+        if (!item?.sessionId) continue
+        if (item.kind === 'plan-review') {
+          if (!statusMap.has(item.sessionId)) {
+            statusMap.set(item.sessionId, { pendingInteraction: { kind: 'plan-review', id: blockingQuestionKey(item) } })
+          }
+          continue
+        }
+        statusMap.set(item.sessionId, { pendingInteraction: { kind: 'question', id: blockingQuestionKey(item) } })
+      }
+      questionDrafts.reconcileBlocking(statusMap, roster.getSnapshot())
+    }
     const cleanups = [
       startComputerBridge({
         call,
@@ -1282,7 +1664,10 @@ export function createTeam() {
         onStop: (botId, all) => actions.computerStop(botId, all),
         onAllowForeground: botId => actions.computerAllowForeground(botId),
       }),
+      installFrameSync(),
       roster.subscribe(() => { questionDrafts.reconcileRoster(roster.getSnapshot()) }),
+      userQuestions.subscribe(reconcileBlockingQuestions),
+      status.subscribe(reconcileBlockingQuestions),
       store.attachWindowListeners(globalThis.window),
     ]
     if (typeof document === 'undefined' || !document.hidden) startTimer()
@@ -1295,6 +1680,7 @@ export function createTeam() {
       stopInboxReads()
       resetPull()
       stopFeed()
+      stopTakeoverNotice()
       stopApprovalNotices()
       stopBrowsers()
       for (const cleanup of cleanups) cleanup()
@@ -1358,6 +1744,7 @@ export function createTeam() {
     surface: () => surface.getSnapshot(),
     status: () => status.getSnapshot(),
     connection: () => connection.getSnapshot(),
+    browserTabs: () => browserTabs.getSnapshot(),
   }
   return { actions, hooks, snapshots, sessionHook, chat, start }
 }

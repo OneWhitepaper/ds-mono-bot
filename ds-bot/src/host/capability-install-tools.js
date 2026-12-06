@@ -14,7 +14,8 @@ export function install(rt) {
     if (typeof id !== 'string' || agent.session.header?.origin === 'subagent') return false
     if (rt.taskOwners?.has(id) || rt.pastOwners?.has(id) || rt.roomOwners?.has(id) || rt.groupOwners?.has(id)
       || rt.roomOf?.(id) !== undefined || rt.isLocalAgentSession?.(id) === true) return false
-    if (ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(id)) return false
+    const archived = ctx.get?.('workspaceRegistry')?.archivedSessionIds
+    if (archived?.includes?.(id) || archived?.has?.(id)) return false
     if (rt.agentOf?.(id) !== undefined) return true
     const bot = rt.botOf?.(rt.selfOf?.(id))
     if (!bot || rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) return false
@@ -56,26 +57,36 @@ export function install(rt) {
       },
     }),
   ]
-  const release = id => {
+  const mutateScopes = (id, fn, options) => rt.mutateScopedTools ? rt.mutateScopedTools(id, fn, options) : fn(run => run())
+  const release = (id, agent) => {
     const entry = held.get(id)
-    if (!entry) return
+    if (!entry || (agent !== undefined && entry.agent !== agent)) return
     held.delete(id)
-    for (const off of entry.disposers) if (typeof off === 'function') off()
+    mutateScopes(id, run => {
+      for (const off of entry.disposers) if (typeof off === 'function') run(off)
+    })
   }
-  const scope = agent => {
+  const scope = (agent, syncMasks = true) => {
     const id = agent?.session?.id
     const before = held.get(id)
-    if (before && (before.agent !== agent || !eligible(agent))) release(id)
-    if (stopped || !eligible(agent) || held.has(id) || !agent.ctx?.tools?.register) return
-    const entry = { agent, disposers: [] }
-    held.set(id, entry)
-    try {
-      for (const def of definitions) entry.disposers.push(agent.ctx.tools.register(def))
-      agent.ctx.effect?.(() => () => { if (held.get(id) === entry) release(id) })
-    } catch {
-      release(id)
-    }
+    const allowed = !stopped && eligible(agent) && !!agent.ctx?.tools?.register
+    if (before?.agent === agent && allowed) return
+    if (before === undefined && !allowed) return
+    mutateScopes(id, run => {
+      if (before) release(id)
+      if (!allowed) return
+      const entry = { agent, disposers: [] }
+      held.set(id, entry)
+      try {
+        for (const def of definitions) entry.disposers.push(run(() => agent.ctx.tools.register(def)))
+        agent.ctx.effect?.(() => () => { if (held.get(id) === entry) release(id) })
+      } catch {
+        release(id)
+      }
+    }, { refreshMasks: syncMasks })
   }
+  const releaseAgent = agent => release(agent?.session?.id, agent)
+  rt.releaseCapabilityInstallTools = releaseAgent
   const resolve = rt.resolveAgent
   rt.resolveAgent = async (...args) => {
     const agent = await resolve(...args)
@@ -83,16 +94,13 @@ export function install(rt) {
     return agent
   }
   const sync = rt.syncScopedTools
-  rt.syncScopedTools = (...args) => {
-    const result = sync?.(...args)
-    for (const entry of [...held.values()]) scope(entry.agent)
-    for (const agent of ctx.get?.('agents')?.list?.() ?? []) scope(agent)
-    return result
-  }
-  ctx.on('agent/created', async ({ agent }) => { await rt.load(); scope(agent) })
-  ctx.on('agent/disposed', ({ agent }) => {
-    if (held.get(agent?.session?.id)?.agent === agent) release(agent.session.id)
+  rt.syncScopedTools = (...args) => mutateScopes(undefined, () => {
+    for (const [id, { agent }] of held) if (!eligible(agent)) release(id)
+    for (const agent of ctx.get?.('agents')?.list?.() ?? []) scope(agent, false)
+    return sync?.(...args)
   })
+  ctx.on('agent/created', async ({ agent }) => { await rt.load(); scope(agent) })
+  ctx.on('agent/disposed', ({ agent }) => releaseAgent(agent))
   ctx.effect(() => () => {
     stopped = true
     for (const id of held.keys()) release(id)

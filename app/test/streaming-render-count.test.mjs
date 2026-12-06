@@ -118,6 +118,7 @@ const stubs = {
     import { createElement as h } from 'react'
     export const Bubbles = ({ texts }) => h('div', { className: 'stub-bubbles' }, ...(Array.isArray(texts) ? texts : []))
     export const ThinkingRow = ({ text }) => h('div', { className: 'stub-thinking' }, text)
+    export const AgentActivityRow = ({ items }) => h('div', { className: 'stub-activity' }, ...(Array.isArray(items) ? items : []))
     export const EarlierParts = () => null
     export const PartLine = () => null
     export const NewDivider = () => h('div', { className: 'bt-new-sep' })
@@ -155,6 +156,7 @@ const stubs = {
       globalThis.__onComponentRender('MarkdownText')
       return h('div', { className: 'stub-md' }, text)
     }
+    export const JsonBlock = ({ value }) => h('pre', { className: 'stub-json' }, JSON.stringify(value))
     export const writeClipboard = async () => true
     export const fileExtension = () => ''
     export const fileSizeText = () => ''

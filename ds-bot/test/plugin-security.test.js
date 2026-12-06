@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { after, test } from 'node:test'
 import { createRuntime, defineBotPlugin } from '../index.js'
 import { parsePluginRegistry } from '../src/host/plugins/catalog.js'
-import { hashPluginTree, localPluginDirOf, ContentHashError, CONTENT_HASH_LIMITS } from '../src/host/plugins/content-hash.js'
+import { hashPluginTree, localPluginDirOf, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
 import { consentFingerprint, evaluateConsent } from '../src/host/plugins/consent.js'
 import { sanitizePluginEnv, isSafePluginEnvName } from '../src/host/plugins/env.js'
 import { createKillListStore, evaluateKillEntry, validateKillListDocument } from '../src/host/plugins/kill-list.js'
@@ -202,11 +202,18 @@ test('hashPluginTree rejects escaping symlinks and caps file count and bytes', a
   try {
     for (let i = 0; i < 5; i += 1) writeFileSync(join(many, `f${i}.txt`), 'x')
     await assert.rejects(() => hashPluginTree(many, { maxFiles: 3 }), error => error.code === 'too-many-files')
-    // Byte cap stops large trees and reports the active limit in the message.
-    writeFileSync(join(many, 'big.bin'), Buffer.alloc(1024))
+    // Byte cap stops large trees and reports the active limit in a human-readable unit.
+    writeFileSync(join(many, 'big.bin'), Buffer.alloc(2048))
     await assert.rejects(() => hashPluginTree(many, { maxBytes: 100 }), error => error.code === 'too-large' && error.message.includes('100 byte'))
-    assert.equal(CONTENT_HASH_LIMITS.maxFiles, 2000)
-    assert.equal(CONTENT_HASH_LIMITS.maxBytes, 50 * 1024 * 1024)
+    await assert.rejects(() => hashPluginTree(many, { maxBytes: 1024 }), error => error.code === 'too-large' && error.message.includes('1 KB content hash limit'))
+    assert.equal(formatByteLimit(100), '100 byte')
+    assert.equal(formatByteLimit(1024), '1 KB')
+    assert.equal(formatByteLimit(1536), '1.5 KB')
+    assert.equal(formatByteLimit(1024 * 1024), '1 MB')
+    assert.equal(formatByteLimit(256 * 1024 * 1024), '256 MB')
+    assert.equal(formatByteLimit(1024 * 1024 * 1024), '1 GB')
+    assert.equal(CONTENT_HASH_LIMITS.maxFiles, 5000)
+    assert.equal(CONTENT_HASH_LIMITS.maxBytes, 256 * 1024 * 1024)
   } finally {
     rmSync(many, { recursive: true, force: true })
   }
@@ -2176,11 +2183,62 @@ test('catalog refresh detects declared capability drift on standalone package-on
   assert.equal(bundles.get('standalone-tool').enabled, false)
 })
 
-test('oversized plugin trees (>50MB) require explicit approval instead of dead-ending as unverifiable, and still enforce kill-list and drift', async (t) => {
+const TEST_OVERSIZED_LIMITS = Object.freeze({ maxFiles: 12, maxBytes: 4096 })
+
+test('default content hash limit allows 60 MB plugins automatically and blocks >256 MB with a readable limit message', async (t) => {
+  const sixtyMbDir = mkdtempSync(join(tmpdir(), 'ds-bot-60mb-'))
+  writeFileSync(join(sixtyMbDir, 'index.js'), 'export const ok = true\n')
+  writeFileSync(join(sixtyMbDir, 'bundle.bin'), '')
+  truncateSync(join(sixtyMbDir, 'bundle.bin'), 60 * 1024 * 1024)
+  t.after(() => rmSync(sixtyMbDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const overCapDir = mkdtempSync(join(tmpdir(), 'ds-bot-over-256mb-'))
+  writeFileSync(join(overCapDir, 'index.js'), 'export const ok = true\n')
+  writeFileSync(join(overCapDir, 'bundle.bin'), '')
+  truncateSync(join(overCapDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  t.after(() => rmSync(overCapDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundles = new Map([
+    ['sixty-mb-bundle', { name: 'sixty-mb-bundle', version: '1.0.0', source: `link:${sixtyMbDir}`, availability: 'profile', installed: true, enabled: true, removable: true }],
+    ['over-cap-bundle', { name: 'over-cap-bundle', version: '1.0.0', source: `link:${overCapDir}`, availability: 'profile', installed: true, enabled: true, removable: true }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()] },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    services: { pluginManager: fakePm },
+    config: {
+      // Invalid limit overrides (Infinity / non-positive) must fall back to CONTENT_HASH_LIMITS.
+      pluginContentHashLimits: { maxBytes: Infinity, maxFiles: -1 },
+      pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  assert.equal(bundles.get('sixty-mb-bundle').enabled, true, '60 MB plugin must pass the raised 256 MB default limit automatically')
+  assert.equal(bundles.get('over-cap-bundle').enabled, false, '>256 MB plugin must still block for explicit approval')
+
+  const listed = await call('plugins-list', {})
+  const okItem = listed.value.plugins.find(p => p.id === 'dsh:sixty-mb-bundle')
+  const blockedItem = listed.value.plugins.find(p => p.id === 'dsh:over-cap-bundle')
+  assert.equal(okItem.consentRequired, false)
+  assert.equal(blockedItem.status, 'consent-required')
+  assert.equal(blockedItem.consentRequired, true)
+  assert.match(blockedItem.error, /256 MB content hash limit/i)
+})
+
+test('oversized plugin trees (>byte cap) require explicit approval instead of dead-ending as unverifiable, and still enforce kill-list and drift', async (t) => {
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-bytes-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   let killEntries = []
@@ -2198,6 +2256,7 @@ test('oversized plugin trees (>50MB) require explicit approval instead of dead-e
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2254,9 +2313,9 @@ test('oversized plugin trees (>50MB) require explicit approval instead of dead-e
   assert.equal(bundles.get('big-bundle').enabled, false)
 })
 
-test('oversized plugin trees (>2000 files) also allow explicit approval', async (t) => {
+test('oversized plugin trees (>file cap) also allow explicit approval', async (t) => {
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-files-'))
-  for (let i = 0; i <= CONTENT_HASH_LIMITS.maxFiles; i += 1) {
+  for (let i = 0; i <= TEST_OVERSIZED_LIMITS.maxFiles; i += 1) {
     writeFileSync(join(pkgDir, `f${i}.txt`), '')
   }
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
@@ -2275,6 +2334,7 @@ test('oversized plugin trees (>2000 files) also allow explicit approval', async 
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
   })
@@ -2287,7 +2347,7 @@ test('oversized plugin trees (>2000 files) also allow explicit approval', async 
   const item = listed.value.plugins.find(p => p.id === 'dsh:many-files-bundle')
   assert.equal(item.status, 'consent-required')
   assert.equal(item.consentRequired, true)
-  assert.match(item.error, /2000 file content hash limit/i)
+  assert.match(item.error, new RegExp(`${TEST_OVERSIZED_LIMITS.maxFiles} file content hash limit`, 'i'))
 
   const approved = await call('plugins-consent', { id: 'dsh:many-files-bundle' })
   assert.equal(approved.ok, true)
@@ -2298,7 +2358,7 @@ test('approving an oversized catalog bundle also mounts its folded non-slot nati
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-native-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   let mounted = false
@@ -2316,6 +2376,7 @@ test('approving an oversized catalog bundle also mounts its folded non-slot nati
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2351,13 +2412,13 @@ test('approving an oversized catalog bundle also mounts its folded non-slot nati
 test('oversized approval walks the full tree: rejects escaping symlinks past the cap, enforces hash-only kill-list rules, and detects byte drift', async (t) => {
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-fullhash-'))
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   writeFileSync(join(pkgDir, 'zzz-tail.js'), 'export const rev = 1\n')
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   // Compute the true full SHA-256 of the oversized tree before adding any escape.
   const fullBefore = await hashPluginTree(pkgDir, { maxFiles: Infinity, maxBytes: Infinity })
-  assert.ok(fullBefore.bytes > CONTENT_HASH_LIMITS.maxBytes)
+  assert.ok(fullBefore.bytes > TEST_OVERSIZED_LIMITS.maxBytes)
 
   let killEntries = []
   const bundles = new Map([
@@ -2374,6 +2435,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2390,7 +2452,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   await rt.plugins.reconcileAll()
   assert.equal(bundles.get('fullhash-pkg').enabled, false)
 
-  // 1. Escaping symlink placed lexicographically AFTER the >50MB file: the default cap
+  // 1. Escaping symlink placed lexicographically AFTER the oversized file: the default cap
   //    stops before seeing it, so explicit approval must walk past the cap and refuse.
   const escapeLink = join(pkgDir, 'zzz-escape')
   symlinkSync(tmpdir(), escapeLink)
@@ -2414,17 +2476,17 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   assert.equal(approved.ok, true)
   assert.equal(bundles.get('fullhash-pkg').enabled, true)
 
-  // 4. Byte drift past the 50MB file invalidates the oversized approval on reconcile.
+  // 4. Byte drift past the oversized file invalidates the oversized approval on reconcile.
   writeFileSync(join(pkgDir, 'zzz-tail.js'), 'export const rev = 3\n')
   await rt.plugins.reconcileAll()
-  assert.equal(bundles.get('fullhash-pkg').enabled, false, 'byte drift past the 50MB mark invalidates oversized consent')
+  assert.equal(bundles.get('fullhash-pkg').enabled, false, 'byte drift past the cap invalidates oversized consent')
 })
 
 test('approving a separately listed native plugin does not record consent for the first plugin in the same package', async (t) => {
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-sibling-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -2441,6 +2503,7 @@ test('approving a separately listed native plugin does not record consent for th
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2488,7 +2551,7 @@ test('approving a native plugin cannot enable a shared oversized bundle when a s
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-revoked-sibling-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -2505,6 +2568,7 @@ test('approving a native plugin cannot enable a shared oversized bundle when a s
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2552,7 +2616,7 @@ test('failed update rollback never re-enables a restored oversized bundle revoke
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-rollback-kill-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   const fullHash = (await hashPluginTree(pkgDir, { maxFiles: Infinity, maxBytes: Infinity })).hash
@@ -2577,6 +2641,7 @@ test('failed update rollback never re-enables a restored oversized bundle revoke
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2612,7 +2677,7 @@ test('approving a native plugin via provider: alias enforces kill-list rules tar
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-oversized-alias-kill-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -2629,6 +2694,7 @@ test('approving a native plugin via provider: alias enforces kill-list rules tar
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2687,10 +2753,10 @@ test('primary oversized catalog approval does not re-enable an installed fallbac
   const aliasDir = mkdtempSync(join(tmpdir(), 'ds-bot-alias-pkg-'))
   writeFileSync(join(primaryDir, 'index.js'), 'export const pkg = "primary"\n')
   writeFileSync(join(primaryDir, 'bundle.bin'), '')
-  truncateSync(join(primaryDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(primaryDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   writeFileSync(join(aliasDir, 'index.js'), 'export const pkg = "alias"\n')
   writeFileSync(join(aliasDir, 'bundle.bin'), '')
-  truncateSync(join(aliasDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(aliasDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => {
     rmSync(primaryDir, { recursive: true, force: true, maxRetries: 5 })
     rmSync(aliasDir, { recursive: true, force: true, maxRetries: 5 })
@@ -2711,6 +2777,7 @@ test('primary oversized catalog approval does not re-enable an installed fallbac
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
@@ -2796,7 +2863,7 @@ test('provider: alias slot assignment recovers its approved oversized bundle whe
   const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-provider-slot-recover-'))
   writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
   writeFileSync(join(pkgDir, 'bundle.bin'), '')
-  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(pkgDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
 
   let killEntries = []
@@ -2815,6 +2882,7 @@ test('provider: alias slot assignment recovers its approved oversized bundle whe
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [],
@@ -2876,7 +2944,7 @@ test('exact registered provider:-prefixed native id does not alias a distinct su
   writeFileSync(join(exactDir, 'index.js'), 'export const which = "exact"\n')
   writeFileSync(join(suffixDir, 'index.js'), 'export const which = "suffix"\n')
   writeFileSync(join(suffixDir, 'bundle.bin'), '')
-  truncateSync(join(suffixDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(suffixDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => {
     rmSync(exactDir, { recursive: true, force: true, maxRetries: 5 })
     rmSync(suffixDir, { recursive: true, force: true, maxRetries: 5 })
@@ -2896,7 +2964,10 @@ test('exact registered provider:-prefixed native id does not alias a distinct su
   }
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
-    config: { pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }) },
+    config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
+      pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
+    },
   })
   t.after(stop)
   await rt.load()
@@ -2931,7 +3002,7 @@ test('canonical re-approval after byte drift mounts provider:-aliased slot even 
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-stale-alias-consent-'))
   writeFileSync(join(dir, 'index.js'), 'export const v = 1\n')
   writeFileSync(join(dir, 'bundle.bin'), '')
-  truncateSync(join(dir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(dir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -2947,7 +3018,10 @@ test('canonical re-approval after byte drift mounts provider:-aliased slot even 
   }
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
-    config: { pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }) },
+    config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
+      pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
+    },
   })
   t.after(stop)
   await rt.load()
@@ -2998,7 +3072,7 @@ test('approving a native provider never deletes another provider:-prefixed provi
   writeFileSync(join(exactDir, 'index.js'), 'export const v = 1\n')
   writeFileSync(join(suffixDir, 'index.js'), 'export const v = 1\n')
   writeFileSync(join(suffixDir, 'bundle.bin'), '')
-  truncateSync(join(suffixDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(suffixDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => {
     rmSync(exactDir, { recursive: true, force: true, maxRetries: 5 })
     rmSync(suffixDir, { recursive: true, force: true, maxRetries: 5 })
@@ -3018,7 +3092,10 @@ test('approving a native provider never deletes another provider:-prefixed provi
   }
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
-    config: { pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }) },
+    config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
+      pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
+    },
   })
   t.after(stop)
   await rt.load()
@@ -3068,7 +3145,7 @@ test('alias-only provider: revocation refuses canonical oversized approval and k
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-alias-only-revoke-'))
   writeFileSync(join(dir, 'index.js'), 'export default {}\n')
   writeFileSync(join(dir, 'bundle.bin'), '')
-  truncateSync(join(dir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(dir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -3085,6 +3162,7 @@ test('alias-only provider: revocation refuses canonical oversized approval and k
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [],
@@ -3124,7 +3202,7 @@ test('provider:-prefixed native id enforces alias-only provider:provider: revoca
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-double-provider-revoke-'))
   writeFileSync(join(dir, 'index.js'), 'export default {}\n')
   writeFileSync(join(dir, 'bundle.bin'), '')
-  truncateSync(join(dir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(dir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -3141,6 +3219,7 @@ test('provider:-prefixed native id enforces alias-only provider:provider: revoca
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [],
@@ -3177,7 +3256,7 @@ test('dsh:-prefixed native id is not conflated with an unrelated package of the 
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-dsh-prefixed-native-'))
   writeFileSync(join(dir, 'index.js'), 'export default {}\n')
   writeFileSync(join(dir, 'bundle.bin'), '')
-  truncateSync(join(dir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  truncateSync(join(dir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
   const bundles = new Map([
@@ -3194,6 +3273,7 @@ test('dsh:-prefixed native id is not conflated with an unrelated package of the 
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [{

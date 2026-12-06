@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
+import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
 
 export async function checkPluginVersions(bundles, request, onProgress, signal) {
   const candidates = (Array.isArray(bundles) ? bundles : []).filter(bundle => bundle.installed && bundle.update === 'registry')
@@ -89,7 +90,7 @@ export function PluginUpdates({ bundles = [], refresh = 0, readOnly = false, dis
         h('div', { className: 'dsb-plug-copy' }, h('span', { className: 'dsb-plug-name' }, item.name),
           item.error || item.result?.status === 'refused' ? h('span', { className: 'bt-danger', role: 'alert' }, item.error || hostText(item.result.reason))
             : versions.length === 0 ? h('span', { className: 'bt-note' }, t('No compatible updates found.')) : null),
-        versions.length ? h('select', { 'aria-label': t('Update version for {name}', { name: item.name }), value: picked?.version, disabled: readOnly || busy,
+        versions.length ? h(NativeSelect, { 'aria-label': t('Update version for {name}', { name: item.name }), value: picked?.version, disabled: readOnly || busy,
           onChange: event => setSelected(previous => ({ ...previous, [item.name]: event.target.value })) },
         versions.map(version => h('option', { key: version.version, value: version.version }, `${version.version}${version.prerelease ? ` · ${t('Pre-release')}` : ''}${version.deprecated ? ` · ${t('Deprecated')}` : ''}`))) : null,
         picked && !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setReview({ request: { name: item.name, version: picked.version } }) }, t('Review update')) : null)

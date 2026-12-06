@@ -16,8 +16,8 @@ const LISTABLE_PROTOCOLS = new Set([...PROTOCOLS, 'google-generative-ai'])
 // DeepSeek's Messages endpoint when neither the profile nor $DEEPSEEK_BASE_URL names one.
 const DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/anthropic'
 // What an empty capacity field is worth on each adapter family, shown beside the field.
-const PI_AI_DEFAULTS = { contextWindow: 1000000, maxTokens: 128000, input: ['text'] }
-const DEEPSEEK_DEFAULTS = { contextWindow: 1000000, maxTokens: 256000, input: ['text'] }
+export const PI_AI_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
+export const DEEPSEEK_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
 const MAX_MODELS = 500
 // pi-ai guesses compatibility from the endpoint hostname and treats any unrecognized
 // gateway as OpenAI's own server (sending the `developer` role, `store: false`, and
@@ -423,7 +423,6 @@ export function install(rt) {
   }
 
   async function missingKeys(providers) {
-    await repairRoutes()
     let refs
     try { refs = keyRefs() } catch { return new Set() }
     const missing = new Set()
@@ -548,6 +547,8 @@ export function install(rt) {
     await settings.mutate(PI_AI, [{ op: 'set', path: entry?.settingsPath ?? ['providers', provider], value: profile }], map.get(PI_AI)?.revision)
     if (key !== undefined) await credentials.set(ref, key)
     rt.dropCatalog()
+    rt.contextRuntime?.clearWindowCache?.()
+    rt.contextRuntime?.clearLearnedCeiling?.(provider)
     return providersView()
   }
 
@@ -727,9 +728,41 @@ export function install(rt) {
       ? (Array.isArray(base.models) ? base.models : schemaDefault(section, ['models']) ?? [])
       : (Array.isArray(base.models) ? base.models : [])
     const number = (value, fallback) => (typeof value === 'number' && value > 0 ? value : fallback)
+    const rawInheritedPiAi = family === 'pi-ai' ? (() => {
+      try {
+        const rows = ctx.get?.('configEditor')?.configuration?.()
+        const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === PI_AI) : undefined
+        return row?.inherited && typeof row.inherited === 'object' ? row.inherited : undefined
+      } catch {
+        return undefined
+      }
+    })() : undefined
+    const rawBasePiAi = rawInheritedPiAi?.providers?.[entry.provider]
+    const baseDefaultWindow = family === 'pi-ai'
+      ? (rawInheritedPiAi !== undefined
+          ? (rawBasePiAi?.defaultContextWindow !== undefined ? number(base.defaultContextWindow, undefined) : undefined)
+          : (base.defaultContextWindow !== 1_000_000 ? number(base.defaultContextWindow, undefined) : undefined))
+      : number(base.defaultContextWindow, undefined)
+    const baseDefaultMaxTokens = family === 'pi-ai'
+      ? (rawInheritedPiAi !== undefined
+          ? (rawBasePiAi?.defaultMaxTokens !== undefined ? number(base.defaultMaxTokens, undefined) : undefined)
+          : (base.defaultMaxTokens !== 128_000 ? number(base.defaultMaxTokens, undefined) : undefined))
+      : number(base.defaultMaxTokens, undefined)
+    const explicitDefaultWindow = number(user.defaultContextWindow, baseDefaultWindow)
+    const explicitDefaultMaxTokens = number(user.defaultMaxTokens, baseDefaultMaxTokens)
     const defaults = family === 'deepseek'
-      ? { contextWindow: number(profile?.defaultContextWindow, DEEPSEEK_DEFAULTS.contextWindow), maxTokens: number(profile?.maxTokens, DEEPSEEK_DEFAULTS.maxTokens), input: DEEPSEEK_DEFAULTS.input }
-      : { contextWindow: number(profile?.defaultContextWindow, PI_AI_DEFAULTS.contextWindow), maxTokens: number(profile?.defaultMaxTokens, PI_AI_DEFAULTS.maxTokens), input: Array.isArray(profile?.defaultInput) && profile.defaultInput.length > 0 ? profile.defaultInput : PI_AI_DEFAULTS.input }
+      ? {
+          contextWindow: explicitDefaultWindow ?? number(profile?.defaultContextWindow, DEEPSEEK_DEFAULTS.contextWindow),
+          maxTokens: number(user.maxTokens, number(base.maxTokens, number(profile?.maxTokens, DEEPSEEK_DEFAULTS.maxTokens))),
+          input: DEEPSEEK_DEFAULTS.input,
+        }
+      : {
+          // DSH's llm-pi-ai schema fills 1,000,000 / 128,000 on `value` when neither
+          // user nor base declared defaults; surface DS Bot's conservative defaults instead.
+          contextWindow: explicitDefaultWindow ?? (profile?.defaultContextWindow !== 1_000_000 ? number(profile?.defaultContextWindow, PI_AI_DEFAULTS.contextWindow) : PI_AI_DEFAULTS.contextWindow),
+          maxTokens: explicitDefaultMaxTokens ?? (profile?.defaultMaxTokens !== 128_000 ? number(profile?.defaultMaxTokens, PI_AI_DEFAULTS.maxTokens) : PI_AI_DEFAULTS.maxTokens),
+          input: Array.isArray(profile?.defaultInput) && profile.defaultInput.length > 0 ? profile.defaultInput : PI_AI_DEFAULTS.input,
+        }
     const retry = fields.includes('retryPolicy') ? retryShapeOf(section, sectionPath(entry, 'retryPolicy')) : undefined
     const reasoningLevels = family === 'pi-ai' ? reasoningLevelsOf(section) : []
     return {
@@ -893,6 +926,10 @@ export function install(rt) {
       if (newKey !== undefined) await credentials.set(newKey.ref, newKey.value)
     } finally {
       if (ops.length > 0 || dropRef !== undefined || newKey !== undefined) rt.dropCatalog()
+      if (ops.length > 0) {
+        rt.contextRuntime?.clearWindowCache?.()
+        rt.contextRuntime?.clearLearnedCeiling?.(provider)
+      }
     }
     return providerDetail(provider)
   }
@@ -956,6 +993,8 @@ export function install(rt) {
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
     rt.dropCatalog()
+    rt.contextRuntime?.clearWindowCache?.()
+    rt.contextRuntime?.clearLearnedCeiling?.(provider)
     return providersView()
   }
 
@@ -978,8 +1017,10 @@ export function install(rt) {
       if (info.configured && info.writable) await credentials.unset(ref)
     }
     rt.dropCatalog()
+    rt.contextRuntime?.clearWindowCache?.()
+    rt.contextRuntime?.clearLearnedCeiling?.(provider)
     return providersView()
   }
 
-  Object.assign(rt, { keyRefs, missingKeys, reasoningNamesOf, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
+  Object.assign(rt, { keyRefs, prepareProviderCatalog: repairRoutes, missingKeys, reasoningNamesOf, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
 }

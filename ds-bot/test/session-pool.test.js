@@ -1,0 +1,450 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Context } from '@deepseek-ai/cordis'
+import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionController from '@deepseek-ai/dsh-api-session-controller'
+import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
+import SessionTitleService from '@deepseek-ai/dsh-session-title'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
+import { createRuntime } from '../index.js'
+
+const SessionPersistence = typeof Jsonl.apply === 'function' ? Jsonl : Jsonl.default
+
+const tempDirs = []
+after(() => {
+  for (const dir of tempDirs) {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) } catch {}
+  }
+})
+
+const settle = async (check, ms = 5000, label = 'condition not reached') => {
+  const until = Date.now() + ms
+  while (!check() && Date.now() < until) await delay(15)
+  assert.ok(check(), typeof label === 'function' ? label() : label)
+}
+
+const textOf = message => (message?.content ?? []).map(block => block.text ?? '').join('\n')
+// Tracks real unhashed SessionIds whose turn/end event has fired on each test host
+// (LlmAdapter.stream receives a hashed sessionId, so seenPrompts keys are not raw SessionIds).
+const completedTurnsByRoot = new WeakMap()
+
+// Boots a real DSH host stack (JSONL persistence on disk, SQLite
+// SessionQuery, WorkspaceRegistry, SessionTitle, AgentRegistry, AgentLoop,
+// TypertRegistry, and the REAL SessionController Cordis Service).
+async function createRealDshHost(t, {
+  onStream,
+  existingHome,
+  existingRootDir,
+  extraProviders = [],
+} = {}) {
+  const baseDir = existingRootDir ?? mkdtempSync(join(tmpdir(), 'ds-bot-pool-'))
+  if (!existingRootDir) tempDirs.push(baseDir)
+  const home = existingHome ?? join(baseDir, 'bot-home')
+  const dshDir = join(baseDir, 'dsh')
+  const teamDir = join(baseDir, 'team')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(teamDir, { recursive: true })
+
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  await root.plugin(Storage)
+  await root.plugin(StorageJson, { root: join(dshDir, 'storage') })
+  await root.plugin(StorageDomain, { backend: 'json' })
+  await root.plugin(SessionPersistence, { root: join(dshDir, 'sessions') })
+  await root.plugin(SqliteSessionQueryEngine, { path: ':memory:', openAt: 'never' })
+  await root.plugin(SessionTitleService, { fallbackMaxWords: 8, fallbackMaxBytes: 120, maxTitleBytes: 120 })
+  await root.plugin(WorkspaceRegistry)
+
+  const seenPrompts = new Map()
+  const seenSystems = new Map()
+  const completedTurns = new Set()
+  root.on('session/event', (session, event) => {
+    if (event?.type === 'turn/end' && typeof session?.id === 'string') completedTurns.add(session.id)
+  })
+  completedTurnsByRoot.set(root, completedTurns)
+
+  class PoolTestAdapter extends LlmAdapter {
+    async listModels(provider) {
+      return [{ provider, id: 'm1', name: 'm1', inputModalities: ['text'], context: { contextWindow: 128_000 } }]
+    }
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 128_000 } }
+    }
+    async *stream(options) {
+      const history = options.messages.map(m => ({ role: m.role, text: textOf(m) }))
+      const list = seenPrompts.get(options.sessionId) ?? []
+      list.push(history)
+      seenPrompts.set(options.sessionId, list)
+      const sysText = options.messages.filter(m => m.role === 'system').map(textOf).join('\n')
+      const sysList = seenSystems.get(options.sessionId) ?? []
+      sysList.push(sysText)
+      seenSystems.set(options.sessionId, sysList)
+      onStream?.(options)
+
+      const lastUser = options.messages.findLast(m => m.role === 'user')
+      const lastText = textOf(lastUser)
+
+
+
+      const reply = `Reply(${options.sessionId}): ${lastText.slice(-80)}`
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: reply }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['pool-test', ...extraProviders], new PoolTestAdapter())
+  await mountAgentLoopTestHarness(root)
+
+  const defaultSelection = { provider: 'pool-test', model: 'm1' }
+  root.provide('agentDefaultModel', {
+    currentSelection: () => ({ ...defaultSelection }),
+    saveSelection: async (next) => { Object.assign(defaultSelection, next) },
+  })
+  root.provide('connection', {
+    fetch: { register: () => () => {} },
+    listen: () => () => {},
+  })
+
+  // Real TypertRegistry + minimal non-core providers required to mount the real
+  // `@deepseek-ai/dsh-api-session-controller` Service.
+  await root.plugin(TypertRegistry)
+  root.provide('typertGateway', {})
+  root.provide('remoteAccess', { allows: () => true })
+  root.provide('attachments', {
+    imageLimits: {
+      maxImageBytes: 5_000_000,
+      maxImagesPerMessage: 4,
+      maxMessageImageBytes: 20_000_000,
+      maxImagePixels: 16_000_000,
+      maxImageDimension: 4096,
+      mediaTypes: ['image/png'],
+    },
+    admitPromptContent: async content => content,
+  })
+  root.provide('fileUploads', {
+    registerAgentResolver: () => () => {},
+    resolve: () => undefined,
+    bindPrompt: () => ({ commit() {}, [Symbol.dispose]() {} }),
+  })
+  const activeSkills = new Map()
+  root.provide('skills', {
+    register: (skill) => {
+      const list = activeSkills.get(skill.name) ?? []
+      list.push(skill)
+      activeSkills.set(skill.name, list)
+      return () => {
+        const cur = activeSkills.get(skill.name)
+        if (!cur) return
+        const idx = cur.indexOf(skill)
+        if (idx >= 0) cur.splice(idx, 1)
+        if (cur.length === 0) activeSkills.delete(skill.name)
+      }
+    },
+  })
+  root.provide('fs', {
+    processPathFromHostPath: p => p,
+    processPath: p => p,
+    resolve: async p => p,
+  })
+  await root.plugin(SessionController)
+
+  const workspace = await root.workspaceRegistry.resolveByPath(teamDir) ?? await root.workspaceRegistry.create(teamDir, 'DS Bot')
+
+  const mountPlugin = async () => {
+    let mountedRt
+    const plugin = {
+      name: 'ds-bot-test-wrapper',
+      inject: ['llm', 'tools', 'systemPrompt', 'sessionController', 'sessions', 'sessionTitle', 'workspaceRegistry', 'connection'],
+      apply(ctx) {
+        mountedRt = createRuntime(ctx, {
+          home,
+          memory: false,
+        })
+      },
+    }
+    const mountedFiber = root.plugin(plugin)
+    await settle(() => mountedRt !== undefined, 2000, 'runtime created')
+    return { fiber: mountedFiber, rt: mountedRt }
+  }
+
+  const { fiber, rt } = await mountPlugin()
+  t.after(async () => {
+    await root.fiber.dispose()
+  })
+
+  return {
+    root,
+    fiber,
+    rt,
+    mountPlugin,
+    home,
+    baseDir,
+    teamDir,
+    workspace,
+    seenPrompts,
+    seenSystems,
+    activeSkills,
+  }
+}
+
+let nextReqId = 0
+const sendUser = (root, sessionId, text) => root.sessionController.prompt({
+  sessionId,
+  content: [{ type: 'text', text }],
+  requestId: `req-${++nextReqId}`,
+}, new AbortController().signal)
+
+const promptHistory = (seenPrompts) => [...seenPrompts.values()].flat()
+
+const waitKickoffs = async (root, rt, _seenPrompts, sessionIds, label = 'kickoffs settled') => {
+  const completedTurns = completedTurnsByRoot.get(root)
+  await settle(
+    () => rt.sessionPoolStats().activeLeases === 0
+      && sessionIds.every(id => completedTurns?.has(id) === true)
+      && sessionIds.every(id => (root.agents.get(id)?.status ?? 'idle') === 'idle'),
+    5000,
+    () => `${label}: activeLeases=${rt.sessionPoolStats().activeLeases} completed=${JSON.stringify([...(completedTurns ?? [])])} expected=${JSON.stringify(sessionIds)} statuses=${JSON.stringify(sessionIds.map(id => root.agents.get(id)?.status))}`,
+  )
+}
+
+test('real DSH SessionController: cold reads (boot catchUp, capabilities, chatPage, roomChat, readSessionHeader/Seq/Folder/Inbox, stopChat) wake 0 Agents', async (t) => {
+  const { root, rt, baseDir, home, seenPrompts } = await createRealDshHost(t, {
+  })
+  await rt.load()
+
+  const bot = await rt.createBot({ name: 'Reader', role: 'Analyst', model: 'pool-test/m1' })
+  const peer = await rt.createBot({ name: 'Peer', role: 'QA', model: 'pool-test/m1' })
+  const sid = rt.chatOf(bot.id)
+  const peerSid = rt.chatOf(peer.id)
+  await waitKickoffs(root, rt, seenPrompts, [sid, peerSid])
+
+  await sendUser(root, sid, 'Archive test line')
+  await settle(
+    () => promptHistory(seenPrompts).some(msgs => msgs.some(m => m.text.includes('Archive test line')))
+      && root.agents.get(sid)?.status === 'idle',
+    4000,
+    'turn completed',
+  )
+  const room = await rt.createRoom({ members: [bot.id, peer.id], name: 'Review' })
+  await settle(() => root.agents.list().every(a => a.status === 'idle'), 4000, 'all idle')
+
+  await root.fiber.dispose()
+  const { rt: coldRt, root: coldRoot } = await createRealDshHost(t, { existingHome: home, existingRootDir: baseDir })
+  await coldRt.load()
+  assert.equal(coldRoot.agents.list().length, 0)
+  assert.equal(coldRoot.sessions.list().length, 0)
+
+  // Exercise every cold-read & live-only path — NONE may wake any Agent!
+  const header = await coldRt.readSessionHeader(sid)
+  assert.equal(header?.id, sid)
+  assert.ok(header?.cwd)
+
+  const seq = await coldRt.readSessionSeq(sid)
+  assert.ok(typeof seq === 'number' && seq > 1, `expected cold seq > 1, got ${seq}`)
+
+  const folder = await coldRt.readSessionFolder(sid)
+  assert.ok(typeof folder === 'string' && folder.length > 0)
+
+  const inbox = await coldRt.readSessionInbox(sid)
+  assert.equal(inbox?.live, false)
+  assert.equal(inbox?.inboxPresent, true)
+
+  const page = await coldRt.chatPage(bot.id)
+  assert.ok(page.items.length > 0, 'chatPage returned persisted items cold')
+
+  const roomPage = await coldRt.channelCall('room-chat', { roomId: room.id })
+  assert.equal(roomPage.ok, true)
+
+  const stopped = await coldRt.stopChat(bot.id)
+  assert.equal(stopped, false)
+
+  assert.equal(coldRoot.agents.list().length, 0, 'all cold reads woke 0 Agents')
+  assert.equal(coldRoot.sessions.list().length, 0, 'all cold reads published 0 live Sessions')
+
+  // Simulate a fresh restart on the same disk state with a Bot that has attached capabilities:
+  // boot-time `capabilities` startup and `memory-review` catchUp must wake 0 dormant Bots.
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...coldRt.state,
+    capabilities: {
+      'skill-a': { kind: 'skill', name: 'skill-a', content: 'Be helpful.', updatedAt: 1 },
+    },
+    bots: {
+      ...coldRt.state.bots,
+      [bot.id]: { ...coldRt.state.bots[bot.id], capabilities: ['skill-a'] },
+    },
+  }))
+  await coldRoot.fiber.dispose()
+
+  const restarted = await createRealDshHost(t, {
+    existingHome: home,
+    existingRootDir: baseDir,
+  })
+  await restarted.rt.load()
+  await delay(120)
+  assert.equal(restarted.root.agents.list().length, 0, 'cold restart with Bot capabilities woke 0 dormant Bots')
+  assert.equal(restarted.root.sessions.list().length, 0, 'cold restart published 0 live Sessions')
+})
+
+test('real DSH SessionController: workspace/session-archived yields outside registry lock and disposes archived handle without re-emitting api-session/added', async (t) => {
+  const { root, rt, seenPrompts } = await createRealDshHost(t, {
+  })
+  await rt.load()
+
+  const bot = await rt.createBot({ name: 'Disposable', role: 'Temp', model: 'pool-test/m1' })
+  const sid = rt.chatOf(bot.id)
+  await waitKickoffs(root, rt, seenPrompts, [sid])
+  assert.ok(root.agents.get(sid) !== undefined, 'agent is live before archive')
+
+  const events = []
+  let agentStillLiveDuringArchiveCallback = false
+  root.on('workspace/session-archived', ({ sessionId }) => {
+    if (sessionId === sid) agentStillLiveDuringArchiveCallback = root.agents.get(sid) !== undefined
+  })
+  root.on('api-session/removed', (id) => { if (id === sid) events.push({ type: 'removed', id }) })
+  root.on('api-session/added', (summary) => { if (summary?.sessionId === sid) events.push({ type: 'added', summary }) })
+
+  await root.workspaceRegistry.archiveSession(sid, { stopActivity: true })
+  assert.equal(agentStillLiveDuringArchiveCallback, true, 'archived disposal yields asynchronously outside workspace/session-archived callback')
+  await settle(
+    () => root.agents.get(sid) === undefined && root.sessions.get(sid) === undefined,
+    3000,
+    'archived session immediately unloaded from V8 memory',
+  )
+  assert.equal(rt.sessionPoolStats().owned, 0)
+  const removedIdx = events.findIndex(e => e.type === 'removed')
+  assert.ok(removedIdx >= 0, 'archived unload emitted api-session/removed')
+  assert.deepEqual(events.slice(removedIdx), [{ type: 'removed', id: sid }], 'archived unload does NOT re-emit api-session/added after api-session/removed')
+})
+
+test('real DSH SessionController: historical fork derives initial model route from the forked seed prefix, matching post-restart behavior (#3109)', async (t) => {
+  const routedProviders = new Map()
+  const trackRequests = (root) => {
+    root.on('session/event', (session, ev) => {
+      if (ev?.type !== 'request/header' || typeof session?.id !== 'string') return
+      const provider = ev.data?.header?.config?.provider
+      const list = routedProviders.get(session.id) ?? []
+      list.push(provider)
+      routedProviders.set(session.id, list)
+    })
+  }
+
+  const host1 = await createRealDshHost(t, {
+    extraProviders: ['pool-alt'],
+  })
+  trackRequests(host1.root)
+  await host1.rt.load()
+  // Create a plain managed session (no pre-turn model/selection event) and run its first turn
+  // on default provider A (`pool-test`), so the first `turn/start` prefix has neither
+  // `model/selection` nor `request/header`.
+  const created = await host1.rt.createManagedSession({ cwd: host1.teamDir })
+  const sourceSid = created.sessionId
+  await sendUser(host1.root, sourceSid, 'first turn on default')
+  await settle(
+    () => (routedProviders.get(sourceSid) ?? []).includes('pool-test')
+      && host1.root.agents.get(sourceSid)?.status === 'idle',
+    10_000,
+    () => `source first turn on pool-test did not settle: ${JSON.stringify(routedProviders.get(sourceSid))}`,
+  )
+
+  // Switch the source session to provider B (`pool-alt`) and complete a turn there,
+  // while keeping the host's profile default model on provider A (`pool-test`).
+  await host1.root.sessionController.selectModel({ sessionId: sourceSid, provider: 'pool-alt', model: 'm1' })
+  await host1.root.agentDefaultModel.saveSelection({ provider: 'pool-test', model: 'm1' })
+  await sendUser(host1.root, sourceSid, 'turn on alt')
+  await settle(
+    () => (routedProviders.get(sourceSid) ?? []).includes('pool-alt')
+      && host1.root.agents.get(sourceSid)?.status === 'idle',
+    10_000,
+    () => `source turn on pool-alt did not settle: ${JSON.stringify(routedProviders.get(sourceSid))}`,
+  )
+
+  const observedBeforeBack = await host1.root.sessionQuery.observeSession(sourceSid)
+  const firstTurnStart = observedBeforeBack.events.find(ev => ev.type === 'turn/start')
+  const altTurnEnd = observedBeforeBack.events.findLast(ev => ev.type === 'turn/end')
+  assert.ok(firstTurnStart !== undefined, 'source must contain an initial turn/start')
+  assert.ok(altTurnEnd !== undefined, 'source must contain a completed turn on pool-alt')
+  const earlyPrefix = observedBeforeBack.events.slice(0, firstTurnStart.seq + 1)
+  assert.equal(
+    earlyPrefix.some(ev => ev.type === 'model/selection' || ev.type === 'request/header'),
+    false,
+    'fixture check: early cut must have no recorded model/selection or request/header',
+  )
+  observedBeforeBack[Symbol.dispose]?.()
+
+  // 1) While the source tail is currently on provider B (`pool-alt`), fork at the early
+  // `turn/start` cut and immediately send: must route to default provider A (`pool-test`),
+  // never leaking the later `pool-alt` selection from the source tail.
+  const forkEarlyImmediate = await host1.rt.forkManagedSession({ sessionId: sourceSid, atSeq: firstTurnStart.seq })
+  await sendUser(host1.root, forkEarlyImmediate.sessionId, 'first send on early fork')
+  await settle(
+    () => (routedProviders.get(forkEarlyImmediate.sessionId)?.length ?? 0) >= 1
+      && host1.root.agents.get(forkEarlyImmediate.sessionId)?.status === 'idle',
+    10_000,
+    'early immediate fork did not stream',
+  )
+  assert.equal(
+    routedProviders.get(forkEarlyImmediate.sessionId)[0],
+    'pool-test',
+    'early fork without seed model record must route to default provider A',
+  )
+
+  // 2) Fork at the same early cut before host restart (sent only after restart below).
+  const forkEarlyRestart = await host1.rt.forkManagedSession({ sessionId: sourceSid, atSeq: firstTurnStart.seq })
+
+  // 3) Switch the source tail back to provider A (`pool-test`), then fork at the historical
+  // `pool-alt` turn/end: the fork must honor the seeded `pool-alt` selection, not the later tail.
+  await host1.root.sessionController.selectModel({ sessionId: sourceSid, provider: 'pool-test', model: 'm1' })
+  await sendUser(host1.root, sourceSid, 'back to default')
+  await settle(
+    () => (routedProviders.get(sourceSid) ?? []).at(-1) === 'pool-test'
+      && host1.root.agents.get(sourceSid)?.status === 'idle',
+    10_000,
+    'source return turn on pool-test did not settle',
+  )
+  const forkMidAlt = await host1.rt.forkManagedSession({ sessionId: sourceSid, atSeq: altTurnEnd.seq })
+  await sendUser(host1.root, forkMidAlt.sessionId, 'first send on alt fork')
+  await settle(
+    () => (routedProviders.get(forkMidAlt.sessionId)?.length ?? 0) >= 1
+      && host1.root.agents.get(forkMidAlt.sessionId)?.status === 'idle',
+    10_000,
+    'mid-alt fork did not stream',
+  )
+  assert.equal(
+    routedProviders.get(forkMidAlt.sessionId)[0],
+    'pool-alt',
+    'historical fork at pool-alt cut must route to pool-alt from its seed',
+  )
+
+  await host1.root.fiber.dispose()
+
+  const host2 = await createRealDshHost(t, {
+    extraProviders: ['pool-alt'],
+    existingHome: host1.home,
+    existingRootDir: host1.baseDir,
+  })
+  trackRequests(host2.root)
+  await host2.rt.load()
+  await sendUser(host2.root, forkEarlyRestart.sessionId, 'first send after restart')
+  await settle(
+    () => (routedProviders.get(forkEarlyRestart.sessionId)?.length ?? 0) >= 1
+      && host2.root.agents.get(forkEarlyRestart.sessionId)?.status === 'idle',
+    10_000,
+    'restarted early fork did not stream',
+  )
+  assert.equal(
+    routedProviders.get(forkEarlyRestart.sessionId)[0],
+    'pool-test',
+    'early fork resumed after restart must also route to default provider A',
+  )
+})

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { BlockAssembler, LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { accountModels, accountStatus, appMoMoAccountRequest, install } from '../src/host/momo-account.js'
 import { install as installProviders } from '../src/host/providers.js'
 import { install as installChannel } from '../src/host/channel.js'
@@ -233,7 +237,7 @@ test('a catalog read in flight cannot publish the old cloud capability key after
   }
 
   const pending = rt.catalog({ fresh: true })
-  await started.promise
+  await Promise.race([started.promise, pending.then(() => assert.fail('The catalog must read the selected model’s reasoning capabilities'))])
   key = 'after'
   rt.dropCatalog()
   const current = await rt.catalog({ fresh: true })
@@ -348,6 +352,24 @@ test('refresh publishes effort changes for an Agent-only cloud route without mov
   assert.equal(f.routeWrites().keys, initialKeys)
 })
 
+async function mountAccountTestSessions(t, ctx, rt) {
+  const root = mkdtempSync(join(tmpdir(), 'momo-account-sessions-'))
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin(JsonlPersistence, { root, compression: 'none' })
+  // This fixture mounts the account and channel without the Bot task host.
+  rt.confirmSessionFlushed = async (sessionId, requestId) => {
+    const agent = ctx.agents.get(sessionId)
+    if (agent === undefined || await ctx.sessions.flush(agent.session) !== true) return false
+    const matches = message => message.source?.rpcId === requestId
+    return agent.inbox.nextTurn.some(matches)
+      || (await agent.session.readEvents()).some(event => event.type === 'user/message' && matches(event.data))
+  }
+}
+
 test('sending to an open Agent after catalog refresh clears only its withdrawn MoMo effort', { timeout: 10_000 }, async t => {
   const id = 'future-test-model-v27'
   const provider = 'momo-cloud-responses'
@@ -366,8 +388,7 @@ test('sending to an open Agent after catalog refresh clears only its withdrawn M
     models: () => [{ id, api: 'openai-responses', reasoningEfforts }],
   })
   const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAccountTestSessions(t, ctx, f.rt)
   const settings = f.rt.ctx.get('settings')
   ctx.provide('settings', { configure: () => () => {} })
   ctx.provide('credentials', f.rt.ctx.get('credentials'))
@@ -383,8 +404,8 @@ test('sending to an open Agent after catalog refresh clears only its withdrawn M
     on: (...args) => ctx.on(...args),
     agents: { list: () => ctx.agents.list().filter(agent => agent.id !== coldSessionId) },
     sessionController: {
-      prompt: async ({ sessionId, content }) => {
-        ctx.agents.get(sessionId).followup(createUserMessage({ content, source: { kind: 'user' } }))
+      prompt: async ({ sessionId, requestId, content }) => {
+        ctx.agents.get(sessionId).followup(createUserMessage({ content, source: { kind: 'user', rpcId: requestId } }))
       },
       selectModel: () => assert.fail('Automatic recovery must not save a global default'),
     },
@@ -486,8 +507,7 @@ test('Bot keeps a withdrawn cloud effort but clears it when its slot is repurpos
     models: () => [{ id, api: 'openai-responses', reasoningEfforts }],
   })
   const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAccountTestSessions(t, ctx, f.rt)
   const settings = f.rt.ctx.get('settings')
   ctx.provide('settings', { configure: () => () => {} })
   ctx.provide('credentials', f.rt.ctx.get('credentials'))
@@ -510,8 +530,8 @@ test('Bot keeps a withdrawn cloud effort but clears it when its slot is repurpos
     on: (...args) => ctx.on(...args),
     agents: ctx.agents, sessionTitle: { rename: async () => {} },
     sessionController: {
-      prompt: async ({ sessionId, content }) => {
-        ctx.agents.get(sessionId).followup(createUserMessage({ content, source: { kind: 'user' } }))
+      prompt: async ({ sessionId, requestId, content }) => {
+        ctx.agents.get(sessionId).followup(createUserMessage({ content, source: { kind: 'user', rpcId: requestId } }))
       },
       selectModel: async ({ sessionId, ...selection }) => {
         selectionsViaController.push([sessionId, selection])

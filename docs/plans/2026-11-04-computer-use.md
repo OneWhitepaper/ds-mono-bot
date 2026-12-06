@@ -110,3 +110,4 @@ macOS 的系统权限（辅助功能、屏幕录制）与应用身份及签名�
 
 - 2026-11-29：所有者批准独立 MoMo Computer Use 品牌及原生提供方。增加猫咪图标、独立 bundle ID、Developer ID 验签、公开 `installCua` / `helperPath` 接入与手动权限引导。原生快照、截图坐标、键鼠取消/释放与协议单元测试已实现。服务端用 macOS audit token 和 Security.framework 校验连接进程，并仅接受正式签名 MoMo 图形桌面直接启动的 Host 子进程；`npm start` 和独立客户端会失败关闭。用户手动授权后的真实截图/输入和跨签名版本授权保留的实机验证尚未完成。
 - 2026-11-29：arm64 0.3.10 辅助程序公证 `feedb4f8-6d66-4311-a4d5-b67dc798e95e`、外层桌面应用公证 `e9a72682-bcf4-41b5-9be3-b2d8eba1f96f` 均为 Apple `Accepted`。两层票据已贴附，`stapler validate`、严格签名校验和 Gatekeeper `Notarized Developer ID` 均通过。发行包为 `app/dist-pack/MoMo-Bot-0.3.10-mac-arm64.zip`。修正应用图标为限长 PNG data URL 后，签名包的隔离 `check-packed` 通过；Swift 测试 37 项通过，桌面端 889 项通过、3 项跳过。以上不代替系统授权后的真实操作与升级验证。
+- 2026-12-04：上游新增应用级 `full` 模式和卡片入口。MoMo 继续使用独立辅助程序及现有系统输入限制。

@@ -2,6 +2,8 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { t, hostText } from './i18n.js'
 import { CloseIcon, SearchIcon, ChevronLeftIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
+import { DialogSurface } from './ui/dialog.js'
+import { NativeSelect } from './ui/controls.js'
 import { clockLabel } from './text.js'
 
 const EXIT_MS = 160
@@ -112,11 +114,11 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
     } catch (failure) { setError(failure?.message ?? String(failure)) }
   }
   const changeScope = event => { setScope(event.target.value); setConversationId('') }
-  const select = (label, value, onChange, children) => h('label', null, t(label), h('select', { value, onChange, 'aria-label': t(label) }, children))
+  const select = (label, value, onChange, children) => h('label', null, t(label), h(NativeSelect, { value, onChange, 'aria-label': t(label) }, children))
   return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
     h('style', null, CSS),
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('section', { className: 'bt-palette bt-gs', role: 'dialog', 'aria-modal': true, 'aria-label': t('Search all conversations') },
+    h(DialogSurface, { as: 'section', className: 'bt-palette bt-gs', 'aria-label': t('Search all conversations') },
       h('div', { className: 'bt-palette-head' }, h('span', { className: 'bt-palette-glyph' }, h(SearchIcon)),
         h('input', { autoFocus: true, value: query, 'aria-label': t('Search all conversations'), placeholder: t('Search all conversations'), onChange: event => setQuery(event.target.value) }),
         h('button', { type: 'button', className: 'bt-palette-clear', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),

@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { BotMark, RoomAvatar } from './mark.js'
 import { MoMoMark } from './brand.js'
+import { conversationFor } from './sources.js'
 import { isActiveTask, tasksForChat } from './bot-tasks.js'
 import { Elapsed, Shimmer, PHRASES, localActivityNote } from './cells.js'
 import { MoveIcon } from './icons.js'
@@ -43,9 +44,9 @@ export function pickActivity({ tools, localNote, localAt = 0, streaming = false,
 
 // Active DM background tasks for this Bot (group background tasks already show in
 // MemberDock). Returns null when the Bot has no active DM background tasks.
-export function backgroundActivity(bot, approvals = []) {
+export function backgroundActivity(bot, approvals = [], conversationId) {
   if (!bot) return null
-  const active = tasksForChat({ bot }).filter(isActiveTask)
+  const active = tasksForChat({ bot, conversationId }).filter(isActiveTask)
   if (active.length === 0) return null
   const liveApprovalIds = new Set(
     (approvals ?? [])
@@ -239,6 +240,7 @@ export function ActivityIndicator({ sessionId, away = false, agent = false, useR
   const pendingInput = useSession(snapshot => freshInputAt(snapshot?.pendingSubmissions, steeredAt))
   const bot = roster.byId[sessionId]
   const room = roster.roomsById[sessionId]
+  const conversationId = conversationFor(roster, sessionId)?.id ?? bot?.id
   // The one switch the row names: a working-folder move jumps the chat to a fresh
   // part while a turn is not running, so without it the conversation just empties.
   const moveAt = useWork?.((work) => {
@@ -286,7 +288,7 @@ export function ActivityIndicator({ sessionId, away = false, agent = false, useR
   const relaying = tools.some(entry => entry.relay)
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused })
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room, agent })
-  const bgTask = !away && bot !== undefined && !running && moveAt === 0 ? backgroundActivity(bot, bgApprovals) : null
+  const bgTask = !away && bot !== undefined && !running && moveAt === 0 ? backgroundActivity(bot, bgApprovals, conversationId) : null
   const visible = moveAt !== 0 || fgVisible || bgTask !== null
   const inputRef = useRef(0)
   // A steer keeps the run going, so nothing else resets the row: fresh input is
@@ -373,8 +375,8 @@ export function ActivityIndicator({ sessionId, away = false, agent = false, useR
   const canOpenTasks = activeBg !== null && (typeof actions?.toggleTaskDeck === 'function' || typeof actions?.openTaskDeck === 'function')
   const openTasks = () => {
     if (exiting || !bot) return
-    if (typeof actions?.toggleTaskDeck === 'function') actions.toggleTaskDeck(bot.id)
-    else actions?.openTaskDeck?.(bot.id, activeBg?.primaryId ?? null)
+    if (typeof actions?.toggleTaskDeck === 'function') actions.toggleTaskDeck(conversationId)
+    else actions?.openTaskDeck?.(conversationId, activeBg?.primaryId ?? null)
   }
   const elapsedAt = moveAt !== 0 ? moveAt
     : activeBg !== null ? activeBg.startedAt
@@ -396,6 +398,7 @@ export function ActivityIndicator({ sessionId, away = false, agent = false, useR
     h('span', { className: 'bt-typing-mark', 'aria-hidden': true },
       bot ? h(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true })
         : agent ? h(MoMoMark, { size: 28, state: markState.current })
+          : agent ? h(MoMoMark, { size: 28, state: markState.current })
           : h(RoomAvatar, { room, roster, size: 28 })),
     canOpenTasks
       ? h('button', {

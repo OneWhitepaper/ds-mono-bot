@@ -470,7 +470,7 @@ export function ClassicHeader({
   const moreRef = useRef(null)
   const inputRef = useRef(null)
   const settledRef = useRef(false)
-  const inlineRename = renaming && !sidebarWide
+  const inlineRename = Boolean(agent) && renaming && !sidebarWide
 
   useLayoutEffect(() => {
     if (!inlineRename) { settledRef.current = false; return }
@@ -485,33 +485,38 @@ export function ClassicHeader({
   const canToggleRightPanel = typeof actions?.toggleRightPanel === 'function' || typeof actions?.openFiles === 'function'
   const canToggleBrowser = browserEnabled && (typeof actions?.toggleBrowser === 'function' || typeof actions?.openBrowser === 'function')
 
-  const rightControls = (canToggleRightPanel || canToggleBrowser)
-    ? h('div', { className: 'dsb-classic-bar-right' },
-      canToggleBrowser ? h('button', {
-        type: 'button',
-        className: 'bt-icon-btn dsb-classic-bar-tool',
-        'aria-label': t('Toggle Bot browser'),
-        'aria-pressed': panelView === 'browser',
-        title: t('Toggle Bot browser'),
-        onClick: () => {
-          if (typeof actions.toggleBrowser === 'function') actions.toggleBrowser(CLASSIC_BROWSER_OWNER)
-          else actions.openBrowser?.(CLASSIC_BROWSER_OWNER)
-        },
-      }, h(GlobeIcon)) : null,
-      canToggleRightPanel ? h('button', {
-        type: 'button',
-        className: 'bt-icon-btn dsb-classic-bar-tool',
-        'aria-label': t('Toggle right panel'),
-        'aria-pressed': panelView === 'workspace',
-        title: t('Toggle right panel'),
-        onClick: () => {
-          if (typeof actions.toggleRightPanel === 'function') actions.toggleRightPanel()
-          else actions.openFiles?.()
-        },
-      }, h(FolderIcon)) : null)
-    : null
+  const toolbar = h('div', { className: 'dsb-classic-bar-tools' },
+    !inlineRename && sessionId && typeof actions.openSettings === 'function' ? h('button', {
+      type: 'button', className: 'bt-icon-btn', 'aria-label': t('Current capabilities'), title: t('Current capabilities'),
+      onClick: () => actions.openSettings('capabilities', sessionId),
+    }, h(BlocksIcon)) : null,
+    inlineRename ? null : controls,
+    canToggleBrowser ? h('button', {
+      type: 'button',
+      className: 'bt-icon-btn dsb-classic-bar-tool',
+      'aria-label': t('Toggle Bot browser'),
+      'aria-pressed': panelView === 'browser',
+      title: t('Toggle Bot browser'),
+      onClick: () => {
+        if (typeof actions.toggleBrowser === 'function') actions.toggleBrowser(CLASSIC_BROWSER_OWNER)
+        else actions.openBrowser?.(CLASSIC_BROWSER_OWNER)
+      },
+    }, h(GlobeIcon)) : null,
+    canToggleRightPanel ? h('button', {
+      type: 'button',
+      className: 'bt-icon-btn dsb-classic-bar-tool',
+      'aria-label': t('Toggle right panel'),
+      'aria-pressed': panelView === 'workspace',
+      title: t('Toggle right panel'),
+      onClick: () => {
+        if (typeof actions.toggleRightPanel === 'function') actions.toggleRightPanel()
+        else actions.openFiles?.()
+      },
+    }, h(FolderIcon)) : null,
+    !blank && !inlineRename ? h(ClassicSubagentMenu, { sessionId, catalog: subagentCatalog, useSessionStatus, onOpenSubagent }) : null,
+    !blank && !inlineRename ? h(ClassicJobsMenu, { sessionId, feed, readOnly }) : null)
 
-  if (inlineRename && agent) {
+  if (inlineRename) {
     const commit = (keep) => {
       if (settledRef.current) return
       settledRef.current = true
@@ -548,7 +553,7 @@ export function ClassicHeader({
           },
           onBlur: () => commit(true),
         })),
-      rightControls)
+      toolbar)
   }
 
   const openActionsMenu = (event) => {
@@ -559,14 +564,8 @@ export function ClassicHeader({
     actions.openMenu?.({ kind: 'agent-session', id: sessionId, agentId: agent.id, x, y })
   }
 
-  const capabilities = sessionId && typeof actions.openSettings === 'function' ? h('button', {
-    type: 'button', className: 'bt-icon-btn', 'aria-label': t('Current capabilities'), title: t('Current capabilities'),
-    onClick: () => actions.openSettings('capabilities', sessionId),
-  }, h(BlocksIcon)) : null
-  const sessionControls = h('div', { className: 'dsb-classic-bar-controls' }, capabilities, controls)
-
   if (blank) {
-    return h('header', { className: 'dsb-classic-bar', 'data-blank': '' }, rightControls, sessionControls)
+    return h('header', { className: 'dsb-classic-bar', 'data-blank': '' }, toolbar)
   }
 
   return h('header', {
@@ -585,10 +584,7 @@ export function ClassicHeader({
       title: t('Session actions'),
       onClick: openActionsMenu,
     }, h(DotsIcon)) : null),
-  h('div', { className: 'dsb-classic-bar-tools' },
-    h(ClassicSubagentMenu, { sessionId, catalog: subagentCatalog, useSessionStatus, onOpenSubagent }),
-    h(ClassicJobsMenu, { sessionId, feed, readOnly }),
-    rightControls, sessionControls))
+  toolbar)
 }
 
 export function AgentEmptyHero({ cwd, sessionId = null, actions, readOnly = false, noSession = false }) {

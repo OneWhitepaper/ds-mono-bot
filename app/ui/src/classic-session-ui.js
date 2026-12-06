@@ -1,7 +1,11 @@
-import { createElement as h, useEffect, useId, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
 import { canViewSubagent, subagentPath } from './classic-session-data.js'
+import { ClassicTrajectory } from './classic-trajectory.js'
+import { buildTrajectoryRows, safeTrajectoryBlock } from './classic-trajectory-model.js'
+import { safeValue as redactTraceValue } from './session-trace-model.js'
 
 export function useClassicTab() {
   const id = useId()
@@ -42,17 +46,13 @@ export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect })
 
   const rows = catalog?.rows ?? []
   const selected = viewedId && rows.some(row => row.id === viewedId) ? viewedId : viewedId ? '#current' : ''
-  const options = [['conversation', t('Conversation')], ['trace', t('Prompt trace')]]
-  const selectTab = tab => {
-    if (tab === 'trace' && viewedId) onSelect([])
-    tabs.setTab(tab)
-  }
+  const options = [['conversation', t('Conversation')], ['trace', t('Trajectory')]]
   const navigate = event => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     const target = event.key === 'Home' ? 'conversation' : event.key === 'End' ? 'trace'
       : tabs.tab === 'trace' ? 'conversation' : 'trace'
-    selectTab(target)
+    tabs.setTab(target)
     event.currentTarget.ownerDocument.getElementById(`${tabs.id}-tab-${target}`)?.focus()
   }
   return h('div', { className: 'dsb-classic-session-bar' },
@@ -65,10 +65,10 @@ export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect })
         'aria-selected': tabs.tab === id,
         'aria-controls': `${tabs.id}-panel-${id}`,
         tabIndex: tabs.tab === id ? 0 : -1,
-        onClick: () => selectTab(id),
+        onClick: () => tabs.setTab(id),
         onKeyDown: navigate,
       }, label))),
-    h('label', null, t('Subagents'), h('select', {
+    h('label', null, t('Subagents'), h(NativeSelect, {
       value: selected,
       onFocus: () => setRefresh(value => value + 1),
       onChange: event => {
@@ -76,7 +76,6 @@ export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect })
         const path = id ? subagentPath(rows, id) : []
         if (id && path.length === 0) return
         onSelect(path)
-        tabs.setTab('conversation')
       },
     }, h('option', { value: '' }, t('Parent session')),
     selected === '#current' ? h('option', { value: '#current', disabled: true }, t('Subagent session')) : null,
@@ -89,72 +88,68 @@ export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect })
     !rows.length ? h('option', { disabled: true }, !catalog ? t('Loading…') : catalog.error ? t('Unavailable') : t('No subagents')) : null)))
 }
 
-const stepKey = step => `${step.turn}:${step.step}`
+export function ClassicPromptTrace({ sessionId, parent, mode, data, active, panelProps }) {
+  return h('section', { ...panelProps, hidden: !active, tabIndex: 0, className: 'dsb-classic-trace' },
+    active ? h(Trajectory, { sessionId, parent, mode, data }) : null)
+}
 
-export function ClassicPromptTrace({ sessionId, data, active, panelProps }) {
-  const cursor = useSettledCursor(data)
-  const [beforeSeq, setBeforeSeq] = useState(undefined)
-  const [choice, setChoice] = useState(null)
-  const [trace, setTrace] = useState(null)
-  const [pending, setPending] = useState(true)
-  const [error, setError] = useState(false)
-  const [refresh, setRefresh] = useState(0)
-  const liveCursor = beforeSeq === undefined ? cursor : null
+const LOADING_TRAJECTORY = { loading: true }
+
+function Trajectory({ sessionId, parent, mode, data }) {
+  const snapshot = useSyncExternalStore(data.trajectory.subscribe, data.trajectory.getSnapshot)
+  const state = snapshot && snapshot.sessionId === sessionId && snapshot.parent === parent && snapshot.mode === mode ? snapshot : LOADING_TRAJECTORY
+  const rows = useMemo(() => buildTrajectoryRows(state.events ?? []), [state.events])
+  const renderModelInput = useCallback(({ turn, step }) => Number.isSafeInteger(turn) && turn > 0 && Number.isSafeInteger(step) && step > 0
+    ? h(RecordedModelInput, { key: `${turn}:${step}`, sessionId, turn, step }) : null, [sessionId])
+  return h(ClassicTrajectory, { rows, state, renderModelInput: parent ? undefined : renderModelInput })
+}
+
+function RecordedModelInput({ sessionId, turn, step }) {
+  const [open, setOpen] = useState(false)
+  return h('details', {
+    className: 'dsb-classic-trace-model-input',
+    'data-trajectory-model-input': '',
+    onToggle: event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open) },
+  }, h('summary', null, t('Recorded model input')),
+  open ? h(RecordedModelInputBody, { sessionId, turn, step }) : null)
+}
+
+function RecordedModelInputBody({ sessionId, turn, step }) {
+  const [result, setResult] = useState(null)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    if (!active) return undefined
     const request = new AbortController()
-    setPending(true)
-    setError(false)
-    void call('session-trace', {
-      sessionId,
-      ...(choice ?? {}),
-      ...(beforeSeq === undefined ? {} : { beforeSeq }),
-    }, request.signal).then(value => {
-      if (request.signal.aborted || value?.sessionId !== sessionId) return
-      setTrace({ value, beforeSeq, choice })
-      setPending(false)
-    }, () => {
+    void call('session-trace', { sessionId, turn, step }, request.signal).then(value => {
       if (request.signal.aborted) return
-      setError(true)
-      setPending(false)
+      if (value?.sessionId !== sessionId || value.selected?.turn !== turn || value.selected?.step !== step) {
+        setResult({ error: true })
+        return
+      }
+      setResult({ prompt: value.prompt ? safePrompt(value.prompt) : null })
+    }).catch(() => {
+      if (!request.signal.aborted) setResult({ error: true })
     })
     return () => request.abort()
-  }, [active, sessionId, choice, beforeSeq, liveCursor, refresh])
+  }, [sessionId, turn, step, attempt])
+  if (!result) return h('p', { role: 'status' }, t('Loading…'))
+  if (result.prompt) return h(RecordedPrompt, { prompt: result.prompt })
+  return h('p', { role: result.error ? 'alert' : 'status' },
+    t(result.error ? 'Couldn’t load the prompt trace.' : 'This step’s prompt has not been recorded yet.'), ' ',
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setResult(null); setAttempt(n => n + 1) } }, t('Retry')))
+}
 
-  const pageTo = seq => { setChoice(null); setBeforeSeq(seq) }
-  const page = trace?.beforeSeq === beforeSeq ? trace?.value : null
-  const { steps = [], nextBeforeSeq, selected, prompt } = page ?? {}
-  const matchesSelection = page && (choice
-    ? selected && stepKey(selected) === stepKey(choice)
-    : trace?.choice === null)
-  const loading = pending || !matchesSelection
-  const pickedStep = choice ?? (beforeSeq === undefined ? null : selected)
-  const stepOptions = [...steps].reverse()
-  if (pickedStep && !steps.some(step => stepKey(step) === stepKey(pickedStep))) stepOptions.push(pickedStep)
-  const labelOf = step => t('Turn {turn} · Step {step}', { turn: step.turn, step: step.step })
-  return h('section', { ...panelProps, hidden: !active, tabIndex: 0, className: 'dsb-classic-trace' },
-    h('div', { className: 'dsb-classic-trace-inner' },
-      h('header', null, h('h2', null, t('Prompt trace')),
-        h('p', null, t('Recorded prompt before provider formatting.'))),
-      trace ? h('div', { className: 'dsb-classic-trace-controls' },
-        stepOptions.length ? h('label', null, t('Model step'), h('select', {
-          value: pickedStep ? stepKey(pickedStep) : '',
-          disabled: pending,
-          onChange: event => {
-            if (event.target.value === '') { pageTo(undefined); return }
-            const step = stepOptions.find(row => stepKey(row) === event.target.value)
-            if (step) setChoice({ turn: step.turn, step: step.step })
-          },
-        }, h('option', { value: '' }, selected && !pickedStep && matchesSelection ? labelOf(selected) : t('Latest step')),
-        stepOptions.map(step => h('option', { key: stepKey(step), value: stepKey(step) }, labelOf(step))))) : null,
-        beforeSeq !== undefined ? h('button', { type: 'button', disabled: pending, onClick: () => pageTo(undefined) }, t('Newest steps')) : null,
-        nextBeforeSeq != null ? h('button', { type: 'button', disabled: pending, onClick: () => pageTo(nextBeforeSeq) }, t('Older steps')) : null) : null,
-      error ? h('p', { role: 'alert' }, t('Couldn’t load the prompt trace.'), ' ',
-        h('button', { type: 'button', onClick: () => setRefresh(n => n + 1) }, t('Retry')))
-        : loading ? h('p', { role: 'status' }, t('Loading…'))
-          : !selected ? h('p', null, t('No model steps recorded yet.'))
-            : !prompt ? h('p', null, t('This step’s prompt has not been recorded yet.')) : null,
-      !error && matchesSelection && selected && prompt ? h(RecordedPrompt, { key: stepKey(selected), prompt }) : null))
+function safePrompt({ header, system, messages, omitted }) {
+  const safeMessage = item => ({
+    id: item?.id,
+    role: ['system', 'developer', 'assistant', 'tool', 'user'].includes(item?.role) ? item.role : '',
+    content: Array.isArray(item?.content) ? item.content.map(block => safeTrajectoryBlock(block, { chars: 256 * 1024, nodes: 500 })) : [],
+  })
+  return {
+    header: header ? redactTraceValue(header, { chars: 128 * 1024, nodes: 3000 }) : null,
+    system: system ? safeMessage(system) : null,
+    messages: Array.isArray(messages) ? messages.map(safeMessage) : [],
+    omitted: { header: Boolean(omitted?.header), system: Boolean(omitted?.system), messages: Number(omitted?.messages) || 0 },
+  }
 }
 
 function RecordedPrompt({ prompt }) {
@@ -165,16 +160,16 @@ function RecordedPrompt({ prompt }) {
     header ? h('details', { className: 'dsb-classic-trace-entry' },
       h('summary', null, t('Request configuration')),
       h('pre', null, JSON.stringify(header, null, 2))) : null,
-    system && !messages.some(message => message.id === system.id) ? h('details', { className: 'dsb-classic-trace-entry' },
+    system && !messages.some(message => system.id != null && message.id === system.id) ? h('details', { className: 'dsb-classic-trace-entry' },
       h('summary', null, t('System prompt')),
       renderPromptBlocks(system.content)) : null,
     messages.map((message, index) => h('article', {
       key: message.id ?? index,
       className: 'dsb-classic-trace-entry',
-    }, h('h3', null, message.role), renderPromptBlocks(message.content))))
+    }, h('h3', null, t(message.role.charAt(0).toUpperCase() + message.role.slice(1))), renderPromptBlocks(message.content))))
 }
 
-const renderPromptBlocks = blocks => blocks?.map((block, i) => h('pre', { key: i }, block.type === 'text' ? block.text : JSON.stringify(block, null, 2)))
+const renderPromptBlocks = blocks => blocks?.map((block, i) => h('pre', { key: i }, block?.type === 'text' ? block.text : JSON.stringify(block, null, 2)))
 
 export function ClassicStatsFooter({ data }) {
   const stats = useSyncExternalStore(data.stats.subscribe, data.stats.getSnapshot)

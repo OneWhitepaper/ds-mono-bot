@@ -18,10 +18,13 @@ function source(initial) {
 export function createClassicSessionData(sessionId) {
   const stats = source(null)
   const cursor = source(null)
+  const trajectory = source(null)
   return {
     stats,
     cursor,
+    trajectory,
     setCursor: cursor.set,
+    setTrajectory: trajectory.set,
     onStats(event) {
       if (event === null) {
         stats.set(null)

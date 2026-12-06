@@ -167,6 +167,7 @@ const expand = (node, path = 'root') => {
   const fn = resolveType(node.type)
   if (typeof fn === 'function') {
     const id = `${path}/${fn.name || 'fn'}:${node.props?.key ?? ''}`
+    current.seen?.add(id)
     let bucket = current.fibers.get(id)
     if (!bucket) { bucket = { slots: [], index: 0 }; current.fibers.set(id, bucket) }
     bucket.index = 0
@@ -184,14 +185,23 @@ const expand = (node, path = 'root') => {
   }
   return { ...node, props: { ...node.props, children: node.props.children.map((child, idx) => expand(child, `${path}.${idx}`)) } }
 }
-const mount = (props) => {
+const mount = (props, { unmountMissing = false } = {}) => {
   const instance = {
-    fibers: new Map(), effects: [], props,
+    fibers: new Map(), effects: [], props, seen: unmountMissing ? new Set() : null,
     render(next = instance.props) {
       instance.props = next
+      instance.seen?.clear()
       current = instance
       const out = expand(react.createElement(Chat, next))
       current = undefined
+      // Some tests need React-style cleanup when a child disappears mid-request.
+      if (instance.seen) {
+        for (const [id, bucket] of instance.fibers) {
+          if (instance.seen.has(id)) continue
+          instance.fibers.delete(id)
+          for (const cell of bucket.slots) cell?.stop?.()
+        }
+      }
       for (const run of instance.effects.splice(0)) run()
       return out
     },
@@ -1246,7 +1256,7 @@ test('composer guards read-only mode, resets Stop on queued turns, preserves blo
   }
 })
 
-test('DSH Agent blank session renders AgentEmptyHero with workspace folder and full + composer menu', async () => {
+function mountClassicChat(options) {
   const openedFiles = []
   const openedTerminals = []
   const roster = {
@@ -1287,58 +1297,82 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     chat: { on: () => () => {} },
   }
 
-  const view = mount({ sessionId: 'agent-s1', team })
+  return { openedFiles, openedTerminals, view: mount({ sessionId: 'agent-s1', team }, options) }
+}
+
+function classicTurn(turn, firstSeq, label) {
+  const time = Date.UTC(2026, 11, 6, 12, turn)
+  const content = text => [{ type: 'text', text }]
+  return [
+    ['turn/start', { turn }],
+    ['user/message', { turn, role: 'user', source: { kind: 'user' }, content: content(`${label} question`) }],
+    ['step/start', { turn, step: 1 }],
+    ['assistant/message', { turn, step: 1, message: { id: `${label}-reply`, role: 'assistant', content: content(`${label} answer`) } }],
+    ['turn/end', { turn, reason: { kind: 'completed' } }],
+  ].map(([type, data], i) => ({ event: { type, data, seq: firstSeq + i, time: time + i * 100 } }))
+}
+
+async function classicSnapshot(view, id, records = [], { hasMore = false } = {}) {
+  const stream = sse.get(id)
+  assert.ok(stream, `${id} follows the session journal`)
+  stream.push('frame', {
+    type: 'snapshot', header: { id, cwd: '/tmp/project-alpha' }, records,
+    cursor: records.at(-1)?.event.seq ?? 0, hasMore, activeAttempt: null,
+  })
+  await tick()
+  return view.render()
+}
+
+function settleClassicChat(view) {
+  // The stand-in does not rerender subscribers when ChatTranscript publishes the journal.
+  view.render()
+  return view.render()
+}
+
+function classicTab(tree, label) {
+  const [tab] = all(tree, n => n.props.role === 'tab' && hasText(n, label))
+  assert.ok(tab, `Agent session has the ${label} tab`)
+  return tab
+}
+
+const classicTracePanel = tree => all(tree, n => n.props.className === 'dsb-classic-trace')[0]
+const trajectoryRows = tree => all(classicTracePanel(tree), n => n.props['data-trajectory-role'] !== undefined)
+const replyRows = tree => trajectoryRows(tree).filter(n => n.props['data-trajectory-role'] === 'assistant')
+const modelRows = tree => trajectoryRows(tree).filter(n => n.props['data-trajectory-role'] === 'model')
+
+function hasText(node, text) {
+  if (typeof node === 'string') return node.includes(text)
+  if (Array.isArray(node)) return node.some(child => hasText(child, text))
+  return Boolean(node?.props && hasText(node.props.children, text))
+}
+
+function modelInput(row) {
+  return all(row, n => n.type === 'details' && n.props['data-trajectory-model-input'] !== undefined)[0]
+}
+
+function openModelRow(row) {
+  const [button] = all(row, n => n.type === 'button' && n.props['aria-expanded'] === false)
+  assert.ok(button, 'the model row can be expanded')
+  button.props.onClick()
+}
+
+function toggleDetails(details, open) {
+  const element = { open }
+  details.props.onToggle({ target: element, currentTarget: element })
+}
+
+test('DSH Agent keeps its blank hero, composer, stats and chat scroll when opening live Trajectory', async () => {
+  const { view, openedFiles, openedTerminals } = mountClassicChat()
   const calls = []
-  const setTimeout = sandbox.setTimeout
-  const clearTimeout = sandbox.clearTimeout
-  const cursorTimers = new Set()
-  sandbox.setTimeout = (callback, delay) => {
-    if (delay === 500) { queueMicrotask(callback); return 0 }
-    if (delay !== 300) return setTimeout(callback, delay)
-    cursorTimers.add(callback)
-    return callback
-  }
-  sandbox.clearTimeout = timer => { cursorTimers.delete(timer); clearTimeout(timer) }
-  let holdTrace = () => false
-  let finishTraceReload
-  let traceSignal
-  let newestTurn = 2
-  sandbox.__testCall = async (endpoint, payload, signal) => {
+  sandbox.__testCall = async (endpoint, payload) => {
     calls.push([endpoint, plain(payload)])
-    if (endpoint === 'session-subagents') return { sessionId: 'agent-s1', descendants: [
-      { id: 'child', parentId: 'agent-s1', depth: 1, title: 'Inspect', mode: 'continuable', status: 'running', transcriptAvailable: true },
-      { id: 'nested', parentId: 'child', depth: 2, title: 'Check', mode: 'one-shot', status: 'inactive', transcriptAvailable: true },
-      { id: 'external', parentId: 'agent-s1', depth: 1, external: true, transcriptAvailable: false },
-    ] }
-    if (endpoint === 'session-trace') {
-      const last = payload.beforeSeq ? 1 : newestTurn
-      const first = Math.max(1, last - 199)
-      const steps = Array.from({ length: last - first + 1 }, (_, i) => ({ turn: first + i, step: 1 }))
-      const selected = { turn: payload.turn ?? last, step: 1 }
-      const result = { sessionId: 'agent-s1', steps, nextBeforeSeq: payload.beforeSeq ? null : 16, selected,
-        prompt: { header: { model: `turn-${selected.turn}` }, omitted: { messages: 1 }, messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'Recorded prompt text' }] }] } }
-      if (holdTrace(payload)) return new Promise(resolve => {
-        traceSignal = signal
-        finishTraceReload = () => resolve(result)
-      })
-      return result
-    }
+    if (endpoint === 'session-page') return { records: classicTurn(1, 1, 'Earlier'), hasMore: false }
     return defaultCall()
   }
   try {
-    let tree = view.render()
+    view.render()
     await tick()
-    sse.get('agent-s1')?.push('frame', {
-      type: 'snapshot',
-      header: { id: 'agent-s1', cwd: '/tmp/project-alpha' },
-      records: [],
-      nextSeq: 1,
-      hasMore: false,
-      activeAttempt: null,
-    })
-    await tick()
-    await tick()
-    tree = view.render()
+    let tree = await classicSnapshot(view, 'agent-s1')
 
     // Blank MoMo agent session renders the branded hero and workspace pill.
     const hero = all(tree, n => n.props?.['data-agent-hero'] !== undefined)
@@ -1369,7 +1403,7 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     assert.equal(openedTerminals.length, 1)
 
     assert.equal(new URL(sse.get('agent-s1').url, 'http://localhost').searchParams.get('stats'), '1')
-    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false, 'trace is loaded on demand')
+    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false, 'the conversation does not request model input')
     sse.get('agent-s1').push('classic-stats', { kind: 'snapshot', sessionId: 'agent-s1', asOfSeq: 4,
       values: { tokenUsage: { outputTokens: 12 }, contextPressure: { percent: 32 } } })
     sse.get('agent-s1').push('classic-stats', { kind: 'delta', sessionId: 'agent-s1', asOfSeq: 5,
@@ -1381,9 +1415,9 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     assert.ok(all(stats, n => n.type === 'dd').some(n => n.props.children[0] === '32%'))
     assert.doesNotMatch(JSON.stringify(stats), /cost|currency/i)
 
-    const conversation = () => all(tree, n => n.props?.className === 'dsb-classic-conversation')[0]
-    const transcript = () => all(conversation(), n => n.props?.className === 'dsb-scroll')[0]
-    const selectTab = label => all(tree, n => n.props.role === 'tab' && n.props.children[0] === label)[0].props.onClick()
+    const conversation = () => all(tree, n => n.props.className === 'dsb-classic-conversation')[0]
+    const transcript = () => all(conversation(), n => n.props.className === 'dsb-scroll')[0]
+    const selectTab = label => classicTab(tree, label).props.onClick()
     let savedTop = 1500
     const scroller = {
       get scrollTop() { return conversation().props.hidden ? 0 : savedTop },
@@ -1408,165 +1442,157 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     transcript().props.onScroll()
     tree = view.render()
     assert.equal(transcript().props['data-bt-following-tail'], 'false')
-    selectTab('Prompt trace')
+    const stream = sse.get('agent-s1')
+    tree = await classicSnapshot(view, 'agent-s1', classicTurn(2, 6, 'First'), { hasMore: true })
+    selectTab('Trajectory')
     tree = view.render()
+    const trajectoryTab = classicTab(tree, 'Trajectory')
+    const panel = classicTracePanel(tree)
+    assert.equal(trajectoryTab.props['aria-selected'], true)
+    assert.equal(trajectoryTab.props['aria-controls'], panel.props.id)
+    assert.equal(panel.props['aria-labelledby'], trajectoryTab.props.id)
+    assert.equal(panel.props.hidden, false)
     assert.equal(conversation().props.inert, true)
+    assert.ok(textarea(tree), 'the composer stays mounted while Trajectory is open')
+    assert.equal(textarea(conversation()), undefined, 'the active composer is outside the inert conversation')
+    assert.ok(trajectoryRows(tree).some(row => row.props['data-trajectory-role'] === 'user'))
+    assert.ok(replyRows(tree).some(row => hasText(row, 'First answer')))
+    assert.equal(sse.get('agent-s1'), stream, 'opening Trajectory keeps the conversation follow')
+    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false)
+
+    for (const { event } of classicTurn(3, 11, 'Second')) stream.push('frame', { type: 'event', event })
+    await tick()
+    tree = settleClassicChat(view)
+    assert.ok(replyRows(tree).some(row => hasText(row, 'Second answer')))
+    assert.equal(sse.get('agent-s1'), stream)
+    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false, 'live events do not request model input')
+
     simulateResize()
     selectTab('Conversation')
     tree = view.render()
     simulateResize()
     tree = view.render()
+    assert.equal(classicTab(tree, 'Conversation').props['aria-selected'], true)
+    assert.equal(classicTracePanel(tree).props.hidden, true)
     assert.equal(conversation().props.inert, false)
     assert.equal(transcript().props.ref, scrollerRef)
     assert.equal(scroller.scrollTop, 100)
     assert.equal(transcript().props['data-bt-following-tail'], 'false')
 
-    selectTab('Prompt trace')
-    view.render()
-    await tick()
+    selectTab('Trajectory')
     tree = view.render()
-    assert.ok(all(tree, n => n.type === 'pre' && n.props.children[0] === 'Recorded prompt text').length)
-    assert.ok(all(tree, n => n.type === 'p' && /omitted/.test(n.props.children[0])).length)
-
-    const tracePanel = () => all(tree, n => n.props?.className === 'dsb-classic-trace')[0]
-    const stepSelector = () => all(tracePanel(), n => n.type === 'select')[0]
-    const loadingTrace = () => all(tracePanel(), n => n.props.role === 'status' && n.props.children[0] === 'Loading…').length
-    const hasModel = model => all(tracePanel(), n => n.type === 'pre' && n.props.children[0] === JSON.stringify({ model }, null, 2)).length
-    const chooseStep = value => stepSelector().props.onChange({ target: { value } })
-    const updateTranscript = async cursor => {
-      sse.get('agent-s1').push('frame', {
-        type: 'snapshot', header: { id: 'agent-s1', cwd: '/tmp/project-alpha' },
-        records: [], cursor, hasMore: false, activeAttempt: null,
-      })
-      await tick()
-      await tick()
-      view.render()
-      view.render()
-      for (const callback of cursorTimers) callback()
-      cursorTimers.clear()
-      view.render()
-      tree = view.render()
+    const pagingPanel = classicTracePanel(tree)
+    const [ledger] = all(pagingPanel, n => n.props.className === 'dsb-trajectory-ledger')
+    ledger.props.ref.current = {
+      getBoundingClientRect: () => ({ top: 0 }), querySelectorAll: () => [], scrollHeight: 1000, scrollTop: 60,
     }
-    stepSelector().props.onChange({ target: { value: '2:1' } })
-    view.render()
+    const [earlier] = all(pagingPanel, n => n.type === 'button' && hasText(n, 'Load earlier events'))
+    assert.ok(earlier, 'the visible timeline can request older journal entries')
+    await earlier.props.onClick()
     await tick()
-    tree = view.render()
-    holdTrace = payload => payload.turn === 2
-    await updateTranscript(2)
-    assert.equal(typeof finishTraceReload, 'function', 'a transcript update reloads the selected step')
-    assert.ok(all(tracePanel(), n => n.props.role === 'status' && n.props.children[0] === 'Loading…').length)
-    assert.ok(all(tracePanel(), n => n.type === 'summary' && n.props.children[0] === 'Request configuration').length,
-      'the recorded configuration stays mounted while refreshing the selected step')
-    assert.equal(hasModel('turn-2'), 1)
-    const finishOldTurn = finishTraceReload
-    const oldTurnSignal = traceSignal
+    tree = settleClassicChat(view)
+    assert.deepEqual(calls.filter(([endpoint]) => endpoint === 'session-page'), [
+      ['session-page', { sessionId: 'agent-s1', beforeSeq: 6, maxMessages: 40 }],
+    ])
+    assert.ok(replyRows(tree).some(row => hasText(row, 'Earlier answer')))
+    assert.equal(sse.get('agent-s1'), stream, 'earlier history uses the same session follow')
     selectTab('Conversation')
     tree = view.render()
-    assert.equal(oldTurnSignal.aborted, true)
-    holdTrace = payload => payload.turn === 1 || payload.beforeSeq === 16
-    selectTab('Prompt trace')
+    assert.equal(scroller.scrollTop, 100, 'paging the timeline does not move the conversation scroll position')
+  } finally {
+    view.unmount()
+    delete sandbox.ResizeObserver
+    sandbox.__testCall = defaultCall
+  }
+})
+
+test('DSH Agent Trajectory requests model input per opened row and keeps the selected subagent journal', async () => {
+  const { view } = mountClassicChat({ unmountMissing: true })
+  const pending = []
+  sandbox.__testCall = async (endpoint, payload, signal) => {
+    if (endpoint === 'session-subagents') return { sessionId: 'agent-s1', descendants: [
+      { id: 'child', parentId: 'agent-s1', depth: 1, title: 'Inspect', mode: 'continuable', status: 'running', transcriptAvailable: true },
+      { id: 'nested', parentId: 'child', depth: 2, title: 'Check', mode: 'one-shot', status: 'inactive', transcriptAvailable: true },
+      { id: 'external', parentId: 'agent-s1', depth: 1, external: true, transcriptAvailable: false },
+    ] }
+    if (endpoint === 'session-trace') return new Promise(resolve => { pending.push({ payload: plain(payload), signal, resolve }) })
+    return defaultCall()
+  }
+  try {
     view.render()
     await tick()
+    const rootRecords = [...classicTurn(1, 1, 'Root first'), ...classicTurn(2, 6, 'Root second')]
+    let tree = await classicSnapshot(view, 'agent-s1', rootRecords)
+    classicTab(tree, 'Trajectory').props.onClick()
     tree = view.render()
-    stepSelector().props.onChange({ target: { value: '1:1' } })
-    tree = view.render()
-    assert.equal(stepSelector().props.value, '1:1')
-    assert.equal(loadingTrace(), 1)
-    assert.equal(hasModel('turn-2'), 0)
-    assert.equal(hasModel('turn-1'), 0)
-    finishTraceReload()
-    await tick()
-    tree = view.render()
-    assert.equal(hasModel('turn-1'), 1)
-    finishOldTurn()
-    await tick()
-    tree = view.render()
-    assert.equal(hasModel('turn-2'), 0, 'an aborted response cannot overwrite the selected step')
-    assert.equal(hasModel('turn-1'), 1)
+    assert.equal(pending.length, 0)
 
-    newestTurn = 200
-    holdTrace = () => false
-    await updateTranscript(200)
-    await tick()
-    tree = view.render()
-    assert.equal(all(stepSelector(), n => n.type === 'option').length, 201)
-    newestTurn = 201
-    holdTrace = () => true
-    const disconnected = sse.get('agent-s1')
-    disconnected.close()
-    await tick()
-    assert.notEqual(sse.get('agent-s1'), disconnected)
-    await updateTranscript(201)
-    assert.equal(loadingTrace(), 1)
-    assert.equal(hasModel('turn-1'), 1, 'the same explicit selection remains visible during a reload')
-    finishTraceReload()
-    await tick()
-    tree = view.render()
-    const option = value => all(stepSelector(), n => n.type === 'option' && n.props.value === value)
-    assert.equal(stepSelector().props.value, '1:1')
-    assert.equal(option('1:1').length, 1)
-    assert.equal(option('1:1')[0].props.children[0], 'Turn 1 · Step 1')
-    assert.equal(option('201:1').length, 1)
-    assert.equal(option('')[0].props.children[0], 'Latest step')
-    assert.equal(hasModel('turn-1'), 1)
-    chooseStep('')
-    tree = view.render()
-    assert.equal(loadingTrace(), 1)
-    assert.equal(hasModel('turn-1'), 0)
-    assert.deepEqual(calls.at(-1), ['session-trace', { sessionId: 'agent-s1' }])
-    finishTraceReload()
-    await tick()
-    tree = view.render()
-    assert.equal(hasModel('turn-201'), 1)
+    const subagents = () => all(tree, n => n.props.className === 'dsb-classic-session-bar').flatMap(bar => all(bar, n => n.type === 'select'))[0]
+    const findModel = seq => modelRows(tree).find(row => row.props['data-trajectory-seq'] === seq)
+    const showInput = async seq => {
+      let row = findModel(seq)
+      assert.ok(row, `Trajectory shows model request #${seq}`)
+      openModelRow(row)
+      tree = view.render()
+      row = findModel(seq)
+      const input = modelInput(row)
+      assert.ok(input, 'the model row exposes its recorded input disclosure')
+      assert.ok(hasText(input, 'Recorded model input'))
+      const before = pending.length
+      toggleDetails(input, true)
+      tree = view.render()
+      await tick()
+      assert.equal(pending.length, before + 1)
+      return pending.at(-1)
+    }
 
-    all(tree, n => n.type === 'button' && n.props.children[0] === 'Older steps')[0].props.onClick()
+    const late = await showInput(8)
+    assert.equal(pending.length, 1, 'expanding the row alone did not request model input')
+    assert.deepEqual(late.payload, { sessionId: 'agent-s1', turn: 2, step: 1 })
+    assert.equal(late.signal.aborted, false)
+    const [external] = all(subagents(), n => n.type === 'option' && n.props.value === 'external')
+    assert.equal(external.props.disabled, true)
+    subagents().props.onChange({ target: { value: 'nested' } })
     tree = view.render()
-    assert.equal(loadingTrace(), 1)
-    assert.equal(hasModel('turn-201'), 0, 'changing pages also hides the previous prompt')
-    finishTraceReload()
-    await tick()
-    assert.deepEqual(calls.at(-1), ['session-trace', { sessionId: 'agent-s1', beforeSeq: 16 }])
-    tree = view.render()
-    assert.equal(stepSelector().props.value, '1:1', 'the historical page identifies its step, not global latest')
-    assert.equal(hasModel('turn-1'), 1)
-    const traceRequestCount = () => calls.filter(([endpoint]) => endpoint === 'session-trace').length
-    const olderCount = traceRequestCount()
-    newestTurn = 202
-    await updateTranscript(202)
-    assert.equal(traceRequestCount(), olderCount, 'a newer snapshot does not refresh a fixed historical page')
-    assert.equal(hasModel('turn-1'), 1)
-    chooseStep('')
-    tree = view.render()
-    assert.equal(loadingTrace(), 1)
-    assert.equal(hasModel('turn-1'), 0)
-    assert.deepEqual(calls.at(-1), ['session-trace', { sessionId: 'agent-s1' }])
-    const rootSignal = traceSignal
-    const finishRoot = finishTraceReload
-    assert.equal(all(tree, n => n.type === 'option' && n.props.value === 'external')[0].props.disabled, true)
-    const bar = all(tree, n => n.props.className === 'dsb-classic-session-bar')[0]
-    all(bar, n => n.type === 'select')[0].props.onChange({ target: { value: 'nested' } })
-    tree = view.render()
-    assert.equal(tracePanel().props.hidden, true)
-    assert.equal(rootSignal.aborted, true, 'opening a child cancels the visible root trace read')
+    assert.equal(classicTab(tree, 'Trajectory').props['aria-selected'], true)
+    assert.equal(classicTracePanel(tree).props.hidden, false)
+    assert.equal(subagents().props.value, 'nested')
     const follow = new URL(sse.get('nested').url, 'http://localhost').searchParams
     assert.equal(follow.get('parent'), 'child')
     assert.equal(follow.get('mode'), 'one-shot')
     assert.equal(follow.has('stats'), false)
     assert.equal(all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats').length, 0)
-    finishRoot()
-    await tick()
-    selectTab('Prompt trace')
+    assert.equal(late.signal.aborted, true, 'switching journals cancels the former row’s model input request')
+
+    const response = (turn, text) => ({ sessionId: 'agent-s1', selected: { turn, step: 1 },
+      prompt: { messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text }] }] } })
+    late.resolve(response(2, 'Stale parent model input'))
+    tree = await classicSnapshot(view, 'nested', classicTurn(1, 1, 'Nested'))
+    tree = settleClassicChat(view)
+    assert.ok(replyRows(tree).some(row => hasText(row, 'Nested answer')))
+    assert.equal(findModel(8), undefined)
+    assert.equal(hasText(classicTracePanel(tree), 'Stale parent model input'), false)
+    const childRow = findModel(3)
+    assert.ok(childRow, 'the nested journal still includes model steps')
+    openModelRow(childRow)
     tree = view.render()
-    assert.deepEqual(calls.at(-1), ['session-trace', { sessionId: 'agent-s1' }])
-    finishTraceReload()
+    assert.equal(modelInput(findModel(3)), undefined, 'subagents cannot request the parent-only model input endpoint')
+    assert.equal(pending.length, 1)
+
+    subagents().props.onChange({ target: { value: '' } })
+    tree = view.render()
+    tree = await classicSnapshot(view, 'agent-s1', rootRecords)
+    assert.equal(classicTab(tree, 'Trajectory').props['aria-selected'], true)
+    tree = settleClassicChat(view)
+    const current = await showInput(3)
+    assert.deepEqual(current.payload, { sessionId: 'agent-s1', turn: 1, step: 1 })
+    current.resolve(response(1, 'Current recorded input'))
     await tick()
     tree = view.render()
-    assert.equal(hasModel('turn-202'), 1)
+    assert.ok(hasText(modelInput(findModel(3)), 'Current recorded input'))
+    assert.equal(hasText(classicTracePanel(tree), 'Stale parent model input'), false)
   } finally {
     view.unmount()
-    delete sandbox.ResizeObserver
-    sandbox.setTimeout = setTimeout
-    sandbox.clearTimeout = clearTimeout
     sandbox.__testCall = defaultCall
   }
 })

@@ -133,11 +133,7 @@
       "role:'dialog'": 1
     }
   },
-  "selects": {
-    "app/ui/src/classic-session-ui.js": {
-      "h('select')": 2
-    }
-  },
+  "selects": {},
   "sliders": {},
   "switches": {},
   "topBanners": {}

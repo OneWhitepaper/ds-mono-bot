@@ -4815,6 +4815,66 @@ var init_agent_work = __esm({
   }
 });
 
+// src/client/locales/trajectory-copy.js
+var locales2, rows2, TRAJECTORY_COPY;
+var init_trajectory_copy = __esm({
+  "src/client/locales/trajectory-copy.js"() {
+    locales2 = ["zh", "zh-TW", "ja", "ko", "es", "fr", "de"];
+    rows2 = [
+      ["User", "用户", "使用者", "ユーザー", "사용자", "Usuario", "Utilisateur", "Benutzer"],
+      ["Assistant", "助手", "助手", "アシスタント", "어시스턴트", "Asistente", "Assistant", "Assistent"],
+      ["Tool", "工具", "工具", "ツール", "도구", "Herramienta", "Outil", "Werkzeug"],
+      ["Turns", "轮次", "輪次", "ターン", "턴", "Turnos", "Tours", "Runden"],
+      ["Call groups", "调用", "呼叫", "呼び出しグループ", "호출 그룹", "Grupos de llamadas", "Groupes d’appels", "Aufrufgruppen"],
+      ["Subcalls", "子调用", "子呼叫", "サブ呼び出し", "하위 호출", "Subllamadas", "Sous-appels", "Unteraufrufe"],
+      ["Show duration", "时长", "時長", "所要時間を表示", "소요 시간 표시", "Mostrar duración", "Afficher la durée", "Dauer anzeigen"],
+      ["Search trajectory", "搜索轨迹", "搜尋軌跡", "実行履歴を検索", "실행 기록 검색", "Buscar en la trayectoria", "Rechercher dans la trace", "Ausführungsverlauf durchsuchen"],
+      ["Trajectory controls", "轨迹控制", "軌跡控制", "実行履歴の操作", "실행 기록 조작", "Controles de la trayectoria", "Commandes de la trace", "Steuerung des Ausführungsverlaufs"],
+      ["Trajectory overview", "轨迹时间轴", "軌跡時間軸", "実行履歴のタイムライン", "실행 기록 타임라인", "Cronología de la trayectoria", "Chronologie de la trace", "Zeitleiste des Ausführungsverlaufs"],
+      ["Clear range", "清除范围", "清除範圍", "範囲の選択を解除", "범위 선택 해제", "Borrar el intervalo", "Effacer la plage", "Zeitauswahl aufheben"],
+      ["Turn {turn}", "第 {turn} 轮", "第 {turn} 輪", "ターン {turn}", "턴 {turn}", "Turno {turn}", "Tour {turn}", "Runde {turn}"],
+      ["Step {step}", "第 {step} 步", "第 {step} 步", "ステップ {step}", "단계 {step}", "Paso {step}", "Étape {step}", "Schritt {step}"],
+      ["Between turns", "轮次之外", "輪次之外", "ターン間", "턴 사이", "Entre turnos", "Entre les tours", "Zwischen den Runden"],
+      ["{count} call", "{count} 次调用", "{count} 次呼叫", "呼び出し {count} 件", "호출 {count}개", "{count} llamada", "{count} appel", "{count} Aufruf"],
+      ["{count} calls", "{count} 次调用", "{count} 次呼叫", "呼び出し {count} 件", "호출 {count}개", "{count} llamadas", "{count} appels", "{count} Aufrufe"],
+      ["{count} subcall", "{count} 次子调用", "{count} 次子呼叫", "サブ呼び出し {count} 件", "하위 호출 {count}개", "{count} subllamada", "{count} sous-appel", "{count} Unteraufruf"],
+      ["{count} subcalls", "{count} 次子调用", "{count} 次子呼叫", "サブ呼び出し {count} 件", "하위 호출 {count}개", "{count} subllamadas", "{count} sous-appels", "{count} Unteraufrufe"],
+      ["{count} event", "{count} 条记录", "{count} 筆記錄", "イベント {count} 件", "이벤트 {count}개", "{count} evento", "{count} événement", "{count} Ereignis"],
+      ["{count} events", "{count} 条记录", "{count} 筆記錄", "イベント {count} 件", "이벤트 {count}개", "{count} eventos", "{count} événements", "{count} Ereignisse"],
+      ["{value} ms", "{value} 毫秒", "{value} 毫秒", "{value} ミリ秒", "{value}밀리초", "{value} ms", "{value} ms", "{value} ms"],
+      ["{value} s", "{value} 秒", "{value} 秒", "{value} 秒", "{value}초", "{value} s", "{value} s", "{value} s"],
+      ["Latest", "回到最新", "回到最新", "最新の記録へ", "최신 기록으로", "Ir a lo más reciente", "Aller au plus récent", "Zum neuesten Eintrag"],
+      ["Load earlier events", "加载更早的记录", "載入較早的記錄", "以前のイベントを読み込む", "이전 이벤트 불러오기", "Cargar eventos anteriores", "Charger les événements précédents", "Frühere Ereignisse laden"],
+      ["Couldn’t load earlier events.", "无法加载更早的轨迹记录。", "無法載入較早的軌跡記錄。", "以前のイベントを読み込めませんでした。", "이전 이벤트를 불러올 수 없습니다.", "No se pudieron cargar los eventos anteriores.", "Impossible de charger les événements précédents.", "Frühere Ereignisse konnten nicht geladen werden."],
+      ["No trajectory events yet.", "还没有轨迹记录。", "尚無軌跡記錄。", "実行履歴にまだイベントはありません。", "아직 실행 기록에 이벤트가 없습니다.", "Aún no hay eventos en la trayectoria.", "La trace ne contient encore aucun événement.", "Im Ausführungsverlauf gibt es noch keine Ereignisse."],
+      ["Recorded model input", "查看模型输入", "查看模型輸入", "記録されたモデル入力", "기록된 모델 입력", "Entrada registrada del modelo", "Entrée enregistrée du modèle", "Aufgezeichnete Modelleingabe"],
+      ["Initial system prompt", "初始系统提示词", "初始系統提示詞", "初期システムプロンプト", "초기 시스템 프롬프트", "Instrucción inicial del sistema", "Prompt système initial", "Anfänglicher Systemprompt"],
+      ["System prompt update", "系统提示词更新", "系統提示詞更新", "システムプロンプトの更新", "시스템 프롬프트 업데이트", "Actualización de la instrucción del sistema", "Mise à jour du prompt système", "Systemprompt aktualisiert"],
+      ["Tools updated", "工具已更新", "工具已更新", "ツールを更新しました", "도구 업데이트됨", "Herramientas actualizadas", "Outils mis à jour", "Werkzeuge aktualisiert"],
+      ["Model request", "模型请求", "模型請求", "モデルへのリクエスト", "모델 요청", "Solicitud al modelo", "Requête au modèle", "Modellanfrage"],
+      ["Request header", "请求配置", "請求設定", "リクエストヘッダー", "요청 헤더", "Cabecera de la solicitud", "En-tête de la requête", "Anfragekopf"],
+      ["Context replacement", "上下文更新", "上下文更新", "コンテキストの置き換え", "컨텍스트 교체", "Sustitución del contexto", "Remplacement du contexte", "Kontext ersetzt"],
+      ["Context message", "上下文消息", "上下文訊息", "コンテキストメッセージ", "컨텍스트 메시지", "Mensaje de contexto", "Message de contexte", "Kontextnachricht"],
+      ["Context summary", "上下文摘要", "上下文摘要", "コンテキストの要約", "컨텍스트 요약", "Resumen del contexto", "Résumé du contexte", "Kontextzusammenfassung"],
+      ["Developer update", "开发者更新", "開發者更新", "開発者による更新", "개발자 업데이트", "Actualización del desarrollador", "Mise à jour du développeur", "Entwickleraktualisierung"],
+      ["User message", "用户消息", "使用者訊息", "ユーザーメッセージ", "사용자 메시지", "Mensaje del usuario", "Message de l’utilisateur", "Benutzernachricht"],
+      ["Assistant output", "助手回复", "助手回覆", "アシスタントの応答", "어시스턴트 응답", "Respuesta del asistente", "Réponse de l’assistant", "Antwort des Assistenten"],
+      ["Model attempt", "模型尝试", "模型嘗試", "モデル実行の試行", "모델 실행 시도", "Intento del modelo", "Tentative du modèle", "Modellversuch"],
+      ["Model retry scheduled", "等待模型重试", "等待模型重試", "モデルの再試行を予定", "모델 재시도 예정", "Reintento del modelo programado", "Nouvelle tentative du modèle planifiée", "Neuer Modellversuch geplant"],
+      ["Model retry started", "模型重试开始", "模型重試開始", "モデルの再試行を開始", "모델 재시도 시작", "Reintento del modelo iniciado", "Nouvelle tentative du modèle lancée", "Neuer Modellversuch gestartet"],
+      ["Tool result", "工具结果", "工具結果", "ツールの結果", "도구 결과", "Resultado de la herramienta", "Résultat de l’outil", "Werkzeugergebnis"],
+      ["Tool subcall", "工具子调用", "工具子呼叫", "ツールのサブ呼び出し", "도구 하위 호출", "Subllamada de herramienta", "Sous-appel d’outil", "Werkzeugunteraufruf"],
+      ["Turn stopped", "本轮已停止", "本輪已停止", "ターンを停止しました", "턴 중지됨", "Turno detenido", "Tour interrompu", "Runde gestoppt"],
+      ["Turn failed", "本轮失败", "本輪失敗", "ターンに失敗しました", "턴 실패", "El turno ha fallado", "Échec du tour", "Runde fehlgeschlagen"],
+      ["More details", "更多详情", "更多詳細資料", "詳細を表示", "자세히 보기", "Más detalles", "Plus de détails", "Weitere Details"]
+    ];
+    TRAJECTORY_COPY = Object.fromEntries(locales2.map((locale, index) => [
+      locale,
+      Object.fromEntries(rows2.map(([key, ...words2]) => [key, words2[index]]))
+    ]));
+  }
+});
+
 // src/client/locales/copy.js
 var localeCopy;
 var init_copy = __esm({
@@ -4822,7 +4882,8 @@ var init_copy = __esm({
     init_momo_copy();
     init_account_copy();
     init_agent_work();
-    localeCopy = (lang) => ({ ...MOMO_COPY[lang], ...AGENT_WORK_COPY[lang], ...ACCOUNT_COPY[lang] });
+    init_trajectory_copy();
+    localeCopy = (lang) => ({ ...MOMO_COPY[lang], ...AGENT_WORK_COPY[lang], ...ACCOUNT_COPY[lang], ...TRAJECTORY_COPY[lang] });
   }
 });
 
@@ -33109,10 +33170,10 @@ function indexRoster(value, prev = null) {
 }
 function conversationsOf(bot) {
   if (!bot) return [];
-  const rows4 = bot.conversations ?? [];
-  return rows4.some((row) => row.isMain || row.id === bot.id) ? rows4 : [
+  const rows5 = bot.conversations ?? [];
+  return rows5.some((row) => row.isMain || row.id === bot.id) ? rows5 : [
     { id: bot.id, botId: bot.id, title: bot.conversationTitle || "Main conversation", sessionId: bot.sessionId ?? bot.id, parts: bot.parts ?? [], workDir: bot.workDir, isMain: true },
-    ...rows4
+    ...rows5
   ];
 }
 function conversationFor(roster, id) {
@@ -37374,7 +37435,7 @@ function polygonDistance(loops, x, y) {
 function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
   const R = 1.6;
   let grid = null;
-  function* rows4() {
+  function* rows5() {
     if (grid !== null) return;
     const shapes = paths.map(flatten);
     const baking = new Float64Array((G + 1) * (G + 1));
@@ -37392,7 +37453,7 @@ function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
     grid = baking;
   }
   const bake = () => {
-    const steps = rows4();
+    const steps = rows5();
     while (!steps.next().done) ;
   };
   const profile = (x, y) => {
@@ -37405,7 +37466,7 @@ function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
     const inner = (at2(i, j) * (1 - tj) + at2(i, j + 1) * tj) * (1 - ti) + (at2(i + 1, j) * (1 - tj) + at2(i + 1, j + 1) * tj) * ti;
     return inner + Math.max(0, Math.abs(x) - R, Math.abs(y) - R);
   };
-  profile.rows = rows4;
+  profile.rows = rows5;
   return profile;
 }
 var box512 = (cx, cy, per = 190) => ({ map: (x, y) => [cx + x * per, cy - y * per], unit: per });
@@ -40599,17 +40660,17 @@ ${fence}`;
     return keep(lines.join("\n"));
   };
   const cellText3 = (cell, ctx) => block(children(cell, ctx)).replace(/\n+/g, " <br> ").replace(/\|/g, "\\|");
-  const layoutTable = (table, rows4) => {
+  const layoutTable = (table, rows5) => {
     const role = table.getAttribute("role");
     if (role === "presentation" || role === "none") return true;
     if (table.querySelector("table")) return true;
-    return !rows4.some((row) => row.cells.length > 1);
+    return !rows5.some((row) => row.cells.length > 1);
   };
   const tableMarkdown = (table, ctx) => {
-    const rows4 = [...table.rows].filter((row) => styleOf(row).display !== "none");
+    const rows5 = [...table.rows].filter((row) => styleOf(row).display !== "none");
     const caption = table.caption ? oneLine(children(table.caption, ctx)) : "";
-    if (layoutTable(table, rows4)) {
-      return rows4.map((row) => [...row.cells].map((cell) => `
+    if (layoutTable(table, rows5)) {
+      return rows5.map((row) => [...row.cells].map((cell) => `
 
 ${children(cell, ctx)}
 
@@ -40618,7 +40679,7 @@ ${children(cell, ctx)}
     const grid = [];
     const carry = [];
     let width = 0;
-    for (const row of rows4.slice(0, limits.tableRows + 1)) {
+    for (const row of rows5.slice(0, limits.tableRows + 1)) {
       if (over2()) break;
       const line = [];
       let column = 0;
@@ -40653,7 +40714,7 @@ ${caption}
 ` : "";
     const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
     const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
-    if (rows4.length > limits.tableRows + 1) out.push(`… (table cut: ${rows4.length - limits.tableRows - 1} more rows)`);
+    if (rows5.length > limits.tableRows + 1) out.push(`… (table cut: ${rows5.length - limits.tableRows - 1} more rows)`);
     return `${caption ? `
 
 Table: ${caption}` : ""}${keep(out.join("\n"))}`;
@@ -41687,11 +41748,11 @@ function teamActions({ call: call2, after, partFor, openSession, roster, ui, liv
     return excludeConversationIds.length ? { ...options2, excludeConversationIds } : options2;
   };
   const reusableConversation = (bot, statuses2) => {
-    const rows4 = conversationsOf(bot);
+    const rows5 = conversationsOf(bot);
     const byId = new Map(statuses2.map((row) => [row.id, row]));
     const cached = pendingConversations.get(bot.id);
     if (cached) {
-      const listed = rows4.find((row) => row.id === cached.conversation.id);
+      const listed = rows5.find((row) => row.id === cached.conversation.id);
       const status = byId.get(cached.conversation.id);
       if (cached.listed && !listed || cached.confirmed && !status || listed && listed.sessionId !== cached.conversation.sessionId || !locallyEmpty(listed ?? cached.conversation, bot) || status && (status.sessionId !== cached.conversation.sessionId || status.blank !== true || status.running)) {
         pendingConversations.delete(bot.id);
@@ -41700,7 +41761,7 @@ function teamActions({ call: call2, after, partFor, openSession, roster, ui, liv
         cached.confirmed ||= status !== void 0;
       }
     }
-    const candidates = rows4.filter((row) => {
+    const candidates = rows5.filter((row) => {
       const status = byId.get(row.id);
       return status?.blank === true && status.sessionId === row.sessionId && !status.running && locallyEmpty(row, bot);
     });
@@ -42015,9 +42076,9 @@ function teamActions({ call: call2, after, partFor, openSession, roster, ui, liv
     readConversation: (body2) => call2("conversation-read", body2),
     inboxContext: (row) => readInboxContext(call2, roster.getSnapshot(), row),
     openInboxMessage: (row, message) => openSession?.(partFor(row.roomId ?? row.sessionId ?? row.botId), inboxMessageTarget(row, message)),
-    inboxMarkRead: (rows4) => writeInbox(async () => {
+    inboxMarkRead: (rows5) => writeInbox(async () => {
       const sessions = [];
-      for (const row of rows4) {
+      for (const row of rows5) {
         if (!row.sessionId || sessions.some((item) => item.sessionId === row.sessionId)) continue;
         let turn = row.turn;
         if (!Number.isInteger(turn)) {
@@ -42030,7 +42091,7 @@ function teamActions({ call: call2, after, partFor, openSession, roster, ui, liv
       }
       if (!sessions.length) return;
       await after(call2("inbox-read", { sessions }));
-      for (const row of rows4) {
+      for (const row of rows5) {
         if (row.botId && row.conversation?.manualUnread) await after(call2("bot-conversation-update", { botId: row.botId, conversationId: row.conversation.id, manualUnread: false }));
       }
     }),
@@ -42833,7 +42894,7 @@ function startComputerBridge({
       if (stopped) return;
       const live = computer.getSnapshot();
       const look = (id) => lookOf(roster.getSnapshot().byId[id]);
-      const rows4 = (live.leases ?? []).map((entry) => ({
+      const rows5 = (live.leases ?? []).map((entry) => ({
         botId: entry.botId,
         name: nameOf2(entry.botId),
         app: entry.kind === "foreground" ? t("In the foreground") : entry.appName,
@@ -42843,7 +42904,7 @@ function startComputerBridge({
       }));
       for (const [botId, entry] of Object.entries(live.bots ?? {})) {
         if (entry.waitingFor === "user-idle") {
-          rows4.push({
+          rows5.push({
             botId,
             waiting: true,
             name: nameOf2(botId),
@@ -42855,7 +42916,7 @@ function startComputerBridge({
         }
       }
       appComputer.computer({
-        rows: rows4,
+        rows: rows5,
         labels: { stop: t("Stop"), stopAll: t("Stop all"), letGo: t("Let it continue") }
       });
     };
@@ -44307,17 +44368,17 @@ var rowMatchesMessageId = (row, messageId) => row.getAttribute("data-bt-message-
 function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic, role, group, messageId }, allowFallback = true) {
   const selector = messageId ? "[data-bt-message-id]" : synthetic ? "[data-bt-message-session]" : `[data-bt-message-turn="${turn}"]`;
   const allowedSessions = Array.isArray(sessionIds) && sessionIds.length > 0 ? /* @__PURE__ */ new Set([sessionId, ...sessionIds]) : null;
-  const rows4 = [...root?.querySelectorAll(selector) ?? []].filter((row) => {
+  const rows5 = [...root?.querySelectorAll(selector) ?? []].filter((row) => {
     const rowSession = row.getAttribute("data-bt-message-session");
     return allowedSessions ? allowedSessions.has(rowSession) : rowSession === sessionId;
   });
-  const preferred = role === void 0 ? rows4 : rows4.filter((row) => row.getAttribute("data-bt-message-role") === role);
+  const preferred = role === void 0 ? rows5 : rows5.filter((row) => row.getAttribute("data-bt-message-role") === role);
   if (messageId) return preferred.find((row) => rowMatchesMessageId(row, messageId));
   if (group) return synthetic ? void 0 : preferred[0];
   const match = normalized(snippet).replace(/^…/, "");
   const matches3 = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
   if (synthetic) return matches3.length === 1 ? matches3[0] : void 0;
-  return matches3[0] ?? (allowFallback ? preferred[0] ?? rows4[0] : void 0);
+  return matches3[0] ?? (allowFallback ? preferred[0] ?? rows5[0] : void 0);
 }
 var highlights = /* @__PURE__ */ new WeakMap();
 function highlightMessage(row, onClear) {
@@ -50191,8 +50252,8 @@ function chartData(node, lookup) {
 var csvCell = (value) => /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 function chartCsv({ categories, series, unit }, t2 = (key) => key) {
   const head = ["", ...series.map((item, index) => item.name || (series.length === 1 ? unit || t2("Value") : `${t2("Series")} ${index + 1}`))];
-  const rows4 = categories.map((label, at2) => [label, ...series.map((item) => String(item.values[at2]))]);
-  return [head, ...rows4].map((row) => row.map((cell) => csvCell(String(cell))).join(",")).join("\n");
+  const rows5 = categories.map((label, at2) => [label, ...series.map((item) => String(item.values[at2]))]);
+  return [head, ...rows5].map((row) => row.map((cell) => csvCell(String(cell))).join(",")).join("\n");
 }
 function valueAxis(values2, zero) {
   const finite = values2.length > 0 ? values2 : [0];
@@ -50260,7 +50321,7 @@ function columns({ categories, series, unit, kind }, width, active, shown) {
   const hits = categories.map((_, at2) => ({ x: plot.x + band * at2, y: plot.y, w: band, h: plot.h }));
   return { parts, height, points, hits };
 }
-function rows2({ categories, series, unit }, width, active, shown) {
+function rows3({ categories, series, unit }, width, active, shown) {
   const visible = series.filter((_, index) => shown[index]);
   const ticks = valueAxis(visible.flatMap((item) => item.values), true);
   const lo = ticks[0];
@@ -50428,7 +50489,7 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
   const label = typeof node.caption === "string" && node.caption !== "" ? node.caption : ui.t("Chart");
   const isDonut = kind === "donut";
   const legendBeside = isDonut && width >= 360;
-  const drawn = isDonut ? donut(data, legendBeside ? width - 200 : width, active, setActive) : kind === "hbar" ? rows2(data, width, active, shown) : columns(data, width, active, shown);
+  const drawn = isDonut ? donut(data, legendBeside ? width - 200 : width, active, setActive) : kind === "hbar" ? rows3(data, width, active, shown) : columns(data, width, active, shown);
   const svgWidth = isDonut ? drawn.size : width;
   const move = (event) => {
     const keys2 = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
@@ -50908,9 +50969,9 @@ function SubmitInput({ node, ctx }) {
 }
 function WidgetTable({ node, lookup }) {
   const columns2 = (Array.isArray(node.columns) ? node.columns : []).filter((column) => column !== null && typeof column === "object");
-  const rows4 = (Array.isArray(node.rows) ? node.rows : []).map((row) => (Array.isArray(row) ? row : []).map((cell) => resolve(cell, lookup, "")));
+  const rows5 = (Array.isArray(node.rows) ? node.rows : []).map((row) => (Array.isArray(row) ? row : []).map((cell) => resolve(cell, lookup, "")));
   const numeric2 = columns2.map((_, index) => {
-    const cells = rows4.map((row) => row[index]).filter((cell) => cell !== void 0 && cell !== "");
+    const cells = rows5.map((row) => row[index]).filter((cell) => cell !== void 0 && cell !== "");
     return cells.length > 0 && cells.every((cell) => typeof cell === "number" || typeof cell === "string" && NUMERIC_CELL.test(cell.trim()));
   });
   return (0, import_react23.createElement)(
@@ -50920,7 +50981,7 @@ function WidgetTable({ node, lookup }) {
       "table",
       null,
       (0, import_react23.createElement)("thead", null, (0, import_react23.createElement)("tr", null, columns2.map((column, index) => (0, import_react23.createElement)("th", { key: column.key ?? index, scope: "col", className: numeric2[index] ? "dv-num" : void 0 }, column.label)))),
-      (0, import_react23.createElement)("tbody", null, rows4.map((row, rowIndex) => (0, import_react23.createElement)(
+      (0, import_react23.createElement)("tbody", null, rows5.map((row, rowIndex) => (0, import_react23.createElement)(
         "tr",
         { key: rowIndex },
         columns2.map((column, columnIndex) => (0, import_react23.createElement)("td", { key: column.key ?? columnIndex, className: numeric2[columnIndex] ? "dv-num" : void 0 }, cellText2(row[columnIndex])))
@@ -51849,7 +51910,7 @@ function QuestionView({ question, onAnswer, onDismiss, onInteract, onOwnChange, 
       submit();
     }
   }) : null;
-  const rows4 = options2.map((option, optionIndex) => {
+  const rows5 = options2.map((option, optionIndex) => {
     const selected = multi && picked.includes(option.label);
     return (0, import_react28.createElement)(
       "button",
@@ -51873,7 +51934,7 @@ function QuestionView({ question, onAnswer, onDismiss, onInteract, onOwnChange, 
     );
   });
   if (raised && field) {
-    rows4.push((0, import_react28.createElement)(
+    rows5.push((0, import_react28.createElement)(
       "label",
       { key: "own", className: "bt-q-opt bt-q-ownrow", "data-filled": custom !== "" ? "" : void 0 },
       hints && ownLetter ? (0, import_react28.createElement)("span", { className: "bt-key", "aria-hidden": true }, ownLetter) : null,
@@ -51918,7 +51979,7 @@ function QuestionView({ question, onAnswer, onDismiss, onInteract, onOwnChange, 
         submit();
       }
     },
-    rows4.length > 0 ? (0, import_react28.createElement)("div", { className: "bt-q-list", role: "group" }, rows4) : null,
+    rows5.length > 0 ? (0, import_react28.createElement)("div", { className: "bt-q-list", role: "group" }, rows5) : null,
     field && !raised ? (0, import_react28.createElement)(
       "div",
       { className: "bt-q-custom" },
@@ -57261,11 +57322,11 @@ function presetRows(saved2, presets, dsBotDefault) {
   const list = normalizePresets(presets);
   const state = presetState(saved2, presets === null || presets === void 0 ? null : list, dsBotDefault);
   const fallback = defaultPreset(presets, dsBotDefault);
-  const rows4 = [{ id: null, name: fallback.name, description: fallback.description, broken: void 0, disabled: false, missing: false, error: fallback.error }];
+  const rows5 = [{ id: null, name: fallback.name, description: fallback.description, broken: void 0, disabled: false, missing: false, error: fallback.error }];
   for (const entry of list) {
     const broken = entry.broken !== void 0;
     const display = displayOf(entry);
-    rows4.push({
+    rows5.push({
       ...entry,
       ...display,
       description: broken ? entry.broken !== "" ? hostText(entry.broken) : t("This preset cannot start.") : display.description,
@@ -57274,8 +57335,8 @@ function presetRows(saved2, presets, dsBotDefault) {
       error: false
     });
   }
-  if (state.missing) rows4.push({ id: state.id, name: t("Missing preset"), description: state.id, broken: void 0, disabled: true, missing: true, error: false });
-  return rows4;
+  if (state.missing) rows5.push({ id: state.id, name: t("Missing preset"), description: state.id, broken: void 0, disabled: true, missing: true, error: false });
+  return rows5;
 }
 function presetUpdate(id, saved2) {
   const next = typeof id === "string" && id !== "" ? id : DEFAULT_PRESET;
@@ -57360,7 +57421,7 @@ function presetRow(row, current2, pick2) {
 function AgentPresetMenu({ value, presets = null, dsBotDefault, error = "", onRefresh, onPick, allowReselect = false, wide = false, disabled = false, portalRef }) {
   const { isOpen, shownPlace, leaving, button: button2, menu, open, close } = useAnchoredMenu();
   const state = presetState(value, presets, dsBotDefault);
-  const rows4 = presetRows(value, presets, dsBotDefault);
+  const rows5 = presetRows(value, presets, dsBotDefault);
   const current2 = state.id;
   const toggle = () => {
     if (isOpen) {
@@ -57377,7 +57438,7 @@ function AgentPresetMenu({ value, presets = null, dsBotDefault, error = "", onRe
   };
   const children = [
     error ? (0, import_react38.createElement)("div", { className: "bt-preset-error", role: "alert" }, t("The preset list could not be loaded.")) : null,
-    (0, import_react38.createElement)("div", { className: "bt-model-scroll" }, rows4.map((row) => presetRow(row, current2, pick2))),
+    (0, import_react38.createElement)("div", { className: "bt-model-scroll" }, rows5.map((row) => presetRow(row, current2, pick2))),
     error ? (0, import_react38.createElement)(
       "div",
       { className: "bt-model-foot" },
@@ -59923,7 +59984,7 @@ function HistoryRow({ row, undo, now: now3 }) {
   );
 }
 function History({ owner, actions, undo, now: now3 }) {
-  const [rows4, setRows] = (0, import_react44.useState)(null);
+  const [rows5, setRows] = (0, import_react44.useState)(null);
   const [more, setMore] = (0, import_react44.useState)(null);
   const [paging, setPaging] = (0, import_react44.useState)(false);
   const [loadError, setLoadError] = (0, import_react44.useState)("");
@@ -59955,13 +60016,13 @@ function History({ owner, actions, undo, now: now3 }) {
       setPaging(false);
     }
   };
-  if (rows4 === null) return (0, import_react44.createElement)(Skeleton);
+  if (rows5 === null) return (0, import_react44.createElement)(Skeleton);
   if (loadError) return (0, import_react44.createElement)("div", { className: "bt-error", role: "alert" }, hostText(loadError));
-  if (rows4.length === 0) return (0, import_react44.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
+  if (rows5.length === 0) return (0, import_react44.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
   return (0, import_react44.createElement)(
     "div",
     { className: "bt-mem-entries" },
-    (0, import_react44.createElement)("ul", { className: "bt-mem-list" }, rows4.map((row) => (0, import_react44.createElement)(HistoryRow, { key: row.id, row, undo: undoRow, now: now3 }))),
+    (0, import_react44.createElement)("ul", { className: "bt-mem-list" }, rows5.map((row) => (0, import_react44.createElement)(HistoryRow, { key: row.id, row, undo: undoRow, now: now3 }))),
     more ? (0, import_react44.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: paging, onClick: () => void moreClick() }, t("Load more")) : null
   );
 }
@@ -66521,7 +66582,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   const visit = useUi((state) => state?.visits?.[sessionId]);
   const locale = localeKey();
   const botRunCacheRef = (0, import_react59.useRef)(/* @__PURE__ */ new Map());
-  const rows4 = (0, import_react59.useMemo)(() => {
+  const rows5 = (0, import_react59.useMemo)(() => {
     const safeItems = Array.isArray(items) ? items : [];
     const prevCache = botRunCacheRef.current;
     const nextCache = /* @__PURE__ */ new Map();
@@ -66601,7 +66662,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   }, [items]);
   const claimedPostKeys = (0, import_react59.useMemo)(() => {
     const claimed = /* @__PURE__ */ new Set();
-    for (const row of rows4) {
+    for (const row of rows5) {
       if (row.kind !== "post") continue;
       const owner = row.sessionId ?? sessionId;
       if (!owner) continue;
@@ -66609,20 +66670,20 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       if (Number.isFinite(row.time)) claimed.add(`${owner}:post:${row.time}`);
     }
     return claimed;
-  }, [rows4, sessionId]);
+  }, [rows5, sessionId]);
   (0, import_react59.useEffect)(() => {
     if (!clock5 || typeof actions?.noteTurnTime !== "function") return;
-    rows4.forEach((row, index) => {
+    rows5.forEach((row, index) => {
       if (row.kind !== "divider" && Number.isFinite(row.time)) {
         actions.noteTurnTime(sessionId, row.seq ?? `row:${index}`, "first", row.time);
       }
     });
-  }, [clock5, sessionId, rows4, actions]);
+  }, [clock5, sessionId, rows5, actions]);
   let before;
   let newShown = false;
   let prevBotRun = null;
   const seenKeys = /* @__PURE__ */ new Map();
-  return rows4.flatMap((row) => {
+  return rows5.flatMap((row) => {
     const baseKey = stableChatRowBaseKey(row);
     const count = seenKeys.get(baseKey) ?? 0;
     seenKeys.set(baseKey, count + 1);
@@ -68922,7 +68983,7 @@ function itemConversation(bot, item) {
 }
 function inboxConversations({ roster, list = EMPTY_LIST, statuses: statuses2, completions } = {}) {
   const items = Array.isArray(roster?.inbox?.items) ? roster.inbox.items : [];
-  const rows4 = [];
+  const rows5 = [];
   const add = ({ bot, room: room2, conversation, agent }) => {
     const group = room2 !== void 0;
     const source = group ? room2 : conversation;
@@ -68959,7 +69020,7 @@ function inboxConversations({ roster, list = EMPTY_LIST, statuses: statuses2, co
     const at2 = Math.max(0, ...[row?.updatedAt, meta?.lastAt, source.lastAt, main ? bot.lastAt : void 0, source.createdAt].filter(Number.isFinite));
     const preview = previewOf(list, sessionId, hidden) || (safeMeta ? meta?.preview : "") || (hidden.length === 0 ? source.preview || (main ? bot.preview : "") || "" : "");
     const title = group ? room2.name ?? "" : conversation.title || row?.displayTitle || row?.title || "";
-    rows4.push({
+    rows5.push({
       id,
       sessionId,
       group,
@@ -68988,12 +69049,12 @@ function inboxConversations({ roster, list = EMPTY_LIST, statuses: statuses2, co
   for (const room2 of roster?.rooms ?? []) if (!room2.archived) add({ room: room2 });
   for (const agent of roster?.agents ?? []) {
     for (const sessionId of agent.sessions ?? []) {
-      if (!agentSessionOwner(roster, sessionId, agent.id) || rows4.some((row) => row.sessionId === sessionId)) continue;
+      if (!agentSessionOwner(roster, sessionId, agent.id) || rows5.some((row) => row.sessionId === sessionId)) continue;
       const session = list.byId?.[sessionId];
       add({ agent, conversation: { id: sessionId, sessionId, title: session?.displayTitle || session?.title || "", createdAt: session?.createdAt } });
     }
   }
-  return rows4;
+  return rows5;
 }
 
 // src/client/bot-conversations.js
@@ -69056,9 +69117,9 @@ function BotConversations({ bot, actions, roster, useSessionRetainInfo, useSessi
   const [localExpanded, setLocalExpanded] = (0, import_react63.useState)(true);
   const expanded = expandedProp ?? localExpanded;
   const [archived, setArchived] = (0, import_react63.useState)(false);
-  const rows4 = conversationsOf(bot);
-  const visible = rows4.filter((row) => Boolean(row.archived) === archived).sort((a, b2) => Number(Boolean(b2.isMain)) - Number(Boolean(a.isMain)) || Number(Boolean(b2.pinned)) - Number(Boolean(a.pinned)) || (b2.createdAt ?? 0) - (a.createdAt ?? 0));
-  const oldCount = rows4.filter((row) => row.archived).length;
+  const rows5 = conversationsOf(bot);
+  const visible = rows5.filter((row) => Boolean(row.archived) === archived).sort((a, b2) => Number(Boolean(b2.isMain)) - Number(Boolean(a.isMain)) || Number(Boolean(b2.pinned)) - Number(Boolean(a.pinned)) || (b2.createdAt ?? 0) - (a.createdAt ?? 0));
+  const oldCount = rows5.filter((row) => row.archived).length;
   if (typeof actions.openConversation !== "function") return null;
   const toggle = () => {
     if (onExpandedChange) onExpandedChange(!expanded);
@@ -71823,8 +71884,8 @@ var RUN_STATUS = { running: "Running", waiting: "Waiting for input", failed: "Fa
 var STEP_STATUS = { pending: "Pending", waiting: "Waiting for input", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped", not_taken: "Not taken" };
 
 // src/client/workflows/loop-copy.js
-var locales2 = ["zh", "zh-TW", "ja", "ko", "es", "fr", "de"];
-var rows3 = [
+var locales3 = ["zh", "zh-TW", "ja", "ko", "es", "fr", "de"];
+var rows4 = [
   ["Step details", "步骤详情", "步驟詳情", "手順の詳細", "단계 세부 정보", "Detalles del paso", "Détails de l’étape", "Schrittdetails"],
   ["Asked", "协作请求", "協作請求", "依頼内容", "요청 내용", "Solicitud", "Demande", "Auftrag"],
   ["Came back", "实际回复", "實際回覆", "実際の返信", "실제 답변", "Respuesta recibida", "Réponse reçue", "Erhaltene Antwort"],
@@ -71846,7 +71907,7 @@ var rows3 = [
   ["Workflow activity", "工作流动态", "工作流程動態", "ワークフローの状況", "워크플로 활동", "Actividad del flujo", "Activité du flux", "Ablaufaktivität"],
   ["Saved defaults used", "本次使用的默认值", "本次使用的預設值", "使用した既定値", "사용한 기본값", "Valores predeterminados utilizados", "Valeurs enregistrées utilisées", "Verwendete Standardwerte"]
 ];
-var LOOP_COPY = Object.fromEntries(rows3.map(([key, ...words2]) => [key, Object.fromEntries(locales2.map((locale, index) => [locale, words2[index]]))]));
+var LOOP_COPY = Object.fromEntries(rows4.map(([key, ...words2]) => [key, Object.fromEntries(locales3.map((locale, index) => [locale, words2[index]]))]));
 
 // src/client/workflows/copy.js
 var import_react69 = require("react");
@@ -72561,14 +72622,14 @@ function WorkflowRun({ run: run2, readOnly, onChange, turn, onWorkflowChanged, m
 // src/client/workflows/library.js
 var import_react76 = require("react");
 function mergeHistory(previous, incoming) {
-  const rows4 = new Map(previous.map((row) => [row.id, row]));
+  const rows5 = new Map(previous.map((row) => [row.id, row]));
   const time = (row) => row.updatedAt ?? row.startedAt ?? 0;
   const terminal = (row) => ["done", "cancelled", "failed"].includes(row.status);
   for (const row of incoming) {
-    const old = rows4.get(row.id);
-    if (!old || time(row) > time(old) || time(row) === time(old) && (!terminal(old) || terminal(row))) rows4.set(row.id, row);
+    const old = rows5.get(row.id);
+    if (!old || time(row) > time(old) || time(row) === time(old) && (!terminal(old) || terminal(row))) rows5.set(row.id, row);
   }
-  return [...rows4.values()].sort((a, b2) => time(b2) - time(a)).slice(0, 24);
+  return [...rows5.values()].sort((a, b2) => time(b2) - time(a)).slice(0, 24);
 }
 function WorkflowDetail({ item, sessionId, roster, onChanged: onChanged2 }) {
   const text2 = useLocalText();
@@ -78160,13 +78221,13 @@ var KNOWN_BROWSER_LABELS = {
   "mcp:playwright-mcp": () => "Playwright MCP",
   "mcp:chrome-devtools-mcp": () => "Chrome DevTools MCP"
 };
-function localizedNameFrom(locales3) {
-  if (!locales3 || typeof locales3 !== "object") return null;
+function localizedNameFrom(locales4) {
+  if (!locales4 || typeof locales4 !== "object") return null;
   const lang = String(language?.() ?? "en").toLowerCase();
-  const exact = locales3[lang]?.name;
+  const exact = locales4[lang]?.name;
   if (typeof exact === "string" && exact.trim()) return exact.trim();
   const base = lang.split("-")[0];
-  const primary = locales3[base]?.name;
+  const primary = locales4[base]?.name;
   if (typeof primary === "string" && primary.trim()) return primary.trim();
   return null;
 }
@@ -78708,7 +78769,7 @@ function ConnectorsPage({ roster, actions }) {
     );
   }
   if (view === "connected") {
-    const rows4 = connected.filter((app) => app.id !== "mail");
+    const rows5 = connected.filter((app) => app.id !== "mail");
     return (0, import_react89.createElement)(
       Subview,
       { title: t("Connected"), onBack: back },
@@ -78717,7 +78778,7 @@ function ConnectorsPage({ roster, actions }) {
         "div",
         { className: "bt-set-card bt-connectors-card" },
         count === 0 ? (0, import_react89.createElement)("div", { className: "bt-set-row" }, (0, import_react89.createElement)("span", { className: "bt-set-hint" }, t("No connectors connected"))) : null,
-        rows4.map((app) => (0, import_react89.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
+        rows5.map((app) => (0, import_react89.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
         accounts.map((account) => (0, import_react89.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
         (mail.pending ?? []).map((p) => (0, import_react89.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
         (0, import_react89.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
@@ -82799,12 +82860,12 @@ function installCommandFor(plugin) {
 }
 function localizedField(plugin, field) {
   const lang = String(language?.() ?? "en").toLowerCase();
-  const locales3 = plugin.locales;
-  if (locales3 && typeof locales3 === "object") {
-    const exact = locales3[lang]?.[field];
+  const locales4 = plugin.locales;
+  if (locales4 && typeof locales4 === "object") {
+    const exact = locales4[lang]?.[field];
     if (exact) return exact;
     const base = lang.split("-")[0];
-    const primary = locales3[base]?.[field];
+    const primary = locales4[base]?.[field];
     if (primary) return primary;
   }
   return plugin[field] ?? "";
@@ -84235,8 +84296,8 @@ function modelRows(detail, draft) {
     return { mode: "readonly", rows: (models2.served ?? []).map((model) => ({ id: model.id, model: { id: model.id, name: model.name, input: model.input }, info: null })) };
   }
   if (Array.isArray(draft.models)) {
-    const rows4 = draft.models.filter((model) => typeof model?.id === "string" && model.id !== "");
-    return { mode: "list", rows: rows4.map((model) => ({ id: model.id, model, info: installed.get(model.id) ?? inheritedById.get(model.id) ?? null })) };
+    const rows5 = draft.models.filter((model) => typeof model?.id === "string" && model.id !== "");
+    return { mode: "list", rows: rows5.map((model) => ({ id: model.id, model, info: installed.get(model.id) ?? inheritedById.get(model.id) ?? null })) };
   }
   if (family === "deepseek" || detail.declared && inherited.length > 0) {
     return { mode: "inherited", rows: inherited.filter((model) => typeof model?.id === "string" && model.id !== "").map((model) => ({ id: model.id, model, info: null })) };
@@ -84249,10 +84310,10 @@ function modelRows(detail, draft) {
     rows: base.map((model) => ({ id: model.id, model: { id: model.id, ...recordOf(overrides[model.id]) }, info: model }))
   };
 }
-function materialize(detail, draft, rows4) {
+function materialize(detail, draft, rows5) {
   if (Array.isArray(draft.models)) return draft.models.map((model) => ({ ...model }));
-  if (detail.family === "deepseek" || detail.declared && !Array.isArray(draft.models)) return rows4.map((row) => structuredClone(row.model));
-  return rows4.map((row) => ({ ...row.model }));
+  if (detail.family === "deepseek" || detail.declared && !Array.isArray(draft.models)) return rows5.map((row) => structuredClone(row.model));
+  return rows5.map((row) => ({ ...row.model }));
 }
 function adopt(candidate, family) {
   const input = candidate.inputModalities ?? candidate.input;
@@ -84507,7 +84568,7 @@ function AddModel({ onAdd, onClose }) {
     (0, import_react102.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close"), onClick: onClose }, (0, import_react102.createElement)(CloseIcon))
   );
 }
-function DragList({ listRef, rows: rows4, open, draggable, detail, editable, onToggle, onMove, onContext, renderEditor }) {
+function DragList({ listRef, rows: rows5, open, draggable, detail, editable, onToggle, onMove, onContext, renderEditor }) {
   const drag = (0, import_react102.useRef)(null);
   const [dragging, setDragging] = (0, import_react102.useState)(null);
   const positionDragged = () => {
@@ -84540,7 +84601,7 @@ function DragList({ listRef, rows: rows4, open, draggable, detail, editable, onT
       if (index < from && center < middle) to = Math.min(to, index);
       if (index > from && center > middle) to = Math.max(to, index);
     });
-    if (to !== from && from >= 0) onMove(rows4[from].index, rows4[to].index);
+    if (to !== from && from >= 0) onMove(rows5[from].index, rows5[to].index);
     else positionDragged();
   };
   const end = () => {
@@ -84558,7 +84619,7 @@ function DragList({ listRef, rows: rows4, open, draggable, detail, editable, onT
   return (0, import_react102.createElement)(
     "div",
     { ref: listRef, className: "bt-pv-rows", "data-dragging": dragging ? "" : void 0 },
-    rows4.map((row) => {
+    rows5.map((row) => {
       const index = row.index;
       const { context, fallbackContext, image: image2, reasoning } = facts(row, detail);
       const shownContext = context ?? fallbackContext;
@@ -84857,15 +84918,15 @@ function ReasoningEditor({ value, levels, levelsOnly, disabled, onChange }) {
     ) : null
   );
 }
-function ModelPicker({ candidates, rows: rows4, catalogMode, keepUnlisted, onCancel, onApply }) {
-  const configured = (0, import_react102.useMemo)(() => new Set(rows4.map((row) => row.id)), [rows4]);
+function ModelPicker({ candidates, rows: rows5, catalogMode, keepUnlisted, onCancel, onApply }) {
+  const configured = (0, import_react102.useMemo)(() => new Set(rows5.map((row) => row.id)), [rows5]);
   const [selected, setSelected] = (0, import_react102.useState)(() => new Set(candidates.filter((model) => catalogMode || configured.has(model.id) || configured.size === 0).map((model) => model.id)));
   const [query, setQuery] = (0, import_react102.useState)("");
   const needle = query.trim().toLowerCase();
   const visible = needle === "" ? candidates : candidates.filter((model) => model.id.toLowerCase().includes(needle) || (model.name ?? "").toLowerCase().includes(needle));
   const added = candidates.filter((model) => selected.has(model.id) && !configured.has(model.id)).length;
   const removed = candidates.filter((model) => !selected.has(model.id) && configured.has(model.id)).length;
-  const kept = keepUnlisted ? rows4.filter((row) => !candidates.some((model) => model.id === row.id)).length : 0;
+  const kept = keepUnlisted ? rows5.filter((row) => !candidates.some((model) => model.id === row.id)).length : 0;
   const total = candidates.filter((model) => selected.has(model.id)).length + kept;
   const allVisible = visible.length > 0 && visible.every((model) => selected.has(model.id));
   const toggle = (id) => setSelected((current2) => {
@@ -85459,11 +85520,11 @@ function ProviderRow({ provider, roster, onOpen }) {
     )
   );
 }
-function Skeleton2({ rows: rows4 = 2 }) {
+function Skeleton2({ rows: rows5 = 2 }) {
   return (0, import_react104.createElement)(
     "div",
     { className: "bt-pv-skeleton", "aria-busy": true, "aria-label": t("Loading…") },
-    Array.from({ length: rows4 }, (_, index) => (0, import_react104.createElement)("div", { key: index, className: "bt-pv-skeleton-row" }, (0, import_react104.createElement)("span"), (0, import_react104.createElement)("span")))
+    Array.from({ length: rows5 }, (_, index) => (0, import_react104.createElement)("div", { key: index, className: "bt-pv-skeleton-row" }, (0, import_react104.createElement)("span"), (0, import_react104.createElement)("span")))
   );
 }
 function ProviderPage({ route, actions, roster }) {
@@ -85557,10 +85618,10 @@ function impactOf(detail, draft, roster) {
   const served = detail.models?.served ?? [];
   if (served.length === 0) return { switching: [], failed: [], local: [] };
   const after = new Set(modelRows(detail, draft).rows.map((row) => row.id));
-  const rows4 = served.map((model) => ({ id: model.id, model: { ref: model.ref, name: model.name }, existing: true, returned: true, selected: after.has(model.id) }));
-  for (const id of after) if (!served.some((model) => model.id === id)) rows4.push({ id, model: { id }, existing: false, returned: true, selected: true });
+  const rows5 = served.map((model) => ({ id: model.id, model: { ref: model.ref, name: model.name }, existing: true, returned: true, selected: after.has(model.id) }));
+  for (const id of after) if (!served.some((model) => model.id === id)) rows5.push({ id, model: { id }, existing: false, returned: true, selected: true });
   const key = draft.key === null ? { configured: false } : typeof draft.key === "string" && draft.key.trim() !== "" ? { configured: true } : detail.key;
-  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows: rows4 }, roster);
+  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows: rows5 }, roster);
 }
 function ProviderEditor({ kind, id, actions, roster }) {
   const creating = kind !== "provider";
@@ -87078,11 +87139,11 @@ function SettingsPalette({ roster, extra: extra2, dsh, icons, pageAvailable, has
     const Icon = icons[hit.icon] ?? LayersIcon;
     return (0, import_react107.createElement)("span", { className: "bt-set-hit-icon" }, (0, import_react107.createElement)(Icon));
   };
-  const rows4 = [];
+  const rows5 = [];
   hits.forEach((hit, at2) => {
     const title = KIND_TITLES[hit.kind];
-    if (at2 === 0 || KIND_TITLES[hits[at2 - 1].kind] !== title) rows4.push((0, import_react107.createElement)("div", { key: `head:${title}`, className: "bt-set-palette-group", role: "presentation" }, t(title)));
-    rows4.push((0, import_react107.createElement)(
+    if (at2 === 0 || KIND_TITLES[hits[at2 - 1].kind] !== title) rows5.push((0, import_react107.createElement)("div", { key: `head:${title}`, className: "bt-set-palette-group", role: "presentation" }, t(title)));
+    rows5.push((0, import_react107.createElement)(
       "button",
       {
         key: hit.id,
@@ -87162,7 +87223,7 @@ function SettingsPalette({ roster, extra: extra2, dsh, icons, pageAvailable, has
       hits.length > 0 || !empty ? (0, import_react107.createElement)(
         "div",
         { ref: listRef, id: "bt-set-hits", className: "bt-set-search-list", role: "listbox", "aria-label": t("Search settings") },
-        hits.length === 0 ? (0, import_react107.createElement)("div", { className: "bt-set-search-empty" }, t("No matching settings")) : rows4
+        hits.length === 0 ? (0, import_react107.createElement)("div", { className: "bt-set-search-empty" }, t("No matching settings")) : rows5
       ) : null
     )
   );
@@ -90988,9 +91049,9 @@ function writeNotifyPrefs(prefs, change) {
   }
   return { enabled, muted };
 }
-function badgeOf2(rows4) {
+function badgeOf2(rows5) {
   let count = 0;
-  for (const row of rows4 ?? []) if (row.unread === true || row.pending === true) count += 1;
+  for (const row of rows5 ?? []) if (row.unread === true || row.pending === true) count += 1;
   return count;
 }
 function notificationRows({ statuses: statuses2, roster, list, completions }) {
@@ -91370,9 +91431,9 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     const prefs = current;
     if (typeof document === "undefined") return;
     const open = document.hasFocus?.() !== false && document.visibilityState !== "hidden";
-    const rows4 = notificationRows({ statuses: statuses2, roster, list, completions });
+    const rows5 = notificationRows({ statuses: statuses2, roster, list, completions });
     const next = /* @__PURE__ */ new Map();
-    for (const row of rows4) {
+    for (const row of rows5) {
       const { id, ownerId, sessionId, name, group, status: after } = row;
       const before = previous.current.get(id) ?? (seeded.current ? {} : void 0);
       next.set(id, after);
@@ -91390,7 +91451,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     }
     if (roster.ready !== false) seeded.current = true;
     previous.current = next;
-    const badge = badgeOf2(rows4);
+    const badge = badgeOf2(rows5);
     if (badge !== lastBadge.current) {
       lastBadge.current = badge;
       bridge()?.setBadge?.(badge);
@@ -91735,7 +91796,7 @@ var labelOf2 = (label) => (typeof label === "function" ? label() : label) ?? "";
 function ledgerSource(slots, localeOf, name, project) {
   let version = -1;
   let revision = -1;
-  let rows4 = [];
+  let rows5 = [];
   return {
     getSnapshot: () => {
       const nextVersion = slots.getVersion(name);
@@ -91743,9 +91804,9 @@ function ledgerSource(slots, localeOf, name, project) {
       if (nextVersion !== version || nextRevision !== revision) {
         version = nextVersion;
         revision = nextRevision;
-        rows4 = project(slots.entries(name));
+        rows5 = project(slots.entries(name));
       }
-      return rows4;
+      return rows5;
     },
     subscribe: (listener) => {
       const offs = [slots.subscribe(name, listener)];
@@ -91763,20 +91824,20 @@ var itemRows = (entries4) => entries4.map((entry) => ({ id: entry.options.id ?? 
 var GENERAL_ITEM_SLOTS = ["settings.general.item", ...["display", "interaction", "notifications", "data", "updates"].map((group) => `settings.general.group.${group}.item`), "settings.general.group"];
 function generalItemsSource(slots, localeOf) {
   let signature = "";
-  let rows4 = [];
+  let rows5 = [];
   return {
     getSnapshot: () => {
       const next = [...GENERAL_ITEM_SLOTS.map((name) => slots.getVersion(name)), localeOf()?.getSnapshot?.()?.revision ?? 0].join(":");
       if (next !== signature) {
         signature = next;
         const seen = /* @__PURE__ */ new Set();
-        rows4 = GENERAL_ITEM_SLOTS.flatMap((slot) => itemRows(slots.entries(slot)).map((row) => ({ ...row, slot }))).filter((row) => {
+        rows5 = GENERAL_ITEM_SLOTS.flatMap((slot) => itemRows(slots.entries(slot)).map((row) => ({ ...row, slot }))).filter((row) => {
           if (!row.id || seen.has(row.id)) return false;
           seen.add(row.id);
           return true;
         });
       }
-      return rows4;
+      return rows5;
     },
     subscribe: (listener) => {
       const offs = GENERAL_ITEM_SLOTS.map((name) => slots.subscribe(name, listener));
@@ -91932,9 +91993,9 @@ function SettingsShell(props) {
   const releaseNotes = useUi((state) => state.releaseNotes);
   const roster = useRoster((value) => value);
   const updateNotesUrl = useUpdate((value) => value?.notesUrl ?? null);
-  const sections = useSections((rows4) => rows4);
-  const items = useGeneralItems((rows4) => rows4);
-  const steps = useOnboardingSteps((rows4) => rows4);
+  const sections = useSections((rows5) => rows5);
+  const items = useGeneralItems((rows5) => rows5);
+  const steps = useOnboardingSteps((rows5) => rows5);
   const requested = useOnboardingRequest((value) => value);
   const connection = useConnectionState((value) => value);
   const update = useDesktopUpdate((value) => value);
@@ -92646,10 +92707,10 @@ function lineDiff(before, after) {
   while (tail2 < a.length - start && tail2 < b2.length - start && a[a.length - 1 - tail2] === b2[b2.length - 1 - tail2]) tail2++;
   const midA = a.slice(start, a.length - tail2);
   const midB = b2.slice(start, b2.length - tail2);
-  const rows4 = b2.slice(0, start).map((line, index) => ({ kind: "same", line, number: index + 1 }));
+  const rows5 = b2.slice(0, start).map((line, index) => ({ kind: "same", line, number: index + 1 }));
   const added = (j) => ({ kind: "added", line: midB[j], number: start + j + 1 });
   if (midA.length * midB.length > DIFF_CELLS) {
-    rows4.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
+    rows5.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
   } else {
     const keep = Array.from({ length: midA.length + 1 }, () => new Array(midB.length + 1).fill(0));
     for (let i2 = midA.length - 1; i2 >= 0; i2--) {
@@ -92661,21 +92722,21 @@ function lineDiff(before, after) {
     let j = 0;
     while (i < midA.length || j < midB.length) {
       if (i < midA.length && j < midB.length && midA[i] === midB[j]) {
-        rows4.push({ kind: "same", line: midB[j], number: start + j + 1 });
+        rows5.push({ kind: "same", line: midB[j], number: start + j + 1 });
         i++;
         j++;
       } else if (i < midA.length && (j === midB.length || keep[i + 1][j] >= keep[i][j + 1])) {
-        rows4.push({ kind: "removed", line: midA[i] });
+        rows5.push({ kind: "removed", line: midA[i] });
         i++;
       } else {
-        rows4.push(added(j));
+        rows5.push(added(j));
         j++;
       }
     }
   }
   const offset = b2.length - tail2;
-  rows4.push(...b2.slice(offset).map((line, index) => ({ kind: "same", line, number: offset + index + 1 })));
-  return rows4;
+  rows5.push(...b2.slice(offset).map((line, index) => ({ kind: "same", line, number: offset + index + 1 })));
+  return rows5;
 }
 var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
 var withoutEntry = (state, key) => {
@@ -92810,12 +92871,12 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
   };
   const update = proposal.action === "update";
   const agents = proposal.kind === "agents";
-  const rows4 = (0, import_react115.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows5 = (0, import_react115.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
   const change = agents ? [
     (0, import_react115.createElement)(FileBox, { key: "file", name: "AGENTS.md", path: proposal.folder, state: proposal.exists === false ? "Added" : "Modified", blocks: proposal.edits.map(agentEditRows) }),
     ...proposal.edits.map((edit, index) => edit.why ? (0, import_react115.createElement)("p", { className: "bt-learning-why", key: `why-${index}` }, edit.why) : null)
   ] : [
-    (0, import_react115.createElement)(FileBox, { key: "file", name: "SKILL.md", path: `skills/${proposal.name}`, state: update ? "Updated" : "Added", blocks: [rows4] }),
+    (0, import_react115.createElement)(FileBox, { key: "file", name: "SKILL.md", path: `skills/${proposal.name}`, state: update ? "Updated" : "Added", blocks: [rows5] }),
     proposal.why ? (0, import_react115.createElement)("p", { className: "bt-learning-why", key: "why" }, proposal.why) : null
   ];
   const kind = t(agents ? "AGENTS.md update" : update ? "Skill update" : "New skill");
@@ -92895,9 +92956,9 @@ function FileBox({ name, path: path2, state, blocks: blocks2 }) {
     (0, import_react115.createElement)(
       "div",
       { className: shut ? "bt-learning-code bt-learning-shut" : "bt-learning-code" },
-      blocks2.map((rows4, blockIndex) => [
+      blocks2.map((rows5, blockIndex) => [
         blockIndex > 0 ? (0, import_react115.createElement)("div", { className: "bt-learning-gap", key: `gap-${blockIndex}` }) : null,
-        ...rows4.map((row, rowIndex) => (0, import_react115.createElement)(
+        ...rows5.map((row, rowIndex) => (0, import_react115.createElement)(
           "div",
           { className: `bt-learning-row bt-learning-${row.kind}`, key: `${blockIndex}-${rowIndex}` },
           (0, import_react115.createElement)("span", { className: "bt-learning-num", "aria-hidden": true }, row.number ?? ""),
@@ -95234,12 +95295,12 @@ function mentionRows(roster, sessionId, query = "") {
   if (here === null) return null;
   const bots = here.room ? here.room.members.map((id) => roster.byId[id]).filter(Boolean) : roster.bots.filter((bot) => bot.id !== here.self.id);
   const needle = query.trim().toLowerCase();
-  const rows4 = bots.filter((bot) => bot.name.toLowerCase().includes(needle)).map((bot) => ({ bot, text: `@${bot.name} ` }));
+  const rows5 = bots.filter((bot) => bot.name.toLowerCase().includes(needle)).map((bot) => ({ bot, text: `@${bot.name} ` }));
   const everyone = t("Everyone");
   if (here.room && bots.length > 1 && [everyone, ...ROOM_ALL].some((word) => word.toLowerCase().startsWith(needle))) {
-    rows4.push({ room: here.room, text: `@${everyone} ` });
+    rows5.push({ room: here.room, text: `@${everyone} ` });
   }
-  return rows4;
+  return rows5;
 }
 function chatRows(roster, list, sessionId) {
   const here = conversationOf(roster, sessionId);
@@ -96315,9 +96376,9 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
     typeof actions.openShortcuts === "function" ? { key: "cmd:shortcuts", icon: (0, import_react125.createElement)(KeyboardIcon), title: t("Keyboard shortcuts"), shortcut: "shortcuts", run: () => actions.openShortcuts() } : null
   ].filter((command) => command && matchesName(command.title));
   if (commands.length) sections.push([t("Commands"), commands]);
-  const rows4 = sections.flatMap(([, items]) => items);
-  const active = Math.min(cursor, Math.max(rows4.length - 1, 0));
-  const shown = rows4.map((row) => row.key).join("\n");
+  const rows5 = sections.flatMap(([, items]) => items);
+  const active = Math.min(cursor, Math.max(rows5.length - 1, 0));
+  const shown = rows5.map((row) => row.key).join("\n");
   const glide2 = useGlide(`${active}
 ${shown}`, { axis: "y", ...QUICK_EDGES });
   const listRef = glide2.box;
@@ -96358,13 +96419,13 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
             if (event.nativeEvent.isComposing) return;
             if (event.key === "ArrowDown") {
               event.preventDefault();
-              setCursor(Math.min(active + 1, rows4.length - 1));
+              setCursor(Math.min(active + 1, rows5.length - 1));
             } else if (event.key === "ArrowUp") {
               event.preventDefault();
               setCursor(Math.max(active - 1, 0));
             } else if (event.key === "Enter") {
               event.preventDefault();
-              choose(rows4[active]);
+              choose(rows5[active]);
             }
           }
         }),
@@ -96377,7 +96438,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
         "div",
         { ref: listRef, id: "bt-palette-list", className: "bt-palette-list", role: "listbox", "aria-label": t("Results") },
         (0, import_react125.createElement)("span", { ref: glide2.thumb, className: "bt-thumb", "aria-hidden": true }),
-        rows4.length === 0 ? (0, import_react125.createElement)(
+        rows5.length === 0 ? (0, import_react125.createElement)(
           "div",
           { className: "bt-palette-empty" },
           (0, import_react125.createElement)("span", { className: "bt-palette-empty-icon", "aria-hidden": true }, (0, import_react125.createElement)(SearchIcon)),
@@ -97086,9 +97147,9 @@ function inboxHistory(roster) {
     }];
   }).sort((a, b2) => b2.resolvedAt - a.resolvedAt);
 }
-function filterInbox(rows4, { query = "", source = "all", state = "all", roster = {} } = {}) {
+function filterInbox(rows5, { query = "", source = "all", state = "all", roster = {} } = {}) {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  return rows4.filter((row) => {
+  return rows5.filter((row) => {
     if (source !== "all" && inboxSourceKey(row) !== source) return false;
     if (state !== "all" && row.state !== state) return false;
     if (terms.length === 0) return true;
@@ -97106,12 +97167,12 @@ function filterInbox(rows4, { query = "", source = "all", state = "all", roster 
     return terms.every((term) => text2.includes(term));
   });
 }
-function inboxOverview(rows4) {
+function inboxOverview(rows5) {
   const sort = (list) => [...list].sort((a, b2) => b2.at - a.at || a.id.localeCompare(b2.id));
-  const pinned = sort(rows4.filter((row) => row.pinned));
-  const active = sort(rows4.filter((row) => !row.pinned && row.state !== "finished"));
-  const finished = sort(rows4.filter((row) => !row.pinned && row.state === "finished" && (row.turn >= 0 || row.preview))).slice(0, 10);
-  return [["Pinned conversations", pinned], ["Active conversations", active], ["Recently finished", finished]].filter(([, rows5]) => rows5.length);
+  const pinned = sort(rows5.filter((row) => row.pinned));
+  const active = sort(rows5.filter((row) => !row.pinned && row.state !== "finished"));
+  const finished = sort(rows5.filter((row) => !row.pinned && row.state === "finished" && (row.turn >= 0 || row.preview))).slice(0, 10);
+  return [["Pinned conversations", pinned], ["Active conversations", active], ["Recently finished", finished]].filter(([, rows6]) => rows6.length);
 }
 
 // src/client/inbox-detail.js
@@ -97762,7 +97823,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
   const replies = filterInbox(conversations.filter((row) => row.unread), filters).sort((a, b2) => b2.at - a.at);
   const overview = inboxOverview(filterInbox(conversations, { ...filters, state }));
   const records = filterInbox(history, filters);
-  const currentRows = tab === "wait" ? shown : tab === "replies" ? replies : tab === "overview" ? overview.flatMap(([, rows4]) => rows4) : records;
+  const currentRows = tab === "wait" ? shown : tab === "replies" ? replies : tab === "overview" ? overview.flatMap(([, rows5]) => rows5) : records;
   const keyOf = (row) => row.key ?? row.id;
   const selectedRow = selected ? [...conversations, ...items, ...history].find((row) => keyOf(row) === keyOf(selected)) ?? (selected.kind && !selected.resolvedAt ? history.find((row) => row.id === selected.id) : null) ?? selected : null;
   const detailRow = selectedRow ? {
@@ -97777,13 +97838,13 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     detailRow.turn = selectedConversation.turn;
     detailRow.unread = selectedConversation.unread;
   }
-  const read2 = async (rows4) => {
-    if (readFlight.current || !rows4.length || !actions.inboxMarkRead) return;
+  const read2 = async (rows5) => {
+    if (readFlight.current || !rows5.length || !actions.inboxMarkRead) return;
     readFlight.current = true;
     setReadBusy(true);
     setReadError("");
     try {
-      await actions.inboxMarkRead(rows4);
+      await actions.inboxMarkRead(rows5);
     } catch (error) {
       setReadError(error?.message ?? String(error));
     } finally {
@@ -97816,8 +97877,8 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     setReadError("");
   };
   const sections = INBOX_SECTIONS.map(([group, title]) => {
-    const rows4 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
-    return { group, title, rows: rows4 };
+    const rows5 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
+    return { group, title, rows: rows5 };
   }).filter((section) => section.rows.length > 0);
   const onKey = (event) => {
     if (selected) return;
@@ -97854,7 +97915,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     ))
   );
   const selectedIndex = selected ? selectionRows.current.findIndex((row) => keyOf(row) === keyOf(selected)) : -1;
-  const renderRows = (rows4) => (0, import_react130.createElement)("div", { className: "bt-ib-replies" }, rows4.map((entry) => (0, import_react130.createElement)(ConversationRow2, {
+  const renderRows = (rows5) => (0, import_react130.createElement)("div", { className: "bt-ib-replies" }, rows5.map((entry) => (0, import_react130.createElement)(ConversationRow2, {
     key: keyOf(entry),
     entry,
     roster,
@@ -97963,8 +98024,8 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           onPrevious: selectedIndex > 0 ? () => move(-1) : void 0,
           onNext: selectedIndex >= 0 && selectedIndex < selectionRows.current.length - 1 ? () => move(1) : void 0,
           renderAction: (item) => items.some((current2) => current2.id === item.id) ? (0, import_react130.createElement)(ItemBody, { item, bot: roster.byId?.[item.botId], summary: inboxSummary(item, t), roster, actions, hooks, keepOpen }) : item.kind ? (0, import_react130.createElement)("p", { className: "bt-note" }, t("No longer waiting")) : null
-        }) : tab === "wait" ? shown.length === 0 ? (0, import_react130.createElement)(Empty, { text: t(query || who !== "all" ? "No inbox items match your filters." : "Nothing waits for you") }) : sections.map(({ group, title, rows: rows4 }) => {
-          const left = rows4.filter((item) => !gone.has(item.id)).length;
+        }) : tab === "wait" ? shown.length === 0 ? (0, import_react130.createElement)(Empty, { text: t(query || who !== "all" ? "No inbox items match your filters." : "Nothing waits for you") }) : sections.map(({ group, title, rows: rows5 }) => {
+          const left = rows5.filter((item) => !gone.has(item.id)).length;
           return (0, import_react130.createElement)(
             "section",
             { key: group, className: "bt-ib-sec" },
@@ -97975,7 +98036,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
               t(title),
               left > 0 ? (0, import_react130.createElement)("span", { className: "bt-ib-sec-n" }, String(left)) : null
             ),
-            (0, import_react130.createElement)("div", { className: "bt-ib-list" }, rows4.map((item) => (0, import_react130.createElement)(TriageCard, {
+            (0, import_react130.createElement)("div", { className: "bt-ib-list" }, rows5.map((item) => (0, import_react130.createElement)(TriageCard, {
               key: item.id,
               item,
               gone: gone.has(item.id),
@@ -97990,7 +98051,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
               }
             })))
           );
-        }) : tab === "overview" ? overview.length ? overview.map(([title, rows4]) => (0, import_react130.createElement)("section", { key: title, className: "bt-ib-sec" }, (0, import_react130.createElement)("h3", null, t(title)), renderRows(rows4))) : (0, import_react130.createElement)(Empty, { text: t("No inbox items match your filters.") }) : tab === "history" ? (0, import_react130.createElement)(
+        }) : tab === "overview" ? overview.length ? overview.map(([title, rows5]) => (0, import_react130.createElement)("section", { key: title, className: "bt-ib-sec" }, (0, import_react130.createElement)("h3", null, t(title)), renderRows(rows5))) : (0, import_react130.createElement)(Empty, { text: t("No inbox items match your filters.") }) : tab === "history" ? (0, import_react130.createElement)(
           import_react130.Fragment,
           null,
           (0, import_react130.createElement)("p", { className: "bt-note bt-ib-history-note" }, t("Items that stopped waiting in the last 30 days. History starts with this update.")),
@@ -102566,9 +102627,9 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
   const inbox = useProjection?.("inbox");
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE;
   const queue2 = (0, import_react142.useMemo)(() => {
-    const rows4 = (inbox?.["next-turn"] ?? EMPTY_QUEUE).filter((row) => OWN_QUEUE_KINDS.has(row.source?.kind));
+    const rows5 = (inbox?.["next-turn"] ?? EMPTY_QUEUE).filter((row) => OWN_QUEUE_KINDS.has(row.source?.kind));
     const inChat = new Set(pendingSubmissions.filter((item) => item.placement === "transcript").map((item) => item.requestId));
-    return inChat.size === 0 ? rows4 : rows4.filter(({ source }) => source === null || typeof source !== "object" || !("rpcId" in source) || !inChat.has(source.rpcId));
+    return inChat.size === 0 ? rows5 : rows5.filter(({ source }) => source === null || typeof source !== "object" || !("rpcId" in source) || !inChat.has(source.rpcId));
   }, [inbox, pendingSubmissions]);
   const pendingQueue = (0, import_react142.useMemo)(() => {
     const admitted = new Set(queue2.flatMap(({ source }) => source !== null && typeof source === "object" && "rpcId" in source ? [source.rpcId] : []));
@@ -103532,11 +103593,11 @@ function watchInboxReads({ roster, sessions, statuses: statuses2, ui, actions, d
       active.clear();
       return [];
     }
-    const rows4 = inboxConversations({ roster: team, list, statuses: statuses2?.getSnapshot() });
-    const known = new Set(rows4.map((row) => row.sessionId));
+    const rows5 = inboxConversations({ roster: team, list, statuses: statuses2?.getSnapshot() });
+    const known = new Set(rows5.map((row) => row.sessionId));
     for (const id of sent.keys()) if (!known.has(id)) sent.delete(id);
     for (const id of active.keys()) if (!known.has(id) || (list.byId?.[id]?.retainedBy?.mainView ?? 0) <= 0) active.delete(id);
-    return rows4.flatMap((row) => {
+    return rows5.flatMap((row) => {
       if ((list.byId?.[row.sessionId]?.retainedBy?.mainView ?? 0) <= 0) return [];
       const marker = inboxReadMarker(team, row.sessionId);
       const unreadKey = marker?.unread === true ? JSON.stringify([marker.turn, marker.at]) : null;

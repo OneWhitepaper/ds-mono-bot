@@ -694,10 +694,12 @@ export const Transcript = memo(function Transcript({
   }
 
   const roomChat = useRoomChat(room?.id, sessionId, feed, keep, onClearPendingUsers)
+  const followParent = viewingSubagent?.parentSessionId
+  const followMode = viewingSubagent?.mode
   const dmChat = useSessionFollow({
     sessionId: viewedSessionId,
-    parent: viewingSubagent?.parentSessionId,
-    mode: viewingSubagent?.mode,
+    parent: followParent,
+    mode: followMode,
     enabled: !isRoom && Boolean(viewedSessionId),
     feed,
     readOnly,
@@ -710,6 +712,13 @@ export const Transcript = memo(function Transcript({
   useEffect(() => {
     if (!viewingSubagent) classicData?.setCursor(dmChat.log.cursor)
   }, [classicData, viewingSubagent, dmChat.log.cursor])
+  const { log: { events }, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry } = dmChat
+  useEffect(() => {
+    classicData?.setTrajectory({
+      sessionId: viewedSessionId, parent: followParent, mode: followMode,
+      events, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry,
+    })
+  }, [classicData, viewedSessionId, followParent, followMode, events, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry])
 
   const dmWriting = !isRoom && dmChat.log.writing !== null
   useEffect(() => {

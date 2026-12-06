@@ -613,16 +613,16 @@ export function createTeam() {
       openWorkspaceTab(tabId, prev => ({ ...prev, sideChats: { ...prev.sideChats, [tabId]: side } }), side.rootSessionId)
       return true
     },
-    newAgentSideChat: (sessionId) => {
+    newAgentSideChat: (sourceSessionId) => {
+      const sessionId = agentSideSessions.get(sourceSessionId)?.rootSessionId ?? sourceSessionId
       if (roster.getSnapshot().readOnly || !isAgentSessionId(sessionId)) return Promise.resolve(undefined)
       if (agentSideInFlight.has(sessionId)) return agentSideInFlight.get(sessionId)
       const task = (async () => {
-        const owner = agentSideSessions.get(sessionId)
-        const agentId = owner?.agentId ?? roster.getSnapshot().agentOf?.[sessionId]
+        const agentId = roster.getSnapshot().agentOf?.[sessionId]
         const result = await call('session-side-create', { sessionId })
         if (typeof result?.sessionId !== 'string' || !result.sessionId) throw new Error(t('The side conversation could not be created.'))
         const side = { id: result.sessionId, title: result.title, createdAt: result.createdAt,
-          parentSessionId: result.parentSessionId ?? sessionId, rootSessionId: result.rootSessionId ?? owner?.rootSessionId ?? sessionId, agentId }
+          parentSessionId: result.parentSessionId ?? sessionId, rootSessionId: result.rootSessionId ?? sessionId, agentId }
         agentSideSessions.set(side.id, side)
         if (shown.getSnapshot() === side.rootSessionId) actions.openAgentSideChat(side.id)
         void actions.refreshAgentSideChats(sessionId).catch(error => actions.reportError(error, 'side-chat'))

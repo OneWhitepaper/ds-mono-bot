@@ -6,7 +6,6 @@ import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
 import { Context } from '@deepseek-ai/cordis'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import { createRuntime } from '../index.js'
@@ -14,6 +13,7 @@ import { SOURCE_KIND, TEXT_KEPT } from '../src/host/constants.js'
 import { dshHomeOf } from '../src/host/folders.js'
 import { escapeRegExp } from '../src/host/text.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
+import { createTestSession } from './session-fixture.js'
 
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
 const patchApproval = typeof parsePatch === 'function' ? 'allowed-once' : 'rejected'
@@ -1336,7 +1336,7 @@ test('a group\'s earlier parts page like a Bot\'s own chat', async (t) => {
   // user/message events, then the synthesized group_relay tool/call paired by call
   // id with a tool/result whose message holds the round's replies — the tool name
   // is on the call, never on the result.
-  const session = Session.create('r1')
+  const session = await createTestSession('r1')
   const events = []
   const record = (type, data, opts) => {
     const event = session.append(type, data, opts)

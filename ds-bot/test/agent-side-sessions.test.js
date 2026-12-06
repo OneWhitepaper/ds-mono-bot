@@ -32,18 +32,17 @@ function fixture() {
   return { rt, owner, summaries, archived, forks, failSave: () => { failSave = true } }
 }
 
-test('Agent side forks retain independent ownership without adding main sidebar conversations', async () => {
+test('Agent side forks retain independent ownership and alpha.4 refuses a new nested fork', async () => {
   const { rt, owner, forks } = fixture()
   const first = await rt.createAgentSideSession('root')
-  const nested = await rt.createAgentSideSession(first.sessionId)
-  assert.deepEqual(forks, [{ sessionId: 'root', origin: 'side' }, { sessionId: first.sessionId, origin: 'side' }])
+  await assert.rejects(rt.createAgentSideSession(first.sessionId), /main conversation/)
+  assert.deepEqual(forks, [{ sessionId: 'root', origin: 'side' }])
   assert.deepEqual(owner.sessions, ['root'])
   assert.equal(rt.agentOf(first.sessionId), owner)
-  assert.equal(rt.agentOf(nested.sessionId), owner)
-  assert.deepEqual(rt.agentSessionIds(owner.id), ['root', first.sessionId, nested.sessionId])
-  const list = await rt.listAgentSideSessions(nested.sessionId)
+  assert.deepEqual(rt.agentSessionIds(owner.id), ['root', first.sessionId])
+  const list = await rt.listAgentSideSessions(first.sessionId)
   assert.equal(list.rootSessionId, 'root')
-  assert.deepEqual(list.sessions.map(item => item.id), [first.sessionId, nested.sessionId])
+  assert.deepEqual(list.sessions.map(item => item.id), [first.sessionId])
   assert.equal(first.title, 'Side conversation')
 })
 
@@ -58,15 +57,21 @@ test('side creation rejects unknown, Bot and subagent sources before forking', a
 test('saved side ownership validates parent chains and cold restart keeps valid descendants', async () => {
   const { rt, owner, summaries } = fixture()
   const child = await rt.createAgentSideSession('root')
+  owner.sideSessions.push({ id: 'older-nested', parentSessionId: child.sessionId, origin: 'side' })
+  summaries.set('older-nested', { sessionId: 'older-nested', parentSessionId: child.sessionId, origin: 'side' })
   owner.sideSessions.push({ id: 'foreign', parentSessionId: 'outsider', origin: 'side' })
   owner.sideSessions.push({ id: 'cycle', parentSessionId: 'cycle', origin: 'side' })
   owner.sideSessions.push({ id: 'subagent', parentSessionId: 'root', origin: 'subagent' })
   rt.indexAgents()
   for (const id of ['foreign', 'cycle', 'subagent']) assert.equal(rt.agentOf(id), undefined)
   assert.equal(rt.agentOf(child.sessionId), owner)
+  assert.equal(rt.agentOf('older-nested'), owner)
+  const saved = await rt.listAgentSideSessions('older-nested')
+  assert.equal(saved.rootSessionId, 'root')
+  assert.deepEqual(saved.sessions.map(item => item.id), [child.sessionId, 'older-nested'])
   summaries.get(child.sessionId).parentSessionId = 'outsider'
+  summaries.get('older-nested').parentSessionId = 'outsider'
   assert.deepEqual((await rt.listAgentSideSessions('root')).sessions, [])
-  await assert.rejects(rt.createAgentSideSession(child.sessionId), /ownership changed/)
 })
 
 test('a failed side save rolls back ownership and archives only the newly forked Session', async () => {

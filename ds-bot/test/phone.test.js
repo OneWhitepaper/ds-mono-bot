@@ -147,7 +147,7 @@ test('remote state and live polls never disclose pairing offers, including attac
       await link.client.rpc('bot', { endpoint: 'state', payload: { since: before.revision, live: before.liveKey } }),
       await link.client.rpc('bot', { endpoint: 'update-bot', payload: { id: 'm1', color: kind === 'browser' ? '#112233' : '#334455' }, state: { since: before.revision } }),
     ]
-    assert.equal(answers[1].value.unchanged, true)
+    assert.equal(answers[1].value.unchanged, true, `revision ${before.revision} to ${answers[1].value.revision}; ${kind}`)
     assert.equal(answers[2].state.revision, before.revision + 1)
     assert.deepEqual(answers[0].value.views.m1.view, view)
     assert.deepEqual(answers[2].state.views.m1.view, view)

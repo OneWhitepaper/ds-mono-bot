@@ -22,7 +22,7 @@ const missingRegistries = ['@deepseek-ai/dsh-tool-registry-native', '@deepseek-a
 })
 const skip = missingRegistries.length > 0 && `code-mode requires DSH >= 0.2.3-alpha.3; host lacks ${missingRegistries.join(', ')}`
 const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
+const { createLiveSession, mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
 const [{ PtcRuntime }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
   ? [{}, {}, {}, {}]
   : await Promise.all([
@@ -706,7 +706,7 @@ test('real @deepseek-ai/dsh-ptc-runtime-node executes programs and honors privac
     output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: value }] },
     execute: async args => `content:${args.file_path}`,
   }))
-  const session = ctx.sessions.create('a', { meta: { cwd: teamDir } })
+  const session = await createLiveSession(ctx, { id: 'a', meta: { cwd: teamDir } })
   const agent = { id: 'a', session }
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx

@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { SystemInputRequest } from '@deepseek-ai/dsh-cua/protocol'
@@ -21,7 +22,7 @@ async function fixture(t) {
   t.after(async () => { await root.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
   await mountAgentLoopTestDependencies(root, { tools: { mode: 'native' } })
   await root.plugin(ApprovalService)
-  const session = root.sessions.create('computer-pipeline', { meta: { cwd: home } })
+  const session = await createLiveSession(root, { id: SessionId('computer-pipeline'), meta: { cwd: home } })
   session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session }
   const scope = createScope(root, agent)

@@ -42,6 +42,15 @@ function serializeFeedbackError(err) {
   return out
 }
 
+async function invokeFeedback(service, action, request) {
+  try {
+    return await service[action](request)
+  } catch (error) {
+    if (error?.code !== 'session/not-found') throw error
+    return { ok: false, error: { code: 'session-not-found' } }
+  }
+}
+
 export function isTeamSession(rt, sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return false
   if (typeof rt?.isTeamSession === 'function') return rt.isTeamSession(sessionId) === true
@@ -80,7 +89,7 @@ export function install(rt) {
         if (typeof service?.list !== 'function') {
           return { available: false, items: [] }
         }
-        const res = await service.list({ sessionId })
+        const res = await invokeFeedback(service, 'list', { sessionId })
         if (!res?.ok) {
           // A newly opened blank classic session has no persisted log yet, but the service is available.
           if (res?.error?.code === 'session-not-found') {
@@ -112,7 +121,7 @@ export function install(rt) {
           if (!VALID_CATEGORIES.has(body.category)) throw invalid('Unknown feedback category')
           req.category = body.category
         }
-        const res = await service.put(req)
+        const res = await invokeFeedback(service, 'put', req)
         if (res?.ok) return { ok: true, item: res.value }
         return { ok: false, error: serializeFeedbackError(res?.error) }
       }
@@ -126,7 +135,7 @@ export function install(rt) {
         const messageId = requireMessageId(body)
         const ifVersion = typeof body.ifVersion === 'string' && body.ifVersion !== '' ? body.ifVersion : ''
         if (ifVersion === '') throw invalid('A feedback version is required')
-        const res = await service.delete({ sessionId, messageId, ifVersion })
+        const res = await invokeFeedback(service, 'delete', { sessionId, messageId, ifVersion })
         if (res?.ok) return { ok: true, absent: true }
         return { ok: false, error: serializeFeedbackError(res?.error) }
       }

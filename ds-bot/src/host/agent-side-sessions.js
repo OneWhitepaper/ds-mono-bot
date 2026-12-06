@@ -61,9 +61,8 @@ export function installAgentSideSessions(rt, { record, writeCheck, agentOf }) {
     const listed = await summaries(signal)
     const parent = listed.get(sessionId)
     if (parent === undefined || parent.origin === 'subagent') throw refused('The source conversation is unavailable')
-    if (sessionId !== rootSessionId && (parent.origin !== 'side'
-      || parent.parentSessionId !== owner.sideSessions?.find(item => item.id === sessionId)?.parentSessionId)) {
-      throw refused('Side conversation ownership changed')
+    if (sessionId !== rootSessionId || parent.origin === 'side') {
+      throw refused('Start a new side conversation from the main conversation')
     }
     const { sessionId: child } = await ctx.sessionController.fork({ sessionId, origin: 'side' })
     if (typeof child !== 'string' || !SESSION_ID.test(child) || child === sessionId || agentOf(child) !== undefined) {

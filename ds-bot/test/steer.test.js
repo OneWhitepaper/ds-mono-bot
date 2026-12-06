@@ -7,7 +7,6 @@ import { Context } from '@deepseek-ai/cordis'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
-import { buildSessionHeader, Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolBash from '@deepseek-ai/dsh-tool-bash'
@@ -19,6 +18,7 @@ import { createRuntime } from '../index.js'
 import { install as installSteer } from '../src/host/steer.js'
 import { turnOf } from '../src/host/resume.js'
 import { fakeContext } from './fake-ctx.js'
+import { createTestSession } from './session-fixture.js'
 import { SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 
 // A user steer in a private Bot chat detaches a running shell call into a
@@ -59,8 +59,8 @@ const shellDef = (name = 'pwsh') => {
 
 const jobsService = (read) => ({ read })
 
-function recordedSession(ctx) {
-  const session = Session.create('dm-a', [], buildSessionHeader('dm-a', { cwd: '/team' }))
+async function recordedSession(ctx) {
+  const session = await createTestSession('dm-a', { meta: { cwd: '/team' } })
   const append = session.append.bind(session)
   session.append = (...args) => {
     const event = append(...args)
@@ -832,7 +832,7 @@ async function startRealBash({ approveDelayMs = 0, maxConcurrentJobsPerOwner = 1
     inject: (msg) => { inboxNextStep.push(msg); notices.push({ kind: 'inject', msg }) },
     send() {},
     cancel() {},
-    session: recordedSession(ctx),
+    session: await recordedSession(ctx),
   }
   const agentScope = createScope(ctx, agent)
   await agentScope.ctx.plugin({ inject: ['tools'], apply(scoped) { agent.ctx = scoped } })
@@ -1629,7 +1629,7 @@ test('createRuntime with pre-existing live agent: steerShellExecute defers until
     inject() {},
     send() {},
     cancel() {},
-    session: recordedSession(ctx),
+    session: await recordedSession(ctx),
   }
   agentScope = createScope(ctx, agent)
   await agentScope.ctx.plugin({ inject: ['tools'], apply(scoped) { agent.ctx = scoped } })

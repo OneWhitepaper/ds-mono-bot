@@ -311,6 +311,10 @@
     }
   },
   "schemaFields": {
+    "dsh-cua::blockSystemInput": {
+      "status": "excluded",
+      "reason": "MoMo keeps the provider default that blocks explicit system-wide input. Its Computer Use page authorizes actions per Bot and application, not through a global mouse and keyboard override."
+    },
     "dsh-web::searchProvider": {
       "status": "implemented",
       "anchor": {

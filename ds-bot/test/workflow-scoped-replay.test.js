@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { PtcInspectableValue, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import ApprovalService, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import SandboxedFileSystem from '@deepseek-ai/dsh-fs-sandbox'
@@ -51,7 +52,7 @@ async function fixture(t, mode = 'native', { openTurn = true } = {}) {
   await provideWorkingDirectoryFixture(root, workspace)
   const events = []
   root.on('session/event', (_session, event) => { events.push(event) })
-  const session = root.sessions.create(`workflow-${mode}`, { meta: { cwd: workspace } })
+  const session = await createLiveSession(root, { id: SessionId(`workflow-${mode}`), meta: { cwd: workspace } })
   if (openTurn) session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session }
   const scope = createScope(root, agent)
@@ -129,7 +130,7 @@ for (const mode of ['native', 'ptc', 'code-only']) {
     let executed = 0
     const asks = []
     let siblingAsks = 0
-    const sibling = { id: 'sibling', session: f.root.sessions.create('sibling') }
+    const sibling = { id: 'sibling', session: await createLiveSession(f.root, { id: SessionId('sibling') }) }
     const siblingScope = createScope(f.root, sibling)
     t.after(() => siblingScope.dispose())
     siblingScope.ctx.on('approval/request', () => { siblingAsks += 1; return 'rejected' })

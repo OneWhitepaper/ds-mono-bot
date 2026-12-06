@@ -1310,7 +1310,7 @@ test('markdown-image blocks images nested in a private Bot folder inside a share
 
   // Ordinary images in the same shared workspace are still served to the group.
   const open = await call('markdown-image', { sessionId: groupId, botId: chief, path: './open.png' })
-  assert.equal(open.ok, true)
+  assert.equal(open.ok, true, JSON.stringify(open.error))
 
   // The private Bot's own chat reads its own folder, including a nested copy.
   const writerChat = rt.chatOf(writer.id)

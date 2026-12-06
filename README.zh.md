@@ -17,13 +17,13 @@ MoMo bot 是在 DS Bot 开源代码基础上定制的独立品牌发行版，基
 
 **桌面应用（Windows、macOS、Linux）**
 
-桌面应用自带 DSH `0.2.3-alpha.3` 预发布版，不需要先装 DSH。直接在 [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
+桌面应用自带 DSH `0.2.3-alpha.4` 预发布版，不需要先装 DSH。直接在 [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest) 下载对应系统的安装包，打开后在设置里配好模型即可使用（也可以直接复制你原来在 DSH 里的 Bot 团队）。
 
 如果安装或打开时提示未签名拦截：Windows 点 **更多信息** → **仍要运行**；macOS 在 **系统设置** → **隐私与安全性** 里点 **仍要打开**。
 
 **作为 DSH 插件**
 
-当前代码面向 DSH `0.2.3-alpha.3` 预发布版。先装好该版本，并在 DSH 里配好至少一个模型。MoMo bot 直接使用 DSH 里的模型。
+当前代码面向 DSH `0.2.3-alpha.4` 预发布版。先装好该版本，并在 DSH 里配好至少一个模型。MoMo bot 直接使用 DSH 里的模型。
 
 - **DSH Desktop**：从本仓库源码构建插件包，在侧栏 **插件 → 添加插件** 中安装该本地归档。npm 上的 `ds-bot` 属于上游产品，不是 MoMo 发行版。
 - **DSH Web**（需要 Node.js `24.22.3` 及以上的 24.x，或 `26.13.1` 及以上版本，以及 pnpm）：
@@ -35,8 +35,8 @@ npm ci --prefix link
 npm ci --prefix ds-bot
 npm run build --prefix ds-bot
 plugin_archive="$(cd ds-bot && npm pack --silent)"
-npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add "./ds-bot/$plugin_archive"
-npx @deepseek-ai/dsh@0.2.3-alpha.3 web
+npx @deepseek-ai/dsh@0.2.3-alpha.4 plugin --profile web add "./ds-bot/$plugin_archive"
+npx @deepseek-ai/dsh@0.2.3-alpha.4 web
 ```
 
 **Docker（NAS、Linux 服务器）**
@@ -45,7 +45,7 @@ npx @deepseek-ai/dsh@0.2.3-alpha.3 web
 
 **可选代码执行器（实验性）**
 
-可选代码执行器通过 `ds-bot/code-mode` 提供，适配本发行版固定的 DSH **0.2.3-alpha.3** 运行时，默认关闭。在当前 profile 的 `bot`（`ds-bot`）行中设置 `config.codeMode.enabled: true` 并重启 engine，多文件补丁可同时在 agent 预设中开启 `tool-fs` 的 `applyPatch: true`。参见[配置和限制](docs/plans/2026-11-18-code-mode.md)。
+可选代码执行器通过 `ds-bot/code-mode` 提供，适配本发行版固定的 DSH **0.2.3-alpha.4** 运行时，默认关闭。在当前 profile 的 `bot`（`ds-bot`）行中设置 `config.codeMode.enabled: true` 并重启 engine，多文件补丁可同时在 agent 预设中开启 `tool-fs` 的 `applyPatch: true`。参见[配置和限制](docs/plans/2026-11-18-code-mode.md)。
 
 ## 配置
 

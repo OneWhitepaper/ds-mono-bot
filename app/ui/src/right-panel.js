@@ -1775,7 +1775,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       h(SessionTrace, { sessionId: panel.trace.sessionId, target: panel.trace, feed, readOnly, visible: visible && activeTab === 'trajectory' })) : null,
     activeSide && visible ? h('div', { className: 'dsb-ws-pane dsb-side-conversation', 'data-agent-side-session': activeSide.id },
       h('div', { className: 'bt-note dsb-side-conversation-note' }, t('Side conversation'), ' · ', t('The source conversation stays unchanged.'),
-        !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void actions.newAgentSideChat?.(activeSide.id) } }, t('New side conversation')) : null),
+        !readOnly && activeSide.rootSessionId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void actions.newAgentSideChat?.(activeSide.rootSessionId) } }, t('New side conversation')) : null),
       h(Suspense, { fallback: h('div', { role: 'status' }, t('Loading…')) },
         h(AgentSideChat, { key: activeSide.id, sessionId: activeSide.id, team, registry, classic: true, agentIdOverride: activeSide.agentId }))) : null,
     hasFiles

@@ -16,13 +16,13 @@ MoMo bot is an independently branded distribution of the open-source DS Bot proj
 
 **Desktop app (Windows, macOS, Linux)**
 
-The desktop app bundles the DSH `0.2.3-alpha.3` prerelease, so you do not need to install DSH first. Download the package for your system from [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest), open it, and configure a model in Settings (it can also copy your existing bot team from DSH).
+The desktop app bundles the DSH `0.2.3-alpha.4` prerelease, so you do not need to install DSH first. Download the package for your system from [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest), open it, and configure a model in Settings (it can also copy your existing bot team from DSH).
 
 If your OS warns about an unsigned app: on Windows select **More info** → **Run anyway**; on macOS open **System Settings** → **Privacy & Security** and select **Open Anyway**.
 
 **As a plugin in DSH**
 
-This checkout targets the DSH `0.2.3-alpha.3` prerelease. First install it and configure at least one model in it. MoMo bot uses the models from DSH.
+This checkout targets the DSH `0.2.3-alpha.4` prerelease. First install it and configure at least one model in it. MoMo bot uses the models from DSH.
 
 - **DSH Desktop**: Build the plugin archive from this checkout and add that local archive in **Plugins → Add plugin**. The npm package named `ds-bot` belongs to the upstream product and is not the MoMo distribution.
 - **DSH Web** (needs Node.js `24.22.3` or newer 24.x, or `26.13.1` or later, and pnpm):
@@ -34,8 +34,8 @@ npm ci --prefix link
 npm ci --prefix ds-bot
 npm run build --prefix ds-bot
 plugin_archive="$(cd ds-bot && npm pack --silent)"
-npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add "./ds-bot/$plugin_archive"
-npx @deepseek-ai/dsh@0.2.3-alpha.3 web
+npx @deepseek-ai/dsh@0.2.3-alpha.4 plugin --profile web add "./ds-bot/$plugin_archive"
+npx @deepseek-ai/dsh@0.2.3-alpha.4 web
 ```
 
 **Docker (NAS, Linux server)**
@@ -44,7 +44,7 @@ See [`docker/README.md`](docker/README.md).
 
 **Optional code-mode executor (experimental)**
 
-An opt-in code executor is available as `ds-bot/code-mode` for the pinned DSH **0.2.3-alpha.3** runtime (off by default). Enable `config.codeMode.enabled: true` on the active profile's `bot` (`ds-bot`) row, restart the engine, and optionally enable `tool-fs`'s `applyPatch: true` in the agent preset for multi-file patches. See [code-mode setup and limits](docs/plans/2026-11-18-code-mode.md).
+An opt-in code executor is available as `ds-bot/code-mode` for the pinned DSH **0.2.3-alpha.4** runtime (off by default). Enable `config.codeMode.enabled: true` on the active profile's `bot` (`ds-bot`) row, restart the engine, and optionally enable `tool-fs`'s `applyPatch: true` in the agent preset for multi-file patches. See [code-mode setup and limits](docs/plans/2026-11-18-code-mode.md).
 
 ## Setup
 

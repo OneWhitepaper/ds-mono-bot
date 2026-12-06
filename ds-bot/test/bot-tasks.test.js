@@ -253,6 +253,31 @@ test('Agent delegation creates a fresh permission-scoped Bot task and keeps the 
   assert.equal(env.deliveries.some(message => message.role === 'task-report'), false)
 })
 
+test('stopping an Agent handoff held for verification gives only its requester a result', async t => {
+  const team = makeTeam()
+  team.agents.workspace = { id: 'workspace', name: 'MoMo Agent', sessions: ['agent-source', 'agent-other'] }
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const source = await env.rt.resolveAgent('agent-source')
+  const other = await env.rt.resolveAgent('agent-other')
+  await env.rt.agentTeam.modelAction('delegate', { to: 'Helper', goal: 'Prepare the report', request_id: 'held-report' }, { agent: source })
+  const task = env.rt.botOf('b').tasks[0]
+  const db = env.rt.coordDb
+  db.pauseWork(task.workId, { status: 'needs_verification', reason: 'claimed_before_restart' })
+  assert.equal(db.getWork(task.workId).status, 'needs_verification')
+
+  await env.rt.stopTask('b', task.id, 'Stopped the held report.')
+  assert.equal(task.status, 'stopped')
+  assert.equal(db.getWork(task.workId).status, 'stopped')
+  await waitFor(() => db.getWork(task.workId).apiMeta.agentReceipt?.status === 'delivered')
+  const resultCount = agent => agent.followups.filter(msg => msg.source?.replyTo === task.workId && msg.source?.role === 'reply').length
+  assert.equal(resultCount(source), 1)
+  assert.match(source.followups.find(msg => msg.source?.replyTo === task.workId).content[0].text, /Stopped the held report\./)
+  assert.equal(resultCount(other), 0)
+  assert.equal(resultCount(env.agentMap.get('dm-b')), 0)
+  assert.equal(env.deliveries.some(msg => msg.role === 'task-report'), false)
+})
+
 test('pruning after a task stops archives only its oldest retired task’s exclusive parts', async (t) => {
   const team = makeTeam()
   team.bots.a.tasks = settledTasks(50)
@@ -417,10 +442,10 @@ test('a host with an unusable write lock keeps reports and pending archives for 
   const team = makeTeam()
   team.bots.a.tasks = settledTasks(52)
   for (const task of team.bots.a.tasks) task.reportFile = `${task.id}.txt`
-  const originalWrite = fs.writeFileSync
-  const patch = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (typeof file === 'string' && file.endsWith('state.lock')) throw Object.assign(new Error('Lock unavailable'), { code: 'EACCES' })
-    return originalWrite(file, ...args)
+  const originalOpen = fs.openSync
+  const patch = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (typeof file === 'string' && file.includes('state.lock.tmp.')) throw Object.assign(new Error('Lock unavailable'), { code: 'EACCES' })
+    return originalOpen(file, ...args)
   })
   syncBuiltinESMExports()
   let env

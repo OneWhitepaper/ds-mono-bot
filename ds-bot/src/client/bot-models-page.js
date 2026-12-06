@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { CheckIcon } from './icons.js'
-import { ModelMenu, modelOf } from './model-menu.js'
+import { ModelMenu, modelOf, modelSourceLabel } from './model-menu.js'
 import { isLocalRoute, routeOf } from './agent-routes.js'
 import { SKIP_LOCAL_AGENT, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
 import { t } from './i18n.js'
@@ -14,12 +14,15 @@ import { t } from './i18n.js'
 export const modelLine = (bot, roster) => {
   const shown = modelOf(bot, roster)
   if (shown === undefined) return t('No model picked yet')
-  return shown.served ? shown.name : t('{model} (not available)', { model: shown.name })
+  if (!shown.served) return t('{model} (not available)', { model: shown.name })
+  return shown.source ? `${shown.name} · ${shown.source}` : shown.name
 }
 
 // A model's name, with its provider when another usable model shares the name.
 export const modelName = (entry, catalog) => {
   const name = entry.name ?? entry.ref
+  const source = modelSourceLabel(entry)
+  if (source) return `${name} · ${source}`
   const twin = catalog.some(other => other.ref !== entry.ref && (other.name ?? other.ref) === name)
   return twin ? `${name} · ${entry.providerName ?? entry.ref.split('/')[0]}` : name
 }
@@ -62,7 +65,7 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
   }
   const [offer, setOffer] = useState(preset)
   useEffect(() => { setOffer(preset) }, [preset])
-  const offered = offer ? (roster.models ?? []).find(entry => entry.ref === offer) : undefined
+  const offered = offer ? (roster.models ?? []).find(entry => entry.ref === offer && !entry.pickerHidden) : undefined
   // Only the Bots that would change: one already on the model is not counted.
   const moving = offered ? eligible.filter(bot => modelRefOf(bot) !== offered.ref) : []
   const apply = (ref, chosen = bots.filter(bot => selected.has(bot.id))) => {

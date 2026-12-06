@@ -175,7 +175,8 @@ for (const finishReason of ['MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', '
   test(`a Bot retries a Gemini ${finishReason} stop and completes on the next response`, async t => {
     const unrecovered = await boot(t, false, gemini(finishReason))
     assert.equal(unrecovered.failures.length, 1)
-    assert.equal(unrecovered.failures[0].code, 'PI_AI_ERROR')
+    const expectedCode = finishReason === 'MALFORMED_RESPONSE' ? 'SERVER' : 'PI_AI_ERROR'
+    assert.equal(unrecovered.failures[0].code, expectedCode)
     assert.ok(unrecovered.failures[0].message.includes(finishReason), unrecovered.failures[0].message)
     const result = await boot(t, true, gemini(finishReason))
     assert.equal(result.attempts, 2)

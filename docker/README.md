@@ -186,7 +186,7 @@ The packed plugin stays at `/opt/ds-bot/ds-bot.tgz` for later dependency
 installs. `/tmp/ds-bot.tgz` links to it for profiles created by older images.
 A manual dependency install can therefore pick up the plugin bundled in the
 current image; restarting alone does not update the persisted profile.
-The image pins the dsh `0.2.3-alpha.3` prerelease and Node.js `24.22.3`,
+The image pins the dsh `0.2.3-alpha.4` prerelease and Node.js `24.22.3`,
 the minimum supported 24.x runtime for this Harness version. The entrypoint translates the default wildcard setting
 to the concrete container address this release requires. A `DSH_VERSION` build
 arg exists, but other releases are untested.

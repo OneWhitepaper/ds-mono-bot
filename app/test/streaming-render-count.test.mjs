@@ -107,6 +107,9 @@ globalThis.__onProfile = (id, phase) => {
 }
 const resetProfiles = () => profileCommits.clear()
 const commitCount = id => (profileCommits.get(id) ?? []).length
+const componentRenders = new Map()
+globalThis.__onComponentRender = id => componentRenders.set(id, (componentRenders.get(id) ?? 0) + 1)
+const renderCount = id => componentRenders.get(id) ?? 0
 
 // Check whether the split modules (`composer-area.js` / `chat-transcript.js`) exist yet so
 // this test can also run against the pre-fix baseline and demonstrate failure there.
@@ -115,6 +118,7 @@ const stubs = {
     import { createElement as h } from 'react'
     export const Bubbles = ({ texts }) => h('div', { className: 'stub-bubbles' }, ...(Array.isArray(texts) ? texts : []))
     export const ThinkingRow = ({ text }) => h('div', { className: 'stub-thinking' }, text)
+    export const AgentActivityRow = ({ items }) => h('div', { className: 'stub-activity' }, ...(Array.isArray(items) ? items : []))
     export const EarlierParts = () => null
     export const PartLine = () => null
     export const NewDivider = () => h('div', { className: 'bt-new-sep' })
@@ -148,7 +152,11 @@ const stubs = {
   'primitives.js': `
     import { createElement as h } from 'react'
     export const FishLogo = () => null
-    export const MarkdownText = ({ text }) => h('div', { className: 'stub-md' }, text)
+    export const MarkdownText = ({ text }) => {
+      globalThis.__onComponentRender('MarkdownText')
+      return h('div', { className: 'stub-md' }, text)
+    }
+    export const JsonBlock = ({ value }) => h('pre', { className: 'stub-json' }, JSON.stringify(value))
     export const writeClipboard = async () => true
     export const fileExtension = () => ''
     export const fileSizeText = () => ''
@@ -163,12 +171,13 @@ const realComposerAreaPath = join(appDir, 'ui/src/composer-area.js')
 const realTranscriptPath = join(appDir, 'ui/src/chat-transcript.js')
 
 const entryCode = `
-  export { createElement, act, Profiler, Fragment, useSyncExternalStore } from 'react'
+  export { createElement, act, Profiler, useSyncExternalStore } from 'react'
   export { createRoot } from 'react-dom/client'
   export { Chat } from './ui/src/chat.js'
   export { buildSessionRowParts } from './ui/src/session-transcript.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
-  export { ActivityIndicator } from '../ds-bot/src/client/activity-row.js'
+  export { createSlotRegistry, TOOL_VIEW_SLOT } from './ui/src/slots.js'
+  export { SubagentToolView } from './ui/src/subagent-job-tool-views.js'
 `
 
 const reactEntry = fileURLToPath(import.meta.resolve('react'))
@@ -236,6 +245,7 @@ const { outputFiles } = await build({
           import * as real from ${JSON.stringify(realSessionChatPath)}
           export * from ${JSON.stringify(realSessionChatPath)}
           export function SessionTranscript(props) {
+            globalThis.__onComponentRender('SessionTranscript')
             return h(Profiler, { id: 'SessionTranscript', onRender: (id, phase) => globalThis.__onProfile(id, phase) },
               h(real.SessionTranscript, props))
           }
@@ -255,6 +265,7 @@ const { outputFiles } = await build({
           import * as real from ${JSON.stringify(realComposerAreaPath)}
           export * from ${JSON.stringify(realComposerAreaPath)}
           export function ComposerArea(props) {
+            globalThis.__onComponentRender('ComposerArea')
             return h(Profiler, { id: 'ComposerArea', onRender: (id, phase) => globalThis.__onProfile(id, phase) },
               h(real.ComposerArea, props))
           }
@@ -274,6 +285,7 @@ const { outputFiles } = await build({
           import * as real from ${JSON.stringify(realTranscriptPath)}
           export * from ${JSON.stringify(realTranscriptPath)}
           export function Transcript(props) {
+            globalThis.__onComponentRender('Transcript')
             return h(Profiler, { id: 'Transcript', onRender: (id, phase) => globalThis.__onProfile(id, phase) },
               h(real.Transcript, props))
           }
@@ -287,14 +299,15 @@ const { outputFiles } = await build({
 
 const bundlePath = join(dir, 'bundle.mjs')
 writeFileSync(bundlePath, outputFiles[0].text)
-const { createElement: h, act, createRoot, Chat, buildSessionRowParts, applyFrame, emptyLog, ActivityIndicator, Fragment, useSyncExternalStore } = await import(pathToFileURL(bundlePath).href)
+const { createElement: h, act, createRoot, Chat, buildSessionRowParts, applyFrame, emptyLog, createSlotRegistry, TOOL_VIEW_SLOT, SubagentToolView, useSyncExternalStore } = await import(pathToFileURL(bundlePath).href)
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-function makeTeam(sessionRunning = true, { agent = false } = {}) {
+function makeTeam(sessionRunning = true, { agent = false, readOnly = false } = {}) {
   const bot = { id: 'b1', name: 'Bot', sessionId: 'b1' }
-  const roster = {
+  let roster = {
     ready: true,
+    readOnly,
     prefs: { enterToSend: true },
     bots: agent ? [] : [bot],
     byId: agent ? {} : { b1: bot },
@@ -309,10 +322,13 @@ function makeTeam(sessionRunning = true, { agent = false } = {}) {
   let live = {}
   const liveListeners = new Set()
   const statusListeners = new Set()
+  const rosterListeners = new Set()
   const watchLive = notify => { liveListeners.add(notify); return () => liveListeners.delete(notify) }
   const watchStatus = notify => { statusListeners.add(notify); return () => statusListeners.delete(notify) }
+  const watchRoster = notify => { rosterListeners.add(notify); return () => rosterListeners.delete(notify) }
   const getLive = () => live
   const getStatus = () => statusMap
+  const getRoster = () => roster
   const emptyObj = {}
   const emptyList = []
   const emptyWork = { bots: {}, approvals: [] }
@@ -346,7 +362,7 @@ function makeTeam(sessionRunning = true, { agent = false } = {}) {
       dismissQuestion() {},
     },
     hooks: {
-      useRoster: select => select(roster),
+      useRoster: select => select(useSyncExternalStore(watchRoster, getRoster, getRoster)),
       useUi: select => select(emptyObj),
       useTurnClock: select => select(emptyObj),
       useSessionStatus: select => select(useSyncExternalStore(watchStatus, getStatus, getStatus)),
@@ -368,6 +384,10 @@ function makeTeam(sessionRunning = true, { agent = false } = {}) {
     setRunning(id, running) {
       statusMap = new Map(statusMap).set(id, { running })
       for (const notify of statusListeners) notify()
+    },
+    setReadOnly(value) {
+      roster = { ...roster, readOnly: value }
+      for (const notify of rosterListeners) notify()
     },
     chat: { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
@@ -462,21 +482,19 @@ test(`${agent ? 'Agent' : 'Bot'}: 200 stream frames show intermediate text befor
 })
 }
 
-function AgentChatWithFeedback({ team, sessionId = 'b1', away = false }) {
-  return h(Fragment, null,
-    h(Chat, { key: sessionId, sessionId, team, classic: true }),
-    h(ActivityIndicator, {
-      key: `activity:${sessionId}`,
-      sessionId,
-      agent: true,
-      away,
-      ...team.hooks,
-      useSession: team.sessionHook(sessionId),
-      actions: team.actions,
-    }))
-}
+const activeFeedback = container => container.querySelectorAll('.dsb-agent-running')[0]
 
-const activeFeedback = container => container.querySelectorAll('.bt-typing').find(node => !node.hasAttribute('data-exiting'))
+function assertFeedbackAfterContent(container) {
+  const feedback = activeFeedback(container)
+  const flow = container.querySelector('.dsb-flow')
+  assert.ok(feedback, 'the viewed running session has one tail status')
+  assert.equal(container.querySelectorAll('.dsb-agent-running').length, 1)
+  assert.equal(feedback.parentNode, flow, 'the status belongs to the transcript flow')
+  const feedbackIndex = flow.children.indexOf(feedback)
+  for (const turn of flow.querySelectorAll('.dsb-agent-turn')) {
+    assert.ok(flow.children.indexOf(turn) < feedbackIndex, 'running feedback stays after the current turn content')
+  }
+}
 
 async function pushFrames(stream, frames) {
   await act(async () => {
@@ -486,23 +504,23 @@ async function pushFrames(stream, frames) {
   flushRafFrame(act)
 }
 
-const openingAgentTurn = () => ({
-  type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 1, hasMore: false,
+const openingAgentTurn = (sessionId = 'b1') => ({
+  type: 'snapshot', header: { id: sessionId, cwd: '/tmp' }, cursor: 1, hasMore: false,
   records: [
     { type: 'event', event: { type: 'turn/start', seq: 0, time: 100, data: { turn: 1 } } },
     { type: 'event', event: { type: 'user/message', seq: 1, time: 101, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } } },
   ],
 })
 
-test('real Agent transcript shows waiting with hidden thinking, yields to each text delta, and returns during tool work', async () => {
+test('real Agent transcript keeps one tail status before text, throughout streaming, and during tool work', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   const team = makeTeam(true, { agent: true })
   try {
-    await act(async () => { root.render(h(AgentChatWithFeedback, { team })); await tick() })
+    await act(async () => { root.render(h(Chat, { sessionId: 'b1', team, classic: true })); await tick() })
     assert.ok(activeFeedback(container), 'a running Agent with no reply text has visible feedback')
-    assert.ok(container.querySelector('.bt-typing-mark').querySelector('svg'), 'Agent feedback uses the MoMo mark')
+    assert.ok(container.querySelector('.dsb-agent-running-mark').querySelector('svg'), 'Agent feedback uses the MoMo mark')
     const stream = sse.get('b1')
     await pushFrames(stream, [
       openingAgentTurn(),
@@ -513,6 +531,8 @@ test('real Agent transcript shows waiting with hidden thinking, yields to each t
     assert.doesNotMatch(container.textContent, /hidden reasoning content/)
     assert.ok(activeFeedback(container), 'hiding reasoning must not hide the running feedback')
     assert.equal(container.querySelectorAll('.dsb-dsh-asst').length, 0, 'no reply is fabricated while waiting')
+    assertFeedbackAfterContent(container)
+    const status = activeFeedback(container)
 
     await pushFrames(stream, [
       { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 4, index: 2, time: 112, chunk: { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'hidden reasoning content' } } } },
@@ -520,12 +540,14 @@ test('real Agent transcript shows waiting with hidden thinking, yields to each t
       { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 6, index: 4, time: 114, chunk: { type: 'text-delta', index: 1, text: 'first visible chunk' } } },
     ])
     assert.match(container.textContent, /first visible chunk/)
-    assert.equal(activeFeedback(container), undefined, 'the real Transcript noteLive yields to the first visible text')
+    assert.equal(activeFeedback(container), status, 'visible text keeps the same running status mounted')
+    assertFeedbackAfterContent(container)
     await pushFrames(stream, [
       { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'agent-wait', revision: 7, index: 5, time: 115, chunk: { type: 'text-delta', index: 1, text: ' and next chunk' } } },
     ])
     assert.match(container.textContent, /first visible chunk and next chunk/)
-    assert.equal(activeFeedback(container), undefined)
+    assert.equal(activeFeedback(container), status)
+    assertFeedbackAfterContent(container)
 
     await pushFrames(stream, [
       { type: 'event', event: { type: 'assistant/message', seq: 2, time: 120, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'first visible chunk and next chunk' }] } } } },
@@ -534,6 +556,7 @@ test('real Agent transcript shows waiting with hidden thinking, yields to each t
     ])
     assert.ok(activeFeedback(container), 'the same running turn remains visible after text settles and tool work starts')
     assert.match(container.textContent, /Running/)
+    assertFeedbackAfterContent(container)
     await pushFrames(stream, [
       { type: 'event', event: { type: 'tool/result', seq: 4, time: 122, data: { turn: 1, step: 1, callId: 'tool-1', message: { source: { kind: 'tool', callId: 'tool-1' }, toolCallId: 'tool-1', content: [{ type: 'text', text: 'fixture result' }], isError: false } } } },
       { type: 'event', event: { type: 'turn/end', seq: 5, time: 123, data: { turn: 1, reason: { kind: 'completed' } } } },
@@ -555,7 +578,7 @@ test(`Agent ${reason.kind} removes waiting feedback and a late reply cannot ente
   const root = createRoot(container)
   const team = makeTeam(true, { agent: true })
   try {
-    await act(async () => { root.render(h(AgentChatWithFeedback, { team })); await tick() })
+    await act(async () => { root.render(h(Chat, { sessionId: 'b1', team, classic: true })); await tick() })
     const first = sse.get('b1')
     await pushFrames(first, [openingAgentTurn()])
     assert.ok(activeFeedback(container))
@@ -566,17 +589,19 @@ test(`Agent ${reason.kind} removes waiting feedback and a late reply cannot ente
 
     act(() => team.setRunning('b1', true))
     assert.ok(activeFeedback(container), 'a new running turn can show feedback again')
-    await act(async () => { root.render(h(AgentChatWithFeedback, { team, sessionId: 'a2' })); await tick() })
+    await act(async () => { root.render(h(Chat, { sessionId: 'a2', team, classic: true })); await tick() })
     assert.equal(activeFeedback(container), undefined, 'an idle destination never inherits the previous session running state')
     await pushFrames(first, [{ type: 'event', event: { type: 'assistant/message', seq: 3, time: 121, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'late old-session reply' }] } } } }])
     assert.doesNotMatch(container.textContent, /late old-session reply/)
 
     act(() => team.setRunning('a2', true))
     assert.ok(activeFeedback(container), 'the destination reports only its own subsequent work')
-    await act(async () => { root.render(h(AgentChatWithFeedback, { team, sessionId: 'a2', away: true })); await tick() })
-    assert.equal(activeFeedback(container), undefined, 'read-only or child transcript views withdraw parent feedback')
-    await act(async () => { root.render(h(AgentChatWithFeedback, { team, sessionId: 'a2' })); await tick() })
-    assert.ok(activeFeedback(container), 'returning to the parent restores its still-running feedback')
+    act(() => team.setReadOnly(true))
+    assert.ok(activeFeedback(container), 'a read-only view can observe its own running session')
+    act(() => team.setRunning('a2', false))
+    assert.equal(activeFeedback(container), undefined, 'read-only views do not inherit the still-running previous session')
+    act(() => team.setReadOnly(false))
+    assert.equal(activeFeedback(container), undefined)
   } finally {
     act(() => root.unmount())
     container.remove()
@@ -585,6 +610,106 @@ test(`Agent ${reason.kind} removes waiting feedback and a late reply cannot ente
   }
 })
 }
+
+test('real Agent child navigation observes the child status without inheriting its running parent', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const team = makeTeam(true, { agent: true })
+  const registry = createSlotRegistry()
+  const unregister = registry.register({ name: TOOL_VIEW_SLOT, key: 'subagent' }, SubagentToolView)
+  try {
+    await act(async () => { root.render(h(Chat, { sessionId: 'b1', team, classic: true, registry })); await tick() })
+    const parentStream = sse.get('b1')
+    await pushFrames(parentStream, [
+      openingAgentTurn(),
+      { type: 'event', event: { type: 'subagent/catalog', seq: 2, time: 110, data: { id: 'child-one', name: 'Child', mode: 'one-shot' } } },
+      { type: 'event', event: { type: 'tool/call', seq: 3, time: 111, data: { turn: 1, step: 1, callId: 'child-call', name: 'subagent', arguments: '{"subagent_id":"child-one","name":"Child"}' } } },
+    ])
+    assertFeedbackAfterContent(container)
+    const openChild = container.querySelectorAll('.dsb-tool-action').find(node => node.textContent === 'Open session')
+    assert.ok(openChild, 'the real subagent tool card exposes child navigation')
+    await act(async () => { openChild.dispatchEvent(new window.Event('click', { bubbles: true })); await tick() })
+    const childStream = sse.get('child-one')
+    assert.ok(childStream, 'navigation opens the child follow stream')
+    await pushFrames(childStream, [openingAgentTurn('child-one')])
+    assert.equal(activeFeedback(container), undefined, 'an idle child does not inherit its running parent')
+    assert.match(container.textContent, /Viewing subagent session \(read-only\)/)
+
+    act(() => team.setRunning('child-one', true))
+    assertFeedbackAfterContent(container)
+    act(() => team.setReadOnly(true))
+    assertFeedbackAfterContent(container)
+    act(() => team.setRunning('b1', false))
+    assert.ok(activeFeedback(container), 'stopping the parent leaves the running child status intact')
+    act(() => team.setRunning('b1', true))
+    act(() => team.setRunning('child-one', false))
+    assert.equal(activeFeedback(container), undefined, 'a stopped child remains idle while its parent runs')
+
+    const back = container.querySelector('.dsb-sub-back')
+    await act(async () => { back.dispatchEvent(new window.Event('click', { bubbles: true })); await tick() })
+    assert.ok(activeFeedback(container), 'returning to the parent observes its own still-running status')
+  } finally {
+    act(() => root.unmount())
+    unregister()
+    container.remove()
+    sse.clear()
+    rafQueue.clear()
+  }
+})
+
+test('Agent elapsed clock updates its tail without re-rendering transcript, Markdown, or composer', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const team = makeTeam(true, { agent: true })
+  const originalNow = Date.now
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const intervals = new Map()
+  let nextIntervalId = 1
+  // Install after bundling: the test clock must not intercept esbuild's service timers.
+  globalThis.setInterval = (callback, ms) => {
+    const id = nextIntervalId++
+    intervals.set(id, { callback, ms })
+    return id
+  }
+  globalThis.clearInterval = id => intervals.delete(id)
+  let now = 1100
+  Date.now = () => now
+  try {
+    await act(async () => { root.render(h(Chat, { sessionId: 'b1', team, classic: true })); await tick() })
+    await pushFrames(sse.get('b1'), [
+      openingAgentTurn(),
+      { type: 'assistant-stream', frame: { type: 'start', attemptId: 'clock-stream', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } },
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'clock-stream', revision: 2, index: 0, time: 110, chunk: { type: 'text-delta', index: 0, text: 'visible answer' } } },
+    ])
+    assert.match(container.textContent, /visible answer/)
+    const status = activeFeedback(container)
+    const previousLabel = status.textContent
+    const clocks = [...intervals.values()].filter(timer => timer.ms === 1000)
+    assert.equal(clocks.length, 1, 'the viewed Agent owns one elapsed clock')
+    componentRenders.clear()
+    resetProfiles()
+    now += 3000
+    act(() => { for (const clock of clocks) clock.callback() })
+    assert.equal(activeFeedback(container), status)
+    assert.notEqual(status.textContent, previousLabel, 'the elapsed label advances on the clock tick')
+    for (const name of ['SessionTranscript', 'Transcript', 'MarkdownText', 'ComposerArea']) {
+      assert.equal(renderCount(name), 0, `${name} does not render for an elapsed-clock tick`)
+    }
+    assert.equal(commitCount('ComposerArea'), 0)
+  } finally {
+    act(() => root.unmount())
+    Date.now = originalNow
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+    container.remove()
+    sse.clear()
+    rafQueue.clear()
+  }
+  assert.equal([...intervals.values()].filter(timer => timer.ms === 1000).length, 0, 'unmount clears the elapsed clock')
+})
 
 test('200 stream frames in a single animation frame coalesce into 1 Transcript commit, and non-stream event flushes pending chunks immediately', async () => {
   const container = document.createElement('div')

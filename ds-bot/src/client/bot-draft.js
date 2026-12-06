@@ -1,6 +1,7 @@
 // Plain helpers for the Create Bot form and the Runs on card, kept free of React so tests can load them.
 import { agentAvatar, isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
 import { t } from './i18n.js'
+import { adjustableCloudAlternative } from '../shared/cloud-model-routes.js'
 
 export function freshBotName(roster, base = 'New Bot') {
   const taken = new Set(roster.bots.map(bot => bot.name.toLowerCase()))
@@ -11,23 +12,31 @@ export function freshBotName(roster, base = 'New Bot') {
 }
 
 // The form starts on the team default model from settings when it is served, then
-// the DSH default, else the first one. A local agent is never a start: it is chosen.
+// the DSH default, else the first visible one. A local agent is never a start: it is chosen.
 export function startModel(roster) {
   const usable = modelsFor(roster.models).filter(model => model.needsKey !== true)
-  return (usable.find(model => model.ref === roster.prefs?.defaultBotModel) ?? usable.find(model => model.ref === roster.defaultModel) ?? usable[0])?.ref ?? ''
+  const configured = Object.hasOwn(roster, 'profileDefaultModel') ? roster.profileDefaultModel : roster.defaultModel
+  const explicit = usable.find(model => model.ref === roster.prefs?.defaultBotModel) ?? usable.find(model => model.ref === configured)
+  if (explicit) return explicit.ref
+  const fallback = usable.find(model => !model.pickerHidden)
+  return (adjustableCloudAlternative(fallback, usable) ?? fallback)?.ref ?? ''
 }
 
 // A chosen model is always sent: the host fixes it on the Bot at creation.
-// The Agent preset is sent only when the user picked one: the default leaves the
-// host's own standard rules in place.
-export function createPayload({ name, look, image, model, effort, brief, agentPreset, ownLook = false, sectionId }) {
+// An omitted Agent preset inherits the team default; null opts out of inheritance.
+export function createPayload({ name, look, image, model, effort, brief, role, instructions, agentPreset, ownLook = false, sectionId, pickModel = false }) {
   // An abot with no character of its own starts with its engine's badge.
   const badge = !image && !ownLook && isLocalRoute(model) ? agentAvatar(String(model).split('/')[0]) : undefined
   const payload = { name, color: look.color, avatar: image ? { shape: look.shape, image } : badge !== undefined ? { shape: look.shape, image: badge.image } : { shape: look.shape } }
   if (model) payload.model = model
+  else if (pickModel) payload.pickModel = true
   if (effort !== undefined) payload.effort = effort
   if (brief) payload.brief = brief
-  if (agentPreset) payload.agentPreset = agentPreset
+  const cleanRole = String(role ?? '').trim()
+  if (cleanRole) payload.role = cleanRole
+  const cleanInstructions = String(instructions ?? '').trim()
+  if (cleanInstructions) payload.instructions = cleanInstructions
+  if (agentPreset !== undefined) payload.agentPreset = agentPreset
   if (sectionId) payload.sectionId = sectionId
   return payload
 }

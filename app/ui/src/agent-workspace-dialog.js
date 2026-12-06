@@ -4,6 +4,7 @@ import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 import { t, hostText } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronRightIcon, CloseIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { DialogSurface } from '../../../ds-bot/src/client/ui/dialog.js'
 
 export function AgentWorkspaceDialog({ actions, onClose, onAdded, readOnly = false, leaving = false }) {
   const [path, setPath] = useState('')
@@ -101,8 +102,8 @@ export function AgentWorkspaceDialog({ actions, onClose, onAdded, readOnly = fal
 
   return createPortal(h('div', { className: 'bt-palette-layer dsb-workspace-layer', 'data-leaving': leaving || undefined, inert: leaving || undefined },
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('form', {
-      ref: dialog, className: 'bt-palette dsb-workspace-dialog', role: 'dialog', 'aria-modal': true,
+    h(DialogSurface, {
+      as: 'form', dialogRef: dialog, className: 'bt-palette dsb-workspace-dialog',
       'aria-label': t('Add project workspace'), 'aria-busy': busy, tabIndex: -1, onSubmit: save, onKeyDown: trapKeys,
     },
     h('div', { className: 'dsb-workspace-head' },

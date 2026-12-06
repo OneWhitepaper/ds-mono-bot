@@ -2,6 +2,7 @@ import { createElement as h, useCallback, useEffect, useId, useRef, useState } f
 import { dateLocale, t } from '../../../ds-bot/src/client/i18n.js'
 import { ClockIcon, CloseIcon, ListCheckIcon, PencilIcon, PlusIcon, SearchIcon } from '../../../ds-bot/src/client/icons.js'
 import { nextText, timingText } from '../../../ds-bot/src/client/schedules.js'
+import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
 import { taskDraft, taskPatch } from './agent-automation-form.js'
 
 const TIMINGS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['every', 'Fixed interval'], ['at', 'Once at a time'],
@@ -16,7 +17,7 @@ const localDate = value => {
 }
 const sessionTitle = row => row && !row.blank ? row.displayTitle || row.title || t('New session') : t('New session')
 const optionOf = ([value, label]) => h('option', { key: value, value }, t(label))
-const select = (props, options) => h('select', { className: 'bt-input', ...props }, options)
+const select = (props, options) => h(NativeSelect, { className: 'bt-input', ...props }, options)
 const button = (label, props = {}, Icon) => h('button', {
   type: 'button', className: `bt-soft bt-soft-sm${Icon ? ' bt-with-icon' : ''}`, ...props,
 }, Icon ? h(Icon) : null, t(label))

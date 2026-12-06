@@ -110,42 +110,37 @@ function fixture({ readOnly = false, wide = true, conversations = true, main = f
   return instance
 }
 
-test('a Bot row keeps its disclosure and create controls after the navigation button, with no nested buttons', () => {
-  const view = fixture()
-  const tree = view.render()
+test('the wide Bot row is the disclosure button and create remains a separate control', () => {
+  const tree = fixture().render()
   const line = classed(tree, 'bt-bot-row-line')
   const row = classed(line, 'bt-row')
-  const toggle = labeled(line, 'Writer conversations')
   const create = labeled(line, 'New conversation with Writer')
-  assert.ok(toggle)
   assert.ok(create)
-  assert.deepEqual(all(line, node => node.type === 'button'), [row, toggle, create])
-  for (const button of all(line, node => node.type === 'button')) {
-    assert.equal(all(button.props.children, node => node.type === 'button').length, 0)
-  }
-  assert.equal(toggle.props.type, 'button')
-  assert.equal(toggle.props['aria-expanded'], true)
-  const list = all(tree, node => node.type?.name === 'BotConversations')[0]
-  assert.equal(list.props.showHeading, false)
-  assert.equal(list.props.expanded, true)
+  assert.deepEqual(all(line, node => node.type === 'button'), [row, create])
+  assert.equal(row.props['aria-expanded'], true)
+  assert.equal(classed(line, 'bt-bot-row-chevron').props['aria-hidden'], true)
+  assert.equal(conversationsIn(tree).props.showHeading, false)
 })
 
-test('disclosing conversations changes only the list, while navigation and create retain their own actions', () => {
-  const view = fixture()
+test('the Bot row folds without switching chats and create reveals a folded list', () => {
+  const view = fixture({ selected: 'project' })
   let tree = view.render()
-  const toggle = labeled(tree, 'Writer conversations')
-  const event = { preventDefault() {}, stopPropagation() {} }
-  toggle.props.onClick(event)
+  classed(tree, 'bt-row').props.onClick()
   tree = view.render()
-  assert.equal(labeled(tree, 'Writer conversations').props['aria-expanded'], false)
-  assert.equal(all(tree, node => node.type?.name === 'BotConversations')[0].props.expanded, false)
+  assert.equal(classed(tree, 'bt-row').props['aria-expanded'], false)
+  assert.equal(conversationsIn(tree).props.expanded, false)
+  classed(tree, 'bt-row').props.onClick()
+  tree = view.render()
+  assert.equal(classed(tree, 'bt-row').props['aria-expanded'], true)
+  assert.equal(conversationsIn(tree).props.expanded, true)
   assert.deepEqual(view.calls, [])
-  labeled(tree, 'Writer conversations').props.onClick(event)
+
+  classed(tree, 'bt-row').props.onClick()
   tree = view.render()
-  assert.equal(labeled(tree, 'Writer conversations').props['aria-expanded'], true)
-  classed(tree, 'bt-row').props.onClick(event)
-  labeled(tree, 'New conversation with Writer').props.onClick(event)
-  assert.deepEqual(view.calls, [['openSession', 'writer'], ['newBotConversation', 'writer']])
+  assert.equal(conversationsIn(tree).props.expanded, false)
+  labeled(tree, 'New conversation with Writer').props.onClick()
+  assert.equal(conversationsIn(view.render()).props.expanded, true)
+  assert.deepEqual(view.calls, [['newBotConversation', 'writer']])
 })
 
 test('read-only changes update the Bot row and keep conversation disclosure without creation', () => {
@@ -154,7 +149,7 @@ test('read-only changes update the Bot row and keep conversation disclosure with
   assert.equal(view.element.type.compare(view.element.props, next), false)
   view.setProps(next)
   const tree = view.render()
-  assert.ok(labeled(tree, 'Writer conversations'))
+  assert.equal(classed(tree, 'bt-row').props['aria-expanded'], true)
   assert.equal(labeled(tree, 'New conversation with Writer'), undefined)
   assert.equal(all(tree, node => node.type?.name === 'BotConversations')[0].props.readOnly, true)
 })
@@ -165,35 +160,34 @@ test('the avatar rail and a host without conversation navigation keep their ordi
     const tree = view.render()
     assert.equal(tree.type, 'button')
     assert.equal(classed(tree, 'bt-row'), tree)
-    assert.equal(labeled(tree, 'Writer conversations'), undefined)
+    assert.equal(tree.props['aria-expanded'], undefined)
     assert.equal(labeled(tree, 'New conversation with Writer'), undefined)
     tree.props.onClick()
     assert.deepEqual(view.calls, [['openSession', 'writer']])
   }
 })
 
-test('the primary Main Bot uses a compact featured row with its conversations initially collapsed', () => {
+test('the primary Main Bot keeps its role and conversation controls in a centered card', () => {
   const view = fixture({ main: true })
   const tree = view.render()
   const line = classed(tree, 'bt-bot-row-line')
   const row = classed(line, 'bt-row')
-  const toggle = labeled(line, 'Writer conversations')
   const create = labeled(line, 'New conversation with Writer')
   assert.ok(line)
   assert.ok(row)
   assert.equal(tree.props['data-featured'], true)
-  assert.equal(avatarIn(row).props.size, 48)
+  assert.equal(avatarIn(row).props.size, 64)
   assert.equal(avatarIn(row).props.main, true)
   assert.match(row.props['aria-label'], /Main Bot/)
-  assert.ok(all(row, node => node.props?.children?.includes('Writing lead')).length)
-  assert.deepEqual(all(line, node => node.type === 'button'), [row, toggle, create])
-  assert.equal(toggle.props['aria-expanded'], false)
+  assert.equal(classed(row, 'bt-chief-role').props.children[0], 'Writing lead')
+  assert.deepEqual(all(line, node => node.type === 'button'), [row, create])
+  assert.equal(row.props['aria-expanded'], false)
   assert.equal(conversationsIn(tree).props.expanded, false)
   assert.equal(conversationsIn(tree).props.showHeading, false)
   assert.equal(classed(tree, 'bt-tile'), undefined)
   row.props.onClick()
-  create.props.onClick()
-  assert.deepEqual(view.calls, [['openSession', 'writer'], ['newBotConversation', 'writer']])
+  assert.equal(conversationsIn(view.render()).props.expanded, true)
+  assert.deepEqual(view.calls, [])
 })
 
 test('selecting a child conversation reveals the primary Main Bot list without preventing manual collapse', () => {
@@ -202,7 +196,7 @@ test('selecting a child conversation reveals the primary Main Bot list without p
   view.state.selected = 'project'
   let tree = view.render()
   assert.equal(conversationsIn(tree).props.expanded, true)
-  labeled(tree, 'Writer conversations').props.onClick()
+  classed(tree, 'bt-row').props.onClick()
   tree = view.render()
   assert.equal(conversationsIn(tree).props.expanded, false)
   assert.equal(conversationsIn(view.render()).props.expanded, false)
@@ -216,7 +210,7 @@ test('an initially selected child and a newly created selected conversation reve
   const view = fixture({ main: true, selected: 'project' })
   let tree = view.render()
   assert.equal(conversationsIn(tree).props.expanded, true)
-  labeled(tree, 'Writer conversations').props.onClick()
+  classed(tree, 'bt-row').props.onClick()
   assert.equal(conversationsIn(view.render()).props.expanded, false)
   const bot = view.props.bot
   view.updateRoster({ bots: [{ ...bot, conversations: [...bot.conversations, { id: 'draft', botId: 'writer', title: 'Draft', sessionId: 'draft' }] }] })
@@ -229,7 +223,7 @@ test('an initially selected child and a newly created selected conversation reve
 test('a rollover of the selected child preserves manual collapse until another conversation is selected', () => {
   const view = fixture({ main: true, selected: 'project' })
   let tree = view.render()
-  labeled(tree, 'Writer conversations').props.onClick()
+  classed(tree, 'bt-row').props.onClick()
   assert.equal(conversationsIn(view.render()).props.expanded, false)
   const bot = view.props.bot
   view.updateRoster({ bots: [{ ...bot, conversations: bot.conversations.map(conversation => conversation.id === 'project'
@@ -313,14 +307,14 @@ test('an active main conversation suppresses its completion while retaining unre
 test('the primary Main Bot respects read-only, rail, and hosts without conversation navigation', () => {
   const readOnly = fixture({ main: true, readOnly: true })
   let tree = readOnly.render()
-  assert.ok(labeled(tree, 'Writer conversations'))
+  assert.equal(classed(tree, 'bt-row').props['aria-expanded'], false)
   assert.equal(labeled(tree, 'New conversation with Writer'), undefined)
   assert.equal(conversationsIn(tree).props.readOnly, true)
   for (const options of [{ wide: false }, { conversations: false }]) {
     const view = fixture({ main: true, ...options })
     tree = view.render()
     assert.equal(tree.type, 'button')
-    assert.equal(labeled(tree, 'Writer conversations'), undefined)
+    assert.equal(tree.props['aria-expanded'], undefined)
     assert.equal(conversationsIn(tree), undefined)
     tree.props.onClick()
     assert.deepEqual(view.calls, [['openSession', 'writer']])

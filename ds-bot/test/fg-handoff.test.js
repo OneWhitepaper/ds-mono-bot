@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -37,7 +38,7 @@ const makeTeam = (over = {}) => ({
   revision: 0,
 })
 
-async function startEnv({ team = makeTeam(), forkImpl, resolveAgentImpl } = {}) {
+async function startEnv({ team = makeTeam(), forkImpl, resolveAgentImpl, beforeLoad } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-fg-'))
   const workDir = join(home, 'team')
   mkdirSync(workDir, { recursive: true })
@@ -158,6 +159,7 @@ async function startEnv({ team = makeTeam(), forkImpl, resolveAgentImpl } = {}) 
   ctx.connection.fetch.register = () => () => {}
   Object.assign(ctx, { get: name => (name === 'agents' ? agentMap : origGet(name)) })
 
+  await beforeLoad?.(home)
   const rt = createRuntime(ctx, { home })
   await rt.load()
   const origDeliver = rt.deliver
@@ -296,6 +298,33 @@ test('secondary conversation admission and recovered handoff inputs stay isolate
   assert.equal(await env.rt.isAdmittedForSend({ sessionId: 'side-b', requestId: 'conversation-local-id' }), false)
 })
 
+test('restart drains journal-only sibling foreground inputs with the same request ID', async (t) => {
+  const conversations = ['side-a', 'side-b']
+  const env = await startEnv({ team: conversationTeam(), beforeLoad(home) {
+    const dir = join(home, 'transfer-wal')
+    mkdirSync(dir)
+    for (const [index, conversationId] of conversations.entries()) {
+      const entry = {
+        botId: 'a', conversationId, id: 'same-wal-id', messageId: `wal-${conversationId}`,
+        seq: index + 1, target: 'next-turn', content: [{ type: 'text', text: `Journal for ${conversationId}` }],
+        source: { kind: 'user', rpcId: 'same-wal-id' },
+      }
+      const key = JSON.stringify([entry.botId, null, conversationId, entry.id])
+      const stem = key.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '')
+      const digest = createHash('sha256').update(key).digest('hex').slice(0, 24)
+      writeFileSync(join(dir, `${stem}-${digest}.json`), JSON.stringify(entry))
+    }
+  } })
+  t.after(env.stop)
+  await env.rt.reconcileTasksAfterRestart()
+  assert.equal(env.rt.state.pendingHandoffInputs, undefined)
+  assert.deepEqual(readdirSync(join(env.home, 'transfer-wal')), [])
+  for (const sid of conversations) {
+    assert.deepEqual(env.agentMap.get(sid).followups.map(msg => msg.content[0].text), [`Journal for ${sid}`])
+  }
+  assert.equal(env.agentMap.get('dm-a').followups.length, 0)
+})
+
 test('Desktop/Web user message on busy foreground stays on same session; explicit moveForegroundToBackground moves old Session intact into bot.tasks and forks fresh foreground', async (t) => {
   const env = await startEnv()
   t.after(env.stop)
@@ -400,7 +429,8 @@ test('IM sendUser keeps the message queued on the current chat when a hidden-wor
   await env.emit('dm-b', 'turn/start', { turn: 1 })
   env.rt.live.get('dm-b').info = { kind: SOURCE_KIND, role: 'request', exchangeId: 'w-preset-fallback', senderSessionId: 'a', senderName: 'Chief' }
   await env.emit('dm-b', 'tool/call', { callId: 'tc1', name: 'bash', arguments: '{}' })
-  env.rt.botOf('b').agentPreset = 'removed-from-profile'
+  // Even the fallback preset may fail to compose; simulate that admission failure.
+  env.rt.createSession = async () => { throw new Error('No usable preset could compose') }
   assert.equal(env.rt.mustIsolateHiddenWork(env.rt.botOf('b'), 'dm-b'), true)
 
   await env.rt.sendUser({ sessionId: 'dm-b', content: [{ type: 'text', text: 'IM follow-up' }], requestId: 'req-im-fallback', mode: 'steer' })
@@ -1567,7 +1597,7 @@ test('moveForegroundToBackground fails closed when team lock is lost (required s
   assert.equal(envRestart.rt.botOf('a').tasks.length, 1)
 })
 
-test('Mobile sendUser retry stays idempotent after host restart via real DSH sessionQuery.inspectSession even when completed fg-handoff task session is unloaded', async (t) => {
+test('Mobile sendUser retry stays idempotent after host restart when a completed fg-handoff task is cold', async (t) => {
   const env = await startEnv({
     team: makeTeam({
       bots: {
@@ -1584,17 +1614,16 @@ test('Mobile sendUser retry stays idempotent after host restart via real DSH ses
   })
   t.after(env.stop)
 
-  // Real DSH 0.2.2-rc.5 SessionController has NO inspect(); cold reads use sessionQuery.inspectSession().
   delete env.ctx.sessionController.inspect
   assert.equal(env.agentMap.has('dm-a-cold'), false)
   let inspectCalls = 0
   const sessionQuery = {
-    inspectSession: async (sid, read) => {
+    observeSession: async (sid) => {
       inspectCalls += 1
       const events = sid === 'dm-a-cold'
         ? [{ type: 'user/message', seq: 1, data: { id: 'msg-cold-1', content: [{ type: 'text', text: 'Ship notes' }], source: { kind: 'user', rpcId: 'req-cold-1' } } }]
         : []
-      return read({ snapshotEvents: () => events })
+      return { source: 'prepared', events }
     },
   }
   const origGet = env.ctx.get
@@ -2331,13 +2360,14 @@ test('round-1 review invariants: repeat cold lookup preserves durable, non-im sc
   delete env1.ctx.sessionController.inspect
   env1.agentMap.delete('dm-b-cold')
   const query1 = {
-    inspectSession: async (sid, read) => {
+    observeSession: async (sid) => {
       if (sid === 'dm-b-cold') {
-        return read({
-          snapshotEvents: () => [
+        return {
+          source: 'prepared',
+          events: [
             { type: 'user/message', seq: 1, data: { id: 'm-cold-repeat', content: [{ type: 'text', text: 'Cold' }], source: { kind: 'user', rpcId: 'im:telegram:c1:dm-u1:cold-repeat' } } },
           ],
-        })
+        }
       }
       throw Object.assign(new Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
     },
@@ -2345,9 +2375,9 @@ test('round-1 review invariants: repeat cold lookup preserves durable, non-im sc
   const origGet1 = env1.ctx.get
   env1.ctx.get = name => (name === 'sessionQuery' ? query1 : origGet1(name))
   const cold1 = await env1.rt.findAdmittedForSend({ ref: 'a', requestId: 'im:telegram:c1:dm-u1:cold-repeat', callerSupplied: true })
-  assert.deepEqual(cold1, { admitted: true, sessionId: 'dm-b-cold', durable: true })
+  assert.deepEqual(cold1, { admitted: true, sessionId: 'dm-b-cold', durable: true, userMessage: true })
   const cold2 = await env1.rt.findAdmittedForSend({ ref: 'a', requestId: 'im:telegram:c1:dm-u1:cold-repeat', callerSupplied: true })
-  assert.deepEqual(cold2, { admitted: true, sessionId: 'dm-b-cold', durable: true }, 'repeat cold lookup must retain durable: true and exact cold sessionId')
+  assert.deepEqual(cold2, cold1, 'repeat cold lookup must retain durability, evidence type, and exact cold sessionId')
 
   // Non-im requestId shared by Bot A and Bot B must stay scoped to each Bot's ownerKey.
   env1.rt.noteAdmittedRpc('dm-a', 'req-shared')

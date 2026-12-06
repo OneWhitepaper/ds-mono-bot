@@ -72,6 +72,7 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
   for (const file of eagerJs) eagerCode += readFileSync(join(distDir, file), 'utf8')
   assert.doesNotMatch(eagerCode, /切换到自动审批？/, 'zh dictionary must not be inlined in eager JS')
   assert.doesNotMatch(eagerCode, /自動審批/, 'zh-TW dictionary must not be inlined in eager JS')
+  assert.doesNotMatch(eagerCode, /複製此會話已完成的歷史作為起點/, 'MoMo locale overrides must not be inlined in eager JS')
   assert.doesNotMatch(eagerCode, /自動レビュー|自動承認/, 'ja dictionary must not be inlined in eager JS')
   assert.doesNotMatch(eagerCode, /자동 검토/, 'ko dictionary must not be inlined in eager JS')
   assert.doesNotMatch(eagerCode, /Revisión automática/, 'es dictionary must not be inlined in eager JS')
@@ -81,7 +82,7 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
 
   // Verify all split lazy chunks were emitted in assets/.
   const allAssets = readdirSync(join(distDir, 'assets'))
-  for (const prefix of ['zh-', 'ja-', 'ko-', 'es-', 'fr-', 'de-', 'vendor-xterm-', 'workspace-terminal-', 'settings-', 'usage-page-', 'providers-page-', 'plugins-page-']) {
+  for (const prefix of ['zh-', 'zh-tw-', 'ja-', 'ko-', 'es-', 'fr-', 'de-', 'vendor-xterm-', 'workspace-terminal-', 'settings-', 'usage-page-', 'providers-page-', 'plugins-page-']) {
     assert.ok(allAssets.some(name => name.startsWith(prefix) && name.endsWith('.js')), `expected lazy chunk starting with ${prefix}`)
   }
   const zhChunk = allAssets.find(name => name.startsWith('zh-') && !name.startsWith('zh-tw-') && name.endsWith('.js'))

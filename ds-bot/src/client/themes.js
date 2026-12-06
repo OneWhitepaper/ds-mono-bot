@@ -1,5 +1,5 @@
 import { ACCENT_INKS, INKS, isHex, luminance } from './inks.js'
-import { SHAPES, markupCache, maskCache } from './characters.js'
+import { SHAPES, markupCache, maskCache, bumpShapeRevision } from './characters.js'
 import { createSource } from './sources.js'
 import { BASE_KEYS, cleanTheme, contrast, READABLE, THEME_KEYS, USER_THEME } from '../shared/appearance.js'
 import { MOMO_ACCENT } from '../shared/brand.js'
@@ -266,6 +266,7 @@ export function registerShape(id, shape) {
   const refresh = () => {
     markupCache.clear()
     maskCache.clear()
+    bumpShapeRevision()
     registry.set(value => value + 1)
   }
   refresh()

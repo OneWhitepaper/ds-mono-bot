@@ -2,7 +2,6 @@ import { createElement as h } from 'react'
 import { BotMark } from './mark.js'
 import { PeopleIcon } from './icons.js'
 import { t } from './i18n.js'
-import { conversationFor } from './sources.js'
 
 // -------------------------------------------------------------------------
 // The shell's main view opens only a Session its list already holds, so a Session made
@@ -70,31 +69,7 @@ export function bindOpeningWait(ui, { waitMs = OPENING_WAIT_MS, schedule = setTi
 
 // The Bot or group chat to show while its Session lands; null once the main view holds
 // it, or when nothing is waiting.
-export function openingModel({ pending, current, roster }) {
-  if (!pending || pending.target === undefined) return null
-  if (current === pending.target) return null
-  const bot = roster?.byId?.[pending.id]
-  const room = roster?.roomsById?.[pending.id]
-  // Moving to a fresh part of the same Bot or group chat is already showing that
-  // conversation, so keep it visible until the fresh part lands instead of flashing
-  // a full-screen cover over it. If the earlier part is archived first (`current`
-  // clears), the cover steps in until the fresh part arrives.
-  if (pending.failed !== true && current !== null && current !== undefined) {
-    if (bot !== undefined && roster?.byId?.[current]?.id === bot.id
-      && (conversationFor(roster, current)?.id ?? bot.id) === (conversationFor(roster, pending.target)?.id ?? bot.id)) return null
-    if (room !== undefined && roster?.roomsById?.[current]?.id === room.id) return null
-  }
-  return {
-    id: pending.id,
-    target: pending.target,
-    name: bot?.name ?? room?.name ?? pending.name ?? '',
-    bot,
-    group: room !== undefined,
-    slow: pending.slow === true,
-    failed: pending.failed === true,
-    reason: pending.failed === true ? (pending.reason ?? 'missing') : undefined,
-  }
-}
+export { openingModel } from './opening-model.js'
 
 // A failed wait keeps the cover for the same Bot, explains whether the Session is gone
 // or still unavailable, and lets the user retry or start a new one; a group chat gets

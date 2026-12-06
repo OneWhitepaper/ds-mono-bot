@@ -21,17 +21,23 @@ const realReactDom = require('react-dom')
 // Every entry is also checked for staleness: if a host later implements it, the
 // allowlist entry must be removed so the contract stays accurate.
 const DESKTOP_ACTION_ALLOWLIST = {
+  accountT: 'DeepSeek sign-in translations supplied only by the Harness account plugin.',
+  canSignIn: 'Only the Harness plugin offers DeepSeek sign-in; the desktop opens MoMo account settings.',
   openAgentPage: 'App wraps ClassicSidebar actions with local page state for the Agent scheduled-task page.',
   openAgentWorkspace: 'App wraps ClassicSidebar actions with the project workspace dialog state.',
   openHarnessOnboarding: 'Plugin-only DSH SettingsShell onboarding dialog; desktop handles API keys via inline ModelKeyCard and Settings → Models (openModels).',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; desktop passes renderUserText directly as a component prop.',
   seatAccount: 'Plugin-only DSH settings.launcher seat negotiation; desktop renders AccountLauncher with seat=false inside TeamSidebar.',
+  signInEntry: 'Only the Harness plugin supplies a slot for DeepSeek sign-in.',
 }
 
 const PLUGIN_ACTION_ALLOWLIST = {
   createClassicSession: 'Desktop-only Classic Agent session creator used by CommandPalette in the standalone window.',
+  getMoMoAccountStatus: 'The account menu reads MoMo status only in the standalone desktop window.',
   hasPluginMic: 'Desktop-only composer capability check; plugin mode inspects ctx.get("remote.speech") via actions.speech.',
   openFile: 'Desktop-only right-panel preview opener; plugin mode receives openFile from DSH slot props.',
+  openMoMoAccount: 'Opens the desktop cloud account. The standalone Harness plugin offers its own DeepSeek account flow.',
+  refreshMoMoModelSetup: 'Only the desktop cloud account can sync MoMo model routes.',
   openShortcuts: 'Desktop-only ShortcutsDialog opener; plugin mode registers into DSH’s own shortcut catalog.',
   openSessionTrace: 'Optional MoMo Desktop trajectory panel opener; shared menus check its presence. DSH Web does not mount MoMo’s SessionTrace frontend, so the standalone plugin omits both the action and entry.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; neither host puts it on actions.',
@@ -71,6 +77,7 @@ const PLUGIN_HOOK_ALLOWLIST = {
   useSessions: 'Provided by DSH’s own sessions slot injection in plugin mode.',
   useSessionStatus: 'Provided by DSH’s own session-status slot injection in plugin mode.',
   useSessionRetainInfo: 'Provided by DSH’s own session-retain slot injection in plugin mode.',
+  useConnection: 'Desktop-only connection state hook for ConnectionIslandPod in DynamicIsland; plugin mode uses DSH ConnectionIndicator in SettingsShell.',
 }
 
 function walkJsFiles(dir, out = []) {
@@ -419,8 +426,6 @@ async function createDesktopHarness({ callHandler, storageData = {}, dshUpdates 
     calls,
     kv,
     emitFeed: (event, data) => emitFeed(event, data),
-    publishDesktopAccountState: mod.exports.publishDesktopAccountState,
-    subscribeDesktopAccountState: mod.exports.subscribeDesktopAccountState,
   }
 }
 
@@ -773,53 +778,41 @@ test('desktop team keeps monotonic turnOutline across two voice rounds and serve
   }
 })
 
-test('desktop account bridge syncs bidirectionally with Settings Account and fetches details on sign-in', async () => {
-  let accountStateCalls = []
-  const { team, publishDesktopAccountState, subscribeDesktopAccountState } = await createDesktopHarness({
-    callHandler: async (endpoint, body) => {
-      if (endpoint === 'state') return { revision: 1, modelsKey: 'm1', bots: [], rooms: [] }
-      if (endpoint === 'engine-account-state') {
-        accountStateCalls.push(body)
-        if (body?.details === true) {
-          return { available: true, view: { status: 'credential-stored', attempt: null, profile: { name: 'Tester' }, balance: { total: '10' } } }
-        }
-        return { available: true, view: { status: 'signed-out', attempt: null } }
+test('desktop account actions use shared MoMo settings and sync cloud models without invoking the DeepSeek bridge', async () => {
+  const model = { ref: 'momo-cloud/flash', provider: 'momo-cloud', name: 'Flash' }
+  let synced = false
+  const { team, calls } = await createDesktopHarness({
+    callHandler: async endpoint => {
+      if (endpoint === 'momo-account-connection') return { state: 'connected', catalog: synced ? 'ready' : 'empty', hasModels: synced }
+      if (endpoint === 'momo-account-refresh') { synced = true; return { state: 'connected' } }
+      return {
+        revision: 1, liveKey: synced ? 'l2' : 'l1', modelsKey: synced ? 'm2' : 'm1', bots: [], rooms: [],
+        momoAccountConnection: { state: 'connected', catalog: synced ? 'ready' : 'empty', hasModels: synced },
+        models: synced ? [model] : [],
       }
-      if (endpoint === 'engine-account-signout') {
-        return { available: true, view: { status: 'signed-out', attempt: null } }
-      }
-      return {}
     },
   })
   const stop = team.start()
-  const received = []
-  const offExternal = typeof subscribeDesktopAccountState === 'function'
-    ? subscribeDesktopAccountState(reply => received.push(reply))
-    : () => {}
   try {
     await new Promise(resolve => setImmediate(resolve))
-    const ops = team.actions.signInEntry().inject()
-    const accountHook = ops.hooks.account
-    assert.equal(accountHook.getSnapshot().view?.status, 'signed-out')
-
-    // Settings → sidebar: sign-in updates sidebar bridge and triggers details: true if profile/balance missing.
-    publishDesktopAccountState({ available: true, view: { status: 'credential-stored', attempt: null } })
-    await new Promise(resolve => setImmediate(resolve))
-    assert.equal(accountHook.getSnapshot().view?.status, 'credential-stored')
-    assert.equal(accountStateCalls.some(body => body?.details === true), true, 'signing in triggers details: true fetch')
-
-    // Sidebar → Settings: signOut broadcasts signed-out state back to external subscribers (AccountSettingsPage).
-    received.length = 0
-    await ops.signOut()
-    assert.equal(accountHook.getSnapshot().view?.status, 'signed-out')
-    assert.equal(received.some(entry => entry?.view?.status === 'signed-out'), true, 'sidebar signOut broadcasts to Settings subscribers')
+    assert.equal(team.actions.signInEntry, undefined)
+    assert.equal(await team.actions.getMoMoAccountStatus(), 'connected')
+    assert.equal(team.snapshots.roster().momoAccountConnection.catalog, 'empty')
+    await team.actions.refreshMoMoModelSetup()
+    assert.equal(team.snapshots.roster().momoAccountConnection.catalog, 'ready')
+    assert.equal(team.snapshots.roster().models[0].ref, model.ref)
+    team.actions.openMoMoAccount()
+    assert.equal(team.snapshots.ui().settings?.page, 'momo-account')
+    team.actions.closeSettings()
+    team.actions.signIn()
+    assert.equal(team.snapshots.ui().settings?.page, 'momo-account')
+    assert.equal(calls.some(({ endpoint }) => endpoint.startsWith('engine-account-') || endpoint === 'momo-account-status'), false)
   } finally {
-    offExternal()
     stop()
   }
 })
 
-test('desktop team wires watchBotCompletions, selectPanel union, File[] draftFiles, openAppUpdates, mixed-queue steerQueued, navSeq, and DeepSeek sign-in', async () => {
+test('desktop team wires watchBotCompletions, selectPanel union, File[] draftFiles, openAppUpdates, mixed-queue steerQueued and navSeq', async () => {
   let dshOpened = false
   let ownAppOpened = false
   const { team, calls, emitFeed } = await createDesktopHarness({
@@ -934,14 +927,6 @@ test('desktop team wires watchBotCompletions, selectPanel union, File[] draftFil
     assert.equal(typeof stopTerminals, 'function')
     stopTerminals()
 
-    // DeepSeek account bridge exposes signInEntry, signIn/closeSignIn, and accountT.
-    assert.equal(team.actions.canSignIn(), true)
-    assert.ok(team.actions.signInEntry()?.component)
-    assert.equal(typeof team.actions.accountT()('signOut'), 'string')
-    team.actions.signIn()
-    assert.equal(team.snapshots.ui().signIn, 1)
-    team.actions.closeSignIn()
-    assert.equal(team.snapshots.ui().signIn, null)
   } finally {
     stop()
   }

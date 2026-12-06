@@ -34,7 +34,8 @@ export function configureIdentity(app, { env = process.env, platform = process.p
   mkdir(userData, { recursive: true })
   app.setPath('userData', userData)
   app.setPath('sessionData', userData)
-  if (platform === 'darwin' && !app.isPackaged && Boolean(explicit)) {
+  // Real account acceptance needs native encryption while keeping disposable data folders.
+  if (platform === 'darwin' && !app.isPackaged && Boolean(explicit) && env.DS_BOT_NATIVE_KEYCHAIN !== '1') {
     if (!app.commandLine?.hasSwitch?.('use-mock-keychain')) app.commandLine?.appendSwitch('use-mock-keychain')
   }
   if (platform === 'win32') app.setAppUserModelId(APP_ID)

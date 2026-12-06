@@ -10,10 +10,10 @@
 //  - a running model call is cancelled (hook reason) and the steer is moved to
 //    the front of next-turn, so a fresh turn claims it at once.
 import { isAbsolute, resolve } from 'node:path'
-import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { boundContextSummary, createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import { TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
 import { BACKGROUND_WAIT_MS, STEER_CUT } from './constants.js'
+import { conversationOfPart } from './threads.js'
 
 const SHELL_TOOLS = ['pwsh', 'bash']
 const STEER_GRACE_MS = 1000
@@ -92,7 +92,9 @@ export function install(rt) {
     if (id === undefined || rt.readOnly?.() !== undefined || !privateOf(id)) return false
     if (rt.taskOwners?.has(id)) return false
     const botId = rt.chatOwners.get(id)
-    if (botId === undefined || (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== id)) return false
+    if (botId === undefined) return false
+    const conversationId = conversationOfPart(rt.botOf?.(botId), id)?.id
+    if (typeof rt.chatOf === 'function' && rt.chatOf(botId, conversationId) !== id) return false
     if (agent !== undefined && liveAgent(id) !== agent) return false
     return true
   }
@@ -176,6 +178,9 @@ export function install(rt) {
     if (track === undefined || !track.cutting || track.cutAnchorId === undefined || track.folding || agent === undefined) return
     if (!isActiveForeground(id, agent) || rt.isLocalCliSession?.(id)) return
     const botId = rt.chatOwners.get(id)
+    const entry = rt.live.get(id)
+    const activeInfo = entry?.info ?? entry?.claimed?.find(item => item?.silent !== true)
+    if (rt.isHiddenBotWorkTurn?.(botId, activeInfo)) return
     if (rt.isHandingOff?.(id) || rt.mustIsolateHiddenWork?.(rt.botOf(botId), id)) return
     const nextTurn = agent.inbox?.nextTurn ?? []
     const incoming = nextTurn.find(message => message?.id === messageId && message?.source?.kind === 'user')
@@ -321,11 +326,18 @@ export function install(rt) {
     return `${body}${body.length > 0 && !body.endsWith('\n') ? '\n' : ''}${notice}`
   }
 
-  const noticeOf = (name, command, text) => createUserMessage({
+  const noticeOf = (name, command, text, { progress = false } = {}) => createUserMessage({
     content: [{ type: 'text', text }],
     // Same source as DSH's job-completion notice so every chat renders it the
-    // same way, and MoMo bot's routing ignores it.
-    source: { kind: 'tool-jobs', form: 'notice', summary: boundContextSummary(`${name} ${command} …`) },
+    // same way, and MoMo bot's routing ignores it. Non-terminal progress updates
+    // carry `progress: true` so IM origin tracking keeps the job's routing
+    // record alive until the terminal completion notice arrives.
+    source: {
+      kind: 'tool-jobs',
+      form: 'notice',
+      summary: boundContextSummary(`${name} ${command} …`),
+      ...(progress ? { progress: true } : {}),
+    },
   })
 
   const redact = (text) => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(text) : text)
@@ -361,8 +373,8 @@ export function install(rt) {
     }
     native.then(value => {
       if (consume(value)) return
-      const deliver = (text) => {
-        const message = noticeOf(label, command, text)
+      const deliver = (text, options) => {
+        const message = noticeOf(label, command, text, options)
         if (exec.agent.status === 'idle') return exec.agent.followup(message)
         return exec.agent.inject(message)
       }
@@ -370,7 +382,7 @@ export function install(rt) {
         // The native timeout passed after the steer detach; the job stays
         // registered and tool-jobs will notify on settle.
         if (typeof value.output === 'string' && value.output !== '') {
-          return deliver(`background job ${jobId} (${label}: ${command}) is still running. Output since your last read:\n${boundedText(value.output)}`)
+          return deliver(`background job ${jobId} (${label}: ${command}) is still running. Output since your last read:\n${boundedText(value.output)}`, { progress: true })
         }
         return
       }
@@ -659,8 +671,10 @@ export function install(rt) {
     if (rt.installed === false) return []
     if (agent === undefined || !rt.isBotSession(agent.session?.id)) return []
     if (typeof agent.ctx?.on !== 'function') return []
+    if (agent.ctx.fiber?.uid === null || agent.ctx.fiber?.disposed === true) return []
     if (ownedDisposers.has(agent)) return []
     const id = agent.session?.id ?? agent.id
+    if (id !== undefined && rt.isSessionDisposing?.(id) === true) return []
     const offExecute = agent.ctx.on('tools/execute', steerShellExecute)
     ownedDisposers.add(agent)
     return [() => {
@@ -673,72 +687,48 @@ export function install(rt) {
   }
   rt.refreshShellShadows = () => {}
 
-  // Track steer-mode prompt/updateQueue RPCs so steers arriving while a
-  // STEER_CUT abort is winding down (where DSH's `wakingAfterAbort` lands them
-  // in `next-turn`) fold into the active cut batch instead of queuing behind
-  // unsteered items. Patch the unwrapped Cordis service target (not its
-  // traceable proxy, which allocates a fresh shadow function on every read) so
-  // identity checks and cleanup restore the original method cleanly on unload.
-  const controller = ctx.sessionController
-  const controllerTarget = controller?.[cordisSymbols.original] ?? controller
-  if (controllerTarget !== undefined && (typeof controllerTarget.prompt === 'function' || typeof controllerTarget.updateQueue === 'function')) {
-    const hadOwnPrompt = Object.hasOwn(controllerTarget, 'prompt')
-    const hadOwnUpdateQueue = Object.hasOwn(controllerTarget, 'updateQueue')
-    const origPrompt = typeof controllerTarget.prompt === 'function' ? controllerTarget.prompt : undefined
-    const origUpdateQueue = typeof controllerTarget.updateQueue === 'function' ? controllerTarget.updateQueue : undefined
-    const incMap = (map, key) => map.set(key, (map.get(key) ?? 0) + 1)
-    const decMap = (map, key) => {
-      const next = (map.get(key) ?? 0) - 1
-      if (next > 0) map.set(key, next)
+  // While a cut winds down, Harness places even steered messages in next-turn.
+  // Remember the requested mode until MoMo's controller call has admitted it.
+  const trackable = id => isActiveForeground(id) && !rt.isLocalCliSession?.(id)
+  const isHiddenPeerTurn = (id) => {
+    const entry = rt.live.get(id)
+    const activeInfo = entry?.info ?? entry?.claimed?.find(item => item?.silent !== true)
+    return rt.isHiddenBotWorkTurn?.(rt.chatOwners.get(id), activeInfo) === true
+  }
+  const trackSteer = async (map, key, run) => {
+    if (typeof key !== 'string' || key === '') return await run()
+    map.set(key, (map.get(key) ?? 0) + 1)
+    try {
+      return await run()
+    } finally {
+      const remaining = (map.get(key) ?? 1) - 1
+      if (remaining > 0) map.set(key, remaining)
       else map.delete(key)
     }
-    const trackable = (id) => {
-      if (id === undefined || rt.readOnly?.() !== undefined || !privateOf(id) || rt.taskOwners?.has(id) || rt.isLocalCliSession?.(id)) return false
-      const botId = rt.chatOwners.get(id)
-      return botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === id)
+  }
+  rt.withPromptSteer = (request, prompt) => {
+    const id = request?.sessionId
+    if (request?.mode !== 'steer' || !trackable(id)) return prompt(request)
+    if (isHiddenPeerTurn(id)) return prompt({ ...request, mode: 'queue' })
+    return trackSteer(stateOf(id).pendingSteerRpcs, request.requestId, () => prompt(request))
+  }
+  rt.updateSessionQueue = async (request) => {
+    const update = () => ctx.sessionController.updateQueue(request)
+    const id = request?.sessionId
+    if (request?.action?.kind !== 'steer' || !trackable(id)) return await update()
+    if (isHiddenPeerTurn(id)) {
+      throw Object.assign(new Error('Cannot steer during a hidden delegation turn'), { code: 'session/steer-unavailable' })
     }
-    const wrappedPrompt = origPrompt === undefined ? undefined : async function (request, ...rest) {
-      const id = request?.sessionId
-      const rpcId = request?.mode === 'steer' && typeof request?.requestId === 'string' && request.requestId !== '' && trackable(id) ? request.requestId : undefined
-      const track = rpcId === undefined ? undefined : stateOf(id)
-      if (rpcId !== undefined) incMap(track.pendingSteerRpcs, rpcId)
-      try {
-        return await origPrompt.call(this, request, ...rest)
-      } finally {
-        if (rpcId !== undefined) decMap(track.pendingSteerRpcs, rpcId)
-      }
-    }
-    const wrappedUpdateQueue = origUpdateQueue === undefined ? undefined : async function (request, ...rest) {
-      const id = request?.sessionId
-      const itemId = request?.action?.kind === 'steer' && typeof request?.itemId === 'string' && request.itemId !== '' && trackable(id) ? request.itemId : undefined
-      const track = itemId === undefined ? undefined : stateOf(id)
-      if (itemId !== undefined) incMap(track.pendingSteerIds, itemId)
-      try {
-        return await origUpdateQueue.call(this, request, ...rest)
-      } finally {
-        if (itemId !== undefined) decMap(track.pendingSteerIds, itemId)
-      }
-    }
-    ctx.effect(() => {
-      if (wrappedPrompt !== undefined) controllerTarget.prompt = wrappedPrompt
-      if (wrappedUpdateQueue !== undefined) controllerTarget.updateQueue = wrappedUpdateQueue
-      return () => {
-        if (wrappedPrompt !== undefined && controllerTarget.prompt === wrappedPrompt) {
-          if (hadOwnPrompt) controllerTarget.prompt = origPrompt
-          else delete controllerTarget.prompt
-        }
-        if (wrappedUpdateQueue !== undefined && controllerTarget.updateQueue === wrappedUpdateQueue) {
-          if (hadOwnUpdateQueue) controllerTarget.updateQueue = origUpdateQueue
-          else delete controllerTarget.updateQueue
-        }
-      }
-    }, 'ds-bot: steer cut tracking')
+    return await trackSteer(stateOf(id).pendingSteerIds, request.itemId, update)
   }
 
   ctx.on('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !isActiveForeground(id, agent) || rt.isLocalCliSession?.(id) || message?.source?.kind !== 'user') return
     const botId = rt.chatOwners.get(id)
+    const entry = rt.live.get(id)
+    const activeInfo = entry?.info ?? entry?.claimed?.find(item => item?.silent !== true)
+    if (rt.isHiddenBotWorkTurn?.(botId, activeInfo)) return
     if (rt.isHandingOff?.(id) || rt.mustIsolateHiddenWork?.(rt.botOf(botId), id)) return
     const track = state.get(id)
     if (track === undefined || !track.cutting || track.cutAnchorId === undefined || track.folding) return
@@ -850,7 +840,12 @@ export function install(rt) {
       }
       case 'agent/inbox/spliced':
         if (isUserSteer(event)) {
-          if (rt.taskOwners?.has(id) || rt.isHandingOff?.(id) || rt.isLocalCliSession?.(id) || rt.mustIsolateHiddenWork?.(rt.botOf(rt.chatOwners.get(id)), id)) break
+          const ownerBotId = rt.chatOwners.get(id)
+          const liveEntry = rt.live.get(id)
+          const activeInfo = liveEntry?.info ?? liveEntry?.claimed?.find(item => item?.silent !== true)
+          if (rt.taskOwners?.has(id) || rt.isHandingOff?.(id) || rt.isLocalCliSession?.(id)
+            || rt.isHiddenBotWorkTurn?.(ownerBotId, activeInfo)
+            || rt.mustIsolateHiddenWork?.(rt.botOf(ownerBotId), id)) break
           wake(track.steerWaiters, true)
           scheduleCut(id)
         }

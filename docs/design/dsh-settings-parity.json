@@ -60,10 +60,21 @@
     },
     "settings.action::open-document::dsh-client-ui-settings-general": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "engine-settings-open-file"
-      }
+      "location": "Settings header -> Open settings file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "export function OpenDocumentAction"
+        },
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "id: 'open-document'"
+        },
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ]
     },
     "settings.close::(no-id)::dsh-client-ui-settings-general": {
       "status": "excluded",
@@ -78,10 +89,25 @@
     },
     "settings.general.item::font-size::dsh-client-ui-theme": {
       "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/appearance-page.js",
-        "pattern": "appearance.fontSize"
-      }
+      "location": "Settings -> Appearance -> Font size & Line height",
+      "anchors": [
+        {
+          "file": "ds-bot/src/client/appearance-page.js",
+          "pattern": "appearance.fontSize"
+        },
+        {
+          "file": "ds-bot/src/client/appearance.js",
+          "pattern": "--bt-line-height:"
+        },
+        {
+          "file": "app/vite.config.js",
+          "pattern": "scaleCss(code)"
+        },
+        {
+          "file": "app/ui/src/app.css",
+          "pattern": "font-size:var(--bt-content-fs,14px)"
+        }
+      ]
     },
     "settings.general.item::language::dsh-client-locale": {
       "status": "implemented",
@@ -101,17 +127,18 @@
     "settings.launcher::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/deepseek-account.js",
-        "pattern": "export function createDesktopAccountBridge"
-      }
+        "file": "ds-bot/src/client/sidebar.js",
+        "pattern": "export function AccountLauncher"
+      },
+      "note": "Both desktop modes use the same account launcher. The standalone Harness plugin keeps the upstream account."
     },
     "settings.models.sign-in::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/deepseek-account.js",
-        "pattern": "function DesktopDeepSeekSignInModal"
+        "file": "ds-bot/src/client/momo-account-page.js",
+        "pattern": "export function MoMoAccountPage"
       },
-      "note": "Provided by the Models settings page and DesktopDeepSeekSignInModal."
+      "note": "Desktop model setup sends the user to the existing MoMo account page for browser sign-in or registration."
     },
     "settings.onboarding::deepseek-official::dsh-client-ui-settings-models": {
       "status": "implemented",
@@ -135,7 +162,7 @@
         },
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "pattern": "{ id: 'account', label: 'DeepSeek account', icon: 'account', pages: [['account', 'DeepSeek account']], section: 'main' }"
         }
       ]
     },
@@ -310,6 +337,10 @@
     }
   },
   "schemaFields": {
+    "dsh-cua::blockSystemInput": {
+      "status": "excluded",
+      "reason": "MoMo keeps the provider default that blocks explicit system-wide input. Its Computer Use page authorizes actions per Bot and application, not through a global mouse and keyboard override."
+    },
     "dsh-web::searchProvider": {
       "status": "implemented",
       "anchor": {
@@ -397,45 +428,75 @@
     },
     "dsh-web-search-deepseek::apiKey": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "apiKey: 'API key'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "fallbackField: legacySecretField"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "data-credential-toggle"
+        }
+      ]
     },
     "dsh-web-search-deepseek::apiKeyEnv": {
       "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
       "anchor": {
         "file": "app/ui/src/engine-settings.js",
-        "pattern": "apiKeyEnv"
+        "pattern": "'web-search-deepseek:apiKeyEnv'"
       }
     },
     "dsh-web-search-deepseek::baseURL": {
       "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
       "anchor": {
         "file": "app/ui/src/engine-settings.js",
-        "pattern": "baseURL: 'Base URL'"
+        "pattern": "'web-search-deepseek:baseURL'"
       }
     },
     "dsh-web-search-deepseek::model": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "model: 'Model'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "legacyFieldNames.has('model')"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "'web-search-deepseek:model'"
+        }
+      ]
     },
     "dsh-web-search-deepseek::apiVersion": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "apiVersion: 'API version'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "legacyFieldNames.has('apiVersion')"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "'web-search-deepseek:apiVersion'"
+        }
+      ]
     },
     "dsh-web-search-deepseek::maxTokens": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "maxTokens: 'Max tokens'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "legacyFieldNames.has('maxTokens')"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "'web-search-deepseek:maxTokens'"
+        }
+      ]
     },
     "dsh-web-search-deepseek::maxUses": {
       "status": "implemented",
@@ -726,6 +787,24 @@
         "file": "app/ui/src/engine-settings.js",
         "pattern": "pwshPath: 'PowerShell path'"
       }
+    },
+    "dsh-permission-presets::defaultPreset": {
+      "status": "implemented",
+      "location": "Settings -> General -> Advanced -> Default preset",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "export function DefaultPermissionPresetItem"
+        },
+        {
+          "file": "app/ui/src/engine-settings.js",
+          "pattern": "path: ['defaultPreset']"
+        }
+      ]
+    },
+    "dsh-permission-presets::presets": {
+      "status": "excluded",
+      "reason": "Static non-volatile permission preset table in config.yaml; runtime default selection is stored in defaultPreset via DefaultPermissionPresetItem."
     },
     "dsh-session-log-deepseek::enabled": {
       "status": "excluded",
@@ -1244,10 +1323,6 @@
       "status": "excluded",
       "reason": "MCP server registry owned by DS Bot's Connectors / MCP settings page (connectors-page.js)."
     },
-    "dsh-permission-presets": {
-      "status": "excluded",
-      "reason": "Permission presets owned by DS Bot's Approvals settings page, covered by slot settings.general.item::permission::dsh-client-ui-permission-presets."
-    },
     "dsh-plugin-market": {
       "status": "excluded",
       "reason": "Plugin marketplace index configuration; Desktop manages installed plugins in PluginsSettingsPage and leaves custom market indexes in config.yaml."
@@ -1278,19 +1353,19 @@
     },
     "ia.rail-account": {
       "status": "implemented",
-      "location": "Settings -> Account",
+      "location": "Settings -> MoMo account",
       "anchors": [
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "pattern": "{ id: 'momo-account', label: 'MoMo account'"
         },
         {
           "file": "ds-bot/src/client/settings-palette.js",
-          "pattern": "id: 'account'"
+          "pattern": "id: 'momo-account'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
-          "pattern": "export function AccountSettingsPage"
+          "file": "ds-bot/src/client/momo-account-page.js",
+          "pattern": "export function MoMoAccountPage"
         }
       ]
     },
@@ -1411,12 +1486,36 @@
       }
     },
     "account.signout-running-tasks-guard": {
+      "status": "excluded",
+      "reason": "Applies to the upstream DeepSeek account form. MoMo sign-out returns to a separate local guest profile and uses the desktop relaunch flow."
+    },
+    "general.notifications-row": {
       "status": "implemented",
-      "location": "Settings -> Account",
-      "anchor": {
-        "file": "ds-bot/src/host/engine-settings.js",
-        "pattern": "case 'account-running-tasks':"
-      }
+      "location": "Settings -> General -> Advanced -> Notifications",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "id: 'notifications'"
+        },
+        {
+          "file": "ds-bot/src/client/settings-palette.js",
+          "pattern": "id: 'notifications'"
+        }
+      ]
+    },
+    "presets.localized-builtin-copy": {
+      "status": "implemented",
+      "location": "Create Bot / Bot Settings -> Agent preset",
+      "anchors": [
+        {
+          "file": "app/ui/src/locale.js",
+          "pattern": "export function registerBuiltinPresetLocales"
+        },
+        {
+          "file": "app/ui/src/main.js",
+          "pattern": "registerBuiltinPresetLocales(appLocale)"
+        }
+      ]
     }
   }
 }

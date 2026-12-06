@@ -24,7 +24,7 @@ const { outputFiles } = await build({
 
 // Components this test opens up; the rest (menus, avatars, ChatGPT sign-in) stay leaves.
 const OPEN = new Set([
-  'ProviderPage', 'ProvidersPage', 'ProviderRow', 'AddChooser', 'ProviderEditor', 'Hero', 'Field', 'KeyField', 'SaveBar', 'Skeleton', 'Logo',
+  'ProviderPage', 'ProvidersPage', 'ProviderRow', 'CloudProviderRow', 'AddChooser', 'ProviderEditor', 'Hero', 'Field', 'KeyField', 'SaveBar', 'Skeleton', 'Logo',
   'ModelsEditor', 'AddModel', 'DragList', 'ModelForm', 'IdField', 'CapacityField', 'ReasoningEditor', 'ModelPicker', 'Switch',
   'RetryEditor', 'NumberField', 'Section',
 ])
@@ -200,20 +200,25 @@ test('provider styles are included in the sheets shared by Bot mode and Agent-mo
   assert.match(sheets, /\bPROVIDERS_CSS\b/, 'exporting provider CSS is not enough: both surfaces must install it')
 })
 
-test('the list opens each provider on its own page and offers to add one', async () => {
+async function providerList(providers, roster = teamRoster()) {
   instances = new Map()
   const opened = []
   const actions = {
-    providers: async () => ({ available: true, addable: [{ id: 'openrouter', name: 'OpenRouter' }], protocols: ['openai-completions'], providers: [
-      { id: 'relay', name: 'Relay', custom: true, key: { configured: true, writable: true }, models: [{ id: 'a', ref: 'relay/a' }] },
-      { id: 'deepseek-official', name: 'DeepSeek', key: { configured: false, writable: true }, models: [] },
-    ] }),
+    providers: async () => ({ available: true, addable: [{ id: 'openrouter', name: 'OpenRouter' }], protocols: ['openai-completions'], providers: [...providers] }),
     openSettings: (...args) => opened.push(args),
   }
   const Section = ({ title, action, children }) => react.createElement('section', { 'data-title': title }, action, children)
-  root = react.createElement(ProvidersPage, { actions, roster: teamRoster([writer({ model: 'relay/a' })]), Section })
+  root = react.createElement(ProvidersPage, { actions, roster, Section })
   render()
   await settle()
+  return opened
+}
+
+test('the list opens each provider on its own page and offers to add one', async () => {
+  const opened = await providerList([
+    { id: 'relay', name: 'Relay', custom: true, key: { configured: true, writable: true }, models: [{ id: 'a', ref: 'relay/a' }] },
+    { id: 'deepseek-official', name: 'DeepSeek', key: { configured: false, writable: true }, models: [] },
+  ], teamRoster([writer({ model: 'relay/a' })]))
   const [row, keyless] = byClass('bt-pv-row')
   assert.match(textOf(row), /Relay.*1 models.*Key set/)
   // A provider waiting for its key serves nothing yet; its state is the whole story.
@@ -222,6 +227,73 @@ test('the list opens each provider on its own page and offers to add one', async
   click(row)
   click('Add a provider')
   assert.deepEqual(opened, [['models', 'provider:relay'], ['models', 'add']])
+})
+
+const listedProvider = (id, name, models, extra = {}) => ({
+  id, name, models: models.map(([modelId, modelName]) => ({ id: modelId, ref: `${id}/${modelId}`, name: modelName })), ...extra,
+})
+const rowMark = row => all(row).find(node => String(node.props?.className ?? '').split(' ').includes('bt-pv-logo'))?.props['data-provider']
+
+test('the MoMo Cloud connection counts distinct models across transports and shows their families', async () => {
+  const managed = { auth: 'momo-account', custom: true }
+  const claude = ['claude-opus-5', 'Claude Opus 5']
+  const gpt = ['gpt-6', 'GPT 6']
+  const opened = await providerList([
+    listedProvider('deepseek-official', 'DeepSeek API', [], { key: { configured: false, writable: true } }),
+    listedProvider('momo-cloud', 'MoMo Cloud', [claude, gpt, ['gemini-pro', 'Gemini Pro']], managed),
+    listedProvider('momo-cloud-anthropic', 'MoMo Cloud', [claude, ['future-model', 'Future Model']], managed),
+    listedProvider('momo-cloud-responses', 'MoMo Cloud', [gpt], managed),
+  ])
+  const rows = byClass('bt-pv-row')
+  assert.equal(rows.length, 2, 'the three protocol routes are one cloud service')
+  assert.equal(all().find(node => node.type === 'section').props['data-title'], 'Model providers · 2')
+  const cloud = rows.find(row => /MoMo Cloud/.test(textOf(row)))
+  assert.ok(cloud)
+  assert.equal(rowMark(cloud), 'momo-cloud', 'the connection owns its brand even if Claude is the first model')
+  assert.match(textOf(cloud), /4 models/, 'models served over multiple transports count once')
+  for (const family of [/GPT|OpenAI/, /Claude|Anthropic/, /Gemini|Google/]) assert.match(textOf(cloud), family)
+  assert.match(textOf(cloud), /Other models/)
+  assert.doesNotMatch(textOf(cloud), /momo-cloud-anthropic|momo-cloud-responses/)
+  click(cloud)
+  assert.deepEqual(opened, [['momo-account', 'momo-cloud-models']])
+})
+
+test('an open providers page refreshes the cloud model families after the roster catalog changes', async () => {
+  const managed = { auth: 'momo-account', custom: true }
+  const providers = [listedProvider('momo-cloud-anthropic', 'MoMo Cloud', [['claude-opus-5', 'Claude Opus 5']], managed)]
+  const roster = { ...teamRoster(), modelsKey: 'before-sync' }
+  await providerList(providers, roster)
+  assert.match(textOf(byClass('bt-pv-row')[0]), /1 models.*Claude/)
+  assert.doesNotMatch(textOf(byClass('bt-pv-row')[0]), /GPT/)
+
+  providers.push(listedProvider('momo-cloud-responses', 'MoMo Cloud', [['gpt-6', 'GPT 6']], managed))
+  root = react.createElement(ProvidersPage, { ...root.props, roster: { ...roster, modelsKey: 'after-sync' } })
+  render()
+  await settle()
+
+  const rows = byClass('bt-pv-row')
+  assert.equal(rows.length, 1)
+  assert.match(textOf(rows[0]), /2 models/)
+  assert.match(textOf(rows[0]), /GPT/)
+})
+
+test('direct connections keep their provider marks and a neutral gateway does not inherit its first model’s mark', async () => {
+  const opened = await providerList([
+    listedProvider('deepseek-official', 'DeepSeek API', [], { key: { configured: false, writable: true } }),
+    listedProvider('openai', 'OpenAI', [['gpt-6', 'GPT 6']], { key: { configured: true, writable: true } }),
+    listedProvider('team-relay', 'Team Relay', [['claude-opus-5', 'Claude Opus 5']], { custom: true }),
+  ])
+  const rows = byClass('bt-pv-row')
+  const deepseek = rows.find(row => /DeepSeek API/.test(textOf(row)))
+  const openai = rows.find(row => /OpenAI/.test(textOf(row)))
+  const relay = rows.find(row => /Team Relay/.test(textOf(row)))
+  assert.match(textOf(deepseek), /Needs an API key/)
+  assert.equal(rowMark(deepseek), 'deepseek')
+  assert.equal(rowMark(openai), 'openai')
+  assert.notEqual(rowMark(relay), 'anthropic')
+  click(openai)
+  click(relay)
+  assert.deepEqual(opened, [['models', 'provider:openai'], ['models', 'provider:team-relay']])
 })
 
 test('nothing to save until something changes; a field edit sends only that field', async () => {

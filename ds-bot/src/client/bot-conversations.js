@@ -3,8 +3,10 @@ import { conversationsOf } from './sources.js'
 import { t, hostText } from './i18n.js'
 import { ArchiveIcon, ChevronRightIcon, CloseIcon, CopyIcon, DotsIcon, FolderIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, UnreadIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
+import { dialogSurfaceProps } from './ui/dialog.js'
 import { conversationTitle as titleOf } from './text.js'
 import { inboxReadMarker } from './inbox-model.js'
+import { SPRING_POP, spring } from './motion.js'
 
 const NOTHING_RETAINED = () => false
 
@@ -126,7 +128,7 @@ export function ConversationEditor({ editor, roster, actions, leaving = false })
   }
   return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('form', { className: 'bt-palette bt-conversation-editor', role: 'dialog', 'aria-modal': true, 'aria-label': t(existing ? 'Rename conversation' : 'New conversation'), onSubmit: save },
+    h('form', { ...dialogSurfaceProps(), className: 'bt-palette bt-conversation-editor', 'aria-label': t(existing ? 'Rename conversation' : 'New conversation'), onSubmit: save },
       h('div', { className: 'bt-conversation-editor-heading' },
         h('h2', null, t(existing ? 'Rename conversation' : 'New conversation')),
         h('button', { type: 'button', className: 'bt-icon-btn', disabled: busy, onClick: close, 'aria-label': t('Close') }, h(CloseIcon))),
@@ -145,26 +147,37 @@ export function ConversationEditor({ editor, roster, actions, leaving = false })
         h('button', { type: 'submit', className: 'bt-send', disabled: busy || Boolean(roster.readOnly) || !title.trim() }, t(busy ? 'Saving…' : existing ? 'Save' : 'Create')))))
 }
 
+// Pointer clicks leave focus behind; only visible focus should hold the actions open.
+const ACTIVE_BOT_ROW = '.bt-bot-row-line:is(:hover,:has(:focus-visible))'
+
 export const BOT_CONVERSATIONS_CSS = `
 .bt-bot-conversations{padding:2px 0 8px 36px;min-width:0;color:var(--bt-ink)}
 .bt-bot-row-group{min-width:0}
 .bt-bot-row-group[data-featured]{padding:8px 0 10px}
-.bt-bot-row-group[data-featured]>.bt-bot-row-line>.bt-row{min-height:68px;gap:10px}
-.bt-bot-row-group[data-featured] .bt-row-name{font-weight:500}
 .bt-bot-row-group[data-featured]>.bt-bot-conversations{padding-left:12px}
 .bt-bot-row-line{position:relative;min-width:0}
-.bt-bot-row-line>.bt-row{min-width:0;padding-right:70px}
-.bt-bot-row-line:has(.bt-bot-row-actions>:only-child)>.bt-row{padding-right:40px}
-.bt-bot-row-line:hover>.bt-row:not([aria-current=page]),.bt-bot-row-line:focus-within>.bt-row:not([aria-current=page]){background:var(--bt-hover)}
+.bt-bot-row-line>.bt-row:not(.bt-chief-row){min-width:0;padding-right:70px}
+.bt-bot-row-line:has(.bt-bot-row-actions>:only-child)>.bt-row:not(.bt-chief-row){padding-right:40px}
+.bt-row.bt-chief-row{position:relative;flex-direction:column;justify-content:center;min-width:0;min-height:144px;padding:14px 16px;gap:7px;text-align:center}
+.bt-chief-row>.bt-row-body{flex:none;width:100%;align-items:center;gap:4px}
+.bt-chief-row .bt-row-name{max-width:100%;font-size:15px;font-weight:500}
+.bt-chief-row .bt-chief-role{max-width:100%;box-sizing:border-box;font-size:12px}
+.bt-chief-row>.bt-chief-badges{position:absolute;inset-inline-start:14px;top:32px;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.bt-chief-row>.bt-unread{position:absolute;inset-inline-start:14px;top:14px;margin:0}
+${ACTIVE_BOT_ROW}>.bt-row:not([aria-current=page]){background:var(--bt-hover)}
 .bt-bot-row-actions{position:absolute;right:6px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
-.bt-bot-row-line:hover>.bt-bot-row-actions,.bt-bot-row-line:focus-within>.bt-bot-row-actions{opacity:1;pointer-events:auto}
-@media(hover:none),(pointer:coarse){.bt-bot-row-actions{opacity:1;pointer-events:auto}}
-.bt-bot-row-toggle{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);cursor:pointer}
-.bt-bot-row-toggle:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-bot-row-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-bot-row-toggle svg{width:14px;height:14px}
-.bt-bot-row-toggle .bt-bot-conversations-chevron[data-open]{transform:rotate(90deg)}
-.bt-bot-row-toggle .bt-bot-conversations-chevron{display:flex;width:14px;height:14px}
+.bt-bot-row-group[data-featured]>.bt-bot-row-line>.bt-bot-row-actions{top:8px;transform:none}
+${ACTIVE_BOT_ROW}>.bt-bot-row-actions{opacity:1}
+${ACTIVE_BOT_ROW}>.bt-bot-row-actions>button{pointer-events:auto}
+@media(hover:none),(pointer:coarse){.bt-bot-row-actions{opacity:1}.bt-bot-row-actions>button{pointer-events:auto}}
+@media(hover:hover) and (pointer:fine){
+  .bt-bot-row-actions{translate:-6px;scale:.84;transition:opacity .16s ease,${spring(SPRING_POP, 'translate', 'scale')}}
+  ${ACTIVE_BOT_ROW}>.bt-bot-row-actions{translate:0;scale:1}
+}
+@media(prefers-reduced-motion:reduce){.bt-bot-row-actions{transition:none}}
+.bt-bot-row-chevron{display:grid;place-items:center;flex:none;width:28px;height:28px;color:var(--bt-ink-2)}
+.bt-bot-row-chevron svg{width:14px;height:14px}
+.bt-bot-row-chevron[data-open] svg{transform:rotate(90deg)}
 .bt-bot-conversations-heading{display:flex;align-items:center;gap:4px;min-height:28px}
 .bt-bot-conversations-toggle{border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;display:flex;align-items:center;gap:4px;padding:4px 0;flex:1;text-align:left;cursor:pointer}
 .bt-bot-conversations-chevron{display:flex;width:14px;height:14px}.bt-bot-conversations-chevron svg{width:14px;height:14px}.bt-bot-conversations-chevron[data-open]{transform:rotate(90deg)}

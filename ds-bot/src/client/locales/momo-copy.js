@@ -1,6 +1,11 @@
 // MoMo additions layered onto the shared, lazily loaded locale packs.
 export const MOMO_COPY = {
   "zh": {
+    "System prompt": "系统提示",
+    "Context injection": "上下文注入",
+    "Injected context": "已注入上下文",
+    "Working for {duration}": "处理中，已用时 {duration}",
+    "Completed in {duration}": "已完成，用时 {duration}",
     "Could not refresh models. Open the model list again to retry.": "无法刷新模型。请重新打开模型列表重试。",
     "Configure thinking levels…": "配置思考强度…",
     "Not configured": "未配置",
@@ -658,6 +663,11 @@ export const MOMO_COPY = {
     "MoMo bot is shutting down": "MoMo bot 正在关闭"
   },
   "zh-TW": {
+    "System prompt": "系統提示",
+    "Context injection": "上下文注入",
+    "Injected context": "已注入上下文",
+    "Working for {duration}": "處理中，已用時 {duration}",
+    "Completed in {duration}": "已完成，用時 {duration}",
     "Could not refresh models. Open the model list again to retry.": "無法重新整理模型。請重新開啟模型清單重試。",
     "Configure thinking levels…": "設定思考強度…",
     "Not configured": "未設定",
@@ -1315,6 +1325,11 @@ export const MOMO_COPY = {
     "MoMo bot is shutting down": "MoMo bot 正在關閉"
   },
   "ja": {
+    "System prompt": "システムプロンプト",
+    "Context injection": "コンテキストの挿入",
+    "Injected context": "挿入されたコンテキスト",
+    "Working for {duration}": "処理中・経過 {duration}",
+    "Completed in {duration}": "完了・所要時間 {duration}",
     "Could not refresh models. Open the model list again to retry.": "モデルを更新できませんでした。モデル一覧を開き直して再試行してください。",
     "Configure thinking levels…": "思考レベルを設定…",
     "Not configured": "未設定",
@@ -1971,6 +1986,11 @@ export const MOMO_COPY = {
     "Mark as read": "既読にする"
   },
   "ko": {
+    "System prompt": "시스템 프롬프트",
+    "Context injection": "컨텍스트 주입",
+    "Injected context": "주입된 컨텍스트",
+    "Working for {duration}": "처리 중 · {duration} 경과",
+    "Completed in {duration}": "완료 · {duration} 소요",
     "Could not refresh models. Open the model list again to retry.": "모델을 새로고침하지 못했습니다. 모델 목록을 다시 열어 재시도하세요.",
     "Configure thinking levels…": "사고 강도 설정…",
     "Not configured": "미설정",
@@ -2628,6 +2648,11 @@ export const MOMO_COPY = {
     "Mark as read": "읽음으로 표시"
   },
   "es": {
+    "System prompt": "Instrucciones del sistema",
+    "Context injection": "Contexto añadido",
+    "Injected context": "Contexto incorporado",
+    "Working for {duration}": "Trabajando durante {duration}",
+    "Completed in {duration}": "Completado en {duration}",
     "Could not refresh models. Open the model list again to retry.": "No se pudieron actualizar los modelos. Vuelve a abrir la lista para reintentar.",
     "Configure thinking levels…": "Configurar niveles de razonamiento…",
     "Not configured": "Sin configurar",
@@ -3284,6 +3309,11 @@ export const MOMO_COPY = {
     "Mark as read": "Marcar como leída"
   },
   "fr": {
+    "System prompt": "Instructions système",
+    "Context injection": "Contexte ajouté",
+    "Injected context": "Contexte injecté",
+    "Working for {duration}": "En cours depuis {duration}",
+    "Completed in {duration}": "Terminé en {duration}",
     "Could not refresh models. Open the model list again to retry.": "Impossible d’actualiser les modèles. Rouvrez la liste pour réessayer.",
     "Configure thinking levels…": "Configurer les niveaux de réflexion…",
     "Not configured": "Non configuré",
@@ -3941,6 +3971,11 @@ export const MOMO_COPY = {
     "Mark as read": "Marquer comme lue"
   },
   "de": {
+    "System prompt": "Systemanweisung",
+    "Context injection": "Kontext eingefügt",
+    "Injected context": "Eingefügter Kontext",
+    "Working for {duration}": "In Bearbeitung seit {duration}",
+    "Completed in {duration}": "Abgeschlossen in {duration}",
     "Could not refresh models. Open the model list again to retry.": "Modelle konnten nicht aktualisiert werden. Öffne die Modellliste erneut, um es noch einmal zu versuchen.",
     "Configure thinking levels…": "Denktiefen konfigurieren…",
     "Not configured": "Nicht konfiguriert",

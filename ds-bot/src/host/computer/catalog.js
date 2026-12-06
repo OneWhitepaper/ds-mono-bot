@@ -96,8 +96,9 @@ export const COMPUTER_TOOL_NAMES = Object.freeze(['cua', ...[...new Set([
   'bring_to_front', 'move_cursor', 'escalate_session',
 ])].map(name => `${DRIVER_PREFIX}${name}`)])
 
-// The kind a level admits. 'off' sees nothing.
-export const LEVELS = ['off', 'view', 'background', 'foreground']
+// The kind a level admits. 'off' sees nothing; 'full' matches foreground and
+// skips per-app prompts for non-protected apps.
+export const LEVELS = ['off', 'view', 'background', 'foreground', 'full']
 export function levelAllows(level, kind) {
   if (kind === 'observe') return LEVELS.indexOf(level) >= 1
   if (kind === 'background') return LEVELS.indexOf(level) >= 2

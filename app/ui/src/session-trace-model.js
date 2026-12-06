@@ -7,7 +7,7 @@ const safeText = value => redactSecretsForLog(value).replace(ASSIGNMENT, '$1[red
 
 // The view never offers a reveal/export of raw request material. Its independent
 // budget bounds even deeply nested payloads and large recorded model streams.
-function safeValue(value, budget = { chars: 16000, nodes: 500 }, depth = 0, seen = new Set()) {
+export function safeValue(value, budget = { chars: 16000, nodes: 500 }, depth = 0, seen = new Set()) {
   if (--budget.nodes < 0 || depth > 7) return '…'
   if (typeof value === 'string') {
     if (/^(?:data:|blob:)/i.test(value)) return '[binary content]'

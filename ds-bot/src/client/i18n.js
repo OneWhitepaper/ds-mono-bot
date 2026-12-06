@@ -1,5 +1,3 @@
-import { MOMO_COPY } from './locales/momo-copy.js'
-import { AGENT_WORK_COPY } from './locales/agent-work.js'
 // Interface copy follows the active locale. Keys are the English text so English needs no
 // dictionary; `zh`, `zh-TW`, `ja`, `ko`, `es`, `fr` and `de` load dynamically on demand.
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
@@ -90,40 +88,41 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
 
 const LOCALE_LOADERS = {
   zh: async (attempt = 0) => {
-    const { ZH, HOST_ERRORS } = await importLocaleChunk('zh', () => import('./locales/zh.js'), attempt)
-    return { dict: ZH, hostErrors: HOST_ERRORS }
+    const { ZH, HOST_ERRORS, COPY } = await importLocaleChunk('zh', () => import('./locales/zh.js'), attempt)
+    return { dict: ZH, hostErrors: HOST_ERRORS, copy: COPY }
   },
   'zh-TW': async (attempt = 0) => {
-    const [{ ZH, HOST_ERRORS }, { convertDict, convertHostErrors, toTraditional }] = await Promise.all([
+    const [{ ZH, HOST_ERRORS }, { convertDict, convertHostErrors, toTraditional, COPY }] = await Promise.all([
       importLocaleChunk('zh', () => import('./locales/zh.js'), attempt),
       importLocaleChunk('zh-tw', () => import('./locales/zh-tw.js'), attempt),
     ])
     return {
       dict: convertDict(ZH),
+      copy: COPY,
       hostErrors: convertHostErrors(HOST_ERRORS),
       convertDict,
       toTraditional,
     }
   },
   ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
-    return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA }
+    const { DSH_JA, HOST_ERRORS_JA, JA, COPY } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
+    return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA, copy: COPY }
   },
   ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
-    return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO }
+    const { DSH_KO, HOST_ERRORS_KO, KO, COPY } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
+    return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO, copy: COPY }
   },
   es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
-    return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES }
+    const { DSH_ES, HOST_ERRORS_ES, ES, COPY } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
+    return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES, copy: COPY }
   },
   fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
-    return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR }
+    const { DSH_FR, HOST_ERRORS_FR, FR, COPY } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
+    return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR, copy: COPY }
   },
   de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
-    return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE }
+    const { DSH_DE, HOST_ERRORS_DE, DE, COPY } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
+    return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE, copy: COPY }
   },
 }
 
@@ -162,7 +161,7 @@ export function isLocaleLoaded(tag) {
 export function registerLocalePack(langId, pack) {
   if (!SUPPORTED_LOCALES.has(langId) || !pack?.dict) return
   loadedPacks.set(langId, pack)
-  DICTIONARY[langId] = { ...pack.dict, ...MOMO_COPY[langId], ...AGENT_WORK_COPY[langId] }
+  DICTIONARY[langId] = { ...pack.dict, ...pack.copy }
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
   if (pack.dsh) DSH_LOCALE_PACKS[langId] = pack.dsh
   if (pack.convertDict || pack.toTraditional) {
@@ -363,8 +362,7 @@ export function hostText(message) {
   if (typeof message === 'string') message = message.replaceAll('DS Bot', 'MoMo bot')
   const lang = resolveLangKey(language())
   if (lang === 'en') return message
-  const pack = loadedPacks.get(lang)
-  if (pack?.dict && Object.hasOwn(pack.dict, message)) return t(message)
+  if (DICTIONARY[lang] && Object.hasOwn(DICTIONARY[lang], message)) return t(message)
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
     if (pattern.test(message)) return message.replace(pattern, template)
   }

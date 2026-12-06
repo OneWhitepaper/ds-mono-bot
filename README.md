@@ -4,7 +4,7 @@
 
 English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
-![version](https://img.shields.io/badge/version-v0.4.3-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.3-7162ed) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
+![version](https://img.shields.io/badge/version-v0.4.7-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.4-7162ed) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
 MoMo bot is an independently branded distribution of the open-source DS Bot project, built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), available as a standalone desktop app or as a DSH plugin. It turns DSH into a team of long-lived bots that you create, talk to and work with.
 
@@ -16,13 +16,13 @@ MoMo bot is an independently branded distribution of the open-source DS Bot proj
 
 **Desktop app (Windows, macOS, Linux)**
 
-The desktop app bundles the DSH `0.2.3-alpha.3` prerelease, so you do not need to install DSH first. Download the package for your system from [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest), open it, and configure a model in Settings (it can also copy your existing bot team from DSH).
+The desktop app bundles the DSH `0.2.3-alpha.4` prerelease, so you do not need to install DSH first. Download the package for your system from [Releases](https://github.com/OneWhitepaper/ds-mono-bot/releases/latest), open it, and configure a model in Settings (it can also copy your existing bot team from DSH).
 
 If your OS warns about an unsigned app: on Windows select **More info** → **Run anyway**; on macOS open **System Settings** → **Privacy & Security** and select **Open Anyway**.
 
 **As a plugin in DSH**
 
-This checkout targets the DSH `0.2.3-alpha.3` prerelease. First install it and configure at least one model in it. MoMo bot uses the models from DSH.
+This checkout targets the DSH `0.2.3-alpha.4` prerelease. First install it and configure at least one model in it. MoMo bot uses the models from DSH.
 
 - **DSH Desktop**: Build the plugin archive from this checkout and add that local archive in **Plugins → Add plugin**. The npm package named `ds-bot` belongs to the upstream product and is not the MoMo distribution.
 - **DSH Web** (needs Node.js `24.22.3` or newer 24.x, or `26.13.1` or later, and pnpm):
@@ -34,8 +34,8 @@ npm ci --prefix link
 npm ci --prefix ds-bot
 npm run build --prefix ds-bot
 plugin_archive="$(cd ds-bot && npm pack --silent)"
-npx @deepseek-ai/dsh@0.2.3-alpha.3 plugin --profile web add "./ds-bot/$plugin_archive"
-npx @deepseek-ai/dsh@0.2.3-alpha.3 web
+npx @deepseek-ai/dsh@0.2.3-alpha.4 plugin --profile web add "./ds-bot/$plugin_archive"
+npx @deepseek-ai/dsh@0.2.3-alpha.4 web
 ```
 
 **Docker (NAS, Linux server)**
@@ -44,7 +44,7 @@ See [`docker/README.md`](docker/README.md).
 
 **Optional code-mode executor (experimental)**
 
-An opt-in code executor is available as `ds-bot/code-mode` for the pinned DSH **0.2.3-alpha.3** runtime (off by default). Enable `config.codeMode.enabled: true` on the active profile's `bot` (`ds-bot`) row, restart the engine, and optionally enable `tool-fs`'s `applyPatch: true` in the agent preset for multi-file patches. See [code-mode setup and limits](docs/plans/2026-11-18-code-mode.md).
+An opt-in code executor is available as `ds-bot/code-mode` for the pinned DSH **0.2.3-alpha.4** runtime (off by default). Enable `config.codeMode.enabled: true` on the active profile's `bot` (`ds-bot`) row, restart the engine, and optionally enable `tool-fs`'s `applyPatch: true` in the agent preset for multi-file patches. See [code-mode setup and limits](docs/plans/2026-11-18-code-mode.md).
 
 ## Setup
 
@@ -82,7 +82,9 @@ The same local gateway serves versioned `/v1/*` REST + SSE endpoints, Streamable
 
 Each bot is a long-lived identity with a main conversation and any number of independent conversations. Expand a Bot in the sidebar to create, name, pin, mark unread, archive or restore a conversation; choose its working folder when creating it. Each conversation keeps its own history, drafts, running work and notes. When context fills up, MoMo bot condenses or moves that conversation to a fresh part automatically. Search conversations to find saved messages, including earlier parts, and read their original context. Bot memory and the saved profile (model, thinking level, instructions, default working folder and permission preset) belong to the Bot identity, separate from the host's DSH installation profile. Task results and scheduled work stay with the conversation that started them.
 
-Each bot can have its own working folder and permission preset — just tell the bot when you want to switch folders. A bot that looks after several projects can also get extra folders and work in all of them at once. Your foreground chat stays responsive while a bot works: slow shell commands move to background jobs automatically, and a bot can launch background tasks or hand an in-flight turn to the background when you send a new message. Track progress, answer approvals, send follow-ups or stop tasks from the header island, inspect task transcripts in the details **Tasks** tab, manage them on mobile, or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks, and can be organized into collapsible sidebar sections.
+To give a bot a clean start yourself, for example before an unrelated task, type `/new-part` in its own chat once it is idle. The new part opens without a handoff note or earlier messages; the bot keeps its profile, instructions and long-term memory, its scheduled tasks move along, and earlier parts stay readable and searchable. Regular messages continue the relevant private or group conversation. Scheduled tasks stay with the conversation that created them. Work explicitly moved to the background, local API task runs, and work delegated to a busy Bot can run in a separate task session and report back. There is no setting that opens a new part for every call: use an independent conversation or type `/new-part` when you want a clean start. `/new-part` is not offered in group chats, IM or the mobile app.
+
+Each bot can have its own working folder and permission preset — just tell the bot when you want to switch folders. A bot that looks after several projects can also get extra folders and work in all of them at once. Slow shell commands move to native background jobs automatically, new messages queue or steer cleanly while a bot is busy, and you can delegate parallel work across multiple bots or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks (`/scheduled-task` opens a chat's tasks), and can be organized into collapsible sidebar sections.
 
 ### MoMo agent
 
@@ -100,17 +102,19 @@ You can rename Chief or change its avatar in **Settings → Team → Bots** with
 
 ### Group chats
 
-Every group chat has an admin that answers your messages by default and delegates to members with `@Name`, keeping multi-bot costs under control. You can also `@` any member directly, or use **+ → Reference a chat** to attach another chat as context.
+Every group chat has an admin that answers your messages by default. Type `@Name` in your message to call a member directly, or use **+ → Reference a chat** to attach another chat as context.
+
+Since v0.4.3, `@Name` in a Bot's group reply is display-only. Bots use `delegate_work` to assign tasks within the current group. If your v0.4.2 group rules tell Bots to assign work by writing `@Name`, update them to use `delegate_work`. From another chat, a Bot can call `post_to_group` with `intent: "request"` and use `@Name` in the tool's message to choose who should respond.
 
 Select a group in **Settings → Team → Group chats** to set or remove its avatar. Without a photo, the group shows its members’ avatars.
 
-Members mentioned together run in parallel, report progress, and share a group memory, working folder, shared task board (`group_task`), and shared todo list (`group_todo`). For larger projects, a group can run a **Goal** (`/goal`): the admin aligns with you on completion criteria, splits the work into stages, and verifies evidence before moving on.
+When you mention several members in one message, they run in parallel and report progress. Members share a group memory, working folder, task board (`group_task`), and to-do list (`group_todo`). For larger projects, a group can run a **Goal** (`/goal`): the admin aligns with you on completion criteria, splits the work into stages, and verifies evidence before moving on.
 
 #### Group and private chat context
 
 Each Bot has a separate conversation in each group, apart from its own chat with you. If the same Bots work in Project A and Project B, each group's messages and in-group handoffs are recorded in that group's own history.
 
-A private note (`note_bot`) goes to the recipient's own chat context rather than being posted to a group. Notes about both projects can land in that same chat; they're not separated by project or by sender. A note doesn't wake the recipient or require a reply. A Bot can't send one directly from a group conversation, but a background task started in a group can. Private task assignments made outside a group can also run in the recipient's own chat; they aren't routed by project.
+A private note (`note_bot`) goes to the recipient's own chat context rather than being posted to a group. Notes about both projects can land in that same chat; they're not separated by project or by sender. A note doesn't wake the recipient or require a reply. A Bot can't send one directly from a group conversation. Private task assignments made outside a group can also run in the recipient's own chat; they aren't routed by project.
 
 Separate group histories don't mean fully separate context. A Bot's first turn in a new group conversation includes a brief from its own chat. If a recent private note about Project A is in that brief, the Bot can see it in Project B without the note appearing in Project B's group history.
 

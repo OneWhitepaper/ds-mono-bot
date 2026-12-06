@@ -67,3 +67,4 @@
 - 2026-11-24：轻量化后台任务启动：`bot-handoff` 一律不 fork 目标 Bot 前台会话；`task_start` 仅在父会话事件数不超过阈值（默认 600）时 fork，超出时走轻量新会话 + 结构化摘要 + `read_own_chat` 访问父前台段；前台 `fg-handoff` 保持 fork 以保留 KV cache。
 - 2026-11-24：修复 #2077 / #2087：普通私聊取消忙时自动 `fg-handoff`，恢复 `steer` 插话当前轮与 `queue` 顺序排队，`backgroundAfterSec` 回归只控制 shell 命令；提供显式「将当前工作转到后台」动作（桌面/Web/IM `/background`）与幂等事务保护，保留隐藏同伴轮自动隔离与同伴遇忙 `bot-handoff`；修复 `restorePulledMessages` / `forwardPulledMessages` 落盘确认与 IM 平台消息 ID 入站去重。
 - 2026-11-25：异步工作底座升级为 SQLite 5 表协调总账（`<home>/coordination.sqlite`）与 DSH D1–D4 双模适配：移除旧双文件暂存与抢收件箱路径，改由发送前门禁与单事务重绑完成显式转后台和隐藏轮隔离；`task_send` 改为增量 `revise` 不杀运行中 shell；重启对账统一走冷读投递状态，中断写工具或日志损坏可见置 `needs_verification` 绝不盲重跑。
+- 2026-12-01 上游 #2808 的运行期对账修复合入 MoMo。普通 Bot 仍可新建后台任务，也可显式将当前会话的运行移到后台。已有任务保留其运行状态、审批记录与发起会话。

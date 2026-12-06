@@ -70,6 +70,23 @@ test('mock keychain is limited to explicitly isolated unpackaged macOS runs', ()
   assert.deepEqual(standard.switches, [])
 })
 
+test('isolated account acceptance can explicitly use the native keychain without changing its folders', () => {
+  const shell = '/tmp/.dsh-test-momo-native-keychain/shell'
+  const native = fixture({ packaged: false })
+  configureIdentity(native.app, { env: { DS_BOT_SHELL_DATA: shell, DS_BOT_NATIVE_KEYCHAIN: '1' }, platform: 'darwin', mkdir: () => {} })
+  assert.deepEqual(native.switches, [])
+  assert.equal(native.paths.userData, shell)
+  assert.equal(native.paths.sessionData, shell)
+  for (const value of [undefined, '', '0', 'true']) {
+    const ordinary = fixture({ packaged: false })
+    configureIdentity(ordinary.app, { env: { DS_BOT_SHELL_DATA: shell, DS_BOT_NATIVE_KEYCHAIN: value }, platform: 'darwin', mkdir: () => {} })
+    assert.deepEqual(ordinary.switches, ['use-mock-keychain'])
+  }
+  const explicitMock = fixture({ packaged: false, initialSwitches: ['use-mock-keychain'] })
+  configureIdentity(explicitMock.app, { env: { DS_BOT_SHELL_DATA: shell, DS_BOT_NATIVE_KEYCHAIN: '1' }, platform: 'darwin', mkdir: () => {} })
+  assert.deepEqual(explicitMock.switches, ['use-mock-keychain'])
+})
+
 test('legacy discovery reads only location metadata and keeps configured team paths', () => {
   const appData = join(tmpdir(), 'momo-legacy-locations')
   const saved = { dataDir: join(tmpdir(), 'existing-team-data'), workspace: join(tmpdir(), 'existing-team-files'), cookie: 'not-copied' }

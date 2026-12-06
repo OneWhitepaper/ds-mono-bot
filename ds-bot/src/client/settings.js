@@ -1,23 +1,27 @@
 import { Component, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
-import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
+import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CloudAccountIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
-import { settingsOwnsKeyboard, useEscape } from './overlay-hooks.js'
+import { AgentBadge } from './agent-badge.js'
+import { modelLine } from './bot-models-page.js'
+import { settingsOwnsKeyboard, useCloseLayer, useEscape } from './overlay-hooks.js'
 export { settingsOwnsKeyboard }
-import { Switch } from './bot-settings.js'
-import { Segmented, useGlide } from './motion.js'
+import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
+import { useGlide } from './motion.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
 import { CapabilityCenter } from './capability-center.js'
 import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen } from './settings-tour.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
-import { SelectMenu } from './select-menu.js'
+import { startModel } from './bot-draft.js'
+import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from './agent-routes.js'
 import { noteClientError } from './diagnostics.js'
 import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
+import { MoMoAccountPage } from './momo-account-page.js'
 import { useLocalText } from './workflows/copy.js'
 import { workflowsEnabled } from '../shared/workflows/feature.js'
 import { runningEnterMode } from './enter-key.js'
@@ -62,7 +66,8 @@ const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(
 // to its group and opens its tab directly.
 const NAV_GROUPS = [
   { id: 'overview', label: 'Overview', icon: 'overview', pages: [['overview', 'Overview']], section: 'top' },
-  { id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' },
+  { id: 'momo-account', label: 'MoMo account', icon: 'momo-account', pages: [['momo-account', 'MoMo account']], section: 'main' },
+  { id: 'account', label: 'DeepSeek account', icon: 'account', pages: [['account', 'DeepSeek account']], section: 'main' },
   { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['shortcuts', 'Shortcuts']], section: 'main' },
   { id: 'appearance', label: 'Appearance', icon: 'appearance', pages: [['appearance', 'Appearance']], section: 'main' },
   {
@@ -127,7 +132,7 @@ export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== ''
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
 const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
   dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot((dsh.items ?? []).find(row => row.id === id)?.slot ?? 'settings.general.item', {}, { only: id }))
-const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
+const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, 'momo-account': CloudAccountIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // What each MEMORY.md holds by default, in characters of entry text.
 const MEMORY_SIZES = [
@@ -162,24 +167,6 @@ function SecondsField({ label, value, save, disabled = false }) {
   return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 600, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
-function SetSection({ title, action = null, className = '', tour = null, children }) {
-  return h('section', { className: `bt-set-section ${className}`.trim(), 'data-tour': tour || undefined },
-    action ? h('div', { className: 'bt-la-sec-head' }, h('h3', null, title), action) : title ? h('h3', null, title) : null,
-    h('div', { className: 'bt-set-card' }, children))
-}
-function SetRow({ label, hint, children, className = '', tour = null }) {
-  return h('div', { className: `bt-set-row ${className}`.trim(), 'data-tour': tour || undefined },
-    h('div', { className: 'bt-set-copy' }, h('span', null, label), hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
-    children ? h('div', { className: 'bt-set-control' }, children) : null)
-}
-
-function Choice({ label, value, options, pick, className = 'bt-look-seg', disabled = false }) {
-  return h(Segmented, { label, value, className }, options.map(([id, text]) => h('button', {
-    key: id, type: 'button', 'aria-pressed': value === id, disabled,
-    onClick: () => { if (!disabled && value !== id) pick(id) },
-  }, t(text))))
-}
-
 export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
   const localText = useLocalText()
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
@@ -188,6 +175,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
   const prefs = roster.prefs ?? {}
   const readOnly = Boolean(roster?.readOnly)
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
+  const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
   useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])
   const advancedSummary = [t('Memory'), t('Background work')].join(' · ')
@@ -195,16 +183,24 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? h(SetSection, { key: 'mode', title: t('Mode') },
       h(SetRow, { label: t('Bot mode') }, h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => actions.setSurface('bot') }, t('Switch')))) : null,
-    h(SetSection, { key: 'basics', title: t('Basics') },
-      basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
+    h(SetSection, { key: 'new-bots', title: t('New Bots') },
       h(SetRow, { label: t('Default model'), className: 'bt-set-model', tour: 'default-model' },
         h(ModelMenu, {
           bot: { id: 'new-bots', name: t('New Bots'), model: isLocalRoute(prefs.defaultBotModel) ? undefined : prefs.defaultBotModel },
           roster, actions, run, wide: true, withEfforts: false, disabled: readOnly,
-          fallbackModel: roster.defaultModel,
+          fallbackModel: startModel(roster) || undefined,
           onPick: ref => run(actions.setPrefs({ defaultBotModel: ref })),
         }),
         prefs.defaultBotModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotModel: null })) }, t('Reset')) : null),
+      h(SetRow, { label: t('Agent preset'), className: 'bt-set-model' },
+        h(AgentPresetMenu, {
+          value: prefs.defaultBotPreset, presets, dsBotDefault, error: presetError,
+          onRefresh: refreshPresets, onPick: defaultBotPreset => run(actions.setPrefs({ defaultBotPreset })),
+          wide: true, disabled: readOnly,
+        }),
+        prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null)),
+    h(SetSection, { key: 'basics', title: t('Basics') },
+      basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
       h(SetRow, { label: t('Enter sends message') },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
       h(SetRow, { label: localText('Workflows'), hint: localText('Save and run reusable workflows') },
@@ -247,6 +243,19 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
       advancedOpen ? [
         h(SetRow, { key: 'recall', label: t('Bring up related memory') },
           h(Switch, { label: t('Bring up related memory'), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: memoryAutoRecall => run(actions.setPrefs({ memoryAutoRecall })) })),
+        roster.memoryReviewAvailable === true ? h(SetRow, { key: 'memory-review', label: t('Automatic memory review') },
+          h(Switch, { label: t('Automatic memory review'), on: roster.memoryReview === true, disabled: readOnly, onChange: memoryReview => run(actions.setPrefs({ memoryReview })) })) : null,
+        roster.memoryReviewAvailable === true ? h(SetRow, {
+          key: 'memory-review-model', label: t('Automatic memory review model'), className: 'bt-set-model',
+          hint: t('Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.'),
+        },
+        h(ModelMenu, {
+          bot: { id: 'memory-review-model', name: t('Automatic memory review model'), model: prefs.memoryReviewModel },
+          roster: { models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) },
+          actions, run, wide: true, withEfforts: false, disabled: readOnly,
+          unsetLabel: t('Use Bot model'),
+          onPick: ref => run(actions.setPrefs({ memoryReviewModel: ref })),
+        })) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => h(SetRow, { key: scope, label: t(label) },
           h(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: value => run(actions.setPrefs({ memoryLimits: { [scope]: value } })) }))),
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)') },
@@ -477,9 +486,13 @@ function BotsPage({ roster, actions, run }) {
         h('span', { className: 'bt-set-bot' },
           h(BotAvatar, { bot, size: 28, badge: false, live: false }),
           h('span', { className: 'bt-row-title' }, bot.name),
+          bot.engine ? h(AgentBadge, { engine: bot.engine }) : null,
           bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null,
           isMainOf(roster, bot.id) ? h('span', { className: 'bt-tag' }, t('Main Bot')) : null,
-          bot.hidden && !isMainOf(roster, bot.id) ? h('span', { className: 'bt-tag' }, t('Hidden')) : null),
+          bot.hidden && !isMainOf(roster, bot.id) ? h('span', { className: 'bt-tag' }, t('Hidden')) : null,
+          bot.private === true ? h('span', { className: 'bt-tag' }, t('Private')) : null,
+          bot.blocked !== undefined ? h('span', { className: 'bt-tag', 'data-tone': 'warn' }, t('Needs fix')) : null),
+        h('span', { className: 'bt-set-hint bt-set-bot-model' }, modelLine(bot, roster)),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))))),
     h(KeptPrivateSection, { key: 'kept', roster, actions, run, Section: SetSection, Row: SetRow }),
   ]
@@ -562,6 +575,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const dialogRef = useRef(null)
   const scrollRef = useRef(null)
+  const pluginsView = useRef(null)
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
   tourRef.current = tour
@@ -575,6 +589,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     close()
   }, [palette, close])
   useEscape(onEscape, !leaving)
+  useCloseLayer(onEscape, !leaving)
   // Search sits over the page; a walkthrough under way ends when the user opens it, since
   // the walkthrough keeps the keyboard to its own card.
   const paletteRef = useRef(palette)
@@ -639,23 +654,25 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined
   const hasSurface = typeof actions.setSurface === 'function'
-  const hasAccount = hasSection(dsh, 'account')
+  const hasMoMoAccount = typeof actions.openMoMoAccount === 'function' || dsh?.ownWindow === true || typeof globalThis.dsBotApp === 'object'
+  const hasAccount = !hasMoMoAccount && hasSection(dsh, 'account')
   const hasWebSearch = hasSection(dsh, 'web-search')
   const hasEngineDiagnostics = hasSection(dsh, 'engine-diagnostics')
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
   const pageAvailable = key => (key !== 'models' || actions.providers !== undefined)
     && (key !== 'deepseek-services' || actions.deepseekServices !== undefined)
     && (key !== 'account' || hasAccount)
+    && (key !== 'momo-account' || hasMoMoAccount)
     && (key !== 'web-search' || hasWebSearch)
     && (key !== 'shortcuts' || ownWindow)
   const groups = useMemo(() => NAV_GROUPS.map(group => ({
     ...group,
     pages: group.pages.filter(([key]) => pageAvailable(key)),
-  })).filter(group => group.pages.length > 0), [hasProviders, hasServices, hasAccount, hasWebSearch, ownWindow])
+  })).filter(group => group.pages.length > 0), [hasProviders, hasServices, hasAccount, hasMoMoAccount, hasWebSearch, ownWindow])
 
   const extra = dshPages(dsh)
   const [rawSectionId, rawSubTarget] = typeof id === 'string' && (page === 'dsh' || page === 'plugins') ? id.split(':', 2) : [id, undefined]
-  const legacyAccount = hasAccount && page === 'dsh' && rawSectionId === 'account'
+  const accountRoute = page === 'account' || (page === 'dsh' && rawSectionId === 'account')
   const legacyWebSearch = hasWebSearch && (
     (page === 'dsh' && (rawSectionId === 'web-search' || (rawSectionId === 'plugins' && rawSubTarget === 'web-search')))
     || (page === 'plugins' && rawSectionId === 'dsh' && rawSubTarget === 'web-search')
@@ -668,8 +685,8 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const isDiagRoute = directDiag || legacyDiag
   const diagSubTarget = isDiagRoute ? (rawSubTarget ?? '') : null
   const legacyEnginePlugins = !legacyWebSearch && !legacyDiag && page === 'dsh' && rawSectionId === 'plugins' && hasSection(dsh, 'plugins')
-  const resolvedPage = legacyAccount
-    ? 'account'
+  const resolvedPage = accountRoute && (hasMoMoAccount || hasAccount)
+    ? (hasMoMoAccount ? 'momo-account' : 'account')
     : legacyWebSearch
       ? 'web-search'
       : (legacyEnginePlugins || legacyDiag)
@@ -704,7 +721,9 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : nestedEnginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
   const navKey = section ? `dsh:${section.id}` : activeGroup.id
-  const nav = useGlide(navKey, { axis: 'y' })
+  const lookPrefs = roster?.prefs?.appearance
+  const layoutSyncKey = `${lookPrefs?.fontSize ?? ''}:${lookPrefs?.lineHeight ?? ''}:${lookPrefs?.density ?? ''}:${lookPrefs?.font ?? ''}:${t('Appearance')}`
+  const nav = useGlide(navKey, { axis: 'y', syncKey: layoutSyncKey })
   useEffect(() => {
     nav.box.current?.querySelector('[aria-current=page]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [navKey])
@@ -732,7 +751,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const partKeys = parts ? parts.map(([key]) => key) : []
   const [spied, setSpied] = useState(null)
   const activePart = parts ? (partKeys.includes(spied) ? spied : shown) : null
-  const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-current="location"]' })
+  const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-current="location"]', syncKey: layoutSyncKey })
   // Phone width: the anchor row scrolls sideways, so the current one stays in view.
   useEffect(() => {
     anchors.box.current?.querySelector?.('[aria-current=location]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
@@ -1022,6 +1041,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
 
   const partPage = (key) => {
     switch (key) {
+      case 'momo-account': return h(MoMoAccountPage, { Section: SetSection, Row: SetRow, actions, readOnly: Boolean(roster?.readOnly), focusModels: id === 'momo-cloud-models' })
       case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: advancedToken })
       case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', Section: SetSection, Row: SetRow })
       case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
@@ -1104,6 +1124,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         shown === 'plugins' && !enginePlugins ? h(PluginsPage, {
           roster,
           actions,
+          viewCache: pluginsView,
           Section: SetSection,
           Row: SetRow,
           initialFilter: id === 'browser' ? 'browser' : null,

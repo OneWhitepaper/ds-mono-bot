@@ -246,7 +246,7 @@ test('real Forge stages exact changes, refuses stale files and compares another 
   await ctx.plugin(forge.default)
   await ctx.plugin(bindings.default)
   await ctx.plugin(panelModule.default)
-  const part = ctx.sessions.create(sessionModule.SessionId('agent'), { meta: { cwd: root } })
+  const part = await deps.createLiveSession(ctx, { id: sessionModule.SessionId('agent'), meta: { cwd: root } })
   const bridgeCtx = { get: name => ctx.get(name), effect: () => {}, connection: { fetch: { register: () => {} } } }
   const rt = { ctx: bridgeCtx, load: async () => {}, readOnly: () => undefined, agentOf: id => id === part.id ? {} : undefined, resolveAgent: async () => ({ session: part }) }
   const { endpoint } = installAgentChangeRequests(rt, true)

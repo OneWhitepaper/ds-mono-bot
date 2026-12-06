@@ -61,8 +61,8 @@ function renderMark(id, size) {
 /**
  * Renders an auto-matched official provider/model logo when recognized, or null for fallback monogram.
  */
-export function ProviderLogo({ provider, providerName, model, name, prefer = 'provider', size = 18 }) {
-  const id = matchProviderId({ provider, providerName, model, name, prefer })
+export function ProviderLogo({ logoId, provider, providerName, model, name, prefer = 'provider', size = 18 }) {
+  const id = logoId ?? matchProviderId({ provider, providerName, model, name, prefer })
   if (id === null) return null
   return renderMark(id, size)
 }

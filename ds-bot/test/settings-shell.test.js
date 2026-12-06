@@ -688,9 +688,9 @@ const navLabels = tree => walk(walk(tree, node => node.type === 'nav')[0], node 
 test('one Settings: MoMo bot\'s grouped pages (with Account promoted), then DSH\'s, then About MoMo bot; no Harness settings', () => {
   const labels = navLabels(dialog().tree)
   assert.ok(!labels.includes('Harness settings'))
-  assert.deepEqual(labels.slice(0, 3), ['Overview', 'Account', 'General'])
+  assert.deepEqual(labels.slice(0, 3), ['Overview', 'DeepSeek account', 'General'])
   assert.deepEqual(labels.slice(-2), ['Agent presets', 'About MoMo bot'])
-  assert.equal(labels.filter(label => label === 'Account').length, 1)
+  assert.equal(labels.filter(label => label === 'DeepSeek account').length, 1)
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
   assert.equal(labels.filter(label => label === 'Plugins').length, 1)
@@ -699,14 +699,14 @@ test('one Settings: MoMo bot\'s grouped pages (with Account promoted), then DSH\
 
 test('Account opens directly from the top-level rail and via legacy dsh/account route', () => {
   const nav = dialog()
-  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'Account')[0].props.onClick()
+  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'DeepSeek account')[0].props.onClick()
   assert.deepEqual(nav.calls, [['account']])
   const direct = dialog({ page: 'account' })
   assert.ok(direct.drawn.some(([name, only]) => name === 'settings.section' && only === 'account'))
-  assert.equal(textOf(walk(direct.tree, node => node.type === 'h2')[0]), 'Account')
+  assert.equal(textOf(walk(direct.tree, node => node.type === 'h2')[0]), 'DeepSeek account')
   const legacy = dialog({ page: 'dsh', id: 'account' })
   assert.ok(legacy.drawn.some(([name, only]) => name === 'settings.section' && only === 'account'))
-  assert.equal(textOf(walk(legacy.tree, node => node.type === 'h2')[0]), 'Account')
+  assert.equal(textOf(walk(legacy.tree, node => node.type === 'h2')[0]), 'DeepSeek account')
 })
 
 test('a DSH page opens in the dialog and draws that section', () => {

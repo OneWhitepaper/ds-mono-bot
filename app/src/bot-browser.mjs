@@ -53,12 +53,13 @@ export class BotBrowserGuests {
    * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null }} options - Electron's
    * `session` module, the Host's loopback origin, which guests cannot reach, and whether guests open DevTools.
    */
-  constructor({ session, origin, devTools, configureSession, onProxyLogin }) {
+  constructor({ session, origin, devTools, configureSession, onProxyLogin, accountScope = '' }) {
     this.session = session
     this.origin = origin
     this.devTools = devTools
     this.configureSession = configureSession
     this.onProxyLogin = onProxyLogin
+    this.accountScope = accountScope
   }
 
   /** Re-apply proxy configuration to every already-configured Bot browser partition. */
@@ -76,7 +77,7 @@ export class BotBrowserGuests {
 
   /** Return the configured storage used by both the legacy guest and main-owned views. */
   storageFor(key) {
-    const partition = partitionOf(keyOf(key))
+    const partition = partitionOf(this.accountScope ? `${this.accountScope}:${keyOf(key)}` : keyOf(key))
     if (!this.#configured.has(partition)) {
       this.#configure(this.session.fromPartition(partition), partition)
       this.#configured.add(partition)
@@ -107,7 +108,7 @@ export class BotBrowserGuests {
 
   /** Close the key's guests and clear its storage, as when its Bot is deleted. */
   async forget(owner, key) {
-    const partition = partitionOf(keyOf(key))
+    const partition = partitionOf(this.accountScope ? `${this.accountScope}:${keyOf(key)}` : keyOf(key))
     const own = [...this.#leases].filter(([, lease]) => lease.owner === owner && lease.partition === partition)
     await Promise.all(own.map(([id]) => this.release(owner, id)))
     const storage = this.session.fromPartition(partition)

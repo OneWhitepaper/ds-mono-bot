@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { toolDefs as refsTools } from '../src/host/browser/refs.js'
+import { createTestSession, replayTestSession } from './session-fixture.js'
 
 // DSH 0.2.2 runs tool calls as batches through a mounted executor; earlier DSH runs one
 // call directly and has no executor package.
@@ -146,7 +146,7 @@ test('a stored browser screenshot is repaired before the next step and survives 
   await ctx.plugin(SystemPrompt)
   await mountTools(ctx)
   t.after(async () => ctx.fiber.dispose())
-  const session = Session.create('old-browser-chat')
+  const session = await createTestSession('old-browser-chat')
   const call = session.append('tool/call', { turn: 1, step: 1, callId: 'shot', name: 'browser_screenshot', arguments: '{}' })
   session.append('tool/result', {
     turn: 1, step: 1,
@@ -169,7 +169,7 @@ test('a stored browser screenshot is repaired before the next step and survives 
   const step = () => ctx.waterfall('agent/pre-step', { agent: { id: 'bot-1', session } }, async () => 'next')
   await step()
   assert.ok(flushed, 'the repair is durable before the model sees it')
-  const restored = Session.create('old-browser-chat', flushed)
+  const restored = await replayTestSession(session, flushed)
   assert.deepEqual(restored.deriveMessages()[0].content, [
     { type: 'text', text: 'Old screenshot' }, { type: 'image', attachment: ref, offloaded: true },
   ])

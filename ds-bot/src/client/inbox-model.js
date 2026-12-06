@@ -1,6 +1,7 @@
 import { conversationsOf } from './sources.js'
 import { previewOf, turnOutlineOf } from './text.js'
 import { agentSessionOwner } from './agent-work-model.js'
+import { isInboxOnlySecret } from './inbox-summary.js'
 
 const EMPTY_LIST = Object.freeze({ byId: {} })
 
@@ -23,7 +24,7 @@ export function inboxTurn({ list = EMPTY_LIST, sessionId, status, hidden = [] })
   return -1
 }
 
-function itemConversation(bot, item) {
+export function itemConversation(bot, item) {
   const conversations = conversationsOf(bot)
   if (item.taskId !== undefined) {
     const task = (bot.tasks ?? []).find(row => row.id === item.taskId)
@@ -73,7 +74,7 @@ export function inboxConversations({ roster, list = EMPTY_LIST, statuses, comple
     const waiting = items.filter(item => group
       ? item.roomId === room.id
       : agent ? item.sessionId === sessionId && item.agentId === agent.id && item.botId === undefined && item.roomId === undefined
-      : item.roomId === undefined && item.botId === bot.id && itemConversation(bot, item) === conversation.id)
+      : item.roomId === undefined && item.botId === bot.id && !isInboxOnlySecret(roster, item) && itemConversation(bot, item) === conversation.id)
     const interaction = status?.pendingInteraction
     const pending = waiting.length > 0 || interaction !== undefined
     const state = pending ? 'waiting' : working ? 'working' : unread ? 'unread' : 'finished'

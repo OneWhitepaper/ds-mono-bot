@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { Context } from '@deepseek-ai/cordis'
+import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { build } from 'esbuild'
+import { install as installModels } from '../src/host/models.js'
+import { accountModels, MOMO_PROVIDERS } from '../src/host/momo-account.js'
+import { reasoningLevelsOf } from '../src/host/provider-schema.js'
 
 // A small hook runtime: a component renders again whenever its state changes, so a test
 // can press a key, resolve a save, or hand it new props, and read the tree that results.
@@ -89,7 +95,13 @@ const sandbox = {
 }
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/client/model-menu.js'; export { ModelReasoningSetup } from './src/client/model-reasoning.js'",
+    contents: `
+      export * from './src/client/model-menu.js'
+      export { Slider } from './src/client/ui/slider.js'
+      export { ProviderLogo } from './src/client/provider-logos.js'
+      export { ModelReasoningSetup } from './src/client/model-reasoning.js'
+      export { ClassicModelControl } from '../app/ui/src/classic-controls.js'
+    `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'node', write: false,
@@ -101,9 +113,93 @@ runInNewContext(bundle.outputFiles[0].text, {
   module, exports: module.exports,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
 })
-const { ModelMenu, EffortBar, ModelReasoningSetup, FlatModelRows, MODEL_CSS, effortCache } = module.exports
+const { Slider, ModelGroupList, ClassicModelControl, ModelMenu, EffortBar, ModelReasoningSetup, FlatModelRows, ModelChoiceDock, MODEL_CSS, effortCache, ProviderLogo } = module.exports
 
-const nodes = (tree, match) => (!tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))])
+const emptyChief = { ready: true, byId: { chief: { id: 'chief', name: 'Chief' } }, models: [] }
+const dockButtons = (view, text) => nodes(view.tree, node => node.type === 'button' && node.children?.includes(text))
+const dockText = view => nodes(view.tree, node => node.props.className === 'bt-bubble').flatMap(node => node.children).join(' ')
+
+test('first model setup shows sign-in only for a confirmed signed-out or expired desktop account', () => {
+  const calls = []
+  const standalone = { canSignIn: () => true, signIn: () => calls.push('deepseek') }
+  for (const state of ['signed-out', 'expired', 'unconfigured', 'authorizing', 'unavailable', 'connected']) {
+    const actions = { ...standalone, openMoMoAccount: () => calls.push('momo') }
+    let roster = emptyChief
+    const props = { sessionId: 'chief', useRoster: select => select(roster), actions }
+    const dock = mount(ModelChoiceDock, props)
+    assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0, `while checking ${state}`)
+    roster = { ...roster, momoAccountConnection: { state, catalog: 'checking' } }
+    dock.rerender(props)
+    assert.equal(dockButtons(dock, 'Sign in to DeepSeek').length, 0)
+    assert.equal(dockButtons(dock, 'Sign in to MoMo').length, ['signed-out', 'expired'].includes(state) ? 1 : 0, state)
+    if (state === 'unconfigured') assert.equal(dockButtons(dock, 'Set up MoMo account').length, 1)
+    if (state === 'signed-out') dockButtons(dock, 'Sign in to MoMo')[0].props.onClick()
+    dock.unmount()
+  }
+  const dock = mount(ModelChoiceDock, { sessionId: 'chief', useRoster: select => select(emptyChief), actions: standalone })
+  assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
+  dockButtons(dock, 'Sign in to DeepSeek')[0].props.onClick()
+  dock.unmount()
+  assert.deepEqual(calls, ['momo', 'deepseek'])
+})
+
+test('Chief distinguishes an empty authorized catalog from a sync failure and can recover without signing in again', async () => {
+  const calls = []
+  const connected = catalog => ({ state: 'connected', catalog })
+  let roster = { ...emptyChief, momoAccountConnection: connected('syncing') }
+  const model = { ref: 'momo-cloud/flash', provider: 'momo-cloud', providerName: 'MoMo cloud', name: 'Flash' }
+  const actions = {
+    openMoMoAccount() {},
+    openSettings() {},
+    refreshMoMoModelSetup: async () => {
+      calls.push('sync')
+      roster = roster.momoAccountConnection.catalog === 'empty'
+        ? { ...roster, momoAccountConnection: connected('failed') }
+        : { ...roster, momoAccountConnection: connected('ready'), models: [model] }
+    },
+    updateBot: (id, change) => { calls.push([id, change.model]) },
+  }
+  const props = { sessionId: 'chief', useRoster: select => select(roster), actions }
+  const dock = mount(ModelChoiceDock, props)
+  assert.match(dockText(dock), /Syncing MoMo cloud models/)
+  assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
+  roster = { ...roster, momoAccountConnection: connected('empty') }
+  dock.rerender(props)
+  assert.match(dockText(dock), /No cloud models are available for this account/)
+  assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
+  dockButtons(dock, 'Refresh cloud models')[0].props.onClick()
+  await settle()
+  assert.match(dockText(dock), /Could not load cloud models/)
+  assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
+  dockButtons(dock, 'Refresh cloud models')[0].props.onClick()
+  await settle()
+  assert.equal(calls.length, 2, 'the user still gets to pick the first Chief model')
+  const [choice] = nodes(dock.tree, node => node.props['aria-label'] === 'Flash · MoMo cloud')
+  choice.props.onClick()
+  await settle()
+  dock.unmount()
+  assert.deepEqual(calls, ['sync', 'sync', ['chief', model.ref]])
+})
+
+const nodes = (tree, match) => {
+  if (!tree || typeof tree !== 'object') return []
+  return [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
+}
+function mountEffortBar(props) {
+  const bar = mount(EffortBar, props)
+  const sliderNode = () => bar.tree.children.find(node => node?.type === Slider)
+  const slider = mount(Slider, sliderNode().props)
+  let last = null
+  return {
+    get tree() {
+      const current = sliderNode()
+      if (last !== current) { slider.rerender(current.props); last = current }
+      return { ...bar.tree, children: bar.tree.children.map(child => child === current ? slider.tree : child) }
+    },
+    rerender: bar.rerender,
+    unmount() { slider.unmount(); bar.unmount() },
+  }
+}
 const settle = () => new Promise(done => setImmediate(done))
 const keydown = key => ({ key, preventDefault() {}, stopPropagation() {} })
 const listener = name => listeners.findLast(entry => entry.name === name)?.fn
@@ -131,6 +227,39 @@ test('the Settings default picker labels the inherited usable model without chan
   const explicit = render([model], { bot: { id: 'new-bots', model: 'gone/model' } })
   assert.deepEqual(text(explicit, 'bt-model-name'), ['model'])
   assert.deepEqual(text(explicit, 'bt-model-default'), [])
+})
+
+test('an API model picker keeps the unset choice separate and marks keys that need setup', () => {
+  const api = { ref: 'api/review', provider: 'api', name: 'Review', needsKey: true }
+  const local = { ref: 'local-codex-cli/default', provider: 'local-codex-cli', name: 'CLI default' }
+  const picks = []
+  const element = ModelMenu({
+    bot: { id: 'review-model', name: 'Automatic memory review model', model: api.ref },
+    roster: { models: [api, local] }, actions: {}, withEfforts: false, unsetLabel: 'Use Bot model', onPick: ref => picks.push(ref),
+  })
+  const view = mount(element.type, element.props)
+  const [trigger] = nodes(view.tree, n => n.props.className === 'bt-model-trigger')
+  trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 280, right: 420, width: 140, top: 300, bottom: 332 }) }
+  trigger.props.onClick()
+
+  const [fallback] = nodes(view.tree, n => n.props.role === 'menuitemradio')
+  assert.equal(fallback.children[0].children[0], 'Use Bot model')
+  assert.equal(fallback.props['aria-checked'], false)
+  const [rows] = nodes(view.tree, n => n.type.name === 'ModelRows')
+  assert.deepEqual(Array.from(rows.props.roster.models, model => model.ref), [api.ref])
+  const groups = ModelGroupList({
+    groups: [['API', [api]]], current: api.ref, currentId: 'api', onPick: rows.props.onPick, manual: {},
+  })
+  const [hint] = nodes(groups[0], n => n.props.className === 'bt-menu-hint')
+  assert.equal(hint.children[0], 'Needs an API key')
+  nodes(groups[0], n => n.props.role === 'menuitemradio')[0].props.onClick()
+  fallback.props.onClick()
+  assert.deepEqual(picks, [api.ref, null])
+
+  view.rerender({ ...element.props, bot: { ...element.props.bot, model: undefined }, roster: { models: [] } })
+  nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0].props.onClick()
+  assert.equal(nodes(view.tree, n => n.props.role === 'menuitemradio')[0].props['aria-checked'], true)
+  view.unmount()
 })
 
 test('a wide picker hides a squeezed provider rather than showing a stub', () => {
@@ -183,7 +312,7 @@ test('a save still under way keeps the slider on the newest pick', async () => {
   const saves = []
   const picked = []
   const onPick = (effort) => { picked.push(effort); return new Promise(resolve => saves.push(resolve)) }
-  const bar = mount(EffortBar, { reasoning: thinking, current: 'high', onPick })
+  const bar = mountEffortBar({ reasoning: thinking, current: 'high', onPick })
   const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
   const shown = () => slider().props['aria-valuetext']
 
@@ -212,7 +341,7 @@ test('the slider returns to the Bot\'s level when its save fails, and a pick tha
   const saves = []
   const picked = []
   const onPick = (effort) => { picked.push(effort); return new Promise(resolve => saves.push(resolve)) }
-  const bar = mount(EffortBar, { reasoning: thinking, current: 'high', onPick })
+  const bar = mountEffortBar({ reasoning: thinking, current: 'high', onPick })
   const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
 
   slider().props.onKeyDown(keydown('ArrowRight'))
@@ -231,7 +360,7 @@ test('dragging previews levels without saving, and release commits its final poi
   }
   const picked = []
   let finishSave
-  const bar = mount(EffortBar, {
+  const bar = mountEffortBar({
     reasoning, current: 'low',
     onPick: effort => { picked.push(effort); return new Promise(resolve => { finishSave = resolve }) },
   })
@@ -266,7 +395,7 @@ test('dragging previews levels without saving, and release commits its final poi
 test('cancelling a drag or losing its pointer capture restores the confirmed level without saving', () => {
   for (const cancel of ['onPointerCancel', 'onLostPointerCapture']) {
     const picked = []
-    const bar = mount(EffortBar, { reasoning: thinking, current: 'low', onPick: effort => picked.push(effort) })
+    const bar = mountEffortBar({ reasoning: thinking, current: 'low', onPick: effort => picked.push(effort) })
     const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
     const track = { getBoundingClientRect: () => ({ left: 100, width: 240 }), focus() {}, setPointerCapture() {}, releasePointerCapture() {} }
     slider().props.ref.current = track
@@ -298,7 +427,7 @@ test('rapid effort picks collapse onto the latest level and save in order', asyn
     maxActive = Math.max(maxActive, active)
     return new Promise((resolve) => { saves.push((ok) => { active -= 1; resolve(ok) }) })
   }
-  const bar = mount(EffortBar, { reasoning, current: 'low', onPick })
+  const bar = mountEffortBar({ reasoning, current: 'low', onPick })
   const slider = () => nodes(bar.tree, node => node.props.role === 'slider')[0]
   const shown = () => slider().props['aria-valuetext']
 
@@ -507,7 +636,7 @@ test('compact chat pickers open the strength card, then switch models without cl
     assert.equal(picker.rows(), undefined, 'the initial card keeps the model list out of the strength controls')
     assert.equal(picker.bar().props.card, true)
     assert.equal(picker.bar().props.modelName, 'Flash')
-    strength = mount(EffortBar, picker.bar().props)
+    strength = mountEffortBar(picker.bar().props)
     const header = nodes(strength.tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a model')[0]
     assert.ok(header, 'the centered strength and model region is a direct model-picker entry')
     header.props.onClick()
@@ -599,6 +728,145 @@ test('the compact model list shows configured choices across providers immediate
   const missingKeyCurrent = rows(render({ current: 'blocked/hidden' }))
   assert.equal(missingKeyCurrent.length, 3, 'a current model with a missing key remains visible for repair')
   assert.equal(missingKeyCurrent.at(-1).props['aria-checked'], true)
+})
+
+const cloudModel = (provider, id, name, extra = {}) => ({ ref: `${provider}/${id}`, provider, id, name, providerName: 'MoMo cloud', source: 'momo-cloud', ...extra })
+
+test('the compact cloud model trigger uses the model family rather than the gateway protocol', async t => {
+  const cases = [
+    [cloudModel('momo-cloud-anthropic', 'gpt-6.2-sol', 'Claude-compatible GPT 6.2 Sol'), 'openai'],
+    [cloudModel('momo-cloud', 'claude-opus-5', 'Claude Opus 5'), 'anthropic'],
+    [cloudModel('momo-cloud-responses', 'private-alias-v4', 'DeepSeek V4'), 'deepseek'],
+    [cloudModel('momo-cloud-anthropic', 'new-model-v4', 'New Model'), null],
+  ]
+  for (const [model, family] of cases) await t.test(model.ref, () => {
+    const picker = compactPicker({ bot: { id: 'agent', model: model.ref }, roster: { models: [model] } })
+    try {
+      const trigger = picker.trigger()
+      assert.equal(trigger.props['aria-label'], `Model: ${model.name} · MoMo Cloud`)
+      const [mark] = nodes(trigger, node => node.props.className === 'bt-model-mark')
+      const [icon] = mark.children
+      if (family) {
+        assert.equal(icon.type, ProviderLogo)
+        const rendered = ProviderLogo(icon.props)
+        const expected = ProviderLogo({ logoId: family, size: 16 })
+        assert.equal(rendered.props.viewBox, expected.props.viewBox)
+        assert.equal(rendered.children[0].props.fill, expected.children[0].props.fill)
+      } else {
+        assert.equal(icon.props.className, 'bt-model-monogram')
+        assert.equal(icon.children.join(''), 'M')
+      }
+    } finally { picker.popup.unmount() }
+  })
+})
+
+test('the compact picker merges protocol routes, labels both sources and applies only the cloud shortlist', () => {
+  const claude = cloudModel('momo-cloud-anthropic', 'claude-opus', 'Claude Opus')
+  const claudeChat = cloudModel('momo-cloud-openai', claude.id, claude.name)
+  const gpt = cloudModel('momo-cloud-openai', 'gpt-5.2', 'GPT 5.2')
+  const hidden = cloudModel('momo-cloud-openai', 'gpt-hidden', 'Hidden GPT', { pickerHidden: true })
+  const custom = { ref: 'personal/gpt-5.2', provider: 'personal', id: gpt.id, name: gpt.name, providerName: 'Personal', source: 'custom-api' }
+  const picked = []
+  const render = (extra = {}) => {
+    const result = FlatModelRows({ models: [claude, claudeChat, gpt, hidden, custom], current: claudeChat.ref, onPick: ref => picked.push(ref), ...extra })
+    return Array.from(Array.isArray(result) ? result : [result]).flatMap(entry => nodes(entry, node => node.props.role === 'menuitemradio'))
+  }
+  const rows = render()
+  assert.deepEqual(rows.map(row => row.props['aria-description']), [claudeChat.ref, gpt.ref, custom.ref])
+  assert.equal(rows[0].props['aria-checked'], true)
+  const labels = rows.map(row => nodes(row, node => node.props.className === 'bt-model-flat-provider')[0].children.join(''))
+  assert.deepEqual(labels, ['MoMo Cloud', 'MoMo Cloud', 'Custom API · Personal'])
+  render({ query: 'momo cloud gpt' }).forEach(row => row.props.onClick())
+  render({ query: 'custom api gpt' }).forEach(row => row.props.onClick())
+  assert.deepEqual(picked, [gpt.ref, custom.ref])
+  const inherited = render({ current: undefined, defaultModel: claudeChat.ref })
+  assert.equal(inherited[0].props['aria-description'], claudeChat.ref)
+  assert.equal(nodes(inherited[0], node => node.children?.includes('Default')).length, 1)
+})
+
+test('the shared cloud picker keeps the current protocol and offers a confirmed strength route', async () => {
+  effortCache.clear()
+  const id = 'future-generic-model-v11'
+  const chat = cloudModel('momo-cloud', id, 'Future Model')
+  const responses = cloudModel('momo-cloud-responses', id, 'Future Model', { reasoningKey: 'authorized-strengths' })
+  const messages = cloudModel('momo-cloud-anthropic', id, 'Future Model', { reasoningKey: 'other-authorized-strengths' })
+  const own = { ref: `custom/${id}`, provider: 'custom', providerName: 'Personal', source: 'custom-api', id, name: chat.name }
+  const roster = { models: [chat, responses, messages, own], defaultModel: chat.ref }
+  const updates = []
+  const picker = compactPicker({
+    bot: { id: 'writer', name: 'Writer', model: chat.ref }, roster,
+    actions: {
+      efforts: async ref => ref === responses.ref ? thinking : undefined,
+      updateBot: async (id, patch) => { updates.push([id, { ...patch }]); return true },
+    },
+  })
+  const rows = props => Array.from(FlatModelRows(props))
+  const refs = list => list.map(row => row.props['aria-description'])
+  const detail = row => nodes(row, node => node.props.className === 'bt-model-flat-provider')[0].children.join('')
+  const chooseModel = () => nodes(picker.popup.tree, node => node.props.className === 'bt-strength-model')[0].props.onClick()
+  try {
+    assert.deepEqual(refs(rows({ models: roster.models, defaultModel: roster.defaultModel })), [responses.ref, own.ref], 'a new choice defaults to a route with confirmed thinking levels')
+    picker.trigger().props.onClick()
+    await settle()
+    assert.equal(picker.bar(), undefined, 'opening an existing no-effort protocol does not change it')
+    assert.deepEqual(updates, [])
+    const shortcut = () => nodes(picker.popup.tree, node => node.props.className === 'bt-strength-alternative')[0]
+    assert.match(shortcut().children.join(''), /OpenAI Responses.*Adjustable thinking/)
+    chooseModel()
+    const visible = rows(picker.rows().props)
+    assert.deepEqual(refs(visible), [chat.ref, responses.ref, own.ref])
+    assert.match(detail(visible[0]), /OpenAI Chat/)
+    assert.match(detail(visible[1]), /OpenAI Responses.*Adjustable thinking/)
+    assert.equal(visible[0].props['aria-checked'], true)
+    assert.deepEqual(refs(rows({ ...picker.rows().props, query: 'Anthropic Messages' })), [messages.ref])
+    assert.deepEqual(updates, [])
+    nodes(picker.popup.tree, node => node.props.className === 'bt-model-back')[0].props.onClick()
+    await shortcut().props.onClick()
+    assert.deepEqual(updates, [['writer', { model: responses.ref }]])
+
+    picker.popup.rerender({ ...picker.props, bot: { ...picker.props.bot, model: responses.ref, effort: 'high' } })
+    await settle()
+    assert.equal(picker.bar()?.props.current, 'high')
+    picker.bar().props.onOpenModels()
+    const selected = rows(picker.rows().props)
+    assert.deepEqual(refs(selected), [responses.ref, own.ref], 'leave a working selection and its effort in place')
+    assert.equal(selected[0].props['aria-checked'], true)
+    assert.deepEqual(refs(rows({ ...picker.rows().props, query: 'OpenAI Chat' })), [chat.ref], 'the prior protocol remains an explicit choice in protocol search')
+    await selected[0].props.onClick()
+    assert.equal(picker.bar()?.props.current, 'high')
+    assert.equal(updates.length, 1)
+  } finally {
+    picker.popup.unmount()
+    effortCache.clear()
+  }
+})
+
+test('a hidden current cloud model stays served and opens the cloud selection settings', () => {
+  const hidden = cloudModel('momo-cloud-openai', 'gpt-5.2', 'GPT 5.2', { pickerHidden: true })
+  const calls = []
+  const picker = compactPicker({
+    roster: { models: [hidden] },
+    bot: { id: 'writer', name: 'Writer', model: hidden.ref },
+    withEfforts: false,
+    actions: { openMoMoAccount: target => calls.push(target), openModels: () => calls.push('providers') },
+  })
+  try {
+    assert.equal(picker.trigger().props['data-missing'], undefined)
+    assert.match(picker.trigger().props['aria-label'], /GPT 5\.2.*MoMo Cloud/)
+    picker.trigger().props.onClick()
+    const footer = label => nodes(picker.popup.tree, node => node.type === 'button' && nodes(node, child => child.children?.includes(label)).length > 0)[0]
+    assert.ok(footer('Models and providers…'))
+    footer('Choose cloud models').props.onClick()
+    assert.deepEqual(calls, ['momo-cloud-models'])
+  } finally { picker.popup.unmount() }
+  const roster = { ...emptyChief, models: [hidden], momoAccountConnection: { state: 'connected', catalog: 'ready' } }
+  const dock = mount(ModelChoiceDock, { sessionId: 'chief', useRoster: select => select(roster), actions: { openMoMoAccount: target => calls.push(target) } })
+  assert.match(dockText(dock), /No cloud models are selected/)
+  assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
+  assert.equal(dockButtons(dock, 'Refresh cloud models').length, 0)
+  dockButtons(dock, 'Choose cloud models')[0].props.onClick()
+  assert.deepEqual(calls, ['momo-cloud-models', 'momo-cloud-models'])
+  dock.unmount()
 })
 
 test('queued, background and menu scrolls preserve search; new ancestor and page scrolls close it', (t) => {
@@ -724,6 +992,167 @@ test('reopening the model picker clears stale effortCache entries (empty and non
   popup.unmount()
 })
 
+test('an open cloud picker follows reasoning changes for its route without saving a selection', async () => {
+  effortCache.clear()
+  const model = { ref: 'momo-cloud-responses/test-chat', name: 'Test Chat', source: 'momo-cloud', reasoningWritable: false }
+  const levels = { efforts: [{ id: 'medium', name: 'Medium' }, { id: 'xhigh', name: 'Extra high' }], defaultEffort: 'medium' }
+  let reasoning = { efforts: [] }
+  const reads = []
+  const writes = []
+  const picker = compactPicker({
+    bot: { id: 'agent-session', model: model.ref }, roster: { models: [model] },
+    actions: {
+      efforts: async ref => { reads.push(ref); return reasoning },
+      refreshModels() {},
+      updateBot: async (id, patch) => { writes.push(['bot', id, patch]) },
+    },
+    onPick: ref => { writes.push(['agent-model', ref]) },
+    onPickEffort: async effort => { writes.push(['agent-effort', effort]); return true },
+  })
+  const update = entry => picker.popup.rerender({ ...picker.props, roster: { models: [entry] } })
+  try {
+    picker.trigger().props.onClick()
+    await settle()
+    assert.equal(picker.bar(), undefined)
+    const openedReads = reads.length
+    reasoning = levels
+    update({ ...model, reasoning })
+    await settle()
+    assert.ok(picker.bar(), 'the newly announced levels reveal the slider while it is open')
+    assert.deepEqual(Array.from(picker.bar().props.reasoning.efforts, effort => effort.id), ['medium', 'xhigh'])
+    assert.deepEqual(reads.slice(openedReads), [model.ref], 'only the current protocol route is refreshed')
+    update({ ...model, reasoning: structuredClone(levels) })
+    await settle()
+    assert.equal(reads.length, openedReads + 1, 'an equivalent catalog entry does not requery')
+    assert.deepEqual(writes, [])
+    await picker.bar().props.onPick('xhigh')
+    assert.deepEqual(writes, [['agent-effort', 'xhigh']])
+
+    reasoning = { efforts: [] }
+    update(model)
+    await settle()
+    assert.equal(picker.bar(), undefined, 'revoked levels no longer render a slider')
+    assert.deepEqual(nodes(picker.popup.tree, node => node.props.className === 'bt-strength-value').map(node => node.children.join('')), ['Default'])
+    assert.deepEqual(reads.slice(openedReads), [model.ref, model.ref])
+    assert.deepEqual(writes, [['agent-effort', 'xhigh']], 'a capability refresh never writes back a default')
+  } finally {
+    picker.popup.unmount()
+    effortCache.clear()
+  }
+})
+
+test('the Agent picker uses live cloud capabilities over stale session controls without resetting its saved top slot', async () => {
+  effortCache.clear()
+  const model = { ref: 'momo-cloud-responses/agent-only', name: 'Agent Only', source: 'momo-cloud', reasoningWritable: false }
+  const max = { efforts: [{ id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] }
+  const ultra = { efforts: [max.efforts[0], { id: 'max', name: 'Ultra' }] }
+  const writes = []
+  let reasoning = max
+  const props = {
+    sessionId: 'agent-session',
+    controls: { model: { ref: model.ref, effort: 'max', reasoning: max } },
+    roster: { models: [{ ...model, reasoningKey: 'with-max' }] },
+    actions: {
+      efforts: async ref => { assert.equal(ref, model.ref); return reasoning },
+      selectSessionModel: async (...args) => { writes.push(args) },
+    },
+  }
+  const agent = mount(ClassicModelControl, props)
+  const pickerProps = () => nodes(agent.tree, node => node.type === ModelMenu)[0].props
+  const picker = compactPicker(pickerProps())
+  const update = entry => {
+    agent.rerender({ ...props, roster: { models: [entry] } })
+    picker.popup.rerender(pickerProps())
+  }
+  try {
+    picker.trigger().props.onClick()
+    await settle()
+    assert.equal(picker.bar().props.reasoning.efforts.at(-1).name, 'Max')
+    assert.equal(picker.bar().props.current, 'max')
+
+    reasoning = ultra
+    update({ ...model, reasoningKey: 'with-ultra' })
+    await settle()
+    assert.equal(picker.bar().props.reasoning.efforts.at(-1).name, 'Ultra')
+    assert.equal(picker.bar().props.current, 'max', 'Max and its Ultra wire mapping use the same saved slot')
+    assert.deepEqual(writes, [])
+
+    reasoning = { efforts: [] }
+    update(model)
+    assert.equal(picker.bar(), undefined, 'stale Agent session controls must not revive revoked cloud levels')
+    await settle()
+    assert.equal(picker.layer().props['data-view'], 'strength', 'the Agent popup stays open')
+    assert.equal(picker.bar(), undefined)
+    assert.deepEqual(nodes(picker.popup.tree, node => node.props.className === 'bt-strength-value').map(node => node.children.join('')), ['Default'])
+    assert.deepEqual(writes, [])
+
+    reasoning = ultra
+    update({ ...model, reasoningKey: 'with-ultra' })
+    await settle()
+    await picker.bar().props.onPick('high')
+    assert.deepEqual(writes, [['agent-session', model.ref, 'high']])
+  } finally {
+    picker.popup.unmount()
+    agent.unmount()
+    effortCache.clear()
+  }
+})
+
+test('a cloud model strength lookup distinguishes loading, failure and no declared levels', async () => {
+  const model = cloudModel('momo-cloud-responses', 'future-model', 'Future Model')
+  const reads = []
+  const picker = compactPicker({
+    bot: { id: 'writer', model: model.ref }, roster: { models: [model] },
+    actions: { efforts: () => new Promise((resolve, reject) => reads.push({ resolve, reject })) },
+  })
+  const note = () => nodes(picker.popup.tree, node => node.props.className === 'bt-strength-note')[0]?.children.join('')
+  try {
+    picker.trigger().props.onClick()
+    assert.match(note(), /Reading thinking levels/)
+    reads.at(-1).reject(new Error('disconnected'))
+    await settle()
+    assert.match(note(), /Could not read thinking levels/)
+    assert.equal(picker.bar(), undefined)
+    picker.trigger().props.onClick()
+    picker.trigger().props.onClick()
+    assert.match(note(), /Reading thinking levels/)
+    reads.at(-1).resolve({ efforts: [] })
+    await settle()
+    assert.match(note(), /No adjustable thinking levels/)
+    assert.equal(picker.bar(), undefined)
+  } finally {
+    picker.popup.unmount()
+  }
+})
+
+test('a late cloud effort response cannot restore revoked levels in the picker or cache', async () => {
+  effortCache.clear()
+  const model = { ref: 'momo-cloud-anthropic/test-chat', name: 'Test Chat', source: 'momo-cloud', reasoningWritable: false }
+  const original = { ...model, reasoning: thinking }
+  const reads = []
+  const picker = compactPicker({
+    bot: { id: 'writer', model: model.ref }, roster: { models: [original] },
+    actions: { efforts: ref => new Promise(resolve => reads.push({ ref, resolve })) },
+  })
+  try {
+    picker.trigger().props.onClick()
+    assert.ok(picker.bar())
+    assert.deepEqual(reads.map(read => read.ref), [model.ref])
+    picker.popup.rerender({ ...picker.props, roster: { models: [model] } })
+    assert.deepEqual(reads.map(read => read.ref), [model.ref, model.ref])
+    reads[1].resolve({ efforts: [] })
+    await settle()
+    assert.equal(picker.bar(), undefined)
+    reads[0].resolve(thinking)
+    await settle()
+    assert.equal(picker.bar(), undefined)
+    assert.equal(effortCache.get(model.ref)?.efforts?.length ?? 0, 0, 'a stale reply must not populate the cache')
+  } finally {
+    picker.popup.unmount()
+    effortCache.clear()
+  }
+})
+
 test('opening a model with empty catalog reasoning refreshes its newly configured thinking levels', async () => {
   effortCache.clear()
   const model = { ref: 'custom-gpt/gpt-6.1-sol', provider: 'custom-gpt', name: 'GPT-6.1 Sol', reasoning: { efforts: [] } }
@@ -815,6 +1244,83 @@ test('saving thinking setup refreshes the current model and immediately replaces
     assert.deepEqual(Array.from(nodes(popup.tree, node => node.type === EffortBar)[0].props.reasoning.efforts, effort => effort.id), ['low', 'high'])
   } finally {
     popup.unmount()
+    effortCache.clear()
+  }
+})
+
+test('Fable cloud efforts reach the slider and save on the selected route, while unknown models show Default', async t => {
+  effortCache.clear()
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.plugin(LlmRuntime)
+  ctx.provide('settings', { configure: () => () => {} })
+  ctx.provide('credentials', { resolve: async () => undefined })
+  const id = 'claude-fable-5-2'
+  const catalog = accountModels([
+    { id, name: 'Claude Fable 5', api: 'openai-completions' },
+    { id, name: 'Claude Fable 5', api: 'anthropic-messages', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
+    { id: 'unknown-cloud-model', api: 'anthropic-messages' },
+  ], reasoningLevelsOf())
+  const providers = {}
+  for (const { api, ...model } of catalog) {
+    const provider = providers[MOMO_PROVIDERS[api]] ??= { api, baseURL: 'http://127.0.0.1:1', models: [] }
+    provider.models.push(model)
+  }
+  ctx.plugin(dshPiAi, { providers })
+  await settle()
+  const ref = `momo-cloud-anthropic/${id}`
+  const unknownRef = 'momo-cloud-anthropic/unknown-cloud-model'
+  const bot = { id: 'writer', name: 'Writer', model: ref }
+  const rt = { ctx, state: { bots: { writer: bot } }, isMoMoProvider: provider => Object.hasOwn(providers, provider) }
+  installModels(rt)
+  const updates = []
+  const picker = compactPicker({
+    bot, roster: { models: await rt.catalog(), defaultModel: `momo-cloud/${id}` },
+    actions: {
+      efforts: rt.reasoningOf, providerDetail: async () => {}, saveProvider: async () => {},
+      updateBot: async (botId, patch) => { updates.push([botId, { ...patch }]); return true },
+    },
+  })
+  let strength
+  try {
+    picker.trigger().props.onClick()
+    await settle()
+    assert.ok(picker.bar(), 'the authorized levels produce a strength slider')
+    assert.deepEqual(Array.from(picker.bar().props.reasoning.efforts, effort => effort.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+    picker.bar().props.onOpenModels()
+    const rows = () => FlatModelRows(picker.rows().props)
+    const fableRows = rows().filter(row => row.props['aria-description']?.endsWith(`/${id}`))
+    assert.equal(fableRows.length, 1)
+    assert.equal(fableRows[0].props['aria-description'], ref)
+    assert.equal(fableRows[0].props['aria-checked'], true)
+    await fableRows[0].props.onClick()
+    assert.deepEqual(updates, [], 'reselecting the current cloud model must not switch protocol')
+
+    strength = mountEffortBar(picker.bar().props)
+    const slider = () => nodes(strength.tree, node => node.props.role === 'slider')[0]
+    const track = { getBoundingClientRect: () => ({ left: 0, width: 222 }) }
+    slider().props.ref.current = track
+    const pointer = (clientX) => ({ pointerId: 1, button: 0, clientX, currentTarget: track, preventDefault() {} })
+    slider().props.onPointerDown(pointer(11))
+    slider().props.onPointerMove(pointer(131))
+    assert.equal(slider().props['aria-valuetext'], 'High')
+    assert.deepEqual(updates, [], 'dragging only previews the level')
+    slider().props.onPointerUp(pointer(211))
+    await settle()
+    assert.equal(slider().props['aria-valuetext'], 'Max')
+    assert.deepEqual(updates, [['writer', { effort: 'max' }]])
+
+    picker.bar().props.onOpenModels()
+    await rows().find(row => row.props['aria-description'] === unknownRef).props.onClick()
+    assert.deepEqual(updates.at(-1), ['writer', { model: unknownRef }])
+    picker.popup.rerender({ ...picker.props, bot: { ...bot, model: unknownRef } })
+    await settle()
+    assert.equal(picker.bar(), undefined, 'unknown cloud capabilities are not guessed')
+    assert.equal(nodes(picker.popup.tree, node => node.type === ModelReasoningSetup).length, 0, 'the account-managed provider cannot be edited here')
+    assert.deepEqual(nodes(picker.popup.tree, node => node.props.className === 'bt-strength-value').map(node => node.children.join('')), ['Default'])
+  } finally {
+    strength?.unmount()
+    picker.popup.unmount()
     effortCache.clear()
   }
 })

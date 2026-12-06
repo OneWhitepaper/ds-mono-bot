@@ -3,18 +3,20 @@
 // it; a key only ever travels from these inputs to the host, and a stored key comes back
 // only as the store's masked preview.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { BotAvatar } from './mark.js'
+import { BotAvatar, BotMark } from './mark.js'
 import { CheckIcon, ChevronRightIcon, EyeIcon, HideIcon, PlusIcon, SearchIcon, TrashIcon } from './icons.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_SHAPE, SPRING_TAP } from './motion.js'
 import { reducedMotion } from './effects.js'
 import { isLocalRoute } from './agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
+import { groupCloudModels } from './cloud-model-presentation.js'
 import { SelectMenu } from './select-menu.js'
 import { hostText, t } from './i18n.js'
 import { ChatGPTSettings } from './chatgpt-settings.js'
 import { MODEL_EDITOR_CSS, ModelsEditor, modelRows } from './model-editor.js'
 import { RETRY_EDITOR_CSS, RetryEditor } from './retry-editor.js'
+import { lruGet, lruSet } from './lru.js'
 
 const PROTOCOL_NAMES = {
   'openai-completions': 'OpenAI Chat Completions',
@@ -152,9 +154,14 @@ export function KeyEditor({ provider, apply, actions, compact = false }) {
     h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: !ready, onClick: save }, saved ? h(CheckIcon) : t('Save')))
 }
 
-function Logo({ id, name, model, size = 32 }) {
-  const logoId = matchProviderId({ provider: id, providerName: name, model: model?.ref, name: model?.name })
-  const mark = logoId ? h(ProviderLogo, { provider: id, providerName: name, model: model?.ref, name: model?.name, size: Math.round(size * 0.62) }) : null
+const CLOUD_MARK = { avatar: { shape: 'momo-cat' } }
+const isCloudProvider = provider => provider.auth === 'momo-account'
+
+function Logo({ id, name, cloud = false, size = 32 }) {
+  const logoId = cloud ? 'momo-cloud' : matchProviderId({ provider: id, providerName: name })
+  const markSize = Math.round(size * 0.62)
+  const mark = cloud ? h(BotMark, { bot: CLOUD_MARK, size: markSize + 4 })
+    : logoId ? h(ProviderLogo, { logoId, size: markSize }) : null
   const monogram = (String(name || id).match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase()
   return h('span', { className: 'bt-pv-logo', 'data-size': size, 'data-provider': logoId ?? undefined, 'aria-hidden': true }, mark ?? monogram)
 }
@@ -168,36 +175,59 @@ function keyState(key) {
 // ---------------------------------------------------------------------------------------
 // The list.
 
+function providerRows(providers) {
+  const cloud = providers.filter(isCloudProvider)
+  if (cloud.length === 0) return providers
+  const connection = {
+    id: 'momo-cloud', name: t('MoMo Cloud'), auth: 'momo-account',
+    models: cloud.flatMap(route => route.models), error: cloud.find(route => route.error)?.error,
+  }
+  return providers.flatMap(provider => provider === cloud[0] ? [connection] : isCloudProvider(provider) ? [] : [provider])
+}
+
 export function ProvidersPage({ actions, roster, Section }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
   useEffect(() => {
     let live = true
-    void translated(actions.providers()).then((next) => { if (live) setView(next) }, (failure) => { if (live) setError(failure.message) })
+    void translated(actions.providers()).then((next) => {
+      if (live) { setView(next); setError('') }
+    }, (failure) => { if (live) setError(failure.message) })
     return () => { live = false }
-  }, [])
+  }, [roster?.modelsKey])
   if (error) return h('p', { className: 'bt-set-hint', 'data-error': '' }, error)
   if (view === null) return h(Skeleton, { rows: 3 })
   if (!view.available) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot set up model providers.'))
-  const open = id => actions.openSettings('models', `provider:${id}`)
+  const providers = providerRows(view.providers)
+  const explainCloud = typeof actions.openMoMoAccount === 'function' || providers.some(isCloudProvider)
   const addBtn = view.addable.length > 0 || view.protocols?.length > 0
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'provider-add', onClick: () => actions.openSettings('models', 'add') }, h(PlusIcon), t('Add a provider'))
     : null
-  return h(Section, { title: t('Model providers · {count}', { count: view.providers.length }), action: addBtn, tour: 'provider-list', className: 'bt-pv-list' },
-    view.providers.map(provider => h(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) })))
+  return h(Section, { title: t('Model providers · {count}', { count: providers.length }), action: addBtn, tour: 'provider-list', className: 'bt-pv-list' },
+    providers.map(provider => {
+      const cloud = isCloudProvider(provider)
+      return h(ProviderRow, {
+        key: cloud ? 'source:momo-cloud' : provider.id, provider, roster,
+        onOpen: () => cloud ? actions.openSettings('momo-account', 'momo-cloud-models') : actions.openSettings('models', `provider:${provider.id}`),
+      })
+    }),
+    explainCloud ? h('p', { className: 'bt-set-hint bt-pv-list-note' }, t('MoMo Cloud syncs models from your MoMo account. Add a provider to connect your own API.')) : null)
 }
 
 export function ProviderRow({ provider, roster, onOpen }) {
-  const isChatGPT = provider.auth === 'chatgpt'
-  const state = isChatGPT ? null : keyState(provider.key)
-  const count = provider.models.length
+  const cloud = isCloudProvider(provider)
+  const state = provider.auth === 'chatgpt' || cloud ? null : keyState(provider.key)
+  const families = cloud ? groupCloudModels(provider.models) : []
+  const count = cloud ? families.reduce((sum, family) => sum + family.models.length, 0) : provider.models.length
   // A provider waiting for its key serves nothing yet; its state says so.
-  const hint = provider.error ?? (count > 0 ? t('{count} models', { count }) : state?.[0] === 'missing' ? '' : t('No models'))
+  const hint = count > 0 ? t('{count} models', { count }) : state?.[0] === 'missing' || provider.error ? '' : t('No models')
+  const summary = families.length > 0 ? [hint, ...families.map(family => t(family.label))].join(' · ') : hint
   return h('button', { type: 'button', className: 'bt-set-row bt-pv-row', onClick: onOpen },
-    h(Logo, { id: provider.id, name: provider.name, model: provider.models?.[0] }),
+    h(Logo, { id: provider.id, name: provider.name, cloud }),
     h('span', { className: 'bt-set-copy' },
       h('span', { className: 'bt-pv-row-title' }, provider.name, provider.custom && provider.name !== provider.id ? h('code', { className: 'bt-pv-row-id' }, provider.id) : null),
-      hint ? h('span', { className: 'bt-set-hint', 'data-error': provider.error ? '' : undefined }, hint) : null),
+      summary && (cloud || !provider.error) ? h('span', { className: 'bt-set-hint' }, summary) : null,
+      provider.error ? h('span', { className: 'bt-set-hint', 'data-error': '' }, provider.error) : null),
     h('span', { className: 'bt-set-control' },
       h(UsedBy, { bots: usersOf(provider, roster) }),
       state ? h('span', { className: 'bt-pv-state', 'data-state': state[0], title: state[1] }, h('span', { className: 'bt-pv-state-text' }, state[1])) : null,
@@ -253,6 +283,7 @@ function AddChooser({ actions }) {
 // A draft holds while the provider reads as it did when the draft began: an edit to
 // another provider moves the shared revision but not this one.
 const drafts = new Map()
+const MAX_PROVIDER_DRAFTS = 64
 
 function initialDraft(detail, kind) {
   return {
@@ -326,7 +357,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
 
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
-    const remembered = drafts.get(memoryKey)
+    const remembered = lruGet(drafts, memoryKey)
     setDetail(next)
     setBase(start)
     if (keepDraft && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: '' })
@@ -350,7 +381,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models)
       if (detail) {
         const { key: _key, ...kept } = next
-        drafts.set(memoryKey, { base: JSON.stringify(base), draft: kept })
+        lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS)
       }
       return next
     })
@@ -464,6 +495,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   }) : null
   return h('div', { ref: page, className: 'bt-pv-page', 'data-tour': 'provider-page' },
     h(Hero, { detail, draft, kind, roster }),
+    detail.auth === 'momo-account' ? h('section', { className: 'bt-set-section' }, h('div', { className: 'bt-set-card' }, h('div', { className: 'bt-set-row' }, h('div', { className: 'bt-set-copy' }, h('span', null, t('MoMo cloud')), h('span', { className: 'bt-set-hint' }, t('Cloud models use your New API wallet.'))), h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('momo-account') }, t('Manage MoMo account'))))) : null,
     (detail.id === 'openai' || isChatGPT) && actions.chatgpt && kind !== 'custom'
       ? h('section', { className: 'bt-set-section' }, h(ChatGPTSettings, { actions, apply, provider: isChatGPT ? { ...detail, models: detail.models?.served ?? [] } : undefined })) : null,
     showConnection ? h('section', { className: 'bt-set-section' },
@@ -523,16 +555,17 @@ function Hero({ detail, draft, kind, roster }) {
   const name = kind === 'custom' ? (draft.displayName.trim() || draft.id.trim() || t('Custom API')) : detail.name
   const served = detail.models?.served ?? []
   const count = kind === 'custom' ? (draft.models ?? []).length : modelRows(detail, draft).rows.length
-  const state = detail.auth === 'chatgpt' || kind !== 'provider' ? null : keyState(detail.key)
+  const cloud = isCloudProvider(detail)
+  const state = detail.auth === 'chatgpt' || cloud || kind !== 'provider' ? null : keyState(detail.key)
   const bots = kind === 'provider' ? usersOf({ models: served }, roster) : []
   return h('div', { className: 'bt-pv-hero' },
     kind === 'custom'
       ? h('span', { className: 'bt-pv-logo bt-pv-logo-plus', 'data-size': 44, 'aria-hidden': true }, h(PlusIcon))
-      : h(Logo, { id: detail.id, name: detail.name, model: served[0], size: 44 }),
+      : h(Logo, { id: detail.id, name: detail.name, cloud, size: 44 }),
     h('div', { className: 'bt-pv-hero-copy' },
       h('div', { className: 'bt-pv-hero-name' }, name),
       h('div', { className: 'bt-pv-hero-meta' },
-        kind === 'custom' ? null : h('code', null, detail.id),
+        kind === 'custom' ? null : cloud ? h('span', null, PROTOCOL_NAMES[detail.api?.value] ?? t('MoMo Cloud')) : h('code', null, detail.id),
         h('span', null, t('{count} models', { count })),
         state ? h('span', { className: 'bt-pv-state', 'data-state': state[0] }, state[1]) : null,
         detail.error ? h('span', { 'data-error': '' }, detail.error) : null)),
@@ -637,6 +670,7 @@ export const PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-logo[data-size="44"]{width:44px;height:44px;border-radius:12px;font-size:17px}
 .bt-pv-logo-plus{background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent)}
 .bt-pv-list .bt-set-card{padding:0}
+.bt-pv-list-note{margin:0;padding:10px 16px;border-top:1px solid var(--bt-line)}
 .bt-pv-row{width:100%;gap:12px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease}
 .bt-pv-row+.bt-pv-row{border-top:1px solid var(--bt-line)}
 .bt-pv-row:hover{background:var(--bt-hover)}

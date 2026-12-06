@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CloseIcon, DiffIcon } from '../../../ds-bot/src/client/icons.js'
+import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
 import {
   followAgentChangeRequests, forgeDetailsVersion, forgeLineLocation, forgeLineRange, FORGE_DRAFT_LIMIT,
   numberForgeHunk, safeForgeLink,
@@ -158,7 +159,7 @@ function Diff({ result, onAddToDraft, onWrite, writePending }) {
     result.localAhead > 0 ? h('p', { className: 'dsb-forge-note' }, t('Local commits ahead: {count}', { count: result.localAhead })) : null,
     result.omitted > 0 ? h('p', { className: 'dsb-forge-note' }, t('Untracked files omitted: {count}', { count: result.omitted })) : null,
     selected ? h('label', { className: 'dsb-forge-field' }, t('Changed files'),
-      h('select', { className: 'bt-select', value: selected.path, onChange: event => setPath(event.target.value) },
+      h(NativeSelect, { className: 'bt-select', value: selected.path, onChange: event => setPath(event.target.value) },
         files.map(file => h('option', { key: file.path, value: file.path }, `${file.path} (+${file.additions} −${file.deletions})`))))
       : h(Message, null, t('No changed files')),
     selected?.previousPath ? h('p', { className: 'dsb-forge-note' }, t('Renamed from {path}', { path: selected.previousPath })) : null,
@@ -249,7 +250,7 @@ function WorktreeRequestForm({ sessionId, worktree, onCancel, onRequest, busy })
   h('label', { className: 'dsb-forge-field' }, t('Search branches'),
     h('input', { className: 'bt-input', type: 'search', maxLength: 256, value: search, disabled: busy, onChange: event => setSearch(event.target.value) })),
   h('label', { className: 'dsb-forge-field' }, t('Base branch'),
-    h('select', { className: 'bt-select', value: from, disabled: busy, onChange: event => setFrom(event.target.value) },
+    h(NativeSelect, { className: 'bt-select', value: from, disabled: busy, onChange: event => setFrom(event.target.value) },
       h('option', { value: '' }, t('Current checkout (HEAD)')),
       [...refs].map(([ref, label]) => h('option', { key: ref, value: ref }, label)))),
   result?.error ? h(Message, { error: true }, hostText(result.error.message))
@@ -382,7 +383,7 @@ export function AgentLocalCheckout({ state, sessionId, revision, readOnly, onAdd
     h(WorktreeActions, { state, sessionId, readOnly }),
     checkout?.state === 'ready' ? h('div', { className: 'dsb-forge-detail' },
       h('label', { className: 'dsb-forge-field' }, t('Read branch or worktree'),
-        h('select', { className: 'bt-select', value: head, disabled: writing, onChange: event => {
+        h(NativeSelect, { className: 'bt-select', value: head, disabled: writing, onChange: event => {
           const chosen = event.target.value
           setHead(chosen); setBase(''); resetRange(); setWriteProblem(null)
           if (chosen && !branches.find(branch => branch.ref === chosen)?.worktree) setScope('branch')
@@ -391,25 +392,25 @@ export function AgentLocalCheckout({ state, sessionId, revision, readOnly, onAdd
       headOptions?.error ? h(Message, { error: true }, hostText(headOptions.error.message)) : null,
       head ? h(Message, null, selectedHead?.worktree ? t('Reading another worktree. Staging remains available in its own session.') : t('Reading branch commits without switching the current checkout.')) : null,
       h('label', { className: 'dsb-forge-field' }, t('Local comparison'),
-        h('select', { className: 'bt-select', value: scope ?? '', disabled: writing, onChange: event => { setScope(event.target.value || null); resetRange(); setWriteProblem(null) } },
+        h(NativeSelect, { className: 'bt-select', value: scope ?? '', disabled: writing, onChange: event => { setScope(event.target.value || null); resetRange(); setWriteProblem(null) } },
           h('option', { value: '' }, t('Choose a local comparison.')),
           SCOPES.map(([value, label]) => h('option', { key: value, value, disabled: Boolean(head && !selectedHead?.worktree && value !== 'branch') }, t(label))))),
       scope === 'branch' ? h('div', { className: 'dsb-forge-detail' },
         h('label', { className: 'dsb-forge-field' }, t('Comparison base'),
-          h('select', { className: 'bt-select', value: base, disabled: writing, onChange: event => { setBase(event.target.value); resetRange() } },
+          h(NativeSelect, { className: 'bt-select', value: base, disabled: writing, onChange: event => { setBase(event.target.value); resetRange() } },
             h('option', { value: '' }, bases?.value?.automatic?.name ?? t('Automatic fork point')),
             baseBranches.map(branch => h('option', { key: branch.ref, value: branch.ref }, branch.name)))),
         bases?.error ? h(Message, { error: true }, hostText(bases.error.message)) : null,
         commitOptions?.error ? h(Message, { error: true }, hostText(commitOptions.error.message)) : null,
         commits.length ? h('div', { className: 'dsb-forge-detail' },
           h('label', { className: 'dsb-forge-field' }, t('First commit'),
-            h('select', { className: 'bt-select', value: commitFrom, disabled: writing, onChange: event => {
+            h(NativeSelect, { className: 'bt-select', value: commitFrom, disabled: writing, onChange: event => {
               const chosen = event.target.value
               setCommitFrom(chosen); setCommitTo(chosen)
             } }, h('option', { value: '' }, t('All commits and working changes')),
             commits.map(commit => h('option', { key: commit.sha, value: commit.sha }, `${commit.sha.slice(0, 8)} · ${commit.title}`)))),
           commitFrom ? h('label', { className: 'dsb-forge-field' }, t('Last commit'),
-            h('select', { className: 'bt-select', value: commitTo, disabled: writing, onChange: event => setCommitTo(event.target.value) },
+            h(NativeSelect, { className: 'bt-select', value: commitTo, disabled: writing, onChange: event => setCommitTo(event.target.value) },
               commits.slice(Math.max(0, commits.findIndex(commit => commit.sha === commitFrom))).map(commit => h('option', { key: commit.sha, value: commit.sha }, `${commit.sha.slice(0, 8)} · ${commit.title}`)))) : null,
           commitOptions?.value?.truncated ? h(Message, null, t('Only the most recent commits are listed.')) : null) : null) : null,
       writeProblem ? h('div', { className: 'dsb-forge-detail' }, h(Message, { error: true }, hostText(writeProblem.message)),
@@ -490,7 +491,7 @@ function ChangeRequests({ state, sessionId, revision, actions, onAddToDraft, rea
       readiness.signIn?.command ? h('code', { className: 'dsb-forge-path' }, readiness.signIn.command) : null,
       readiness.message ? h(Message, null, hostText(readiness.message)) : null) : null,
     entries.length > 1 ? h('label', { className: 'dsb-forge-field' }, t('Choose a change request'),
-      h('select', { className: 'bt-select', value: entry?.url, onChange: event => setSelected(event.target.value) },
+      h(NativeSelect, { className: 'bt-select', value: entry?.url, onChange: event => setSelected(event.target.value) },
         entries.map(row => h('option', { key: row.url, value: row.url }, row.snapshot?.title ?? row.url)))) : null,
     entry ? h(ChangeRequestDetails, { key: `${entry.url}:${entry.snapshot?.headSha ?? ''}`, entry, sessionId, revision, actions, onAddToDraft })
       : h(Message, null, t(probePending ? 'Checking access to the code host…' : 'No change requests are linked to this session.')),

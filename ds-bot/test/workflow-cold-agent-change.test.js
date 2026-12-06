@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { resolveWorkflowContext } from '../src/host/workflows/context.js'
 import { createWorkflowService } from '../src/host/workflows/service.js'
 import { createWorkflowStore } from '../src/host/workflows/store.js'
@@ -26,7 +26,7 @@ async function fixture(t) {
   t.after(async () => { await ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) })
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(PublicSessionQuery)
-  const session = ctx.sessions.create(SessionId('cold-agent'), { meta: { cwd: home } })
+  const session = await createLiveSession(ctx, { id: SessionId('cold-agent'), meta: { cwd: home } })
   const appendTurn = (turn, writes) => {
     const fromSeq = session.seq + 2
     session.append([

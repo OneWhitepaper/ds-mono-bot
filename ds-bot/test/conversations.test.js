@@ -371,6 +371,33 @@ test('conversation creation validates directories and only branches from its own
   assert.deepEqual(rt.partsOfThread('chief', branch.sessionId).map(part => part.sessionId), [branch.sessionId])
 })
 
+test('new and branched Bot chats keep the cloud model after its saved effort is withdrawn', async t => {
+  const { rt, ctx } = await start(t)
+  const provider = 'momo-cloud-responses'
+  const model = 'cloud-model'
+  const bot = rt.botOf('chief')
+  Object.assign(bot, { model: `${provider}/${model}`, effort: 'max' })
+  rt.isMoMoProvider = id => id === provider
+  let efforts = ['high', 'max']
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: efforts.map(id => ({ id })) } })
+  const selections = []
+  ctx.sessionController.selectModel = async selection => {
+    if (selection.reasoningEffort !== undefined && !efforts.includes(selection.reasoningEffort)) throw new Error('Unsupported effort')
+    selections.push(selection)
+  }
+  const create = options => rt.createConversation({ botId: bot.id, ...options })
+  const source = await create({ title: 'Original' })
+  const supportedBranch = await create({ fromSessionId: source.sessionId })
+  assert.deepEqual(selections.slice(), [source, supportedBranch].map(({ sessionId }) => ({ sessionId, provider, model, reasoningEffort: 'max' })))
+
+  efforts = ['high']
+  rt.dropCatalog()
+  const chat = await create({ title: 'New chat after refresh' })
+  const branch = await create({ fromSessionId: source.sessionId })
+  assert.deepEqual(selections.slice(2), [chat, branch].map(({ sessionId }) => ({ sessionId, provider, model })))
+  assert.equal(bot.effort, 'max')
+})
+
 test('reloading a team keeps conversation identity, old parts and archived status intact', async t => {
   const { rt, home } = await start(t)
   const chat = await rt.createConversation({ botId: 'chief', title: 'Saved project' })

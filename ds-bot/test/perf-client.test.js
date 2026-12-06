@@ -1837,8 +1837,8 @@ test('speech.js openCapture stops MediaStream tracks and closes AudioContext whe
   }
 })
 
-test('notifications.js matches real preload.cjs onOpenSession (returns undefined), also supports optional unsubscribe, caches prefs, and deduplicates setBadge', async () => {
-  // 1) Real preload.cjs contract: onOpenSession returns undefined (single-slot ipcRenderer listener).
+test('notifications.js supports preload listeners with or without cleanup, caches prefs, and deduplicates setBadge', async () => {
+  // Older preload builds registered a listener without returning a cleanup function.
   let registeredHandler = null
   const opened = []
   const badges = []
@@ -1880,9 +1880,9 @@ test('notifications.js matches real preload.cjs onOpenSession (returns undefined
   assert.deepEqual(opened, ['b1'])
   assert.equal(storageReads, readsAtInit, 'NotificationWatcher must read cached prefs without reparsing localStorage')
   assert.deepEqual(badges, [1], 'setBadge must only be called when badge count changes')
-  assert.doesNotThrow(() => mod1.unmount(), 'unmount must handle preload.cjs undefined return safely')
+  assert.doesNotThrow(() => mod1.unmount(), 'unmount must handle a missing cleanup function')
 
-  // 2) Optional unsubscribe function return is invoked on unmount.
+  // Current preload builds return a cleanup function.
   let openUnsubscribed = 0
   const mod2 = await loadClientModule('notifications.js', {
     window: {

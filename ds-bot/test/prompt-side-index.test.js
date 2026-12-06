@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createToolResultMessage, LlmError, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -22,6 +21,7 @@ import { install as installSide } from '../src/host/side.js'
 import { install as installThinking } from '../src/host/thinking.js'
 import { install as installTimeContext } from '../src/host/time-context.js'
 import { fakeContext } from './fake-ctx.js'
+import { createTestSession } from './session-fixture.js'
 
 function createDeferred() {
   let resolve
@@ -806,7 +806,7 @@ test('P2-1: browser/mount.js skips already-checked surface nodes in O(1) AND sti
   await ctx.plugin(plugin)
 
   // Construct a real DSH Session with an already-clean browser_screenshot result + a later user message.
-  const session = Session.create('s-browser')
+  const session = await createTestSession('s-browser')
   const callEvent = session.append('tool/call', {
     turn: 1,
     step: 1,

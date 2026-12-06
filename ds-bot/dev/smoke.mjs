@@ -281,7 +281,7 @@ await step('group request returns once; mentions in the goal, result and receipt
 await step('a private completion rejects a fresh acknowledgement delegation without waking the worker',
   () => send(chief().id, '转告 Writer: route-contract: check backup'), async (_value, calls) => {
     const messages = await api('exchange', { a: chief().id, b: botNamed('Writer').id })
-    const marked = messages.filter(entry => entry.text?.includes('route-contract:'))
+    const marked = messages.filter(entry => entry.roomId === undefined && entry.text?.includes('route-contract:'))
     return expect(calls.some(call => call.out?.some(block => block.name === 'delegate_work' && block.input?.goal === 'route-contract: acknowledgement')), 'the model never attempted the bounce')
       ?? expect(marked.map(entry => entry.role).join(',') === 'request,reply', `unexpected private deliveries: ${marked.map(entry => entry.role)}`)
   })

@@ -16,8 +16,8 @@ const LISTABLE_PROTOCOLS = new Set([...PROTOCOLS, 'google-generative-ai'])
 // DeepSeek's Messages endpoint when neither the profile nor $DEEPSEEK_BASE_URL names one.
 const DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/anthropic'
 // What an empty capacity field is worth on each adapter family, shown beside the field.
-const PI_AI_DEFAULTS = { contextWindow: 1000000, maxTokens: 128000, input: ['text'] }
-const DEEPSEEK_DEFAULTS = { contextWindow: 1000000, maxTokens: 256000, input: ['text'] }
+export const PI_AI_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
+export const DEEPSEEK_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
 const MAX_MODELS = 500
 // pi-ai guesses compatibility from the endpoint hostname and treats any unrecognized
 // gateway as OpenAI's own server (sending the `developer` role, `store: false`, and
@@ -323,6 +323,7 @@ function cleanField(field, value, { family, declared, protocols, reasoningLevels
 
 export function install(rt) {
   const { ctx } = rt
+  const isMoMoProvider = provider => rt.isMoMoProvider?.(provider) === true
 
   const seams = () => {
     const settings = ctx.get?.('settings')
@@ -422,7 +423,6 @@ export function install(rt) {
   }
 
   async function missingKeys(providers) {
-    await repairRoutes()
     let refs
     try { refs = keyRefs() } catch { return new Set() }
     const missing = new Set()
@@ -461,7 +461,7 @@ export function install(rt) {
       const listable = entry.settingsNs === PI_AI && profile !== undefined
         && typeof profile.baseURL === 'string' && profile.baseURL !== ''
         && LISTABLE_PROTOCOLS.has(typeof profile.api === 'string' ? profile.api : 'openai-completions')
-      const refreshable = listable && profileOf(entry, map, 'user') !== undefined
+      const refreshable = listable && !isMoMoProvider(entry.provider) && profileOf(entry, map, 'user') !== undefined
       const declared = (Array.isArray(profile?.models) ? profile.models : []).map(model => {
         const id = typeof model === 'string' ? model : model?.id
         if (typeof id !== 'string' || id.trim() === '') return undefined
@@ -469,13 +469,13 @@ export function install(rt) {
       }).filter(Boolean)
       providers.push({
         id: entry.provider,
-        ...(entry.provider === CHATGPT_PROVIDER ? { auth: 'chatgpt' } : {}),
+        ...(entry.provider === CHATGPT_PROVIDER ? { auth: 'chatgpt' } : isMoMoProvider(entry.provider) ? { auth: 'momo-account' } : {}),
         name: entry.displayName,
         models,
         declaredModels: declared,
         refreshable,
-        key: ref === undefined ? null : { configured: info?.configured === true, writable: entry.provider !== CHATGPT_PROVIDER && info?.writable !== false },
-        removable: entry.provider !== CHATGPT_PROVIDER && entry.settingsNs === PI_AI && profileOf(entry, map, 'user') !== undefined && profileOf(entry, map, 'base') === undefined,
+        key: ref === undefined ? null : { configured: info?.configured === true, writable: entry.provider !== CHATGPT_PROVIDER && !isMoMoProvider(entry.provider) && info?.writable !== false },
+        removable: entry.provider !== CHATGPT_PROVIDER && !isMoMoProvider(entry.provider) && entry.settingsNs === PI_AI && profileOf(entry, map, 'user') !== undefined && profileOf(entry, map, 'base') === undefined,
         custom: entry.declared === true,
         editable: fieldsOf(entry).length > 0,
         ...(entry.error ? { error: entry.error } : {}),
@@ -487,6 +487,7 @@ export function install(rt) {
   }
 
   async function writableRef(provider) {
+    if (isMoMoProvider(provider)) throw invalid('Use MoMo account settings to manage this connection.')
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
     const ref = keyRefs().get(provider)
     if (ref === undefined) throw invalid(`${provider} takes no API key here`)
@@ -496,6 +497,7 @@ export function install(rt) {
 
   // A key is only ever written; nothing here reads one back.
   async function setProviderKey(provider, value) {
+    if (isMoMoProvider(provider)) throw invalid('Use MoMo account settings to manage this connection.')
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
     const key = checkKey(value)
     await usable().credentials.set(await writableRef(provider), key)
@@ -514,6 +516,7 @@ export function install(rt) {
     await repairing
     const { settings, credentials } = usable()
     const provider = String(body.provider ?? '').trim()
+    if (isMoMoProvider(provider)) throw invalid('Use MoMo account settings to manage this connection.')
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in to add this connection.')
     const custom = body.custom === true
     const known = custom ? await knownCatalogModels() : undefined
@@ -544,6 +547,8 @@ export function install(rt) {
     await settings.mutate(PI_AI, [{ op: 'set', path: entry?.settingsPath ?? ['providers', provider], value: profile }], map.get(PI_AI)?.revision)
     if (key !== undefined) await credentials.set(ref, key)
     rt.dropCatalog()
+    rt.contextRuntime?.clearWindowCache?.()
+    rt.contextRuntime?.clearLearnedCeiling?.(provider)
     return providersView()
   }
 
@@ -566,6 +571,7 @@ export function install(rt) {
   // The models an endpoint (or a provider DSH ships) says it serves. The key typed for
   // the question goes with it and is not stored.
   async function discoverModels(body) {
+    if (isMoMoProvider(String(body?.provider ?? '').trim())) throw invalid('Use MoMo account settings to refresh cloud models.')
     const { settings } = usable()
     const map = sections(settings)
     const protocols = protocolsOf(map.get(PI_AI))
@@ -625,6 +631,7 @@ export function install(rt) {
     if (family === 'deepseek') return ['baseURL', 'models', 'retryPolicy']
     if (family !== 'pi-ai') return []
     // ChatGPT's route and endpoint belong to its sign-in; only its models and retries are the user's.
+    if (isMoMoProvider(entry.provider)) return []
     if (entry.provider === CHATGPT_PROVIDER) return ['models', 'retryPolicy']
     return entry.declared === true
       ? ['displayName', 'baseURL', 'api', 'models', 'retryPolicy']
@@ -676,11 +683,12 @@ export function install(rt) {
     const fields = fieldsOf(entry)
     const catalog = (await rt.catalog({ fresh: true })).filter(model => model.provider === entry.provider)
     const isChatGPT = entry.provider === CHATGPT_PROVIDER
+    const isMoMo = isMoMoProvider(entry.provider)
     // The key: the reference the profile names, else the provider's own environment
     // variables. A route that authenticates only by an OAuth sign-in has no key field.
     const ref = refOf(profile)
     let key = null
-    if (!isChatGPT && ref !== undefined) {
+    if (!isChatGPT && !isMoMo && ref !== undefined) {
       const info = await credentials.describe(ref).catch(() => undefined)
       key = {
         ref,
@@ -689,7 +697,7 @@ export function install(rt) {
         ...(typeof info?.source === 'string' ? { source: info.source } : {}),
         ...(typeof info?.masked === 'string' && info.masked !== '' ? { masked: info.masked } : {}),
       }
-    } else if (!isChatGPT && family === 'pi-ai' && !(entry.nativeAuth?.env?.length === 0 && entry.nativeAuth?.oauth)) {
+    } else if (!isChatGPT && !isMoMo && family === 'pi-ai' && !(entry.nativeAuth?.env?.length === 0 && entry.nativeAuth?.oauth)) {
       // Adding keeps a key already stored under the derived reference; an existing route
       // that names no reference does not read it.
       const info = await credentials.describe(keyRefFor(entry.provider)).catch(() => undefined)
@@ -707,7 +715,7 @@ export function install(rt) {
     const declared = entry.declared === true
     const api = typeof profile?.api === 'string' ? profile.api : undefined
     // ChatGPT's route lists its models through its own sign-in, not an endpoint.
-    const listable = family === 'pi-ai' && !isChatGPT && (declared || typeof profile?.baseURL === 'string')
+    const listable = family === 'pi-ai' && !isChatGPT && !isMoMo && (declared || typeof profile?.baseURL === 'string')
       ? LISTABLE_PROTOCOLS.has(api ?? 'openai-completions')
       : false
     // A catalog route's installed models, read from the adapter's own registry without
@@ -720,9 +728,41 @@ export function install(rt) {
       ? (Array.isArray(base.models) ? base.models : schemaDefault(section, ['models']) ?? [])
       : (Array.isArray(base.models) ? base.models : [])
     const number = (value, fallback) => (typeof value === 'number' && value > 0 ? value : fallback)
+    const rawInheritedPiAi = family === 'pi-ai' ? (() => {
+      try {
+        const rows = ctx.get?.('configEditor')?.configuration?.()
+        const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === PI_AI) : undefined
+        return row?.inherited && typeof row.inherited === 'object' ? row.inherited : undefined
+      } catch {
+        return undefined
+      }
+    })() : undefined
+    const rawBasePiAi = rawInheritedPiAi?.providers?.[entry.provider]
+    const baseDefaultWindow = family === 'pi-ai'
+      ? (rawInheritedPiAi !== undefined
+          ? (rawBasePiAi?.defaultContextWindow !== undefined ? number(base.defaultContextWindow, undefined) : undefined)
+          : (base.defaultContextWindow !== 1_000_000 ? number(base.defaultContextWindow, undefined) : undefined))
+      : number(base.defaultContextWindow, undefined)
+    const baseDefaultMaxTokens = family === 'pi-ai'
+      ? (rawInheritedPiAi !== undefined
+          ? (rawBasePiAi?.defaultMaxTokens !== undefined ? number(base.defaultMaxTokens, undefined) : undefined)
+          : (base.defaultMaxTokens !== 128_000 ? number(base.defaultMaxTokens, undefined) : undefined))
+      : number(base.defaultMaxTokens, undefined)
+    const explicitDefaultWindow = number(user.defaultContextWindow, baseDefaultWindow)
+    const explicitDefaultMaxTokens = number(user.defaultMaxTokens, baseDefaultMaxTokens)
     const defaults = family === 'deepseek'
-      ? { contextWindow: number(profile?.defaultContextWindow, DEEPSEEK_DEFAULTS.contextWindow), maxTokens: number(profile?.maxTokens, DEEPSEEK_DEFAULTS.maxTokens), input: DEEPSEEK_DEFAULTS.input }
-      : { contextWindow: number(profile?.defaultContextWindow, PI_AI_DEFAULTS.contextWindow), maxTokens: number(profile?.defaultMaxTokens, PI_AI_DEFAULTS.maxTokens), input: Array.isArray(profile?.defaultInput) && profile.defaultInput.length > 0 ? profile.defaultInput : PI_AI_DEFAULTS.input }
+      ? {
+          contextWindow: explicitDefaultWindow ?? number(profile?.defaultContextWindow, DEEPSEEK_DEFAULTS.contextWindow),
+          maxTokens: number(user.maxTokens, number(base.maxTokens, number(profile?.maxTokens, DEEPSEEK_DEFAULTS.maxTokens))),
+          input: DEEPSEEK_DEFAULTS.input,
+        }
+      : {
+          // DSH's llm-pi-ai schema fills 1,000,000 / 128,000 on `value` when neither
+          // user nor base declared defaults; surface DS Bot's conservative defaults instead.
+          contextWindow: explicitDefaultWindow ?? (profile?.defaultContextWindow !== 1_000_000 ? number(profile?.defaultContextWindow, PI_AI_DEFAULTS.contextWindow) : PI_AI_DEFAULTS.contextWindow),
+          maxTokens: explicitDefaultMaxTokens ?? (profile?.defaultMaxTokens !== 128_000 ? number(profile?.defaultMaxTokens, PI_AI_DEFAULTS.maxTokens) : PI_AI_DEFAULTS.maxTokens),
+          input: Array.isArray(profile?.defaultInput) && profile.defaultInput.length > 0 ? profile.defaultInput : PI_AI_DEFAULTS.input,
+        }
     const retry = fields.includes('retryPolicy') ? retryShapeOf(section, sectionPath(entry, 'retryPolicy')) : undefined
     const reasoningLevels = family === 'pi-ai' ? reasoningLevelsOf(section) : []
     return {
@@ -731,11 +771,11 @@ export function install(rt) {
       family: family ?? null,
       declared,
       ...(isNew ? { isNew: true } : {}),
-      ...(isChatGPT ? { auth: 'chatgpt' } : {}),
+      ...(isChatGPT ? { auth: 'chatgpt' } : isMoMo ? { auth: 'momo-account' } : {}),
       ...(entry.error ? { error: entry.error } : {}),
       revision: section?.revision,
       writable: settings.writable !== false && fields.length > 0,
-      removable: !isNew && !isChatGPT && family === 'pi-ai' && profileOf(entry, map, 'user') !== undefined && profileOf(entry, map, 'base') === undefined,
+      removable: !isNew && !isChatGPT && !isMoMo && family === 'pi-ai' && profileOf(entry, map, 'user') !== undefined && profileOf(entry, map, 'base') === undefined,
       key,
       env,
       fields,
@@ -843,6 +883,7 @@ export function install(rt) {
     let newKey
     let dropRef
     if (body?.key !== undefined) {
+      if (isMoMoProvider(provider)) throw invalid('Use MoMo account settings to manage this connection.')
       if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
       const named = refOf(profile)
       if (body.key === null) {
@@ -885,6 +926,10 @@ export function install(rt) {
       if (newKey !== undefined) await credentials.set(newKey.ref, newKey.value)
     } finally {
       if (ops.length > 0 || dropRef !== undefined || newKey !== undefined) rt.dropCatalog()
+      if (ops.length > 0) {
+        rt.contextRuntime?.clearWindowCache?.()
+        rt.contextRuntime?.clearLearnedCeiling?.(provider)
+      }
     }
     return providerDetail(provider)
   }
@@ -894,6 +939,7 @@ export function install(rt) {
   // reference, headers and compatibility settings stay as they are; a Bot's model
   // choice is not touched here.
   async function saveProviderModels(body) {
+    if (isMoMoProvider(String(body?.provider ?? '').trim())) throw invalid('Use MoMo account settings to refresh cloud models.')
     const { settings } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === '') throw invalid('Choose a provider')
@@ -947,12 +993,15 @@ export function install(rt) {
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
     rt.dropCatalog()
+    rt.contextRuntime?.clearWindowCache?.()
+    rt.contextRuntime?.clearLearnedCeiling?.(provider)
     return providersView()
   }
 
   // Only a route the user added goes; its key goes with it when it is the one this page
   // derives and no other provider names it.
   async function removeProvider(provider) {
+    if (isMoMoProvider(provider)) throw invalid('Use MoMo account settings to manage this connection.')
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-out to disconnect this connection; its model route is retained.')
     await repairing
     const { settings, credentials } = usable()
@@ -968,8 +1017,10 @@ export function install(rt) {
       if (info.configured && info.writable) await credentials.unset(ref)
     }
     rt.dropCatalog()
+    rt.contextRuntime?.clearWindowCache?.()
+    rt.contextRuntime?.clearLearnedCeiling?.(provider)
     return providersView()
   }
 
-  Object.assign(rt, { keyRefs, missingKeys, reasoningNamesOf, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
+  Object.assign(rt, { keyRefs, prepareProviderCatalog: repairRoutes, missingKeys, reasoningNamesOf, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
 }

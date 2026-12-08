@@ -15,8 +15,16 @@ import { createWorkflowLifecycle } from './lifecycle.js'
 import { installWorkflowChatTools, workflowRunText } from './chat-tools.js'
 import { installWorkflowComputerCapture } from './computer-record.js'
 import { SOURCE_KIND } from '../constants.js'
+import { isScriptWorkflow, SCRIPT_RUNTIME } from '../../shared/workflows/script-definition.js'
+import { reconcileScriptCleanup, journalOf, openScriptJobs, runScriptRecord, scriptRunView } from './script-runner.js'
+import { createScriptJobs } from './script-jobs.js'
+import { serviceOf } from '../services.js'
+import { validateScript } from './script-runtime.js'
+import { readWorkflowImports, resolveWorkflowImport } from './script-import.js'
+import { scriptHistory } from './script-history.js'
+import { previewScriptCapabilities } from './script-capabilities.js'
 
-export const WORKFLOW_READS = ['workflow-list', 'workflow-read', 'workflow-run-status', 'workflow-runs']
+export const WORKFLOW_READS = ['workflow-list', 'workflow-read', 'workflow-run-status', 'workflow-runs', 'workflow-run-events', 'workflow-run-input']
 const MARKER = 'momo-saved-workflow'
 const DRAFT_TTL = 20 * 60_000
 const DRAFT_LIMIT = 48
@@ -26,7 +34,7 @@ const DELEGATION_RESULT_BYTES = 256 * 1024
 const INPUT_ENVELOPE_BYTES = 128 * 1024
 const TERMINAL = new Set(['done', 'cancelled'])
 const LIFECYCLE_ACTIONS = new Set(['fix-preview', 'keep-fix', 'path-preview', 'add-path', 'undo'])
-const WRITES = new Set(['preview', 'save', 'rename', 'edit', 'delete', 'restore', 'run', 'resume', 'cancel', ...LIFECYCLE_ACTIONS])
+const WRITES = new Set(['preview', 'save', 'script-preview', 'script-edit-preview', 'script-save', 'import-preview', 'rename', 'edit', 'delete', 'restore', 'run', 'resume', 'cancel', ...LIFECYCLE_ACTIONS])
 const CONTINUATION_TTL = 24 * 60 * 60_000
 const recordDigest = workflow => createHash('sha256').update(JSON.stringify(workflow)).digest('hex')
 const notFound = () => workflowError('not-found', 'That workflow is not available here.')
@@ -66,6 +74,14 @@ export function createWorkflowService(rt, options = {}) {
   const active = new Map()
   const bySession = new Map()
   const queued = new Map()
+  const jobs = options.jobs ?? createScriptJobs(rt)
+  const watchedJobs = new Map()
+  const watchedAgents = new Map()
+  const jobChecks = new Map()
+  const releasedJobs = new Map()
+  const idleJobs = new Set()
+  const cleanupChecks = new Map()
+  let offJobs
   let disposed = false
   const MODEL = Symbol('verified workflow Agent')
   const listeners = new Set()
@@ -147,7 +163,7 @@ export function createWorkflowService(rt, options = {}) {
     if (!context.captureSupported) return 'This local Agent cannot run saved Harness actions.'
     if (context.busy) return 'Wait for the current turn to finish before running the workflow.'
     if (item.status !== 'active') return 'Restore the workflow before running it.'
-    if (item.workflow.steps.some(step => !step.when && !supportedStep(rt, step, context))) return 'This workflow includes a tool unavailable in the selected conversation.'
+    if (!isScriptWorkflow(item.workflow) && item.workflow.steps.some(step => !step.when && !supportedStep(rt, step, context))) return 'This workflow includes a tool unavailable in the selected conversation.'
     return undefined
   }
 
@@ -159,6 +175,9 @@ export function createWorkflowService(rt, options = {}) {
 
   function recover(record) {
     if (record.status !== 'running' || active.has(record.id)) return record
+    if (isScriptWorkflow(record.workflow)) return { ...record, status: record.inFlight ? 'needs_verification' : 'waiting',
+      error: record.inFlight ? { message: 'MoMo closed during an action. Check its outcome before continuing.', step: record.inFlight, canRetry: true } : undefined,
+      requiresInput: record.requiresInput ?? { type: record.inFlight ? 'verification' : 'resume', step: record.inFlight, prompt: 'Continue this saved script run.' } }
     const next = record.workflow.steps.find(step => step.id === (record.inFlight ?? record.activeStep))
       ?? record.workflow.steps.find(step => ['handed', 'failed'].includes(record.state.results[step.id]?.state) || !record.state.results[step.id])
     if (record.state.waiting && !record.inFlight && !record.activeStep) return {
@@ -173,6 +192,7 @@ export function createWorkflowService(rt, options = {}) {
 
   function runView(record) {
     const run = recover(record)
+    if (isScriptWorkflow(run.workflow)) return scriptRunView(run, legacyAnchorOf(run))
     const observed = new Map(run.workflow.steps.map(step => {
       const result = run.state.results[step.id]
       const current = run.activeStep === step.id && run.status === 'running'
@@ -188,6 +208,7 @@ export function createWorkflowService(rt, options = {}) {
   }
 
   async function runRecord(entry, runSignal) {
+    if (isScriptWorkflow(entry.record.workflow)) return runScriptRecord(rt, entry, { store, now, getContext, assertEnabled, assertWrite, canRead, turnOf, jobs, useShellExecutor: Boolean(options.executors), executors: options.executors ?? createWorkflowExecutors, signal: runSignal })
     const { record, controller } = entry
     const signal = AbortSignal.any([runSignal ?? new AbortController().signal, controller.signal])
     const state = toState(record)
@@ -325,7 +346,157 @@ export function createWorkflowService(rt, options = {}) {
     queued.delete(entry.markerId)
     if (active.get(entry.record.id) === entry) active.delete(entry.record.id)
     if (bySession.get(entry.record.sessionId) === entry) bySession.delete(entry.record.sessionId)
+    watchJobs(entry.record, entry.agent)
+    for (const [id, owner] of watchedJobs) if (owner === entry.record.sessionId && id !== entry.record.id) scheduleJobCheck(id)
   }
+
+  function jobContext(record, cleanupOnly = false) {
+    return async signal => {
+      assertWrite()
+      const released = cleanupOnly && releasedJobs.get(record.id)
+      if (released?.agent?.session?.id === record.sessionId && released.scopeKey === record.scopeKey) return released
+      const context = await getContext(record.sessionId, signal, true)
+      if (context.ownerKey !== record.ownerKey || context.scopeKey !== record.scopeKey || !context.captureSupported) throw workflowError('refused', 'The local task owner or workspace changed.')
+      return context
+    }
+  }
+
+  function jobCandidate(record) {
+    if (!isScriptWorkflow(record.workflow)) return false
+    const tracked = Object.keys(record.jobSlots ?? {}).length || record.state.waiting?.asks?.some(ask => ask.type === 'job')
+    if (['cancelled', 'done', 'failed'].includes(record.status)) return record.cleanupPending && (tracked || record.inFlight || releasedJobs.has(record.id))
+    if (record.status === 'waiting') return tracked
+    // A crash may have committed a tool identity ahead of its lightweight run row.
+    return record.status === 'running' && Object.values(record.state.results ?? {}).some(row => row.state === 'running' && ['local.job', 'step.shell'].includes(row.kind))
+  }
+
+  function forgetJobs(id) {
+    watchedJobs.delete(id)
+    watchedAgents.delete(id)
+    releasedJobs.delete(id)
+  }
+
+  function watchJobs(record, agent) {
+    if (disposed || !jobCandidate(record)) { forgetJobs(record.id); return }
+    watchedJobs.set(record.id, record.sessionId)
+    if (agent) watchedAgents.set(record.id, agent)
+    scheduleJobCheck(record.id)
+  }
+
+  function subscribeJobs() {
+    if (disposed || offJobs) return
+    const events = serviceOf(rt.ctx, 'jobs')?.events
+    if (!events?.subscribe) return
+    offJobs = events.subscribe({ owners: 'all' }, event => {
+      if (!['settled','removed'].includes(event.type)) return
+      for (const [id, owner] of watchedJobs) if (owner === event.job?.owner) scheduleJobCheck(id)
+    })
+    for (const run of store.list('runs')) if (!active.has(run.id) && jobCandidate(run)) watchJobs(run)
+  }
+
+  function scheduleJobCheck(id) {
+    if (disposed || !watchedJobs.has(id) || active.has(id)) return
+    const previous = jobChecks.get(id)
+    if (previous) { previous.dirty = true; return }
+    const check = { dirty: false }
+    jobChecks.set(id, check)
+    setImmediate(async () => {
+      let observed
+      try {
+        if (disposed || active.has(id)) return
+        const record = store.read('runs', id)
+        observed = record
+        if (!record || !jobCandidate(record)) { forgetJobs(id); return }
+        const terminal = ['cancelled', 'done', 'failed'].includes(record.status)
+        const resolveTarget = jobContext(record, terminal)
+        const context = await resolveTarget()
+        if (!watchedAgents.has(id)) watchedAgents.set(id, context.agent)
+        if (disposed || active.has(id)) return
+        if (terminal) {
+          const cleaned = await settleCleanup(record.id)
+          if (!cleaned.cleanupPending) forgetJobs(id)
+          return
+        }
+        const calls = openScriptJobs(journalOf(store.scripts.inspect(id).entries))
+        if (!calls.length) { forgetJobs(id); return }
+        const outcomes = await Promise.all(calls.map(call => jobs.poll(call, { record, resolveTarget })))
+        if (record.status !== 'running' && outcomes.every(outcome => outcome.waiting)) return
+        if (context.busy) {
+          // The settlement can arrive inside the Agent's current tool call. Queue once the owning turn finishes.
+          if (!idleJobs.has(id)) {
+            idleJobs.add(id)
+            void Promise.resolve(context.agent.whenIdle()).then(async () => {
+              if (!disposed && !(await resolveTarget()).busy) scheduleJobCheck(id)
+            }).catch(() => {}).finally(() => idleJobs.delete(id))
+          }
+          return
+        }
+        const fresh = await resolveTarget()
+        const current = store.read('runs', id)
+        if (disposed || !current || active.has(id) || current.writeSequence !== record.writeSequence || bySession.has(current.sessionId) || fresh.busy || fresh.agent !== context.agent) return
+        launch(current, fresh, { automatic: true })
+      } catch (error) {
+        if (!disposed && observed && ['waiting','running'].includes(observed.status) && !active.has(id) && error?.code === 'workflow/refused') {
+          try {
+            const current = store.read('runs', id)
+            if (current?.writeSequence === observed.writeSequence) {
+              const slot = Object.keys(current.jobSlots ?? {})[0] ?? current.inFlight
+              current.status = 'needs_verification'
+              current.error = { message: safeWorkflowText(rt, error.message), canRetry: true }
+              current.requiresInput = { type: 'verification', step: slot, prompt: 'Verify the original local task and its owner before continuing.' }
+              current.state.waiting = { type: 'failed', step: slot }
+              current.updatedAt = now()
+              store.write('runs', current)
+              forgetJobs(id)
+            }
+          } catch { /* A concurrent driver or a read-only library retains its previous record. */ }
+        }
+      }
+      finally {
+        jobChecks.delete(id)
+        if (check.dirty) scheduleJobCheck(id)
+      }
+    })
+  }
+
+  async function settleCleanup(id, verified = false) {
+    const previous = cleanupChecks.get(id)
+    const work = Promise.resolve(previous).catch(() => {}).then(async () => {
+      const record = store.read('runs', id)
+      if (record.cleanupPending && !disposed) await reconcileScriptCleanup(rt, record, { store, now, jobs, resolveTarget: jobContext(record, true),
+        verified, cancel: record.status === 'cancelled' || record.cancelRemaining === true })
+      return record
+    })
+    cleanupChecks.set(id, work)
+    try { return await work } finally { if (cleanupChecks.get(id) === work) cleanupChecks.delete(id) }
+  }
+
+  // Retirement can leave the DSH Agent and its jobs live after the conversation loses its active scope.
+  // The lifecycle hook supplies that exact Agent. Use it only for receipt-bound cleanup.
+  const offRelease = rt.onSessionReleased?.((sessionId, { agent }) => {
+    if (!agent || agent.session?.id !== sessionId || disposed || rt.readOnly?.() !== undefined) return
+    const ids = [...watchedJobs].filter(([, owner]) => owner === sessionId).map(([id]) => id)
+    const executing = bySession.get(sessionId)
+    if (executing?.agent === agent && isScriptWorkflow(executing.record.workflow)) ids.push(executing.record.id)
+    for (const id of new Set(ids)) {
+      const entry = active.get(id)
+      if ((entry && entry.agent !== agent) || (watchedAgents.has(id) && watchedAgents.get(id) !== agent)) continue
+      const record = entry?.record ?? store.read('runs', id)
+      if (!record || record.sessionId !== sessionId) continue
+      releasedJobs.set(id, { agent, sessionId, scopeKey: record.scopeKey })
+      if (!['done', 'failed'].includes(record.status)) record.status = 'cancelled'
+      record.cancelRemaining = true
+      record.cleanupPending = true
+      record.requiresInput = undefined
+      record.updatedAt = now()
+      store.write('runs', record)
+      entry?.controller.abort()
+      if (queued.has(entry?.markerId)) {
+        agent.inbox?.remove?.(entry.markerId)
+        cleanup(entry)
+      } else if (!entry) watchJobs(record)
+    }
+  })
 
   function queueFailure(entry) {
     if (!queued.has(entry.markerId)) return
@@ -338,7 +509,7 @@ export function createWorkflowService(rt, options = {}) {
     if (!disposed && rt.readOnly?.() === undefined) store.write('runs', record)
   }
 
-  function launch(record, context, { response = '', action = '', create = false, inline = false, signal } = {}) {
+  function launch(record, context, { response = '', action = '', create = false, inline = false, automatic = false, signal } = {}) {
     if (inline) return launchInline(record, context, { response, action, create, signal })
     assertEnabled()
     assertWrite()
@@ -347,7 +518,7 @@ export function createWorkflowService(rt, options = {}) {
     if (!context.agent?.followup || !context.agent?.whenIdle) throw workflowError('refused', 'The session does not support workflow execution.')
     const marker = createUserMessage({ content: [{ type: 'text', text: 'Run a saved MoMo workflow.' }], source: { kind: MARKER } })
     const prior = { status: create ? undefined : record.status, requiresInput: record.requiresInput, error: record.error }
-    const entry = { record, agent: context.agent, response, action, prior, legacyAnchorTurn: create ? undefined : legacyAnchorOf(record), controller: new AbortController(), markerId: marker.id }
+    const entry = { record, agent: context.agent, response, action, prior, automatic, legacyAnchorTurn: create ? undefined : legacyAnchorOf(record), controller: new AbortController(), markerId: marker.id }
     if (!create) lifecycle.beginContinuation(record, context)
     record.status = 'running'
     record.requiresInput = undefined
@@ -388,7 +559,7 @@ export function createWorkflowService(rt, options = {}) {
 
   function modelEnvelope(record) {
     const view = runView(record)
-    if (!['waiting', 'needs_verification'].includes(record.status)) return view
+    if (!['waiting', 'needs_verification'].includes(record.status) || record.requiresInput?.type === 'job') return view
     const token = randomUUID()
     record.continuation = { hash: recordDigest(token), expiresAt: now() + CONTINUATION_TTL }
     store.write('runs', record)
@@ -419,11 +590,12 @@ export function createWorkflowService(rt, options = {}) {
     if (!context.captureSupported) throw workflowError('refused', 'This local Agent cannot run saved Harness actions.')
     const meta = { [MODEL]: { agent: exec.agent, scopeKey: context.scopeKey } }
     const body = { ...args, sessionId }
-    if (action === 'resume') {
+    if (action === 'propose') return endpoint(args.id ? 'script-edit-preview' : 'script-preview', body, signal, meta)
+    if (action === 'resume' || (action === 'read' && typeof args.resume === 'string')) {
       const token = typeof args.resume === 'string' ? args.resume : ''
       const run = token && store.list('runs').find(run => run.sessionId === sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey && run.continuation?.expiresAt > now() && run.continuation.hash === recordDigest(token))
       if (!run) throw workflowError('refused', 'This continuation expired or is not available in this conversation.')
-      return endpoint('resume', { ...body, runId: run.id }, signal, meta)
+      return endpoint(action === 'read' ? 'run-input' : 'resume', { ...body, runId: run.id }, signal, meta)
     }
     if (action === 'undo') return endpoint('undo', { sessionId, undo: args.undo ?? args.token }, signal, meta)
     if (action === 'list') return endpoint('list', body, signal, meta)
@@ -482,11 +654,11 @@ export function createWorkflowService(rt, options = {}) {
     for (const marker of markers) {
       const entry = queued.get(marker.id)
       if (!entry || entry.agent !== agent) continue
-      if (present.length) { queueFailure(entry); continue }
+      if (present.length && !entry.automatic) { queueFailure(entry); continue }
       queued.delete(marker.id)
       try {
         await runRecord(entry, signal)
-        if (['waiting', 'needs_verification'].includes(entry.record.status)) handbacks.push(continuationMessage(modelEnvelope(entry.record)))
+        if (entry.automatic || ['waiting', 'needs_verification'].includes(entry.record.status)) handbacks.push(continuationMessage(modelEnvelope(entry.record)))
       } finally { cleanup(entry) }
     }
     if (present.length === 0 && handbacks.length === 0) return { kind: 'enter', messages: [] }
@@ -507,6 +679,7 @@ export function createWorkflowService(rt, options = {}) {
     if (!isRecord(body)) throw workflowError('invalid', 'Invalid workflow request.')
     if (WRITES.has(action)) assertWrite()
     await rt.load?.()
+    subscribeJobs()
     signal?.throwIfAborted()
     if (WRITES.has(action) && action !== 'cancel') assertEnabled()
     if (meta[MODEL]) {
@@ -520,7 +693,84 @@ export function createWorkflowService(rt, options = {}) {
     }
     if (action === 'runs') {
       const context = await getContext(body.sessionId, signal)
-      return { runs: store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey).map(runView), changes: changes.filter(change => change.sessionId === context.sessionId && change.ownerKey === context.ownerKey && change.scopeKey === context.scopeKey).map(({ sessionId: _session, ownerKey: _owner, scopeKey: _scope, ...view }) => view), context: publicContext(context) }
+      const pendingDrafts = [...drafts.entries()].filter(([, draft]) => draft.modelOrigin && draft.workflow.kind === 'script' && now() - draft.at <= DRAFT_TTL && draft.source.sessionId === context.sessionId && draft.source.ownerKey === context.ownerKey && draft.source.scopeKey === context.scopeKey)
+        .map(([draftId, draft]) => ({ draftId, digest: draft.digest, title: draft.title, workflow: draft.workflow, ...draft.capabilities, turn: draft.source.turn, ...(draft.itemId ? { id: draft.itemId, revision: draft.revision } : {}) }))
+      return { runs: store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey).map(runView), drafts: pendingDrafts, changes: changes.filter(change => change.sessionId === context.sessionId && change.ownerKey === context.ownerKey && change.scopeKey === context.scopeKey).map(({ sessionId: _session, ownerKey: _owner, scopeKey: _scope, ...view }) => view), context: publicContext(context) }
+    }
+    if (action === 'run-events') {
+      const context = await getContext(body.sessionId, signal)
+      const run = readRun(context, body.runId)
+      if (!isScriptWorkflow(run.workflow)) throw notFound()
+      if (active.has(run.id)) return { events: [], deferred: true }
+      return scriptHistory(store, run.id, body)
+    }
+    if (action === 'run-input') {
+      const context = await getContext(body.sessionId, signal)
+      const run = readRun(context, body.runId)
+      if (!isScriptWorkflow(run.workflow) || run.status !== 'waiting' || active.has(run.id) || run.scopeKey !== context.scopeKey) throw notFound()
+      const ask = run.state.waiting?.asks?.[0]
+      if (!ask || ask.type === 'job' || body.askId !== ask.slot) throw workflowError('invalid', 'Read the currently displayed script question with its askId.')
+      const call = journalOf(store.scripts.inspect(run.id).entries).find(entry => entry.slot === ask.slot)
+      if (!call?.waiting || call.ok !== undefined) throw changed()
+      return { runId: run.id, askId: ask.slot, request: call.request }
+    }
+    if (action === 'import-preview') {
+      if (meta[MODEL]) throw workflowError('refused', 'Review imported workflows in the local workflow library.')
+      const original = resolveWorkflowImport(rt.home, store, { manifestId: body.manifestId, id: body.id }, rt.state?.agents)
+      const preview = await endpoint('script-preview', { sessionId: body.sessionId, title: original.title,
+        summary: original.workflow.summary, source: original.workflow.source, args: original.workflow.args }, signal, meta)
+      resolveWorkflowImport(rt.home, store, { manifestId: body.manifestId, id: body.id }, rt.state?.agents)
+      drafts.get(preview.draftId).imported = { manifestId: body.manifestId, id: original.id, revision: original.revision }
+      return preview
+    }
+    if (action === 'script-preview' || action === 'script-edit-preview') {
+      const context = await getContext(body.sessionId, signal)
+      if (!context.captureSupported) throw workflowError('refused', 'This conversation cannot run local workflows.')
+      const previous = action === 'script-edit-preview' ? store.read('items', body.id) : undefined
+      if (action === 'script-edit-preview' && (!canRead(previous, context) || previous.source.ownerKey !== context.ownerKey || !isScriptWorkflow(previous.workflow))) throw notFound()
+      if (previous && previous.revision !== body.revision) throw changed()
+      if (body.runId) {
+        const run = readRun(context, body.runId)
+        if (run.workflowId !== previous?.id || run.revision !== previous.revision || run.scopeKey !== context.scopeKey) throw changed()
+      }
+      const workflow = parseWorkflow(rt, { version: 1, kind: 'script', summary: body.summary, args: body.args ?? {}, source: body.source, runtime: SCRIPT_RUNTIME })
+      const checked = await validateScript(workflow.source)
+      if (!checked.ok) throw workflowError('invalid', checked.error.message)
+      signal?.throwIfAborted()
+      const fresh = await getContext(body.sessionId, signal)
+      assertWrite()
+      assertEnabled()
+      if (fresh.agent !== context.agent || fresh.scopeKey !== context.scopeKey || fresh.ownerKey !== context.ownerKey) throw workflowError('refused', 'The source conversation changed. Preview the script again.')
+      if (previous && store.read('items', previous.id)?.revision !== previous.revision) throw changed()
+      const title = safeTitle(rt, body.title ?? previous?.title ?? workflow.summary.slice(0, 120))
+      const digest = recordDigest({ workflow, title })
+      const at = now()
+      for (const [id, draft] of drafts) if (at - draft.at > DRAFT_TTL || drafts.size >= DRAFT_LIMIT) drafts.delete(id)
+      const draftId = randomUUID()
+      const source = { sessionId: context.sessionId, kind: context.kind, botId: context.botId, ownerKey: context.ownerKey, scopeKey: context.scopeKey, private: context.private, turn: turnOf(context) }
+      const capabilities = previewScriptCapabilities(rt, fresh, checked.capabilities ?? [], jobs)
+      drafts.set(draftId, { source, workflow, title, digest, at, capabilities, modelOrigin: Boolean(meta[MODEL]), ...(previous ? { itemId: previous.id, revision: previous.revision } : {}) })
+      changedLibrary()
+      return { draftId, digest, title, workflow, source: sourceView(source), ...capabilities, ...(previous ? { id: previous.id, revision: previous.revision } : {}) }
+    }
+    if (action === 'script-save') {
+      if (meta[MODEL]) throw workflowError('refused', 'Confirm the complete script in the local workflow preview.')
+      const context = await getContext(body.sessionId, signal)
+      const draft = drafts.get(body.draftId)
+      if (!draft || now() - draft.at > DRAFT_TTL || draft.source.sessionId !== context.sessionId || draft.source.ownerKey !== context.ownerKey || draft.source.scopeKey !== context.scopeKey) throw workflowError('refused', 'This preview expired or its source changed. Preview the script again.')
+      if (draft.imported) resolveWorkflowImport(rt.home, store, { manifestId: draft.imported.manifestId, id: draft.imported.id }, rt.state?.agents)
+      if (draft.digest !== body.digest || (body.title !== undefined && body.title !== draft.title)) throw changed()
+      const previous = draft.itemId ? store.read('items', draft.itemId) : undefined
+      if (draft.itemId && (!canRead(previous, context) || previous.source.ownerKey !== context.ownerKey || previous.revision !== draft.revision)) throw changed()
+      if (context.private && body.shared === true) throw workflowError('refused', 'A private Bot workflow cannot be shared.')
+      const at = now()
+      const provenance = draft.imported ? { kind: 'imported-script', ...draft.imported } : { kind: 'generated-script', sessionId: context.sessionId, turn: draft.source.turn }
+      const item = { ...(previous ?? {}), version: 2, id: previous?.id ?? randomUUID(), revision: (previous?.revision ?? 0) + 1, title: draft.title, workflow: draft.workflow, source: previous?.source ?? draft.source, provenance, status: previous?.status ?? 'active', shared: previous?.shared ?? body.shared === true, createdAt: previous?.createdAt ?? at, updatedAt: at }
+      store.write('items', item, { create: !previous })
+      drafts.delete(body.draftId)
+      const undo = rememberChange(previous ?? null, item, context)
+      changedLibrary()
+      return { ...itemView(item, context), undo }
     }
     if (action === 'preview') {
       const context = await getContext(body.sessionId, signal)
@@ -567,22 +817,62 @@ export function createWorkflowService(rt, options = {}) {
       if (action === 'run-status') return runView(run)
       assertWrite()
       if (action === 'cancel') {
-        if (TERMINAL.has(run.status)) return runView(run)
+        if (TERMINAL.has(run.status) || (run.status === 'failed' && isScriptWorkflow(run.workflow) && run.cleanupPending)) {
+          if (isScriptWorkflow(run.workflow) && run.cleanupPending && !active.has(run.id)) {
+            run.cancelRemaining = true
+            store.write('runs', run)
+            const settled = await settleCleanup(run.id, body.verified === true)
+            watchJobs(settled)
+            return runView(settled)
+          }
+          return runView(run)
+        }
         const current = active.get(run.id)
         if (current) {
+          if (isScriptWorkflow(current.record.workflow)) {
+            current.record.status = 'cancelled'
+            current.record.cleanupPending = true
+            current.record.updatedAt = now()
+            store.write('runs', current.record)
+          }
           current.controller.abort()
+          if (queued.has(current.markerId) && isScriptWorkflow(current.record.workflow)) {
+            current.agent.inbox?.remove?.(current.markerId)
+            queued.delete(current.markerId)
+            current.record = await settleCleanup(current.record.id)
+            cleanup(current)
+          }
           return runView(current.record)
         }
-        const record = { ...run, status: 'cancelled', requiresInput: undefined, updatedAt: now() }
+        const record = { ...run, status: 'cancelled', requiresInput: undefined, ...(isScriptWorkflow(run.workflow) ? { cleanupPending: true } : {}), updatedAt: now() }
         store.write('runs', record)
+        if (isScriptWorkflow(run.workflow)) {
+          const settled = await settleCleanup(record.id)
+          watchJobs(settled)
+          return runView(settled)
+        }
         return runView(record)
       }
       if (!['waiting', 'needs_verification'].includes(run.status)) throw workflowError('conflict', 'This run is not waiting for a response.')
+      if (run.status === 'waiting' && run.requiresInput?.type === 'job') throw workflowError('refused', 'The local task continues this workflow with its recorded result.')
       if (run.scopeKey !== context.scopeKey || !context.captureSupported) throw workflowError('refused', 'The target workspace of this run changed.')
       const review = run.status === 'needs_verification' || run.state.waiting?.type === 'failed'
       if (review && (body.verified !== true || !['retry', 'skip'].includes(body.action))) throw workflowError('refused', 'Verify the previous action before choosing whether to continue or retry.')
       const response = workflowData(rt, body.response ?? '', { maxBytes: TOOL_OUTPUT_BYTES })
-      if (typeof response !== 'string' || (!review && !response.trim())) throw workflowError('invalid', 'Enter a response to continue.')
+      if (typeof response !== 'string' || (!review && run.requiresInput?.type !== 'resume' && !response.trim())) throw workflowError('invalid', 'Enter a response to continue.')
+      if (isScriptWorkflow(run.workflow)) {
+        if (review && body.action === 'skip' && !response.trim()) throw workflowError('invalid', 'Supply the verified action result to continue without repeating it.')
+        const asks = run.state.waiting?.asks ?? []
+        const ask = asks[0]
+        if ((body.askId && body.askId !== ask?.slot) || (asks.length > 1 && !body.askId)) throw workflowError('invalid', 'Answer the currently displayed script question with its askId.')
+        if (!review && ask?.type === 'decide' && Array.isArray(run.requiresInput?.cases)) {
+          if (!run.requiresInput.cases.includes(response)) throw workflowError('invalid', 'Choose one of the saved script cases.')
+        } else if (response) {
+          let decoded = response
+          try { decoded = JSON.parse(response) } catch {}
+          workflowData(rt, decoded, { maxBytes: TOOL_OUTPUT_BYTES })
+        }
+      }
       if (meta[MODEL] && (typeof body.resume !== 'string' || run.continuation?.expiresAt <= now()
         || run.continuation?.hash !== recordDigest(body.resume))) throw workflowError('refused', 'This continuation expired or is not available in this conversation.')
       return launch(run, context, { response, action: review ? body.action : '', inline: Boolean(meta[MODEL]), signal })
@@ -590,11 +880,20 @@ export function createWorkflowService(rt, options = {}) {
     const requireContext = !['list', 'read'].includes(action)
     const resolved = await getContext(body.sessionId, signal, action === 'run', requireContext)
     const context = meta[MODEL] && resolved ? { ...resolved, busy: false } : resolved
-    if (action === 'list') return { items: store.list('items').filter(item => canRead(item, context)).map(item => itemView(item, context)), context: publicContext(context) }
+    if (action === 'list') return { items: store.list('items').filter(item => canRead(item, context)).map(item => {
+      const view = itemView(item, context)
+      if (isScriptWorkflow(item.workflow)) {
+        const { source: _source, ...summary } = view.workflow
+        return { ...view, workflow: summary }
+      }
+      return view
+    }), imports: meta.localUI === true ? readWorkflowImports(rt.home, store, rt.state?.agents) : [], context: publicContext(context) }
     const item = store.read('items', body.id)
     if (!canRead(item, context)) throw notFound()
     if (action === 'read') {
-      const history = store.list('runs').filter(run => run.workflowId === item.id && context && run.ownerKey === context.ownerKey).slice(0, 24).map(run => ({ id: run.id, sessionId: run.sessionId, title: run.title, status: recover(run).status, startedAt: run.startedAt, updatedAt: run.updatedAt }))
+      const related = store.list('runs').filter(run => run.workflowId === item.id && context && run.ownerKey === context.ownerKey)
+      const history = related.filter((run, index) => index < 24 || ['running', 'waiting', 'needs_verification'].includes(recover(run).status) || run.cleanupPending)
+        .map(run => isScriptWorkflow(run.workflow) ? runView(run) : ({ id: run.id, sessionId: run.sessionId, title: run.title, status: recover(run).status, startedAt: run.startedAt, updatedAt: run.updatedAt }))
       return { ...itemView(item, context), history }
     }
     assertWrite()
@@ -603,7 +902,7 @@ export function createWorkflowService(rt, options = {}) {
     if (action === 'run') {
       const reason = availability(item, context)
       if (reason) throw workflowError('refused', reason)
-      const previous = store.list('runs').find(run => run.sessionId === context.sessionId && run.workflowId === item.id && ['running', 'waiting', 'needs_verification'].includes(recover(run).status))
+      const previous = store.list('runs').find(run => run.sessionId === context.sessionId && run.workflowId === item.id && (['running', 'waiting', 'needs_verification'].includes(recover(run).status) || run.cleanupPending))
       if (previous) throw workflowError('conflict', 'Continue or cancel the existing run in Run history first.')
       const provided = workflowData(rt, body.inputs ?? body.args ?? {}, { maxBytes: 48_000 })
       if (!isRecord(provided) || Object.keys(provided).some(key => !Object.hasOwn(item.workflow.args, key))) throw workflowError('invalid', 'This workflow does not define one of the supplied inputs.')
@@ -615,12 +914,14 @@ export function createWorkflowService(rt, options = {}) {
       if (Object.keys(item.workflow.args).some(key => !Object.hasOwn(args, key))) throw workflowError('invalid', 'Fill in the required workflow inputs.')
       const at = now()
       const run = { version: 1, id: randomUUID(), workflowId: item.id, revision: item.revision, title: item.title, workflow: item.workflow, sha256: recordDigest(item.workflow), sessionId: context.sessionId, ownerKey: context.ownerKey, scopeKey: context.scopeKey, botId: context.botId, status: 'running', startedAt: at, updatedAt: at, turn: turnOf(context), defaults: Object.entries(item.workflow.args).filter(([name, arg]) => !Object.hasOwn(provided, name) && arg.default !== undefined).map(([name, arg]) => ({ name, value: arg.default })), origin: meta[MODEL] ? 'chat' : 'library', state: { args, results: {}, from: 0 } }
+      if (isScriptWorkflow(item.workflow)) Object.assign(run, { version: 2, kind: 'script', stateVersion: 1, runtimeBuild: 'psychoscript@0.12.0+momo.1', hostApiVersion: 1, journalVersion: 1, generation: 0, cleanupPending: false, activeMs: 0, replayMs: 0, calls: 0 })
       return launch(run, context, { create: true, inline: Boolean(meta[MODEL]), signal })
     }
     if (context.ownerKey !== item.source.ownerKey) throw workflowError('refused', 'Open this workflow in its owning Bot or workspace to edit it.')
     const record = { ...item, revision: item.revision + 1, updatedAt: now() }
     if (action === 'rename' || (action === 'edit' && body.title !== undefined)) record.title = safeTitle(rt, body.title)
     if (action === 'edit') {
+      if (isScriptWorkflow(item.workflow) && (body.edit !== undefined || body.workflow !== undefined)) throw workflowError('refused', 'Preview and confirm a new script revision before saving its contents.')
       if (body.edit !== undefined) {
         const edit = editSchema.safeParse(workflowData(rt, body.edit))
         if (!edit.success) throw workflowError('invalid', 'The workflow edit is invalid.')
@@ -643,6 +944,12 @@ export function createWorkflowService(rt, options = {}) {
 
   function dispose() {
     disposed = true
+    offJobs?.()
+    offRelease?.()
+    releasedJobs.clear()
+    watchedAgents.clear()
+    idleJobs.clear()
+    watchedJobs.clear()
     drafts.clear()
     listeners.clear()
     lifecycle.dispose()
@@ -651,6 +958,7 @@ export function createWorkflowService(rt, options = {}) {
   }
 
   const lifecycle = createWorkflowLifecycle(rt, { store, now, getContext, capture, assertWrite, assertEnabled, canRead, itemView, onChange: recordChange })
+  subscribeJobs()
   return { endpoint, modelAction, catalogFor, preStep, dispose, onChanged: listener => { listeners.add(listener); return () => listeners.delete(listener) } }
 }
 

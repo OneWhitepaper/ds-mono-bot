@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { serviceOf } from './services.js'
 import { reasoningLevelsOf } from './provider-schema.js'
+import { accountRepairs } from './momo-account-repair.js'
+import { effectiveModelPreferences, IMAGE_API, parseModelPreferences, preferenceKey, restrictModel } from './momo-model-preferences.js'
 
 export const MOMO_PROVIDERS = Object.freeze({
   'openai-completions': 'momo-cloud',
@@ -13,6 +15,11 @@ const MAX_CATALOG_RETRY_MS = 300_000
 const CATALOG_RECHECK_MS = 60_000
 const MAX_CATALOG_MODELS = 1500
 const validModelId = value => typeof value === 'string' && Boolean(value.trim()) && value.length <= 500
+const PUBLISHED_PREFIX = 'momo-catalog-'
+const validPublishedId = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value)
+const wireModelId = model => model.model === undefined ? model.id : `${PUBLISHED_PREFIX}${model.id}`
+const catalogRef = model => `${MOMO_PROVIDERS[model.api]}/${wireModelId(model)}`
+const legacyRef = model => `${MOMO_PROVIDERS[model.api]}/${model.model}`
 const keyRef = provider => `${provider.toUpperCase().replaceAll('-', '_')}_API_KEY`
 const collision = () => Object.assign(new Error('MoMo cloud conflicts with an existing provider or credential. Rename that provider or remove its unused credential, then refresh your MoMo account.'), { code: 'bot/refused' })
 const credentialHash = secret => createHash('sha256').update(secret).digest('hex')
@@ -25,12 +32,18 @@ const ACCOUNT_FAILURES = new Map([
   ['busy', 'Another MoMo account action is still running. Wait and try again.'],
   ['cancelled', 'MoMo sign-in was cancelled.'],
   ['desktop-unavailable', 'The desktop account service did not respond. Restart MoMo and try again.'],
+  ['image-edit-unavailable', 'The selected MoMo Cloud image model does not support editing.'],
+  ['image-model-unavailable', 'This MoMo Cloud image model is no longer available to your account.'],
+  ['image-generation-failed', 'MoMo Cloud image generation failed.'],
+  ['insufficient-balance', 'Your MoMo Cloud balance is too low for this image.'],
   ['device-limit', 'The MoMo website reached its device or sign-in limit. Review your devices on the website or try again later.'],
   ['invalid-issuer', 'Enter the HTTPS address of the MoMo model website, without a path or query.'],
   ['invalid-response', 'The website did not return a valid MoMo account response. Check the model website address and try again.'],
   ['needs-sign-in', 'Your MoMo sign-in is no longer valid. Sign in again.'],
   ['network-error', 'Could not reach the MoMo website. Check your network or proxy in Settings → General → Network, then try again.'],
   ['network-timeout', 'The MoMo website took too long to respond. Check your network or proxy and try again.'],
+  ['model-preferences-stale', 'This MoMo Cloud model changed. Refresh the model list and try again.'],
+  ['model-preferences-invalid', 'Choose settings within the limits and capabilities of this MoMo Cloud model.'],
   ['rate-limited', 'Too many MoMo account requests. Wait a moment and try again.'],
   ['secure-storage-unavailable', 'MoMo could not access secure storage. Unlock your system keychain and try again.'],
   ['service-unavailable', 'The MoMo account service is temporarily unavailable. Try again in a moment.'],
@@ -64,36 +77,53 @@ export function accountStatus(raw) {
   return status
 }
 
-export function appMoMoAccountRequest(method, body, ipc = process) {
+export function appMoMoAccountRequest(method, body, ipc = process, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason)
   if (typeof ipc.send !== 'function') return Promise.reject(refused('desktop-unavailable'))
   const id = randomUUID()
+  const generation = method === 'momo-account:image-generate' || method === 'momo-account:image-edit'
+  const timeout = method === 'momo-account:sign-in' ? 310_000 : generation ? 145_000 : 120_000
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { ipc.off('message', receive); reject(refused('desktop-unavailable')) }, method === 'momo-account:sign-in' ? 310_000 : 120_000)
-    const receive = message => {
-      if (message?.type !== 'ds-bot:momo-account-response' || message.id !== id) return
+    const cancelImage = () => {
+      if (!generation) return
+      try { ipc.send({ type: 'ds-bot:momo-account', id: randomUUID(), method: 'momo-account:image-cancel', body: { requestId: id } }, () => {}) } catch { /* The desktop process has exited. */ }
+    }
+    const cleanup = () => {
       clearTimeout(timer)
       ipc.off('message', receive)
+      signal?.removeEventListener('abort', abort)
+    }
+    const abort = () => { cancelImage(); cleanup(); reject(signal.reason) }
+    const timer = setTimeout(() => {
+      cancelImage(); cleanup(); reject(refused(generation ? 'network-timeout' : 'desktop-unavailable'))
+    }, timeout)
+    const receive = message => {
+      if (message?.type !== 'ds-bot:momo-account-response' || message.id !== id) return
+      cleanup()
       if (message.error) reject(refused(message.error.code))
       else resolve(message.result)
     }
     ipc.on('message', receive)
+    signal?.addEventListener('abort', abort, { once: true })
     const sendFailed = () => receive({ type: 'ds-bot:momo-account-response', id, error: { code: 'desktop-unavailable' } })
-    try { ipc.send({ type: 'ds-bot:momo-account', id, method, body }, error => { if (error) sendFailed() }) }
+    try { ipc.send({ type: 'ds-bot:momo-account', id, method, body: generation ? { ...body, requestId: id } : body }, error => { if (error) sendFailed() }) }
     catch { sendFailed() }
   })
 }
 
 // Metadata comes from the authorized site catalog; local provider-name heuristics
 // must not grant capabilities or thinking levels the site did not advertise.
-export function accountModels(raw, levels) {
+export function accountModels(raw, levels, published = false) {
   if (!Array.isArray(raw) || raw.length > MAX_CATALOG_MODELS) throw refused()
   const seen = new Set()
   return raw.map(model => {
     if (!model || !validModelId(model.id) || !Object.hasOwn(MOMO_PROVIDERS, model.api)) throw refused()
-    const identity = `${model.api}/${model.id}`
+    if (published && (!validPublishedId(model.id) || !validModelId(model.model))) throw refused()
+    const identity = published ? model.id : `${model.api}/${model.id}`
     if (seen.has(identity)) throw refused()
     seen.add(identity)
-    const out = { id: model.id, api: model.api }
+    const out = { id: model.id, api: model.api, ...(published ? { model: model.model, ...(model.group ? { group: clean(model.group, 120) } : {}),
+      ...(model.legacy === true ? { legacy: true } : {}) } : {}) }
     if (typeof model.name === 'string' && model.name.trim()) out.name = clean(model.name, 120)
     for (const field of ['contextWindow', 'maxTokens']) if (Number.isSafeInteger(model[field]) && model[field] > 0) out[field] = model[field]
     const input = model.inputModalities ?? model.input
@@ -110,6 +140,40 @@ export function accountModels(raw, levels) {
     }
     return out
   })
+}
+
+function accountCatalog(raw, levels) {
+  if (Array.isArray(raw)) return { models: accountModels(raw, levels) }
+  if (raw?.catalogVersion !== 2 || !Number.isSafeInteger(raw.revision) || raw.revision < 0) throw refused()
+  if (raw.revision === 0 && (raw.models?.length !== 0 || raw.imageModels?.length !== 0 || raw.defaultModelId != null || raw.defaultImageModelId != null)) throw refused()
+  const models = accountModels(raw.models, levels, true)
+  let imageModels
+  if (raw.imageModels !== undefined) {
+    if (!Array.isArray(raw.imageModels) || raw.imageModels.length > MAX_CATALOG_MODELS) throw refused()
+    const seen = new Set(models.map(model => model.id))
+    imageModels = raw.imageModels.map(model => {
+      if (!validPublishedId(model?.id) || !validModelId(model.model) || seen.has(model.id) || (model.api !== undefined && model.api !== IMAGE_API)) throw refused()
+      seen.add(model.id)
+      return { id: model.id, model: model.model, api: IMAGE_API,
+        ...(typeof model.name === 'string' && model.name.trim() ? { name: clean(model.name, 120) } : {}),
+        ...(typeof model.group === 'string' && model.group.trim() ? { group: clean(model.group, 120) } : {}),
+        ...(typeof model.supportsEdits === 'boolean' ? { supportsEdits: model.supportsEdits } : {}),
+        ...(model.legacy === true ? { legacy: true } : {}),
+      }
+    })
+  }
+  return { version: 2, revision: raw.revision, models, ...(imageModels ? { imageModels } : {}), defaultModel: models.find(model => model.id === raw.defaultModelId),
+    defaultImageModelId: validPublishedId(raw.defaultImageModelId) ? raw.defaultImageModelId : undefined }
+}
+
+function legacyModels(models) {
+  const routes = new Map()
+  for (const model of models) {
+    if (!model.legacy || model.model.startsWith(PUBLISHED_PREFIX)) continue
+    const ref = legacyRef(model)
+    routes.set(ref, routes.has(ref) ? undefined : model)
+  }
+  return new Map([...routes].filter(([, model]) => model))
 }
 
 const identityOf = status => {
@@ -144,6 +208,12 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
   let catalogIdentity
   let catalogState = 'checking'
   let catalogModels
+  let modelCatalog
+  let preferenceScope
+  let liveModelRefs = new Map()
+  let imageModelIds = new Map()
+  let publishedModels = new Map()
+  let compatibilityModels = new Map()
   let modelReasoning
   let catalogError
   let nextCatalogCheck = 0
@@ -161,6 +231,16 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
     return saved?.version === 1 && saved.credentialRef === keyRef(provider)
       && typeof saved.connection === 'string' && /^[a-f0-9]{64}$/.test(saved.credentialHash ?? '') ? saved : undefined
   }
+  const previousMarker = marker => {
+    const previous = marker?.previous
+    return previous?.version === 1 && previous.credentialRef === marker.credentialRef
+      && typeof previous.connection === 'string' && /^[a-f0-9]{64}$/.test(previous.credentialHash ?? '') ? previous : undefined
+  }
+  const ownsProfile = (marker, current, effective) => {
+    if (!marker || !current || !effective || connectionIdentity(current) !== connectionIdentity(effective)) return false
+    const identity = connectionIdentity(current)
+    return identity === marker.connection || identity === previousMarker(marker)?.connection
+  }
   // Fixed display IDs are not provenance: a preexisting BYOK provider or key can
   // legitimately use the same name. Only records this plugin saved establish ownership.
   rt.isMoMoProvider = provider => {
@@ -168,7 +248,7 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
     const settings = serviceOf(rt.ctx, 'settings')
     const current = settings && section(settings)?.user?.providers?.[provider]
     const effective = settings && section(settings)?.value?.providers?.[provider]
-    return !!(verifiedProviders.has(provider) && marker && current && effective && connectionIdentity(current) === marker.connection && connectionIdentity(effective) === marker.connection)
+    return verifiedProviders.has(provider) && ownsProfile(marker, current, effective)
   }
   function reconcileModelEffort(agent, previousReasoning) {
     const selected = agent?.model?.current?.()
@@ -194,22 +274,111 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
       throw error
     }
   }
-  const call = (method, body) => enabled ? request(`momo-account:${method}`, body) : Promise.resolve({ state: 'unsupported', configured: false })
-  const selectedModels = () => {
+  const call = (method, body, signal) => enabled ? request(`momo-account:${method}`, body, ipc, signal) : Promise.resolve({ state: 'unsupported', configured: false })
+  rt.momoImageRequest = (method, body, signal) => {
+    if (!['image-models', 'image-generate', 'image-edit'].includes(method)) throw refused('invalid-request')
+    return call(method, body, signal)
+  }
+  const savedSelection = () => {
     const saved = rt.state.momoAccountModelSelection
-    return catalogIdentity !== undefined && saved?.identity === catalogIdentity && Array.isArray(saved.modelIds) ? saved.modelIds : null
+    return catalogIdentity !== undefined && saved?.identity === catalogIdentity && Array.isArray(saved.modelIds) ? saved : undefined
   }
   const availableModels = () => {
     if (catalogError) throw catalogError
     if (!catalogModels) throw refused('needs-sign-in')
     return catalogModels
   }
+  const selectedModels = () => {
+    const saved = savedSelection()
+    if (!saved) return null
+    if (saved.catalogVersion !== 2 && modelCatalog?.version === 2) {
+      const selected = new Set(saved.modelIds)
+      return (catalogModels ?? []).filter(row => selected.has(row.model)).map(row => row.id).sort()
+    }
+    if (saved.catalogVersion === 2 && modelCatalog?.version !== 2) return null
+    return saved.modelIds
+  }
+  const savedPreferences = () => {
+    const saved = rt.state.momoAccountModelPreferences
+    return saved?.version === 1 && saved.accounts && typeof saved.accounts === 'object' && !Array.isArray(saved.accounts) ? saved.accounts : {}
+  }
+  const preferencesOf = (model, catalog = modelCatalog, entries = savedPreferences()[catalogIdentity]) =>
+    model && catalog && entries ? effectiveModelPreferences(entries[preferenceKey(model, catalog)], model) : undefined
+  const profileModels = (api, catalog, compatibility, entries) => {
+    const profileModel = (model, id) => {
+      const { api: _api, model: _wire, group: _group, legacy: _legacy, ...options } = model
+      return restrictModel({ ...options, id }, preferencesOf(model, catalog, entries))
+    }
+    const list = catalog.models.filter(model => model.api === api).map(model => profileModel(model, wireModelId(model)))
+    for (const model of compatibility.values()) if (model.api === api) list.push(profileModel(model, model.model))
+    return list
+  }
   const modelSelection = () => {
-    const models = availableModels()
+    const project = model => {
+      const preferences = preferencesOf(model)
+      return preferences ? { ...model, preferences } : model
+    }
+    const models = availableModels().map(project)
     const selected = selectedModels()
-    if (selected === null) return { models, modelIds: null }
     const available = new Set(models.map(model => model.id))
-    return { models, modelIds: selected.filter(id => available.has(id)) }
+    return { models, modelIds: selected === null ? null : selected.filter(id => available.has(id)), preferenceScope,
+      ...(modelCatalog?.revision !== undefined ? { revision: modelCatalog.revision } : {}),
+      ...(modelCatalog?.imageModels ? { imageModels: modelCatalog.imageModels.map(project) } : {}),
+    }
+  }
+  const setModelPreferences = body => {
+    const identity = catalogIdentity, scope = preferenceScope
+    const result = pending.then(async () => {
+      if (stopped || identity === undefined || identity !== catalogIdentity || rt.momoAccountStatus?.state !== 'connected') throw refused('needs-sign-in')
+      availableModels()
+      const catalog = modelCatalog
+      if (!scope || preferenceScope !== scope || body?.preferenceScope !== scope || (body.revision !== undefined && body.revision !== catalog.revision)) throw refused('model-preferences-stale')
+      if (rt.readOnly?.() !== undefined) throw refused()
+      if (!validModelId(body?.id) || typeof body.api !== 'string') throw refused('model-preferences-invalid')
+      const image = body.api === IMAGE_API
+      const model = image ? imageModelIds.get(body.id) : catalog.models.find(row => row.id === body.id && row.api === body.api)
+      const provider = MOMO_PROVIDERS[body.api]
+      if (!model || (!image && !rt.isMoMoProvider(provider))) throw refused('model-preferences-stale')
+      const parsed = parseModelPreferences(body.preferences, model)
+      if (parsed === false) throw refused('model-preferences-invalid')
+      const key = preferenceKey(model, catalog)
+      const all = savedPreferences(), before = rt.state.momoAccountModelPreferences
+      const previous = all[identity] ?? {}
+      if (isDeepStrictEqual(previous[key] ?? null, parsed)) return modelSelection()
+      const entries = { ...previous }
+      if (parsed === null) delete entries[key]
+      else entries[key] = parsed
+      const accounts = { ...all }
+      delete accounts[identity]
+      if (Object.keys(entries).length) accounts[identity] = entries
+      const next = Object.keys(accounts).length ? { version: 1, accounts } : undefined
+      const assign = value => {
+        if (value === undefined) delete rt.state.momoAccountModelPreferences
+        else rt.state.momoAccountModelPreferences = value
+      }
+      const settings = serviceOf(rt.ctx, 'settings')
+      const current = settings && section(settings)
+      const previousProfile = current?.user?.providers?.[provider]
+      const models = image ? undefined : profileModels(body.api, catalog, compatibilityModels, entries)
+      const update = models && !sameModels(previousProfile?.models, models)
+      const setModels = value => [{ op: 'set', path: ['providers', provider, 'models'], value }]
+      if (update) await settings.mutate('llm-pi-ai', setModels(models), current.revision)
+      try {
+        await rt.save({ required: true, stage: () => { assign(next); return () => assign(before) }, commit: () => assign(next) })
+      } catch (error) {
+        const latest = update && section(settings)
+        if (latest && isDeepStrictEqual(latest.user?.providers?.[provider], { ...previousProfile, models })) {
+          try { await settings.mutate('llm-pi-ai', setModels(previousProfile.models), latest.revision) }
+          catch { nextCatalogCheck = 0; report() }
+        }
+        if (update) rt.dropCatalog()
+        throw error
+      }
+      rt.dropCatalog()
+      return modelSelection()
+    })
+    pending = result.catch(() => {})
+    return result
   }
   const setModelSelection = modelIds => {
     const identity = catalogIdentity
@@ -219,8 +388,8 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
       if (modelIds !== null && (!Array.isArray(modelIds) || modelIds.length > MAX_CATALOG_MODELS || !modelIds.every(validModelId))) throw refused()
       const allowed = new Set(availableModels().map(model => model.id))
       const normalized = modelIds === null ? null : [...new Set(modelIds.filter(id => allowed.has(id)))].sort()
-      if (isDeepStrictEqual(selectedModels(), normalized)) return modelSelection()
-      const next = normalized === null ? undefined : { identity, modelIds: normalized }
+      if (isDeepStrictEqual(selectedModels(), normalized) && savedSelection()?.catalogVersion === modelCatalog?.version) return modelSelection()
+      const next = normalized === null ? undefined : { identity, modelIds: normalized, ...(modelCatalog?.version === 2 ? { catalogVersion: 2 } : {}) }
       const assign = value => {
         if (value === undefined) delete rt.state.momoAccountModelSelection
         else rt.state.momoAccountModelSelection = value
@@ -247,6 +416,12 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         catalogIdentity = identity
         catalogState = 'checking'
         catalogModels = catalogError = modelReasoning = undefined
+        modelCatalog = undefined
+        preferenceScope = undefined
+        liveModelRefs = new Map()
+        imageModelIds = new Map()
+        publishedModels = new Map()
+        compatibilityModels = new Map()
         nextCatalogCheck = 0
         retryDelay = CATALOG_RETRY_MS
       }
@@ -256,13 +431,16 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
       const settings = serviceOf(rt.ctx, 'settings')
       const credentials = serviceOf(rt.ctx, 'credentials')
       if (!settings || !credentials || rt.readOnly?.() !== undefined) throw refused()
-      const credentialOwned = async marker => {
+      const ownedCredentialHash = async marker => {
         if (typeof credentials.resolve !== 'function') throw refused()
         const info = await credentials.describe(marker.credentialRef)
-        if (info?.source === 'env' || info?.writable === false) return false
+        if (info?.source === 'env' || info?.writable === false) return
         const resolved = await credentials.resolve(marker.credentialRef)
-        return typeof resolved?.value === 'string' && credentialHash(resolved.value) === marker.credentialHash
+        if (typeof resolved?.value !== 'string') return
+        const hash = credentialHash(resolved.value)
+        return hash === marker.credentialHash || hash === previousMarker(marker)?.credentialHash ? hash : undefined
       }
+      const credentialOwned = async marker => (await ownedCredentialHash(marker)) !== undefined
       const sharedCredential = (provider, ref) => Object.entries(section(settings)?.value?.providers ?? {}).some(([id, profile]) => id !== provider && profile?.apiKeyEnv === ref)
       const verified = new Set()
       for (const provider of Object.values(MOMO_PROVIDERS)) {
@@ -271,10 +449,10 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         const current = section(settings)
         const profile = current?.value?.providers?.[provider]
         const user = current?.user?.providers?.[provider]
-        const ownsProfile = profile && user && connectionIdentity(profile) === marker.connection && connectionIdentity(user) === marker.connection
-        if ((profile && !ownsProfile) || !(await credentialOwned(marker))) {
+        const own = ownsProfile(marker, user, profile)
+        if (!(await credentialOwned(marker))) {
           const next = { ...records() }; delete next[provider]; await saveRecords(next)
-        } else if (ownsProfile) verified.add(provider)
+        } else if (own) verified.add(provider)
       }
       let catalogChanged = !isDeepStrictEqual(verifiedProviders, verified)
       verifiedProviders = verified
@@ -284,15 +462,15 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         const current = section(settings)
         const profile = current?.value?.providers?.[provider]
         const user = current?.user?.providers?.[provider]
-        const ownsProfile = profile && user && connectionIdentity(profile) === marker.connection && connectionIdentity(user) === marker.connection
+        const own = ownsProfile(marker, user, profile)
         const ownsKey = await credentialOwned(marker)
         // An externally replaced route or credential is detached, never adopted or deleted.
-        if (profile && (!ownsProfile || !ownsKey)) {
-          const next = { ...records() }; delete next[provider]; await saveRecords(next)
+        if (profile && (!own || !ownsKey)) {
+          if (!ownsKey) { const next = { ...records() }; delete next[provider]; await saveRecords(next) }
           verifiedProviders.delete(provider)
           return
         }
-        if (ownsProfile) {
+        if (own) {
           await settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', provider] }], current.revision)
           catalogChanged = true
         }
@@ -309,7 +487,9 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         if (catalogChanged) rt.dropCatalog()
         return status
       }
-      const models = accountModels(await call('models'), reasoningLevelsOf(section(settings)))
+      const nextCatalog = accountCatalog(await call('models'), reasoningLevelsOf(section(settings)))
+      const { models } = nextCatalog
+      const compatibility = legacyModels(models)
       if (stopped) return status
       let route, url
       if (models.length) {
@@ -330,19 +510,35 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         } else if (profile || (await credentials.describe(keyRef(provider))).configured === true) throw collision()
       }
       for (const [api, provider] of Object.entries(MOMO_PROVIDERS)) {
-        const list = models.filter(model => model.api === api).map(({ api: _api, ...model }) => model)
+        const list = profileModels(api, nextCatalog, compatibility)
         if (list.length === 0) { await remove(provider); continue }
         const current = section(settings)
         const previous = current?.user?.providers?.[provider]
         const profile = {
           displayName: 'MoMo Cloud', api, baseURL: api === 'anthropic-messages' ? url.origin : route.baseURL, apiKeyEnv: keyRef(provider), models: list,
-          retryPolicy: { mode: 'normal', maxRetries: 0 },
+          retryPolicy: { mode: 'normal', maxRetries: 1, retryableCodes: ['EMPTY_RESPONSE'] },
           ...(api === 'openai-completions' ? { compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true } } : {}),
         }
         const marker = { version: 1, credentialRef: keyRef(provider), credentialHash: credentialHash(route.secret), connection: connectionIdentity(profile) }
-        const previousMarker = markerOf(provider)
-        if (!isDeepStrictEqual(previousMarker, marker)) await saveRecords({ ...records(), [provider]: marker })
-        if (previousMarker?.credentialHash !== marker.credentialHash) {
+        const before = markerOf(provider)
+        // The marker, key and DSH settings have separate durable stores. Keep the
+        // verified predecessor until all three agree so a failed write or restart
+        // cannot detach a managed route as a second, permanently stale provider.
+        const previousHash = before && await ownedCredentialHash(before)
+        if (before && previousHash === undefined) throw collision()
+        const predecessor = before && previous && rt.isMoMoProvider(provider) ? {
+          version: 1, credentialRef: before.credentialRef,
+          credentialHash: previousHash,
+          connection: connectionIdentity(previous),
+        } : undefined
+        const checkpoint = predecessor && !isDeepStrictEqual(before, marker) ? { ...marker, previous: predecessor } : marker
+        if (!isDeepStrictEqual(before, checkpoint)) await saveRecords({ ...records(), [provider]: checkpoint })
+        const keyInfo = await credentials.describe(marker.credentialRef), key = await credentials.resolve(marker.credentialRef)
+        const currentHash = typeof key?.value === 'string' ? credentialHash(key.value) : undefined
+        const latest = section(settings)
+        if (keyInfo?.source === 'env' || keyInfo?.writable === false || currentHash !== previousHash
+          || latest?.revision !== current?.revision || !isDeepStrictEqual(latest?.user?.providers?.[provider], previous)) throw collision()
+        if (before?.credentialHash !== marker.credentialHash || before?.previous !== undefined) {
           await credentials.set(marker.credentialRef, route.secret)
           catalogChanged = true
         }
@@ -350,12 +546,14 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
           await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', provider], value: profile }], current?.revision)
           catalogChanged = true
         }
+        if (checkpoint.previous !== undefined) await saveRecords({ ...records(), [provider]: marker })
         verifiedProviders.add(provider)
       }
       // Keep the wire values for each exact route, including routes without adjustable levels.
       const previousReasoning = modelReasoning
-      const nextReasoning = new Map(models.map(model => [
-        `${MOMO_PROVIDERS[model.api]}/${model.id}`,
+      const catalogEntries = models.map(model => [catalogRef(model), model]).concat([...compatibility])
+      const nextReasoning = new Map(catalogEntries.map(([ref, model]) => [
+        ref,
         { key: model.reasoningEfforts ? effortKey(model.reasoningEfforts) : undefined, efforts: model.reasoningEfforts || {} },
       ]))
       const changedEfforts = new Set()
@@ -363,7 +561,17 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         if (previousReasoning?.has(ref) && previousReasoning.get(ref).key !== key) changedEfforts.add(ref)
       }
       modelReasoning = nextReasoning
-      if (catalogChanged || catalogModels === undefined) rt.dropCatalog()
+      if (!isDeepStrictEqual(modelCatalog, nextCatalog)) {
+        catalogChanged = true
+        preferenceScope = randomUUID()
+      }
+      modelCatalog = nextCatalog
+      liveModelRefs = new Map(catalogEntries)
+      imageModelIds = new Map((nextCatalog.imageModels ?? []).map(model => [model.id, model]))
+      publishedModels = nextCatalog.version === 2 ? new Map(catalogEntries) : new Map()
+      compatibilityModels = compatibility
+      catalogModels = models
+      if (catalogChanged) rt.dropCatalog()
       if (changedEfforts.size > 0) {
         const repurposed = (ref, level) => {
           const before = previousReasoning?.get(ref)?.efforts
@@ -374,7 +582,6 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         for (const agent of agents) reconcileModelEffort(agent, previousReasoning)
         await rt.syncMoMoBotEfforts?.(changedEfforts, repurposed)
       }
-      catalogModels = models
       catalogError = undefined
       catalogState = models.length > 0 ? 'ready' : 'empty'
       nextCatalogCheck = now() + CATALOG_RECHECK_MS
@@ -411,11 +618,37 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
     const afterAttempt = catalogAttempt - (catalogState === 'syncing' ? 1 : 0)
     return synchronize(await call(method, body), afterAttempt)
   }
+  const repairs = accountRepairs(rt, MOMO_PROVIDERS)
+  const repairOperation = (method, body) => {
+    const result = pending.then(() => {
+      if (method === 'repair' && rt.momoAccountStatus?.state !== 'connected') throw refused('needs-sign-in')
+      return repairs[method](body)
+    })
+    pending = result.catch(() => {})
+    return result.catch(error => { throw error?.code === 'bot/refused' ? error : refused() })
+  }
   if (enabled) {
     rt.momoAccountConnection = connection
     rt.recoverMoMoCatalog = recover
     rt.isMoMoModelHidden = id => !stopped && selectedModels()?.includes(id) === false
+    rt.momoModelPreferences = ref => {
+      const model = !stopped && rt.momoAccountStatus?.state === 'connected' && !catalogError && liveModelRefs.get(ref)
+      if (model && rt.isMoMoProvider(MOMO_PROVIDERS[model.api])) return preferencesOf(model)
+    }
+    rt.momoImagePreferences = id => !stopped && rt.momoAccountStatus?.state === 'connected' && !catalogError ? preferencesOf(imageModelIds.get(id)) : undefined
     rt.momoCloudReasoningKey = ref => modelReasoning?.get(ref)?.key
+    rt.momoCloudModelInfo = ref => publishedModels.get(ref)
+    rt.isLegacyMoMoReference = ref => compatibilityModels.has(ref)
+    rt.momoCloudDefaultRef = () => modelCatalog?.defaultModel ? catalogRef(modelCatalog.defaultModel) : undefined
+    rt.momoCloudImageDefault = () => modelCatalog?.defaultImageModelId
+    rt.isRetiredMoMoModel = ref => {
+      const delimiter = ref.indexOf('/')
+      const provider = ref.slice(0, delimiter)
+      if (!Object.values(MOMO_PROVIDERS).includes(provider) || publishedModels.has(ref)) return false
+      const profile = section(serviceOf(rt.ctx, 'settings'))?.value?.providers?.[provider]
+      if (profile && !rt.isMoMoProvider(provider)) return false
+      return ref.slice(delimiter + 1).startsWith(PUBLISHED_PREFIX) || modelCatalog?.version === 2
+    }
   }
   rt.momoAccountEndpoint = async (name, body = {}) => {
     if (name === 'connection') return connection()
@@ -438,6 +671,17 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
       case 'refresh':
         refreshing ??= forceCatalog('refresh').finally(() => { refreshing = undefined })
         return refreshing
+      case 'route-repairs':
+        await pending
+        return repairs.view()
+      case 'repair-route': {
+        if (rt.momoAccountStatus?.state !== 'connected') throw refused('needs-sign-in')
+        await repairOperation('repair', body)
+        return forceCatalog('refresh')
+      }
+      case 'restore-route':
+        await repairOperation('restore', body)
+        return rt.momoAccountStatus
       case 'models':
         await pending
         return availableModels()
@@ -445,6 +689,7 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         await pending
         return modelSelection()
       case 'model-selection-set': return setModelSelection(body?.modelIds)
+      case 'model-preferences-set': return setModelPreferences(body)
       case 'usage': return usageView(await call('usage', { page: Math.max(1, Math.min(10000, Math.trunc(Number(body.page) || 1))), pageSize: Math.max(1, Math.min(100, Math.trunc(Number(body.pageSize) || 20))) }))
       case 'open':
         if (!['topup', 'billing', 'security'].includes(body.page)) throw refused()

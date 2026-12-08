@@ -528,9 +528,11 @@ export function install(rt) {
 
   async function createManagedSession(request = {}) {
     assertActiveContext()
-    const { workspaceId, cwd, agentPreset } = request
+    const { initialModel, ...sessionRequest } = request
+    const { workspaceId, cwd, agentPreset } = sessionRequest
+    const initial = selectionOf(initialModel)
     if (!canOwnAgents()) {
-      return ctx.sessionController.create(request)
+      return ctx.sessionController.create(sessionRequest)
     }
     let workspace
     if (workspaceId !== undefined) {
@@ -541,7 +543,7 @@ export function install(rt) {
     }
     const targetCwd = workspace?.path ?? cwd
     if (typeof targetCwd !== 'string' || targetCwd === '') {
-      return ctx.sessionController.create(request)
+      return ctx.sessionController.create(sessionRequest)
     }
     await mkdir(targetCwd, { recursive: true })
     assertActiveContext()
@@ -551,7 +553,7 @@ export function install(rt) {
     const sessionId = `session-${randomUUID()}`
     const handle = await runWithoutInitiator(agents, () => agents.create({
       sessionId,
-      agentOptions: agentOptions(),
+      agentOptions: agentOptions(initial),
       meta: {
         cwd: targetCwd,
         ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
@@ -561,6 +563,7 @@ export function install(rt) {
     // Materialize the JSONL header on disk before allowing idle eviction so
     // an empty Session that unloads before its first message remains resumable.
     try {
+      if (initial && typeof handle.agent.model?.select === 'function') handle.agent.model.select(initial)
       await service('sessions')?.flush?.(handle.agent.session)
     } catch (error) {
       await handle.dispose().catch(() => {})

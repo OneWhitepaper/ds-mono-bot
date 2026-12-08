@@ -332,6 +332,17 @@ test('source and picker visibility distinguish providers without replacing equal
   assert.equal(await rt.defaultModel(), 'momo-cloud/shared')
   assert.equal(await rt.defaultBotModel(), 'momo-cloud-responses/shared')
 
+  rt.momoModelPreferences = ref => ref === 'momo-cloud/shared'
+    ? { displayName: 'Personal name', visible: true, imageInput: false } : undefined
+  const customized = await rt.catalog({ fresh: true })
+  const cloud = customized.find(entry => entry.ref === 'momo-cloud/shared')
+  assert.equal(cloud.name, 'Personal name')
+  assert.equal(cloud.id, 'shared')
+  assert.equal(cloud.pickerHidden, undefined)
+  assert.deepEqual(cloud.input, ['text'])
+  assert.equal(customized.find(entry => entry.ref === 'momo-cloud-responses/shared').name, 'shared')
+  assert.notEqual(models.modelCatalogKey(customized, rt.cachedDefault()), beforeKey, 'legacy managed aliases and modalities refresh the roster')
+
   customDeclared = false
   const changed = await rt.catalog({ fresh: true })
   assert.equal(changed.find(entry => entry.ref === 'momo-cloud-responses/shared').source, undefined)

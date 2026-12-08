@@ -7,6 +7,8 @@ import { SelectMenu } from './select-menu.js'
 import { WorkflowLibrary } from './workflows/index.js'
 import { useLocalText } from './workflows/copy.js'
 import { workflowsEnabled } from '../shared/workflows/feature.js'
+import { Dialog } from './ui/dialog.js'
+import { useLinger } from './motion.js'
 
 const TABS = [['skill', 'Skills'], ['mcp', 'MCP servers'], ['pack', 'Packs'], ['workflow', 'Workflows']]
 const ORIGINS = { user: 'User created', learned: 'Bot learned', workspace: 'Workspace', plugin: 'Plugin provided', bundled: 'Built in', builtin: 'Built in' }
@@ -70,6 +72,8 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
   const [selectedTab, setTab] = useState('skill')
   const tab = !workflowsOn && selectedTab === 'workflow' ? 'skill' : selectedTab
   const [installOpen, setInstallOpen] = useState(false)
+  const [skillChoice, setSkillChoice] = useState(false)
+  const [initialWorkflow, setInitialWorkflow] = useState(false)
   const [query, setQuery] = useState('')
   const [snapshot, setSnapshot] = useState(null)
   const [listError, setListError] = useState('')
@@ -93,6 +97,8 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
   const request = useRef(0)
   const detailRequest = useRef(0)
   const readOnly = Boolean(roster.readOnly)
+  const choiceOpen = skillChoice && tab === 'skill' && !readOnly
+  const [choiceShown, choiceLeaving] = useLinger(choiceOpen, 160)
   const readOnlyRef = useRef(readOnly)
   if (scope.current !== contextId) {
     scope.current = contextId
@@ -101,6 +107,7 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
     draftGeneration.current++
   }
   readOnlyRef.current = readOnly
+  useEffect(() => { if (readOnly) setSkillChoice(false) }, [readOnly])
   useEffect(() => { if (!workflowsOn) setTab(current => current === 'workflow' ? 'skill' : current) }, [workflowsOn])
   useEffect(() => { active.current = true; return () => { active.current = false; epoch.current++; request.current++; detailRequest.current++ } }, [])
   useEffect(() => {
@@ -114,6 +121,8 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
     setOperationNote('')
     setDiagnostic(null)
     setBusy(false)
+    setSkillChoice(false)
+    setInitialWorkflow(false)
   }, [sessionId])
   useEffect(() => {
     const generation = ++request.current
@@ -162,6 +171,8 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
     setOperationNote('')
     setBusy(false)
     setDiagnostic(null)
+    setSkillChoice(false)
+    setInitialWorkflow(false)
   }
   const operate = async (perform, { reload = true, note = '', onResult } = {}) => {
     if (readOnlyRef.current || busyRef.current) return
@@ -214,6 +225,22 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
   const editNative = item => {
     setDraft(null)
     setNativeDraft({ name: item?.name ?? '', id: item?.id, revision: item?.revision ?? current?.nativeMcpRevision, configText: JSON.stringify(item?.config ?? { transport: 'stdio', command: '', args: [], env: {} }, null, 2), commandApproved: false })
+  }
+  const createDraft = kind => {
+    if (readOnlyRef.current || busyRef.current) return
+    setSkillChoice(false)
+    draftGeneration.current++
+    setDraft(blankDraft(kind))
+    setNativeDraft(null)
+  }
+  const createWorkflow = () => {
+    if (readOnlyRef.current || busyRef.current || !workflowsOn) return
+    setSkillChoice(false)
+    setSelectedId('')
+    setDraft(null)
+    setNativeDraft(null)
+    setInitialWorkflow(true)
+    setTab('workflow')
   }
   const importSkill = async event => {
     const file = event.target.files?.[0]
@@ -271,13 +298,20 @@ export function CapabilityCenter({ roster, actions, sessionId = null }) {
       h('span', { className: 'bt-set-hint' }, t('Current context')),
       h(SelectMenu, { 'aria-label': t('Current context'), value: contextId, options: [{ value: '', label: t('Library overview') }, ...contexts.map(value => ({ value: value.sessionId, label: value.label }))], onChange: selectContext }),
       h('span', { className: 'bt-set-hint' }, contextId ? t('Availability for the selected conversation.') : t('Select a conversation to check its available capabilities.'))),
-    h('div', { className: 'bt-cap-tabs', role: 'group', 'aria-label': t('Capability types') }, TABS.filter(([kind]) => workflowsOn || kind !== 'workflow').map(([kind, label]) => h('button', { key: kind, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': tab === kind, onClick: () => { setTab(kind); setSelectedId(''); setDraft(null); setNativeDraft(null) } }, kind === 'workflow' ? localText(label) : t(label)))),
-    tab === 'workflow' ? h(WorkflowLibrary, { sessionId: contextId || null, roster, actions }) : h(Fragment, null,
+    h('div', { className: 'bt-cap-tabs', role: 'group', 'aria-label': t('Capability types') }, TABS.filter(([kind]) => workflowsOn || kind !== 'workflow').map(([kind, label]) => h('button', { key: kind, type: 'button', className: 'bt-soft bt-soft-sm', 'aria-pressed': tab === kind, onClick: () => { setTab(kind); setSelectedId(''); setDraft(null); setNativeDraft(null); setSkillChoice(false); setInitialWorkflow(false) } }, kind === 'workflow' ? localText(label) : t(label)))),
+    choiceShown ? h(Dialog, { open: choiceOpen, leaving: choiceLeaving, title: t('Add skill'), label: t('Add skill'), size: 'sm', portal: true, focusTrap: true, onClose: () => setSkillChoice(false) },
+      h('div', { className: 'bt-workflow-card' },
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy || readOnly || choiceLeaving, onClick: () => createDraft('skill') }, localText('Instruction skill')),
+        h('p', { className: 'bt-set-hint' }, localText('Reusable instructions for the model.')),
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy || readOnly || choiceLeaving || !workflowsOn, onClick: createWorkflow }, localText('Executable workflow')),
+        h('p', { className: 'bt-set-hint' }, localText('Repeatable tasks with saved inputs and execution history.')),
+        !workflowsOn ? h('p', { className: 'bt-set-hint', role: 'status' }, localText('Workflows are turned off. Enable them in General settings.')) : null)) : null,
+    tab === 'workflow' ? h(WorkflowLibrary, { sessionId: contextId || null, roster, actions, initialCreate: initialWorkflow }) : h(Fragment, null,
     h('div', { className: 'bt-cap-toolbar' },
       h('input', { type: 'search', className: 'bt-input', value: query, 'aria-label': t('Search skills and MCP servers'), placeholder: t('Search skills and MCP servers'), onChange: event => setQuery(event.target.value) }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setRefresh(value => value + 1) }, t('Refresh')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': installOpen, disabled: readOnly, onClick: () => setInstallOpen(value => !value) }, t('Install a capability')),
-      !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'data-tour': 'cap-add', disabled: busy, onClick: () => { draftGeneration.current++; setDraft(blankDraft(tab)); setNativeDraft(null) } }, t(tab === 'skill' ? 'Add skill' : tab === 'mcp' ? 'Add shared MCP server' : 'Add pack')) : null,
+      !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'data-tour': 'cap-add', disabled: busy, onClick: () => tab === 'skill' ? setSkillChoice(true) : createDraft(tab) }, t(tab === 'skill' ? 'Add skill' : tab === 'mcp' ? 'Add shared MCP server' : 'Add pack')) : null,
       tab === 'mcp' && current?.nativeMcpAvailable && !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !Number.isSafeInteger(current.nativeMcpRevision), onClick: () => editNative(null) }, t('Add global MCP server')) : null,
       tab === 'skill' && !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => fileInput.current?.click() }, t('Import SKILL.md')) : null,
       h('input', { ref: fileInput, type: 'file', accept: '.md,text/markdown,text/plain', className: 'bt-cap-file', tabIndex: -1, 'aria-label': t('Import SKILL.md'), onChange: importSkill })),

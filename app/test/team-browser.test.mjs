@@ -878,6 +878,40 @@ test('createTeam wires host speech service, switches back from Classic mode on B
   assert.doesNotMatch(appSrc, /\bNotificationWatcher\b/)
 })
 
+test('Agent workspace folds survive sidebar, surface and settings navigation until explicitly changed', async () => {
+  const { sandbox, exports, readHook } = createHarness()
+  sandbox.__testCall = async endpoint => endpoint === 'state'
+    ? { revision: 1, bots: [], rooms: [], agents: [{ id: 'agent', sessions: ['chat'] }] }
+    : {}
+  const { actions, hooks } = exports.createTeam()
+  const collapsedWorkspaces = () => {
+    const folds = readHook(hooks.useUi, state => state.agentWorkspaceFolds)
+    return Object.keys(folds).filter(id => folds[id]).sort()
+  }
+  await actions.refreshLocale()
+  await actions.setSurface('agent')
+  assert.equal(readHook(hooks.useShown), 'chat')
+  assert.deepEqual(collapsedWorkspaces(), [])
+  for (const id of ['alpha', 'beta', '']) actions.setAgentWorkspaceCollapsed(id, true)
+
+  actions.toggleLeftHidden()
+  assert.equal(readHook(hooks.useLayout).pref, 'hidden')
+  actions.toggleLeftHidden()
+  assert.equal(readHook(hooks.useLayout).pref, 'open')
+  await actions.setSurface('bot')
+  assert.equal(readHook(hooks.useSurface).mode, 'bot')
+  await actions.setSurface('agent')
+  assert.equal(readHook(hooks.useSurface).mode, 'agent')
+  actions.openSettings('general')
+  assert.equal(readHook(hooks.useUi).settings.page, 'general')
+  actions.closeSettings()
+  assert.equal(readHook(hooks.useUi).settings, null)
+  assert.deepEqual(collapsedWorkspaces(), ['', 'alpha', 'beta'])
+
+  actions.setAgentWorkspaceCollapsed('alpha', false)
+  assert.deepEqual(collapsedWorkspaces(), ['', 'beta'])
+})
+
 test('sidebar toggles cleanly between shown and 0px hidden, persists width, and keeps single-column Bot layout and macOS rail toggle rules', () => {
   const { sandbox, exports, readHook } = createHarness()
   const team = exports.createTeam()
@@ -966,7 +1000,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'learning-card.js': 'export const PendingLearning = () => null',
     'mark.js': 'export const lookOf = () => ({ color: "blue", icon: "", image: "" })',
     'model-menu.js': 'export const DeepSeekSignIn = () => null',
-    'motion.js': 'export const useLinger = (v) => [v, false]',
+    'motion.js': 'export const SPRING_SLIDE = { duration: 300, easing: "ease" }; export const useLinger = (v) => [v, false]',
     'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
     'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
@@ -999,6 +1033,9 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const SlotErrorBoundary = ({ children }) => children; export const slots = {}; export const useSlotEntries = () => []',
     'team.js': 'export const createTeam = () => globalThis.__testTeam',
     'agent-automations.js': 'export const AgentAutomationsPage = () => null',
+    'agent-summary.js': 'export const AgentSummaryDock = () => null',
+    'agent-summary-button.js': 'export const AgentSummaryButton = () => null',
+    'agent-subagents-model.js': 'export const useAgentSubagents = () => null',
     'agent-workspace-dialog.js': 'export const AgentWorkspaceDialog = () => null',
     'native-agent-controls.js': 'export const AgentPermissions = () => null',
     'ui-recovery.js': 'export const uiRecovery = { takeTarget: () => null }',
@@ -1049,6 +1086,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
         slots[i] = typeof next === 'function' ? next(slots[i]) : next
       }]
     },
+    useId: () => 'summary-id',
     useRef: (initial) => {
       const i = idx++
       if (!(i in slots)) slots[i] = { current: initial }

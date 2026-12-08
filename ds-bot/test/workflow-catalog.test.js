@@ -181,7 +181,7 @@ test('ordinary model steps use the lightweight discovery path, never the full wo
   assert.equal(await f.events.get('agent/pre-step')({ agent: f.agent }, next), 'ordinary answer')
   assert.equal(await f.events.get('agent/pre-step')({ agent: f.agent }, next), 'ordinary answer')
   assert.deepEqual(new Set(f.calls), new Set(['catalog']))
-  assert.equal(f.registered.size, 4)
+  assert.equal(f.registered.size, 5)
   assert.match(f.prompt(), /Saved report/)
 })
 
@@ -194,8 +194,9 @@ test('a library or privacy change during discovery discards the stale response b
   finish({ items: [{ id, title: 'Formerly shared report', summary: 'Old visible template', status: 'active' }] })
   await pending
   assert.equal(loads, 2)
-  assert.equal(f.registered.size, 0)
-  assert.equal(f.prompt(), '')
+  assert.equal(f.registered.size, 1)
+  assert.match(f.prompt(), /propose_workflow/)
+  assert.doesNotMatch(f.prompt(), /Formerly shared/)
 })
 
 test('continuous team saves cannot hold a model step open or publish stale discovery, and a later stable sync recovers', async t => {
@@ -208,7 +209,7 @@ test('continuous team saves cannot hold a model step open or publish stale disco
     return { items: [{ id, title: unstable ? 'Stale report' : 'Current report', summary: 'Write the report', status: 'active' }] }
   })
   await f.sync(f.agent)
-  assert.equal(f.registered.size, 4)
+  assert.equal(f.registered.size, 5)
   const before = loads
   unstable = true
   const pending = f.sync(f.agent)
@@ -222,7 +223,7 @@ test('continuous team saves cannot hold a model step open or publish stale disco
   unstable = false
   f.hooks.saved()
   await f.sync(f.agent)
-  assert.equal(f.registered.size, 4)
+  assert.equal(f.registered.size, 5)
   assert.match(f.prompt(), /Current report/)
   assert.doesNotMatch(f.prompt(), /Stale report/)
 })
@@ -244,13 +245,13 @@ test('releasing a Session during discovery prevents the late response and later 
 test('Session release removes mounted discovery tools and unarchiving allows a fresh qualification', async t => {
   const f = installer(t)
   await f.sync(f.agent)
-  assert.equal(f.registered.size, 4)
+  assert.equal(f.registered.size, 5)
   f.hooks.released(f.agent.session.id, { agent: f.agent })
   assert.equal(f.registered.size, 0)
   assert.equal(f.prompt(), '')
   await f.hooks.unarchiving(f.agent.session.id, { agent: f.agent })
   await f.sync(f.agent)
-  assert.equal(f.registered.size, 4)
+  assert.equal(f.registered.size, 5)
 })
 
 test('plugin disposal while discovery is pending leaves no tools or prompt behind', async t => {

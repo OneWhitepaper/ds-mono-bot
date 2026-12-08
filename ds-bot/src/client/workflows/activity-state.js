@@ -4,7 +4,7 @@ import { hostText } from '../i18n.js'
 import { conversationFor } from '../sources.js'
 import { subscribe } from './state.js'
 
-const EMPTY = { runs: [], changes: [], error: '' }
+const EMPTY = { runs: [], changes: [], drafts: [], error: '' }
 const entries = new Map()
 const POLL_MS = 1800
 
@@ -14,7 +14,7 @@ function publish(entry) {
 
 function schedule(entry) {
   clearTimeout(entry.timer)
-  if (entry.listeners.size && entry.snapshot.runs.some(run => ['running', 'waiting'].includes(run.status))) entry.timer = setTimeout(() => { void read(entry) }, POLL_MS)
+  if (entry.listeners.size && entry.snapshot.runs.some(run => run.cleanupPending || ['running', 'waiting'].includes(run.status))) entry.timer = setTimeout(() => { void read(entry) }, POLL_MS)
 }
 
 async function read(entry) {
@@ -28,7 +28,7 @@ async function read(entry) {
     const value = await call('workflow-runs', { sessionId: entry.sessionId }, controller.signal)
     if (controller.signal.aborted || entry.controller !== controller) return
     if (entry.epoch !== epoch) { entry.dirty = true; return }
-    entry.snapshot = { runs: value.runs ?? [], changes: value.changes ?? [], error: '' }
+    entry.snapshot = { runs: value.runs ?? [], changes: value.changes ?? [], drafts: value.drafts ?? [], error: '' }
     entry.loaded = true
     publish(entry)
   } catch (error) {

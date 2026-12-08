@@ -12,8 +12,10 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { modelsFor } from '../src/client/agent-routes.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
+import { parseSessionLogBuffer } from '../src/host/session-log-repair.js'
 
 const [name, port, ...rest] = process.argv.slice(2)
 if (!name || !port) {
@@ -490,19 +492,36 @@ await step('Chief runs a background task forked from its own chat and receives t
   await settle()
   const page = task === undefined ? null : await api('bot-task-read', { botId: chief().id, taskId: task.id })
   const swapBlocked = task === undefined ? false : await api('bot-open-part', { botId: chief().id, sessionId: task.sessionId }).then(() => false, () => true)
-  return { task, page, swapBlocked }
-}, ({ task, page, swapBlocked }, calls) => {
+  let inheritance
+  if (task !== undefined) {
+    const saved = chief().tasks.find(item => item.id === task.id)
+    const read = sessionId => parseSessionLogBuffer(readFileSync(join(HOME, 'sessions', folderOf(sessionId), sessionId, 'session.v4.jsonl.zstd')))
+    const parent = read(saved.from)
+    const child = read(saved.sessionId)
+    const seed = child.events.findIndex(event => event.type === 'session/end-seed' && event.data?.inherited === true)
+    const completed = parent.events.findLastIndex(event => event.type === 'turn/end' && event.time <= saved.startedAt)
+    inheritance = {
+      events: seed,
+      forked: child.header.isSeeded && saved.forkedPrefixSessionId === saved.sessionId,
+      complete: seed > 0 && seed === completed + 1 && saved.startSeq === seed,
+      matches: isDeepStrictEqual(child.events.slice(0, seed), parent.events.slice(0, seed)),
+    }
+  }
+  return { task, page, swapBlocked, inheritance }
+}, ({ task, page, swapBlocked, inheritance }, calls) => {
   const outputs = calls.flatMap(call => call.out ?? []).filter(block => block.type === 'text').map(block => block.text)
   const taskLine = outputs.find(line => line.includes('后台任务已完成，共继承'))
   const inherited = Number(/共继承 (\d+) 条消息/.exec(taskLine ?? '')?.[1] ?? 0)
+  const taskCall = calls.find(call => call.last?.startsWith(`[Background task · "后台冒烟" (${task?.id})]`))
   const fgReport = outputs.find(line => line.includes('已收到后台任务汇报'))
   return expect(
     task?.status === 'completed'
-      && inherited > 5
+      && inherited === taskCall?.messages
+      && inheritance?.forked && inheritance.complete && inheritance.matches
       && fgReport !== undefined
       && page?.sessionId === task.sessionId
       && swapBlocked === true,
-    `task=${JSON.stringify(task)} inherited=${inherited} fgReport=${fgReport} page=${page?.sessionId} swapBlocked=${swapBlocked}`,
+    `task=${JSON.stringify(task)} inherited=${inherited} fork=${JSON.stringify(inheritance)} fgReport=${fgReport} page=${page?.sessionId} swapBlocked=${swapBlocked}`,
   )
 })
 

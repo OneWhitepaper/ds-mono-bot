@@ -13,7 +13,7 @@ export const MENU_EXIT_MS = 120
 
 // A menu that opens under its trigger, or above when the window has no room below.
 // A click outside, Escape, or scrolling the page or a trigger ancestor closes it.
-export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
+export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss, getUpperEdge) {
   const [anchor, setAnchor] = useState(null)
   const [place, setPlace] = useState(null)
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS)
@@ -76,11 +76,13 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
     const rawLeft = align === 'left' ? rect.left : rect.right - width
     const left = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8))
     const below = viewBottom() - rect.bottom
+    const upperEdge = getUpperEdge?.(button.current)
+    const above = Number.isFinite(upperEdge) ? Math.min(upperEdge, rect.top) : rect.top
     const originX = align === 'left' ? 'left' : 'right'
-    setPlace(below >= 260 || below >= rect.top
+    setPlace(below >= 260 || below >= above
       ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, '--bt-origin': `top ${originX}` }
-      : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, '--bt-origin': `bottom ${originX}` })
-  }, [anchor, tick, minWidth, align])
+      : { left, width, bottom: viewBottom() - above + (above === rect.top ? 4 : 8), maxHeight: above - 16, '--bt-origin': `bottom ${originX}` })
+  }, [anchor, tick, minWidth, align, getUpperEdge])
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close }
 }
 
@@ -124,8 +126,10 @@ export function Collapse({ open, children }) {
     h('div', { className: 'bt-collapse-in' }, open ? children : last.current))
 }
 
-// Declarative portal popover menu backed by `useAnchoredMenu`.
+// Declarative portal popover menu backed by `useAnchoredMenu`. An explicit null
+// portalTarget lets an inline caller wait for its host ref without remounting from body.
 export function PopoverMenu({
+  id,
   menuRef,
   place,
   leaving = false,
@@ -133,17 +137,21 @@ export function PopoverMenu({
   role = 'menu',
   className = '',
   style = null,
+  portalTarget,
   children,
 }) {
   if (!place || typeof document === 'undefined') return null
+  const target = portalTarget === undefined ? document.body : portalTarget
+  if (!target) return null
   const up = place.bottom !== undefined
   const classes = ['bt-menu', up ? 'bt-menu-up' : '', className].filter(Boolean).join(' ')
   return createPortal(h('div', {
+    id,
     ref: menuRef,
     className: classes,
     role,
     'aria-label': label,
     'data-leaving': leaving ? '' : undefined,
     style: style ? { ...place, ...style } : place,
-  }, children), document.body)
+  }, children), target)
 }

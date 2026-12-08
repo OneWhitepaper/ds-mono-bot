@@ -39,7 +39,7 @@ const { outputFiles } = await build({
       }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: 'assistant-stream.js', namespace: 'qt-stream' }))
       bundler.onLoad({ filter: /.*/, namespace: 'qt-stream' }, () => ({
-        contents: 'export const assembleAssistantStream = () => null; export const createAssistantStreamAccumulator = () => ({ apply() {}, snapshot: () => null })',
+        contents: 'export const assembleAssistantStream = () => null; export const assistantStreamFirstTokenTime = () => undefined; export const createAssistantStreamAccumulator = () => ({ apply() {}, snapshot: () => null })',
         loader: 'js',
       }))
     },

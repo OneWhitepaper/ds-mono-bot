@@ -235,6 +235,37 @@ test('Step 6: ImageLightbox revokes full-size blob URLs on close, unmount, and l
   }
 })
 
+test('switching between images drops an older full-size load after the new one is selected', async () => {
+  const revoked = []
+  const restore = URL.revokeObjectURL
+  URL.revokeObjectURL = url => revoked.push(url)
+  let resolveFirst
+  let resolveSecond
+  const first = h(ImageLightbox, {
+    open: true, imageKey: 'first', src: 'blob:thumb-first', alt: 'first image',
+    loadFull: () => new Promise(resolve => { resolveFirst = resolve }),
+  })
+  const second = h(ImageLightbox, {
+    open: true, imageKey: 'second', src: 'blob:thumb-second', alt: 'second image',
+    loadFull: () => new Promise(resolve => { resolveSecond = resolve }),
+  })
+  const view = mount(first)
+  const source = () => document.body.querySelector('.dsb-lightbox-img').getAttribute('src')
+  try {
+    view.update(second)
+    assert.equal(source(), 'blob:thumb-second')
+    await act(async () => { resolveSecond('blob:full-second') })
+    assert.equal(source(), 'blob:full-second')
+    await act(async () => { resolveFirst('blob:full-first') })
+    assert.equal(source(), 'blob:full-second')
+    assert.deepEqual(revoked, ['blob:full-first'])
+  } finally {
+    view.unmount()
+    URL.revokeObjectURL = restore
+  }
+  assert.deepEqual(revoked, ['blob:full-first', 'blob:full-second'])
+})
+
 test('Step 7: ChatRows memoizes existing rows across incremental appends and prepends, and mergeIncrementalItems preserves references', () => {
   const roster = {
     bots: [{ id: 'b1', name: 'Chief', color: 'blue' }],

@@ -53,7 +53,7 @@ The easiest way to set up other bots and group chats is to just talk to your Mai
 **Settings** opens on an **Overview** console showing items that need attention, your team, recent usage, and quick cards for every area. Press `⌘K` / `Ctrl+K` (or use the top search bar) to jump straight to any setting, bot, group chat, or model. Domains scroll as one page with top anchors:
 
 - **General** & **Appearance** (live preview, 8 UI languages, themes, layout and motion)
-- **Models**: Providers · Local agents · Bot models · DeepSeek services
+- **Models**: Providers · Local agents · Bot models · Image Generation (desktop) · DeepSeek services
 - **Team**: Bots · Group chats · Scheduled tasks
 - **Connect**: Connectors · IM · Phone · API
 - **Skills & MCP**: Skills · MCP servers · Packs
@@ -61,6 +61,10 @@ The easiest way to set up other bots and group chats is to just talk to your Mai
 - **Usage** & **About MoMo bot** (includes **Feedback**)
 
 In the standalone desktop app, you can use your ChatGPT plan for bot models without an OpenAI API key. Under **Settings → Models → Providers**, open **OpenAI** (or select it under **Add a provider**) and choose **Sign in with ChatGPT**. This requires OS-backed secure storage. See [Models](ds-bot/README.md#models) for how to enable plan usage and choose a model.
+
+In the desktop app, choose a default under **Settings → Models → Image Generation**. You can use an image model available to your MoMo Cloud account or configure an OpenAI Images compatible API that returns inline Base64. In a Bot or Agent chat using the built-in engine, ask for one or more images in the same message as written work, up to ten images per message. The chat keeps its selected model; independent images can run concurrently through the existing image tools, using the selected image provider, and appear separately in the conversation. Completed images remain available if a later image fails or you stop generation. **Use as reference** adds a result to the current draft so you can ask an edit-capable model to revise it. You can also save a result to the workspace or make a Bot avatar through the same image provider. **Test connection** does not generate an image.
+
+Explicit image-only requests can finish directly when every requested result is confirmed successful. Otherwise the chat model continues normally. MoMo Cloud can recover one empty response per failed chat step, retaining successful tool results without generating the images again. Recovery can incur another chat input-token charge; persistent errors remain visible.
 
 > **Note on web search**: MoMo bot selects its `auto` search provider for the whole profile. If you disable `web-search-auto`, select another registered search provider in that profile too. See [Web search](ds-bot/README.md#web-search) and the [recovery steps](docs/known-issues.md#web-search-fails-everywhere-after-turning-off-web-search-auto).
 
@@ -155,6 +159,8 @@ The macOS desktop app uses **MoMo Computer Use**, a separate cat-icon applicatio
 ### Saved workflows
 
 **Settings → Skills & MCP → Workflows** is shared by Bot and MoMo agent mode. After a reusable task completes, select **Save workflow**, review its actual actions and inputs, and save it. A saved template does not run until you request that task or start it from the library. Use `/workflow <id> [JSON inputs]` for an explicit chat invocation; the conversation can list and read only its visible workflows. Local CLI sessions cannot replay Harness actions.
+
+For repeated work over several inputs, ask MoMo to draft a script workflow in chat or select **Create script workflow** in the library. Review the full script and its inputs, then select **Confirm and save**. You can ask for the saved workflow by its exact name when that name is unique in the conversation. The script runs on the computer hosting MoMo and can loop over inputs, run independent steps in parallel, and handle errors. Model requests use the current conversation’s configured model API. The packaged worker’s suspend and resume path has been tested on macOS. Native Windows and Linux package checks are pending.
 
 Runs use the current conversation’s tools and permissions. Fixed actions execute in order; judgement, checks and teammate review return to the current model. Folded cards show progress, cancellation, pause reasons and real teammate replies. Unknown side effects require verification before retry or skip. **Preview fix** and **Preview new path** use the recorded correction interval; review before applying **Keep fix** or **Save new path**. Saving, editing and learning offer a one-use, version-checked **Undo** during the current app run, for up to 24 hours; this changes the template, not actions already performed.
 

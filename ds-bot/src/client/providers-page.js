@@ -175,13 +175,14 @@ function keyState(key) {
 // ---------------------------------------------------------------------------------------
 // The list.
 
-function providerRows(providers) {
+function providerRows(providers, includeCloud) {
   const cloud = providers.filter(isCloudProvider)
-  if (cloud.length === 0) return providers
+  if (cloud.length === 0 && !includeCloud) return providers
   const connection = {
     id: 'momo-cloud', name: t('MoMo Cloud'), auth: 'momo-account',
     models: cloud.flatMap(route => route.models), error: cloud.find(route => route.error)?.error,
   }
+  if (cloud.length === 0) return [connection, ...providers]
   return providers.flatMap(provider => provider === cloud[0] ? [connection] : isCloudProvider(provider) ? [] : [provider])
 }
 
@@ -198,8 +199,8 @@ export function ProvidersPage({ actions, roster, Section }) {
   if (error) return h('p', { className: 'bt-set-hint', 'data-error': '' }, error)
   if (view === null) return h(Skeleton, { rows: 3 })
   if (!view.available) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot set up model providers.'))
-  const providers = providerRows(view.providers)
-  const explainCloud = typeof actions.openMoMoAccount === 'function' || providers.some(isCloudProvider)
+  const providers = providerRows(view.providers, typeof actions.openMoMoAccount === 'function')
+  const explainCloud = providers.some(isCloudProvider)
   const addBtn = view.addable.length > 0 || view.protocols?.length > 0
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'provider-add', onClick: () => actions.openSettings('models', 'add') }, h(PlusIcon), t('Add a provider'))
     : null
@@ -208,7 +209,7 @@ export function ProvidersPage({ actions, roster, Section }) {
       const cloud = isCloudProvider(provider)
       return h(ProviderRow, {
         key: cloud ? 'source:momo-cloud' : provider.id, provider, roster,
-        onOpen: () => cloud ? actions.openSettings('momo-account', 'momo-cloud-models') : actions.openSettings('models', `provider:${provider.id}`),
+        onOpen: () => cloud ? actions.openSettings('models', 'managed-momo-cloud') : actions.openSettings('models', `provider:${provider.id}`),
       })
     }),
     explainCloud ? h('p', { className: 'bt-set-hint bt-pv-list-note' }, t('MoMo Cloud syncs models from your MoMo account. Add a provider to connect your own API.')) : null)
@@ -220,12 +221,12 @@ export function ProviderRow({ provider, roster, onOpen }) {
   const families = cloud ? groupCloudModels(provider.models) : []
   const count = cloud ? families.reduce((sum, family) => sum + family.models.length, 0) : provider.models.length
   // A provider waiting for its key serves nothing yet; its state says so.
-  const hint = count > 0 ? t('{count} models', { count }) : state?.[0] === 'missing' || provider.error ? '' : t('No models')
+  const hint = cloud && count === 0 ? '' : count > 0 ? t('{count} models', { count }) : state?.[0] === 'missing' || provider.error ? '' : t('No models')
   const summary = families.length > 0 ? [hint, ...families.map(family => t(family.label))].join(' · ') : hint
   return h('button', { type: 'button', className: 'bt-set-row bt-pv-row', onClick: onOpen },
     h(Logo, { id: provider.id, name: provider.name, cloud }),
     h('span', { className: 'bt-set-copy' },
-      h('span', { className: 'bt-pv-row-title' }, provider.name, provider.custom && provider.name !== provider.id ? h('code', { className: 'bt-pv-row-id' }, provider.id) : null),
+      h('span', { className: 'bt-pv-row-title' }, provider.name, !cloud && provider.name === 'MoMo Cloud' ? ` · ${t('Custom API')}` : null, provider.custom && provider.name !== provider.id ? h('code', { className: 'bt-pv-row-id' }, provider.id) : null),
       summary && (cloud || !provider.error) ? h('span', { className: 'bt-set-hint' }, summary) : null,
       provider.error ? h('span', { className: 'bt-set-hint', 'data-error': '' }, provider.error) : null),
     h('span', { className: 'bt-set-control' },

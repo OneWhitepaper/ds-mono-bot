@@ -116,6 +116,15 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const useReadSettingsShellHeld = useSettingsShellHeld ?? useDefaultFalse
   const useReadUpdate = useUpdate ?? useDefaultNull
   const frameSnap = useReadFrame(value => value)
+  const flowBreakpoint = workspace?.layout?.flowBreakpoint
+  const [workspaceFlow, setWorkspaceFlow] = useState(() => Boolean(flowBreakpoint && typeof window !== 'undefined' && window.innerWidth <= flowBreakpoint))
+  useEffect(() => {
+    const sync = () => setWorkspaceFlow(Boolean(flowBreakpoint && window.innerWidth <= flowBreakpoint))
+    sync()
+    if (!flowBreakpoint) return
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [flowBreakpoint])
   const pref = useReadSidebarPref(value => value)
   const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
   const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
@@ -225,9 +234,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const layout = frameLayout({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
     pref, drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
+    panel: open ? { view: open.view, yielded: ui.panelYield === true, minWidth: workspace?.layout?.minWidth, minChatWidth: workspace?.layout?.minChatWidth } : null,
   })
-  const shown = open !== null && layout.panel !== 'folded' && !(dockedInbox && inboxVisible) ? open : null
+  const shown = open !== null && (workspaceFlow || layout.panel !== 'folded') && !(dockedInbox && inboxVisible) ? open : null
   const [kept, setKept] = useState(shown)
   useEffect(() => {
     if (shown) { setKept(shown); return undefined }
@@ -376,7 +385,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace })), document.body)) : null,
+    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace })), workspace?.portalTarget ?? document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,

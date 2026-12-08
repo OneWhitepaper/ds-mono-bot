@@ -2,6 +2,7 @@ import { posix, win32 } from 'node:path'
 import { WORKFLOW_MAX_BYTES, workflowSchema } from '../../shared/workflows/format.js'
 import { redactSecretsInText } from '../../shared/workflows/redact.js'
 import { workflowError } from './store.js'
+import { isScriptWorkflow, scriptDefinitionSchema } from '../../shared/workflows/script-definition.js'
 
 const MASK = '••••••'
 const SECRET_KEY = /^(?:authorization|proxy[-_]?authorization|(?:set[-_]?)?cookie|credentials?|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|client[-_]?secret|password|passphrase|private[-_]?key|secret)$/i
@@ -83,12 +84,13 @@ export function workflowData(rt, value, { rejectSecrets = true, maxBytes = WORKF
 
 export function parseWorkflow(rt, value) {
   const clean = workflowData(rt, value)
-  const parsed = workflowSchema.safeParse(clean)
+  const parsed = (isScriptWorkflow(clean) ? scriptDefinitionSchema : workflowSchema).safeParse(clean)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
     throw workflowError('invalid', `Invalid workflow${issue?.path?.length ? ` at ${issue.path.join('.')}` : ''}: ${issue?.message ?? 'check the steps and inputs.'}`)
   }
   const workflow = parsed.data
+  if (isScriptWorkflow(workflow)) return workflow
   const knownSteps = new Set()
   function checkRefs(node) {
     if (!node || typeof node !== 'object') return

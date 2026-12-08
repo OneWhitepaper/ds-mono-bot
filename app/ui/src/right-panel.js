@@ -28,6 +28,10 @@ const RefreshIcon = () => h('svg', {
 
 const AgentChangeRequestsPanel = lazy(() => import('./agent-change-requests.js').then(mod => ({ default: mod.AgentChangeRequestsPanel })))
 const AgentSideChat = lazy(() => import('./chat.js').then(mod => ({ default: mod.Chat })))
+const AgentSubagentsPane = createRetryableLazy(
+  createChunkLoader(() => import('./agent-subagents-pane.js'), /\/agent-subagents-pane(?:-[^/?#]+)?\.js(?:$|[?#])/i),
+  mod => mod.AgentSubagentsPane,
+)
 const OpenExternalIcon = () => h('svg', {
   width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
@@ -1829,7 +1833,7 @@ const useNoRoster = selector => selector(EMPTY_ROSTER)
  * mounted while their tabs stay open so expanded folders, preview state, live PTY sessions,
  * and plugin state survive switching across Details, Side chat, Browser, and workspace tabs.
  */
-export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, onOpenAgentPlugins, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null }) {
+export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, onOpenAgentPlugins, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null, imageDraft = null, agentSubagents = null }) {
   const { actions, chat: feed } = team
   const useRosterHook = typeof team?.useRoster === 'function' ? team.useRoster : useNoRoster
   const folderScopeKey = useRosterHook((roster) => {
@@ -1887,6 +1891,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const hasTerminal = openSet.has('terminal')
   const hasForge = openSet.has('forge')
   const hasTrace = openSet.has('trajectory') && Boolean(panel?.trace?.sessionId)
+  const hasAgentSubagents = openSet.has('agent-subagents') && Boolean(sessionId) && panel?.agentSubagents?.sessionId === sessionId
+  const agentSubagentsState = agentSubagents?.sessionId === sessionId ? agentSubagents : null
 
   // Keep workspace roots synced for Terminal even when the Files tab is not mounted.
   useEffect(() => {
@@ -2391,7 +2397,17 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
 
   return h('div', { className: 'dsb-ws-body' },
     hasTrace ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'trajectory' },
-      h(SessionTrace, { sessionId: panel.trace.sessionId, target: panel.trace, feed, readOnly, visible: visible && activeTab === 'trajectory' })) : null,
+      h(SessionTrace, { sessionId: panel.trace.sessionId, target: panel.trace, feed, readOnly, presentation: panel.trace.agentRoot === true ? 'timeline' : 'events', showModelInput: panel.trace.agentRoot === true, visible: visible && activeTab === 'trajectory' })) : null,
+    hasAgentSubagents ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'agent-subagents' },
+      h(SlotErrorBoundary, {
+        slotName: 'workspace:agent-subagents',
+        resetKey: `agent-subagents:${sessionId}`,
+        onError: () => { AgentSubagentsPane.reset() },
+      }, h(Suspense, { fallback: h('div', { className: 'dsb-rp-empty', role: 'status' }, t('Loading…')) },
+        h(AgentSubagentsPane, {
+          key: sessionId, sessionId, team, registry, readOnly, visible: visible && activeTab === 'agent-subagents',
+          data: agentSubagentsState?.data, catalog: agentSubagentsState?.catalog,
+        })))) : null,
     activeSide && visible ? h('div', { className: 'dsb-ws-pane dsb-side-conversation', 'data-agent-side-session': activeSide.id },
       h('div', { className: 'bt-note dsb-side-conversation-note' }, t('Side conversation'), ' · ', t('The source conversation stays unchanged.'),
         !readOnly && activeSide.rootSessionId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void actions.newAgentSideChat?.(activeSide.rootSessionId) } }, t('New side conversation')) : null),
@@ -2417,6 +2433,10 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       : null,
     previewEntries.map((entry) => {
       const state = fileStates[entry.id] ?? { data: null, loading: true, error: '', updated: false }
+      const canUseImage = visible && !readOnly && activeTab === entry.id && !entry.virtual && !state.outsideWorkspace
+        && imageDraft?.chatSessionId === sessionId && typeof imageDraft?.addImage === 'function'
+        && (entry.sessionId == null || entry.sessionId === sessionId || entry.sessionId === imageDraft.sessionId)
+        && (entry.botId == null || entry.botId === imageDraft.botId)
       return h('div', {
         key: entry.id,
         className: 'dsb-ws-pane',
@@ -2439,6 +2459,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         autoRefresh,
         onToggleAutoRefresh: entry.virtual ? null : toggleAutoRefresh,
         onRetry: entry.virtual || state.outsideWorkspace ? null : () => loadPreviewEntry(entry, { silent: false, retry: true }),
+        onUseImage: canUseImage ? image => imageDraft.addImage(imageDraft.sessionId, image) : null,
         onOpenFile: openWorkspaceFile,
         onRevealFolder: revealWorkspaceFolder,
         onOpenInDefaultApp: entry.virtual || state.outsideWorkspace ? null : () => runPreviewOpenAction(entry, state, 'open'),

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -77,19 +78,33 @@ async function bootRealBotRuntime(t, {
   const noteCalls = []
   const archived = []
   const warnings = []
-  const originalSessionByRequest = new WeakMap()
+  const requestSession = new AsyncLocalStorage()
   let partCounter = 0
 
+  // Re-entry may replace both the request and messages after cache-key routing.
+  // Carry the original session through the actual iterator reads instead of array identity.
   root.on('llm/stream', (options, next) => {
-    if (options?.messages && typeof options.sessionId === 'string' && !originalSessionByRequest.has(options.messages)) {
-      originalSessionByRequest.set(options.messages, options.sessionId)
+    const sessionId = requestSession.getStore() ?? options.sessionId
+    const stream = next()
+    return {
+      async *[Symbol.asyncIterator]() {
+        const iterator = stream[Symbol.asyncIterator]()
+        try {
+          for (;;) {
+            const entry = await requestSession.run(sessionId, () => iterator.next())
+            if (entry.done) return
+            yield entry.value
+          }
+        } finally {
+          if (iterator.return) await requestSession.run(sessionId, () => iterator.return())
+        }
+      },
     }
-    return next()
   }, { prepend: true })
 
   class ContractAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels(provider) { return [{ provider, id: 'm', name: 'm', inputModalities: ['text'] }] }
     async resolveModel(provider, id) {
       return {
         provider,
@@ -101,7 +116,7 @@ async function bootRealBotRuntime(t, {
       }
     }
     async *stream(req) {
-      const logicalSessionId = originalSessionByRequest.get(req.messages) ?? req.sessionId
+      const logicalSessionId = requestSession.getStore() ?? req.sessionId
       if (req.purpose === 'handoff') {
         const record = { sessionId: logicalSessionId, tools: req.tools, messages: req.messages }
         noteCalls.push(record)

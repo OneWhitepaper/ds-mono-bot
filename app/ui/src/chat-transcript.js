@@ -12,8 +12,8 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
+import { findTurnAnchor, TurnNavigation } from './turn-navigation.js'
 import { UserMessageText } from './user-text.js'
 
 // The chat follows its end while the user is this close to it.
@@ -557,9 +557,9 @@ export const Transcript = memo(function Transcript({
   onWritingChange,
   onRetryableFailureChange,
   onOpenSubagent,
+  onUseImage,
   onPopSubagent,
   onSelectSubagentDepth,
-  onSubagentCatalogChange,
   actions,
   hooks,
   feed,
@@ -576,7 +576,11 @@ export const Transcript = memo(function Transcript({
 
   const sessionBlank = useSessions(list => list.byId[activeSessionId]?.blank === true)
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
-  const messageJump = hooks.useUi?.(state => (state?.messageJump?.viewSessionId ?? state?.messageJump?.sessionId) === sessionId ? state.messageJump : null)
+  const externalJump = hooks.useUi?.(state => (state?.messageJump?.viewSessionId ?? state?.messageJump?.sessionId) === sessionId ? state.messageJump : null)
+  const [turnJump, setTurnJump] = useState(null)
+  const [landedTurn, setLandedTurn] = useState(null)
+  const currentTurnJump = turnJump?.sessionId === viewedSessionId ? turnJump : null
+  const messageJump = externalJump ?? currentTurnJump
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
   const viewedSessionRunning = hooks.useSessionStatus(map => map.get(viewedSessionId)?.running === true)
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
@@ -641,6 +645,10 @@ export const Transcript = memo(function Transcript({
   }, [scrollerRef])
 
   useLayoutEffect(() => () => stopJumpCentering.current?.(), [viewedSessionId])
+  useLayoutEffect(() => {
+    setTurnJump(prev => prev && (prev.sessionId !== viewedSessionId || externalJump) ? null : prev)
+    setLandedTurn(null)
+  }, [viewedSessionId, externalJump])
 
   useLayoutEffect(() => {
     keep.current = null
@@ -674,6 +682,7 @@ export const Transcript = memo(function Transcript({
   if (transcriptRef) {
     transcriptRef.current = {
       followBottom() {
+        resumeTurnReading()
         stopJumpCentering.current?.()
         pendingRestoreRef.current = null
         follow.current = true
@@ -682,6 +691,7 @@ export const Transcript = memo(function Transcript({
         if (activeSessionId) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
       },
       resetFollow() {
+        resumeTurnReading()
         stopJumpCentering.current?.()
         pendingRestoreRef.current = null
         follow.current = true
@@ -713,12 +723,13 @@ export const Transcript = memo(function Transcript({
     if (!viewingSubagent) classicData?.setCursor(dmChat.log.cursor)
   }, [classicData, viewingSubagent, dmChat.log.cursor])
   const { log: { events }, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry } = dmChat
+  const hiddenSummaryTurns = hooks.useRoster(value => classicData ? value.exchangeTurns?.[activeSessionId] : undefined)
   useEffect(() => {
     classicData?.setTrajectory({
       sessionId: viewedSessionId, parent: followParent, mode: followMode,
-      events, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry,
+      events, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry, hiddenTurns: hiddenSummaryTurns,
     })
-  }, [classicData, viewedSessionId, followParent, followMode, events, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry])
+  }, [classicData, viewedSessionId, followParent, followMode, events, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry, hiddenSummaryTurns])
 
   const dmWriting = !isRoom && dmChat.log.writing !== null
   useEffect(() => {
@@ -853,11 +864,18 @@ export const Transcript = memo(function Transcript({
     }
   }
 
+  const resumeTurnReading = () => {
+    if (currentTurnJump) setTurnJump(null)
+    if (landedTurn) setLandedTurn(null)
+  }
+
   const onWheel = (event) => {
+    resumeTurnReading()
     if (event.deltaY < 0) breakFollow(event.target)
   }
 
   const onTouchStart = (event) => {
+    resumeTurnReading()
     touchStartYRef.current = event.touches?.[0]?.clientY ?? null
   }
 
@@ -875,13 +893,15 @@ export const Transcript = memo(function Transcript({
   const onTranscriptKeyDown = (event) => {
     // A focused control that handles the key itself (menus, radio groups, lists) does not scroll the transcript.
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
-    if (event.key !== 'PageUp' && event.key !== 'Home' && event.key !== 'ArrowUp') return
+    if (!['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
     const tag = String(event.target?.tagName ?? '').toUpperCase()
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return
-    breakFollow(event.target)
+    resumeTurnReading()
+    if (event.key === 'PageUp' || event.key === 'Home' || event.key === 'ArrowUp') breakFollow(event.target)
   }
 
   const scrollToBottom = () => {
+    resumeTurnReading()
     stopJumpCentering.current?.()
     pendingRestoreRef.current = null
     follow.current = true
@@ -900,6 +920,25 @@ export const Transcript = memo(function Transcript({
       pinTail(node, end)
     }
   }
+
+  const jumpToTurn = useCallback((item) => {
+    const node = scrollerRef.current
+    if (!node) return
+    const row = item.anchor.kind === 'loaded' ? item.anchor.row : null
+    if (!row || !node.contains(row)) {
+      if (!isRoom) setTurnJump({ sessionId: viewedSessionId, turn: item.turn, seq: item.seq })
+      return
+    }
+    setTurnJump(null)
+    setLandedTurn({ sessionId: viewedSessionId, row })
+    stopJumpCentering.current?.()
+    pendingRestoreRef.current = null
+    keep.current = null
+    breakFollow()
+    stopJumpCentering.current = watchMessageCenter(node, row, () => { stopJumpCentering.current = undefined })
+    highlightMessage(row, stopJumpCentering.current)
+    if (activeSessionId) rememberScrollPosition(activeSessionId, { atBottom: follow.current, scrollTop: node.scrollTop })
+  }, [activeSessionId, breakFollow, isRoom, scrollerRef, viewedSessionId])
 
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
@@ -924,7 +963,11 @@ export const Transcript = memo(function Transcript({
     }
     const node = scrollerRef.current
     if (!node) return undefined
-    if (viewingSubagent) {
+    const railJump = messageJump === currentTurnJump
+    const finish = () => railJump
+      ? setTurnJump(prev => prev === messageJump ? null : prev)
+      : actions.finishMessageJump(messageJump)
+    if (viewingSubagent && !railJump) {
       onSelectSubagentDepth(0)
       return undefined
     }
@@ -932,11 +975,13 @@ export const Transcript = memo(function Transcript({
     const failed = isRoom ? roomChat.view.failed : (dmChat.failed || dmChat.pageFailed || dmChat.terminalError)
     if (jumpProgress.current?.target !== messageJump) {
       stopJumpCentering.current?.()
+      keep.current = null
       jumpProgress.current = { target: messageJump, tried: new Set(), followedTail: follow.current, retryPreviousPage: busy || failed }
     }
     pendingRestoreRef.current = null
     follow.current = false
     smoothScrollRef.current = null
+    if (railJump && keep.current !== null) node.scrollTop = node.scrollHeight - keep.current
     keep.current = null
     setFollowing(false)
     const roomCursor = roomChat.view.cursor
@@ -946,28 +991,35 @@ export const Transcript = memo(function Transcript({
     const tried = jumpProgress.current.tried
     if (!busy && !failed) jumpProgress.current.retryPreviousPage = false
     const willRetry = !busy && failed && jumpProgress.current.retryPreviousPage
-    const reachedTurnStart = !isRoom && dmChat.log.events.some(event => event.type === 'turn/start' && event.data?.turn === messageJump.turn)
-    const unverifiedSyntheticDm = !isRoom && messageJump.synthetic && !messageJump.messageId && (dmChat.log.hasMore || failed)
-    const allowFallback = reachedTurnStart || cursor == null || (failed && !willRetry) || tried.has(cursor)
-    const row = busy || unverifiedSyntheticDm ? undefined : findMessageRow(node, messageJump, allowFallback)
+    const covered = railJump && (cursor == null || !Number.isSafeInteger(messageJump.seq) || cursor <= messageJump.seq)
+    let row
+    if (railJump) {
+      if (!busy && covered) row = findTurnAnchor(node, viewedSessionId, messageJump.turn)
+    } else {
+      const reachedTurnStart = !isRoom && dmChat.log.events.some(event => event.type === 'turn/start' && event.data?.turn === messageJump.turn)
+      const unverifiedSyntheticDm = !isRoom && messageJump.synthetic && !messageJump.messageId && (dmChat.log.hasMore || failed)
+      const allowFallback = reachedTurnStart || cursor == null || (failed && !willRetry) || tried.has(cursor)
+      if (!busy && !unverifiedSyntheticDm) row = findMessageRow(node, messageJump, allowFallback)
+    }
     if (!row && willRetry) {
       jumpProgress.current.retryPreviousPage = false
-      if (cursor !== null) loadEarlierRef.current(false)
+      if (cursor !== null) loadEarlierRef.current(railJump)
       else if (isRoom) void roomChat.load(undefined)
       else dmChat.retry()
       return undefined
     }
-    const step = messageJumpStep({ row, waiting: busy, failed, cursor }, tried)
-    if (step === 'load' && tried.size < MAX_JUMP_PAGES) {
+    const step = messageJumpStep({ row, waiting: busy, failed, cursor: covered ? null : cursor }, tried)
+    if (step === 'load' && (railJump || tried.size < MAX_JUMP_PAGES)) {
       tried.add(cursor)
-      loadEarlierRef.current(false)
+      loadEarlierRef.current(railJump)
     } else if (step === 'found') {
       let frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(() => {
           keep.current = null
           stopJumpCentering.current = watchMessageCenter(node, row, () => { stopJumpCentering.current = undefined })
           highlightMessage(row, stopJumpCentering.current)
-          actions.finishMessageJump(messageJump)
+          if (railJump) setLandedTurn({ sessionId: viewedSessionId, row })
+          finish()
         })
       })
       return () => cancelAnimationFrame(frame)
@@ -978,14 +1030,14 @@ export const Transcript = memo(function Transcript({
       }
       const notice = failed || (cursor !== null && tried.has(cursor))
         ? t('Could not load earlier messages')
-        : cursor !== null
+        : cursor !== null && !covered
           ? t('Message is further back; scroll up to load more')
           : t('Message not found in history')
       actions.notice?.(notice)
-      actions.finishMessageJump(messageJump)
+      finish()
     }
     return undefined
-  }, [messageJump, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
+  }, [messageJump, currentTurnJump, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
 
   // Auto-load the previous page when the user scrolls near the top, mirroring `EarlierParts`.
   // Gated on `!following` so initial open (before scroll-to-bottom) and live tail following never trigger it.
@@ -1075,23 +1127,6 @@ export const Transcript = memo(function Transcript({
     onRevealFolder: revealRoomFolder,
   }), [roomMentionBots, actions, openRoomFile, revealRoomFolder])
 
-  const subagentProjection = dmChat.log?.projections?.values?.subagentCatalog
-  const rootSubagentCatalog = useMemo(() => {
-    if (isRoom || viewingSubagent) return null
-    return resolveSubagentCatalog({
-      events: dmChat.log?.events,
-      projections: subagentProjection === undefined ? null : { values: { subagentCatalog: subagentProjection } },
-    })
-  }, [isRoom, viewingSubagent, dmChat.log?.events, subagentProjection])
-  const rootSubagentCatalogKey = useMemo(
-    () => (rootSubagentCatalog === null ? null : JSON.stringify(rootSubagentCatalog)),
-    [rootSubagentCatalog],
-  )
-  useEffect(() => {
-    if (typeof onSubagentCatalogChange !== 'function' || rootSubagentCatalog === null) return
-    onSubagentCatalogChange(rootSubagentCatalog)
-  }, [rootSubagentCatalogKey, onSubagentCatalogChange])
-
   const subagentReadOnly = Boolean(viewingSubagent && viewingSubagent.mode !== 'continuable')
 
   const hasAgentMessages = !isRoom && Array.isArray(dmChat.log?.events)
@@ -1166,9 +1201,10 @@ export const Transcript = memo(function Transcript({
       onBack: onPopSubagent,
       onSelectDepth: onSelectSubagentDepth,
     }) : null,
-    h('div', {
+    h('div', { className: 'dsb-transcript-viewport' }, h('div', {
       ref: scrollerRef,
       className: 'dsb-scroll',
+      onPointerDown: resumeTurnReading,
       'data-bt-scroll': '',
       'data-bt-following-tail': following ? 'true' : 'false',
       'data-empty-hero': !viewingSubagent && showAgentHero ? '' : undefined,
@@ -1205,6 +1241,7 @@ export const Transcript = memo(function Transcript({
               feed,
               readOnly: readOnly || subagentReadOnly,
               onOpenSubagent: onOpenSubagent,
+              onUseImage: ['side', 'subagent'].includes(dmChat.log.header?.origin) ? undefined : onUseImage,
               useUi: hooks.useUi,
               useRoster: hooks.useRoster,
               useWork,
@@ -1226,6 +1263,13 @@ export const Transcript = memo(function Transcript({
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
           // The Bot views' activity row (from the header pill) draws itself in here.
           !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),
+    h(TurnNavigation, {
+      key: viewedSessionId, scrollerRef, sessionId: viewedSessionId, isRoom, onJump: jumpToTurn,
+      outline: isRoom ? undefined : dmChat.log.projections?.values?.turnOutline,
+      firstSeq: dmChat.log.events[0]?.seq, hasMore: dmChat.hasMore,
+      hiddenTurns: roster.exchangeTurns?.[viewedSessionId], busyTurn: currentTurnJump?.turn,
+      landedRow: landedTurn?.sessionId === viewedSessionId ? landedTurn.row : null,
+    })),
     !following ? h('button', {
       type: 'button',
       className: 'bt-to-bottom',

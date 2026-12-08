@@ -146,8 +146,8 @@ const sandbox = {
     if (name === 'react-dom') return { createPortal: node => node }
     throw new Error(`no platform module ${name}`)
   },
-  AbortController, TextDecoder, URLSearchParams, console,
-  window: { addEventListener() {}, removeEventListener() {}, innerHeight: 800 },
+  AbortController, Blob, TextDecoder, URLSearchParams, atob, console,
+  window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 },
   document: { querySelector: () => null, body: { toggleAttribute() {}, removeAttribute() {} }, activeElement: null, addEventListener() {}, removeEventListener() {}, documentElement: { addEventListener() {}, removeEventListener() {} } },
   navigator: { language: 'en' },
   setTimeout: () => 0, clearTimeout() {},
@@ -230,7 +230,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Mounts a Bot's chat with `prefs` in the roster, types a draft, and returns the
 // send log plus the rendered tree accessor.
-const view = (prefs, ready = true, question, { ui = {}, uiActions = {} } = {}) => {
+const view = (prefs, ready = true, question, { ui = {}, uiActions = {}, send } = {}) => {
   const listeners = new Set()
   const sent = []
   const answered = []
@@ -239,7 +239,7 @@ const view = (prefs, ready = true, question, { ui = {}, uiActions = {} } = {}) =
     actions: {
       ...uiActions,
       noteSent() {},
-      send: async (sessionId, text) => { sent.push([sessionId, text]) },
+      send: send ?? (async (sessionId, text) => { sent.push([sessionId, text]) }),
       speech: () => undefined,
       openVoice() {},
       clearQuote() {},
@@ -1274,7 +1274,7 @@ function mountClassicChat(options) {
     views: {},
     exchangeTurns: {},
   }
-  const sessionsState = { ids: ['agent-s1'], byId: { 'agent-s1': { id: 'agent-s1', blank: true } } }
+  const sessionsState = { ids: ['agent-s1'], byId: { 'agent-s1': { id: 'agent-s1', blank: true, cwd: '/tmp/project-alpha' } } }
   const team = {
     actions: {
       noteSent() {},
@@ -1287,18 +1287,317 @@ function mountClassicChat(options) {
       openFiles: () => { openedFiles.push(true) },
       canOpenTerminal: () => true,
       newTerminal: () => { openedTerminals.push(true) },
+      ...options?.actions,
     },
     hooks: {
       useRoster: s => s(roster),
       useSessions: s => s(sessionsState),
       useUi: s => s({}),
       useSessionStatus: s => s(new Map()),
+      ...options?.hooks,
     },
     chat: { on: () => () => {} },
   }
 
-  return { openedFiles, openedTerminals, view: mount({ sessionId: 'agent-s1', team }, options) }
+  return { openedFiles, openedTerminals, roster, view: mount({ sessionId: 'agent-s1', team }, options) }
 }
+
+function showGeneratedImage(sessionId, tool = 'generate_image') {
+  const actionText = tool === 'edit_image' ? 'Edit this image' : 'Generate an image'
+  const image = { attachmentId: `sha256:${sessionId}`, mediaType: 'image/png', name: 'flower.png', width: 1, height: 1, bytes: 4 }
+  const records = [
+    ['turn/start', {}],
+    ['user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: actionText }] }],
+    ['tool/call', { callId: 'image-1', name: tool }],
+    ['tool/result', { message: { toolCallId: 'image-1', content: [{ type: 'text', text: 'Image ready.' }] }, meta: { kind: 'momo-image-generation', image, source: 'cloud' } }],
+    ['turn/end', { reason: { kind: 'completed' } }],
+  ].map(([type, data], index) => ({ event: { type, data: { turn: 1, step: 1, ...data }, seq: index + 1, time: 100 + index } }))
+  sse.get(sessionId)?.push('frame', { type: 'snapshot', header: { id: sessionId, cwd: '/tmp' }, cursor: 5, hasMore: false, records })
+}
+
+function useReferenceButton(tree) {
+  return all(tree, node => node.type === 'button' && node.props.children?.includes('Use as reference'))[0]
+}
+
+for (const classic of [false, true]) {
+  test(`a ${classic ? 'Classic Agent' : 'Bot'} image card puts the image in the current draft without sending`, async () => {
+    const uploads = []
+    const sent = []
+    const reads = []
+    const actions = {
+      uploadAttachment: async (file, details) => {
+        uploads.push([file.name, file.type, Buffer.from(await file.arrayBuffer()).toString('base64'), details.sessionId])
+        return { id: 'reference-staged' }
+      },
+      send: async (...args) => { sent.push(args) },
+    }
+    const { view: window } = classic ? mountClassicChat({ actions }) : {}
+    const bot = classic ? null : view({}, true, undefined, { uiActions: actions, send: actions.send })
+    const sessionId = classic ? 'agent-s1' : 'b1'
+    const tree = () => classic ? window.render() : bot.tree()
+    const original = [sandbox.__testCall, sandbox.File, sandbox.URL]
+    sandbox.File = File
+    sandbox.URL = { createObjectURL: () => 'blob:draft-reference', revokeObjectURL() {} }
+    sandbox.__testCall = async (endpoint, body) => {
+      if (endpoint !== 'image') return defaultCall()
+      if (body.preview === false) reads.push([body.sessionId, body.attachmentId])
+      return { mime: 'image/png', data: 'iVBORw==' }
+    }
+    try {
+      tree()
+      showGeneratedImage(sessionId, classic ? 'edit_image' : 'generate_image')
+      await tick()
+      const opened = tree()
+      if (classic) assert.ok(all(opened, node => node.props.children?.includes('Edited image')).length > 0)
+      const button = useReferenceButton(opened)
+      assert.ok(button, 'the completed image offers a draft action')
+      textarea(opened).props.onChange({ target: { value: 'Make the background blue' } })
+      await button.props.onClick()
+      await tick()
+      const draft = tree()
+      assert.deepEqual(reads, [[sessionId, `sha256:${sessionId}`]])
+      assert.deepEqual(uploads, [['flower.png', 'image/png', 'iVBORw==', sessionId]])
+      assert.equal(textarea(draft).props.value, 'Make the background blue')
+      assert.equal(all(draft, node => node.props?.className === 'dsb-attach-thumb').length, 1)
+      assert.deepEqual(sent, [])
+      sendButton(draft).props.onClick()
+      await tick()
+      assert.deepEqual(plain(sent), [[sessionId, 'Make the background blue', { images: ['reference-staged'] }]])
+    } finally {
+      if (classic) window.unmount()
+      else bot.unmount()
+      ;[sandbox.__testCall, sandbox.File, sandbox.URL] = original
+    }
+  })
+}
+
+for (const admission of ['journal', 'queue']) {
+  test(`the ${admission} settles a reference image admitted as a file before send returns`, async () => {
+    const sessionId = 'agent-s1'
+    const prompt = '背景改为赛道'
+    const preview = 'blob:edit-reference'
+    const revoked = []
+    const sessionQueues = {}
+    const sendInFlight = Promise.withResolvers()
+    const original = [sandbox.__testCall, sandbox.File, sandbox.URL]
+    sandbox.File = File
+    sandbox.URL = { createObjectURL: () => preview, revokeObjectURL: url => revoked.push(url) }
+    sandbox.__testCall = async endpoint => endpoint === 'image' ? { mime: 'image/png', data: 'iVBORw==' } : defaultCall()
+    const { view } = mountClassicChat({
+      actions: { uploadAttachment: async () => ({ id: 'staged-reference' }), send: () => sendInFlight.promise },
+      hooks: {
+        useSessionQueues: select => select(sessionQueues),
+        useSessionStatus: select => select(new Map([[sessionId, { running: admission === 'queue' }]])),
+      },
+    })
+    const pendingClass = admission === 'queue' ? 'bt-queue-status' : 'dsb-pending-meta'
+    const countPending = () => all(view.render(), node => node.props?.className === pendingClass).length
+    const userMessage = (name, seq) => ({
+      type: 'user/message', seq, time: Date.now(),
+      data: { turn: 2, source: { kind: 'user' }, content: [
+        { type: 'text', text: prompt },
+        { type: 'file', attachment: { attachmentId: `sha256:${seq}`, name, bytes: 4 } },
+      ] },
+    })
+    try {
+      view.render()
+      showGeneratedImage(sessionId)
+      await tick()
+      const opened = view.render()
+      const button = useReferenceButton(opened)
+      assert.ok(button)
+      await button.props.onClick()
+      textarea(view.render()).props.onChange({ target: { value: prompt } })
+      await tick()
+      const send = sendButton(view.render())
+      assert.equal(send.props.disabled, false)
+      send.props.onClick()
+      await tick()
+      assert.equal(countPending(), 1)
+
+      const stream = sse.get(sessionId)
+      const event = userMessage('momo-image-reference-1.png', 7)
+      if (admission === 'journal') {
+        stream.push('frame', { type: 'event', event: userMessage('notes.txt', 6) })
+        await tick()
+        assert.equal(countPending(), 1, 'an ordinary file must not settle the image draft')
+        stream.push('frame', { type: 'event', event })
+      } else {
+        sessionQueues[sessionId] = [{ id: 'queued-reference', ...event.data }]
+        view.render()
+      }
+      await tick()
+      assert.equal(countPending(), 0)
+      assert.deepEqual(revoked, [])
+      sendInFlight.resolve()
+      await tick()
+      assert.deepEqual(revoked, [preview])
+    } finally {
+      sendInFlight.resolve()
+      await tick()
+      view.unmount()
+      ;[sandbox.__testCall, sandbox.File, sandbox.URL] = original
+    }
+  })
+}
+
+test('a reference acknowledged by the queue and journal cannot settle another reference send', async () => {
+  const sessionId = 'agent-s1'
+  const text = '背景改为赛道'
+  const sessionQueues = {}
+  const sends = []
+  const revoked = []
+  const originalURL = sandbox.URL
+  sandbox.URL = { createObjectURL: file => `blob:${file.name}`, revokeObjectURL: url => revoked.push(url) }
+  const { view } = mountClassicChat({
+    actions: {
+      uploadAttachment: async file => ({ id: `staged-${file.name}` }),
+      send: () => {
+        const send = Promise.withResolvers()
+        sends.push(send)
+        return send.promise
+      },
+    },
+    hooks: {
+      useSessionQueues: select => select(sessionQueues),
+      useSessionStatus: select => select(new Map([[sessionId, { running: true }]])),
+    },
+  })
+  const pending = () => all(view.render(), node => node.props?.className === 'bt-queue-status').length
+  const typeImageEdit = async (name, bytes) => {
+    const file = new File([new Uint8Array(bytes)], name, { type: 'image/png' })
+    const input = all(view.render(), node => node.type === 'input' && node.props?.type === 'file')[0]
+    input.props.onChange({ target: { files: [file], value: '' } })
+    await tick()
+    textarea(view.render()).props.onChange({ target: { value: text } })
+    const send = sendButton(view.render())
+    assert.equal(send.props.disabled, false)
+    send.props.onClick()
+    await tick()
+    assert.equal(pending(), 1)
+  }
+  const row = (id, rpcId, bytes) => ({ id, source: { kind: 'user', rpcId }, content: [
+    { type: 'text', text },
+    { type: 'file', attachment: { attachmentId: `sha256:${id}`, name: 'momo-image-reference-1.png', bytes } },
+  ] })
+  const queue = message => {
+    sessionQueues[sessionId] = [message]
+    view.render()
+  }
+  const journal = async (message, seq) => {
+    sse.get(sessionId).push('frame', { type: 'event', event: { type: 'user/message', seq, time: Date.now(), data: { ...message, turn: 2 } } })
+    await tick()
+  }
+  try {
+    view.render()
+    showGeneratedImage(sessionId)
+    await tick()
+    const first = row('native-first', 'wire-first', 1)
+    await typeImageEdit('first.png', [1])
+    queue(first)
+    assert.equal(pending(), 0)
+    sends[0].resolve()
+    await tick()
+
+    const second = row('native-second', 'wire-second', 2)
+    await typeImageEdit('second.png', [2, 3])
+    await journal({ ...first, source: { kind: 'user' } }, 6)
+    assert.equal(pending(), 1, 'a repeated acknowledgment using the native ID must not settle the next draft')
+    await journal({ ...second, id: 'journal-second' }, 7)
+    assert.equal(pending(), 0)
+    sends[1].resolve()
+    await tick()
+
+    await typeImageEdit('third.png', [4, 5, 6])
+    queue(second)
+    assert.equal(pending(), 1, 'a late queue acknowledgment using the RPC ID must not settle the next draft')
+    queue(row('native-third', 'wire-third', 3))
+    assert.equal(pending(), 0)
+    assert.deepEqual(revoked, ['blob:first.png', 'blob:second.png'])
+    sends[2].resolve()
+    await tick()
+    assert.deepEqual(revoked, ['blob:first.png', 'blob:second.png', 'blob:third.png'])
+  } finally {
+    for (const send of sends) send.resolve()
+    await tick()
+    view.unmount()
+    sandbox.URL = originalURL
+  }
+})
+
+for (const transition of ['read-only lock', 'session switch']) {
+  test(`an image reference still loading after a ${transition} stays out of the draft`, async () => {
+    let finishRead
+    let signal
+    const staged = []
+    const original = [sandbox.__testCall, sandbox.File, sandbox.URL]
+    sandbox.File = File
+    sandbox.URL = { createObjectURL: () => 'blob:draft-reference', revokeObjectURL() {} }
+    sandbox.__testCall = async (endpoint, body, requestSignal) => {
+      if (endpoint !== 'image') return defaultCall()
+      if (body.preview !== false) return { mime: 'image/png', data: 'iVBORw==' }
+      signal = requestSignal
+      return new Promise(resolve => { finishRead = resolve })
+    }
+    const { view, roster } = mountClassicChat({ unmountMissing: true, actions: { uploadAttachment: async file => { staged.push(file.name) } } })
+    try {
+      view.render()
+      showGeneratedImage('agent-s1')
+      await tick()
+      const button = useReferenceButton(view.render())
+      assert.ok(button)
+      const loading = button.props.onClick()
+      assert.equal(typeof finishRead, 'function')
+      if (transition === 'read-only lock') {
+        roster.readOnly = 'This window is read-only.'
+      } else {
+        roster.agentOf['agent-s2'] = 'a1'
+        view.render({ ...view.props, sessionId: 'agent-s2' })
+      }
+      assert.equal(useReferenceButton(view.render()), undefined)
+      assert.equal(signal?.aborted, true)
+      finishRead({ mime: 'image/png', data: 'iVBORw==' })
+      await loading
+      await tick()
+      assert.deepEqual(staged, [])
+      assert.equal(all(view.render(), node => node.props?.className === 'dsb-attach-thumb').length, 0)
+    } finally {
+      view.unmount()
+      ;[sandbox.__testCall, sandbox.File, sandbox.URL] = original
+    }
+  })
+}
+
+test('the generated image lightbox opens the native save picker with its workspace context', async () => {
+  const saved = []
+  const originalCall = sandbox.__testCall
+  const originalBridge = sandbox.window.dsBotApp
+  sandbox.__testCall = async (endpoint) => endpoint === 'image' ? { mime: 'image/png', data: 'iVBORw==' } : defaultCall()
+  sandbox.window.dsBotApp = {
+    saveImage: async (...args) => { saved.push(plain(args)); return { ok: false, canceled: true } },
+  }
+  const { tree, unmount } = view({})
+  try {
+    showGeneratedImage('b1')
+    await tick()
+    tree()
+    await tick()
+    const thumb = all(tree(), node => node.type === 'button' && node.props.className === 'dsb-timg-btn')[0]
+    assert.ok(thumb)
+    thumb.props.onClick()
+    tree()
+    await tick()
+    const save = all(tree(), node => node.type === 'a' && node.props.className === 'dsb-lightbox-save')[0]
+    assert.ok(save)
+    save.props.onClick({ preventDefault() {} })
+    await tick()
+    assert.deepEqual(saved, [['iVBORw==', 'flower.png', { sessionId: 'b1', botId: 'b1' }]])
+  } finally {
+    unmount()
+    sandbox.__testCall = originalCall
+    sandbox.window.dsBotApp = originalBridge
+  }
+})
 
 function classicTurn(turn, firstSeq, label) {
   const time = Date.UTC(2026, 11, 6, 12, turn)
@@ -1323,45 +1622,13 @@ async function classicSnapshot(view, id, records = [], { hasMore = false } = {})
   return view.render()
 }
 
-function settleClassicChat(view) {
-  // The stand-in does not rerender subscribers when ChatTranscript publishes the journal.
-  view.render()
-  return view.render()
-}
-
-function classicTab(tree, label) {
-  const [tab] = all(tree, n => n.props.role === 'tab' && hasText(n, label))
-  assert.ok(tab, `Agent session has the ${label} tab`)
-  return tab
-}
-
-const classicTracePanel = tree => all(tree, n => n.props.className === 'dsb-classic-trace')[0]
-const trajectoryRows = tree => all(classicTracePanel(tree), n => n.props['data-trajectory-role'] !== undefined)
-const replyRows = tree => trajectoryRows(tree).filter(n => n.props['data-trajectory-role'] === 'assistant')
-const modelRows = tree => trajectoryRows(tree).filter(n => n.props['data-trajectory-role'] === 'model')
-
 function hasText(node, text) {
   if (typeof node === 'string') return node.includes(text)
   if (Array.isArray(node)) return node.some(child => hasText(child, text))
   return Boolean(node?.props && hasText(node.props.children, text))
 }
 
-function modelInput(row) {
-  return all(row, n => n.type === 'details' && n.props['data-trajectory-model-input'] !== undefined)[0]
-}
-
-function openModelRow(row) {
-  const [button] = all(row, n => n.type === 'button' && n.props['aria-expanded'] === false)
-  assert.ok(button, 'the model row can be expanded')
-  button.props.onClick()
-}
-
-function toggleDetails(details, open) {
-  const element = { open }
-  details.props.onToggle({ target: element, currentTarget: element })
-}
-
-test('DSH Agent keeps its blank hero, composer, stats and chat scroll when opening live Trajectory', async () => {
+test('Agent main conversation keeps the blank hero, composer, compact stats and transcript scroll without the legacy navigation bar', async () => {
   const { view, openedFiles, openedTerminals } = mountClassicChat()
   const calls = []
   sandbox.__testCall = async (endpoint, payload) => {
@@ -1411,94 +1678,39 @@ test('DSH Agent keeps its blank hero, composer, stats and chat scroll when openi
     await tick()
     tree = view.render()
     const stats = all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats')[0]
-    assert.ok(all(stats, n => n.type === 'dd').some(n => n.props.children[0] === '25'))
-    assert.ok(all(stats, n => n.type === 'dd').some(n => n.props.children[0] === '32%'))
-    assert.doesNotMatch(JSON.stringify(stats), /cost|currency/i)
-
-    const conversation = () => all(tree, n => n.props.className === 'dsb-classic-conversation')[0]
-    const transcript = () => all(conversation(), n => n.props.className === 'dsb-scroll')[0]
-    const selectTab = label => classicTab(tree, label).props.onClick()
-    let savedTop = 1500
-    const scroller = {
-      get scrollTop() { return conversation().props.hidden ? 0 : savedTop },
-      set scrollTop(value) { if (!conversation().props.hidden) savedTop = value },
-      get scrollHeight() { return conversation().props.hidden ? 0 : 2000 },
-      get clientHeight() { return conversation().props.hidden ? 0 : 500 },
-      querySelector: () => ({}),
+    assert.ok(hasText(stats, 'project-alpha'))
+    assert.ok(hasText(stats, '32%'))
+    assert.equal(hasText(stats, 'Output tokens'), false)
+    const statsButton = all(stats, n => n.type === 'button' && n.props.className === 'dsb-classic-stats-trigger')[0]
+    statsButton.props.ref.current = {
+      getBoundingClientRect: () => ({ left: 420, right: 500, top: 750, bottom: 774, width: 80 }),
     }
-    const resizeCallbacks = new Set()
-    const simulateResize = () => { for (const resize of resizeCallbacks) resize() }
-    sandbox.ResizeObserver = class {
-      constructor(resize) { this.resize = resize }
-      observe() { resizeCallbacks.add(this.resize) }
-      disconnect() { resizeCallbacks.delete(this.resize) }
-    }
-    const scrollerRef = transcript().props.ref
-    scrollerRef.current = scroller
-    // Install the observer with the DOM stand-in attached.
+    statsButton.props.onClick()
+    view.render()
     tree = view.render()
-    assert.equal(resizeCallbacks.size, 1)
-    scroller.scrollTop = 100
+    const metrics = all(tree, n => n.type === 'dl' && n.props.className === 'dsb-classic-stats-metrics')[0]
+    assert.ok(metrics, 'the canonical popover exposes detailed statistics')
+    assert.ok(all(metrics, n => n.type === 'dd').some(n => n.props.children[0] === '25'))
+    assert.ok(all(metrics, n => n.type === 'dd').some(n => n.props.children[0] === '32%'))
+    assert.doesNotMatch(JSON.stringify(metrics), /cost|currency/i)
+
+    const transcript = () => all(tree, n => n.props.className === 'dsb-scroll')[0]
+    const scrollerRef = transcript().props.ref
+    scrollerRef.current = { scrollTop: 100, scrollHeight: 2000, clientHeight: 500, querySelector: () => ({}) }
     transcript().props.onScroll()
     tree = view.render()
     assert.equal(transcript().props['data-bt-following-tail'], 'false')
     const stream = sse.get('agent-s1')
     tree = await classicSnapshot(view, 'agent-s1', classicTurn(2, 6, 'First'), { hasMore: true })
-    selectTab('Trajectory')
-    tree = view.render()
-    const trajectoryTab = classicTab(tree, 'Trajectory')
-    const panel = classicTracePanel(tree)
-    assert.equal(trajectoryTab.props['aria-selected'], true)
-    assert.equal(trajectoryTab.props['aria-controls'], panel.props.id)
-    assert.equal(panel.props['aria-labelledby'], trajectoryTab.props.id)
-    assert.equal(panel.props.hidden, false)
-    assert.equal(conversation().props.inert, true)
-    assert.ok(textarea(tree), 'the composer stays mounted while Trajectory is open')
-    assert.equal(textarea(conversation()), undefined, 'the active composer is outside the inert conversation')
-    assert.ok(trajectoryRows(tree).some(row => row.props['data-trajectory-role'] === 'user'))
-    assert.ok(replyRows(tree).some(row => hasText(row, 'First answer')))
-    assert.equal(sse.get('agent-s1'), stream, 'opening Trajectory keeps the conversation follow')
-    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false)
-
-    for (const { event } of classicTurn(3, 11, 'Second')) stream.push('frame', { type: 'event', event })
-    await tick()
-    tree = settleClassicChat(view)
-    assert.ok(replyRows(tree).some(row => hasText(row, 'Second answer')))
-    assert.equal(sse.get('agent-s1'), stream)
-    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false, 'live events do not request model input')
-
-    simulateResize()
-    selectTab('Conversation')
-    tree = view.render()
-    simulateResize()
-    tree = view.render()
-    assert.equal(classicTab(tree, 'Conversation').props['aria-selected'], true)
-    assert.equal(classicTracePanel(tree).props.hidden, true)
-    assert.equal(conversation().props.inert, false)
+    assert.equal(all(tree, n => n.props.role === 'tablist').length, 0)
+    assert.equal(all(tree, n => n.props.className === 'dsb-classic-session-bar').length, 0)
+    assert.equal(all(tree, n => n.props.className === 'dsb-classic-trace').length, 0)
+    assert.ok(hasText(transcript(), 'First answer'))
+    assert.ok(textarea(tree))
     assert.equal(transcript().props.ref, scrollerRef)
-    assert.equal(scroller.scrollTop, 100)
-    assert.equal(transcript().props['data-bt-following-tail'], 'false')
-
-    selectTab('Trajectory')
-    tree = view.render()
-    const pagingPanel = classicTracePanel(tree)
-    const [ledger] = all(pagingPanel, n => n.props.className === 'dsb-trajectory-ledger')
-    ledger.props.ref.current = {
-      getBoundingClientRect: () => ({ top: 0 }), querySelectorAll: () => [], scrollHeight: 1000, scrollTop: 60,
-    }
-    const [earlier] = all(pagingPanel, n => n.type === 'button' && hasText(n, 'Load earlier events'))
-    assert.ok(earlier, 'the visible timeline can request older journal entries')
-    await earlier.props.onClick()
-    await tick()
-    tree = settleClassicChat(view)
-    assert.deepEqual(calls.filter(([endpoint]) => endpoint === 'session-page'), [
-      ['session-page', { sessionId: 'agent-s1', beforeSeq: 6, maxMessages: 40 }],
-    ])
-    assert.ok(replyRows(tree).some(row => hasText(row, 'Earlier answer')))
-    assert.equal(sse.get('agent-s1'), stream, 'earlier history uses the same session follow')
-    selectTab('Conversation')
-    tree = view.render()
-    assert.equal(scroller.scrollTop, 100, 'paging the timeline does not move the conversation scroll position')
+    assert.equal(scrollerRef.current.scrollTop, 100)
+    assert.equal(sse.get('agent-s1'), stream)
+    assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false)
   } finally {
     view.unmount()
     delete sandbox.ResizeObserver
@@ -1506,94 +1718,72 @@ test('DSH Agent keeps its blank hero, composer, stats and chat scroll when openi
   }
 })
 
-test('DSH Agent Trajectory requests model input per opened row and keeps the selected subagent journal', async () => {
-  const { view } = mountClassicChat({ unmountMissing: true })
-  const pending = []
-  sandbox.__testCall = async (endpoint, payload, signal) => {
-    if (endpoint === 'session-subagents') return { sessionId: 'agent-s1', descendants: [
-      { id: 'child', parentId: 'agent-s1', depth: 1, title: 'Inspect', mode: 'continuable', status: 'running', transcriptAvailable: true },
-      { id: 'nested', parentId: 'child', depth: 2, title: 'Check', mode: 'one-shot', status: 'inactive', transcriptAvailable: true },
-      { id: 'external', parentId: 'agent-s1', depth: 1, external: true, transcriptAvailable: false },
-    ] }
-    if (endpoint === 'session-trace') return new Promise(resolve => { pending.push({ payload: plain(payload), signal, resolve }) })
-    return defaultCall()
+test('explicit continuation follows a nested child in its own editable composer and returns to the root draft', async () => {
+  const draftStorage = new Map()
+  sandbox.localStorage = {
+    getItem: key => draftStorage.get(key) ?? null,
+    setItem: (key, value) => draftStorage.set(key, value),
+    removeItem: key => draftStorage.delete(key),
   }
+  const ui = {}
+  const finished = []
+  const sent = []
+  const { view } = mountClassicChat({
+    unmountMissing: true,
+    actions: {
+      finishAgentSubagentConversation: request => {
+        finished.push(request)
+        ui.agentSubagentConversation = null
+      },
+      send: async (sessionId, text) => { sent.push([sessionId, text]) },
+    },
+    hooks: { useUi: select => select(ui) },
+  })
   try {
     view.render()
     await tick()
-    const rootRecords = [...classicTurn(1, 1, 'Root first'), ...classicTurn(2, 6, 'Root second')]
+    const rootRecords = classicTurn(1, 1, 'Root')
     let tree = await classicSnapshot(view, 'agent-s1', rootRecords)
-    classicTab(tree, 'Trajectory').props.onClick()
+    textarea(tree).props.onChange({ target: { value: 'Unsent root draft' } })
+    const path = [
+      { sessionId: 'child', parentSessionId: 'agent-s1', mode: 'one-shot', label: 'Explore' },
+      { sessionId: 'nested', parentSessionId: 'child', mode: 'continuable', label: 'Continue work' },
+    ]
+    ui.agentSubagentConversation = { sessionId: 'unrelated', path }
     tree = view.render()
-    assert.equal(pending.length, 0)
-
-    const subagents = () => all(tree, n => n.props.className === 'dsb-classic-session-bar').flatMap(bar => all(bar, n => n.type === 'select'))[0]
-    const findModel = seq => modelRows(tree).find(row => row.props['data-trajectory-seq'] === seq)
-    const showInput = async seq => {
-      let row = findModel(seq)
-      assert.ok(row, `Trajectory shows model request #${seq}`)
-      openModelRow(row)
-      tree = view.render()
-      row = findModel(seq)
-      const input = modelInput(row)
-      assert.ok(input, 'the model row exposes its recorded input disclosure')
-      assert.ok(hasText(input, 'Recorded model input'))
-      const before = pending.length
-      toggleDetails(input, true)
-      tree = view.render()
-      await tick()
-      assert.equal(pending.length, before + 1)
-      return pending.at(-1)
-    }
-
-    const late = await showInput(8)
-    assert.equal(pending.length, 1, 'expanding the row alone did not request model input')
-    assert.deepEqual(late.payload, { sessionId: 'agent-s1', turn: 2, step: 1 })
-    assert.equal(late.signal.aborted, false)
-    const [external] = all(subagents(), n => n.type === 'option' && n.props.value === 'external')
-    assert.equal(external.props.disabled, true)
-    subagents().props.onChange({ target: { value: 'nested' } })
+    assert.equal(sse.get('nested'), undefined)
+    assert.equal(finished.length, 0)
+    const request = { sessionId: 'agent-s1', path }
+    ui.agentSubagentConversation = request
+    view.render()
     tree = view.render()
-    assert.equal(classicTab(tree, 'Trajectory').props['aria-selected'], true)
-    assert.equal(classicTracePanel(tree).props.hidden, false)
-    assert.equal(subagents().props.value, 'nested')
+    assert.deepEqual(finished, [request])
     const follow = new URL(sse.get('nested').url, 'http://localhost').searchParams
     assert.equal(follow.get('parent'), 'child')
-    assert.equal(follow.get('mode'), 'one-shot')
+    assert.equal(follow.get('mode'), 'continuable')
     assert.equal(follow.has('stats'), false)
-    assert.equal(all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats').length, 0)
-    assert.equal(late.signal.aborted, true, 'switching journals cancels the former row’s model input request')
-
-    const response = (turn, text) => ({ sessionId: 'agent-s1', selected: { turn, step: 1 },
-      prompt: { messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text }] }] } })
-    late.resolve(response(2, 'Stale parent model input'))
     tree = await classicSnapshot(view, 'nested', classicTurn(1, 1, 'Nested'))
-    tree = settleClassicChat(view)
-    assert.ok(replyRows(tree).some(row => hasText(row, 'Nested answer')))
-    assert.equal(findModel(8), undefined)
-    assert.equal(hasText(classicTracePanel(tree), 'Stale parent model input'), false)
-    const childRow = findModel(3)
-    assert.ok(childRow, 'the nested journal still includes model steps')
-    openModelRow(childRow)
-    tree = view.render()
-    assert.equal(modelInput(findModel(3)), undefined, 'subagents cannot request the parent-only model input endpoint')
-    assert.equal(pending.length, 1)
-
-    subagents().props.onChange({ target: { value: '' } })
-    tree = view.render()
-    tree = await classicSnapshot(view, 'agent-s1', rootRecords)
-    assert.equal(classicTab(tree, 'Trajectory').props['aria-selected'], true)
-    tree = settleClassicChat(view)
-    const current = await showInput(3)
-    assert.deepEqual(current.payload, { sessionId: 'agent-s1', turn: 1, step: 1 })
-    current.resolve(response(1, 'Current recorded input'))
+    assert.ok(hasText(tree, 'Nested answer'))
+    assert.ok(hasText(tree, 'Continue work'))
+    assert.equal(all(tree, n => n.props.className === 'dsb-classic-stats').length, 0)
+    assert.equal(textarea(tree).props.value, '')
+    textarea(tree).props.onChange({ target: { value: 'Continue in the child' } })
+    textarea(view.render()).props.onKeyDown(enter())
     await tick()
+    assert.deepEqual(plain(sent), [['nested', 'Continue in the child']])
+
     tree = view.render()
-    assert.ok(hasText(modelInput(findModel(3)), 'Current recorded input'))
-    assert.equal(hasText(classicTracePanel(tree), 'Stale parent model input'), false)
+    const [lineage] = all(tree, n => n.props.className === 'dsb-sub-bar')
+    const [rootCrumb] = all(lineage, n => n.type === 'button' && n.props.className === 'dsb-sub-crumb')
+    rootCrumb.props.onClick()
+    view.render()
+    tree = await classicSnapshot(view, 'agent-s1', rootRecords)
+    assert.equal(all(tree, n => n.props.className === 'dsb-sub-bar').length, 0)
+    assert.ok(hasText(tree, 'Root answer'))
+    assert.equal(textarea(tree).props.value, 'Unsent root draft')
   } finally {
     view.unmount()
-    sandbox.__testCall = defaultCall
+    delete sandbox.localStorage
   }
 })
 

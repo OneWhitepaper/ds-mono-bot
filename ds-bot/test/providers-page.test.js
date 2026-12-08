@@ -25,7 +25,7 @@ const { outputFiles } = await build({
 // Components this test opens up; the rest (menus, avatars, ChatGPT sign-in) stay leaves.
 const OPEN = new Set([
   'ProviderPage', 'ProvidersPage', 'ProviderRow', 'CloudProviderRow', 'AddChooser', 'ProviderEditor', 'Hero', 'Field', 'KeyField', 'SaveBar', 'Skeleton', 'Logo',
-  'ModelsEditor', 'AddModel', 'DragList', 'ModelForm', 'IdField', 'CapacityField', 'ReasoningEditor', 'ModelPicker', 'Switch',
+  'ModelsEditor', 'AddModel', 'DragList', 'ModelForm', 'ModelInputChips', 'IdField', 'CapacityField', 'ReasoningEditor', 'ModelPicker', 'Switch',
   'RetryEditor', 'NumberField', 'Section',
 ])
 const changed = (deps, prev) => deps === undefined || prev === undefined || deps.length !== prev.length || deps.some((dep, i) => !Object.is(dep, prev[i]))
@@ -200,12 +200,13 @@ test('provider styles are included in the sheets shared by Bot mode and Agent-mo
   assert.match(sheets, /\bPROVIDERS_CSS\b/, 'exporting provider CSS is not enough: both surfaces must install it')
 })
 
-async function providerList(providers, roster = teamRoster()) {
+async function providerList(providers, roster = teamRoster(), extras = {}) {
   instances = new Map()
   const opened = []
   const actions = {
     providers: async () => ({ available: true, addable: [{ id: 'openrouter', name: 'OpenRouter' }], protocols: ['openai-completions'], providers: [...providers] }),
     openSettings: (...args) => opened.push(args),
+    ...extras,
   }
   const Section = ({ title, action, children }) => react.createElement('section', { 'data-title': title }, action, children)
   root = react.createElement(ProvidersPage, { actions, roster, Section })
@@ -255,7 +256,7 @@ test('the MoMo Cloud connection counts distinct models across transports and sho
   assert.match(textOf(cloud), /Other models/)
   assert.doesNotMatch(textOf(cloud), /momo-cloud-anthropic|momo-cloud-responses/)
   click(cloud)
-  assert.deepEqual(opened, [['momo-account', 'momo-cloud-models']])
+  assert.deepEqual(opened, [['models', 'managed-momo-cloud']])
 })
 
 test('an open providers page refreshes the cloud model families after the roster catalog changes', async () => {
@@ -275,6 +276,27 @@ test('an open providers page refreshes the cloud model families after the roster
   assert.equal(rows.length, 1)
   assert.match(textOf(rows[0]), /2 models/)
   assert.match(textOf(rows[0]), /GPT/)
+})
+
+test('the MoMo Cloud editor is available without chat models and does not capture a same-ID custom provider', async () => {
+  const opened = await providerList([listedProvider('momo-cloud', 'MoMo Cloud', [['test-chat', 'Test Chat']], { custom: true })],
+    teamRoster(), { openMoMoAccount() {} })
+  const rows = byClass('bt-pv-row')
+  assert.equal(rows.length, 2)
+  assert.match(textOf(rows[1]), /Custom API/)
+  click(rows[0])
+  click(rows[1])
+  assert.deepEqual(opened, [['models', 'managed-momo-cloud'], ['models', 'provider:momo-cloud']])
+})
+
+test('a same-named custom cloud connection stays separate and is clearly identified', async () => {
+  await providerList([
+    listedProvider('momo-cloud', 'MoMo Cloud', [['gpt-6', 'GPT 6']], { auth: 'momo-account' }),
+    listedProvider('momo-cloud-anthropic', 'MoMo Cloud', [['claude-opus', 'Claude Opus']], { custom: true, key: { configured: true, writable: true } }),
+  ])
+  const rows = byClass('bt-pv-row')
+  assert.equal(rows.length, 2, 'a provider name is not permission to adopt a custom route')
+  assert.match(textOf(rows[1]), /MoMo Cloud.*Custom API/)
 })
 
 test('direct connections keep their provider marks and a neutral gateway does not inherit its first model’s mark', async () => {

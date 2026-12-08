@@ -634,14 +634,16 @@ test('recoverNewPart allows manual /new-part and consecutive >= 2 recoverable fa
     assert.deepEqual(repeated.followed, [])
   }
 
-  // 4) Consecutive >= 2 non-recoverable failures (auth/quota/model/paused/401/402/403) still reject without manual.
+  // 4) Consecutive >= 2 non-recoverable failures (auth/quota/model/paused/401/402/403/404) still reject without manual.
   for (const entry of [
     { code: 'AUTH' },
     { code: 'HTTP_401', status: 401 },
     { code: 'HTTP_403', status: 403 },
+    { code: 'HTTP_404' },
     { code: 'INVALID_REQUEST', status: 401 },
     { code: 'INVALID_REQUEST', status: 402 },
     { code: 'INVALID_REQUEST', status: 403 },
+    { code: 'INVALID_REQUEST', status: 404 },
     { code: 'QUOTA' },
     { code: 'ACCOUNT_QUOTA' },
     { code: 'UNKNOWN_MODEL' },

@@ -9,15 +9,17 @@ import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { BlockAssembler, LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
+import * as llmRetry from '@deepseek-ai/dsh-llm-retry'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { accountModels, accountStatus, appMoMoAccountRequest, install } from '../src/host/momo-account.js'
 import { install as installProviders } from '../src/host/providers.js'
 import { install as installChannel } from '../src/host/channel.js'
 import { install as installConversations } from '../src/host/conversations.js'
 import { install as installModels } from '../src/host/models.js'
 
-function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-model', api: 'openai-completions' }], route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'fake-local-key' }, initialRoutes = {}, initialKeys = {}, savedRoutes, savedSelection, accountId = 12, issuer = 'https://models.example.test', usage, useNativeIPC, now } = {}) {
+function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-model', api: 'openai-completions' }], route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'fake-local-key' }, initialRoutes = {}, initialKeys = {}, savedRoutes, savedBackups, savedSelection, savedPreferences, accountId = 12, issuer = 'https://models.example.test', usage, useNativeIPC, now } = {}) {
   const effects = [], disposers = [], calls = [], keys = { ...initialKeys }, ipc = new EventEmitter()
   const routes = { own: { api: 'openai-completions', apiKeyEnv: 'OWN_KEY', models: [{ id: 'own-model' }] }, ...structuredClone(initialRoutes) }
   let revision = 0, keyWrites = 0
@@ -41,7 +43,7 @@ function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-mo
     connection: { fetch: { register: () => () => {} } },
     llm: { listConfigurableProviders: () => Object.entries(routes).map(([provider, profile]) => ({ provider, displayName: profile.displayName ?? provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true })) },
   }
-  const rt = { ctx, state: { bots: {}, rooms: {}, prefs: {}, ...(savedRoutes ? { momoAccountRoutes: structuredClone(savedRoutes) } : {}), ...(savedSelection ? { momoAccountModelSelection: structuredClone(savedSelection) } : {}) }, dropCatalog() {}, cachedCatalog: () => [], cachedDefault: () => undefined,
+  const rt = { ctx, state: { bots: {}, rooms: {}, prefs: {}, ...(savedRoutes ? { momoAccountRoutes: structuredClone(savedRoutes) } : {}), ...(savedBackups ? { momoAccountRouteBackups: structuredClone(savedBackups) } : {}), ...(savedSelection ? { momoAccountModelSelection: structuredClone(savedSelection) } : {}), ...(savedPreferences ? { momoAccountModelPreferences: structuredClone(savedPreferences) } : {}) }, dropCatalog() {}, cachedCatalog: () => [], cachedDefault: () => undefined,
     catalog: async () => Object.entries(routes).flatMap(([provider, profile]) => profile.models.map(model => ({ ...model, provider, ref: `${provider}/${model.id}` }))),
     refresh: async () => {}, load: async () => {}, save: async ({ stage, commit } = {}) => { stage?.()?.(); commit?.() }, readOnly: () => undefined, phoneServe() {}, warn() {},
   }
@@ -65,7 +67,7 @@ function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-mo
   const post = (name, body, meta = { localUI: true }) => rt.channelCall(name, body, undefined, meta)
   const start = async () => { for (const effect of effects.splice(0)) { const cleanup = effect(); if (cleanup) disposers.push(cleanup) }; await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)) }
   t.after(() => disposers.forEach(dispose => dispose()))
-  return { rt, routes, keys, calls, ipc, post, start, routeWrites: () => ({ settings: revision, keys: keyWrites }) }
+  return { rt, routes, keys, calls, ipc, post, start, switchAccount: id => { accountId = id }, routeWrites: () => ({ settings: revision, keys: keyWrites }) }
 }
 
 const sseData = event => `data: ${JSON.stringify(event)}\n\n`
@@ -108,9 +110,11 @@ test('cloud picker selection applies by logical model ID without changing the ma
   const configured = structuredClone(f.routes)
   const writes = f.routeWrites()
 
-  assert.deepEqual((await read()).value, { models, modelIds: null })
+  const { preferenceScope, ...initial } = (await read()).value
+  assert.equal(typeof preferenceScope, 'string')
+  assert.deepEqual(initial, { models, modelIds: null })
   assert.equal(f.rt.isMoMoModelHidden('other'), false)
-  assert.deepEqual((await select(['shared', 'unknown', 'shared'])).value, { models, modelIds: ['shared'] })
+  assert.deepEqual((await select(['shared', 'unknown', 'shared'])).value, { models, modelIds: ['shared'], preferenceScope })
   assert.equal(f.rt.isMoMoModelHidden('shared'), false)
   assert.equal(f.rt.isMoMoModelHidden('other'), true)
   assert.deepEqual(f.routes, configured)
@@ -118,7 +122,9 @@ test('cloud picker selection applies by logical model ID without changing the ma
 
   models = [...models, { id: 'new', api: 'openai-responses' }]
   await f.post('momo-account-refresh')
-  assert.deepEqual((await read()).value, { models, modelIds: ['shared'] })
+  const { preferenceScope: updatedScope, ...updated } = (await read()).value
+  assert.notEqual(updatedScope, preferenceScope)
+  assert.deepEqual(updated, { models, modelIds: ['shared'] })
   assert.equal(f.rt.isMoMoModelHidden('new'), true)
 
   assert.deepEqual((await select([])).value.modelIds, [])
@@ -161,6 +167,112 @@ test('only writable local desktop account settings can change picker selection',
   assert.equal((await f.post(endpoint, { modelIds: [] })).ok, false)
   assert.equal(f.rt.isMoMoModelHidden('cloud-model'), false)
   assert.equal((await f.post('momo-account-model-selection')).value.modelIds, null)
+})
+
+const editCloudModel = 'momo-account-model-preferences-set'
+
+test('cloud preferences narrow only the exact published route and preserve stable IDs and original capabilities', async t => {
+  const api = 'openai-completions'
+  const chat = { id: 'primary', api, model: 'wire-name', group: 'Plus', name: 'Cloud name',
+    contextWindow: 100000, maxTokens: 16000, input: ['text', 'image'], reasoningEfforts: { low: 'low', high: 'high' }, legacy: true }
+  const peer = { ...chat, id: 'secondary', group: 'Basic', legacy: false }
+  const image = { id: 'studio', api: 'image-generation', model: 'image-wire', group: 'Basic', name: 'Cloud image', supportsEdits: true }
+  let catalog = { catalogVersion: 2, revision: 1, models: [chat, peer], imageModels: [image] }
+  const f = fixture(t, { models: () => catalog })
+  await f.start()
+  const read = () => f.post('momo-account-model-selection')
+  const save = async (id, protocol, preferences, meta) => {
+    const { revision, preferenceScope } = (await read()).value
+    return f.post(editCloudModel, { id, api: protocol, preferences, revision, preferenceScope }, meta)
+  }
+  const editing = { displayName: 'My model', contextWindow: 24000, maxTokens: 12000, effort: 'high', imageInput: false, visible: false }
+  const { revision, preferenceScope } = (await read()).value
+  const response = await save('primary', api, editing)
+  assert.equal(response.ok, true, response.error?.message)
+  assert.deepEqual(response.value.models[0], { ...chat, preferences: editing })
+  assert.equal(response.value.models[1].preferences, undefined)
+  assert.deepEqual(f.rt.momoModelPreferences('momo-cloud/momo-catalog-primary'), editing)
+  assert.equal(f.rt.momoModelPreferences('momo-cloud/momo-catalog-secondary'), undefined)
+  assert.deepEqual(f.rt.momoModelPreferences('momo-cloud/wire-name'), editing)
+  assert.deepEqual(f.routes['momo-cloud'].models.map(({ id, name, contextWindow, maxTokens, input }) => [id, name, contextWindow, maxTokens, input]), [
+    ['momo-catalog-primary', 'Cloud name', 24000, 12000, ['text']],
+    ['momo-catalog-secondary', 'Cloud name', 100000, 16000, ['text', 'image']],
+    ['wire-name', 'Cloud name', 24000, 12000, ['text']],
+  ])
+  assert.doesNotThrow(() => dshPiAi.Config({ providers: structuredClone(f.routes) }))
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.plugin(LlmRuntime)
+  ctx.provide('credentials', f.rt.ctx.get('credentials'))
+  ctx.plugin(dshPiAi, { providers: structuredClone(f.routes) })
+  await new Promise(resolve => setImmediate(resolve))
+  const llm = ctx.get('llm')
+  const provider = 'momo-cloud', model = 'momo-catalog-primary'
+  const info = await llm.resolveModelInfo(provider, model)
+  assert.equal(info.context.contextWindow, 24000)
+  assert.equal(info.defaultMaxTokens, 12000)
+  assert.deepEqual(info.inputModalities, ['text'])
+  assert.deepEqual(info.reasoning.efforts.map(level => level.id), ['low', 'high'])
+  assert.equal((await llm.resolveCallConfig({ provider, model })).maxTokens, 12000)
+  for (const preferences of [{ input: ['image'] }, { contextWindow: 110000 }, { maxTokens: 17000 }, { effort: 'ultra' }, { maxTokens: 9000, contextWindow: 8000 }]) {
+    assert.equal((await save('primary', api, preferences)).ok, false)
+  }
+  assert.equal((await save('primary', api, {}, { localUI: true, remote: true })).ok, false)
+  assert.equal((await save('wire-name', api, {})).ok, false)
+  assert.equal((await save('primary', 'openai-responses', {})).ok, false)
+  assert.equal((await save('studio', 'image-generation', { imageInput: false })).ok, false)
+  const withImage = await save('studio', 'image-generation', { displayName: 'My images', visible: false })
+  assert.deepEqual(withImage.value.imageModels, [{ ...image, preferences: { displayName: 'My images', visible: false } }])
+  assert.deepEqual(f.rt.momoImagePreferences('studio'), { displayName: 'My images', visible: false })
+  assert.equal(f.rt.momoImagePreferences('image-wire'), undefined)
+  catalog = { ...catalog, revision: 2, models: [{ ...chat, contextWindow: 10000, maxTokens: 8000, reasoningEfforts: { low: 'low', high: 'ultra' } }, peer], imageModels: [] }
+  assert.equal((await f.post('momo-account-refresh')).ok, true)
+  assert.equal((await f.post(editCloudModel, { id: 'primary', api, preferences: {}, revision, preferenceScope })).error?.code, 'bot/refused')
+  const { effort: _effort, ...remaining } = editing
+  assert.deepEqual(f.rt.momoModelPreferences('momo-cloud/momo-catalog-primary'), { ...remaining, contextWindow: 10000, maxTokens: 8000 })
+  assert.equal(f.rt.momoImagePreferences('studio'), undefined)
+  assert.equal((await save('primary', api, null)).ok, true)
+  assert.equal(f.rt.momoModelPreferences('momo-cloud/momo-catalog-primary'), undefined)
+  assert.deepEqual(f.routes['momo-cloud'].models[0].input, ['text', 'image'])
+  assert.equal((await save('primary', api, { contextWindow: 4000 })).ok, true)
+  assert.equal(f.routes['momo-cloud'].models[0].maxTokens, 4000)
+  catalog = { ...catalog, revision: 3, models: [peer] }
+  assert.equal((await f.post('momo-account-refresh')).ok, true)
+  assert.equal(f.rt.momoModelPreferences('momo-cloud/momo-catalog-primary'), undefined)
+  assert.equal((await save('primary', api, {})).ok, false)
+})
+
+test('legacy cloud budgets are local to the original account, exact protocol, and survive a restart', async t => {
+  const models = [{ id: 'shared', api: 'openai-completions' }, { id: 'shared', api: 'openai-responses' }]
+  const f = fixture(t, { models })
+  await f.start()
+  const { preferenceScope } = (await f.post('momo-account-model-selection')).value
+  const payload = { id: 'shared', api: 'openai-completions', preferences: { contextWindow: 12000, maxTokens: 2048 }, preferenceScope }
+  assert.equal((await f.post(editCloudModel, payload)).ok, true)
+  assert.deepEqual(f.routes['momo-cloud'].models[0], { id: 'shared', contextWindow: 12000, maxTokens: 2048 })
+  assert.deepEqual(f.routes['momo-cloud-responses'].models[0], { id: 'shared' })
+  assert.equal((await f.post(editCloudModel, { ...payload, preferences: { imageInput: true } })).ok, false)
+  const save = f.rt.save
+  f.rt.save = async () => { throw new Error('storage unavailable') }
+  assert.equal((await f.post(editCloudModel, { ...payload, preferences: null })).ok, false)
+  f.rt.save = save
+  assert.deepEqual(f.rt.momoModelPreferences('momo-cloud/shared'), payload.preferences)
+  assert.deepEqual(f.routes['momo-cloud'].models[0], { id: 'shared', contextWindow: 12000, maxTokens: 2048 })
+  const savedPreferences = f.rt.state.momoAccountModelPreferences
+  assert.equal((await f.post('momo-account-sign-out')).ok, true)
+  f.switchAccount(13)
+  assert.equal((await f.post('momo-account-sign-in')).ok, true)
+  assert.equal((await f.post(editCloudModel, payload)).ok, false, 'opening a form on one account cannot write settings to another')
+  assert.deepEqual(f.routes['momo-cloud'].models[0], { id: 'shared' })
+  const newScope = (await f.post('momo-account-model-selection')).value.preferenceScope
+  assert.equal((await f.post(editCloudModel, { ...payload, preferenceScope: newScope, preferences: { contextWindow: 12000 } })).ok, true)
+  assert.deepEqual(f.routes['momo-cloud'].models[0], { id: 'shared', contextWindow: 12000 }, 'a context budget alone never raises an unknown cloud output allowance')
+  for (const accountId of [12, 13]) {
+    const reopened = fixture(t, { models, savedPreferences, accountId })
+    await reopened.start()
+    assert.equal(reopened.routes['momo-cloud'].models[0].maxTokens, accountId === 12 ? 2048 : undefined)
+    assert.equal((await reopened.post(editCloudModel, { ...payload, preferences: {} })).ok, false)
+  }
 })
 
 test('local polling updates a ready cloud catalog on schedule without rewriting unchanged routes', async t => {
@@ -369,6 +481,211 @@ async function mountAccountTestSessions(t, ctx, rt) {
       || (await agent.session.readEvents()).some(event => event.type === 'user/message' && matches(event.data))
   }
 }
+
+const cloudProtocols = [
+  { provider: 'momo-cloud', api: 'openai-completions', path: '/v1/chat/completions' },
+  { provider: 'momo-cloud-responses', api: 'openai-responses', path: '/v1/responses' },
+  { provider: 'momo-cloud-anthropic', api: 'anthropic-messages', path: '/v1/messages' },
+]
+
+function writeCloudReply(res, { api }, model, text = '') {
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  if (api === 'openai-responses') {
+    const output = text ? [{ type: 'message', id: 'msg_retry', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] }] : []
+    if (text) {
+      const item = output[0], part = item.content[0]
+      res.write(sseData({ type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } }))
+      res.write(sseData({ type: 'response.content_part.added', output_index: 0, item_id: item.id, content_index: 0, part: { ...part, text: '' } }))
+      res.write(sseData({ type: 'response.output_text.delta', output_index: 0, item_id: item.id, content_index: 0, delta: text }))
+      res.write(sseData({ type: 'response.output_item.done', output_index: 0, item }))
+    }
+    res.end(sseData({ type: 'response.completed', response: { id: 'resp_retry', object: 'response', model, status: 'completed', output, usage: { input_tokens: 1, output_tokens: text ? 1 : 0, total_tokens: text ? 2 : 1 } } }))
+  } else if (api === 'anthropic-messages') {
+    const events = [{ type: 'message_start', message: { id: 'msg_retry', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } }]
+    if (text) events.push(
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+      { type: 'content_block_stop', index: 0 },
+    )
+    events.push({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: text ? 1 : 0 } }, { type: 'message_stop' })
+    res.end(events.map(event => `event: ${event.type}\n${sseData(event)}`).join(''))
+  } else {
+    const frame = { id: 'chat_retry', object: 'chat.completion.chunk', model, created: 1 }
+    res.end((text ? sseData({ ...frame, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }) : '') +
+      sseData({ ...frame, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n')
+  }
+}
+
+function writeCloudTool(res, model) {
+  const frame = { id: 'chat_tool', object: 'chat.completion.chunk', model, created: 1 }
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  res.end(sseData({ ...frame, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_image_ready', type: 'function', function: { name: 'save_image_result', arguments: '{}' } }] }, finish_reason: null }] }) +
+    sseData({ ...frame, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + 'data: [DONE]\n\n')
+}
+
+async function cloudRetryFixture(t, protocol, respond, preferences) {
+  const model = 'synthetic-cloud-retry-model'
+  const wire = await wireFixture(t, respond)
+  const f = fixture(t, { route: { baseURL: wire.baseURL, secret: 'mock-momo-route-credential-1' }, models: [{ id: model, api: protocol.api,
+    ...(preferences ? { maxTokens: 10000, contextWindow: 32000 } : {}),
+  }] })
+  await f.start()
+  if (preferences) {
+    const { preferenceScope } = (await f.post('momo-account-model-selection')).value
+    const saved = await f.post(editCloudModel, { id: model, api: protocol.api, preferences, preferenceScope })
+    assert.equal(saved.ok, true, saved.error?.message)
+  }
+  const ctx = new Context()
+  await mountAccountTestSessions(t, ctx, f.rt)
+  ctx.provide('settings', { configure: () => () => {} })
+  ctx.provide('credentials', f.rt.ctx.get('credentials'))
+  await ctx.plugin(dshPiAi, { providers: structuredClone(f.routes) }).await()
+  await ctx.plugin(llmRetry).await()
+  const loop = await mountAgentLoopTestHarness(ctx)
+  const agent = await loop.create(SessionId(`cloud-retry-${protocol.api}`), { provider: protocol.provider, model })
+  const events = () => agent.session.snapshotEvents()
+  const end = () => events().findLast(event => event.type === 'turn/end')?.data.reason
+  const send = async () => {
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Complete the mock task' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+  }
+  return { ...wire, f, ctx, agent, model, events, end, send }
+}
+
+test('each managed protocol sends the local output budget on a normal pinned Harness turn', { timeout: 10_000 }, async t => {
+  for (const protocol of cloudProtocols) await t.test(protocol.api, async t => {
+    const maxTokens = 6144
+    const run = await cloudRetryFixture(t, protocol, ({ body }, res) => writeCloudReply(res, protocol, body.model, 'Budget applied'), { maxTokens })
+    await run.send()
+    assert.equal(run.end()?.kind, 'completed', JSON.stringify(run.end()))
+    assert.equal(run.requests.length, 1)
+    const [request] = run.requests
+    assert.equal(request.path, protocol.path)
+    assert.equal(request.body[protocol.api === 'openai-responses' ? 'max_output_tokens' : 'max_tokens'], maxTokens)
+  })
+})
+
+for (const protocol of cloudProtocols) {
+  test(`managed ${protocol.api} recovers one completed empty response in the real Harness loop`, { timeout: 10_000 }, async t => {
+    let attempt = 0
+    const run = await cloudRetryFixture(t, protocol, ({ body }, res) => writeCloudReply(res, protocol, body.model, ++attempt === 1 ? '' : 'Recovered cloud answer'))
+    await run.send()
+    assert.equal(run.end()?.kind, 'completed', JSON.stringify(run.end()))
+    assert.equal(run.requests.length, 2)
+    assert.deepEqual(run.requests.map(request => request.path), [protocol.path, protocol.path])
+    assert.deepEqual(run.requests[0].body, run.requests[1].body, 'recovery keeps the failed model step and its durable history')
+    const retries = run.events().filter(event => event.type === 'llm/retry')
+    assert.equal(retries.length, 1)
+    assert.equal(retries[0].data.failure.code, 'EMPTY_RESPONSE')
+    const replies = run.events().filter(event => event.type === 'assistant/message').flatMap(event => event.data.message.content)
+    assert.ok(replies.some(block => block.type === 'text' && block.text === 'Recovered cloud answer'))
+  })
+
+  test(`managed ${protocol.api} exposes a persistent empty response after its bounded recovery`, { timeout: 10_000 }, async t => {
+    const run = await cloudRetryFixture(t, protocol, ({ body }, res) => writeCloudReply(res, protocol, body.model))
+    await run.send()
+    assert.equal(run.end()?.kind, 'error')
+    assert.equal(run.requests.length, 2)
+    assert.equal(run.events().filter(event => event.type === 'llm/retry').length, 1)
+    assert.equal(run.end().error.code, 'EMPTY_RESPONSE')
+  })
+
+  test(`managed ${protocol.api} keeps a normal nonempty answer single-attempt`, { timeout: 10_000 }, async t => {
+    const run = await cloudRetryFixture(t, protocol, ({ body }, res) => writeCloudReply(res, protocol, body.model, 'Ordinary cloud answer'))
+    await run.send()
+    assert.equal(run.end()?.kind, 'completed', JSON.stringify(run.end()))
+    assert.equal(run.requests.length, 1)
+    assert.equal(run.events().filter(event => event.type === 'llm/retry').length, 0)
+  })
+}
+
+test('cloud empty-response recovery retains a committed image tool result without executing it again', { timeout: 10_000 }, async t => {
+  const protocol = cloudProtocols[0]
+  let attempt = 0, saved = 0
+  const run = await cloudRetryFixture(t, protocol, ({ body }, res) => {
+    attempt++
+    if (attempt === 1) writeCloudTool(res, body.model)
+    else writeCloudReply(res, protocol, body.model, attempt === 2 ? '' : 'The image is ready')
+  })
+  run.ctx.tools.register(defineTool({
+    name: 'save_image_result', description: 'Save the controlled image result', parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => { saved++; return 'generated-image-ready' },
+  }))
+  await run.send()
+  assert.equal(run.end()?.kind, 'completed', JSON.stringify(run.end()))
+  assert.equal(run.requests.length, 3)
+  assert.equal(saved, 1)
+  assert.equal(run.events().filter(event => event.type === 'tool/result').length, 1)
+  assert.equal(run.requests[1].body.messages.find(message => message.role === 'tool')?.content, 'generated-image-ready')
+  assert.deepEqual(run.requests[2].body.messages, run.requests[1].body.messages)
+})
+
+test('cloud empty-response recovery gives each failed model step one bounded recovery', { timeout: 10_000 }, async t => {
+  const protocol = cloudProtocols[0]
+  let attempt = 0
+  const run = await cloudRetryFixture(t, protocol, ({ body }, res) => {
+    attempt++
+    if (attempt === 2) writeCloudTool(res, body.model)
+    else writeCloudReply(res, protocol, body.model, attempt > 3 ? 'Must not be reached' : '')
+  })
+  run.ctx.tools.register(defineTool({
+    name: 'save_image_result', description: 'Save the controlled image result', parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => 'generated-image-ready',
+  }))
+  await run.send()
+  assert.equal(run.end()?.kind, 'completed', JSON.stringify(run.end()))
+  assert.equal(run.requests.length, 4)
+  assert.equal(run.events().filter(event => event.type === 'llm/retry').length, 2)
+  assert.equal(run.events().filter(event => event.type === 'tool/result').length, 1)
+})
+
+test('cancelling cloud empty-response backoff does not send another model request', { timeout: 10_000 }, async t => {
+  const protocol = cloudProtocols[0]
+  const run = await cloudRetryFixture(t, protocol, ({ body }, res) => writeCloudReply(res, protocol, body.model))
+  const scheduled = Promise.withResolvers()
+  run.ctx.on('session/event', (_session, event) => { if (event.type === 'llm/retry') scheduled.resolve() })
+  run.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Cancel during mock recovery' }], source: { kind: 'user' } }))
+  await scheduled.promise
+  run.agent.cancel({ kind: 'user' })
+  await run.agent.whenIdle()
+  assert.equal(run.requests.length, 1)
+  assert.equal(run.events().filter(event => event.type === 'llm/retry-started').length, 0)
+  assert.equal(run.end()?.kind, 'aborted')
+})
+
+for (const [name, status, code] of [['authentication', 401, 'invalid_api_key'], ['quota', 402, 'insufficient_quota'], ['server', 500, 'server_error'], ['transport', null, null]]) {
+  test(`managed cloud does not add recovery for a ${name} failure`, { timeout: 10_000 }, async t => {
+    const run = await cloudRetryFixture(t, cloudProtocols[0], (_request, res) => {
+      if (status === null) { res.destroy(); return }
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { type: code, code, message: `Synthetic ${name} failure` } }))
+    })
+    await run.send()
+    assert.equal(run.end()?.kind, 'error')
+    assert.equal(run.requests.length, 1)
+    assert.equal(run.events().filter(event => event.type === 'llm/retry').length, 0)
+  })
+}
+
+test('an owned cloud connection with the old retry policy upgrades without losing its ownership', async t => {
+  const old = fixture(t, { models: cloudProtocols.map(({ api }) => ({ id: 'migration-model', api })) })
+  await old.start()
+  for (const { provider } of cloudProtocols) old.routes[provider].retryPolicy = { mode: 'normal', maxRetries: 0 }
+  const reopened = fixture(t, {
+    models: cloudProtocols.map(({ api }) => ({ id: 'migration-model', api })),
+    initialRoutes: old.routes, initialKeys: old.keys, savedRoutes: old.rt.state.momoAccountRoutes,
+  })
+  await reopened.start()
+  for (const { provider } of cloudProtocols) {
+    assert.equal(reopened.rt.isMoMoProvider(provider), true)
+    assert.deepEqual(reopened.routes[provider].retryPolicy, { mode: 'normal', maxRetries: 1, retryableCodes: ['EMPTY_RESPONSE'] })
+  }
+  const writes = reopened.routeWrites()
+  assert.equal((await reopened.post('momo-account-refresh')).ok, true)
+  assert.deepEqual(reopened.routeWrites(), writes, 'an unchanged refresh preserves the migrated connection')
+})
 
 test('sending to an open Agent after catalog refresh clears only its withdrawn MoMo effort', { timeout: 10_000 }, async t => {
   const id = 'future-test-model-v27'
@@ -667,13 +984,549 @@ test('MoMo startup installs managed protocol routes without guessing capabilitie
   assert.equal(f.routes['momo-cloud'].api, 'openai-completions'); assert.equal(f.routes['momo-cloud-responses'].api, 'openai-responses'); assert.equal(f.routes['momo-cloud-anthropic'].api, 'anthropic-messages'); assert.equal(f.routes['momo-cloud-anthropic'].baseURL, 'http://127.0.0.1:34567')
   assert.deepEqual(f.routes['momo-cloud-responses'].models[0].reasoningEfforts, { low: 'low', high: 'high' })
   assert.doesNotThrow(() => dshPiAi.Config({ providers: structuredClone(f.routes) }))
-  assert.equal(f.routes['momo-cloud'].models[0].contextWindow, undefined); assert.equal(f.routes['momo-cloud'].retryPolicy.maxRetries, 0)
+  assert.equal(f.routes['momo-cloud'].models[0].contextWindow, undefined)
   assert.equal(f.keys.MOMO_CLOUD_API_KEY, 'fake-local-key'); assert.equal(f.routes.own.models[0].id, 'own-model')
   const providers = await f.rt.providersView(), managed = providers.providers.find(item => item.id === 'momo-cloud')
   assert.equal(managed.auth, 'momo-account'); assert.equal(managed.key.writable, false); assert.equal(managed.removable, false); assert.equal(managed.refreshable, false)
   assert.doesNotMatch(JSON.stringify(providers), /fake-local-key/)
   const detail = await f.rt.providerDetail('momo-cloud')
   assert.equal(detail.auth, 'momo-account'); assert.equal(detail.key, null); assert.equal(detail.writable, false); assert.equal(detail.models.listable, false)
+})
+
+test('the first desktop publication populates an initially empty catalog', async t => {
+  let models = { catalogVersion: 2, revision: 0, models: [], imageModels: [] }
+  const f = fixture(t, { models: () => models })
+  await f.start()
+  const first = await f.post('momo-account-model-selection')
+  assert.ok(first.ok)
+  assert.deepEqual(first.value.models, [])
+  models = { ...models, revision: 1, models: [{ id: 'published', model: 'chat', api: 'openai-completions' }] }
+  assert.ok((await f.post('momo-account-refresh')).ok)
+  assert.equal(f.routes['momo-cloud'].models[0].id, 'momo-catalog-published')
+})
+
+test('published desktop catalog registers stable Harness aliases and applies the verified default only to new choices', async t => {
+  const publish = { catalogVersion: 2, revision: 1, defaultModelId: 'balanced', defaultImageModelId: 'studio-image', models: [
+    { id: 'premium', model: 'same-wire', name: 'Shared', group: 'Premium', api: 'openai-responses', reasoningEfforts: { high: 'high' }, input: ['text', 'image'], legacy: true },
+    { id: 'balanced', model: 'same-wire', name: 'Shared', group: 'Basic', api: 'openai-responses', input: ['text'] },
+  ] }
+  let models = publish
+  const f = fixture(t, { models: () => models, savedSelection: { identity: JSON.stringify(['https://models.example.test', '12']), modelIds: ['same-wire'] } })
+  f.rt.ctx.llm.listProviders = () => Object.keys(f.routes).map(id => ({ id }))
+  f.rt.ctx.llm.listModels = id => f.routes[id]?.models ?? []
+  installModels(f.rt)
+  await f.start()
+  assert.deepEqual(f.routes['momo-cloud-responses']?.models.map(model => [model.id, model.input]), [
+    ['momo-catalog-premium', ['text', 'image']], ['momo-catalog-balanced', ['text']], ['same-wire', ['text', 'image']],
+  ])
+  assert.doesNotThrow(() => dshPiAi.Config({ providers: structuredClone(f.routes) }))
+  const choices = (await f.rt.catalog()).filter(model => model.source === 'momo-cloud')
+  assert.deepEqual(choices.map(model => [model.cloudCatalogId, model.cloudGroup, Boolean(model.pickerHidden)]), [['premium', 'Premium', false], ['balanced', 'Basic', false], ['premium', 'Premium', true]])
+  assert.equal(await f.rt.desiredModel({ model: 'momo-cloud-responses/same-wire' }), 'momo-cloud-responses/same-wire')
+  assert.equal(await f.rt.newBotModel(), 'momo-cloud-responses/momo-catalog-balanced')
+  assert.equal(await f.rt.newBotModel('momo-cloud-responses/same-wire'), 'momo-cloud-responses/momo-catalog-balanced')
+  await assert.rejects(f.rt.resolveModel('same-wire'), /is not available/)
+  await assert.rejects(f.rt.resolveModel('Shared'), error => /momo-catalog-premium, momo-cloud-responses\/momo-catalog-balanced/.test(error.message) && !error.message.includes('/same-wire'))
+  assert.equal(f.rt.momoCloudImageDefault(), 'studio-image')
+  const pinned = { model: 'momo-cloud-responses/momo-catalog-premium', appliedModel: 'own/own-model' }
+  assert.equal(await f.rt.desiredModel(pinned), pinned.model)
+  models = { catalogVersion: 2, revision: 2, models: [] }
+  await f.post('momo-account-refresh')
+  await assert.rejects(f.rt.desiredModel(pinned), { code: 'session/model-unavailable' })
+  assert.equal(pinned.model, 'momo-cloud-responses/momo-catalog-premium')
+  assert.equal(f.rt.momoCloudImageDefault(), undefined)
+  await assert.rejects(f.rt.desiredModel({ model: 'momo-cloud-responses/same-wire', appliedModel: 'own/own-model' }), { code: 'session/model-unavailable' })
+})
+
+test('an interrupted cloud route rotation keeps its ownership and recovers on refresh and restart', async t => {
+  const models = [{ id: 'chat', api: 'openai-completions' }, { id: 'claude', api: 'anthropic-messages' }]
+  const route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'mock-momo-route-credential-2' }
+  const f = fixture(t, { models, route })
+  await f.start()
+  route.baseURL = 'http://127.0.0.1:34568/v1'
+  route.secret = 'mock-momo-route-credential-3'
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  let fail = true
+  settings.mutate = async (ns, ops, revision) => {
+    if (fail && ops.some(op => op.path[1] === 'momo-cloud-anthropic')) throw new Error('synthetic settings write failure')
+    return mutate(ns, ops, revision)
+  }
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  assert.equal(f.routes['momo-cloud-anthropic'].baseURL, 'http://127.0.0.1:34567')
+  assert.equal(f.rt.isMoMoProvider('momo-cloud-anthropic'), true, 'a known incomplete rotation must not become a second custom cloud provider')
+  const savedRoutes = structuredClone(f.rt.state.momoAccountRoutes)
+  const initialRoutes = structuredClone(f.routes), initialKeys = { ...f.keys }
+  fail = false
+  assert.equal((await f.post('momo-account-refresh')).ok, true)
+  assert.equal(f.routes['momo-cloud-anthropic'].baseURL, 'http://127.0.0.1:34568')
+  assert.equal((await f.rt.providersView()).providers.find(row => row.id === 'momo-cloud-anthropic').auth, 'momo-account')
+  const reopened = fixture(t, { models, route, savedRoutes, initialRoutes, initialKeys })
+  await reopened.start()
+  assert.equal((await reopened.post('momo-account-refresh')).ok, true)
+  assert.equal(reopened.routes['momo-cloud-anthropic'].baseURL, 'http://127.0.0.1:34568')
+  assert.equal(reopened.rt.isMoMoProvider('momo-cloud-anthropic'), true)
+  assert.equal(reopened.rt.state.momoAccountRoutes['momo-cloud-anthropic'].previous, undefined)
+})
+
+test('cloud rotation preserves ownership if a credential write fails before the profile changes', async t => {
+  const models = [{ id: 'claude', api: 'anthropic-messages' }]
+  const route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'mock-momo-route-credential-2' }
+  const f = fixture(t, { models, route })
+  await f.start()
+  route.baseURL = 'http://127.0.0.1:34568/v1'; route.secret = 'mock-momo-route-credential-4'
+  const credentials = f.rt.ctx.get('credentials'), set = credentials.set
+  credentials.set = async () => { throw new Error('synthetic credential write failure') }
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  credentials.set = set
+  assert.equal((await f.post('momo-account-refresh')).ok, true)
+  assert.equal(f.rt.isMoMoProvider('momo-cloud-anthropic'), true)
+  assert.equal(f.routes['momo-cloud-anthropic'].baseURL, 'http://127.0.0.1:34568')
+  assert.equal(f.keys.MOMO_CLOUD_ANTHROPIC_API_KEY, 'mock-momo-route-credential-4')
+})
+
+test('pending cloud rotations never adopt a key or connection outside the saved lineage', async t => {
+  const models = [{ id: 'claude', api: 'anthropic-messages' }]
+  const route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'mock-momo-route-credential-2' }
+  const f = fixture(t, { models, route })
+  await f.start()
+  route.baseURL = 'http://127.0.0.1:34568/v1'; route.secret = 'mock-momo-route-credential-4'
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  settings.mutate = async () => { throw new Error('synthetic settings write failure') }
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  settings.mutate = mutate
+  f.keys.MOMO_CLOUD_ANTHROPIC_API_KEY = 'synthetic-user-replacement'
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  assert.equal(f.rt.isMoMoProvider('momo-cloud-anthropic'), false)
+  assert.equal(f.keys.MOMO_CLOUD_ANTHROPIC_API_KEY, 'synthetic-user-replacement')
+  assert.equal(f.routes['momo-cloud-anthropic'].baseURL, 'http://127.0.0.1:34567')
+})
+
+test('an explicit local cloud reconnection preserves the old connection and credential for Undo', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  assert.equal(f.rt.isMoMoProvider(provider), false)
+  let view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates.map(item => item.id), [provider])
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: 'stale' })).ok, false)
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision }, { remote: true, localUI: true })).ok, false)
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+  assert.equal(f.rt.isMoMoProvider(provider), true)
+  assert.equal(f.routes[provider].models[0].id, 'current-model')
+  assert.equal((await f.rt.providersView()).providers.find(row => row.id === provider).auth, 'momo-account')
+  const saved = f.rt.state.momoAccountRouteBackups[provider]
+  assert.deepEqual(saved.profile, profile)
+  assert.equal(f.keys[saved.credentialRef], 'synthetic-old-relay')
+  assert.doesNotMatch(JSON.stringify(f.rt.state), /synthetic-old-relay|fake-local-key/)
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates, []); assert.deepEqual(view.backups, [{ id: provider }])
+  assert.equal((await f.post('momo-account-restore-route', { provider, revision: view.revision })).ok, true)
+  assert.deepEqual(f.routes[provider], profile)
+  assert.equal(f.keys[ref], 'synthetic-old-relay')
+  assert.equal(f.keys[saved.credentialRef], undefined)
+  assert.equal(f.rt.isMoMoProvider(provider), false)
+  assert.equal(f.rt.state.momoAccountRouteBackups[provider], undefined)
+})
+
+test('retired cloud protocols can be repaired once and retain their Undo backup after restart', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const models = [{ id: 'current-model', api: 'openai-completions' }]
+  const f = fixture(t, { models, initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay', OWN_KEY: 'synthetic-user-key' } })
+  await f.start()
+  let view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates.map(item => item.id), [provider])
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+  assert.equal(f.routes[provider], undefined)
+  assert.equal(f.keys[ref], undefined)
+  assert.equal(f.rt.isMoMoProvider('momo-cloud'), true)
+  assert.equal(f.keys.OWN_KEY, 'synthetic-user-key')
+  const backup = f.rt.state.momoAccountRouteBackups[provider]
+  assert.deepEqual(backup.profile, profile)
+  assert.equal(f.keys[backup.credentialRef], 'synthetic-old-relay')
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates, [])
+  assert.deepEqual(view.backups, [{ id: provider }])
+  const before = f.routeWrites()
+  assert.equal((await f.post('momo-account-refresh')).ok, true)
+  assert.deepEqual(f.routeWrites(), before)
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, false)
+  assert.deepEqual(f.routeWrites(), before)
+
+  const reopened = fixture(t, { models, initialRoutes: f.routes, initialKeys: f.keys, savedRoutes: f.rt.state.momoAccountRoutes, savedBackups: f.rt.state.momoAccountRouteBackups })
+  await reopened.start()
+  view = (await reopened.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates, [])
+  assert.deepEqual(view.backups, [{ id: provider }])
+  assert.equal((await reopened.post('momo-account-restore-route', { provider, revision: view.revision })).ok, true)
+  assert.deepEqual(reopened.routes[provider], profile)
+  assert.equal(reopened.keys[ref], 'synthetic-old-relay')
+  assert.equal(reopened.keys[backup.credentialRef], undefined)
+  assert.equal(reopened.keys.OWN_KEY, 'synthetic-user-key')
+})
+
+test('retired cloud repairs support empty and image-only catalogs', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const catalogs = [[], { catalogVersion: 2, revision: 1, models: [], imageModels: [{ id: 'studio', api: 'image-generation', model: 'image-wire' }] }]
+  for (const models of catalogs) {
+    const f = fixture(t, { models, initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+    await f.start()
+    let view = (await f.post('momo-account-route-repairs')).value
+    assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+    assert.equal(f.routes[provider], undefined)
+    assert.equal(f.keys[ref], undefined)
+    view = (await f.post('momo-account-route-repairs')).value
+    assert.deepEqual(view.candidates, [])
+    assert.deepEqual(view.backups, [{ id: provider }])
+    const selection = await f.post('momo-account-model-selection')
+    assert.equal(selection.ok, true)
+    assert.deepEqual(selection.value.models, [])
+    if (!Array.isArray(models)) assert.deepEqual(selection.value.imageModels, models.imageModels)
+  }
+})
+
+test('cloud repair reconnects all explicitly inspected legacy protocols before catalog synchronization', async t => {
+  const protocols = { 'momo-cloud': 'openai-completions', 'momo-cloud-responses': 'openai-responses', 'momo-cloud-anthropic': 'anthropic-messages' }
+  const initialRoutes = {}, initialKeys = { OWN_KEY: 'synthetic-user-key' }
+  for (const [provider, api] of Object.entries(protocols)) {
+    const ref = `${provider.toUpperCase().replaceAll('-', '_')}_API_KEY`
+    initialRoutes[provider] = { displayName: 'MoMo Cloud', api, baseURL: 'http://127.0.0.1:34566/v1', apiKeyEnv: ref, models: [{ id: `old-${api}` }] }
+    initialKeys[ref] = `synthetic-old-${api}`
+  }
+  const models = Object.values(protocols).map(api => ({ id: `current-${api}`, api }))
+  const f = fixture(t, { models, initialRoutes, initialKeys })
+  await f.start()
+  const originalProfiles = structuredClone(f.routes)
+  let view = (await f.post('momo-account-route-repairs')).value
+  const providers = view.candidates.map(item => item.id)
+  assert.deepEqual(providers, Object.keys(protocols))
+  const before = f.routeWrites()
+  assert.equal((await f.post('momo-account-repair-route', { providers, revision: 'stale' })).ok, false)
+  assert.deepEqual(f.routeWrites(), before)
+  assert.equal((await f.post('momo-account-repair-route', { providers, revision: view.revision })).ok, true)
+  for (const [provider, api] of Object.entries(protocols)) {
+    assert.equal(f.rt.isMoMoProvider(provider), true)
+    assert.equal(f.routes[provider].models[0].id, `current-${api}`)
+    assert.deepEqual(f.rt.state.momoAccountRouteBackups[provider].profile, originalProfiles[provider])
+    assert.equal(f.keys[f.rt.state.momoAccountRouteBackups[provider].credentialRef], initialKeys[initialRoutes[provider].apiKeyEnv])
+  }
+  assert.equal(f.keys.OWN_KEY, 'synthetic-user-key')
+  assert.equal(f.routes.own.models[0].id, 'own-model')
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates, [])
+  assert.deepEqual(view.backups.map(item => item.id), providers)
+})
+
+test('cloud repair rejects an unverified provider in a batch before changing verified candidates', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const custom = { displayName: 'My API', api: 'openai-responses', baseURL: 'https://custom.example/v1', apiKeyEnv: 'CUSTOM_KEY', compat: { supportsDeveloperRole: false }, models: [{ id: 'my-model' }] }
+  const f = fixture(t, { initialRoutes: { [provider]: profile, 'momo-cloud-responses': custom }, initialKeys: { [ref]: 'synthetic-old-relay', CUSTOM_KEY: 'synthetic-user-key' } })
+  await f.start()
+  const view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates.map(item => item.id), [provider])
+  const before = f.routeWrites()
+  for (const providers of [[provider, 'momo-cloud-responses'], [provider, 'own']]) {
+    assert.equal((await f.post('momo-account-repair-route', { providers, revision: view.revision })).ok, false)
+    assert.deepEqual(f.routeWrites(), before)
+    assert.deepEqual(f.routes[provider], profile)
+    assert.deepEqual(f.routes['momo-cloud-responses'], custom)
+    assert.equal(f.keys.CUSTOM_KEY, 'synthetic-user-key')
+    assert.equal(f.keys[ref], 'synthetic-old-relay')
+    assert.equal(f.rt.state.momoAccountRouteBackups, undefined)
+  }
+})
+
+test('cloud repair resumes after profile removal when removing the old credential fails', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  const credentials = f.rt.ctx.get('credentials'), unset = credentials.unset
+  credentials.unset = async key => { if (key === ref) throw new Error('synthetic credential cleanup failure'); return unset(key) }
+  let view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.routes[provider], undefined)
+  assert.equal(f.keys[ref], 'synthetic-old-relay')
+  const backup = f.rt.state.momoAccountRouteBackups[provider]
+  assert.ok(backup)
+  assert.equal(f.keys[backup.credentialRef], 'synthetic-old-relay')
+  credentials.unset = unset
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates.map(item => item.id), [provider])
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+  assert.equal(f.rt.isMoMoProvider(provider), true)
+  assert.equal(f.rt.state.momoAccountRouteBackups[provider].credentialRef, backup.credentialRef)
+  assert.equal(f.keys[backup.credentialRef], 'synthetic-old-relay')
+  assert.deepEqual((await f.post('momo-account-route-repairs')).value.candidates, [])
+})
+
+test('cloud repair rejects malformed batches before saving backups or changing settings', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  const view = (await f.post('momo-account-route-repairs')).value
+  const malformed = [
+    {},
+    { providers: [] },
+    { providers: provider },
+    { providers: [provider, provider] },
+    { providers: [provider, null] },
+    { providers: [provider, {}] },
+    { providers: ['__proto__'] },
+    { providers: [provider, 'a', 'b', 'c'] },
+    { provider, providers: [provider] },
+  ]
+  const before = f.routeWrites()
+  for (const body of malformed) {
+    assert.equal((await f.post('momo-account-repair-route', { ...body, revision: view.revision })).ok, false)
+    assert.deepEqual(f.routeWrites(), before)
+    assert.deepEqual(f.routes[provider], profile)
+    assert.equal(f.keys[ref], 'synthetic-old-relay')
+    assert.equal(f.rt.state.momoAccountRouteBackups, undefined)
+  }
+})
+
+test('cloud repair preserves a second credential changed while repairing the first inspected provider', async t => {
+  const protocols = { 'momo-cloud': 'openai-completions', 'momo-cloud-anthropic': 'anthropic-messages' }
+  const initialRoutes = {}, initialKeys = {}
+  for (const [provider, api] of Object.entries(protocols)) {
+    const ref = `${provider.toUpperCase().replaceAll('-', '_')}_API_KEY`
+    initialRoutes[provider] = { displayName: 'MoMo Cloud', api, baseURL: 'http://127.0.0.1:34566/v1', apiKeyEnv: ref, models: [{ id: `old-${api}` }] }
+    initialKeys[ref] = `synthetic-old-${api}`
+  }
+  const models = Object.values(protocols).map(api => ({ id: `current-${api}`, api }))
+  const f = fixture(t, { models, initialRoutes, initialKeys })
+  await f.start()
+  const view = (await f.post('momo-account-route-repairs')).value
+  const providers = view.candidates.map(item => item.id)
+  const [first, second] = providers
+  assert.deepEqual(providers, Object.keys(protocols))
+  const originalSecond = structuredClone(f.routes[second])
+  const credentials = f.rt.ctx.get('credentials'), unset = credentials.unset
+  credentials.unset = async key => {
+    await unset(key)
+    if (key === initialRoutes[first].apiKeyEnv) f.keys[initialRoutes[second].apiKeyEnv] = 'synthetic-external-replacement'
+  }
+  assert.equal((await f.post('momo-account-repair-route', { providers, revision: view.revision })).ok, false)
+  assert.equal(f.routes[first], undefined)
+  assert.equal(f.keys[initialRoutes[first].apiKeyEnv], undefined)
+  assert.ok(f.rt.state.momoAccountRouteBackups[first])
+  assert.deepEqual(f.routes[second], originalSecond)
+  assert.equal(f.keys[initialRoutes[second].apiKeyEnv], 'synthetic-external-replacement')
+  assert.equal(f.rt.state.momoAccountRouteBackups[second], undefined)
+})
+
+test('cloud repair retries only unfinished providers after a later batch credential cleanup fails', async t => {
+  const protocols = { 'momo-cloud': 'openai-completions', 'momo-cloud-anthropic': 'anthropic-messages' }
+  const initialRoutes = {}, initialKeys = {}
+  for (const [provider, api] of Object.entries(protocols)) {
+    const ref = `${provider.toUpperCase().replaceAll('-', '_')}_API_KEY`
+    initialRoutes[provider] = { displayName: 'MoMo Cloud', api, baseURL: 'http://127.0.0.1:34566/v1', apiKeyEnv: ref, models: [{ id: `old-${api}` }] }
+    initialKeys[ref] = `synthetic-old-${api}`
+  }
+  const models = Object.values(protocols).map(api => ({ id: `current-${api}`, api }))
+  const f = fixture(t, { models, initialRoutes, initialKeys })
+  await f.start()
+  let view = (await f.post('momo-account-route-repairs')).value
+  const providers = view.candidates.map(item => item.id)
+  const [first, second] = providers
+  assert.deepEqual(providers, Object.keys(protocols))
+  const credentials = f.rt.ctx.get('credentials'), unset = credentials.unset
+  credentials.unset = async key => {
+    if (key === initialRoutes[second].apiKeyEnv) throw new Error('synthetic later credential cleanup failure')
+    return unset(key)
+  }
+  assert.equal((await f.post('momo-account-repair-route', { providers, revision: view.revision })).ok, false)
+  const firstBackup = f.rt.state.momoAccountRouteBackups[first], secondBackup = f.rt.state.momoAccountRouteBackups[second]
+  assert.equal(f.routes[first], undefined)
+  assert.equal(f.keys[initialRoutes[first].apiKeyEnv], undefined)
+  assert.equal(f.routes[second], undefined)
+  assert.equal(f.keys[initialRoutes[second].apiKeyEnv], initialKeys[initialRoutes[second].apiKeyEnv])
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.deepEqual(view.candidates.map(item => item.id), [second])
+  credentials.unset = unset
+  assert.equal((await f.post('momo-account-repair-route', { providers: [second], revision: view.revision })).ok, true)
+  assert.equal(f.rt.state.momoAccountRouteBackups[first].credentialRef, firstBackup.credentialRef)
+  assert.equal(f.rt.state.momoAccountRouteBackups[second].credentialRef, secondBackup.credentialRef)
+  assert.equal(f.keys[firstBackup.credentialRef], initialKeys[initialRoutes[first].apiKeyEnv])
+  assert.equal(f.keys[secondBackup.credentialRef], initialKeys[initialRoutes[second].apiKeyEnv])
+  for (const provider of providers) assert.equal(f.rt.isMoMoProvider(provider), true)
+  assert.deepEqual((await f.post('momo-account-route-repairs')).value.candidates, [])
+})
+
+test('cloud reconnect never offers external or user-named BYOK connections', async t => {
+  for (const patch of [{ baseURL: 'https://gateway.example/v1' }, { displayName: 'My API' }, { apiKeyEnv: 'OWN_KEY' }, { baseURL: 'http://localhost:34566' }, { headers: { 'x-owned': 'custom' } }]) {
+    const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+    const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }], ...patch }
+    const f = fixture(t, { initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay', OWN_KEY: 'synthetic-own-key' } })
+    await f.start()
+    const view = (await f.post('momo-account-route-repairs')).value
+    assert.deepEqual(view.candidates, [])
+    assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, false)
+    assert.deepEqual(f.routes[provider], profile)
+  }
+})
+
+test('a detached endpoint retains its provenance without being adopted or overwritten', async t => {
+  const f = fixture(t); await f.start()
+  const before = structuredClone(f.rt.state.momoAccountRoutes['momo-cloud'])
+  f.routes['momo-cloud'].baseURL = 'https://user-gateway.example/v1'
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  assert.equal(f.rt.isMoMoProvider('momo-cloud'), false)
+  assert.deepEqual(f.rt.state.momoAccountRoutes['momo-cloud'], before)
+  assert.equal(f.routes['momo-cloud'].baseURL, 'https://user-gateway.example/v1')
+})
+
+test('a failed reconnect preserves its backup and can finish after a retry', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  settings.mutate = async () => { throw new Error('synthetic settings write failure') }
+  let view = (await f.post('momo-account-route-repairs')).value
+  const failed = await f.post('momo-account-repair-route', { provider, revision: view.revision })
+  assert.equal(failed.ok, false)
+  assert.doesNotMatch(JSON.stringify(failed), /synthetic settings write failure/)
+  const backup = f.rt.state.momoAccountRouteBackups[provider]
+  assert.ok(backup); assert.equal(f.keys[backup.credentialRef], 'synthetic-old-relay')
+  assert.deepEqual(f.routes[provider], profile)
+  settings.mutate = mutate
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+  assert.equal(f.rt.isMoMoProvider(provider), true)
+  assert.equal(f.rt.state.momoAccountRouteBackups[provider].credentialRef, backup.credentialRef)
+})
+
+test('Undo refuses changed credentials and preserves a saved backup until an interrupted restore completes', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  let view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+  const current = f.keys[ref]
+  f.keys[ref] = 'synthetic-user-key'
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-restore-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.keys[ref], 'synthetic-user-key'); assert.ok(f.rt.state.momoAccountRouteBackups[provider])
+  f.keys[ref] = current
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  settings.mutate = async () => { throw new Error('synthetic restore write failure') }
+  assert.equal((await f.post('momo-account-restore-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.keys[ref], 'synthetic-old-relay')
+  assert.ok(f.rt.state.momoAccountRouteBackups[provider].restoring)
+  settings.mutate = mutate
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-restore-route', { provider, revision: view.revision })).ok, true)
+  assert.deepEqual(f.routes[provider], profile); assert.equal(f.rt.state.momoAccountRouteBackups[provider], undefined)
+})
+
+test('reconnection preserves an external credential replacement during the settings write', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  settings.mutate = async (ns, ops, revision) => {
+    await mutate(ns, ops, revision)
+    if (ops.some(op => op.op === 'unset' && op.path[1] === provider)) f.keys[ref] = 'synthetic-new-external-key'
+  }
+  const view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.keys[ref], 'synthetic-new-external-key')
+  assert.deepEqual(f.routes[provider], profile)
+  assert.ok(f.rt.state.momoAccountRouteBackups[provider])
+})
+
+test('reconnection preserves a credential newly shared during the legacy profile removal', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const shared = { displayName: 'My shared connection', api: 'anthropic-messages', baseURL: 'https://custom.example', apiKeyEnv: ref, models: [{ id: 'custom-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  settings.mutate = async (ns, ops, revision) => {
+    await mutate(ns, ops, revision)
+    if (ops.some(op => op.op === 'unset' && op.path[1] === provider)) {
+      await mutate(ns, [{ op: 'set', path: ['providers', 'custom-shared'], value: shared }], settings.describe()[0].revision)
+    }
+  }
+  const view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.keys[ref], 'synthetic-old-relay')
+  assert.deepEqual(f.routes['custom-shared'], shared)
+  assert.deepEqual(f.routes[provider], profile)
+  const backup = f.rt.state.momoAccountRouteBackups[provider]
+  assert.ok(backup)
+  assert.deepEqual(backup.profile, profile)
+  assert.equal(f.keys[backup.credentialRef], 'synthetic-old-relay')
+})
+
+test('reconnection preserves an external provider replacement during the legacy profile removal', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const replacement = { displayName: 'My replacement connection', api: 'anthropic-messages', baseURL: 'https://custom.example', apiKeyEnv: ref, models: [{ id: 'custom-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  const settings = f.rt.ctx.get('settings'), mutate = settings.mutate
+  settings.mutate = async (ns, ops, revision) => {
+    await mutate(ns, ops, revision)
+    if (ops.some(op => op.op === 'unset' && op.path[1] === provider)) {
+      await mutate(ns, [{ op: 'set', path: ['providers', provider], value: replacement }], settings.describe()[0].revision)
+    }
+  }
+  const view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.keys[ref], 'synthetic-old-relay')
+  assert.deepEqual(f.routes[provider], replacement)
+  const backup = f.rt.state.momoAccountRouteBackups[provider]
+  assert.ok(backup)
+  assert.deepEqual(backup.profile, profile)
+  assert.equal(f.keys[backup.credentialRef], 'synthetic-old-relay')
+})
+
+test('Undo preserves an external credential replacement during its backup checkpoint', async t => {
+  const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+  const profile = { displayName: 'MoMo Cloud', api: 'anthropic-messages', baseURL: 'http://127.0.0.1:34566', apiKeyEnv: ref, models: [{ id: 'old-model' }] }
+  const f = fixture(t, { models: [{ id: 'current-model', api: 'anthropic-messages' }], initialRoutes: { [provider]: profile }, initialKeys: { [ref]: 'synthetic-old-relay' } })
+  await f.start()
+  let view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-repair-route', { provider, revision: view.revision })).ok, true)
+  const currentProfile = structuredClone(f.routes[provider]), save = f.rt.save
+  f.rt.save = async options => {
+    await save(options)
+    if (f.rt.state.momoAccountRouteBackups[provider]?.restoring) f.keys[ref] = 'synthetic-new-external-key'
+  }
+  view = (await f.post('momo-account-route-repairs')).value
+  assert.equal((await f.post('momo-account-restore-route', { provider, revision: view.revision })).ok, false)
+  assert.equal(f.keys[ref], 'synthetic-new-external-key')
+  assert.deepEqual(f.routes[provider], currentProfile)
+  assert.ok(f.rt.state.momoAccountRouteBackups[provider])
+})
+
+test('cloud synchronization refuses an external key changed after its ownership preflight', async t => {
+  for (const during of ['predecessor-read', 'checkpoint-save']) {
+    const provider = 'momo-cloud-anthropic', ref = 'MOMO_CLOUD_ANTHROPIC_API_KEY'
+    const route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'mock-momo-route-credential-2' }
+    const f = fixture(t, { models: [{ id: 'claude', api: 'anthropic-messages' }], route })
+    await f.start()
+    route.baseURL = 'http://127.0.0.1:34568/v1'; route.secret = 'mock-momo-route-credential-4'
+    const credentials = f.rt.ctx.get('credentials'), resolve = credentials.resolve, save = f.rt.save
+    let reads = 0
+    if (during === 'predecessor-read') credentials.resolve = async key => {
+      if (key === ref && ++reads === 3) f.keys[ref] = 'synthetic-new-external-key'
+      return resolve(key)
+    }
+    else f.rt.save = async options => { await save(options); if (f.rt.state.momoAccountRoutes[provider]?.previous) f.keys[ref] = 'synthetic-new-external-key' }
+    assert.equal((await f.post('momo-account-refresh')).ok, false, during)
+    assert.equal(f.keys[ref], 'synthetic-new-external-key', during)
+    assert.equal(f.routes[provider].baseURL, 'http://127.0.0.1:34567', during)
+  }
 })
 
 test('managed Chat and Responses requests send only their declared efforts and omit Default', async t => {

@@ -8,7 +8,7 @@ const failure = (code, message) => Object.assign(new Error(message), { code: `wo
 const ineligible = () => failure('ineligible-session', 'Choose an active Bot conversation or a top-level MoMo Agent session.')
 const pathApi = path => /^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(path) ? win32 : posix
 const PASSIVE_INPUT_KINDS = new Set(['working-directory', 'runtime-context', 'time-context', 'ds-bot-time-context', 'bot-memory', 'skill-catalog', 'compact-checkpoint'])
-const passiveInput = message => PASSIVE_INPUT_KINDS.has(message?.source?.kind)
+export const passiveInput = message => PASSIVE_INPUT_KINDS.has(message?.source?.kind)
   || (message?.source?.kind === SOURCE_KIND && ['note', 'cancelled', 'stopped', 'task-handoff'].includes(message.source.role))
 
 export function workflowDirectoryKey(path) {
@@ -23,7 +23,7 @@ export function workflowDirectoryKey(path) {
 
 // Resolves only current containers from the host roster. A Bot id or an old part
 // must not redirect a request into whichever conversation happens to be current.
-function ownerOf(rt, sessionId) {
+export function foregroundSessionOwner(rt, sessionId) {
   if (rt.taskOwners?.has(sessionId) || rt.groupOwners?.has(sessionId) || rt.pastOwners?.has(sessionId)) throw ineligible()
   const owners = []
   for (const room of Object.values(rt.state?.rooms ?? {})) {
@@ -77,11 +77,11 @@ export async function resolveWorkflowContext(rt, sessionId, { signal, write = fa
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) throw ineligible()
   await rt.load?.()
   writeCheck(rt, write)
-  const owner = ownerOf(rt, sessionId)
+  const owner = foregroundSessionOwner(rt, sessionId)
   const { agent, header, cwd } = await sessionInfo(rt, sessionId, signal, write)
   signal?.throwIfAborted()
   writeCheck(rt, write)
-  if (JSON.stringify(ownerOf(rt, sessionId)) !== JSON.stringify(owner)) throw ineligible()
+  if (JSON.stringify(foregroundSessionOwner(rt, sessionId)) !== JSON.stringify(owner)) throw ineligible()
   if (!header || (header.id !== undefined && header.id !== sessionId) || ['subagent', 'side'].includes(header.origin)) throw ineligible()
   const directoryKey = workflowDirectoryKey(typeof rt.real === 'function' ? await rt.real(cwd) : cwd)
   const provider = agent?.session?.requestHeader?.()?.config?.provider ?? agent?.model?.current?.()?.provider
@@ -93,7 +93,7 @@ export async function resolveWorkflowContext(rt, sessionId, { signal, write = fa
   const scopeKey = createHash('sha256').update(JSON.stringify([owner.ownerKey, owner.logicalAddress, directoryKey, owner.private])).digest('hex')
   signal?.throwIfAborted()
   writeCheck(rt, write)
-  if (JSON.stringify(ownerOf(rt, sessionId)) !== JSON.stringify(owner)) throw ineligible()
+  if (JSON.stringify(foregroundSessionOwner(rt, sessionId)) !== JSON.stringify(owner)) throw ineligible()
   if (agent?.session && (rt.sessionFolder?.(agent.session) ?? agent.session.header?.cwd) !== cwd) throw failure('stale-context', 'The session working directory changed during verification.')
   return { sessionId, ...owner, cwd, directoryKey, scopeKey, agent, busy, executionKind: local ? 'local_cli' : 'dsh', captureSupported: !local }
 }

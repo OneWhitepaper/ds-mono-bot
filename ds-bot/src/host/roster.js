@@ -8,6 +8,7 @@ import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
+import { personalModelEffort } from './model-preferences.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -648,10 +649,11 @@ export function install(rt) {
       // silently, so the create fails before a Session is made.
       if (effort && modelRef === undefined) throw new Error('Pick a model before choosing a thinking level')
       // An explicit level wins; an explicit Default (null) picks the model's own
-      // level; an untouched pick inherits the profile default's level.
+      // level; an untouched pick can inherit a personal or profile level.
       const effortId = modelRef === undefined ? undefined
         : effort === null || effort === '' ? undefined
-        : (await rt.resolveEffort(modelRef, effort, modelScope)) ?? await rt.defaultEffort(modelRef, modelScope)
+        : (effort === undefined ? await personalModelEffort(rt, modelRef, modelScope) : await rt.resolveEffort(modelRef, effort, modelScope))
+          ?? await rt.defaultEffort(modelRef, modelScope)
       // The preset for new Bots can break while the create runs: it is skipped then too.
       if (inherited && presetId !== undefined && rt.isLocalAgentRef?.(modelRef) !== true) presetId = await newBotPreset(presetId)
       const sessionPresetId = presetId !== undefined && !inherited && rt.isLocalAgentRef?.(modelRef) !== true
@@ -950,6 +952,8 @@ export function install(rt) {
         if (effortRef === undefined) throw new Error('Pick a model before choosing a thinking level')
         effortId = await checkLookup(() => rt.resolveEffort(effortRef, patch.effort, lookupScope))
       }
+    } else if (modelRef && modelRef !== (bot.model ?? bot.appliedModel)) {
+      effortId = await checkLookup(() => personalModelEffort(rt, modelRef, lookupScope))
     }
     const nextName = patch.name === undefined ? undefined : String(patch.name).trim().slice(0, 40)
     function checkName() {
@@ -1005,7 +1009,7 @@ export function install(rt) {
       else bot.model = modelRef
       modelChanged = true
     }
-    if (patch.effort !== undefined) {
+    if (patch.effort !== undefined || effortId !== undefined) {
       if (effortId === null) delete bot.effort
       else bot.effort = effortId
       modelChanged = true

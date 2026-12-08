@@ -13,6 +13,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { inboxCoversChat } from '../../../ds-bot/src/client/inbox-state.js'
 import { watchInboxReads } from '../../../ds-bot/src/client/inbox-read-watch.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
+import { agentSidebarWidth } from './agent-layout.js'
 import { formatForgeDraft } from './agent-change-requests-api.js'
 import { hasAgentDraft, seedAgentDraft } from './agent-draft.js'
 import { currentConversationPart, conversationFor, conversationsOf } from '../../../ds-bot/src/client/sources.js'
@@ -67,7 +68,7 @@ function useSelect(source, selector) {
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
 export function createTeam() {
-  const store = createTeamStore({ extraUi: { rightPanel: null, inboxDocked: true, inboxOverlay: false }, initialViewport: 1280 })
+  const store = createTeamStore({ extraUi: { rightPanel: null, inboxDocked: true, inboxOverlay: false, agentWorkspaceFolds: {} }, initialViewport: 1280 })
   const {
     roster,
     ui,
@@ -197,6 +198,8 @@ export function createTeam() {
   const updateCtrl = createUpdateController({ call, update })
 
   const isAgentSessionId = id => Boolean(id && (roster.getSnapshot().agentOf?.[id] !== undefined || pendingAgentSessions.has(id) || agentSideSessions.has(id)))
+  const isShownRootAgentSession = id => surface.getSnapshot().mode === 'agent'
+    && shown.getSnapshot() === id && isAgentSessionId(id) && !agentSideSessions.has(id)
   const latestAgentSession = (agentId) => {
     const agent = roster.getSnapshot().agentsById?.[agentId]
     const ids = [...(agent?.sessions ?? [])]
@@ -324,7 +327,7 @@ export function createTeam() {
     const lay = layout.getSnapshot()
     const effectiveSideW = isNarrow
       ? Math.min(lay.width, Math.max(264, Math.round(rawViewport * 0.84)))
-      : Math.min(lay.width, Math.max(264, rawViewport - 420))
+      : surface.getSnapshot().mode === 'agent' ? agentSidebarWidth(lay.width, rawViewport) : Math.min(lay.width, Math.max(264, rawViewport - 420))
     const viewport = isNarrow ? Math.min(rawViewport, 680) : rawViewport
     const pref = isNarrow ? (state.leftDrawer ? 'open' : 'hidden') : lay.pref
     return { viewport, sidebarWidth: effectiveSideW, pref }
@@ -365,7 +368,7 @@ export function createTeam() {
       else if (s.panelYield && computed.panel === 'shown') actions.setPanelYield(false)
       if (s.leftDrawer === true && computed.left !== 'drawer') actions.setLeftDrawer(false)
     }
-    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync)]
+    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync), surface.subscribe(sync)]
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', sync)
       offs.push(() => window.removeEventListener('resize', sync))
@@ -410,7 +413,7 @@ export function createTeam() {
   // chats, and tasks inside one shared `BotPanel` strip.
   const WORKSPACE_TABS_STORAGE_KEY = 'dsb.workspace.tabs.v1'
   const MAX_SAVED_WORKSPACE_SESSIONS = 30
-  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, terminalNonce: 0 }
+  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, agentSubagents: null, terminalNonce: 0 }
   const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
   const loadSavedWorkspaceMap = () => {
     const out = new Map()
@@ -621,7 +624,7 @@ export function createTeam() {
   const pruneStaleWorkspace = (prev) => {
     if (!prev) return null
     const normalized = normalizeRightPanel(prev)
-    const keptTabs = normalized.tabs.filter(id => !isPreviewTabId(id) && id !== 'changes' && id !== 'trajectory' && !id.startsWith('agent-side:'))
+    const keptTabs = normalized.tabs.filter(id => !isPreviewTabId(id) && id !== 'changes' && id !== 'trajectory' && id !== 'agent-subagents' && !id.startsWith('agent-side:'))
     if (keptTabs.length === 0) return null
     const nextTab = keptTabs.includes(normalized.tab) ? normalized.tab : keptTabs[keptTabs.length - 1]
     const hadPreviews = Object.keys(normalized.previews).length > 0
@@ -651,6 +654,7 @@ export function createTeam() {
       revealDir: null,
       changes: null,
       trace: null,
+      agentSubagents: null,
       sideChats: {},
     }
   }
@@ -703,6 +707,10 @@ export function createTeam() {
       ? globalThis.dsBotApp.pickWorkspaceFolder()
       : baseActions.folderPick()),
     noteSessionTitle,
+    setAgentWorkspaceCollapsed: (id, collapsed) => ui.set(state => {
+      if (state.agentWorkspaceFolds[id] === collapsed) return state
+      return { ...state, agentWorkspaceFolds: { ...state.agentWorkspaceFolds, [id]: collapsed } }
+    }),
     openInbox: () => {
       baseActions.openInbox()
       ui.set(state => (state.inboxOverlay ? { ...state, inboxOverlay: false } : state))
@@ -830,6 +838,8 @@ export function createTeam() {
         task: null,
         panelYield: false,
         rightPanel: null,
+        messageJump: null,
+        agentSubagentConversation: null,
         newChat: null,
         inbox: false,
         inboxOverlay: false,
@@ -891,10 +901,11 @@ export function createTeam() {
         const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
         const rp = switched && !keepInbox ? switchWorkspaceForSession(prevShown, next, state.rightPanel, Boolean(state.details)) : state.rightPanel
         const foldWorkspace = switched && state.view === 'workspace' && rp === null
-        if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump) return state
+        if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump && !state.agentSubagentConversation) return state
         return {
           ...state,
           messageJump,
+          agentSubagentConversation: null,
           ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, shortcuts: false, inbox: keepInbox, inboxOverlay: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
           ...(foldWorkspace ? { view: 'details' } : {}),
           rightPanel: rp,
@@ -960,6 +971,8 @@ export function createTeam() {
           inboxOverlay: false,
           inboxTarget: fromInbox ? sessionId : null,
           pendingOpen: null,
+          messageJump: switched ? null : state.messageJump,
+          agentSubagentConversation: switched ? null : state.agentSubagentConversation,
           rightPanel: keepWorkspace ? rp : null,
         }
       })
@@ -1226,10 +1239,44 @@ export function createTeam() {
     hasRightSidebar: () => true,
     canOpenFiles: () => true,
     canOpenTerminal: () => !roster.getSnapshot().readOnly,
+    openAgentSubagents: (sessionId) => {
+      if (!isShownRootAgentSession(sessionId)) return false
+      openWorkspaceTab('agent-subagents', prev => ({ ...prev, agentSubagents: { sessionId } }), sessionId)
+      return true
+    },
+    openAgentSubagentConversation: (sessionId, path) => {
+      if (!isShownRootAgentSession(sessionId) || roster.getSnapshot().readOnly
+        || !Array.isArray(path) || path.at(-1)?.mode !== 'continuable') return false
+      const chain = []
+      const seen = new Set([sessionId])
+      let parentSessionId = sessionId
+      for (const entry of path) {
+        const id = entry?.sessionId
+        if (typeof id !== 'string' || !id || seen.has(id) || entry.parentSessionId !== parentSessionId
+          || !['continuable', 'one-shot', 'one_shot', 'unknown'].includes(entry.mode)) return false
+        const mode = entry.mode === 'one_shot' ? 'one-shot' : entry.mode
+        chain.push({ sessionId: id, parentSessionId, mode, label: typeof entry.label === 'string' ? entry.label : undefined })
+        parentSessionId = id
+        seen.add(id)
+      }
+      ui.set(state => ({ ...state, agentSubagentConversation: { sessionId, path: chain } }))
+      return true
+    },
+    finishAgentSubagentConversation: (request) => {
+      if (request) ui.set(state => state.agentSubagentConversation === request ? { ...state, agentSubagentConversation: null } : state)
+    },
+    jumpToAgentMessage: (sessionId, target) => {
+      if (!isShownRootAgentSession(sessionId)) return false
+      const jump = messageJumpTarget(sessionId, target)
+      if (!jump || jump.sessionId !== sessionId || jump.sessionIds?.some(id => id !== sessionId)) return false
+      ui.set(state => ({ ...state, messageJump: jump }))
+      return true
+    },
     openSessionTrace: (sessionId, target = {}) => {
       if (typeof sessionId !== 'string' || sessionId === '') return
       openWorkspaceTab('trajectory', prev => ({ ...prev, trace: {
         sessionId,
+        ...(isShownRootAgentSession(sessionId) ? { agentRoot: true } : {}),
         turn: Number.isSafeInteger(target.turn) ? target.turn : null,
         seq: Number.isSafeInteger(target.seq) ? target.seq : null,
         nonce: (prev.trace?.nonce ?? 0) + 1,
@@ -1342,11 +1389,16 @@ export function createTeam() {
       }, docSessionId)
     },
     openChanges: async (changes) => {
-      if (!changes || typeof changes !== 'object' || typeof changes.sessionId !== 'string' || !Number.isInteger(changes.seq)) return
+      if (!changes || typeof changes !== 'object' || typeof changes.sessionId !== 'string' || !changes.sessionId || !Number.isInteger(changes.seq)) return false
+      const shownAtClick = shown.getSnapshot()
+      const modeAtClick = surface.getSnapshot().mode
+      const navigationAtClick = nav.actions.navSeq()
       let available = false
       try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (!available) { actions.notice?.(t('These changes are no longer available')); return }
+      if (shownAtClick !== shown.getSnapshot() || modeAtClick !== surface.getSnapshot().mode || navigationAtClick !== nav.actions.navSeq()) return false
+      if (!available) { actions.notice?.(t('These changes are no longer available')); return false }
       openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId)
+      return true
     },
     newTerminal: () => openWorkspaceTab('terminal', prev => ({ ...prev, terminalNonce: ++terminalNonceSeq })),
     consumeTerminalNonce: (nonce) => {
@@ -1356,19 +1408,26 @@ export function createTeam() {
         return { ...state, rightPanel: { ...state.rightPanel, terminalNonce: 0 } }
       })
     },
-    setRightPanelTab: (tabId) => openWorkspaceTab(tabId, (prev) => {
-      if (tabId === 'preview' && !prev.previews?.preview) {
-        const firstPreviewId = prev.tabs.find(id => isPreviewTabId(id) && prev.previews?.[id])
-        if (firstPreviewId) {
-          return syncActivePreviewFields({
-            ...prev,
-            tabs: prev.tabs.filter(id => id !== 'preview'),
-            tab: firstPreviewId,
-          })
-        }
+    setRightPanelTab: (tabId) => {
+      if (tabId === 'agent-subagents') {
+        const sessionId = ui.getSnapshot().rightPanel?.agentSubagents?.sessionId
+        if (sessionId) actions.openAgentSubagents(sessionId)
+        return
       }
-      return syncActivePreviewFields(prev)
-    }),
+      openWorkspaceTab(tabId, (prev) => {
+        if (tabId === 'preview' && !prev.previews?.preview) {
+          const firstPreviewId = prev.tabs.find(id => isPreviewTabId(id) && prev.previews?.[id])
+          if (firstPreviewId) {
+            return syncActivePreviewFields({
+              ...prev,
+              tabs: prev.tabs.filter(id => id !== 'preview'),
+              tab: firstPreviewId,
+            })
+          }
+        }
+        return syncActivePreviewFields(prev)
+      })
+    },
     closeWorkspaceTab: (tabId) => {
       if (typeof tabId !== 'string' || tabId === '') return
       const snap = roster.getSnapshot()
@@ -1393,6 +1452,7 @@ export function createTeam() {
             collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
             ...(targetId === 'changes' ? { changes: null } : {}),
             ...(targetId === 'trajectory' ? { trace: null } : {}),
+            ...(targetId === 'agent-subagents' ? { agentSubagents: null } : {}),
             ...(targetId.startsWith('agent-side:') ? { sideChats } : {}),
             ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
           })
@@ -1467,6 +1527,7 @@ export function createTeam() {
           previews: nextPreviews,
           collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id === keepTabId),
           ...(keepTabId !== 'changes' ? { changes: null } : {}),
+          ...(keepTabId !== 'agent-subagents' ? { agentSubagents: null } : {}),
           ...(keepTabId !== 'terminal' ? { terminalNonce: 0 } : {}),
         })
         saveSessionWorkspace(shown.getSnapshot(), nextRightPanel)
@@ -1493,6 +1554,7 @@ export function createTeam() {
           previews: nextPreviews,
           collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => keepSet.has(id)),
           ...(!keepSet.has('changes') ? { changes: null } : {}),
+          ...(!keepSet.has('agent-subagents') ? { agentSubagents: null } : {}),
           ...(!keepSet.has('terminal') ? { terminalNonce: 0 } : {}),
         })
         saveSessionWorkspace(shown.getSnapshot(), nextRightPanel)

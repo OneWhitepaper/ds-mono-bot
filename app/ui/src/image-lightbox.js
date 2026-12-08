@@ -4,9 +4,10 @@
 // without triggering approval or composer shortcuts underneath.
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { decodeBase64ToBytes, fileSizeText, previewImageCache, revokeBlobUrl } from './image-cache.js'
 
 const MIME_TO_EXT = {
@@ -170,7 +171,7 @@ export async function copyImageSource(src) {
  * Uses Electron's native Save dialog (`window.dsBotApp.saveImage`) when available,
  * falling back to an anchor `download` trigger in the browser.
  */
-export async function saveImageSource(src, filename) {
+export async function saveImageSource(src, filename, workspaceContext) {
   if (typeof src !== 'string' || src === '') return false
   const name = defaultImageFilename(src, '', filename)
   const bridge = typeof window !== 'undefined' ? window.dsBotApp : null
@@ -178,8 +179,9 @@ export async function saveImageSource(src, filename) {
     const resolved = await resolveImageData(src)
     if (resolved?.base64) {
       try {
-        await bridge.saveImage(resolved.base64, name)
-        return true
+        const args = [resolved.base64, name, ...(workspaceContext ? [workspaceContext] : [])]
+        const saved = await bridge.saveImage(...args)
+        return saved?.ok !== false
       } catch { /* fall through to browser download */ }
     }
   }
@@ -198,12 +200,14 @@ export async function saveImageSource(src, filename) {
 /**
  * Portaled right-click context menu for chat images offering Copy Image and Save As.
  */
-export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
+export function ImageContextMenu({
+  menu, src, loadFull, filename, workspaceContext, onClose, portal = true, escapePriority = ESCAPE_PRIORITY.MENU,
+}) {
   const open = Boolean(menu && src)
   const menuRef = useRef(null)
   const [pos, setPos] = useState(() => ({ left: menu?.x ?? 16, top: menu?.y ?? 16 }))
 
-  useEscape(() => onClose?.(), open, { priority: ESCAPE_PRIORITY.MENU })
+  useEscape(() => onClose?.(), open, { priority: escapePriority })
 
   useEffect(() => {
     if (!open) return undefined
@@ -254,7 +258,7 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
   const runSave = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
-    try { await saveImageSource(url, filename) } finally { if (owned) revokeBlobUrl(url) }
+    try { await saveImageSource(url, filename, workspaceContext) } finally { if (owned) revokeBlobUrl(url) }
   }
 
   const node = h('div', {
@@ -281,7 +285,7 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
   }, h(DownloadIcon), h('span', null, t('Save image as…'))))
 
   const target = typeof document !== 'undefined' && document?.body ? document.body : null
-  return target ? createPortal(node, target) : node
+  return portal && target ? createPortal(node, target) : node
 }
 
 /**
@@ -289,14 +293,15 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
  * Supports Copy Image (native Electron or canvas PNG fallback), Save As for every image, and right-click menu.
  * Any full-size `blob:` URL returned by `loadFull` is owned by the lightbox and revoked on close or unmount.
  */
-export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName, onClose }) {
-  const [fullSrc, setFullSrc] = useState(null)
+export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName, workspaceContext, onClose, imageKey, gallery }) {
+  const [fullImage, setFullImage] = useState(null)
   const [copyState, setCopyState] = useState('idle')
   const [ctxMenu, setCtxMenu] = useState(null)
   const ownedFullUrlRef = useRef(null)
   const copyTimerRef = useRef(0)
   const closeBtn = useRef(null)
   const returnFocus = useRef(null)
+  const galleryMode = Boolean(gallery)
 
   const releaseOwnedFullUrl = useCallback(() => {
     const owned = ownedFullUrlRef.current
@@ -306,66 +311,69 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     }
   }, [])
 
-  useEscape(() => onClose?.(), open && !ctxMenu, { priority: ESCAPE_PRIORITY.LIGHTBOX })
-  useCloseLayer(() => onClose?.(), open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
+  useEscape(() => onClose?.(), open && !galleryMode && !ctxMenu, { priority: ESCAPE_PRIORITY.LIGHTBOX })
+  useCloseLayer(() => onClose?.(), open && !galleryMode, { priority: ESCAPE_PRIORITY.LIGHTBOX })
 
   useEffect(() => {
-    if (open) {
+    if (open && !galleryMode) {
       returnFocus.current = typeof document !== 'undefined' ? document.activeElement : null
       closeBtn.current?.focus?.()
-      return undefined
     }
+    if (open) return undefined
+    const prev = returnFocus.current
+    returnFocus.current = null
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (prev && prev.isConnected !== false && typeof prev.focus === 'function'
+      && (!active || active === document.body || active === document.documentElement)) {
+      prev.focus({ preventScroll: true })
+    }
+    return undefined
+  }, [open, galleryMode])
+
+  const loadFullRef = useRef(loadFull)
+  loadFullRef.current = loadFull
+  const srcRef = useRef(src)
+  srcRef.current = src
+  const viewRef = useRef(null)
+
+  useEffect(() => {
     releaseOwnedFullUrl()
-    setFullSrc(null)
+    setFullImage(null)
     setCopyState('idle')
     setCtxMenu(null)
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current)
       copyTimerRef.current = 0
     }
-    const prev = returnFocus.current
-    returnFocus.current = null
-    const active = typeof document !== 'undefined' ? document.activeElement : null
-    if (prev && prev.isConnected !== false && typeof prev.focus === 'function'
-      && (!active || active === document.body || active === document.documentElement)) {
-      prev.focus()
-    }
-    return undefined
-  }, [open, releaseOwnedFullUrl])
-
-  useEffect(() => () => {
-    releaseOwnedFullUrl()
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-  }, [releaseOwnedFullUrl])
-
-  const loadFullRef = useRef(loadFull)
-  loadFullRef.current = loadFull
-  const srcRef = useRef(src)
-  srcRef.current = src
-
-  useEffect(() => {
-    if (!open || typeof loadFullRef.current !== 'function') return undefined
-    let alive = true
-    void Promise.resolve(loadFullRef.current())
-      .then((next) => {
-        if (typeof next !== 'string' || next === '') return
-        if (!alive) {
+    if (!open) return undefined
+    const view = {}
+    viewRef.current = view
+    const load = loadFullRef.current
+    if (typeof load === 'function') {
+      let pending
+      try { pending = Promise.resolve(load()) } catch (error) { pending = Promise.reject(error) }
+      void pending.then((next) => {
+        if (viewRef.current !== view) {
           if (next !== srcRef.current) revokeBlobUrl(next)
           return
         }
-        if (ownedFullUrlRef.current !== null && ownedFullUrlRef.current !== next) {
-          revokeBlobUrl(ownedFullUrlRef.current)
-        }
-        ownedFullUrlRef.current = next.startsWith('blob:') && next !== srcRef.current ? next : null
-        setFullSrc(next)
-      })
-      .catch(() => {})
-    return () => { alive = false }
-  }, [open])
+        if (typeof next === 'string' && next !== '') {
+          ownedFullUrlRef.current = next.startsWith('blob:') && next !== srcRef.current ? next : null
+          setFullImage({ key: imageKey, src: next })
+        } else setFullImage({ key: imageKey, src: null })
+      }).catch(() => { if (viewRef.current === view) setFullImage({ key: imageKey, src: null }) })
+    }
+    return () => {
+      viewRef.current = null
+      releaseOwnedFullUrl()
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [open, imageKey, releaseOwnedFullUrl])
 
-  if (!open) return null
+  if (!open && !gallery?.leaving) return null
+  const fullSrc = fullImage?.key === imageKey ? fullImage?.src : null
   const shown = fullSrc || src
-  if (!shown) return null
+  if (!shown && !galleryMode) return null
 
   const label = alt || t('Image')
   const saveName = defaultImageFilename(shown, alt, downloadName)
@@ -375,8 +383,10 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       ? t('Copy failed')
       : t('Copy image')
 
-  const handleCopy = async () => {
-    const ok = await copyImageSource(shown)
+  const handleCopy = async (source = shown) => {
+    const view = viewRef.current
+    const ok = await copyImageSource(source)
+    if (view !== viewRef.current) return
     setCopyState(ok ? 'copied' : 'error')
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => { copyTimerRef.current = 0; setCopyState('idle') }, ok ? 1200 : 1800)
@@ -385,8 +395,70 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   const handleSave = (event) => {
     if (typeof window !== 'undefined' && typeof window.dsBotApp?.saveImage === 'function') {
       event.preventDefault()
-      void saveImageSource(shown, saveName)
+      void saveImageSource(shown, saveName, workspaceContext)
     }
+  }
+
+  const picture = shown ? h('img', {
+    className: 'dsb-lightbox-img',
+    src: shown,
+    alt: label,
+    onContextMenu: (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!galleryMode || fullSrc) setCtxMenu({ x: event.clientX, y: event.clientY })
+    },
+  }) : null
+  const actionsMenu = h(ImageContextMenu, {
+    menu: !galleryMode || fullSrc ? ctxMenu : null,
+    src: shown,
+    filename: saveName,
+    workspaceContext,
+    portal: !galleryMode,
+    escapePriority: galleryMode ? ESCAPE_PRIORITY.LIGHTBOX + 1 : undefined,
+    onClose: () => setCtxMenu(null),
+  })
+
+  if (galleryMode) {
+    const { title, sheet, position, previous, next, onBack, reference, referenceError, leaving } = gallery
+    const galleryButton = (name, icon, action, key) => h('button', {
+      key, type: 'button', className: 'bt-icon-btn', 'aria-label': name, title: name,
+      'aria-disabled': !action || undefined, onClick: action || undefined,
+    }, icon)
+    return h(Dialog, {
+      open, leaving, portal: true, focusTrap: true, size: 'lg', label: title,
+      className: 'dsb-image-gallery-view', onClose, initialFocusRef: closeBtn,
+      escapePriority: ESCAPE_PRIORITY.LIGHTBOX,
+      onKeyDownCapture: (event) => {
+        if (ctxMenu || sheet || !['ArrowLeft', 'ArrowRight'].includes(event.key)
+          || event.altKey || event.metaKey || event.ctrlKey) return
+        event.preventDefault()
+        event.stopPropagation()
+        ;(event.key === 'ArrowLeft' ? previous : next)?.()
+      },
+      header: h('div', { className: 'bt-ui-dialog-head' },
+        h('div', { className: 'dsb-gallery-heading' },
+          onBack ? galleryButton(t('Back to all images'), h(ChevronLeftIcon), onBack, 'back') : null,
+          h('h2', { className: 'bt-ui-dialog-title' }, title)),
+        h('button', { ref: closeBtn, type: 'button', className: 'bt-icon-btn bt-ui-dialog-close',
+          'aria-label': t('Close'), onClick: onClose }, h(CloseIcon))),
+      footer: sheet ? null : h(Fragment, null,
+        h('div', { className: 'dsb-gallery-page' },
+          galleryButton(t('Previous image'), h(ChevronLeftIcon), previous, 'previous'),
+          h('span', { 'aria-live': 'polite' }, position),
+          galleryButton(t('Next image'), h(ChevronRightIcon), next, 'next')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !fullSrc, onClick: () => { void handleCopy(fullSrc) } }, copyLabel),
+        fullSrc
+          ? h('a', { className: 'bt-soft bt-soft-sm', href: fullSrc, download: saveName, onClick: handleSave }, t('Save'))
+          : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: true }, t('Save')),
+        reference),
+    }, sheet || h(Fragment, null,
+      h('figure', { className: 'dsb-gallery-figure' },
+        picture || h('span', { role: 'status' },
+          gallery.previewUnavailable && fullImage?.key === imageKey ? t('Image unavailable') : t('Loading image…')),
+        caption ? h('figcaption', null, caption) : null),
+      referenceError ? h('div', { className: 'bt-card-error dsb-gallery-reference-error', role: 'alert' }, referenceError) : null,
+      actionsMenu))
   }
 
   const node = h('div', {
@@ -419,23 +491,9 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     onClick: () => { void handleCopy() },
   }, copyState === 'copied' ? h(CheckIcon) : h(CopyIcon), h('span', null, copyLabel)),
   h('figure', { className: 'dsb-lightbox-fig' },
-    h('img', {
-      className: 'dsb-lightbox-img',
-      src: shown,
-      alt: label,
-      onContextMenu: (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        setCtxMenu({ x: event.clientX, y: event.clientY })
-      },
-    }),
+    picture,
     caption ? h('figcaption', { className: 'dsb-lightbox-cap' }, caption) : null),
-  h(ImageContextMenu, {
-    menu: ctxMenu,
-    src: shown,
-    filename: saveName,
-    onClose: () => setCtxMenu(null),
-  }))
+  actionsMenu)
 
   const target = typeof document !== 'undefined' && document?.body ? document.body : null
   return target ? createPortal(node, target) : node
@@ -451,39 +509,23 @@ export function imageMetaLabel(attachment) {
   return [dims, size].filter(Boolean).join(' · ')
 }
 
-/**
- * Loads and displays a tool-result image attachment as a clickable thumbnail that opens `ImageLightbox`.
- */
-export function ToolImageThumb({
-  attachment,
-  loadImage,
-  fallbackLoader,
-  alt,
-  label,
-  compact = false,
-  showMeta = true,
-}) {
+export function useToolImage(attachment, loadImage, fallbackLoader) {
   const attachmentId = attachment?.attachmentId
   const direct = typeof attachment?.previewUrl === 'string' && attachment.previewUrl !== '' ? attachment.previewUrl : null
-  const [src, setSrc] = useState(direct)
-  const [state, setState] = useState(direct ? 'ready' : (attachmentId ? 'loading' : 'empty'))
-  const [zoomed, setZoomed] = useState(false)
-  const [ctxMenu, setCtxMenu] = useState(null)
+  const [preview, setPreview] = useState(null)
 
   useEffect(() => {
     if (direct) {
-      setSrc(direct)
-      setState('ready')
+      setPreview(null)
       return undefined
     }
     if (!attachmentId) {
-      setSrc(null)
-      setState('empty')
+      setPreview(null)
       return undefined
     }
     let alive = true
     let releasePreview = () => {}
-    setState('loading')
+    setPreview(null)
     const run = async () => {
       let resolved = null
       if (typeof loadImage === 'function') {
@@ -499,14 +541,8 @@ export function ToolImageThumb({
         } catch { /* unavailable */ }
       }
       if (!alive) return
-      if (resolved) {
-        releasePreview = previewImageCache.acquireUrl(resolved)
-        setSrc(resolved)
-        setState('ready')
-      } else {
-        setSrc(null)
-        setState('error')
-      }
+      if (resolved) releasePreview = previewImageCache.acquireUrl(resolved)
+      setPreview({ attachmentId, src: resolved })
     }
     void run()
     return () => { alive = false; releasePreview() }
@@ -517,6 +553,29 @@ export function ToolImageThumb({
     return loadImage(attachmentId, { preview: false })
   }, [attachmentId, loadImage])
 
+  const loaded = preview !== null && preview.attachmentId === attachmentId
+  const src = direct || (loaded ? preview.src : null)
+  const state = src ? 'ready' : !attachmentId ? 'empty' : loaded ? 'error' : 'loading'
+  return { src, state, loadFull }
+}
+
+/**
+ * Loads and displays a tool-result image attachment as a clickable thumbnail that opens `ImageLightbox`.
+ */
+export function ToolImageThumb({
+  attachment,
+  loadImage,
+  fallbackLoader,
+  alt,
+  label,
+  compact = false,
+  showMeta = true,
+  workspaceContext,
+  onOpen,
+}) {
+  const { src, state, loadFull } = useToolImage(attachment, loadImage, fallbackLoader)
+  const [zoomed, setZoomed] = useState(false)
+  const [ctxMenu, setCtxMenu] = useState(null)
   const meta = imageMetaLabel(attachment)
   const caption = [label || attachment?.name || alt, meta].filter(Boolean).join(' · ')
   const title = alt || label || attachment?.name || t('Image')
@@ -546,14 +605,14 @@ export function ToolImageThumb({
         className: 'dsb-timg-btn',
         title: t('Click to enlarge'),
         'aria-label': `${title} · ${t('Click to enlarge')}`,
-        onClick: () => setZoomed(true),
+        onClick: onOpen ?? (() => setZoomed(true)),
         onContextMenu: (event) => {
           event.preventDefault()
           event.stopPropagation()
           setCtxMenu({ x: event.clientX, y: event.clientY })
         },
       },
-      h('img', { className: 'dsb-timg', src, alt: title, loading: 'lazy' }),
+      h('img', { className: 'dsb-timg', src, alt: title, loading: 'lazy', draggable: false }),
       label ? h('span', { className: 'dsb-timg-label' }, label) : null),
       showMeta && meta && !compact ? h('div', { className: 'dsb-timg-meta' }, meta) : null),
     h(ImageContextMenu, {
@@ -561,15 +620,17 @@ export function ToolImageThumb({
       src,
       loadFull,
       filename: downloadName,
+      workspaceContext,
       onClose: () => setCtxMenu(null),
     }),
-    h(ImageLightbox, {
+    !onOpen ? h(ImageLightbox, {
       open: zoomed,
       src,
       loadFull,
       alt: title,
       caption,
       downloadName,
+      workspaceContext,
       onClose: () => setZoomed(false),
-    }))
+    }) : null)
 }

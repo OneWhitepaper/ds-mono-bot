@@ -1,0 +1,102 @@
+.bt-q-inline > .bt-q.dsb-image-gallery {
+  max-width:min(748px,100%);
+  container-type:inline-size;
+}
+.dsb-image-gallery .bt-q-head { min-width:0; }
+.dsb-image-gallery .bt-q-text { min-width:0; }
+.dsb-image-gallery .dsb-gallery-all { flex:none; white-space:nowrap; }
+.dsb-gallery-summary { font-variant-numeric:tabular-nums; }
+.dsb-gallery-strip,.dsb-gallery-sheet {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  min-width:0;
+}
+.dsb-gallery-strip[data-scroll] {
+  --dsb-gallery-columns:4;
+  grid-template-columns:none;
+  grid-auto-flow:column;
+  grid-auto-columns:calc((100% - (var(--dsb-gallery-columns) - 1) * 8px) / var(--dsb-gallery-columns));
+  overflow-x:auto;
+  overflow-y:hidden;
+  scrollbar-width:none;
+  overscroll-behavior-inline:contain;
+  scroll-padding-inline:3px;
+  scroll-snap-type:x proximity;
+  margin:-3px;
+  padding:3px;
+  user-select:none;
+}
+.dsb-gallery-strip[data-scroll] > * { scroll-snap-align:start; }
+.dsb-gallery-strip[data-scroll][data-image-strip-dragging] { scroll-snap-type:none; scroll-behavior:auto; }
+.dsb-gallery-strip[data-image-strip-dragging] :is(.dsb-timg-btn,.dsb-gallery-tile) { cursor:grabbing; }
+.dsb-gallery-tile { min-width:0; }
+.dsb-gallery-tile :is(.dsb-timg-wrap,.dsb-timg-btn) { width:100%; max-width:none; }
+.dsb-gallery-tile :is(.dsb-timg,.dsb-gallery-placeholder,.dsb-timg-placeholder) {
+  box-sizing:border-box;
+  width:100%;
+  max-height:none;
+  aspect-ratio:16 / 10;
+}
+.dsb-gallery-tile .dsb-timg { object-fit:cover; }
+.dsb-gallery-tile .dsb-timg-btn { border-radius:8px; }
+.dsb-gallery-tile .dsb-timg-btn:focus-visible { outline:2px solid var(--bt-accent); outline-offset:1px; }
+.dsb-gallery-tile-label {
+  display:block;
+  margin-top:4px;
+  font-size:12px;
+  line-height:16px;
+  color:var(--bt-ink-2);
+}
+.dsb-gallery-tile :is(.dsb-gallery-placeholder,.dsb-timg-placeholder) {
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  padding:6px;
+  text-align:center;
+  color:var(--bt-ink-2);
+  background:var(--bt-hover);
+  border-radius:8px;
+  font-size:12px;
+  line-height:16px;
+}
+.dsb-gallery-placeholder[data-failed] { color:var(--bt-warn); }
+.dsb-gallery-placeholder svg { width:16px; height:16px; flex:none; }
+.dsb-gallery-strip-nav { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--bt-ink-2); font-size:12px; }
+.dsb-gallery-arrows,.dsb-gallery-page,.dsb-gallery-heading { display:flex; align-items:center; gap:4px; }
+.dsb-gallery-arrows .bt-icon-btn { border:1px solid var(--bt-line); }
+.dsb-gallery-arrows [aria-disabled="true"],.dsb-gallery-page [aria-disabled="true"] { opacity:.42; background:transparent; cursor:default; }
+.dsb-gallery-progress { width:100%; height:3px; margin:0; accent-color:var(--bt-accent); }
+.dsb-image-gallery-view .bt-ui-dialog-foot { flex-wrap:wrap; }
+.dsb-gallery-sheet { grid-template-columns:repeat(4,minmax(0,1fr)); overflow:auto; padding:12px 16px 16px; }
+.dsb-gallery-figure {
+  display:grid;
+  justify-items:center;
+  align-content:center;
+  gap:8px;
+  padding:12px 16px 0;
+  margin:0;
+  min-height:0;
+  overflow:auto;
+}
+.dsb-gallery-figure .dsb-lightbox-img { display:block; max-width:100%; max-height:55vh; box-shadow:none; }
+.dsb-gallery-figure > [role="status"] { margin:20px; color:var(--bt-ink-2); }
+.dsb-gallery-figure figcaption { color:var(--bt-ink-2); font-size:12px; font-variant-numeric:tabular-nums; text-align:center; }
+.dsb-gallery-page { margin-inline-end:auto; white-space:nowrap; font-size:12px; font-variant-numeric:tabular-nums; }
+.dsb-gallery-reference.bt-q-submit { height:32px; margin:0; }
+.dsb-gallery-reference-error { margin:8px 16px 0; }
+@container (max-width:540px) {
+  .dsb-gallery-strip[data-scroll] { --dsb-gallery-columns:3; }
+}
+@container (max-width:410px) {
+  .dsb-gallery-strip[data-scroll] { --dsb-gallery-columns:2; }
+  .dsb-image-gallery > .bt-q-head { flex-wrap:wrap; }
+}
+@media (max-width:550px) {
+  .dsb-gallery-sheet { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (pointer:coarse) {
+  .dsb-gallery-arrows .bt-icon-btn,.dsb-gallery-page .bt-icon-btn { width:44px; height:44px; }
+}

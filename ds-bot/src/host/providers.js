@@ -15,6 +15,16 @@ const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const LISTABLE_PROTOCOLS = new Set([...PROTOCOLS, 'google-generative-ai'])
 // DeepSeek's Messages endpoint when neither the profile nor $DEEPSEEK_BASE_URL names one.
 const DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/anthropic'
+
+export function normalizeDeepSeekEndpoint(value) {
+  if (typeof value !== 'string') return value
+  let url
+  try { url = new URL(value) } catch { return value }
+  // This built-in adapter speaks Messages. Older profiles stored its OpenAI base.
+  if (url.origin === 'https://api.deepseek.com' && !url.username && !url.password && !url.search && !url.hash
+    && ['/', '/v1', '/v1/'].includes(url.pathname)) return DEEPSEEK_ENDPOINT
+  return value
+}
 // What an empty capacity field is worth on each adapter family, shown beside the field.
 export const PI_AI_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
 export const DEEPSEEK_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
@@ -299,7 +309,8 @@ function cleanField(field, value, { family, declared, protocols, reasoningLevels
       return name === '' ? undefined : name
     }
     case 'baseURL':
-      return typeof value === 'string' && value.trim() === '' ? undefined : checkEndpoint(value)
+      return typeof value === 'string' && value.trim() === '' ? undefined
+        : family === 'deepseek' ? normalizeDeepSeekEndpoint(checkEndpoint(value)) : checkEndpoint(value)
     case 'api':
       if (!protocols.includes(value)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
       return value
@@ -321,7 +332,7 @@ function cleanField(field, value, { family, declared, protocols, reasoningLevels
   }
 }
 
-export function install(rt) {
+export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
   const { ctx } = rt
   const isMoMoProvider = provider => rt.isMoMoProvider?.(provider) === true
 
@@ -385,6 +396,20 @@ export function install(rt) {
   // custom gateway) that were saved before MoMo bot wrote `compat`, or added through DSH's
   // own Models page. Explicit user settings win per field.
   let repairing = Promise.resolve()
+  async function ensureDeepSeekEndpoint() {
+    if (!desktop) return
+    const found = seams()
+    if (!found || found.settings.writable === false || rt.readOnly?.() !== undefined) return
+    const entry = entryOf('deepseek-official')
+    if (entry?.settingsNs !== DEEPSEEK) return
+    const map = sections(found.settings)
+    const user = profileOf(entry, map, 'user')
+    const endpoint = user?.baseURL
+    const normalized = normalizeDeepSeekEndpoint(endpoint)
+    if (normalized === endpoint || profileOf(entry, map)?.baseURL !== endpoint) return
+    await found.settings.mutate(DEEPSEEK, [{ op: 'set', path: [...entry.settingsPath, 'baseURL'], value: normalized }], map.get(DEEPSEEK)?.revision)
+    rt.dropCatalog()
+  }
   async function ensureCustomCompat() {
     const found = seams()
     if (found === undefined) return
@@ -401,7 +426,11 @@ export function install(rt) {
     rt.dropCatalog()
   }
   function repairRoutes() {
-    repairing = repairing.then(ensureCustomCompat, ensureCustomCompat).catch(() => {})
+    const repair = async () => {
+      await ensureDeepSeekEndpoint().catch(() => {})
+      await ensureCustomCompat().catch(() => {})
+    }
+    repairing = repairing.then(repair, repair).catch(() => {})
     return repairing
   }
   repairRoutes()

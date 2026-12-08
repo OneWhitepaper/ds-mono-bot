@@ -7,6 +7,7 @@ export const NON_CONSECUTIVE_RECOVERY_CODES = new Set([
   'AUTH',
   'HTTP_401',
   'HTTP_403',
+  'HTTP_404',
   'ACCOUNT_SIGN_IN_REQUIRED',
   'ACCOUNT_SIGNED_OUT',
   'ACCOUNT_TOKEN_INVALID',
@@ -27,7 +28,7 @@ export const NON_CONSECUTIVE_RECOVERY_CODES = new Set([
 export function isConsecutiveRecoverableCode(code, status) {
   if (typeof code !== 'string' || code === '' || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false
   const numeric = status === undefined || status === null ? NaN : Number(status)
-  if (numeric === 401 || numeric === 402) return false
+  if (numeric === 401 || numeric === 402 || numeric === 404) return false
   if (numeric === 403 && code !== 'CONTENT_POLICY' && code !== 'CONTENT_REFUSED') return false
   return true
 }

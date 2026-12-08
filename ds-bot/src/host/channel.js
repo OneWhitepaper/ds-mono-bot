@@ -618,6 +618,7 @@ export function install(rt) {
   for (const endpoint of ['engine-inactive-sessions', 'session-trace', 'session-subagents']) READS.add(endpoint)
   READS.add('chatgpt')
   for (const name of ['status', 'models', 'model-selection', 'usage', 'connection']) READS.add(`momo-account-${name}`)
+  for (const name of ['status', 'models', 'test']) READS.add(`image-generation-${name}`)
   READS.add('agent-automations-list')
   READS.add('agent-automations-history')
   READS.add('agent-controls-state')
@@ -1571,7 +1572,13 @@ export function install(rt) {
           if ((text === '' && ids.length === 0 && fileIds.length === 0) || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           if (new Set(ids).size !== ids.length || new Set(fileIds).size !== fileIds.length) return fail('Duplicate attachment reference', 'bot/invalid')
           const callerRequestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
-          const requestId = callerRequestId ?? randomUUID()
+          const clientRequestId = callerRequestId ?? randomUUID()
+          const viaPhone = meta?.viaPhone === true
+          // Harness saves this ID in the user message, so phone sends retain their origin.
+          const requestId = viaPhone ? `phone:${clientRequestId}` : clientRequestId
+          const retrySend = id => fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', {
+            requestId: viaPhone ? clientRequestId : id,
+          })
           const mode = body.mode === 'steer' ? 'steer' : 'queue'
           sweepStaged(Date.now())
           const images = ids.map(id => staged.get(id))
@@ -1585,23 +1592,23 @@ export function install(rt) {
               const admittedBefore = await rt.findAdmittedForSend?.({
                 ref: body.sessionId,
                 sessionId: targetSessionId,
-                requestId: callerRequestId,
+                requestId,
                 callerSupplied: true,
               })
               if (admittedBefore?.admitted === true) {
                 const confirmed = await confirmSendForHttp(
                   {
                     sessionId: admittedBefore.sessionId,
-                    requestId: callerRequestId,
+                    requestId,
                     durable: admittedBefore.durable === true,
                     userMessage: admittedBefore.userMessage === true,
                   },
-                  callerRequestId,
+                  requestId,
                   body.sessionId,
                 )
                 return isConfirmedDurableNow(confirmed)
                   ? ok(true)
-                  : fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
+                  : retrySend(confirmed.requestId)
               }
             }
             return missingImage
@@ -1636,7 +1643,7 @@ export function install(rt) {
               : rt.sendUser
             delivered = await send({
               sessionId: body.sessionId,
-              ...(!remote && meta?.localUI === true && endpoint === 'send' ? { installIntent: localInstallIntent } : {}),
+              ...(!remote && meta?.localUI === true && endpoint === 'send' ? { installIntent: localInstallIntent, allowImageReferences: true } : {}),
               requestId,
               callerSupplied: callerRequestId !== undefined,
               ownerComposer: meta?.ownerComposer === true,
@@ -1659,11 +1666,11 @@ export function install(rt) {
             restoreClaimed()
           }
           if (delivered?.deferred === true) {
-            return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: delivered.requestId ?? requestId })
+            return retrySend(delivered.requestId ?? requestId)
           }
           const confirmed = await confirmSendForHttp(delivered, requestId, body.sessionId)
           if (!isConfirmedDurableNow(confirmed)) {
-            return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
+            return retrySend(confirmed.requestId)
           }
           return ok(true)
         }
@@ -1954,6 +1961,10 @@ export function install(rt) {
             if (remote || meta?.localUI !== true) return fail('MoMo account management is available on this computer only.', 'bot/refused')
             return ok(await rt.momoAccountEndpoint(endpoint.slice('momo-account-'.length), body))
           }
+          if (endpoint.startsWith('image-generation-')) {
+            if (remote || meta?.localUI !== true) return fail('Image generation settings are available on this computer only.', 'bot/refused')
+            return ok(await rt.imageGeneration.endpoint(endpoint.slice('image-generation-'.length), body, signal))
+          }
           if (endpoint.startsWith('capability-install-')) {
             if (remote || meta?.localUI !== true) return fail('Capabilities are installed on locally authenticated pages only.', 'bot/refused')
             return ok(await rt.capabilityInstaller.endpoint(endpoint.slice('capability-install-'.length), body, signal, { ...meta, remote: false, local: true }))
@@ -2126,7 +2137,7 @@ export function install(rt) {
   }
 
   rt.channelCall = handle
-  rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, { remote: true, ownerComposer: true }))
+  rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, { remote: true, viaPhone: true, ownerComposer: true }))
 
   const ownerPrompts = new Map()
   const forgetOwnerPrompt = (sid, requestId) => {
@@ -2633,7 +2644,7 @@ export function install(rt) {
     return confirmed
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, installIntent, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, installIntent, allowImageReferences = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const directInstall = installIntent === localInstallIntent
       ? directInstallSource((content ?? []).filter(item => item.type === 'text').map(item => item.text).join('\n')) : null
@@ -2711,6 +2722,10 @@ export function install(rt) {
       }
     }
     await rt.ensureCapabilities(sessionId)
+    if (allowImageReferences && rt.imageGeneration) {
+      // Keep editing references verbatim and scoped to the receiving Session across steer retries.
+      blocks = await rt.imageGeneration.prepareReferences(sessionId, blocks, requestId, AbortSignal.timeout(30_000))
+    }
     await rt.capabilityInstaller?.ensure?.(sessionId)
     rt.capabilityInstaller?.clearIntent?.(sessionId)
     let revokeInstallIntent

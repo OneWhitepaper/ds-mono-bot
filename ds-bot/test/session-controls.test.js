@@ -301,6 +301,7 @@ function makeHarness({
     fileUploads: fileUploadsService,
     agentDefaultModel: {
       currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+      saveSelection: async () => {},
     },
   }
 
@@ -530,6 +531,34 @@ test('session-model and session-permission update owned Classic sessions, valida
   const botPerm = await h.call('session-permission', { sessionId: 'm1', preset: 'read-only' })
   assert.equal(botPerm.body.ok, false)
   assert.equal(botPerm.body.error.code, 'bot/refused')
+})
+
+test('Classic sessions inherit personal thinking levels only when switching models without a level', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  const reasoningRef = 'deepseek/deepseek-reasoner'
+  h.rt.momoModelPreferences = ref => ref === reasoningRef ? { effort: 'medium' } : undefined
+  h.rt.isMoMoProvider = provider => provider === 'deepseek'
+  const pick = async (ref, options = {}) => {
+    const { body } = await h.call('session-model', { sessionId: 'classic-1', ref, ...options })
+    assert.equal(body.ok, true, body.error?.message)
+    return body.value.model.effort
+  }
+
+  assert.equal(await pick(reasoningRef), 'high', 'reselection keeps the current level')
+  assert.equal(h.selectModelCalls.length, 0, 'reselection does not save the current level as a profile default')
+  await pick('deepseek/deepseek-chat')
+  assert.equal(await pick(reasoningRef), 'medium', 'switching uses the personal level')
+  const selectionsAfterInheriting = h.selectModelCalls.length
+  assert.equal(await pick(reasoningRef), 'medium')
+  assert.equal(h.selectModelCalls.length, selectionsAfterInheriting, 'reselection keeps the inherited level in the session')
+  await pick('deepseek/deepseek-chat')
+  assert.equal(await pick(reasoningRef, { effort: 'low' }), 'low', 'an explicit level takes priority')
+  await pick('deepseek/deepseek-chat')
+  assert.equal(await pick(reasoningRef, { effort: null }), null, 'an explicit reset uses the provider default')
+  const selectionsAfterReset = h.selectModelCalls.length
+  assert.equal(await pick(reasoningRef), null, 'reselection keeps that reset')
+  assert.equal(h.selectModelCalls.length, selectionsAfterReset, 'reselection does not write the reset again')
 })
 
 test('session-commands stays lazy on cold sessions unless wake: true, forwards attachments on command-run, and lists skills/files', async (t) => {

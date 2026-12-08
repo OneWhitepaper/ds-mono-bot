@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { isUserPhoto } from '../shared/generated-image.js'
 import { maskSecrets } from '../shared/secret-mask.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
@@ -60,9 +61,8 @@ function QueueFile({ attachment, label }) {
     size !== '' ? h('span', { className: 'bt-queue-filesize' }, size) : null)
 }
 
-// One durable queued image as a fixed-size thumbnail; a load failure keeps the
-// empty placeholder.
-function QueueThumb({ attachment, loadImage, label }) {
+// A file-backed photo keeps its file chip if the stored bytes are unavailable.
+function QueueThumb({ attachment, loadImage, label, fileLabel }) {
   const [url, setUrl] = useState(null)
   useEffect(() => {
     if (typeof loadImage !== 'function') return undefined
@@ -71,8 +71,8 @@ function QueueThumb({ attachment, loadImage, label }) {
     return () => { alive = false }
   }, [attachment, loadImage])
   return url === null
-    ? h('span', { className: 'bt-queue-thumb', 'aria-hidden': true })
-    : h('img', { className: 'bt-queue-thumb', src: url, alt: label })
+    ? (fileLabel ? h(QueueFile, { attachment, label: fileLabel }) : h('span', { className: 'bt-queue-thumb', 'aria-hidden': true }))
+    : h('img', { className: 'bt-queue-thumb', src: url, alt: label, onError: () => setUrl(null) })
 }
 
 // The row's content in the plain-text preview the dock draws; the user-text
@@ -188,9 +188,14 @@ export function QueueDockPresenter({
               ? h(EditField, { text: editing.text, onChange: next => setEditing({ id: row.id, text: next }), onSave: saveEdit, onCancel: () => setEditing(null) })
               : h(Fragment, null,
                 attachments.length > 0 && h('span', { className: 'bt-queue-attachments' },
-                  attachments.map((item, index) => item.type === 'image'
-                    ? h(QueueThumb, { key: `${item.attachment.attachmentId ?? index}:${index}`, attachment: item.attachment, loadImage, label: t('Queued image') })
-                    : h(QueueFile, { key: `${item.attachment.attachmentId ?? item.attachment.name}:${item.attachment.name}:${index}`, attachment: item.attachment, label: t('Queued file {name}', { name: item.attachment.name }) }))),
+                  attachments.map((item, index) => {
+                    const { attachment } = item
+                    const key = `${attachment.attachmentId ?? attachment.name}:${index}`
+                    const fileLabel = item.type === 'file' ? t('Queued file {name}', { name: attachment.name }) : undefined
+                    return isUserPhoto(item)
+                      ? h(QueueThumb, { key, attachment, loadImage, label: t('Queued image'), fileLabel })
+                      : h(QueueFile, { key, attachment, label: fileLabel })
+                  })),
                 h(Preview, { text: plain, renderFactorySlot })),
             queueMutable && h('div', { className: actionsClassName },
               editing?.id === row.id

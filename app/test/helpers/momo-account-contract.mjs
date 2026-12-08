@@ -66,8 +66,14 @@ try {
   stage = 'account, authorized model catalog and empty ledger'
   const initial = await account.refresh()
   check(initial.account.quota === config.startQuota && initial.billing.preference === 'wallet_only', 'Initial wallet did not match the backend')
-  const models = await account.listModels()
-  check(models.some(model => model.id === config.model && model.api === 'openai-completions'), 'Native catalog omitted the authorized model')
+  const selectedModel = config.catalogID || config.model
+  const catalog = await account.listModelCatalog()
+  const models = Array.isArray(catalog) ? catalog : catalog.models
+  check(models.some(model => model.id === selectedModel && model.api === 'openai-completions'
+    && (!config.catalogID || model.model === config.model)), 'Native catalog omitted the authorized model')
+  if (config.catalogID) {
+    check(catalog.catalogVersion === 2 && catalog.defaultModelId === selectedModel, 'Published catalog lost its stable default')
+  }
   check((await account.usage()).total === 0, 'Disposable ledger was not empty')
 
   stage = 'single-flight native refresh with real grant rotation'
@@ -85,7 +91,7 @@ try {
   check(route.secret !== credentials.relay && route.secret !== credentials.access, 'Local relay reused a cloud credential')
   const infer = () => fetch(`${route.baseURL}/chat/completions`, {
     method: 'POST', headers: { authorization: `Bearer ${route.secret}`, 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify({ model: config.model, stream: true, messages: [{ role: 'user', content: 'Synthetic contract prompt' }] }),
+    body: JSON.stringify({ model: config.catalogID ? `momo-catalog-${selectedModel}` : selectedModel, stream: true, messages: [{ role: 'user', content: 'Synthetic contract prompt' }] }),
   })
   const response = await infer()
   check(response.status === 200 && response.headers.get('x-request-id') === config.requestID, 'Native inference did not reach the authenticated backend')

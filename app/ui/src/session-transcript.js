@@ -10,10 +10,19 @@ import { contentText, isHiddenTurn, reminderPrompts, stripToolCallTags } from '.
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
 import { isWorkflowMutationTool } from '../../../ds-bot/src/client/workflows/activity-model.js'
+import { generatedImageRef, isImageTool } from '../../../ds-bot/src/shared/generated-image.js'
 
 const ACTIVITY_PREFIX = '▸ '
 const HIDDEN_BOT_ROLES = new Set(['kickoff', 'room', 'goal', 'task-handoff', 'handback', 'secret'])
 const INTERRUPTED_ERROR = Object.freeze({ name: 'Interrupted', code: 'interrupted' })
+const IMAGE_GALLERY_PROMPTS = new Set([
+  'ask_user', 'ask_user_question', 'exit_plan_mode', 'show_view', 'request_secret',
+  'request_connector', 'mail_send', 'browser_handoff', 'computer_handoff', 'cua',
+])
+const IMAGE_GALLERY_BOUNDARIES = new Set([
+  'user', 'answer', 'approval', 'permission', 'part-start', 'turn-trigger',
+  'compaction', 'native-command', 'turn-status', 'turn-error', 'turn-tail',
+])
 const REPLY_CONTINUATIONS = new Set([
   'turn/start', 'step/start', 'assistant/attempt', 'llm/retry', 'llm/retry-started',
   'tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch',
@@ -261,6 +270,11 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false, 
         eventKind: source.role,
         botId: source.senderSessionId ?? null,
         name: source.senderName ?? null,
+        ...(source.agentRequester?.kind === 'agent' ? {
+          agentRequester: source.agentRequester,
+          workId: source.replyTo,
+          workRef: source.workRef,
+        } : {}),
       }
     }
     return null
@@ -504,13 +518,35 @@ function reasoningStepBlocks(content) {
     .map(block => ({ kind: 'reasoning', text: block.text }))
 }
 
+const toolKey = callId => `call:${callId}`
+const generatedImageKey = (turn, callId, rootCallId) => `generated-image:${turn}:${JSON.stringify([rootCallId ?? null, callId])}`
+
+function imageGalleryPrompt(name, args) {
+  if (IMAGE_GALLERY_PROMPTS.has(name) || (typeof name === 'string' && name.startsWith('cua_driver_native__'))) return true
+  if (typeof args === 'string' && args.includes('sandbox_permissions')) {
+    try { args = JSON.parse(args) } catch { return false }
+  }
+  return args !== null && typeof args === 'object' && Object.hasOwn(args, 'sandbox_permissions')
+}
+
+function imageGalleryBoundaryEvent(item) {
+  switch (item.type) {
+    case 'user/message': return item.data?.source?.kind === 'user' || item.data?.source?.kind === 'user-question-reply'
+    case 'approval/request':
+    case 'user-questions/request': return true
+    case 'tool/call':
+    case 'tool/ptc-dispatch-start':
+    case 'tool/ptc-dispatch': return imageGalleryPrompt(item.data?.name, item.data?.arguments)
+    default: return false
+  }
+}
+
 function buildCommittedRows(events, roster, sessionId, classic = false, agentCommands = false) {
   // transcriptOf reads the events alone; the rest of the log plays no part here.
   const items = transcriptOf({ events })
   const rows = []
-  // Maps every callId / subCallId to its handle so upgrades (preparing -> start -> result)
-  // and PTC nested dispatches update the exact ToolCallBlock in place without wrapper drift.
-  const callsById = new Map()
+  // Nested dispatches and later turns can reuse image call IDs.
+  const callsByKey = new Map()
   const commandsById = new Map()
   const retriesById = new Map()
   const turnStarts = new Map()
@@ -524,7 +560,24 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
   let minSeenTurn
   let currentTurn
   let currentStep
+  let imageGalleryBoundary
   const hidden = turn => hiddenTurn(roster, sessionId, turn)
+
+  const findCall = (callId, turn, name, rootCallId) => callsByKey.get(isImageTool(name) ? generatedImageKey(turn, callId, rootCallId) : toolKey(callId))
+
+  const findResultCall = (callId, turn, { name, meta }, rootCallId) => {
+    const imageCall = callsByKey.get(generatedImageKey(turn, callId, rootCallId))
+    if (imageCall !== undefined || isImageTool(name)) return imageCall
+    const call = findCall(callId)
+    // A paged image result can reuse an earlier tool's ID. Within the same turn, the call's name wins.
+    if (call?.turn !== undefined && turn !== undefined && call.turn !== turn && generatedImageRef(meta)) return undefined
+    return call
+  }
+
+  const findParentCall = (callId, turn) => {
+    const parent = callId ? findCall(callId) : undefined
+    return turn !== undefined && parent?.turn !== undefined && parent.turn !== turn ? undefined : parent
+  }
 
   const settleOpenRetries = ({ turn, step, nextState }) => {
     for (const row of retriesById.values()) {
@@ -539,9 +592,10 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
   }
 
   const addTopTool = (block, { seq, time, turn, step }) => {
+    const generated = isImageTool(block.name) || (!block.name && generatedImageRef(block.meta) !== undefined)
     const row = {
-      kind: 'tool',
-      key: `call:${block.callId}`,
+      kind: generated ? 'generated-image' : 'tool',
+      key: generated ? generatedImageKey(turn, block.callId, block.rootCallId) : toolKey(block.callId),
       seq,
       time,
       turn,
@@ -551,6 +605,14 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       phase: block.phase,
       block,
     }
+    if (generated && imageGalleryBoundary !== undefined) row.imageGalleryBoundary = imageGalleryBoundary
+    const updateGenerated = value => {
+      const image = value.isError ? undefined : generatedImageRef(value.meta)
+      row.image = image
+      row.status = image ? 'complete' : value.phase === 'result' ? 'failed' : 'running'
+      row.message = row.status === 'failed' ? contentText(value.content ?? []).replace(/^Error:\s*/i, '') : undefined
+    }
+    if (generated) updateGenerated(block)
     rows.push(row)
     const handle = {
       row,
@@ -564,11 +626,12 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
         row.block = nextBlock
         row.phase = nextBlock.phase
         row.toolName = nextBlock.name
+        if (generated) updateGenerated(nextBlock)
         if (nextBlock.seq !== undefined && row.seq === null) row.seq = nextBlock.seq
         if (Number.isFinite(nextBlock.time) && !Number.isFinite(row.time)) row.time = nextBlock.time
       },
     }
-    callsById.set(block.callId, handle)
+    callsByKey.set(row.key, handle)
     return handle
   }
 
@@ -589,13 +652,13 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
         parentHandle.block.subCalls[index] = nextBlock
       },
     }
-    callsById.set(block.callId, handle)
+    callsByKey.set(toolKey(block.callId), handle)
     return handle
   }
 
   const settleOpenCalls = ({ turn, step, time, dropPreparing }) => {
     const droppedRows = new Set()
-    for (const [callId, handle] of callsById) {
+    for (const [key, handle] of callsByKey) {
       if (turn !== undefined && handle.turn !== turn) continue
       if (step !== undefined && handle.step !== step) continue
       if (handle.phase === 'start') {
@@ -610,7 +673,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
         }))
       } else if (dropPreparing && handle.phase === 'preparing') {
         if (handle.row !== null) droppedRows.add(handle.row)
-        callsById.delete(callId)
+        callsByKey.delete(key)
       }
     }
     if (droppedRows.size > 0) {
@@ -628,6 +691,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
     && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
 
   for (const item of items) {
+    // A nested PTC prompt is rendered inside its parent's card, whose row can precede
+    // both images. Keep the actual dispatch boundary on the image rows instead.
+    if (imageGalleryBoundaryEvent(item)) imageGalleryBoundary = item.seq
     // A committed assistant message can still be followed by work in the same turn.
     if (closingReplies?.size && REPLY_CONTINUATIONS.has(item.type)) closingReplies.delete(item.data?.turn ?? currentTurn)
     if (agentCommands && item.type === 'command/run') {
@@ -742,7 +808,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
             ...(aborted ? { aborted: true } : {}),
             ...(process ? {
               data: process,
-              workflowTools: [...callsById.values()].filter(handle => handle.turn === turn && !handle.block.parentCallId).map(handle => handle.block),
+              workflowTools: [...callsByKey.values()].filter(handle => handle.turn === turn && !handle.block.parentCallId).map(handle => handle.block),
             } : {}),
           },
         })
@@ -991,8 +1057,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
         if (block?.type !== 'tool-call') continue
         const callId = block.id || `msg-${item.seq}-${callIdx}`
         callIdx += 1
-        if (callsById.has(callId)) continue
+        if (findCall(callId) !== undefined) continue
         const name = typeof block.name === 'string' ? block.name : ''
+        if (isImageTool(name)) continue
         const argsRaw = stringifyArgs(block.arguments)
         addTopTool({
           phase: 'preparing',
@@ -1020,7 +1087,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const count = name === 'subagent' || name.startsWith('subagent_') ? 'subagentCount' : 'toolCallCount'
       turnToolCalls.set(turn, { ...counts, [count]: counts[count] + 1 })
       const argsRaw = stringifyArgs(item.data?.arguments)
-      const existing = callsById.get(callId)
+      const existing = findCall(callId, turn, name)
       const block = {
         phase: 'start',
         seq: item.seq,
@@ -1048,11 +1115,11 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const step = item.data?.step ?? currentStep
       const message = item.data?.message ?? item.data ?? {}
       const callId = message.source?.callId ?? message.toolCallId ?? item.data?.callId ?? `result-${item.seq}`
-      const existing = callsById.get(callId)
+      const meta = item.data?.meta
+      const existing = findResultCall(callId, turn, { meta })
       if (hidden(turn) && existing === undefined) continue
       const content = Array.isArray(message.content) ? message.content : []
       const isError = message.isError === true
-      const meta = item.data?.meta
       const error = message.error ?? item.data?.error
       if (existing !== undefined) {
         existing.update(toResultBlock(existing.block, { seq: item.seq, time: item.time, turn, step, content, isError, meta, error }))
@@ -1088,10 +1155,10 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const data = item.data ?? {}
       const subCallId = data.subCallId ?? `ptc-${item.seq}`
       const parentCallId = data.parentCallId ?? data.rootCallId
-      const rootCallId = data.rootCallId
+      const rootCallId = data.rootCallId ?? parentCallId
       const name = typeof data.name === 'string' ? data.name : ''
       const argsRaw = stringifyArgs(data.arguments)
-      const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
+      const parentHandle = findParentCall(parentCallId, turn)
       const effectiveTurn = parentHandle?.turn ?? turn
       const effectiveStep = parentHandle?.step ?? step
       if (hidden(effectiveTurn) && !isClosedCard(name, subCallId)) continue
@@ -1109,9 +1176,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
         args: makeToolArgs(data.arguments, { sealed: true }),
         subCalls: [],
       }
-      const existing = callsById.get(subCallId)
+      const existing = findCall(subCallId, effectiveTurn, name, rootCallId)
       if (existing !== undefined) existing.update(block)
-      else if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
+      else if (parentHandle !== undefined && !isImageTool(name)) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
       else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep })
       continue
     }
@@ -1120,10 +1187,11 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const data = item.data ?? {}
       const subCallId = data.subCallId ?? `ptc-result-${item.seq}`
       const parentCallId = data.parentCallId ?? data.rootCallId
-      const rootCallId = data.rootCallId
-      const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
-      const existing = callsById.get(subCallId)
-      const effectiveTurn = existing?.turn ?? parentHandle?.turn ?? currentTurn
+      const rootCallId = data.rootCallId ?? parentCallId
+      const parentHandle = findParentCall(parentCallId, currentTurn)
+      const turn = parentHandle?.turn ?? currentTurn
+      const existing = findResultCall(subCallId, turn, data, rootCallId)
+      const effectiveTurn = existing?.turn ?? turn
       const effectiveStep = existing?.step ?? parentHandle?.step ?? currentStep
       const name = typeof data.name === 'string' ? data.name : (existing?.block?.name ?? '')
       if (hidden(effectiveTurn) && existing === undefined && !isClosedCard(name, subCallId)) continue
@@ -1167,7 +1235,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
           ...(error !== undefined ? { error } : {}),
           subCalls: [],
         }
-        if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
+        if (parentHandle !== undefined && !isImageTool(name) && !generatedImageRef(meta)) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
         else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep })
       }
     }
@@ -1205,7 +1273,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
     }
   }
 
-  return { rows, callsById, turnReasoningTotals, turnAssistantSteps }
+  return { rows, callsByKey, turnReasoningTotals, turnAssistantSteps }
 }
 
 // Live in-progress reply rows from DSH's BlockAssembler, rebuilt per stream chunk. They
@@ -1277,16 +1345,17 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
   }
   let toolIdx = 0
   for (const block of writing) {
-    if (block?.type !== 'tool-call') continue
+    if (block?.type !== 'tool-call' || isImageTool(block.name)) continue
     const callId = block.id || `writing-${attemptId}-${toolIdx}`
     toolIdx += 1
-    if (taken.has(callId) || committed.callsById.has(callId)) continue
+    const key = toolKey(callId)
+    if (taken.has(callId) || committed.callsByKey.has(key)) continue
     taken.add(callId)
     const name = typeof block.name === 'string' ? block.name : ''
     const argsRaw = stringifyArgs(block.arguments)
     rows.push({
       kind: 'tool',
-      key: `call:${callId}`,
+      key,
       seq: null,
       time: null,
       turn: writingTurn,
@@ -1338,6 +1407,62 @@ export function buildSessionRowParts(log, { roster, sessionId, classic = false, 
 export function buildSessionRows(log, { roster, sessionId, classic = false, agentCommands = false } = {}) {
   const { committed, live } = buildSessionRowParts(log, { roster, sessionId, classic, agentCommands })
   return live.length === 0 ? committed : [...committed, ...live]
+}
+
+const committedImageGalleryCache = new WeakMap()
+
+function imageGalleryBoundaryRow(row) {
+  return IMAGE_GALLERY_BOUNDARIES.has(row.kind)
+    || (row.kind === 'context' && row.source?.kind === 'system-prompt')
+    || (row.kind === 'tool' && imageGalleryPrompt(row.toolName ?? row.block?.name, row.block?.argsRaw))
+}
+
+function collectImageGalleryRows(committed, live) {
+  const groups = new Map()
+  const folded = new Set()
+  let group
+  for (const rows of [committed, live]) {
+    for (const row of rows) {
+      const hasTurn = Number.isSafeInteger(row.turn) && row.turn >= 0
+      if (imageGalleryBoundaryRow(row) || (hasTurn && group?.[0].turn !== row.turn)) group = undefined
+      if (row.kind !== 'generated-image') continue
+      if (!hasTurn) {
+        group = undefined
+        continue
+      }
+      if (!group || group[0].imageGalleryBoundary !== row.imageGalleryBoundary) {
+        group = [row]
+        continue
+      }
+      group.push(row)
+      groups.set(group[0], group)
+      folded.add(row)
+    }
+  }
+  if (groups.size === 0) return { committed, live }
+  const project = rows => {
+    if (!rows.some(row => groups.has(row) || folded.has(row))) return rows
+    const projected = []
+    for (const row of rows) {
+      if (folded.has(row)) continue
+      const galleryRows = groups.get(row)
+      projected.push(galleryRows ? { ...row, galleryRows } : row)
+    }
+    return projected
+  }
+  return { committed: project(committed), live: project(live) }
+}
+
+// Keep original tool rows for traces and use the first image as the display anchor,
+// so new results can join the group without moving its card or the ordinary replies.
+export function groupGeneratedImageRows({ committed, live }) {
+  if (live.some(row => row.kind === 'generated-image')) return collectImageGalleryRows(committed, live)
+  let projected = committedImageGalleryCache.get(committed)
+  if (projected === undefined) {
+    projected = collectImageGalleryRows(committed, []).committed
+    committedImageGalleryCache.set(committed, projected)
+  }
+  return { committed: projected, live }
 }
 
 const PROCESS_STEP_KINDS = new Set(['tool', 'assistant'])

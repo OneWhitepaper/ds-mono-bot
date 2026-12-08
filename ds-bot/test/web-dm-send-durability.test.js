@@ -19,6 +19,8 @@ import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { createRuntime } from '../index.js'
+import { RelayTransport, RpcClient, SecureTransport, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
+import { startRelayServer } from '../../link/server/server.ts'
 
 async function closeOwnedFixtureSession(root, sessionId) {
   const handle = globalThis[Symbol.for('ds-bot:session-pool-owned')]?.get(root)?.get(sessionId)
@@ -262,6 +264,49 @@ async function readAllHistoryEvents(host, sessionId) {
   }
   return events
 }
+
+test('a paired phone send saves its origin and can retry after its staged image is consumed', async (t) => {
+  const host = await createRealDshWebHost(t)
+  const state = (await host.postBot('state', {})).body.value
+  const chief = state.bots.find(bot => bot.id === state.mainBotId)
+  const relay = await startRelayServer()
+  let client
+  t.after(async () => {
+    await client?.close()
+    await relay.close()
+  })
+  assert.equal((await host.postBot('phone-set', { server: relay.url, on: true })).body.ok, true)
+  await settle(() => host.rt.phoneView().status === 'online')
+  const paired = (await host.postBot('phone-pair', {})).body.value
+  const offer = parsePairingUri(paired.pairing.uri)
+  const keys = generateKeyPair()
+  const self = { deviceId: deviceIdFor(keys.publicKey), ...keys }
+  const transport = new RelayTransport(offer.server, { deviceId: self.deviceId, identityKey: self.publicKey, accessToken: randomToken(), targetDeviceId: offer.hostDeviceId })
+  client = new RpcClient(new SecureTransport(transport, self, { deviceId: offer.hostDeviceId, identityKey: offer.hostKey }, {
+    hello: { pairingCode: offer.code, name: 'Owner phone' }, handshakeTimeoutMs: 2000,
+  }), 5000)
+  await client.connect()
+  const phone = (endpoint, payload) => client.rpc('bot', { endpoint, payload })
+
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=='
+  const staged = await phone('stage-image', { mediaType: 'image/png', name: 'reference.png', data })
+  assert.equal(staged.ok, true)
+  const requestId = randomUUID()
+  const remote = { sessionId: chief.id, text: 'Edit this image to be blue.', requestId, images: [staged.value.id] }
+  assert.deepEqual(await phone('send', remote), { ok: true, value: true })
+  assert.deepEqual(await phone('send', remote), { ok: true, value: true })
+  const restaged = await phone('stage-image', { mediaType: 'image/png', name: 'reference.png', data })
+  assert.equal(restaged.ok, true)
+  assert.deepEqual(await phone('send', { ...remote, images: [restaged.value.id] }), { ok: true, value: true })
+
+  const desk = { sessionId: chief.id, text: 'Generate an image of a quiet lake.', requestId, viaPhone: true }
+  await settle(() => host.root.get('agents').get(chief.sessionId)?.status === 'idle')
+  assert.deepEqual((await host.postBot('send', desk)).body, { ok: true, value: true })
+  const events = await readAllHistoryEvents(host, chief.sessionId)
+  const idsFor = text => events.filter(ev => ev.type === 'user/message' && textOf(ev.data).trimEnd() === text).map(ev => ev.data.source.rpcId)
+  assert.deepEqual(idsFor(remote.text), [`phone:${requestId}`])
+  assert.deepEqual(idsFor(desk.text), [requestId])
+})
 
 test('Issue #3035: confirmed normal Web DM send survives immediate crash right after HTTP 200 and deduplicates retry', async (t) => {
   const uniqueBody = `NORMAL-DM-${randomUUID()}-` + 'x'.repeat(1830)

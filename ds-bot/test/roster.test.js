@@ -50,7 +50,7 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
   if (keys !== undefined) Object.assign(services, keyed(ctx, new Set(keys), records))
   if (selection !== undefined) {
     const baseGet = ctx.get
-    ctx.get = name => name === 'agentDefaultModel' ? { currentSelection: () => selection } : baseGet(name)
+    ctx.get = name => name === 'agentDefaultModel' ? { currentSelection: () => selection, saveSelection: async () => {} } : baseGet(name)
   }
   const workspaces = new Map()
   const sent = []
@@ -378,6 +378,45 @@ test('a new Bot inherits the profile default thinking level', async (t) => {
   t.after(stop2)
   const tester = (await call2('create-bot', { name: 'Tester' })).value
   assert.equal(tester.effort, undefined)
+})
+
+test('new Bot model selections use the personal level without overriding explicit or saved levels', async (t) => {
+  const ref = 'deepseek/deepseek-v4-flash'
+  const other = 'deepseek/deepseek-v4-pro'
+  const reasoning = { [ref]: { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } } }
+  const selection = { provider: 'deepseek', model: 'deepseek-v4-flash', reasoningEffort: 'high' }
+  const { call, stop, rt } = start(undefined, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'], reasoning, selection })
+  t.after(stop)
+  await call('state', {})
+  let personal = 'low'
+  rt.momoModelPreferences = modelRef => modelRef === ref ? { effort: personal } : undefined
+  const send = async (endpoint, payload) => {
+    const answer = await call(endpoint, payload)
+    assert.equal(answer.ok, true, answer.error?.message)
+    return answer.value
+  }
+
+  const personalBot = await send('create-bot', { name: 'Personal' })
+  assert.equal(personalBot.effort, 'low')
+  const explicitBot = await send('create-bot', { name: 'Explicit', model: ref, effort: 'high' })
+  assert.equal(explicitBot.effort, 'high')
+  const resetBot = await send('create-bot', { name: 'Reset', model: ref, effort: null })
+  assert.equal(resetBot.effort, undefined)
+  assert.equal((await send('duplicate-bot', { id: resetBot.id })).effort, undefined, 'a copy preserves the original level')
+
+  await send('update-bot', { id: resetBot.id, model: ref })
+  assert.equal(rt.botOf(resetBot.id).effort, undefined, 'same-route selection keeps the explicit reset')
+  await send('update-bot', { id: resetBot.id, model: other })
+  await send('update-bot', { id: resetBot.id, model: ref, effort: null })
+  assert.equal(rt.botOf(resetBot.id).effort, undefined, 'an explicit reset bypasses the personal level on a switch')
+  await send('update-bot', { id: resetBot.id, model: other })
+  await send('update-bot', { id: resetBot.id, model: ref })
+  assert.equal(rt.botOf(resetBot.id).effort, 'low')
+
+  personal = 'high'
+  const roster = await send('state', {})
+  assert.equal(roster.bots.find(bot => bot.id === personalBot.id).effort, 'low', 'a preference change does not edit a saved Bot')
+  assert.equal((await send('create-bot', { name: 'Next' })).effort, 'high')
 })
 
 test('the state reports a changed model list without a new revision', async (t) => {

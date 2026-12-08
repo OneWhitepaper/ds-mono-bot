@@ -1290,12 +1290,12 @@ export const Composer = memo(function Composer({
   }, [feed, sessionId, inputActions])
 
   const addFiles = useCallback((fileList, extraMeta = null) => {
-    if (disabled) return
+    if (disabled) return false
     const list = Array.from(fileList ?? []).filter(Boolean)
     const skippedDirs = Number.isFinite(extraMeta?.skippedDirs) ? extraMeta.skippedDirs : 0
     if (list.length === 0) {
       if (skippedDirs > 0) setError(t('Folders cannot be attached as files'))
-      return
+      return false
     }
     const { next, oversizedBytes, overBudgetBytes, overImageCount, overImageBytes } = buildAttachmentEntries(list, extraMeta)
     if (overImageCount > 0) setError(t('Too many images (max {count})', { count: overImageCount }))
@@ -1310,7 +1310,9 @@ export const Composer = memo(function Composer({
       attachmentsRef.current = merged
       setAttachments(merged)
       for (const item of next) startAttachmentUpload(item)
+      if (extraMeta?.focusComposer === true) field.current?.focus?.()
     }
+    return next.length > 0
   }, [disabled, buildAttachmentEntries, startAttachmentUpload])
 
   if (addFilesRef) addFilesRef.current = addFiles
@@ -1557,7 +1559,7 @@ export const Composer = memo(function Composer({
     else focusEnd()
   }, [startAttachmentUpload, persistCurrentQuotes])
 
-  const runClassicCommand = useCallback(async (line, items = []) => {
+  const runClassicCommand = useCallback(async (line, items = [], { showNotice = true } = {}) => {
     if (!isAgentChat || disabled || typeof actions?.runSessionCommand !== 'function') return false
     const originSessionId = sessionId
     const originChatKey = chatKey
@@ -1587,10 +1589,10 @@ export const Composer = memo(function Composer({
         return false
       }
       const planToggled = res?.controls?.plan !== undefined && Boolean(res.controls.plan.active) !== prevPlanActive
-      if (res?.result?.text && !planToggled) {
+      if (showNotice && res?.result?.text && !planToggled) {
         setCommandNotice(res.result.text)
       }
-      return true
+      return res ?? true
     } catch (failure) {
       if (isStillActive()) setError(failure?.message ?? t('Couldn’t run command'))
       return false
@@ -2336,6 +2338,7 @@ export const Composer = memo(function Composer({
       openModelRef,
     }) : null,
     !isAgentChat && isBotDm ? h(ContextMeter, {
+      key: sessionId,
       pressure: classicControls?.contextPressure,
       breakdown: classicControls?.contextBreakdown,
       subtle: true,
@@ -2454,9 +2457,10 @@ export const Composer = memo(function Composer({
               controls: classicControls,
               actions,
               disabled,
+              compactDisabled: running,
               openModelRef,
               openPermissionRef,
-              onCompact: () => runClassicCommand('/compact'),
+              onCompact: () => runClassicCommand('/compact', [], { showNotice: false }),
               onUpdated: setClassicControls,
             })),
           trailingControls))

@@ -16,11 +16,14 @@ import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
 import { ChatBackgroundSection } from './appearance-page.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { BotConnectors } from './bot-connectors.js'
-import { InlineText, SettingCard as Card, SettingRow, Switch, SwitchRow } from './ui/controls.js'
+import { InlineText, SettingCard as Card, SettingRow, StatusAlert, Switch, SwitchRow } from './ui/controls.js'
+import { Dialog } from './ui/dialog.js'
+import { AVATAR_DIRECTION_MAX_CHARS } from '../shared/avatar-generation.js'
+import { cloudImageModel } from '../shared/cloud-image-model.js'
 
 export { Card, InlineText, Switch, SwitchRow }
 
@@ -64,6 +67,122 @@ export function CharacterGrid({ look, hasPhoto = false, onShape, onColor }) {
     }, h('span', { style: { background: paintCss(color) } })))))
 }
 
+function avatarRoute(status) {
+  const route = status?.selection
+  if (!status?.enabled || typeof route?.model !== 'string' || !route.model) return null
+  if (route.source === 'custom' && status.custom?.hasKey && status.custom.model === route.model) return { ...route, name: route.model }
+  const item = cloudImageModel(status.cloud, route)
+  if (item) return { ...route, name: [item.name || route.model, item.group].filter(Boolean).join(' · ') }
+  return null
+}
+
+async function avatarPreview(result) {
+  const { data, mime } = result ?? {}
+  if (typeof data !== 'string' || !data || !/^image\/(png|jpeg|webp)$/.test(mime)) throw new Error(t('The image preview could not be displayed.'))
+  const bytes = typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(data) : Uint8Array.from(atob(data), byte => byte.charCodeAt(0))
+  return avatarImage(new Blob([bytes], { type: mime }))
+}
+
+// Interaction adapted from OpenMausBot src/components/AvatarImageGenerator.tsx; see NOTICE.
+function AvatarImageGenerator({ bot, actions, savePhoto, onClose }) {
+  const [status, setStatus] = useState(null)
+  const [direction, setDirection] = useState('')
+  const [preview, setPreview] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const active = useRef(false)
+  const operation = useRef(null)
+  const cancel = useRef(null)
+  useEffect(() => {
+    active.current = true
+    const controller = new AbortController()
+    void Promise.resolve().then(() => actions.imageGeneration(controller.signal)).then(result => {
+      if (!controller.signal.aborted) setStatus(result)
+    }).catch(() => {
+      if (!controller.signal.aborted) { setStatus({}); setError(t('Could not load image generation settings.')) }
+    })
+    return () => {
+      active.current = false
+      controller.abort()
+      operation.current?.abort()
+    }
+  }, [actions, bot.id])
+  const route = avatarRoute(status)
+  const title = t('Generate avatar')
+  const close = () => {
+    if (busy === 'save') return
+    operation.current?.abort()
+    onClose()
+  }
+  const generate = async () => {
+    if (!route || operation.current) return
+    const controller = new AbortController()
+    operation.current = controller
+    setBusy('generate')
+    setError('')
+    try {
+      const result = await actions.generateAvatar({ botId: bot.id, direction: direction.trim(), confirmed: true, source: route.source, model: route.model,
+        ...(route.catalogId === true ? { catalogId: true } : {}) }, controller.signal)
+      if (controller.signal.aborted) return
+      const image = await avatarPreview(result)
+      if (!controller.signal.aborted) setPreview(image)
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure?.message ? hostText(failure.message) : t('Image generation failed.'))
+    } finally {
+      if (operation.current === controller) operation.current = null
+      if (!controller.signal.aborted) setBusy('')
+    }
+  }
+  const apply = async () => {
+    if (!preview || operation.current) return
+    const controller = new AbortController()
+    operation.current = controller
+    setBusy('save')
+    setError('')
+    try {
+      await savePhoto(preview)
+      if (active.current) onClose()
+    } catch (failure) {
+      if (active.current) setError(failure?.message ? hostText(failure.message) : t('Could not save. Try again.'))
+    } finally {
+      if (operation.current === controller) operation.current = null
+      if (active.current) setBusy('')
+    }
+  }
+  return h(Dialog, {
+    title, label: title, size: 'sm', focusTrap: true, initialFocusRef: cancel, portal: true,
+    escapePriority: ESCAPE_PRIORITY.MODAL_CHILD, onClose: close,
+    dataAttrs: { 'data-avatar-generation': '', 'aria-busy': busy !== '' },
+    footer: [
+      h('button', { key: 'cancel', ref: cancel, type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy === 'save', onClick: close }, t('Cancel')),
+      h('button', { key: 'generate', type: 'button', className: preview ? 'bt-soft bt-soft-sm' : 'bt-send bt-soft-sm', disabled: !route || busy !== '', onClick: generate }, t('Generate one image')),
+      preview ? h('button', { key: 'use', type: 'button', className: 'bt-send bt-soft-sm', disabled: busy !== '', onClick: apply }, t('Use this avatar')) : null,
+    ],
+  }, h('div', { className: 'bt-avatar-generator' },
+    status === null ? h(StatusAlert, { notice: t('Loading…') }) : null,
+    route ? h('div', { className: 'bt-avatar-generator-route' },
+      h('span', { className: 'bt-bs-label' }, t('{source} · {model}', {
+        source: t(route.source === 'cloud' ? 'MoMo Cloud' : 'Custom image API'), model: route.name,
+      })),
+      h('p', { className: 'bt-set-hint' }, t('One image will be generated and may be charged. {billing}', { billing: t(route.source === 'cloud'
+        ? 'Uses the balance and billing of your MoMo Cloud account.' : 'Your provider bills this usage. It does not use your MoMo Cloud balance.') })))
+      : status !== null ? h(StatusAlert, { notice: t('Choose an available default image model to generate an avatar.') }) : null,
+    status !== null && typeof actions.openSettings === 'function' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-avatar-generator-settings', disabled: busy !== '', onClick: () => {
+      close()
+      actions.openSettings('image-generation')
+    } }, t('Image generation')) : null,
+    route ? h('label', { className: 'bt-field' },
+      h('span', { className: 'bt-field-label' }, t('Visual direction (optional)')),
+      h('textarea', { className: 'bt-bs-input bt-bs-area', maxLength: AVATAR_DIRECTION_MAX_CHARS,
+        value: direction, disabled: busy !== '', onChange: event => setDirection(event.target.value.slice(0, AVATAR_DIRECTION_MAX_CHARS)),
+        placeholder: t('A simple character with a color or style you like') }),
+      h('span', { className: 'bt-avatar-generator-count bt-set-hint' }, `${direction.length}/${AVATAR_DIRECTION_MAX_CHARS}`)) : null,
+    busy === 'generate' ? h(StatusAlert, { notice: t('Generating image…') }) : null,
+    preview ? h('div', { className: 'bt-avatar-generator-preview' },
+      h(BotMark, { look: { ...lookOf(bot), image: preview }, size: 88, label: t('Generated avatar preview') })) : null,
+    h(StatusAlert, { error })))
+}
+
 // The avatar editor: the Bot tab picks a character (every click saves), the
 // Upload tab takes a photo, the Library tab picks one the user imported before, and
 // Reset returns to the look the Bot id gives.
@@ -71,6 +190,10 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
   const look = room ? { image: room.avatar?.image } : lookOf(bot)
   const [tab, setTab] = useState(room || look.image ? 'upload' : 'bot')
   const [over, setOver] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const closeGenerator = useCallback(() => setGenerating(false), [])
+  const canGenerate = !room && Boolean(globalThis.dsBotApp) && typeof actions.generateAvatar === 'function'
+    && typeof actions.imageGeneration === 'function'
   const ref = useRef(null)
   const fileRef = useRef(null)
   const savePhoto = image => room
@@ -83,23 +206,24 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
     if (file) void run(avatarImage(file).then(savePhoto))
   }
   useEffect(() => {
+    if (generating) return undefined
     const onDown = (event) => {
       if (!(event.target instanceof Element) || ref.current?.contains(event.target) || event.target.closest('.bt-avatar-trigger')) return
       onClose()
     }
     window.addEventListener('mousedown', onDown)
     return () => { window.removeEventListener('mousedown', onDown) }
-  }, [onClose])
-  useEscape(onClose, true, { priority: ESCAPE_PRIORITY.MENU })
+  }, [generating, onClose])
+  useEscape(onClose, !generating, { priority: ESCAPE_PRIORITY.MENU })
   useEffect(() => {
-    if (tab !== 'upload') return undefined
+    if (generating || tab !== 'upload') return undefined
     const onPaste = (event) => {
       const file = [...(event.clipboardData?.files ?? [])].find(item => item.type.startsWith('image/'))
       if (file) { event.preventDefault(); upload(file) }
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [tab, bot, room])
+  }, [tab, bot, room, generating])
   const hasPhoto = Boolean(look.image)
   const glide = useGlide(tab, { syncKey: `${t('Bot')}:${t('Upload')}:${t('Library')}` })
   return h('div', { ref, className: 'bt-avedit', role: 'dialog', 'aria-label': t('Avatar editor'), 'data-leaving': leaving || undefined },
@@ -111,6 +235,7 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
         type: 'button', className: 'bt-avedit-tab bt-avedit-reset', title: room ? t('Remove photo') : t('Reset character to default'),
         onClick: () => run(reset()),
       }, t('Reset'))),
+    canGenerate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-avatar-generator-entry', disabled: leaving, onClick: () => setGenerating(true) }, t('Generate avatar')) : null,
     tab === 'bot' ? h(CharacterGrid, {
       look, hasPhoto,
       onShape: shape => run(actions.updateBot(bot.id, { avatar: { shape } })),
@@ -133,7 +258,8 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
     tab === 'library' ? h(AvatarLibraryPanel, {
       actions,
       onPick: entry => run(savePhoto(entry.image)),
-    }) : null)
+    }) : null,
+    canGenerate && generating && !leaving ? h(AvatarImageGenerator, { key: bot.id, bot, actions, savePhoto, onClose: closeGenerator }) : null)
 }
 
 function MemoryCard({ bot, actions }) {
@@ -310,6 +436,15 @@ label.bt-bs-row{cursor:text}
 .bt-switch:active:not(:disabled) .bt-switch-knob{width:21px}
 .bt-switch[aria-checked=true]:active:not(:disabled) .bt-switch-knob{transform:translateX(11px)}
 .bt-avedit :is(.bt-shapes,.bt-colors,.bt-dropzone){animation:bt-veil-in .18s ease-out}
+.bt-avatar-generator-entry{align-self:flex-start}
+[data-avatar-generation]>.bt-ui-dialog-foot{flex-wrap:wrap}
+.bt-avatar-generator{display:grid;gap:10px;min-height:0;padding:0 16px;overflow:auto}
+.bt-avatar-generator-route{overflow-wrap:anywhere}
+.bt-avatar-generator-route p{margin:4px 0 0}
+.bt-avatar-generator-settings{justify-self:start}
+.bt-avatar-generator .bt-bs-area{min-height:76px}
+.bt-avatar-generator-count{justify-self:end;font-variant-numeric:tabular-nums}
+.bt-avatar-generator-preview{display:grid;place-items:center;padding:6px 0}
 /* Narrow cards (320px right details panel and phones): stack field rows so inputs and
    pickers never squeeze labels or hints into single-character vertical columns. */
 @container (max-width:440px){

@@ -5,6 +5,8 @@ import { basename } from 'node:path'
 import { AGENT_SESSION_TITLE_MAX } from './constants.js'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
 import { installAgentSideSessions } from './agent-side-sessions.js'
+import { serviceOf } from './services.js'
+import { personalModelEffort } from './model-preferences.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -80,9 +82,16 @@ export function install(rt) {
     const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
       ? agentPreset.trim()
       : undefined
+    let initialModel = await rt.newMoMoAgentDefault?.()
+    const selected = initialModel ?? serviceOf(ctx, 'agentDefaultModel')?.currentSelection?.()
+    if (selected?.provider && selected.model && selected.reasoningEffort === undefined) {
+      const effort = await personalModelEffort(rt, `${selected.provider}/${selected.model}`)
+      if (effort !== undefined) initialModel = { ...selected, reasoningEffort: effort }
+    }
     const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({
       workspaceId: target,
       ...(preset ? { agentPreset: preset } : {}),
+      ...(initialModel && rt.createManagedSession ? { initialModel } : {}),
     })
     agent.sessions.push(sessionId)
     await rt.save()

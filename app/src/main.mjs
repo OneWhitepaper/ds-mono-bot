@@ -1696,12 +1696,20 @@ function handleIpc() {
     }
     return { ok: false, error: 'unsupported-clipboard' }
   })
-  ipcMain.handle(IPC.saveImage, async (event, base64, name) => {
+  ipcMain.handle(IPC.saveImage, async (event, base64, name, workspaceContext) => {
     assertWindow(event)
     const buf = decodeImageBase64(base64)
     if (!buf) return { ok: false, error: 'invalid-image' }
     const safeName = basename(String(name || 'image.png')).replace(/[\x00-\x1f\x7f]/g, '').trim() || 'image.png'
-    const picked = await askPicker(mainWindow, { mode: 'save', title: tx('dialog.saveAs'), start: knownFolder('downloads'), name: safeName })
+    const { sessionId, botId } = normalizeWorkspaceTargetRequest(workspaceContext)
+    let start = knownFolder('downloads')
+    if (sessionId) {
+      try {
+        const { dir } = await resolveHostWorkspaceTarget({ sessionId, botId, path: '' }, { allowAncestorDir: true })
+        start = dir
+      } catch { /* A moved or archived workspace never prevents saving an image. */ }
+    }
+    const picked = await askPicker(mainWindow, { mode: 'save', title: tx('dialog.saveAs'), start, name: safeName })
     if (picked === undefined) return { ok: false, canceled: true }
     await writeFile(picked, buf)
     return { ok: true, path: picked }

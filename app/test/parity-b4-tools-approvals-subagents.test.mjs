@@ -27,7 +27,8 @@ const { outputFiles } = await build({
       export { ApprovalDock, foregroundApprovalsOf } from './ui/src/approval-dock.js'
       export { ComposerArea } from './ui/src/composer-area.js'
       export { SubagentLineageBar } from './ui/src/subagent-viewer.js'
-      export { ClassicHeader } from './ui/src/classic-sidebar.js'
+      export { ClassicBackgroundJobs, ClassicHeader } from './ui/src/classic-sidebar.js'
+      export { AgentSummaryButton } from './ui/src/agent-summary-button.js'
       export { ClassicQuestionDock, ClassicPlanReviewDock, clearClassicQuestionProgress } from './ui/src/classic-questions.js'
       export { ClassicPlanCard } from './ui/src/classic-plan-view.js'
       export { groupClassicTurnRows, buildSessionRows } from './ui/src/session-transcript.js'
@@ -153,7 +154,7 @@ function createHarness(callHandler = async () => ({})) {
       }
       return active.s[i].val
     },
-    useCallback: fn => fn,
+    useCallback: (fn, deps) => reactStub.useMemo(() => fn, deps),
     useEffect(fn, deps) {
       const i = active.i++
       const prev = active.s[i]
@@ -298,7 +299,7 @@ function createHarness(callHandler = async () => ({})) {
     }
   }
 
-  return { exports: sandbox.module.exports, mount, all, textOf, makeBlock, clip, storage }
+  return { exports: sandbox.module.exports, createElement, mount, all, textOf, makeBlock, clip, storage }
 }
 
 test('AskQuestionToolView pairs ALL questions and answers by id and renders waiting/pending/answered/cancelled/interrupted/unknown states', () => {
@@ -733,7 +734,7 @@ test('Classic TurnProcessBar folds settled intermediate steps on clean completio
   runInst.unmount()
 })
 
-test('BackgroundJobPanel renders ANSI color spans cleanly and ClassicHeader exposes Subagent Catalog + Jobs popovers', async () => {
+test('ClassicHeader keeps the three approved controls and the separate Jobs view retains ANSI and job status', async () => {
   const calls = []
   const h = createHarness(async (endpoint, params) => {
     calls.push({ endpoint, params })
@@ -754,7 +755,7 @@ test('BackgroundJobPanel renders ANSI color spans cleanly and ClassicHeader expo
     if (endpoint === 'job-kill') return { ok: true }
     return {}
   })
-  const { BackgroundJobPanel, ClassicHeader } = h.exports
+  const { AgentSummaryButton, BackgroundJobPanel, ClassicBackgroundJobs, ClassicHeader } = h.exports
 
   // 1. BackgroundJobPanel routes output through ANSI span rendering (no raw ESC sequences).
   const jobInst = h.mount(BackgroundJobPanel, { sessionId: 'c1', jobId: 'job-1', initialStatus: 'running' })
@@ -767,45 +768,53 @@ test('BackgroundJobPanel renders ANSI color spans cleanly and ClassicHeader expo
   assert.ok(h.all(jobTree, n => n.type === 'span' && String(n.props?.className ?? '').includes('dsb-ansi')).length >= 1, 'ANSI color span rendered')
   jobInst.unmount()
 
-  // 2. ClassicHeader Subagent Catalog dropdown + Jobs popover.
-  const openedSubagents = []
-  const hdrInst = h.mount(ClassicHeader, {
+  let summaryOpen = false
+  const HeaderWithSummary = () => h.createElement(ClassicHeader, {
     sessionId: 'c1',
     agent: { id: 'a1', sessions: ['c1'] },
     useSessions: sel => sel({ byId: { c1: { id: 'c1', title: 'Refactor', blank: false } } }),
-    useSessionStatus: sel => sel(new Map([['sub-1', { running: true }]])),
+    useSessionStatus: sel => sel(new Map()),
     useUi: sel => sel({}),
-    actions: {},
-    subagentCatalog: [
-      { childSessionId: 'sub-1', name: 'scout', mode: 'continuable', label: 'Code Scout' },
-      { childSessionId: 'sub-2', name: 'writer', mode: 'one-shot', label: 'Doc Writer' },
-    ],
-    onOpenSubagent: entry => openedSubagents.push(entry),
+    actions: { openSettings() {}, toggleBrowser() {}, toggleRightPanel() {} },
+    controls: h.createElement(AgentSummaryButton, {
+      id: 'summary-c1', open: summaryOpen, onToggle: () => { summaryOpen = !summaryOpen },
+    }),
   })
+  const hdrInst = h.mount(HeaderWithSummary, {})
   hdrInst.render()
   await tick()
   let hdrTree = hdrInst.render()
 
-  // Open Subagents dropdown & click child subagent.
-  const subBtn = h.all(hdrTree, n => n.type === 'button' && n.props?.['data-classic-subagents'] === '')[0]
-  assert.ok(subBtn, 'ClassicHeader renders Subagent Catalog button')
-  subBtn.props.onClick()
+  const getSummaryButton = tree => h.all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Session summary')[0]
+  const toolbar = h.all(hdrTree, n => n.props?.className === 'dsb-classic-bar-tools')[0]
+  assert.deepEqual(h.all(toolbar, n => n.type === 'button').map(n => n.props['aria-label']), [
+    'Session summary', 'Toggle Bot browser', 'Toggle right panel',
+  ])
+  assert.equal(h.all(toolbar, n => n.props?.className === 'dsb-classic-tools-divider').length, 1)
+  const summaryButton = getSummaryButton(hdrTree)
+  assert.equal(summaryButton.props['aria-expanded'], false)
+  assert.equal(h.all(hdrTree, n => n.type === 'button' && n.props?.['data-classic-subagents'] === '').length, 0)
+  summaryButton.props.onClick()
   hdrTree = hdrInst.render()
-  const subRows = h.all(hdrTree, n => n.type === 'button' && n.props?.className === 'dsb-classic-pop-row')
-  assert.equal(subRows.length, 2)
-  assert.match(h.textOf(subRows[0]), /Code Scout/)
-  assert.match(h.textOf(subRows[0]), /Running/)
-  subRows[0].props.onClick()
-  assert.equal(openedSubagents.length, 1)
-  assert.equal(openedSubagents[0].sessionId, 'sub-1')
-  assert.equal(openedSubagents[0].mode, 'continuable')
+  assert.equal(getSummaryButton(hdrTree).props['aria-expanded'], true)
+  assert.equal(getSummaryButton(hdrTree).props['aria-controls'], 'summary-c1')
+  assert.equal(h.textOf(h.all(hdrTree, n => n.props?.className === 'dsb-classic-bar-title')[0]), 'Refactor')
 
-  // Open Background Jobs popover.
-  const jobsBtn = h.all(hdrTree, n => n.type === 'button' && n.props?.['data-classic-jobs'] === '')[0]
-  assert.ok(jobsBtn, 'ClassicHeader renders Background Jobs button')
-  jobsBtn.props.onClick()
-  hdrTree = hdrInst.render()
-  assert.match(h.textOf(hdrTree), /npm run dev/)
+  assert.equal(calls.some(({ endpoint }) => endpoint === 'job-list'), false, 'the title bar does not query jobs')
+  const jobsInst = h.mount(ClassicBackgroundJobs, { sessionId: 'c1', readOnly: false })
+  jobsInst.render()
+  await tick()
+  const jobsTree = jobsInst.render()
+  assert.match(h.textOf(jobsTree), /npm run dev/)
+  assert.match(h.textOf(jobsTree), /1 running/)
+  const [jobToggle] = h.all(jobsTree, n => n.props?.className === 'dsb-classic-job-toggle')
+  jobToggle.props.onClick()
+  jobsInst.render()
+  await tick()
+  assert.match(h.textOf(jobsInst.render()), /READY/)
+  assert.ok(calls.some(({ endpoint }) => endpoint === 'job-read'))
+  assert.ok(calls.some(({ endpoint }) => endpoint === 'job-list'))
+  jobsInst.unmount()
   hdrInst.unmount()
 })
 

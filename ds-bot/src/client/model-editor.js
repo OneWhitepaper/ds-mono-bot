@@ -48,6 +48,20 @@ const LONG_LIST = 12
 const SHORT_LIST = 8
 const inputKey = family => (family === 'deepseek' ? 'inputModalities' : 'input')
 const recordOf = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
+
+const inputKinds = [['text', 'Text', TextIcon], ['image', 'Images', ImageIcon]]
+
+export function ModelInputChips({ input, disabled, onToggle }) {
+  return h('div', { className: 'bt-pv-chips', role: 'group', 'aria-label': t('Input') },
+    inputKinds.map(([kind, label, Icon]) => {
+      const active = input.includes(kind)
+      const content = [h(Icon, { 'aria-hidden': true }), t(label)]
+      return onToggle ? h('button', {
+        key: kind, type: 'button', className: 'bt-pv-chip', 'aria-pressed': active, disabled: disabled || (input.length === 1 && active),
+        onClick: () => onToggle(kind),
+      }, ...content) : active ? h('span', { key: kind, className: 'bt-pv-chip', 'data-input-label': '' }, ...content) : null
+    }))
+}
 // Context windows models commonly ship with; 256K is the binary 262,144 most such
 // models state. Any other size is typed in the model's form.
 export const CONTEXT_PRESETS = [200000, 262144, 300000, 400000, 500000, 700000, 1000000]
@@ -475,11 +489,7 @@ function ModelForm({ row, detail, mode, disabled, canDelete, taken, focusContext
       h(CapacityField, { label: t('Max output'), value: model.maxTokens, placeholder: formatCapacity(info.maxTokens ?? defaults.maxTokens) || '128K', disabled, onChange: value => set('maxTokens', value) })),
     h('div', { className: 'bt-pv-inline' },
       h('span', { className: 'bt-pv-inline-label' }, t('Input')),
-      h('div', { className: 'bt-pv-chips', role: 'group', 'aria-label': t('Input') },
-        [['text', t('Text'), TextIcon], ['image', t('Images'), ImageIcon]].map(([kind, label, Icon]) => h('button', {
-          key: kind, type: 'button', className: 'bt-pv-chip', 'aria-pressed': input.includes(kind), disabled: disabled || (input.length === 1 && input.includes(kind)),
-          onClick: () => toggleInput(kind),
-        }, h(Icon), label)))),
+      h(ModelInputChips, { input, disabled, onToggle: toggleInput })),
     reasoningLevels.length > 0 ? h(ReasoningEditor, { value: model.reasoningEfforts, levels: reasoningLevels, levelsOnly: detail.models?.levelsOnly === true, disabled, onChange: value => set('reasoningEfforts', value) }) : null,
     canDelete ? h('div', { className: 'bt-pv-form-foot' },
       h('button', { type: 'button', className: 'bt-pv-link bt-pv-danger', disabled, onClick: onDelete }, h(TrashIcon), t('Remove model'))) : null)
@@ -623,9 +633,9 @@ export const MODEL_EDITOR_CSS = `
 .bt-pv-chips{display:flex;flex-wrap:wrap;gap:6px}
 .bt-pv-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:999px;border:1px solid var(--bt-line);background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background .12s ease,border-color .12s ease,color .12s ease}
 .bt-pv-chip svg{width:13px;height:13px}
-.bt-pv-chip:hover:not(:disabled){background:var(--bt-hover)}
-.bt-pv-chip[aria-pressed=true]{background:color-mix(in srgb,var(--bt-accent) 12%,transparent);border-color:color-mix(in srgb,var(--bt-accent) 45%,transparent);color:var(--bt-ink)}
-.bt-pv-chip:disabled{cursor:default}
+.bt-pv-chip:hover:not(:disabled,[data-input-label]){background:var(--bt-hover)}
+.bt-pv-chip:is([aria-pressed=true],[data-input-label]){background:color-mix(in srgb,var(--bt-accent) 12%,transparent);border-color:color-mix(in srgb,var(--bt-accent) 45%,transparent);color:var(--bt-ink)}
+.bt-pv-chip:is(:disabled,[data-input-label]){cursor:default}
 .bt-pv-chip[aria-pressed=false]:disabled{opacity:.5}
 .bt-pv-chip:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-pv-reasoning{display:flex;flex-direction:column;gap:10px}

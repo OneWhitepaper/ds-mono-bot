@@ -165,7 +165,7 @@ test('Chief distinguishes an empty authorized catalog from a sync failure and ca
   assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
   roster = { ...roster, momoAccountConnection: connected('empty') }
   dock.rerender(props)
-  assert.match(dockText(dock), /No cloud models are available for this account/)
+  assert.match(dockText(dock), /No cloud models are currently available on the desktop/)
   assert.equal(dockButtons(dock, 'Sign in to MoMo').length, 0)
   dockButtons(dock, 'Refresh cloud models')[0].props.onClick()
   await settle()

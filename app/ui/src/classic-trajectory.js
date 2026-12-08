@@ -88,6 +88,14 @@ function inRange(position, range) {
   return !range || position.start <= range[1] && position.end >= range[0]
 }
 
+function focusRow(rows, target) {
+  const exact = Number.isSafeInteger(target?.seq) && rows.find(row => row.seqs.includes(target.seq))
+  if (exact) return exact
+  if (!Number.isSafeInteger(target?.turn)) return null
+  const turn = rows.filter(row => row.turn === target.turn)
+  return turn.findLast(row => row.role === 'error') ?? turn.at(-1) ?? null
+}
+
 function TrajectoryOverview({ id, layout, matches, selected, range, setRange, reveal }) {
   const { positions, timed, min, length } = layout
   const [zoom, setZoom] = useState(1)
@@ -275,18 +283,19 @@ function TrajectoryRow({ id, row, selected, open, toggle, renderModelInput }) {
     status ? h('span', { className: 'dsb-trajectory-status' }, t(status)) : null,
     elapsed === null ? null : h('span', null, durationLabel(elapsed)))),
   expandable && open ? h('div', { className: 'dsb-trajectory-detail' },
+    row.detailOmitted ? h('p', { className: 'dsb-trajectory-notice', role: 'status' }, t('Some event details were omitted because of size limits.')) : null,
     detail ? h(TrajectoryDetail, { detail }) : null,
     row.request && renderModelInput ? renderModelInput(row.request) : null) : null)
 }
 
-export function ClassicTrajectory({ rows, state, renderModelInput }) {
+export function ClassicTrajectory({ rows, state, renderModelInput, target }) {
   const id = useId()
   const [query, setQuery] = useState('')
   const [range, setRange] = useState(null)
   const [duration, setDuration] = useState(false)
   const [opened, setOpened] = useState(() => new Set())
   const [folds, setFolds] = useState(() => ({ turn: { open: true }, call: { open: true }, subcall: { open: false } }))
-  const [target, setTarget] = useState(null)
+  const [selection, setSelection] = useState(null)
   const viewport = useRef(null), following = useRef(true), anchor = useRef(null), previous = useRef({})
   const { groups, paths } = useMemo(() => groupRows(rows), [rows])
   const layout = useMemo(() => overviewLayout(rows, duration), [rows, duration])
@@ -300,7 +309,8 @@ export function ClassicTrajectory({ rows, state, renderModelInput }) {
     return terms.every(term => text.includes(term))
   }).map(({ row }) => row.id)) : null
   const firstId = rows[0]?.id, lastId = rows.at(-1)?.id
-  const selected = target?.id
+  const selected = selection?.id
+  const focusedId = useMemo(() => focusRow(rows, target)?.id ?? null, [rows, target?.seq, target?.turn])
   const { loading, failed, terminalError, historyReloaded, hasMore, paging, pageFailed, reconnecting, loadEarlier, retry } = state
   const failure = terminalError?.code === 'bot/stream-overflow' ? 'Live updates paused: message too large'
     : terminalError ? 'Session unavailable' : failed ? 'Couldn’t load this conversation' : null
@@ -322,10 +332,11 @@ export function ClassicTrajectory({ rows, state, renderModelInput }) {
   }
   useLayoutEffect(() => {
     const node = viewport.current, old = previous.current, saved = anchor.current
-    if (target && old.target !== target) {
+    if (!node) return
+    if (selection && old.selection !== selection) {
       anchor.current = null
-      if (target.id) {
-        const row = node.ownerDocument.getElementById(domId(id, 'row', target.id))
+      if (selection.id) {
+        const row = node.ownerDocument.getElementById(domId(id, 'row', selection.id))
         const head = row?.firstElementChild
         if (head) {
           const view = node.getBoundingClientRect(), item = head.getBoundingClientRect()
@@ -346,7 +357,7 @@ export function ClassicTrajectory({ rows, state, renderModelInput }) {
       node.scrollTop = node.scrollHeight
     }
     if (pageFailed || (!paging && !hasMore)) anchor.current = null
-    previous.current = { target, lastId }
+    previous.current = { selection, lastId }
   })
 
   const changeQuery = value => {
@@ -365,8 +376,16 @@ export function ClassicTrajectory({ rows, state, renderModelInput }) {
       for (const [kind, key] of paths.get(rowId) ?? []) next[kind] = { ...next[kind], [key]: true }
       return next
     })
-    setTarget({ id: rowId })
+    setSelection({ id: rowId })
   }
+  useLayoutEffect(() => {
+    if (!target) return
+    setQuery(''); setRange(null)
+    if (focusedId) {
+      reveal(focusedId, false)
+      setOpened(current => new Set([...current, focusedId]))
+    } else setSelection({ id: null })
+  }, [focusedId, target?.nonce])
   const renderRow = row => h(TrajectoryRow, {
     key: row.id, id: domId(id, 'row', row.id), row, selected: row.id === selected,
     open: opened.has(row.id), renderModelInput,
@@ -419,7 +438,7 @@ export function ClassicTrajectory({ rows, state, renderModelInput }) {
       reconnecting && !failure ? h('span', { role: 'status' }, t('Reconnecting…')) : null,
       h('button', { type: 'button', 'aria-disabled': !rows.length, onClick: () => {
         if (!rows.length) return
-        setQuery(''); setRange(null); setTarget({ id: null })
+        setQuery(''); setRange(null); setSelection({ id: null })
       } }, t('Latest'))),
     failure ? h('div', { className: 'dsb-trajectory-message', role: 'alert' }, h('span', null, t(failure)), ' ',
       h('button', { type: 'button', onClick: () => { viewport.current.focus({ preventScroll: true }); retry() } }, t('Retry'))) : null,

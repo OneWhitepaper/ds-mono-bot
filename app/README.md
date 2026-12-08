@@ -9,14 +9,14 @@ Source runs need Node.js 24.22.3 or newer 24.x, or Node.js 26.13.1 or later. Pac
 ```sh
 npm ci
 node node_modules/electron/install.js   # when npm did not download Electron (no node_modules/electron/dist)
-npm start                               # builds ui/dist (via prestart) and starts the app
+npm start                               # builds and synchronizes the plugin, builds ui/dist and starts the app
 ```
 
 When GitHub downloads are slow, set `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` before the Electron download. Unset `ELECTRON_RUN_AS_NODE` before `npm start` if your terminal has it (terminals inside some Electron-based editors do): with it, Electron runs as plain Node and the app does not start. On macOS, unpackaged source runs with an isolated `DS_BOT_SHELL_DATA` directory automatically enable Chromium's mock keychain (`--use-mock-keychain`) so they neither prompt against nor overwrite an installed `MoMo bot.app`'s login keychain entry; ChatGPT sign-in fails closed while the mock keychain is active so credentials are never saved under the mock key. Packaged builds and default shell directories keep the real login keychain unless `--use-mock-keychain` is passed explicitly (as in the automated check scripts).
 
 `npm run runtime` downloads the runtime payload (Python with the document libraries, a standalone Node, the Office skill assets) into `build/runtime`. On Linux, run it before `npm start`: the Host uses this plain Node to keep sharp's libvips out of Electron's process. On macOS and Windows the payload is optional for source runs; without it only the Office skills are unavailable. `beforePack` prepares the payload for every package.
 
-npm installs `ds-bot` from `../ds-bot` as a copy of its package files (`install-links` in `.npmrc`), so the app runs the plugin of this checkout. Run `npm ci` again after you change `ds-bot` or merge a branch that changes it: while the version stays the same, `npm install` keeps the old copy. The app's direct dependencies pin DSH packages to 0.2.3-alpha.4, and its `overrides` pins Cordis to 4.2.0-alpha.3; the committed lockfile keeps transitive prerelease versions reproducible.
+npm installs `ds-bot` from `../ds-bot` as a copy of its package files (`install-links` in `.npmrc`), preserving the app's DSH dependency resolution. `npm start` builds the plugin and verifies this copy against the checkout before building the frontend. When stale, it packs the current source offline with lifecycle scripts disabled, verifies the staged package, and replaces only the app's plugin copy, preserving its installed dependencies. A failed verification restores the previous copy and stops startup. This leaves other packages, the app manifest and both npm lockfiles unchanged. Run `npm ci` after changing package dependencies or CLI entries; those changes cannot use the source-only refresh. Packaging also verifies source parity. The app's direct dependencies pin DSH packages to 0.2.3-alpha.4, and its `overrides` pins Cordis to 4.2.0-alpha.3; the committed lockfile keeps transitive prerelease versions reproducible.
 
 | Variable | What it sets | Default |
 |---|---|---|

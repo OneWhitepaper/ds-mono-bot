@@ -10,6 +10,7 @@ import { createMoMoAccount, momoIssuer } from '../src/momo-account.mjs'
 import { createMoMoAccountStore } from '../src/momo-account-store.mjs'
 import { createMoMoAccountRelay } from '../src/momo-account-relay.mjs'
 import { createMoMoAccountBridge } from '../src/momo-account-bridge.mjs'
+import { createProxyBridge } from '../src/proxy-bridge.mjs'
 import { momoAccountKey, momoAccountPlaces, momoAccountShellData } from '../src/momo-account-profile.mjs'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -34,8 +35,15 @@ async function fixture(t, options = {}) {
   const server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined
-    requests.push({ path: req.url, body, authorization: req.headers.authorization })
+    const rawBody = Buffer.concat(chunks)
+    const contentType = req.headers['content-type']
+    const body = !rawBody.length ? undefined : contentType?.startsWith('multipart/form-data;')
+      ? await new Response(rawBody, { headers: { 'content-type': contentType } }).formData()
+      : contentType?.startsWith('application/json') ? JSON.parse(rawBody) : rawBody.toString('utf8')
+    const url = new URL(req.url, 'http://127.0.0.1')
+    const gatewayPath = url.pathname.startsWith('/v1/') ? url.pathname : req.url
+    requests.push({ path: gatewayPath, body, authorization: req.headers.authorization, contentType,
+      catalogId: req.headers['x-momo-catalog-id'], catalogMarker: url.searchParams.get('momo_catalog'), beta: url.searchParams.get('beta') })
     const send = (data, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify({ success: status === 200, data })) }
     const sendFailure = ({ status, body }) => {
       res.writeHead(status, { 'content-type': typeof body === 'string' ? 'text/html' : 'application/json' })
@@ -64,13 +72,21 @@ async function fixture(t, options = {}) {
         issuer: behavior.tokenIssuer ?? base, expires_in: 900, session_id: 'test-session', user: behavior.user ?? user })
     }
     if (req.url === '/api/desktop/revoke') { revoked++; return send({}) }
-    if (req.url === '/api/desktop/account') return send({ user, billing: { preference: 'wallet_only', quota_per_unit: 500000, currency: 'USD' } }, behavior.accountStatus ?? 200)
-    if (req.url === '/api/desktop/models') return send({ models: behavior.models ?? [
+    if (req.url === '/api/desktop/account') return send({ user: behavior.accountUser ?? user, billing: { preference: 'wallet_only', quota_per_unit: 500000, currency: 'USD' } }, behavior.accountStatus ?? 200)
+    if (req.url === '/api/desktop/models' || req.url === '/api/desktop/models?catalog=2') return send(behavior.catalog ?? { models: behavior.models ?? [
       { id: 'configured-chat', name: 'Configured chat', api: 'openai-completions' },
       { id: 'configured-response', name: 'Configured response', api: 'openai-responses', contextWindow: 128000, reasoningEfforts: { high: 'high' } },
       { id: 'configured-claude', api: 'anthropic-messages' },
-    ] })
+    ], ...(behavior.imageModels === undefined ? {} : { image_models: behavior.imageModels }) })
     if (req.url.startsWith('/api/desktop/usage')) return send({ items: [{ model: 'configured-chat', quota: 12, request_id: 'request-1' }], total: 1 })
+    if (gatewayPath === '/v1/images/generations' || gatewayPath === '/v1/images/edits') {
+      assert.equal(req.method, 'POST')
+      assert.equal(req.headers.authorization, `Bearer ${relayToken}`)
+      assert.equal(req.headers.cookie, undefined)
+      assert.equal(req.headers['x-api-key'], undefined)
+      if (behavior.imageResponse) return behavior.imageResponse(req, res, sendFailure)
+      return sendFailure({ status: 200, body: { data: [{ b64_json: imageData }], private: 'private-provider-debug' } })
+    }
     if (req.url.startsWith('/v1/')) {
       assert.equal(req.headers.authorization, `Bearer ${relayToken}`)
       assert.equal(req.headers.cookie, undefined)
@@ -92,7 +108,7 @@ async function fixture(t, options = {}) {
   const base = `http://127.0.0.1:${server.address().port}`
   const client = await createMoMoAccount({ store, allowLoopbackHTTP: true, now: () => clock, timeoutMs: behavior.timeoutMs ?? 2000,
     defaultIssuer: behavior.useDefaultIssuer ? base : behavior.defaultIssuer,
-    fetch: behavior.fetch, onChange: value => changes.push(value), onIdentityChange: identity => identities.push(identity), requestTimeoutMs: 2000 })
+    fetch: behavior.fetch, canUseIdentity: behavior.canUseIdentity, onChange: value => changes.push(value), onIdentityChange: identity => identities.push(identity), requestTimeoutMs: 2000 })
   const callback = async (changes = {}) => {
     const url = new URL(start.redirect_uri)
     url.search = new URLSearchParams({ code: 'synthetic-one-time-code', state: start.state, iss: base, ...changes }).toString()
@@ -163,6 +179,352 @@ test('browser PKCE sign-in yields safe account status, available model protocols
   assert.equal((await f.client.usage()).total, 1)
   assert.doesNotMatch(JSON.stringify(f.changes), /synthetic-(access|refresh|relay)|tokens|code_verifier/)
   assert.equal(f.read().tokens.refresh, refresh)
+})
+
+function bridgeRequest(bridge, method, body, id = method) {
+  return new Promise((resolve, reject) => {
+    const requestBody = ['image-generate', 'image-edit'].includes(method) ? { ...body, requestId: id } : body
+    if (!bridge.handle({ type: 'ds-bot:momo-account', id, method: `momo-account:${method}`, body: requestBody }, resolve)) {
+      reject(new Error(`Image feature bridge did not accept ${method}`))
+    }
+  })
+}
+
+const imageAlias = { id: 'configured-image', name: 'Configured image' }
+const imageRequest = { model: imageAlias.id, prompt: 'A yellow flower on paper' }
+const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test('native cloud image support keeps chat selection separate and confines paid requests to the verified image catalog', async t => {
+  const f = await fixture(t, { imageModels: [{ ...imageAlias, key: 'private-provider-debug' }, imageAlias] })
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result, { status: 'signed-out', models: [] })
+  await f.login()
+  assert.equal((await f.client.listModels()).some(model => model.id === imageAlias.id), false)
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result, { status: 'ready', models: [imageAlias] })
+  assert.ok(f.requests.filter(row => row.path.startsWith('/api/desktop/models')).every(row => row.authorization === `Bearer ${access}`))
+  const wrong = await bridgeRequest(bridge, 'image-generate', { ...imageRequest, model: 'configured-chat' })
+  assert.equal(wrong.error?.code, 'image-model-unavailable')
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 0)
+  const response = await bridgeRequest(bridge, 'image-generate', { ...imageRequest, n: 100, endpoint: 'https://other.example.test' })
+  assert.deepEqual(response.result, { data: imageData })
+  assert.doesNotMatch(JSON.stringify(response), /synthetic|private/)
+  const paid = f.requests.filter(row => row.path === '/v1/images/generations')
+  assert.equal(paid.length, 1)
+  assert.deepEqual(paid[0].body, { ...imageRequest, n: 1, response_format: 'b64_json' })
+  assert.equal(paid[0].catalogId, undefined)
+  assert.equal(paid[0].catalogMarker, null)
+  const relay = await createMoMoAccountRelay({ account: f.client })
+  t.after(() => relay.close())
+  const route = relay.route()
+  const responseFromChatRelay = await fetch(`${route.baseURL}/images/generations`, { method: 'POST', headers: { authorization: `Bearer ${route.secret}` }, body: '{}' })
+  assert.equal(responseFromChatRelay.status, 404)
+  await responseFromChatRelay.body?.cancel()
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 1)
+})
+
+test('before first publication the native catalog is empty and cannot resolve a chat or image route', async t => {
+  const empty = { catalog_version: 2, revision: 0, models: [], image_models: [] }
+  const f = await fixture(t, { catalog: empty })
+  await f.login()
+  const catalog = await f.client.listModelCatalog()
+  assert.equal(catalog.revision, 0)
+  assert.deepEqual(catalog.models, [])
+  assert.deepEqual(catalog.imageModels, [])
+  await assert.rejects(f.client.resolveChatCatalogModel('openai-completions', 'raw-model', f.client.currentGeneration()), { code: 'catalog-model-unavailable' })
+  await assert.rejects(f.client.generateImage(imageRequest), { code: 'image-model-unavailable' })
+  assert.equal(f.requests.some(row => row.path.startsWith('/v1/')), false)
+  for (const extra of [{ default_model_id: 'dangling' }, { models: [{ id: 'route', model: 'raw-model', api: 'openai-completions' }] }]) {
+    f.behavior.catalog = { ...empty, ...extra }
+    await assert.rejects(f.client.listModels(), { code: 'invalid-response' })
+  }
+})
+
+test('published cloud selections bind distinct same-model routes without trusting caller header data', async t => {
+  const catalog = { catalog_version: 2, revision: 4, default_model_id: 'selected-b', models: [
+    { id: 'selected-a', model: 'same-wire-model', name: 'Shared model', api: 'openai-responses', group: 'First' },
+    { id: 'selected-b', model: 'same-wire-model', name: 'Shared model', api: 'openai-responses', group: 'Second' },
+    { id: 'selected-claude', model: 'anthropic-wire', name: 'Claude', api: 'anthropic-messages' },
+  ], image_models: [] }
+  const f = await fixture(t, { catalog })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  const list = await bridgeRequest(bridge, 'models')
+  assert.equal(list.result?.catalogVersion, 2)
+  assert.equal(list.result.defaultModelId, 'selected-b')
+  assert.deepEqual(list.result.models.map(row => [row.id, row.group]), [['selected-a', 'First'], ['selected-b', 'Second'], ['selected-claude', undefined]])
+  assert.ok(f.requests.some(row => row.path === '/api/desktop/models?catalog=2'))
+  const local = (await bridgeRequest(bridge, 'route')).result
+  const post = (path, model) => fetch(`${local.baseURL}/${path}`, { method: 'POST', body: JSON.stringify({ model, stream: true }),
+    headers: { authorization: `Bearer ${local.secret}`, 'content-type': 'application/json', 'x-momo-catalog-id': 'selected-a' } })
+  assert.equal((await post('responses', 'momo-catalog-selected-b')).status, 200)
+  assert.equal((await post('chat/completions', 'momo-catalog-selected-b')).status, 403)
+  assert.equal((await post('responses?momo_catalog=2', 'momo-catalog-selected-b')).status, 404)
+  assert.equal((await post('messages?beta=true', 'momo-catalog-selected-claude')).status, 200)
+  f.behavior.catalog = { ...catalog, revision: 5, models: [], default_model_id: null }
+  assert.deepEqual((await bridgeRequest(bridge, 'models')).result.models, [])
+  assert.equal((await post('responses', 'momo-catalog-selected-b')).status, 403)
+  assert.deepEqual(f.requests.filter(row => row.path.startsWith('/v1/')).map(row => [row.path, row.catalogId, row.catalogMarker, row.beta, row.body.model, row.body.stream]), [
+    ['/v1/responses', 'selected-b', '2', null, 'same-wire-model', true],
+    ['/v1/messages', 'selected-claude', '2', 'true', 'anthropic-wire', true],
+  ])
+})
+
+test('published image selections use their managed route in generation and multipart edits', async t => {
+  const f = await fixture(t, { catalog: { catalog_version: 2, revision: 7, models: [], default_image_model_id: 'image-route', image_models: [
+    { id: 'image-route', model: 'wire-image', name: 'Published image', group: 'Studio', api: 'image-generation', supports_edits: true },
+  ] } })
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  await f.login()
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result, { status: 'ready', catalogVersion: 2, defaultModelId: 'image-route',
+    models: [{ id: 'image-route', model: 'wire-image', group: 'Studio', name: 'Published image', supportsEdits: true }] })
+  assert.deepEqual((await bridgeRequest(bridge, 'models')).result.imageModels,
+    [{ id: 'image-route', model: 'wire-image', group: 'Studio', name: 'Published image', supportsEdits: true }])
+  const generate = { ...imageRequest, model: 'image-route', catalogId: true }
+  assert.deepEqual((await bridgeRequest(bridge, 'image-generate', generate)).result, { data: imageData })
+  assert.deepEqual((await bridgeRequest(bridge, 'image-edit', { ...generate, images: [{ data: imageData, mediaType: 'image/png' }] })).result, { data: imageData })
+  const paid = f.requests.filter(row => row.path.startsWith('/v1/images/'))
+  assert.deepEqual(paid.map(row => [row.path, row.catalogId, row.catalogMarker, row.body instanceof FormData ? row.body.get('model') : row.body.model]), [
+    ['/v1/images/generations', 'image-route', '2', 'wire-image'], ['/v1/images/edits', 'image-route', '2', 'wire-image'],
+  ])
+})
+
+test('only explicitly marked older cloud references can continue through a curated catalog', async t => {
+  const catalog = { catalog_version: 2, revision: 3, models: [
+    { id: 'legacy-chat-route', model: 'older-model', name: 'Older Model', api: 'openai-responses', legacy: true },
+    { id: 'premium-route', model: 'older-model', name: 'Premium Model', api: 'openai-responses' },
+  ], image_models: [
+    { id: 'legacy-image-route', model: 'older-image', name: 'Older Image', api: 'image-generation', legacy: true },
+    { id: 'older-image', model: 'different-wire', name: 'Premium Image', api: 'image-generation' },
+  ] }
+  const f = await fixture(t, { catalog })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  await bridgeRequest(bridge, 'models')
+  const local = (await bridgeRequest(bridge, 'route')).result
+  const callChat = () => fetch(`${local.baseURL}/responses`, { method: 'POST', body: JSON.stringify({ model: 'older-model' }),
+    headers: { authorization: `Bearer ${local.secret}`, 'content-type': 'application/json' } })
+  const callImage = () => bridgeRequest(bridge, 'image-generate', { ...imageRequest, model: 'older-image' })
+  assert.equal((await callChat()).status, 200)
+  assert.deepEqual((await callImage()).result, { data: imageData })
+  assert.deepEqual((await bridgeRequest(bridge, 'image-generate', { ...imageRequest, model: 'older-image', catalogId: true })).result, { data: imageData })
+  f.behavior.catalog = { ...catalog, revision: 4, models: catalog.models.slice(1), image_models: catalog.image_models.slice(1) }
+  await bridgeRequest(bridge, 'models')
+  assert.equal((await callChat()).status, 403)
+  assert.equal((await callImage()).error?.code, 'image-model-unavailable')
+  assert.deepEqual(f.requests.filter(row => row.path.startsWith('/v1/')).map(row => row.catalogId),
+    ['legacy-chat-route', 'legacy-image-route', 'older-image'])
+})
+
+test('cloud edits require the catalog capability and send only bounded multipart image bytes over the relay grant', async t => {
+  const generateOnly = { id: 'gpt-image-edit-lookalike', name: 'No edits', supports_edits: 'true' }
+  const proxy = await createProxyBridge({ allowLoopbackTargets: true, getPrefs: () => ({ mode: 'direct' }) })
+  t.after(() => proxy.close())
+  const f = await fixture(t, { fetch: proxy.createFetch(), imageModels: [{ ...imageAlias, supports_edits: true, rawCapability: 'private-debug' }, generateOnly] })
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  await f.login()
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result, { status: 'ready',
+    models: [{ ...imageAlias, supportsEdits: true }, { id: generateOnly.id, name: generateOnly.name }] })
+  const reference = { data: imageData, mediaType: 'image/png' }
+  const request = { ...imageRequest, images: [reference, reference], endpoint: 'https://other.example.test', n: 100 }
+  const paid = () => f.requests.filter(row => row.path.startsWith('/v1/images/'))
+  assert.equal((await bridgeRequest(bridge, 'image-edit', { ...request, model: generateOnly.id })).error?.code, 'image-edit-unavailable')
+  const oversized = size => ({ data: Buffer.concat([Buffer.from(imageData, 'base64'), Buffer.alloc(size * 1024 * 1024)]).toString('base64'), mediaType: 'image/png' })
+  const overHalf = oversized(9)
+  assert.equal((await bridgeRequest(bridge, 'image-generate', request)).error?.code, 'invalid-request')
+  for (const images of [undefined, [], null, {}, Array(5).fill(reference), [oversized(11)], [overHalf, overHalf], [{ ...reference, mediaType: 'image/webp' }], [{ ...reference, data: 'https://example.test/file.png' }]]) {
+    assert.equal((await bridgeRequest(bridge, 'image-edit', { ...request, images })).error?.code, 'invalid-request')
+  }
+  assert.equal(paid().length, 0)
+  assert.deepEqual((await bridgeRequest(bridge, 'image-edit', request)).result, { data: imageData })
+  assert.equal(paid().length, 1)
+  assert.equal(paid()[0].path, '/v1/images/edits')
+  assert.match(paid()[0].contentType, /^multipart\/form-data;\s*boundary=/i)
+  assert.deepEqual([...new Set(paid()[0].body.keys())].sort(), ['image[]', 'model', 'n', 'prompt', 'response_format'])
+  assert.equal(paid()[0].body.get('model'), imageRequest.model)
+  assert.equal(paid()[0].body.get('prompt'), imageRequest.prompt)
+  assert.equal(paid()[0].body.get('n'), '1')
+  assert.equal(paid()[0].body.get('response_format'), 'b64_json')
+  const files = paid()[0].body.getAll('image[]')
+  assert.equal(files.length, 2)
+  for (const file of files) {
+    assert.equal(file.type, 'image/png')
+    assert.equal(Buffer.from(await file.arrayBuffer()).toString('base64'), imageData)
+  }
+  f.behavior.imageResponse = (_req, _res, reply) => reply({ status: 400, body: { error: 'synthetic-provider-debug' } })
+  const denied = await bridgeRequest(bridge, 'image-edit', { ...request, images: [reference] })
+  assert.equal(denied.error?.code, 'image-generation-failed')
+  assert.doesNotMatch(JSON.stringify(denied), /synthetic-provider-debug/)
+  assert.equal(paid().length, 2)
+  assert.equal(paid()[1].path, '/v1/images/edits')
+  assert.equal(paid()[1].body.get('image').type, 'image/png')
+})
+
+test('a cancelled paid edit uses only the edit endpoint and cannot be replayed as a generation', { timeout: 3000 }, async t => {
+  const f = await fixture(t, { imageModels: [{ ...imageAlias, supports_edits: true }],
+    imageResponse: async (_req, res) => new Promise(resolve => res.once('close', resolve)) })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  const pending = bridgeRequest(bridge, 'image-edit', { ...imageRequest, images: [{ data: imageData, mediaType: 'image/png' }] }, 'cancel_edit')
+  const editCalls = () => f.requests.filter(row => row.path.startsWith('/v1/images/')).map(row => row.path)
+  for (let i = 0; i < 100 && editCalls().length === 0; i++) await tick()
+  assert.deepEqual(editCalls(), ['/v1/images/edits'])
+  assert.deepEqual((await bridgeRequest(bridge, 'image-cancel', { requestId: 'cancel_edit' })).result, { cancelled: true })
+  assert.equal((await pending).error?.code, 'cancelled')
+  assert.deepEqual(editCalls(), ['/v1/images/edits'])
+})
+
+test('cloud image generation refreshes the desktop wallet after the relay settles', { timeout: 3000 }, async t => {
+  const f = await fixture(t, { imageModels: [imageAlias] })
+  await f.login()
+  f.behavior.accountUser = { ...user, quota: user.quota - 12, used_quota: user.used_quota + 12 }
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  assert.deepEqual((await bridgeRequest(bridge, 'image-generate', imageRequest)).result, { data: imageData })
+  for (let i = 0; i < 100 && f.client.status().account.usedQuota === user.used_quota; i++) await tick()
+  assert.equal(f.client.status().account.quota, user.quota - 12)
+  assert.equal(f.client.status().account.usedQuota, user.used_quota + 12)
+})
+
+test('an in-flight cloud image call can be cancelled without replay', async t => {
+  const f = await fixture(t, { imageModels: [imageAlias], imageResponse: async (_req, res) => new Promise(resolve => res.once('close', resolve)) })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  const pending = bridgeRequest(bridge, 'image-generate', imageRequest, 'cancel_me')
+  for (let i = 0; i < 100 && !f.requests.some(row => row.path === '/v1/images/generations'); i++) await tick()
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 1)
+  assert.equal((await bridgeRequest(bridge, 'image-cancel', { requestId: 'cancel_me' })).result.cancelled, true)
+  assert.equal((await pending).error.code, 'cancelled')
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 1)
+})
+
+test('cloud image cancellation works before account initialization and refuses duplicate requests', { timeout: 3000 }, async t => {
+  const f = await fixture(t, { imageModels: [imageAlias] })
+  await f.login()
+  const account = Promise.withResolvers()
+  const bridge = createMoMoAccountBridge({ getAccount: () => account.promise })
+  t.after(() => bridge.close())
+  const id = 'waiting_for_account'
+  const pending = bridgeRequest(bridge, 'image-generate', imageRequest, id)
+  assert.equal(bridge.handle({ type: 'ds-bot:momo-account', id, method: 'momo-account:image-generate', body: { ...imageRequest, requestId: id } }, () => {}), false)
+  const stopped = await bridgeRequest(bridge, 'image-cancel', { requestId: id })
+  assert.deepEqual(stopped.result, { cancelled: true })
+  account.resolve(f.client)
+  assert.equal((await pending).error.code, 'cancelled')
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 0)
+})
+
+test('cloud image cancellation stays actionable while reading its inline response', { timeout: 3000 }, async t => {
+  const headers = Promise.withResolvers()
+  const f = await fixture(t, {
+    imageModels: [imageAlias],
+    async fetch(url, options) {
+      const response = await fetch(url, options)
+      if (new URL(url).pathname === '/v1/images/generations') headers.resolve()
+      return response
+    },
+    async imageResponse(_req, res) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.write('{"data":[')
+      await new Promise(resolve => res.once('close', resolve))
+    },
+  })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  const pending = bridgeRequest(bridge, 'image-generate', imageRequest, 'receiving_image')
+  await headers.promise
+  await tick()
+  assert.deepEqual((await bridgeRequest(bridge, 'image-cancel', { requestId: 'receiving_image' })).result, { cancelled: true })
+  assert.equal((await pending).error.code, 'cancelled')
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 1)
+})
+
+test('signing out interrupts a pending cloud image and revokes the generation grant', { timeout: 3000 }, async t => {
+  const started = Promise.withResolvers()
+  const f = await fixture(t, {
+    imageModels: [imageAlias],
+    async imageResponse(_req, res) {
+      started.resolve()
+      await new Promise(resolve => res.once('close', resolve))
+    },
+  })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  const pending = bridgeRequest(bridge, 'image-generate', imageRequest, 'signed_out')
+  await started.promise
+  assert.equal((await bridgeRequest(bridge, 'sign-out')).result.state, 'signed-out')
+  assert.equal((await pending).error.code, 'authorization-expired')
+  assert.equal(f.revoked(), 1)
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 1)
+})
+
+test('the desktop reports a gateway without an image catalog separately from one with no image models', async t => {
+  const f = await fixture(t)
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result, { status: 'unsupported', models: [] })
+  assert.equal((await bridgeRequest(bridge, 'image-generate', imageRequest)).error.code, 'image-model-unavailable')
+  f.behavior.imageModels = []
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result, { status: 'ready', models: [] })
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 0)
+})
+
+test('cloud image generation reports wallet denials without replay, expiring sign-in, or exposing provider errors', async t => {
+  const f = await fixture(t, { imageModels: [imageAlias] })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  for (const status of [402, 403]) {
+    f.behavior.imageResponse = (_req, _res, send) => send({ status, body: { error: { code: 'insufficient_user_quota', message: 'private-provider-debug' } } })
+    const response = await bridgeRequest(bridge, 'image-generate', imageRequest)
+    assert.equal(response.error?.code, 'insufficient-balance')
+    assert.doesNotMatch(JSON.stringify(response), /private-provider-debug/)
+  }
+  assert.equal(f.client.status().state, 'connected')
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 2)
+})
+
+test('a revoked image model cannot be billed even after appearing in the catalog', async t => {
+  const f = await fixture(t, { imageModels: [imageAlias] })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  assert.deepEqual((await bridgeRequest(bridge, 'image-models')).result?.models, [imageAlias])
+  f.behavior.imageModels = []
+  const response = await bridgeRequest(bridge, 'image-generate', imageRequest)
+  assert.equal(response.error?.code, 'image-model-unavailable')
+  assert.equal(f.requests.filter(row => row.path === '/v1/images/generations').length, 0)
+})
+
+test('the desktop keeps image input declarations specific to each authorized chat route', async t => {
+  const models = [
+    { id: 'gpt-6.2-sol', api: 'openai-completions', inputModalities: ['image', 'audio', 'text', 'image'] },
+    { id: 'gpt-6.2-sol', api: 'openai-responses', inputModalities: ['text'], input_modalities: ['text', 'image'] },
+    { id: 'future-vision-alias', api: 'anthropic-messages', input_modalities: ['text', 'image'] },
+    { id: 'gpt-image-input-unknown', api: 'openai-completions' },
+    { id: 'audio-only', api: 'openai-responses', inputModalities: ['audio'] },
+  ]
+  const f = await fixture(t, { models })
+  await f.login()
+  const bridge = createMoMoAccountBridge({ getAccount: async () => f.client })
+  t.after(() => bridge.close())
+  const { result } = await bridgeRequest(bridge, 'models')
+  assert.deepEqual(result.map(({ id, api, inputModalities }) => [id, api, inputModalities]), [
+    ['gpt-6.2-sol', 'openai-completions', ['text', 'image']],
+    ['gpt-6.2-sol', 'openai-responses', ['text']],
+    ['future-vision-alias', 'anthropic-messages', ['text', 'image']],
+    ['gpt-image-input-unknown', 'openai-completions', undefined],
+    ['audio-only', 'openai-responses', undefined],
+  ])
 })
 
 test('the desktop catalog passes only the announced Anthropic adaptive thinking flag', async t => {
@@ -391,7 +753,9 @@ test('Anthropic local API-key authentication is scoped to messages and replaced 
   assert.equal((await call('messages?beta=true&beta=true')).status, 404)
   const sdk = new Anthropic({ apiKey: route.secret, authToken: null, baseURL: new URL(route.baseURL).origin, maxRetries: 0 })
   await sdk.beta.messages.create({ model: 'configured-claude', max_tokens: 30, messages: [{ role: 'user', content: 'Synthetic test' }] })
-  assert.equal(f.requests.filter(row => row.path === '/v1/messages?beta=true').length, 2)
+  const forwarded = f.requests.filter(row => row.path === '/v1/messages')
+  assert.equal(forwarded.length, 2)
+  assert.ok(forwarded.every(row => row.beta === 'true' && row.catalogMarker === null && row.catalogId === undefined))
 })
 
 test('wallet or model denial preserves authentication, while proven remote session revocation expires it', async t => {

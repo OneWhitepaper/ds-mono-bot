@@ -2373,6 +2373,14 @@ test('ClassicSidebar read-only banner, ClassicHeader panel/browser toggles, Agen
   browserBtn.props.onClick()
   assert.equal(toggledPanel.length, 1)
   assert.deepEqual(toggledBrowser, ['classic'])
+  for (const [browser, actions] of [[false, hdrActions], [true, { toggleRightPanel: hdrActions.toggleRightPanel }]]) {
+    const header = renderTree(mod.ClassicHeader, {
+      sessionId: 'cs-1', agent, useRoster: sel => sel({ browser }),
+      useSessions: sel => sel(sessions), actions,
+    })
+    assert.equal(findAll(header, n => n.props?.['aria-label'] === 'Toggle Bot browser').length, 0)
+    assert.equal(findAll(header, n => n.props?.['aria-label'] === 'Toggle right panel').length, 1)
+  }
 
   // 3. AgentEmptyHero renders working folder picker (FolderMenu) when folder actions are provided.
   const hero = renderTree(mod.AgentEmptyHero, {

@@ -99,7 +99,7 @@ const models = [
 // the failed one; `account` is the shell account snapshot's view, which a test may change
 // between renders; `asked` marks the failed turn, or the turns listed, as ones another
 // Bot asked for.
-function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, later = false, signIn = true, account, sessionId = 'chief-part', bot: botPatch = {}, catalog = models, defaultModel = null, asked = false } = {}) {
+function cell({ code, status, message = '', turn = 3, blocked, model = models[0].ref, later = false, signIn = true, account, sessionId = 'chief-part', bot: botPatch = {}, catalog = models, defaultModel = null, asked = false } = {}) {
   slots.clear()
   effects.length = 0
   const calls = []
@@ -121,7 +121,7 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
   }
   const clock = later ? { [sessionId]: { [turn]: { first: 1 }, [turn + 1]: { first: 2 } } } : { [sessionId]: { [turn]: { first: 1 } } }
   const props = {
-    node: { data: { kind: 'turn-error', seq: 9, time: 5, turn, step: 0, message, ...(code ? { code } : {}) } },
+    node: { data: { kind: 'turn-error', seq: 9, time: 5, turn, step: 0, message, ...(code ? { code } : {}), ...(status === undefined ? {} : { status }) } },
     sessionId, actions,
     useRoster: pick => pick(roster), useTurnClock: pick => pick(clock),
   }
@@ -534,6 +534,39 @@ test('a failed model-switch compaction offers retry, another model and settings'
   assert.deepEqual(side.calls, [['openModels']])
 })
 
+test('HTTP 404 points to endpoint and model settings while preserving provider details', () => {
+  for (const failure of [{ code: 'HTTP_404' }, { code: 'INVALID_REQUEST', status: 404 }]) {
+    const side = cell({ ...failure, message: 'upstream: no route for /v1/messages' })
+    const tree = side.render()
+    const text = textOf(walk(tree, node => node.props?.className === 'bt-fail-text')[0])
+    assert.match(text, /endpoint or model.*404/)
+    assert.match(text, /base URL and model ID.*model settings/)
+    assert.doesNotMatch(text, /API key|image|vision/i)
+    const buttons = side.buttons(tree)
+    assert.deepEqual(labels(buttons), ['Open model settings', 'Retry'])
+    assert.equal(buttons[0].primary, true)
+    buttons[0].node.props.onClick()
+    assert.deepEqual(side.calls, [['openModels']])
+    assert.ok(side.tech(tree).includes('upstream: no route for /v1/messages'))
+  }
+})
+
+test('a native Agent HTTP 404 offers model settings without requiring a Bot identity', () => {
+  for (const failure of [{ code: 'HTTP_404' }, { code: 'INVALID_REQUEST', status: 404 }]) {
+    const side = cell({ ...failure, sessionId: 'agent-session', message: 'upstream: missing endpoint' })
+    const tree = side.render()
+    const buttons = side.buttons(tree)
+    assert.deepEqual(labels(buttons), ['Open model settings'])
+    buttons[0].node.props.onClick()
+    assert.deepEqual(side.calls, [['openModels']])
+    assert.ok(side.tech(tree).includes('upstream: missing endpoint'))
+    if (failure.status !== undefined) assert.ok(side.tech(tree).includes('404'))
+
+    const older = cell({ ...failure, sessionId: 'agent-session', later: true })
+    assert.deepEqual(labels(older.buttons(older.render())), [])
+  }
+})
+
 test('the copy and fix tables go by code alone', () => {
   assert.equal(failureText('QUOTA', { provider: 'X', status: 429 }), 'X is out of balance or quota (429).')
   assert.equal(failureText('INVALID_CREDENTIAL', {}), 'This API key is not in the right format.')
@@ -606,7 +639,7 @@ test('in a Chinese interface every repair card state reads in Chinese, outside T
     return shown(node.props?.children)
   }
   try {
-    const codes = ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', 'SERVER', 'NO_ADAPTER', 'INTERRUPTED', 'INPUT_CONTENT_BLOCKED', 'CONTEXT_WINDOW_EXCEEDED', 'REQUEST_TOO_LARGE', 'TOOL_HISTORY_INVALID', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT', 'MODEL_SWITCH_COMPACTION_FAILED', 'CONTENT_POLICY', 'CONTENT_REFUSED', 'INVALID_REQUEST', 'OTHER']
+    const codes = ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', 'SERVER', 'NO_ADAPTER', 'INTERRUPTED', 'INPUT_CONTENT_BLOCKED', 'CONTEXT_WINDOW_EXCEEDED', 'REQUEST_TOO_LARGE', 'TOOL_HISTORY_INVALID', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT', 'MODEL_SWITCH_COMPACTION_FAILED', 'CONTENT_POLICY', 'CONTENT_REFUSED', 'HTTP_404', 'INVALID_REQUEST', 'OTHER']
     const account = { status: 'credential-stored', links: { topUpUrl: 'https://platform.example/top_up' }, attempt: null }
     for (const code of codes) {
       for (const blocked of [undefined, { code, status: 401, requestId: 'req-1', provider: 'deepseek-official', at: 1 }]) {
@@ -712,9 +745,11 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
     { code: 'AUTH' },
     { code: 'HTTP_401', status: 401 },
     { code: 'HTTP_403', status: 403 },
+    { code: 'HTTP_404' },
     { code: 'INVALID_REQUEST', status: 401 },
     { code: 'INVALID_REQUEST', status: 402 },
     { code: 'INVALID_REQUEST', status: 403 },
+    { code: 'INVALID_REQUEST', status: 404 },
     { code: 'ACCOUNT_SIGN_IN_REQUIRED' },
     { code: 'ACCOUNT_SIGNED_OUT' },
     { code: 'ACCOUNT_TOKEN_INVALID' },

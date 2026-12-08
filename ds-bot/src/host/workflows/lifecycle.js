@@ -9,6 +9,7 @@ import { applyEdit } from './core/edit.js'
 import { insertFix } from './core/learning.js'
 import { isRecord, parseWorkflow, workflowData } from './data.js'
 import { workflowError } from './store.js'
+import { isScriptWorkflow } from '../../shared/workflows/script-definition.js'
 
 const DRAFT_TTL = 20 * 60_000
 const UNDO_TTL = 24 * 60 * 60_000
@@ -46,6 +47,7 @@ export function createWorkflowLifecycle(rt, { store, now = Date.now, getContext,
   }
 
   function noteRun(record) {
+    if (isScriptWorkflow(record.workflow)) return
     const waiting = record.state?.waiting
     const failed = waiting?.type === 'failed' || record.status === 'needs_verification'
     const missing = waiting?.type === 'missing_case'
@@ -78,6 +80,7 @@ export function createWorkflowLifecycle(rt, { store, now = Date.now, getContext,
   }
 
   function learningView(record) {
+    if (isScriptWorkflow(record.workflow)) return {}
     const item = store.read('items', record.workflowId)
     if (!item || item.status !== 'active' || item.revision !== record.revision || digest(item.workflow) !== record.sha256) return {}
     const stops = record.learningStops ?? []
@@ -189,6 +192,7 @@ export function createWorkflowLifecycle(rt, { store, now = Date.now, getContext,
     }
     const kind = action === 'fix-preview' || action === 'keep-fix' ? 'fix' : 'path'
     const item = readItem(body, context)
+    if (isScriptWorkflow(item.workflow)) throw workflowError('refused', 'Preview a new script revision to apply a correction.')
     if (action.endsWith('preview')) {
       const { evidence } = readEvidence(body, context, item, kind)
       const { captured, context: fresh } = await recorded(body, context, item, kind, evidence, signal, body.turn ?? 'latest')

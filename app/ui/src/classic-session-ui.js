@@ -1,110 +1,12 @@
-import { createElement as h, useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
-import { canViewSubagent, subagentPath } from './classic-session-data.js'
-import { ClassicTrajectory } from './classic-trajectory.js'
-import { buildTrajectoryRows, safeTrajectoryBlock } from './classic-trajectory-model.js'
+import { FolderIcon } from '../../../ds-bot/src/client/icons.js'
+import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
+import { safeTrajectoryBlock } from './classic-trajectory-model.js'
 import { safeValue as redactTraceValue } from './session-trace-model.js'
 
-export function useClassicTab() {
-  const id = useId()
-  const [tab, setTab] = useState('conversation')
-  return {
-    id, tab, setTab,
-    panelProps: panel => ({
-      id: `${id}-panel-${panel}`,
-      role: 'tabpanel',
-      'aria-labelledby': `${id}-tab-${panel}`,
-    }),
-  }
-}
-
-function useSettledCursor(data) {
-  const cursor = useSyncExternalStore(data.cursor.subscribe, data.cursor.getSnapshot)
-  const [settled, setSettled] = useState(cursor)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(cursor), 300)
-    return () => clearTimeout(timer)
-  }, [cursor])
-  return settled
-}
-
-export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect }) {
-  const cursor = useSettledCursor(data)
-  const [catalog, setCatalog] = useState(null)
-  const [refresh, setRefresh] = useState(0)
-  useEffect(() => {
-    const request = new AbortController()
-    void call('session-subagents', { sessionId }, request.signal).then(value => {
-      if (!request.signal.aborted && value?.sessionId === sessionId) setCatalog({ rows: value.descendants ?? [] })
-    }, () => {
-      if (!request.signal.aborted) setCatalog({ error: true })
-    })
-    return () => request.abort()
-  }, [sessionId, cursor, refresh])
-
-  const rows = catalog?.rows ?? []
-  const selected = viewedId && rows.some(row => row.id === viewedId) ? viewedId : viewedId ? '#current' : ''
-  const options = [['conversation', t('Conversation')], ['trace', t('Trajectory')]]
-  const navigate = event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-    event.preventDefault()
-    const target = event.key === 'Home' ? 'conversation' : event.key === 'End' ? 'trace'
-      : tabs.tab === 'trace' ? 'conversation' : 'trace'
-    tabs.setTab(target)
-    event.currentTarget.ownerDocument.getElementById(`${tabs.id}-tab-${target}`)?.focus()
-  }
-  return h('div', { className: 'dsb-classic-session-bar' },
-    h('div', { role: 'tablist', 'aria-label': t('Session views') },
-      options.map(([id, label]) => h('button', {
-        key: id,
-        type: 'button',
-        role: 'tab',
-        id: `${tabs.id}-tab-${id}`,
-        'aria-selected': tabs.tab === id,
-        'aria-controls': `${tabs.id}-panel-${id}`,
-        tabIndex: tabs.tab === id ? 0 : -1,
-        onClick: () => tabs.setTab(id),
-        onKeyDown: navigate,
-      }, label))),
-    h('label', null, t('Subagents'), h(NativeSelect, {
-      value: selected,
-      onFocus: () => setRefresh(value => value + 1),
-      onChange: event => {
-        const id = event.target.value
-        const path = id ? subagentPath(rows, id) : []
-        if (id && path.length === 0) return
-        onSelect(path)
-      },
-    }, h('option', { value: '' }, t('Parent session')),
-    selected === '#current' ? h('option', { value: '#current', disabled: true }, t('Subagent session')) : null,
-    rows.map(row => {
-      const status = row.status === 'running' ? t('Running') : row.status === 'inactive' ? t('Inactive') : t('Unavailable')
-      const detail = row.external ? t('External') : status
-      return h('option', { key: row.id, value: row.id, disabled: !canViewSubagent(row) },
-        `${'  '.repeat(Math.max(0, row.depth - 1))}${row.title || row.agentName || row.id} · ${detail}`)
-    }),
-    !rows.length ? h('option', { disabled: true }, !catalog ? t('Loading…') : catalog.error ? t('Unavailable') : t('No subagents')) : null)))
-}
-
-export function ClassicPromptTrace({ sessionId, parent, mode, data, active, panelProps }) {
-  return h('section', { ...panelProps, hidden: !active, tabIndex: 0, className: 'dsb-classic-trace' },
-    active ? h(Trajectory, { sessionId, parent, mode, data }) : null)
-}
-
-const LOADING_TRAJECTORY = { loading: true }
-
-function Trajectory({ sessionId, parent, mode, data }) {
-  const snapshot = useSyncExternalStore(data.trajectory.subscribe, data.trajectory.getSnapshot)
-  const state = snapshot && snapshot.sessionId === sessionId && snapshot.parent === parent && snapshot.mode === mode ? snapshot : LOADING_TRAJECTORY
-  const rows = useMemo(() => buildTrajectoryRows(state.events ?? []), [state.events])
-  const renderModelInput = useCallback(({ turn, step }) => Number.isSafeInteger(turn) && turn > 0 && Number.isSafeInteger(step) && step > 0
-    ? h(RecordedModelInput, { key: `${turn}:${step}`, sessionId, turn, step }) : null, [sessionId])
-  return h(ClassicTrajectory, { rows, state, renderModelInput: parent ? undefined : renderModelInput })
-}
-
-function RecordedModelInput({ sessionId, turn, step }) {
+export function ClassicRecordedModelInput({ sessionId, turn, step }) {
   const [open, setOpen] = useState(false)
   return h('details', {
     className: 'dsb-classic-trace-model-input',
@@ -171,22 +73,40 @@ function RecordedPrompt({ prompt }) {
 
 const renderPromptBlocks = blocks => blocks?.map((block, i) => h('pre', { key: i }, block?.type === 'text' ? block.text : JSON.stringify(block, null, 2)))
 
-export function ClassicStatsFooter({ data }) {
+export function ClassicStatsFooter({ data, workDir }) {
+  const statsId = useId()
+  const menu = useAnchoredMenu(264)
   const stats = useSyncExternalStore(data.stats.subscribe, data.stats.getSnapshot)
   const { tokenUsage, contextPressure, sessionStats } = stats?.values ?? {}
   const number = (n, digits = 0) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: digits }) : '—'
   const duration = ms => Number.isFinite(ms) ? `${number(ms / 1000, 2)} s` : '—'
   const average = sessionStats?.ttftSteps > 0 ? sessionStats.ttftMs / sessionStats.ttftSteps : null
+  const context = Number.isFinite(contextPressure?.percent) ? `${number(contextPressure.percent)}%` : '—'
+  const modelTime = duration(sessionStats?.llmMs)
   const metrics = [
     ['Uncached input', number(tokenUsage?.uncachedInputTokens)],
     ['Output tokens', number(tokenUsage?.outputTokens)],
     ['Cache read', number(tokenUsage?.cacheReadTokens)],
     ['Cache write', number(tokenUsage?.cacheWriteTokens)],
-    ['Context window', Number.isFinite(contextPressure?.percent) ? `${number(contextPressure.percent)}%` : '—'],
-    ['Model time', duration(sessionStats?.llmMs)],
+    ['Context window', context],
+    ['Model time', modelTime],
     ['Tool time', duration(sessionStats?.toolMs)],
     ['Avg. first token', duration(average)],
   ]
+  const folder = typeof workDir === 'string' && workDir ? workDir.split(/[\\/]/).filter(Boolean).at(-1) || workDir : ''
   return h('footer', { className: 'dsb-classic-stats', 'aria-label': t('Session statistics') },
-    h('dl', null, metrics.map(([label, value]) => h('div', { key: label }, h('dt', null, t(label)), h('dd', null, value)))))
+    folder ? h('span', { className: 'dsb-classic-stats-workspace', title: workDir }, h(FolderIcon), h('span', null, folder)) : null,
+    h('button', {
+      ref: menu.button, type: 'button', className: 'dsb-classic-stats-trigger',
+      'aria-label': t('Session statistics'), title: t('Session statistics'),
+      'aria-expanded': menu.isOpen, 'aria-controls': menu.shownPlace ? statsId : undefined,
+      onClick: menu.isOpen ? menu.close : menu.open,
+    }, h('span', null, t('Context window'), ' ', h('strong', null, context)),
+    h('span', null, t('Model time'), ' ', h('strong', null, modelTime))),
+    h(PopoverMenu, {
+      id: statsId, className: 'dsb-classic-stats-popover', place: menu.shownPlace, leaving: menu.leaving,
+      menuRef: menu.menu, role: 'region', label: t('Session statistics'),
+    }, h('dl', { className: 'dsb-classic-stats-metrics' },
+      metrics.map(([label, value]) => h('div', { key: label }, h('dt', null, t(label)), h('dd', null, value))))))
+
 }

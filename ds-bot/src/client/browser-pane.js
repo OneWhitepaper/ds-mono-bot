@@ -64,17 +64,17 @@ export function Favicon({ src, className }) {
 
 // null until the user sets a width: the Bot page then opens at DETAILS_WIDTH and the
 // browser at DEFAULT_WIDTH.
-const savedWidth = () => {
+const savedWidth = (key = WIDTH_KEY, minimum = DETAILS_WIDTH) => {
   try {
-    const value = Number(localStorage.getItem(WIDTH_KEY))
-    return Number.isFinite(value) && value >= DETAILS_WIDTH ? value : null
+    const value = Number(localStorage.getItem(key))
+    return Number.isFinite(value) && value >= minimum ? value : null
   } catch { return null }
 }
 // `room` is what the panel and the conversation share: the viewport minus the
 // left column's footprint (frame-layout.js). The panel never takes the last
 // MIN_CHAT px of it; below that it covers the conversation instead.
-const widthRange = (view, room) => (view === 'browser' || view === 'workspace'
-  ? [MIN_WIDTH, room - MIN_CHAT]
+const widthRange = (view, room, layout) => (view === 'browser' || view === 'workspace'
+  ? [layout?.minWidth ?? MIN_WIDTH, room - (layout?.minChatWidth ?? MIN_CHAT)]
   : [DETAILS_WIDTH, Math.min(DETAILS_MAX, room - MIN_CHAT)])
 const fitWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)))
 const attrValue = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
@@ -741,6 +741,17 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
  * Desktop bridge the browser view never shows; side chats need no bridge.
  */
 export function BotPanel({ pane, leaving, covered, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace }) {
+  const layout = workspace?.layout
+  const widthKey = layout?.widthKey ?? WIDTH_KEY
+  const [viewport, setViewport] = useState(() => typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : room)
+  useEffect(() => {
+    if (!layout) return
+    const sync = () => setViewport(window.innerWidth)
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [layout])
+  const inFlow = Boolean(layout?.flowBreakpoint && viewport <= layout.flowBreakpoint)
+  const coversChat = overlay && !inFlow
   const bot = roster.byId[pane.id]
   const roomSubject = roster.roomsById?.[pane.id]
   const subjectId = bot?.id ?? roomSubject?.id ?? pane.id
@@ -773,21 +784,24 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   const intent = useRef(null)
   const [landed, setLanded] = useState(false)
   const [settling, setSettling] = useState(false)
-  const [width, setWidth] = useState(savedWidth)
+  const [width, setWidth] = useState(() => savedWidth(widthKey, layout?.minWidth ?? DETAILS_WIDTH))
+  useLayoutEffect(() => { setWidth(savedWidth(widthKey, layout?.minWidth ?? DETAILS_WIDTH)) }, [widthKey, layout?.minWidth])
   // While dragging or while the window resizes, width changes land at once.
   const [dragging, setDragging] = useState(false)
   const [resizing, setResizing] = useState(false)
   const instant = dragging || resizing
   const [reading, setReading] = useState(false)
 
-  const defaultWidth = view === 'browser' ? DEFAULT_WIDTH : view === 'workspace' ? DEFAULT_WORKSPACE_WIDTH : DETAILS_WIDTH
-  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room))
+  const defaultWidth = layout?.defaultWidthRatio
+    ? Math.max(layout.minWidth, Math.min(layout.maxDefaultWidth, viewport * layout.defaultWidthRatio))
+    : view === 'browser' ? DEFAULT_WIDTH : view === 'workspace' ? DEFAULT_WORKSPACE_WIDTH : DETAILS_WIDTH
+  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room, layout))
   // Once the browser or workspace has shown, the Bot page keeps its width (up to DETAILS_MAX).
   useLayoutEffect(() => {
-    if (width !== null) return
+    if (width !== null || layout) return
     if (view === 'browser') setWidth(DEFAULT_WIDTH)
     else if (view === 'workspace') setWidth(DEFAULT_WORKSPACE_WIDTH)
-  }, [view, width])
+  }, [view, width, layout])
   useLayoutEffect(() => { chatRoom.hold(instant) }, [instant])
   // A view switch that changes the width holds the guest back and pins both views to
   // the final width until the panel edge has settled. It is set while rendering, so the
@@ -806,9 +820,9 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     const switched = settling && shownView.current !== view
     shownView.current = view
     if (switched) chatRoom.hold(true)
-    chatRoom.setRight(leaving || overlay ? null : panelWidth)
+    chatRoom.setRight(leaving || coversChat || inFlow ? null : panelWidth)
     if (switched) chatRoom.hold(false)
-  }, [view, panelWidth, leaving, overlay])
+  }, [view, panelWidth, leaving, coversChat, inFlow])
   const dragCleanup = useRef(null)
   useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL })
   useEffect(() => () => { dragCleanup.current?.(); chatRoom.setRight(null); chatRoom.hold(false) }, [])
@@ -955,12 +969,12 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   // A drag writes the width into the panel's and the column's own inline styles each
   // frame (each restyles one element) and renders once, on release.
   const startResize = (event) => {
-    if (event.button !== 0 || leaving || overlay) return
+    if (event.button !== 0 || leaving || coversChat || inFlow) return
     event.preventDefault()
     const panel = root.current
     const grip = event.currentTarget
     grip.setPointerCapture?.(event.pointerId)
-    const range = widthRange(view, room)
+    const range = widthRange(view, room, layout)
     const from = { x: event.clientX, width: panelWidth }
     let next = panelWidth
     setDragging(true)
@@ -991,7 +1005,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
       setDragging(false)
       if (next === from.width) return
       setWidth(next)
-      try { localStorage.setItem(WIDTH_KEY, String(next)) } catch { /* storage unavailable */ }
+      try { localStorage.setItem(widthKey, String(next)) } catch { /* storage unavailable */ }
     }
     dragCleanup.current = cleanup
     grip.addEventListener('pointermove', onMove)
@@ -1008,10 +1022,10 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
         : view === 'workspace' ? (activeWsTab?.label || t('Workspace'))
             : t('Conversation details'),
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
-    'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
+    'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': coversChat || undefined, 'data-flow': inFlow || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
-    leaving || overlay ? null : h('div', { className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'), onPointerDown: startResize }),
+    leaving || coversChat || inFlow ? null : h('div', { className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'), onPointerDown: startResize }),
     // Over the whole window while dragging: the cursor stays a resize cursor and the
     // pages underneath (the chat, the guest) see no pointer.
     dragging ? createPortal(h('div', { className: 'bt-drag-shield', 'aria-hidden': true }), document.body) : null,

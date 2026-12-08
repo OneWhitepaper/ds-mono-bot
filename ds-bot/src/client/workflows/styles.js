@@ -39,6 +39,7 @@ export const WORKFLOW_CSS = `
 .bt-workflow-history ul{list-style:none;margin:8px 0 0;padding:0}
 .bt-workflow-history li{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:36px;font-size:12px}
 .bt-workflow-history time{color:var(--bt-ink-3)}
+.bt-card-dock>.bt-workflow-activity{width:100%}
 .bt-workflow-activity,.bt-workflow-learning{display:flex;flex-direction:column;gap:8px;min-width:0;margin:8px 0}
 .bt-workflow-chat-card{padding:12px;min-width:0;overflow-wrap:anywhere}
 .bt-workflow-chat-card>summary,.bt-workflow-draft-detail>summary{cursor:pointer;font-size:12px;line-height:18px;color:var(--bt-ink-2);min-height:28px}

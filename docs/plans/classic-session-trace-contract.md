@@ -5,16 +5,25 @@ subagent. The additional reads described here are for top-level Classic sessions
 They do not load or resume an agent or change Bot chats, groups, background
 sessions, or the existing Bot `run-stats` read.
 
-## Inline trajectory
+## Workspace trajectory
 
-The Classic Agent’s **Trajectory** tab reads the same durable Session events as
-the conversation. Switching tabs keeps the current root or readable subagent
-address and does not open another follow stream. The ledger shows recorded inputs
+The Classic Agent’s summary opens **Trajectory** directly in a closable right
+workspace tab, alongside Subagents. It reads the same durable Session events as
+the conversation using the public session follow, active only while that pane is
+visible. This separate read keeps following the root when the center views a
+child. Switching tabs keeps the center address and draft, stops the hidden
+pane's follow and pending reads, and preserves its loaded history and view
+controls for return. The ledger shows recorded inputs
 before their model steps and responses, grouped by turn, with input, model and
 tool lanes in the overview. A missing settlement or
 timestamp is not filled in with a guessed duration. Older entries use the same
 `session-page` read as the transcript; the search covers already loaded entries.
 Streaming token fragments are not records in this view.
+
+Inspecting an event expands its turn/call/subcall ancestry and focuses its row,
+including merged tool results and model request events. Missing earlier targets
+page back through the public history read. Bot event inspection keeps its existing
+raw event view.
 
 Open **Recorded model input** inside a model row for the pre-adapter request.
 This optional read is only shown for the root, runs for the exact `(turn, step)`

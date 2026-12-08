@@ -101,6 +101,7 @@ const entryCode = `
   export { buildSessionTrace } from './ui/src/session-trace-model.js'
   export { Chat } from './ui/src/chat.js'
   export { ClassicSidebar, ClassicHeader } from './ui/src/classic-sidebar.js'
+  export { AgentSummaryDock } from './ui/src/agent-summary.js'
   export { createTeam } from './ui/src/team.js'
 `
 const { outputFiles } = await build({
@@ -158,6 +159,7 @@ const react = {
   Component: TestComponent,
   Fragment: 'fragment',
   memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
+  lazy: () => () => null,
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
   useState: (initial) => {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
@@ -248,7 +250,7 @@ const sandbox = {
   },
   AbortController, TextDecoder, URLSearchParams,
   console: { error() {}, warn() {}, log() {} },
-  window: { addEventListener() {}, removeEventListener() {}, innerHeight: 800 },
+  window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 },
   document: { querySelector: () => null, body: { toggleAttribute() {}, removeAttribute() {} }, activeElement: null, addEventListener() {}, removeEventListener() {}, documentElement: { addEventListener() {}, removeEventListener() {} } },
   navigator: { language: 'en' },
   setTimeout: (fn, ms, ...args) => { recordedTimers.push(ms); return setTimeout(fn, ms, ...args) },
@@ -268,7 +270,7 @@ const {
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT, CHAT_NODE_SLOT,
   buildSessionRows, makeToolArgs, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, useSessionFollow, buildSessionTrace, Chat, ClassicSidebar, ClassicHeader, createTeam,
+  SessionTranscript, advanceReplyWatermark, useSessionFollow, buildSessionTrace, Chat, ClassicSidebar, ClassicHeader, AgentSummaryDock, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -448,6 +450,33 @@ test('desktop turn tails preserve completion and native or PTC action evidence f
     assert.equal(tail.turnInfo.workflowTools?.length, kind === 'partial' ? undefined : ['native', 'ptc', 'subagent'].includes(kind) ? 1 : 0, kind)
     if (kind === 'native') assert.equal(tail.turnInfo.workflowTools[0].name, 'write_file')
     if (kind === 'ptc') assert.equal(tail.turnInfo.workflowTools[0].subCalls[0].name, 'write_file')
+  }
+})
+
+test('saved Agent receipts retain their work identity and ordinary Bot replies retain their row shape', () => {
+  const agentRequester = { kind: 'agent', agentId: 'agent-a', sessionId: 'chat-a', key: 'agent:agent-a:chat-a', displayName: 'MoMo Agent' }
+  const source = { kind: 'bot', form: 'relay', role: 'reply', senderSessionId: 'chief', senderName: 'Chief', replyTo: 'agent-work:1', workRef: 'W9' }
+  const records = [
+    { ...source, agentRequester },
+    { ...source, role: 'ask_back', agentRequester, askWork: source.replyTo },
+    { ...source, agentRequester: { kind: 'bot' } },
+    source,
+  ].map((source, i) => ({
+    type: 'event',
+    event: { seq: i + 1, time: 1000 + i, type: 'user/message', data: { turn: i + 1, source, content: [{ type: 'text', text: 'Ready' }] } },
+  }))
+  const log = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'chat-a' }, cursor: records.length, hasMore: false, records }).log
+  const rows = buildSessionRows(log, { sessionId: 'chat-a', classic: true }).filter(row => row.kind === 'event')
+  assert.deepEqual(plain(rows.map(row => row.eventKind)), ['reply', 'ask_back', 'reply', 'reply'])
+  for (const row of rows.slice(0, 2)) {
+    assert.deepEqual(plain(row.agentRequester), agentRequester)
+    assert.equal(row.botId, source.senderSessionId)
+    assert.equal(row.workId, source.replyTo)
+    assert.equal(row.workRef, source.workRef)
+  }
+  for (const row of rows.slice(2)) {
+    assert.equal(row.botId, 'chief')
+    for (const field of ['agentRequester', 'workId', 'workRef']) assert.equal(Object.hasOwn(row, field), false)
   }
 })
 
@@ -2743,14 +2772,40 @@ async function agentTitleFixture(t, initialRows) {
   }
 }
 
-test('the Agent header opens current capabilities for its session, including an empty session', async t => {
+test('the Agent summary more menu preserves capabilities, forge and jobs in an empty session', async t => {
   const fixture = await agentTitleFixture(t, [{ id: 'title-one', title: '', blank: true }])
-  const button = all(fixture.render(), node => node.type === 'button' && node.props?.['aria-label'] === 'Current capabilities')[0]
-  assert.ok(button)
-  button.props.onClick()
-  const ui = fixture.render().props.ui
-  assert.equal(ui.settings.page, 'capabilities')
-  assert.equal(ui.settings.id, 'title-one')
+  assert.equal(all(fixture.render(), node => node.type === 'button' && node.props?.['aria-label'] === 'Current capabilities').length, 0)
+  let dismissed = 0
+  const dock = mount(AgentSummaryDock, { id: 'summary', open: true, sessionId: 'title-one', actions: fixture.team.actions, onClose() { dismissed++ } })
+  const openMore = () => {
+    const tree = dock.render()
+    all(tree, node => node.props?.id === 'summary')[0].props.ref.current = { ownerDocument: sandbox.document }
+    const more = all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'More')[0]
+    more.props.ref.current = { getBoundingClientRect: () => ({ left: 750, right: 778, top: 80, bottom: 108, width: 28 }) }
+    more.props.onClick()
+    dock.render()
+    const items = all(dock.render(), node => node.props?.role === 'menuitem')
+    return Object.fromEntries(items.map(item => [textOf(item), item.props.onClick]))
+  }
+  try {
+    const menu = openMore()
+    assert.deepEqual(Object.keys(menu), ['Current capabilities', 'Change requests and worktrees', 'Background jobs'])
+    menu['Current capabilities']()
+    const ui = fixture.render().props.ui
+    assert.equal(ui.settings.page, 'capabilities')
+    assert.equal(ui.settings.id, 'title-one')
+    assert.equal(dismissed, 1)
+    fixture.team.actions.closeSettings()
+    openMore()['Change requests and worktrees']()
+    assert.equal(fixture.render().props.ui.rightPanel.tab, 'forge')
+    assert.equal(dismissed, 2)
+    openMore()['Background jobs']()
+    const jobs = dock.render()
+    assert.equal(all(jobs, node => node.type === 'h2').some(node => textOf(node) === 'Background jobs'), true)
+    assert.equal(dismissed, 2, 'jobs stay inside the summary')
+  } finally {
+    dock.unmount()
+  }
 })
 
 test('Agent title catch-up updates the sidebar and header when the Bot team revision stays unchanged', async t => {

@@ -9,6 +9,42 @@ import { fakeApproval, fakeContext } from './fake-ctx.js'
 
 let rt
 
+// Count visits to growing variable collections without depending on the CI runner's CPU share.
+async function countShellVariableIterations(prefix, run) {
+  const variableName = new RegExp(`^${prefix}\\d+$`, 'i')
+  const setDescriptor = Object.getOwnPropertyDescriptor(Set.prototype, Symbol.iterator)
+  const mapDescriptor = Object.getOwnPropertyDescriptor(Map.prototype, Symbol.iterator)
+  let visits = 0
+  const count = name => {
+    if (typeof name === 'string' && variableName.test(name)) visits += 1
+  }
+  Object.defineProperty(Set.prototype, Symbol.iterator, {
+    ...setDescriptor,
+    value: function* () {
+      for (const value of setDescriptor.value.call(this)) {
+        count(value)
+        yield value
+      }
+    },
+  })
+  Object.defineProperty(Map.prototype, Symbol.iterator, {
+    ...mapDescriptor,
+    value: function* () {
+      for (const entry of mapDescriptor.value.call(this)) {
+        count(entry[0])
+        yield entry
+      }
+    },
+  })
+  try {
+    await run()
+    return visits
+  } finally {
+    Object.defineProperty(Map.prototype, Symbol.iterator, mapDescriptor)
+    Object.defineProperty(Set.prototype, Symbol.iterator, setDescriptor)
+  }
+}
+
 // A Bot's id is a Session id, which a path may hold.
 const P = 'd1a40000-1111-4222-8333-444444444444'
 
@@ -3470,10 +3506,10 @@ test('R4 hardening: exact globstar & post-wildcard symlinks, terminal quote cont
     }
     return `${assigns.join('; ')}; echo ${refs.join(' ')}`
   }
-  const ovStart = Date.now()
-  assert.equal((await run('bash', { command: buildOverflowCmd(4000) })).ran, true)
-  const ovElapsed = Date.now() - ovStart
-  assert.ok(ovElapsed < 500, `expected O(N) 4000 overflowedVars lookup under 500ms, took ${ovElapsed}ms`)
+  const overflowVisits = await countShellVariableIterations('OVAR_', async () => {
+    assert.equal((await run('bash', { command: buildOverflowCmd(4000) })).ran, true)
+  })
+  assert.ok(overflowVisits <= 4000 * 4, `expected O(N) overflow lookup, visited ${overflowVisits} variable entries`)
   // Overflowed var referenced case-insensitively in a file command still fails closed.
   const overflowFileCmd = `${Array.from({ length: 80 }, (_, i) => `OV_${i}=safe`).join('; ')}; cat "$env:ov_75/secrets.json"`
   assert.equal((await run('bash', { command: overflowFileCmd })).ran, false)
@@ -3768,16 +3804,12 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
     for (let i = 0; i < n; i += 1) parts.push('for K in 1; do :; done')
     return parts.join('; ')
   }
-  const t1000Start = performance.now()
-  assert.equal((await run('bash', { command: buildOverflowLoopsCmd(1000) })).ran, true)
-  const t1000 = performance.now() - t1000Start
-  const t2000Start = performance.now()
-  assert.equal((await run('bash', { command: buildOverflowLoopsCmd(2000) })).ran, true)
-  const t2000 = performance.now() - t2000Start
-  const t4000Start = performance.now()
-  assert.equal((await run('bash', { command: buildOverflowLoopsCmd(4000) })).ran, true)
-  const t4000 = performance.now() - t4000Start
-  assert.ok(t4000 < 500, `expected O(N) 4000 overflowedVars + 4000 loops under 500ms, took ${t4000.toFixed(1)}ms (1000=${t1000.toFixed(1)}ms, 2000=${t2000.toFixed(1)}ms)`)
+  for (const size of [1000, 2000, 4000]) {
+    const visits = await countShellVariableIterations('OVL_', async () => {
+      assert.equal((await run('bash', { command: buildOverflowLoopsCmd(size) })).ran, true)
+    })
+    assert.ok(visits <= size * 4, `expected O(N) loop widening for ${size} variables and loops, visited ${visits} variable entries`)
+  }
   // Overflowed vars + loop widening still preserve security semantics for tracked & newly overflowed vars.
   const overflowWithWidening = `PART=; ${Array.from({ length: 80 }, (_, i) => `OVW_${i}=1`).join('; ')}; for N in 1 2; do PART+=x; NEW_OV=1; done; cat "$PART/secret"`
   assert.equal((await run('bash', { command: overflowWithWidening })).ran, false)

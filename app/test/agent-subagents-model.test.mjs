@@ -6,8 +6,10 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
-import { agentSubagentAddress, groupAgentSubagents, useAgentSubagents } from '../ui/src/agent-subagents-model.js'
 import { installMiniDom } from './mini-dom.mjs'
+import { loadClientModule } from './helpers/client-module.mjs'
+
+const { agentSubagentAddress, groupAgentSubagents, useAgentSubagents } = await loadClientModule(new URL('../ui/src/agent-subagents-model.js', import.meta.url))
 
 const child = (id, parentId, overrides) => ({
   id, parentId, mode: 'continuable', status: 'running', title: id, transcriptAvailable: true, ...overrides,
@@ -80,7 +82,7 @@ test('subagents pane groups and expands rows, keeps child details local, and can
   const app = fileURLToPath(new URL('..', import.meta.url))
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL('../ui/src/agent-subagents-pane.js', import.meta.url))],
-    absWorkingDir: app, bundle: true, format: 'cjs', external: ['react'], write: false,
+    absWorkingDir: app, bundle: true, format: 'cjs', external: ['react', 'react-dom'], write: false,
     plugins: [{ name: 'child-follow', setup(builder) {
       builder.onResolve({ filter: /^\.\/(session-chat|classic-trajectory|classic-trajectory-model)\.js$/ }, args => ({ path: args.path, namespace: 'child-follow' }))
       builder.onLoad({ filter: /.*/, namespace: 'child-follow' }, args => ({

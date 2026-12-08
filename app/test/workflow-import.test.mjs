@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createWorkflowStore } from '../../ds-bot/src/host/workflows/store.js'
-import { readWorkflowImports, resolveWorkflowImport } from '../../ds-bot/src/host/workflows/script-import.js'
+import { createWorkflowStore } from '../node_modules/ds-bot/src/host/workflows/store.js'
+import { readWorkflowImports, resolveWorkflowImport } from 'ds-bot/workflow-import'
 import { importTeam } from '../src/import.mjs'
 import { copyData } from '../src/move-data.mjs'
 

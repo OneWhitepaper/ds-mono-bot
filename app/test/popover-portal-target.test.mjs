@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { act, createElement as h, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { PopoverMenu } from '../../ds-bot/src/client/ui/popover.js'
 import { installMiniDom } from './mini-dom.mjs'
+import { loadClientModule } from './helpers/client-module.mjs'
+
+const { PopoverMenu } = await loadClientModule(new URL('../../ds-bot/src/client/ui/popover.js', import.meta.url))
 
 test('popover waits for an explicit target and keeps local state across layout changes', async () => {
   installMiniDom()

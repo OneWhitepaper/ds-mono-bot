@@ -22,6 +22,7 @@ const entryCode = `
   export { SessionTranscript } from './ui/src/session-chat.js'
   export { adaptRoomItem } from './ui/src/chat-transcript.js'
   export { buildSessionRows } from './ui/src/session-transcript.js'
+  export { buildAgentTurnSections } from './ui/src/agent-turn-presentation.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback.js'
   export { FilePreview } from './ui/src/file-preview.js'
   export { resolveMarkdownImagePath } from './ui/src/markdown-image.js'
@@ -150,6 +151,7 @@ const {
   SessionTranscript,
   adaptRoomItem,
   buildSessionRows,
+  buildAgentTurnSections,
   feedbackErrorMessage,
   FilePreview,
   resolveMarkdownImagePath,
@@ -937,6 +939,142 @@ test('group chat posts, Markdown file previews, and unattached Markdown resolve 
   }
 })
 
+function agentReceiptFixture() {
+  const chief = { id: 'chief', name: 'Chief' }
+  const writer = { id: 'writer', name: 'Writer' }
+  const requester = { kind: 'agent', agentId: 'agent-a', sessionId: 'chat-a', displayName: 'MoMo Agent', key: 'agent:agent-a:chat-a' }
+  const work = { id: 'agent-work:1', workRef: 'W8', requester, targetBotId: chief.id, targetName: chief.name, goal: 'Create a translator', result: 'Translator Bot created', status: 'done', revision: 1 }
+  const otherWork = { ...work, id: 'agent-work:2', workRef: 'W9', result: 'Unrelated report' }
+  const mismatches = [
+    { ...work, requester: { ...requester, sessionId: 'chat-b', key: 'agent:agent-a:chat-b' }, result: 'Other session result' },
+    { ...work, requester: { ...requester, agentId: 'agent-b', key: 'agent:agent-b:chat-a' }, result: 'Other agent result' },
+    { ...work, targetBotId: writer.id, targetName: writer.name, result: 'Other teammate result' },
+  ]
+  const roster = { bots: [chief, writer], byId: { chief, writer }, agentsById: { 'agent-a': { id: 'agent-a', sessions: ['chat-a'] } }, agentOf: { 'chat-a': 'agent-a' }, roomsById: {}, prefs: {} }
+  const exchanged = []
+  const actions = { openExchange: (...pair) => exchanged.push(pair) }
+  const source = { kind: 'bot', form: 'relay', role: 'reply', senderSessionId: 'chief', senderName: 'Chief' }
+  const receipt = { ...source, agentRequester: requester, replyTo: work.id, workRef: work.workRef }
+  function transcript({ message = receipt, works = [work], team = roster, classic = true, readOnly = false } = {}) {
+    return React.createElement(SessionTranscript, {
+      classic, sessionId: classic ? 'chat-a' : 'writer', bot: classic ? undefined : writer, roster: team, actions, readOnly,
+      useWork: select => select({ agentDelegations: works }),
+      log: { header: { cwd: '/repo' }, writing: null, events: [
+        { seq: 1, time: 1000, type: 'user/message', data: { turn: 1, source: message, content: [{ type: 'text', text: 'Receipt' }] } },
+      ] },
+    })
+  }
+  return { chief, writer, roster, requester, source, receipt, work, otherWork, mismatches, exchanged, transcript }
+}
+
+function receiptButton(host, label = 'Reply from') {
+  const button = findBtn(host, el => el.textContent.includes(label) && el.textContent.includes('Chief'))
+  assert.ok(button, `transcript shows “${label} Chief”`)
+  return button
+}
+
+const clickReceipt = button => React.act(async () => button.dispatchEvent(new Event('click')))
+
+test('Agent receipt clicks expand only their matching work, and a replacement receipt starts collapsed', async () => {
+  const { work, otherWork, mismatches, receipt, exchanged, transcript } = agentReceiptFixture()
+  const works = [...mismatches, otherWork, work]
+  const view = mountDom(transcript({ works }))
+  try {
+    const button = receiptButton(view.host)
+    assert.equal(view.host.querySelector('[data-agent-work]'), null)
+    await clickReceipt(button)
+    assert.deepEqual(exchanged, [])
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+    const card = view.host.querySelector('[data-agent-work]')
+    assert.equal(card?.getAttribute('data-agent-work'), work.id)
+    assert.ok(card.textContent.includes(work.goal) && card.textContent.includes(work.result))
+    for (const wrong of [...mismatches, otherWork]) assert.equal(view.host.textContent.includes(wrong.result), false)
+    await clickReceipt(button)
+    assert.equal(button.getAttribute('aria-expanded'), 'false')
+    assert.equal(view.host.querySelector('[data-agent-work]'), null)
+
+    await clickReceipt(button)
+    view.update(transcript({ message: { ...receipt, replyTo: otherWork.id, workRef: otherWork.workRef }, works }))
+    assert.equal(receiptButton(view.host).getAttribute('aria-expanded'), 'false')
+    assert.equal(view.host.querySelector('[data-agent-work]'), null)
+    await clickReceipt(receiptButton(view.host))
+    assert.equal(view.host.querySelector('[data-agent-work]')?.getAttribute('data-agent-work'), otherWork.id)
+    assert.ok(view.host.textContent.includes(otherWork.result))
+    assert.equal(view.host.textContent.includes(work.result), false)
+    assert.deepEqual(exchanged, [])
+  } finally { view.unmount() }
+})
+
+test('Agent receipt clicks hide work from another session and work whose teammate becomes private or disappears', async () => {
+  const { work, otherWork, mismatches, receipt, requester, roster, chief, writer, exchanged, transcript } = agentReceiptFixture()
+  const missing = mountDom(transcript({ works: [...mismatches, otherWork] }))
+  try {
+    await clickReceipt(receiptButton(missing.host))
+    assert.match(missing.host.textContent, /Agent work is no longer available\./)
+    assert.equal(missing.host.querySelector('[data-agent-work]'), null)
+  } finally { missing.unmount() }
+
+  const foreign = { ...receipt, agentRequester: { ...requester, sessionId: 'chat-b', key: 'agent:agent-a:chat-b' } }
+  const view = mountDom(transcript({ message: foreign, works: [mismatches[0], work] }))
+  try {
+    await clickReceipt(receiptButton(view.host))
+    assert.match(view.host.textContent, /Agent work is no longer available\./)
+    assert.equal(view.host.querySelector('[data-agent-work]'), null)
+  } finally { view.unmount() }
+
+  const live = mountDom(transcript())
+  try {
+    await clickReceipt(receiptButton(live.host))
+    assert.ok(live.host.textContent.includes(work.result))
+    for (const bots of [[{ ...chief, private: true }, writer], [writer]]) {
+      const team = { ...roster, bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])) }
+      live.update(transcript({ team }))
+      assert.equal(live.host.querySelector('[data-agent-work]'), null)
+      assert.equal(live.host.textContent.includes(work.result), false)
+      assert.match(live.host.textContent, /Agent work is no longer available\./)
+    }
+    assert.deepEqual(exchanged, [])
+  } finally { live.unmount() }
+})
+
+test('Agent ask-back clicks expand the correct question and respect read-only access', async () => {
+  const { work, receipt, otherWork, exchanged, transcript } = agentReceiptFixture()
+  const question = { ...work, status: 'waiting', canAnswer: true, pendingQuestion: 'Which language pair?', result: '' }
+  const message = { ...receipt, role: 'ask_back', askWork: work.id }
+  const works = [otherWork, question]
+  const view = mountDom(transcript({ message, works }))
+  try {
+    const button = receiptButton(view.host, 'Question from')
+    await clickReceipt(button)
+    const card = view.host.querySelector('[data-agent-work]')
+    assert.equal(card?.getAttribute('data-agent-work'), work.id)
+    assert.ok(card.textContent.includes(question.pendingQuestion))
+    assert.equal(card.querySelector('textarea').disabled, false)
+    view.update(transcript({ message, works, readOnly: true }))
+    const readOnlyCard = view.host.querySelector('[data-agent-work]')
+    assert.equal(readOnlyCard?.querySelector('textarea')?.disabled, true)
+    assert.deepEqual(exchanged, [])
+  } finally { view.unmount() }
+})
+
+test('ordinary Bot replies and inbound request or answer events keep their exchange action', async () => {
+  const { receipt, source, exchanged, transcript } = agentReceiptFixture()
+  for (const [message, label] of [
+    [source, 'Reply from'],
+    [{ ...receipt, role: 'request' }, 'Message from'],
+    [{ ...receipt, role: 'answer' }, 'Answer from'],
+  ]) {
+    const view = mountDom(transcript({ message, classic: false }))
+    try {
+      const button = receiptButton(view.host, label)
+      assert.equal(button.hasAttribute('aria-expanded'), false)
+      await clickReceipt(button)
+      assert.deepEqual(plain(exchanged.splice(0)), [['writer', 'chief']])
+      assert.equal(view.host.querySelector('[data-agent-work]'), null)
+    } finally { view.unmount() }
+  }
+})
+
 test('Classic session renders reply feedback (submit, dialog, retract) and never renders it in Bot chats', async () => {
   const rpcCalls = []
   const notices = []
@@ -1224,6 +1362,53 @@ test('syntax highlighting highlights fenced code blocks and FilePreview, and mat
   }
 })
 
+test('a workspace image preview can attach its bytes only to the current draft', async () => {
+  const original = [sandbox.__testCall, sandbox.File, window.innerWidth, window.innerHeight]
+  window.innerWidth = 1000
+  window.innerHeight = 800
+  const attached = []
+  const reads = []
+  const base64 = 'iVBORw=='
+  sandbox.File = File
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint !== 'workspace-read') return {}
+    reads.push(body.sessionId)
+    return { kind: 'image', path: 'saved.png', name: 'saved.png', size: 4, mime: 'image/png', base64 }
+  }
+  const props = {
+    sessionId: 'bot',
+    team: { actions: {}, chat: { on: () => () => {} } },
+    imageDraft: {
+      chatSessionId: 'bot', sessionId: 'part', botId: 'bot',
+      addImage: (source, file) => { attached.push({ source, file }) },
+    },
+  }
+  const panel = sessionId => ({ tabs: ['preview'], tab: 'preview', file: 'saved.png', fileSessionId: sessionId })
+  const view = mountDom(React.createElement(WorkspacePaneBody, { ...props, panel: panel('part') }))
+  const useImage = () => findBtn(document.body, button => button.textContent === 'Use as reference')
+  try {
+    await flush(30)
+    await React.act(async () => { clickEl(view.host.querySelector('.dsb-pv-more-btn')) })
+    assert.ok(useImage(), 'the current preview offers to attach the image')
+    await React.act(async () => { clickEl(useImage()) })
+    assert.equal(attached.length, 1)
+    assert.equal(attached[0].source, 'part')
+    assert.equal(attached[0].file.name, 'saved.png')
+    assert.equal(attached[0].file.type, 'image/png')
+    assert.equal(Buffer.from(await attached[0].file.arrayBuffer()).toString('base64'), base64)
+    assert.deepEqual(reads, ['part'], 'takes the exact previewed bytes without a second workspace read')
+
+    view.update(React.createElement(WorkspacePaneBody, { ...props, panel: panel('other') }))
+    await flush(30)
+    await React.act(async () => { clickEl(view.host.querySelector('.dsb-pv-more-btn')) })
+    assert.equal(useImage(), undefined, 'a cross-session preview cannot attach to this draft')
+    assert.equal(attached.length, 1)
+  } finally {
+    view.unmount()
+    ;[sandbox.__testCall, sandbox.File, window.innerWidth, window.innerHeight] = original
+  }
+})
+
 test('WorkspacePaneBody reveals folders in FileTree (including when workspace-read returns kind:dir)', async () => {
   const revealed = []
   const closed = []
@@ -1341,14 +1526,16 @@ test('WorkspacePaneBody reveals folders in FileTree (including when workspace-re
 test('every t() key in app/ui/src exists across all supported locales and previously hardcoded English translates', async () => {
   await loadAllLocales()
   const dir = new URL('../ui/src/', import.meta.url)
+  const { agentSummaryTranslation } = await import('../ui/src/agent-summary-copy.js')
   const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
   const missing = []
   for (const name of readdirSync(dir).filter(f => f.endsWith('.js'))) {
     const text = readFileSync(new URL(name, dir), 'utf8')
+    const usesSummaryCopy = text.includes("from './agent-summary-copy.js'")
     for (const m of text.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
       const key = m[2].replace(/\\(['"])/g, '$1')
       for (const loc of locales) {
-        if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${name}: ${key}`)
+        if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key) && !(usesSummaryCopy && agentSummaryTranslation(loc, key))) missing.push(`${loc}:${name}: ${key}`)
       }
     }
     for (const m of text.matchAll(/labelKey:\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
@@ -1678,6 +1865,141 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
     assert.ok(fullOut.includes('A\tB\n$x$\t$y$\n1\t2'), `table rows across thead/tbody must keep newlines, got: ${JSON.stringify(fullOut)}`)
   } finally {
     view.unmount()
+  }
+})
+
+test('MoMo image tool call settles as a durable generated-image row outside Agent trajectory', () => {
+  const image = { attachmentId: 'sha256:fixture', mediaType: 'image/png', name: 'generated-image.png', width: 1, height: 1, bytes: 70 }
+  const event = (seq, type, data) => ({ seq, time: 1000 + seq, type, data: { turn: 1, step: 1, ...data } })
+  const base = [
+    event(1, 'turn/start', {}),
+    event(2, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Generate an image of a flower' }] }),
+    event(3, 'tool/call', { callId: 'generation', name: 'generate_image', arguments: { prompt: 'a flower' } }),
+  ]
+  const success = event(4, 'tool/result', { message: { toolCallId: 'generation', content: [{ type: 'text', text: 'Image generated.' }] }, meta: { kind: 'momo-image-generation', image, model: 'fixture-image', source: 'cloud' } })
+  const end = event(5, 'turn/end', { reason: { kind: 'completed' } })
+  const failed = event(4, 'tool/result', { message: { toolCallId: 'generation', content: [{ type: 'text', text: 'Image generation failed.' }], isError: true } })
+  const completedRow = [...base, success, end]
+  const options = { roster: { prefs: { thinking: true } }, sessionId: 'agent-one', agentCommands: true }
+
+  for (const classic of [false, true]) {
+    const pending = buildSessionRows({ header: { cwd: '/fixture' }, events: base, writing: null }, { ...options, classic })
+      .filter(row => row.kind === 'generated-image')
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].status, 'running')
+    const result = buildSessionRows({ header: { cwd: '/fixture' }, events: completedRow, writing: null }, { ...options, classic })
+      .filter(row => row.kind === 'generated-image')
+    assert.equal(result.length, 1)
+    assert.equal(result[0].key, pending[0].key)
+    assert.equal(result[0].status, 'complete')
+    assert.deepEqual(result[0].image, image)
+    if (classic) {
+      const sections = buildAgentTurnSections({ committed: buildSessionRows({ header: { cwd: '/fixture' }, events: completedRow, writing: null }, { ...options, classic }), events: completedRow })
+      const output = sections.flatMap(section => section.items ?? [section]).find(item => item.row?.kind === 'generated-image')
+      assert.equal(output?.process, false, 'completed images remain outside the collapsible activity timeline')
+    }
+  }
+
+  const failedRows = buildSessionRows({ header: { cwd: '/fixture' }, events: [...base, failed, end], writing: null }, { ...options, classic: true })
+    .filter(row => row.kind === 'generated-image')
+  assert.equal(failedRows.length, 1)
+  assert.equal(failedRows[0].status, 'failed')
+  assert.equal(failedRows[0].message, 'Image generation failed.')
+  assert.equal(failedRows[0].image, undefined)
+
+  const unrelated = [...base.slice(0, -1), event(3, 'tool/call', { callId: 'generation', name: 'browser_screenshot', arguments: {} }), success, end]
+  assert.equal(buildSessionRows({ header: { cwd: '/fixture' }, events: unrelated, writing: null }, { ...options, classic: true })
+    .filter(row => row.kind === 'generated-image').length, 0)
+})
+
+for (const nested of [false, true]) {
+  test(`MoMo image cards keep their turn and key when a ${nested ? 'nested' : 'native'} call ID recurs`, () => {
+    const content = [{ type: 'text', text: 'Image generated.' }]
+    const imageFor = turn => ({ attachmentId: `sha256:image-${turn}`, mediaType: 'image/png', width: 1, height: 1, bytes: 70 })
+    const events = [1, 2].flatMap(turn => {
+      const step = { turn, step: 1 }
+      const start = { name: 'generate_image', arguments: { prompt: `flower ${turn}` } }
+      const meta = { kind: 'momo-image-generation', image: imageFor(turn), source: 'cloud' }
+      const parentCallId = `run-${turn}`
+      const dispatch = { parentCallId, rootCallId: parentCallId, subCallId: 'image-call' }
+      return [
+        ['turn/start', { turn }],
+        ['step/start', step],
+        ...(nested ? [
+          ['tool/call', { ...step, callId: parentCallId, name: 'run_code' }],
+          ['tool/ptc-dispatch-start', { ...dispatch, ...start }],
+          ['tool/ptc-dispatch', { ...dispatch, ...start, content, meta }],
+          ['tool/result', { ...step, message: { toolCallId: parentCallId, content } }],
+        ] : [
+          ['tool/call', { ...step, callId: 'image-call', ...start }],
+          ['tool/result', { ...step, message: { toolCallId: 'image-call', content }, meta }],
+        ]),
+        ['turn/end', { turn, reason: { kind: 'completed' } }],
+      ]
+    }).map(([type, data], index) => ({ seq: index + 1, time: 1000 + index, type, data }))
+    const lastResult = events.findLastIndex(event => event.data.meta !== undefined)
+
+    for (const classic of [false, true]) {
+      const project = events => buildSessionRows({ header: { cwd: '/fixture' }, events, writing: null }, { classic, sessionId: 'session-one' })
+        .filter(row => row.kind === 'generated-image')
+      const result = project(events)
+      const running = project(events.slice(0, lastResult))
+      assert.deepEqual(Array.from(result, row => [row.turn, row.status, row.image?.attachmentId]), [
+        [1, 'complete', 'sha256:image-1'],
+        [2, 'complete', 'sha256:image-2'],
+      ])
+      assert.deepEqual(Array.from(running, row => [row.turn, row.status]), [[1, 'complete'], [2, 'running']])
+      assert.notEqual(result[0].key, result[1].key)
+      assert.deepEqual(running.map(row => row.key), result.map(row => row.key))
+      const paged = project(events.slice(lastResult))
+      assert.deepEqual(Array.from(paged, row => row.image?.attachmentId), ['sha256:image-2'])
+      if (!nested) assert.equal(paged[0].key, result[1].key)
+    }
+  })
+}
+
+test('MoMo keeps native and nested image calls in one turn independent', () => {
+  const callId = 'image-call'
+  const name = 'generate_image'
+  const step = { turn: 1, step: 1 }
+  const dispatch = rootCallId => ({ rootCallId, parentCallId: rootCallId, subCallId: callId, name })
+  const image = attachmentId => ({ attachmentId, mediaType: 'image/png', width: 1, height: 1, bytes: 70 })
+  const meta = attachmentId => ({ kind: 'momo-image-generation', image: image(attachmentId), source: 'cloud' })
+  const failure = [{ type: 'text', text: 'Error: The image provider is rate limited.' }]
+  const events = [
+    ['turn/start', { turn: 1 }],
+    ['step/start', step],
+    ['tool/call', { ...step, callId, name, arguments: { prompt: 'flower' } }],
+    ['tool/result', { ...step, message: { toolCallId: callId }, meta: meta('flower') }],
+    ['tool/call', { ...step, callId: 'run-one', name: 'run_code' }],
+    ['tool/ptc-dispatch-start', { ...dispatch('run-one'), arguments: { prompt: 'cat' } }],
+    ['tool/ptc-dispatch', { ...dispatch('run-one'), meta: meta('cat') }],
+    ['tool/result', { ...step, message: { toolCallId: 'run-one' } }],
+    ['tool/call', { ...step, callId: 'run-two', name: 'run_code' }],
+    ['tool/ptc-dispatch-start', { ...dispatch('run-two'), arguments: { prompt: 'dog' } }],
+    ['tool/ptc-dispatch', { ...dispatch('run-two'), isError: true, content: failure }],
+    ['tool/result', { ...step, message: { toolCallId: 'run-two' } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ].map(([type, data], index) => ({ seq: index + 1, time: 1000 + index, type, data }))
+
+  for (const classic of [false, true]) {
+    const project = events => buildSessionRows({ header: { cwd: '/fixture' }, events, writing: null }, { classic, sessionId: 'session-one' })
+    const onlyImages = rows => rows.filter(row => row.kind === 'generated-image')
+    const pending = onlyImages(project(events.slice(0, 10)))
+    const committed = project(structuredClone(events))
+    const settled = onlyImages(committed)
+    assert.deepEqual(Array.from(pending, row => row.status), ['complete', 'complete', 'running'])
+    assert.deepEqual(Array.from(settled, row => [row.status, row.image?.attachmentId]), [
+      ['complete', 'flower'], ['complete', 'cat'], ['failed', undefined],
+    ])
+    assert.equal(settled[2].message, 'The image provider is rate limited.')
+    assert.equal(new Set(settled.map(row => row.key)).size, 3)
+    assert.deepEqual(Array.from(pending, row => row.key), Array.from(settled, row => row.key))
+    if (classic) {
+      const sections = buildAgentTurnSections({ committed, events })
+      const imageItems = sections.flatMap(section => section.items ?? [section]).filter(item => item.row?.kind === 'generated-image')
+      assert.deepEqual(Array.from(imageItems, item => item.process), [false, false, false])
+    }
   }
 })
 

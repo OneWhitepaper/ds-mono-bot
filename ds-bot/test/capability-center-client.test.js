@@ -156,10 +156,56 @@ test('opening current capabilities for another session closes the previous edito
   const ui = await load(() => snapshot())
   ui.render({ sessionId: 'session-b' }); ui.effects(); await tick()
   byText(ui.render({ sessionId: 'session-b' }), 'Add skill').props.onClick()
+  byText(ui.render({ sessionId: 'session-b' }), 'Instruction skill').props.onClick()
   assert.equal(nodes(ui.render({ sessionId: 'session-b' }), node => node.type?.name === 'CapabilityForm').length, 1)
   ui.render({ sessionId: 'agent-a' }); ui.effects()
   ui.render({ sessionId: 'agent-a' }); ui.effects(); await tick()
   assert.equal(nodes(ui.render({ sessionId: 'agent-a' }), node => node.type?.name === 'CapabilityForm').length, 0)
+})
+
+test('Add skill separates reusable instructions from the existing executable workflow editor', async () => {
+  const ui = await load(() => snapshot())
+  const props = { sessionId: 'session-b' }
+  try {
+    ui.render(props); ui.effects(); await tick()
+    byText(ui.render(props), 'Add skill').props.onClick()
+    let tree = ui.render(props)
+    assert.equal(nodes(tree, node => node.type?.name === 'CapabilityForm').length, 0)
+    assert.ok(byText(tree, 'Instruction skill'))
+    assert.ok(byText(tree, 'Executable workflow'))
+    byText(tree, 'Executable workflow').props.onClick()
+    tree = ui.render(props)
+    const library = nodes(tree, node => node.type?.name === 'WorkflowLibrary')[0]
+    assert.ok(library)
+    assert.equal(library.props.sessionId, 'session-b')
+    assert.equal(library.props.initialCreate, true)
+    assert.equal(byText(tree, 'Workflows').props['aria-pressed'], true)
+    assert.equal(nodes(tree, node => node.type?.name === 'CapabilityForm').length, 0)
+    byText(tree, 'Skills').props.onClick()
+    byText(ui.render(props), 'Add skill').props.onClick()
+    byText(ui.render(props), 'Instruction skill').props.onClick()
+    tree = ui.render(props)
+    const form = nodes(tree, node => node.type?.name === 'CapabilityForm')[0]
+    assert.ok(form)
+    assert.equal(form.props.draft.kind, 'skill')
+    assert.equal(form.props.draft.content, '')
+    assert.deepEqual(ui.calls.map(call => call.endpoint), ['capability-center-list'])
+  } finally { ui.unmount() }
+})
+
+test('disabled workflows keep the instruction option and explain why execution is unavailable', async () => {
+  const ui = await load(() => snapshot())
+  const props = { roster: { capabilities: [], bots: [], prefs: { workflows: false } } }
+  try {
+    ui.render(props); ui.effects(); await tick()
+    byText(ui.render(props), 'Add skill').props.onClick()
+    const tree = ui.render(props)
+    assert.equal(byText(tree, 'Instruction skill').props.disabled, false)
+    assert.equal(byText(tree, 'Executable workflow').props.disabled, true)
+    assert.match(textOf(tree), /Workflows are turned off/)
+    byText(tree, 'Instruction skill').props.onClick()
+    assert.equal(nodes(ui.render(props), node => node.type?.name === 'CapabilityForm').length, 1)
+  } finally { ui.unmount() }
 })
 
 test('shared assignment targets the selected Bot and is absent for ordinary Agents', async () => {

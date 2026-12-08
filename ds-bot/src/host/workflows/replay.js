@@ -6,13 +6,14 @@ import { isRecord, portableWorkflowShell, relativeWorkflowPath, safeWorkflowText
 export const HARNESS_APP = 'momo-harness'
 export const TOOL_OUTPUT_BYTES = 12 * 1024
 export const HARNESS_ACTIONS = new Set(['read', 'glob', 'grep', 'edit', 'web_search', 'web_fetch'])
-const PROGRAM_ACTIONS = new Set([...HARNESS_ACTIONS, 'bash', 'write', 'browser_open', 'delegate_work'])
+const PROGRAM_ACTIONS = new Set([...HARNESS_ACTIONS, 'bash', 'pwsh', 'write', 'browser_open', 'delegate_work'])
 const ELEVATION = /^(?:sandbox_permissions|justification|run_in_background|ask_for_escalation|dangerouslyDisableSandbox|approve|approval|credentials)$/i
 const WORK_REF = /(?:Delegated|Queued) work #(W[A-Z0-9]+)\b/i
 const outputPrefix = 'MOMO_WORKFLOW_RESULT '
 const denied = error => ({ ok: false, error })
+export const hasReservedWorkflowOptions = input => Object.keys(input).some(key => ELEVATION.test(key))
 
-function toolService(rt, agent) {
+export function workflowToolService(rt, agent) {
   return agent?.ctx?.get?.('tools') ?? rt.ctx?.get?.('tools') ?? rt.ctx?.tools
 }
 
@@ -36,7 +37,7 @@ export function supportedStep(rt, step, context) {
 
 function filteredArgs(rt, input) {
   if (!isRecord(input)) throw new Error('The tool arguments are invalid.')
-  if (Object.keys(input).some(key => ELEVATION.test(key))) throw new Error('A workflow cannot reuse approval, escalation or background options.')
+  if (hasReservedWorkflowOptions(input)) throw new Error('A workflow cannot reuse approval, escalation or background options.')
   return workflowData(rt, input, { maxBytes: 192 * 1024 })
 }
 
@@ -64,25 +65,58 @@ function fromProgram(result) {
   return JSON.parse(log[0].slice(outputPrefix.length))
 }
 
-async function dispatch(rt, context, name, rawArgs, signal) {
-  if (!context.agent || context.agent.session?.id !== context.sessionId || signal?.aborted) return denied('The target session is no longer available.')
-  if (rt.hiddenToolsFor?.(context.sessionId)?.has(name)) return denied('This tool is not available to the target session.')
-  const tools = toolService(rt, context.agent)
-  if (!tools?.execute || !tools?.get) return denied('The session tool service is unavailable.')
+const ordinaryToolErrors = new Set(['INVALID_ARGS', 'FS_NOT_FOUND', 'FS_NOT_REGULAR_FILE', 'FS_TOO_LARGE', 'FS_STALE_VERSION', 'FS_NOT_OBSERVED'])
+const knownControlError = code => /^(?:UNKNOWN_TOOL|ABORTED(?:_BEFORE_DISPATCH)?|TOOL_(?:DENIED|CONTEXT_UNAVAILABLE)|SANDBOX_|APPROVAL_|ENVIRONMENT_|JOB_)/.test(code ?? '')
+
+export async function dispatch(rt, context, name, rawArgs, signal, { strict = false, background = false, prepare, resolveTarget } = {}) {
+  const fail = message => ({ ...denied(message), ...(strict ? { control: true } : {}) })
+  if (!context.agent || context.agent.session?.id !== context.sessionId || signal?.aborted) return fail('The target session is no longer available.')
+  if (rt.hiddenToolsFor?.(context.sessionId)?.has(name)) return fail('This tool is not available to the target session.')
+  const tools = workflowToolService(rt, context.agent)
+  if (!tools?.execute || !tools?.get) return fail('The session tool service is unavailable.')
+  let cleanup, offResult, offExecute, entered = false, dispatched = false, innerFailure
   try {
     const args = filteredArgs(rt, rawArgs)
+    if (background) {
+      if (!['bash', 'pwsh'].includes(name) || !prepare) return fail('Background mode requires a tracked workflow shell.')
+      args.run_in_background = true
+    }
     const direct = tools.get(name, context.agent)
     const program = direct === undefined ? ptcCall(rt, context, tools, name, args) : undefined
-    if (direct === undefined && !program) return denied('This tool is not available to the target session.')
+    if (direct === undefined && !program) return fail('This tool is not available to the target session.')
     const id = `momo-workflow-${randomUUID()}`
     const call = { type: 'tool-call', id, name: program?.name ?? name, arguments: JSON.stringify(program?.args ?? args) }
+    cleanup = prepare?.({ id, program: Boolean(program), args, tools })
+    if (strict) offExecute = rt.ctx.on?.('tools/execute', async (exec, next) => {
+      if (exec.rootCallId === id && exec.name === name) {
+        if (exec.environment) throw new Error('Choose the local execution environment for this workflow.')
+        if (resolveTarget) {
+          const current = await resolveTarget(exec.signal)
+          if (current.agent !== context.agent || current.scopeKey !== context.scopeKey || rt.hiddenToolsFor?.(context.sessionId)?.has(name)) {
+            throw new Error('The workflow tool or target changed during approval.')
+          }
+        }
+        entered = true
+      }
+      return next()
+    }, { prepend: true })
+    if (strict && program) offResult = rt.ctx.on?.('tools/result', (exec, result) => {
+      if (exec.rootCallId === id && exec.name === name && result.isError) innerFailure = result.error
+    })
+    dispatched = true
     const batch = await tools.execute({ agent: context.agent, calls: [call], signal: signal ?? new AbortController().signal })
     const result = batch?.results?.find(item => item.callId === id)?.result
-    if (!result || result.isError !== false) return denied(safeWorkflowText(rt, result?.error?.message ?? 'The tool did not return a valid result.'))
+    if (!result || result.isError !== false) {
+      const error = result?.error?.info?.code === 'CODE_RUN_FAILED' && innerFailure ? innerFailure : result?.error
+      const code = error?.info?.code
+      const failure = denied(safeWorkflowText(rt, error?.message ?? 'The tool did not return a valid result.'))
+      if (!strict || (entered && ordinaryToolErrors.has(code))) return failure
+      return { ...failure, control: true, ...((!offExecute || entered || !result) && (!knownControlError(code) || code === 'ABORTED') ? { needsVerification: true } : {}) }
+    }
     return { ok: true, output: program ? fromProgram(result) : result.value }
   } catch (error) {
-    return denied(safeWorkflowText(rt, error?.message ?? 'The tool could not be executed.'))
-  }
+    return { ...fail(safeWorkflowText(rt, error?.message ?? 'The tool could not be executed.')), ...(strict && dispatched ? { needsVerification: true } : {}) }
+  } finally { offExecute?.(); offResult?.(); cleanup?.() }
 }
 
 function pathOf(context, path, allowRoot = false) {
@@ -105,20 +139,31 @@ function safeUrl(url) {
 }
 
 const quoteShell = value => `'${value.replaceAll("'", "'\\''")}'`
+// PowerShell treats typographic quotes as syntax too. Emit them as character values.
+function quotePowerShell(value) {
+  if (typeof value !== 'string' || value.includes('\0')) throw new Error('A PowerShell input is invalid.')
+  const literal = `'${value.replaceAll("'", "''").replace(/[\u2018-\u201f]/gu, char => `' + [char]${char.charCodeAt(0)} + '`)}'`
+  return /[\u2018-\u201f]/u.test(value) ? `(${literal})` : literal
+}
 
-function shellArgs(context, input) {
+export function shellArgs(context, input, shell = 'bash') {
   const { command, cwd, env, stdin } = input
   if (!portableWorkflowShell(command)) throw new Error('Use relative workspace paths in a replayable shell step.')
-  const exported = Object.entries(env ?? {}).filter(([name]) => new RegExp(`\\b${name}\\b`).test(command)).map(([name, value]) => {
+  if (shell !== 'bash' && shell !== 'pwsh') throw new Error('Choose Bash or PowerShell for this workflow.')
+  if (shell === 'pwsh' && /\$env:(?:home|userprofile|homedrive|homepath)\b/i.test(command)) throw new Error('Use relative workspace paths in a replayable shell step.')
+  const exported = Object.entries(env ?? {}).map(([name, value]) => {
     if (!/^OMB_ARG_[A-Z][A-Z0-9_]{0,39}$/.test(name) || typeof value !== 'string') throw new Error('A shell input is invalid.')
-    const assignment = `${name}=${quoteShell(value)}`
+    if (!new RegExp(`\\b${name}\\b`).test(command)) return undefined
+    const assignment = shell === 'pwsh' ? `$env:${name} = ${quotePowerShell(value)}` : `${name}=${quoteShell(value)}`
     if (!portableWorkflowShell(`export ${assignment}`)) throw new Error('Use relative workspace paths in shell inputs.')
     return assignment
-  })
-  const source = `${exported.length ? `export ${exported.join(' ')}\n` : ''}${command}`
+  }).filter(Boolean)
+  const prelude = shell === 'pwsh' ? exported.join('\n') : `export ${exported.join(' ')}`
+  const source = `${exported.length ? prelude + '\n' : ''}${command}`
   return {
     description: 'Run a saved MoMo workflow step',
-    command: stdin === undefined ? source : `printf '%s' ${quoteShell(stdin)} | (\n${source}\n)`,
+    command: stdin === undefined ? source : shell === 'pwsh' ? `${quotePowerShell(stdin)} | & {\n${source}\n}`
+      : `printf '%s' ${quoteShell(stdin)} | (\n${source}\n)`,
     ...(cwd === undefined ? {} : { workdir: pathOf(context, cwd, true) }),
   }
 }
@@ -157,23 +202,28 @@ export function captureDelegation(rt, context, input, output) {
   return { bot: { id: target.id, name: target.name }, message: input.goal }
 }
 
-export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispatch, noteReceipt, noteComputerAction = () => {}, stepId, track = promise => promise }) {
+export function createWorkflowExecutors(rt, { runId, resolveTarget, beforeDispatch, noteReceipt, noteComputerAction = () => {}, stepId, track = promise => promise, strict = false }) {
   async function invoke(name, signal, argsOf, map = value => ({ ok: true, output: value }), retain = true) {
     try {
       const context = await resolveTarget(signal)
       const args = argsOf(context)
       beforeDispatch()
-      const outcome = await track(dispatch(rt, context, name, args, signal))
+      const outcome = await track(dispatch(rt, context, name, args, signal, { strict, resolveTarget }))
       const mapped = outcome.ok ? map(outcome.output) : outcome
-      return retain ? cleanResult(rt, mapped) : mapped
+      const result = retain ? cleanResult(rt, mapped) : mapped
+      return strict && result.tooLarge ? { ...result, control: true, needsVerification: true } : result
     } catch (error) {
-      return denied(safeWorkflowText(rt, error?.message ?? 'The tool could not be executed.'))
+      return { ...denied(safeWorkflowText(rt, error?.message ?? 'The tool could not be executed.')), ...(strict ? { control: true } : {}) }
     }
   }
 
   return {
     computer: input => replayWorkflowComputer(rt, { ...input, completed: done => noteComputerAction({ stepId: stepId(), done: (input.startAction ?? 0) + done, total: (input.startAction ?? 0) + input.actions.length }) }, (name, signal, args) => invoke(name, signal, () => args, value => ({ ok: true, output: value }), false)),
-    shell: input => input.where !== 'bot' ? denied('Cloud computer commands cannot run in this session.') : invoke('bash', input.signal, context => shellArgs(context, input), value => shellOutput(rt, value)),
+    shell: input => {
+      if (input.where !== 'bot') return denied('Cloud computer commands cannot run in this session.')
+      const name = input.tool === 'shell' || !input.tool ? 'bash' : input.tool
+      return invoke(name, input.signal, context => shellArgs(context, input, name), value => shellOutput(rt, value))
+    },
     file: input => invoke('write', input.signal, context => ({ file_path: pathOf(context, input.path), content: input.content })),
     app: input => invoke(input.tool, input.signal, context => {
       if (input.app === HARNESS_APP && HARNESS_ACTIONS.has(input.tool)) return harnessArgs(rt, context, input.tool, input.args)

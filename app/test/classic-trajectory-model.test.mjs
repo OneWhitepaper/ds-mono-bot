@@ -89,6 +89,19 @@ test('pairs reused native call IDs within their recorded steps', () => {
   assert.equal(buildTrajectoryRows(entries.slice(-1))[0].id, rows[1].id)
 })
 
+test('keeps native tool failure details paired with their original call', () => {
+  const rows = buildTrajectoryRows([
+    event(1, 'tool/call', { turn: 1, step: 1, callId: 'missing-file', name: 'read_file', arguments: '{}' }),
+    event(2, 'tool/result', { turn: 1, step: 1, message: { source: { callId: 'missing-file' }, isError: true,
+      error: { code: 'ENOENT', message: 'Fixture file was not found', apiKey: 'fake-private-value' }, content: [] } }),
+  ])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].status, 'error')
+  assert.equal(rows[0].detail.result.error.code, 'ENOENT')
+  assert.equal(rows[0].preview, 'Fixture file was not found')
+  assert.doesNotMatch(JSON.stringify(rows), /fake-private-value/)
+})
+
 test('records attempts, retry transitions and stops without inventing missing timing', () => {
   const entries = [
     event(20, 'system/message', { message: message('system-prompt', 'A system entry in a clipped page') }),
@@ -154,4 +167,118 @@ test('masks every projected text and detail, including structured arguments and 
   assert.deepEqual(safeTrajectoryBlock({ type: 'tool-call', name: 'read_file', arguments: entries[1].data.arguments }), {
     type: 'tool-call', name: 'read_file', arguments: { apiKey: '[redacted]', path: 'instructions.md' },
   })
+})
+
+test('pairs native source call IDs with their tool calls and preserves clipped result identity', () => {
+  const entries = [
+    event(1, 'tool/call', { turn: 1, step: 1, callId: 'native', name: 'read_file', arguments: '{"path":"report.txt"}' }, 100),
+    event(2, 'tool/result', { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'native' }, toolCallId: 'legacy-mismatch', content: text('Report read') } }, 150),
+    event(3, 'tool/call', { turn: 1, step: 2, callId: 'native', name: 'read_file', arguments: '{}' }, 200),
+    event(4, 'tool/result', { turn: 1, step: 2, callId: 'native', message: { content: text('Second result') } }, 260),
+  ]
+  const rows = buildTrajectoryRows(entries)
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows.map(row => [row.name, row.seqs, row.start, row.end, row.status]), [
+    ['read_file', [1, 2], 100, 150, 'done'],
+    ['read_file', [3, 4], 200, 260, 'done'],
+  ])
+  assert.equal(rows[0].detail.arguments.path, 'report.txt')
+  assert.equal(rows[0].detail.result.content[0].text, 'Report read')
+  assert.equal(buildTrajectoryRows(entries.slice(1, 2))[0].id, rows[0].id)
+})
+
+test('retains reported usage and first-token timing across settled retry attempts', () => {
+  const rows = buildTrajectoryRows([
+    event(1, 'step/start', { turn: 1, step: 1 }, 1000),
+    event(2, 'assistant/attempt', { turn: 1, step: 1, stream: [
+      { type: 'text-chunks', index: 0, time0: 1100, dt: [10], texts: ['', 'Retry prefix'] },
+      { type: 'chunk', time: 1120, chunk: { type: 'finish', reason: { kind: 'error', failure: { code: 'UPSTREAM' } } } },
+    ] }, 1130),
+    event(3, 'llm/retry', { turn: 1, step: 1, retry: 1 }, 1140),
+    event(4, 'assistant/message', {
+      turn: 1, step: 1, message: message('model', 'Recovered output'),
+      usage: { inputTokens: 128, outputTokens: 64, cacheReadTokens: 32 },
+      stream: [
+        { type: 'reasoning-chunks', index: 0, time0: 1200, dt: [], texts: ['Thinking'] },
+        { type: 'chunk', time: 1290, chunk: { type: 'finish', reason: { kind: 'completed' } } },
+      ],
+    }, 1300),
+  ])
+  const assistant = bySeq(rows, 4)
+  assert.deepEqual(assistant.detail.usage, { inputTokens: 128, outputTokens: 64, cacheReadTokens: 32 })
+  assert.deepEqual(assistant.detail.timing, { stepStartTime: 1000, firstTokenTime: 1110, completedTime: 1300 })
+  assert.deepEqual(bySeq(rows, 1).detail.timing, { stepStartTime: 1000, firstTokenTime: 1110, completedTime: 1300 })
+  assert.equal(JSON.stringify(rows).includes('Retry prefix'), false, 'raw attempt deltas are not copied into details')
+})
+
+test('keeps missing timing and usage unavailable on clipped assistant history', () => {
+  const [row] = buildTrajectoryRows([event(20, 'assistant/message', { turn: 2, step: 1, message: message('model', 'Clipped output') }, 2000)])
+  assert.deepEqual(row.detail.timing, { stepStartTime: null, firstTokenTime: null, completedTime: 2000 })
+  assert.equal(Object.hasOwn(row.detail, 'usage'), false)
+})
+
+test('keeps durable output inspectable when optional historical stream timing is malformed', () => {
+  const [row] = buildTrajectoryRows([event(20, 'assistant/message', {
+    turn: 2, step: 1, message: message('model', 'Retained historical output'),
+    stream: [{ type: 'text-chunks', time0: 1900, texts: ['', 'Historical output'], dt: null }],
+  }, 2000)])
+  assert.equal(row.detail.content[0].text, 'Retained historical output')
+  assert.deepEqual(row.detail.timing, { stepStartTime: null, firstTokenTime: null, completedTime: 2000 })
+})
+
+test('preserves long readable details and attachment references while reporting bounded omissions', () => {
+  const body = 'Readable body '.repeat(2000)
+  const [long] = buildTrajectoryRows([event(1, 'user/message', message('user', body))])
+  assert.equal(long.detail.content[0].text, body)
+  assert.equal(long.detailOmitted, undefined)
+
+  const blocks = Array.from({ length: 100 }, (_, index) => ({ type: 'image', attachment: { id: `image-${index}`, name: `Image ${index}.png` } }))
+  const [bounded] = buildTrajectoryRows([event(2, 'user/message', { source: { kind: 'user' }, content: blocks })])
+  assert.equal(bounded.detail.content[0].attachment.id, 'image-0')
+  assert.equal(bounded.detail.content[79].attachment.id, 'image-79')
+  assert.equal(bounded.detailOmitted, true)
+})
+
+test('pairs standalone compaction lifecycle with summary, route and usage without swallowing its replacement', () => {
+  const entries = [
+    event(1, 'compaction/start', { compactionId: 'manual', turn: null }, 100),
+    event(2, 'compaction/summary', {
+      compactionId: 'manual', summary: text('Earlier work summarized'), provider: 'test', model: 'summarizer',
+      usage: { inputTokens: 100, outputTokens: 20 }, shadowedTokenCount: 80,
+    }, 130),
+    { ...event(3, 'user/message', { ...message('compact-checkpoint', 'Earlier work summarized'), source: { kind: 'compact-checkpoint', compactionId: 'manual' } }, 131), surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } },
+    event(4, 'compaction/end', { compactionId: 'manual', turn: null }, 150),
+  ]
+  const rows = buildTrajectoryRows(entries)
+  assert.equal(rows.length, 2)
+  const request = bySeq(rows, 1)
+  assert.ok(request, 'the recorded compaction start remains inspectable')
+  assert.deepEqual([request.role, request.lane, request.turn, request.step, request.seqs, request.start, request.end, request.status],
+    ['model', 'model', null, null, [1, 2, 4], 100, 150, 'done'])
+  assert.equal(request.preview, 'Earlier work summarized')
+  assert.deepEqual(request.detail.usage, { inputTokens: 100, outputTokens: 20 })
+  assert.equal(request.detail.model, 'summarizer')
+  assert.equal(bySeq(rows, 3).label, 'Context replacement')
+  assert.equal(request.request, undefined, 'compaction is not an ordinary numbered model step')
+  assert.equal(bySeq(buildTrajectoryRows(entries.slice(1)), 2).id, request.id)
+})
+
+test('keeps compaction running until recorded completion and preserves failed or clipped boundaries', () => {
+  const entries = [
+    event(1, 'compaction/start', { compactionId: 'automatic', turn: 3 }, 100),
+    event(2, 'compaction/summary', { compactionId: 'automatic', summary: text('Summary ready') }, 130),
+    event(3, 'compaction/end', { compactionId: 'automatic', turn: 3, error: 'Could not install replacement' }, 150),
+  ]
+  const [pending] = buildTrajectoryRows(entries.slice(0, 2))
+  assert.deepEqual([pending.turn, pending.step, pending.status, pending.end], [3, null, 'running', null])
+  const [failed] = buildTrajectoryRows(entries)
+  assert.deepEqual([failed.status, failed.end], ['error', 150])
+  assert.equal(failed.detail.error, 'Could not install replacement')
+  const [clipped] = buildTrajectoryRows(entries.slice(2))
+  assert.equal(clipped.id, failed.id)
+  assert.deepEqual([clipped.start, clipped.end, clipped.status], [null, 150, 'error'])
+  assert.equal(clipped.preview, 'Could not install replacement')
+  const [summaryOnly] = buildTrajectoryRows(entries.slice(1, 2))
+  assert.deepEqual([summaryOnly.start, summaryOnly.end, summaryOnly.status], [null, null, undefined])
+  assert.equal(summaryOnly.detail.summary[0].text, 'Summary ready')
 })

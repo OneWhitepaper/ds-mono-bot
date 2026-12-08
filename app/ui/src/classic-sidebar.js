@@ -6,12 +6,12 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { MoMoMark } from '../../../ds-bot/src/client/brand.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { ArchiveIcon, BlocksIcon, ChevronRightIcon, ClockIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PeopleIcon, PlusIcon, SidebarIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
-import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { ArchiveIcon, ChevronRightIcon, ClockIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
 import { SPRING_POP } from '../../../ds-bot/src/client/motion.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
+import { summaryText } from './agent-summary-copy.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
 
 const CLASSIC_BROWSER_OWNER = 'classic'
@@ -95,9 +95,10 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
       actions.openMenu?.({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
     },
   },
-  session.running ? h('span', { className: 'dsb-classic-dot', 'aria-hidden': true }) : null,
   h('span', { className: 'dsb-classic-title' }, sessionLabel(session)),
-  session.at > 0 ? h('span', { className: 'dsb-classic-time' }, relativeShort(session.at)) : null),
+  session.running
+    ? h('span', { className: 'dsb-classic-spinner', role: 'status', 'aria-label': t('Working…'), title: t('Working…') }, h(SpinnerIcon))
+    : session.at > 0 ? h('span', { className: 'dsb-classic-time' }, relativeShort(session.at)) : null),
   !readOnly ? h('div', { className: 'dsb-classic-acts' },
     h('button', {
       type: 'button',
@@ -155,10 +156,11 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   }).sort((a, b) => (b.at - a.at) || (b.order - a.order))))
 
   const workspacesKey = useSessions(list => JSON.stringify(list.workspaces ?? []))
-  const [folded, setFolded] = useState(() => new Set())
+  const folded = useUi(value => value.agentWorkspaceFolds) ?? NO_UI_STATE
+  const workspaceOrder = useRef([])
   const statusKey = useSessionStatus(map => JSON.stringify(sessionIds.map(id => ({
     id,
-    running: map.get(id)?.running === true,
+    running: map.get(id)?.running,
   }))))
 
   const sessions = useMemo(() => {
@@ -177,6 +179,20 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     void Promise.resolve(promise).catch(error => actions.reportError?.(error, 'agent-session'))
   }
 
+  const workspaceName = (id, name) => id && id === roster.workspaceId && legacyTeamWorkspaceNames.has(name) ? t('MoMo default workspace') : name
+  const workspaceList = JSON.parse(workspacesKey)
+  const byWorkspace = new Map(workspaceList.map(ws => [ws.id, { ...ws, name: workspaceName(ws.id, ws.name), sessions: [] }]))
+  for (const session of sessions) {
+    const id = session.workspaceId || ''
+    if (!byWorkspace.has(id)) byWorkspace.set(id, { id, name: workspaceName(id, session.workspaceName) || t(id ? 'Workspace' : 'Ungrouped'), sessions: [] })
+    byWorkspace.get(id).sessions.push(session)
+  }
+  // Registry refreshes and late session metadata must not move projects already on screen.
+  const ordered = new Map(workspaceOrder.current.filter(id => byWorkspace.has(id)).map(id => [id, byWorkspace.get(id)]))
+  for (const [id, group] of byWorkspace) ordered.set(id, group)
+  const groups = [...ordered.values()]
+  useLayoutEffect(() => { workspaceOrder.current = groups.map(group => group.id) })
+
   if (!wide) {
     return h('div', { className: 'dsb-classic-rail', 'data-classic-sidebar': 'rail' },
       h('button', {
@@ -188,16 +204,6 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
         onClick: () => createSession(),
       }, h(PencilIcon)))
   }
-
-  const workspaceName = (id, name) => id && id === roster.workspaceId && legacyTeamWorkspaceNames.has(name) ? t('MoMo default workspace') : name
-  const workspaceList = JSON.parse(workspacesKey)
-  const byWorkspace = new Map(workspaceList.map(ws => [ws.id, { ...ws, name: workspaceName(ws.id, ws.name), sessions: [] }]))
-  for (const session of sessions) {
-    const id = session.workspaceId || ''
-    if (!byWorkspace.has(id)) byWorkspace.set(id, { id, name: workspaceName(id, session.workspaceName) || t(id ? 'Workspace' : 'Ungrouped'), sessions: [] })
-    byWorkspace.get(id).sessions.push(session)
-  }
-  const groups = [...byWorkspace.values()]
 
   return h('div', { className: 'dsb-classic-side', 'data-classic-sidebar': 'wide' },
     h('div', { className: 'dsb-classic-head' },
@@ -224,12 +230,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
       !readOnly && actions.openAgentWorkspace ? h('button', {
         type: 'button', className: 'dsb-agent-nav-row dsb-classic-workspace-add', 'aria-haspopup': 'dialog',
         onClick: () => actions.openAgentWorkspace(result => {
-          if (result?.id) setFolded(previous => {
-            if (!previous.has(result.id)) return previous
-            const next = new Set(previous)
-            next.delete(result.id)
-            return next
-          })
+          if (result?.id) actions.setAgentWorkspaceCollapsed(result.id, false)
         }),
       }, h(PlusIcon), h('span', null, t('Add project workspace'))) : null),
     pluginRows,
@@ -237,22 +238,17 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
       groups.length === 0 ? h('div', { className: 'dsb-classic-empty' },
         h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet'))) : groups.map(group => h('div', { key: group.id },
           h('div', { className: 'dsb-classic-workspace' },
-            h('button', { type: 'button', className: 'dsb-classic-workspace-title', 'aria-expanded': !folded.has(group.id), onClick: () => {
-              setFolded(previous => {
-                const next = new Set(previous)
-                if (next.has(group.id)) next.delete(group.id)
-                else next.add(group.id)
-                return next
-              })
-            } }, h(FolderIcon), h('span', null, group.name)),
+            h('button', { type: 'button', className: 'dsb-classic-workspace-title', 'aria-expanded': !folded[group.id],
+              onClick: () => actions.setAgentWorkspaceCollapsed(group.id, !folded[group.id]),
+            }, h(FolderIcon), h('span', null, group.name)),
             group.id && !readOnly ? h('button', { type: 'button', className: 'bt-icon-btn dsb-classic-workspace-plus',
               'aria-label': t('New session in {name}', { name: group.name }), title: t('New session in {name}', { name: group.name }),
               onClick: () => {
-                setFolded(previous => { const next = new Set(previous); next.delete(group.id); return next })
+                actions.setAgentWorkspaceCollapsed(group.id, false)
                 createSession({ workspaceId: group.id })
               },
             }, h(PlusIcon)) : null),
-          !folded.has(group.id) && group.sessions.length ? h('div', { role: 'list', 'aria-label': group.name },
+          !folded[group.id] && group.sessions.length ? h('div', { role: 'list', 'aria-label': group.name },
             group.sessions.map(session => h(ClassicSessionRow, { key: session.id, session, agent, actions, renaming: renaming === session.id, readOnly }))) : null))))
 }
 
@@ -264,175 +260,65 @@ const useNoStatus = selector => selector(NO_STATUS_MAP)
 const useNoUi = selector => selector(NO_UI_STATE)
 const useNoRoster = selector => selector(NO_ROSTER_STATE)
 
-function subagentModeText(mode) {
-  if (mode === 'continuable') return t('Continuable')
-  if (mode === 'one-shot' || mode === 'one_shot') return t('One-shot')
-  if (mode === 'external') return t('External')
-  return ''
-}
-
-function usePopoverDismiss(open, rootRef, close) {
-  useEscape(close, open, { priority: 25 })
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return undefined
-    const onDown = (event) => {
-      if (rootRef.current && event.target && rootRef.current.contains(event.target)) return
-      close()
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [open, rootRef, close])
-}
-
-function ClassicSubagentMenu({ sessionId, catalog, useSessionStatus, onOpenSubagent }) {
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef(null)
-  const close = useCallback(() => setOpen(false), [])
-  usePopoverDismiss(open, rootRef, close)
-
-  const items = Array.isArray(catalog) ? catalog : EMPTY_LIST
-  const childIds = useMemo(() => items.map(item => item.childSessionId), [items])
-  const runningKey = (useSessionStatus ?? useNoStatus)(map => JSON.stringify(
-    childIds.map(id => [id, map.get(id)?.running === true]),
-  ))
-  const runningById = useMemo(() => new Map(JSON.parse(runningKey)), [runningKey])
-
-  if (items.length === 0) return null
-  const runningCount = items.filter(item => runningById.get(item.childSessionId) === true).length
-
-  return h('div', { ref: rootRef, className: 'dsb-classic-pop-wrap' },
-    h('button', {
-      type: 'button',
-      className: 'dsb-classic-bar-pill',
-      'data-classic-subagents': '',
-      'data-active': runningCount > 0 ? '' : undefined,
-      'aria-haspopup': 'menu',
-      'aria-expanded': open,
-      'aria-label': t('Subagents'),
-      title: t('Subagents'),
-      onClick: () => setOpen(v => !v),
-    },
-    h(PeopleIcon),
-    h('span', { className: 'dsb-classic-pill-count' }, String(items.length)),
-    runningCount > 0 ? h('span', { className: 'dsb-classic-bar-dot', 'aria-hidden': true }) : null),
-    open ? h('div', { className: 'dsb-classic-popover', role: 'menu', 'aria-label': t('Subagents') },
-      h('div', { className: 'dsb-classic-pop-head' }, t('Subagents')),
-      h('div', { className: 'dsb-classic-pop-list' },
-        items.map((item) => {
-          const isRunning = runningById.get(item.childSessionId) === true
-          const label = item.label || item.name || item.childSessionId
-          const modeLabel = subagentModeText(item.mode)
-          const clickable = item.mode !== 'external' && typeof onOpenSubagent === 'function'
-          return h('button', {
-            key: item.childSessionId,
-            type: 'button',
-            role: 'menuitem',
-            className: 'dsb-classic-pop-row',
-            disabled: !clickable,
-            onClick: () => {
-              if (!clickable) return
-              onOpenSubagent({
-                sessionId: item.childSessionId,
-                parentSessionId: sessionId,
-                mode: item.mode || 'unknown',
-                label,
-                name: item.name || '',
-              })
-              setOpen(false)
-            },
-          },
-          h('span', { className: 'dsb-classic-pop-title', title: label }, label),
-          h('span', { className: 'dsb-classic-pop-meta' },
-            isRunning
-              ? h('span', { className: 'dsb-tool-pill', 'data-tone': 'ok' }, t('Running'))
-              : h('span', { className: 'dsb-tool-pill' }, t('Completed')),
-            modeLabel ? h('span', { className: 'dsb-tool-pill' }, modeLabel) : null))
-        }))) : null)
-}
-
-function ClassicJobsMenu({ sessionId, feed, readOnly }) {
-  const [open, setOpen] = useState(false)
-  const [jobs, setJobs] = useState(EMPTY_LIST)
+export function ClassicBackgroundJobs({ sessionId, feed, readOnly }) {
+  const [snapshot, setSnapshot] = useState(null)
   const [previewId, setPreviewId] = useState(null)
-  const rootRef = useRef(null)
-  const mountedRef = useRef(true)
-  const close = useCallback(() => setOpen(false), [])
-  usePopoverDismiss(open, rootRef, close)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
+  const currentRequest = useRef(null)
+  const current = snapshot?.sessionId === sessionId ? snapshot : null
+  const jobs = current?.jobs ?? EMPTY_LIST
+  const runningCount = jobs.filter(item => item?.status === 'running' || item?.status === 'stopping').length
 
   const refresh = useCallback(async () => {
-    if (!sessionId) { setJobs(EMPTY_LIST); return }
+    if (!sessionId) return
+    currentRequest.current?.abort()
+    const request = new AbortController()
+    currentRequest.current = request
     try {
-      const res = await call('job-list', { sessionId })
-      if (!mountedRef.current) return
-      setJobs(Array.isArray(res?.jobs) ? res.jobs : EMPTY_LIST)
+      const res = await call('job-list', { sessionId }, request.signal)
+      if (!request.signal.aborted) setSnapshot({ sessionId, jobs: Array.isArray(res?.jobs) ? res.jobs : EMPTY_LIST })
     } catch {
-      if (mountedRef.current) setJobs(EMPTY_LIST)
+      if (!request.signal.aborted) setSnapshot({ sessionId, error: true })
     }
   }, [sessionId])
 
   useEffect(() => {
     setPreviewId(null)
-    if (!sessionId) { setJobs(EMPTY_LIST); return undefined }
+    if (!sessionId) return undefined
     void refresh()
-    if (!feed || typeof feed.on !== 'function') return undefined
-    return feed.on((event, data) => {
-      if (event !== 'jobs') return
-      if (data?.sessionId && data.sessionId !== sessionId) return
-      void refresh()
+    const off = feed?.on?.((event, data) => {
+      if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refresh()
     })
+    return () => { currentRequest.current?.abort(); off?.() }
   }, [sessionId, feed, refresh])
 
-  useEffect(() => {
-    if (open) void refresh()
-  }, [open, refresh])
+  if (!current) return h('p', { className: 'dsb-summary-meta', role: 'status' }, t('Loading…'))
+  if (current.error) return h('div', { className: 'dsb-summary-meta', role: 'status' },
+    summaryText('Couldn’t load background jobs'), ' ',
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: refresh }, t('Retry')))
+  if (!jobs.length) return h('p', { className: 'dsb-summary-meta' }, summaryText('No background jobs'))
 
-  if (jobs.length === 0) return null
-  const runningCount = jobs.filter(item => item?.status === 'running' || item?.status === 'stopping').length
-
-  return h('div', { ref: rootRef, className: 'dsb-classic-pop-wrap' },
-    h('button', {
-      type: 'button',
-      className: 'dsb-classic-bar-pill',
-      'data-classic-jobs': '',
-      'data-active': runningCount > 0 ? '' : undefined,
-      'aria-haspopup': 'dialog',
-      'aria-expanded': open,
-      'aria-label': t('Background jobs'),
-      title: t('Background jobs'),
-      onClick: () => setOpen(v => !v),
-    },
-    h(TerminalIcon),
-    h('span', { className: 'dsb-classic-pill-count' }, String(runningCount > 0 ? runningCount : jobs.length)),
-    runningCount > 0 ? h('span', { className: 'dsb-classic-bar-dot', 'aria-hidden': true }) : null),
-    open ? h('div', { className: 'dsb-classic-popover dsb-classic-jobs-pop', role: 'region', 'aria-label': t('Background jobs') },
-      h('div', { className: 'dsb-classic-pop-head' },
-        h('span', null, t('Background jobs')),
-        runningCount > 0 ? h('span', { className: 'dsb-tool-pill', 'data-tone': 'warn' }, t('{count} running', { count: runningCount })) : null),
-      h('div', { className: 'dsb-classic-pop-list' },
-        jobs.map((item) => {
-          const isOpen = previewId === item.id
-          return h('div', { key: item.id, className: 'dsb-classic-job-item' },
-            h('div', { className: 'dsb-classic-job-head' },
-              h('button', {
-                type: 'button',
-                className: 'dsb-classic-job-toggle',
-                'aria-expanded': isOpen,
-                onClick: () => setPreviewId(cur => (cur === item.id ? null : item.id)),
-              },
-              h('span', { className: 'dsb-classic-job-chev', 'data-open': isOpen ? '' : undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
-              h('span', { className: 'dsb-classic-pop-title', title: item.label || item.id }, item.label || item.id)),
-              h('span', { className: 'dsb-tool-pill', 'data-tone': jobStatusTone(item.status) }, t(JOB_STATUS_LABELS[item.status] ?? item.status)),
-              item.status === 'running' && !readOnly
-                ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refresh() } })
-                : null),
-            isOpen ? h('div', { className: 'dsb-classic-job-body' },
-              h(BackgroundJobPanel, { sessionId, jobId: item.id, feed, readOnly, initialStatus: item.status })) : null)
-        }))) : null)
+  return h('div', { className: 'dsb-summary-jobs' },
+    runningCount > 0 ? h('div', { className: 'dsb-classic-pop-head' },
+      h('span', { className: 'dsb-tool-pill', 'data-tone': 'warn' }, t('{count} running', { count: runningCount }))) : null,
+    h('div', { className: 'dsb-classic-pop-list' }, jobs.map((item) => {
+      const isOpen = previewId === item.id
+      return h('div', { key: item.id, className: 'dsb-classic-job-item' },
+        h('div', { className: 'dsb-classic-job-head' },
+          h('button', {
+            type: 'button',
+            className: 'dsb-classic-job-toggle',
+            'aria-expanded': isOpen,
+            onClick: () => setPreviewId(cur => (cur === item.id ? null : item.id)),
+          },
+          h('span', { className: 'dsb-classic-job-chev', 'data-open': isOpen ? '' : undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
+          h('span', { className: 'dsb-classic-pop-title', title: item.label || item.id }, item.label || item.id)),
+          h('span', { className: 'dsb-tool-pill', 'data-tone': jobStatusTone(item.status) }, t(JOB_STATUS_LABELS[item.status] ?? item.status)),
+          item.status === 'running' && !readOnly
+            ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refresh() } })
+            : null),
+        isOpen ? h('div', { className: 'dsb-classic-job-body' },
+          h(BackgroundJobPanel, { sessionId, jobId: item.id, feed, readOnly, initialStatus: item.status })) : null)
+    })))
 }
 
 export function ClassicHeader({
@@ -446,9 +332,6 @@ export function ClassicHeader({
   readOnly = false,
   sidebarWide = true,
   controls = null,
-  subagentCatalog = EMPTY_LIST,
-  onOpenSubagent = null,
-  feed = null,
 }) {
   const hasRow = useSessions(list => list.byId[sessionId] !== undefined)
   const title = useSessions((list) => {
@@ -486,11 +369,9 @@ export function ClassicHeader({
   const canToggleBrowser = browserEnabled && (typeof actions?.toggleBrowser === 'function' || typeof actions?.openBrowser === 'function')
 
   const toolbar = h('div', { className: 'dsb-classic-bar-tools' },
-    !inlineRename && sessionId && typeof actions.openSettings === 'function' ? h('button', {
-      type: 'button', className: 'bt-icon-btn', 'aria-label': t('Current capabilities'), title: t('Current capabilities'),
-      onClick: () => actions.openSettings('capabilities', sessionId),
-    }, h(BlocksIcon)) : null,
     inlineRename ? null : controls,
+    !inlineRename && controls && (canToggleBrowser || canToggleRightPanel)
+      ? h('span', { className: 'dsb-classic-tools-divider', 'aria-hidden': true }) : null,
     canToggleBrowser ? h('button', {
       type: 'button',
       className: 'bt-icon-btn dsb-classic-bar-tool',
@@ -512,9 +393,7 @@ export function ClassicHeader({
         if (typeof actions.toggleRightPanel === 'function') actions.toggleRightPanel()
         else actions.openFiles?.()
       },
-    }, h(FolderIcon)) : null,
-    !blank && !inlineRename ? h(ClassicSubagentMenu, { sessionId, catalog: subagentCatalog, useSessionStatus, onOpenSubagent }) : null,
-    !blank && !inlineRename ? h(ClassicJobsMenu, { sessionId, feed, readOnly }) : null)
+    }, h(FolderIcon)) : null)
 
   if (inlineRename) {
     const commit = (keep) => {
@@ -572,7 +451,7 @@ export function ClassicHeader({
     className: 'dsb-classic-bar',
     'data-has-actions': showActions ? '' : undefined,
   },
-  h('div', { className: 'dsb-classic-bar-center' },
+  h('div', { className: 'dsb-classic-bar-heading' },
     h('span', { className: 'dsb-classic-bar-title', title: label }, label),
     running ? h('span', { className: 'dsb-classic-bar-dot', 'aria-hidden': true }) : null,
     showActions ? h('button', {

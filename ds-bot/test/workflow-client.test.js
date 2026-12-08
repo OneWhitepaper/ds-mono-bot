@@ -293,6 +293,61 @@ test('library runs use the chosen conversation and edited named inputs, then can
   } finally { await ui.close() }
 })
 
+test('a completed script refreshes a busy library until the owner is idle without manual refresh', async () => {
+  const clock = activityClock()
+  const task = { id: 'availability-run', sessionId: 'session-a', workflowId: item.id, kind: 'script', status: 'running', steps: [] }
+  const definition = { ...item, workflow: { version: 1, kind: 'script', summary: 'Return a value', source: 'return 1;', args: {} } }
+  let busy = false
+  let started = false
+  let status = 'running'
+  let reads = 0
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, endpoint => {
+    const available = { ...definition, runnable: !busy, runnableReason: busy ? 'Wait for the current turn to finish before running the workflow.' : undefined, history: started ? [{ ...task, status }] : [] }
+    if (endpoint === 'workflow-list') return { items: [available], context: { busy } }
+    if (endpoint === 'workflow-read') { reads++; return available }
+    if (endpoint === 'workflow-run') { started = true; busy = true; return task }
+    if (endpoint === 'workflow-run-status') return { ...task, status }
+    throw new Error(endpoint)
+  }, clock)
+  const advance = async () => React.act(async () => {
+    const timers = [...clock.pending]
+    clock.pending.clear()
+    for (const [, timer] of timers) timer.callback()
+    await tick()
+    await tick()
+  })
+  try {
+    await ui.click('Report')
+    await ui.click('Run workflow')
+    status = 'done'
+    await advance()
+    assert.equal(ui.button('Run workflow').disabled, true)
+    assert.match(ui.text(), /Wait for the current turn/)
+    assert.ok(clock.pending.size > 0, 'busy Agent availability remains scheduled after the script finishes')
+    busy = false
+    await advance()
+    assert.equal(ui.button('Run workflow').disabled, false)
+    assert.doesNotMatch(ui.text(), /Wait for the current turn/)
+    assert.equal(clock.pending.size, 0, 'availability polling ends once the Agent is idle')
+    const finishedReads = reads
+    await advance()
+    assert.equal(reads, finishedReads)
+  } finally { await ui.close() }
+})
+
+test('library availability does not poll unavailable tools or read-only targets', async () => {
+  for (const readOnly of [false, true]) {
+    const clock = activityClock()
+    const blocked = { ...item, runnable: false, runnableReason: readOnly ? 'Wait for the current turn to finish before running the workflow.' : 'This workflow includes a tool unavailable in the selected conversation.', history: [] }
+    const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster: { ...roster, readOnly } }, endpoint => endpoint === 'workflow-list' ? { items: [blocked] } : blocked, clock)
+    try {
+      await ui.click('Report')
+      assert.equal(ui.button('Run workflow').disabled, true)
+      assert.equal(clock.pending.size, 0)
+    } finally { await ui.close() }
+  }
+})
+
 test('run history keeps cancelled statuses and newly started runs when another run is selected', async () => {
   const waiting = { id: 'run-old', workflowId: item.id, sessionId: 'session-b', status: 'waiting', steps: [], startedAt: 1 }
   let started = 0
@@ -649,8 +704,9 @@ test('chat activity keeps run and edit cards folded, exposes undo, and cancels r
   try {
     const cards = ui.document.querySelectorAll('[data-workflow-chat-card]')
     assert.equal(cards.length, 2)
-    assert.equal([...cards].every(card => !card.open), true)
+    assert.equal([...cards].every(card => card.querySelector('button[aria-expanded=false]')), true)
     assert.match(ui.text(), /Report/)
+    await ui.click('Workflow updated · Report')
     await ui.click('Undo')
     assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-undo').payload, { sessionId: 'session-a', token: 'chat-undo' })
     await ui.render({ sessionId: 'session-b' })
@@ -914,6 +970,7 @@ test('unknown edit feedback retains Undo in the dock without attaching to the la
     assert.match(ui.document.querySelector('[data-workflow-placement=dock]').textContent, /Unknown edit/)
     assert.equal(ui.document.querySelector('[data-workflow-placement=turn]'), null)
     assert.doesNotMatch(ui.text(), /Unknown old run/)
+    await ui.click('Workflow updated · Unknown edit')
     await ui.click('Undo')
     assert.equal(undone, true)
     assert.equal(ui.calls.filter(call => call.endpoint === 'workflow-runs').length, 2)
@@ -959,4 +1016,284 @@ test('changing the current workspace scope aborts and discards prior session act
     assert.doesNotMatch(ui.text(), /Private old workspace/)
   } finally { await ui.close() }
   assert.equal(listeners.size, 0)
+})
+
+const script = { version: 1, kind: 'script', summary: 'Read a report', source: 'return args.name;', args: { name: { label: 'File name', default: 'report.txt' } } }
+const scriptDraft = { draftId: 'script-draft', digest: 'approved-content', title: 'Report reader', workflow: script, source, missingCapabilities: ['file_read'] }
+const scriptItem = { ...item, title: scriptDraft.title, workflow: script }
+
+test('an explicit skill-center workflow choice opens the existing script editor', async () => {
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster, initialCreate: true }, () => ({ items: [] }))
+  try {
+    assert.ok(ui.document.querySelector('textarea[aria-label="Script source"]'))
+    assert.equal(ui.button('Preview workflow').disabled, true)
+    await ui.click('Cancel')
+    assert.equal(ui.document.querySelector('textarea[aria-label="Script source"]'), null)
+    assert.equal(ui.button('Create script workflow').disabled, false)
+    assert.deepEqual(ui.calls.map(call => call.endpoint), ['workflow-list'])
+  } finally { await ui.close() }
+})
+
+test('an empty library previews the full script and parsed inputs before confirming its digest', async () => {
+  let saved = false
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, endpoint => {
+    if (endpoint === 'workflow-list') return { items: saved ? [scriptItem] : [] }
+    if (endpoint === 'workflow-script-preview') return scriptDraft
+    if (endpoint === 'workflow-script-save') { saved = true; return scriptItem }
+    if (endpoint === 'workflow-read') return scriptItem
+    throw new Error(endpoint)
+  })
+  try {
+    await ui.click('Create script workflow')
+    await ui.input('Workflow name', scriptItem.title)
+    await ui.input('Summary', script.summary)
+    await ui.input('Script source', script.source)
+    await ui.input('Input definitions (JSON)', '[]')
+    await ui.click('Preview workflow')
+    assert.equal(ui.calls.length, 1)
+    await ui.input('Input definitions (JSON)', JSON.stringify(script.args))
+    await ui.click('Preview workflow')
+    assert.deepEqual(ui.calls.at(-1).payload, { sessionId: 'session-a', title: scriptItem.title, source: script.source, summary: script.summary, args: script.args })
+    assert.match(ui.text(), /return args.name;/)
+    assert.match(ui.text(), /report.txt/)
+    assert.match(ui.text(), /file_read/)
+    await ui.click('Edit draft')
+    assert.equal(ui.button('Confirm and save'), undefined)
+    await ui.click('Preview workflow')
+    await ui.click('Confirm and save')
+    assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-script-save').payload, { sessionId: 'session-a', draftId: scriptDraft.draftId, title: scriptItem.title, digest: scriptDraft.digest })
+    assert.equal(ui.button('Run workflow').disabled, false)
+  } finally { await ui.close() }
+})
+
+test('model proposals use the same confirmation in the dock and refresh only through existing activity reads', async () => {
+  const ui = await mount([{ name: 'WorkflowActivity', props: { dock: true } }, { name: 'WorkflowActivity', props: { turn: 1 } }], { sessionId: 'session-a', roster }, endpoint => endpoint === 'workflow-runs' ? { drafts: [scriptDraft] } : scriptItem)
+  try {
+    assert.deepEqual(ui.calls.map(call => call.endpoint), ['workflow-runs'])
+    assert.equal(ui.document.querySelectorAll('[data-workflow-draft]').length, 1)
+    assert.match(ui.text(), /return args.name;/)
+    await ui.click('Confirm and save')
+    assert.equal(ui.calls.filter(call => call.endpoint === 'workflow-script-save').length, 1)
+    assert.ok(workflowToolEvidence([toolResult('propose_workflow')], 1))
+  } finally { await ui.close() }
+})
+
+test('script revision previews preserve the old run and wait for cancellation cleanup before a fresh run', async () => {
+  let current = scriptItem
+  let old = { id: 'old-run', sessionId: 'session-a', workflowId: item.id, kind: 'script', revision: 1, status: 'waiting', title: 'Old report', steps: [{ id: 'call1', label: 'Read report', state: 'done' }] }
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, endpoint => {
+    if (endpoint === 'workflow-list') return { items: [current] }
+    if (endpoint === 'workflow-read') return { ...current, history: [old] }
+    if (endpoint === 'workflow-script-edit-preview') return { ...scriptDraft, workflow: { ...script, source: 'return 2;' } }
+    if (endpoint === 'workflow-script-save') { current = { ...current, revision: 2, workflow: { ...script, source: 'return 2;' } }; return current }
+    if (endpoint === 'workflow-cancel') { old = { ...old, status: 'cancelled', cleanupPending: true }; return old }
+    if (endpoint === 'workflow-run-status') return old
+    throw new Error(endpoint)
+  })
+  try {
+    await ui.click(scriptItem.title)
+    assert.equal(ui.button('Run workflow').disabled, true)
+    assert.match(ui.text(), /Old report/)
+    await ui.click('Edit workflow')
+    await ui.input('Script source', 'return 2;')
+    await ui.click('Preview workflow')
+    assert.equal(ui.calls.at(-1).payload.revision, 1)
+    await ui.click('Confirm and save')
+    assert.equal(ui.button('Run workflow').disabled, true)
+    await ui.click('Cancel run')
+    assert.equal(ui.button('Run workflow').disabled, true)
+    old = { ...old, cleanupPending: false, updatedAt: 20 }
+    await ui.click('Check run status')
+    assert.equal(ui.button('Run workflow').disabled, false)
+  } finally { await ui.close() }
+})
+
+test('repair reads the failing script revision and previews a fresh draft bound to that run', async () => {
+  const run = { id: 'failed-script', workflowId: scriptItem.id, sessionId: 'session-a', revision: 1, kind: 'script', status: 'failed', steps: [{ id: 'slot-1', label: 'Inspect report', state: 'done', output: { lines: 17 } }], error: { message: 'Missing file' }, learning: { fix: {} } }
+  let revision = 2
+  const ui = await mount('WorkflowRun', { run, readOnly: false, onChange: () => {} }, endpoint => {
+    if (endpoint === 'workflow-read') return { ...scriptItem, revision }
+    if (endpoint === 'workflow-script-edit-preview') return scriptDraft
+    throw new Error(endpoint)
+  })
+  try {
+    assert.match(ui.text(), /"lines": 17/)
+    assert.equal(ui.button('Preview fix'), undefined)
+    await ui.click('Edit failed script')
+    assert.match(ui.text(), /A newer revision is already saved/)
+    assert.equal(ui.button('Preview workflow'), undefined)
+    revision = 1
+    await ui.click('Edit failed script')
+    await ui.input('Script source', 'return 17;')
+    await ui.click('Preview workflow')
+    assert.equal(ui.calls.at(-1).payload.runId, run.id)
+    assert.equal(ui.calls.at(-1).payload.revision, run.revision)
+    assert.match(ui.text(), /Missing file/)
+  } finally { await ui.close() }
+})
+
+test('changing the library workspace aborts script preview and drops its editable source', async () => {
+  let scope = 'workspace-a', finish
+  const listeners = new Set()
+  const actions = { workflowScope: () => scope, watchWorkflowScope: (_id, listener) => { listeners.add(listener); return () => listeners.delete(listener) } }
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster, actions }, endpoint => endpoint === 'workflow-list' ? { items: [] } : new Promise(resolve => { finish = resolve }))
+  try {
+    await ui.click('Create script workflow')
+    await ui.input('Workflow name', 'Old scope')
+    await ui.input('Summary', script.summary)
+    await ui.input('Script source', script.source)
+    await ui.click('Preview workflow')
+    const pending = ui.calls.at(-1)
+    scope = 'workspace-b'
+    await React.act(async () => { for (const listener of listeners) listener(); await tick() })
+    assert.equal(pending.signal.aborted, true)
+    await React.act(async () => { finish(scriptDraft); await tick() })
+    assert.equal(ui.button('Confirm and save'), undefined)
+    assert.equal(ui.button('Preview workflow'), undefined)
+  } finally { await ui.close() }
+})
+
+test('only listed imports can request a scoped preview and its confirmation selects the new local copy', async () => {
+  let saved = false
+  const imported = { id: 'old-id', manifestId: 'import-record', title: 'Imported reader', summary: 'Read imported reports' }
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, endpoint => {
+    if (endpoint === 'workflow-list') return { items: saved ? [scriptItem] : [], imports: [imported] }
+    if (endpoint === 'workflow-import-preview') return scriptDraft
+    if (endpoint === 'workflow-script-save') { saved = true; return scriptItem }
+    if (endpoint === 'workflow-read') return scriptItem
+    throw new Error(endpoint)
+  })
+  try {
+    assert.equal(ui.calls.length, 1)
+    await ui.click('Imported workflows')
+    assert.equal(ui.button('Review').getAttribute('aria-label'), 'Review Imported reader')
+    await ui.click('Review')
+    assert.deepEqual(ui.calls.at(-1).payload, { sessionId: 'session-a', manifestId: imported.manifestId, id: imported.id })
+    assert.match(ui.text(), /return args.name;/)
+    assert.equal(ui.calls.some(call => call.endpoint === 'workflow-read'), false)
+    await ui.click('Confirm and save')
+    assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-script-save').payload, { sessionId: 'session-a', draftId: scriptDraft.draftId, digest: scriptDraft.digest, title: scriptItem.title })
+    assert.equal(ui.button('Run workflow').disabled, false)
+  } finally { await ui.close() }
+})
+
+test('refreshing recent history retains older script runs that still need to finish', async () => {
+  const old = { id: 'older', sessionId: 'session-a', status: 'waiting', revision: 1, title: 'Unfinished report', kind: 'script', updatedAt: 1, steps: [] }
+  const history = Array.from({ length: 24 }, (_, index) => ({ ...old, id: `newer-${index}`, title: 'Completed run', status: 'done', updatedAt: index + 10 }))
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster }, endpoint => endpoint === 'workflow-list' ? { items: [scriptItem] } : { ...scriptItem, history: [...history, old] })
+  try {
+    await ui.click(scriptItem.title)
+    await ui.click('Refresh')
+    assert.match(ui.text(), /Unfinished report/)
+    assert.equal(ui.button('Run workflow').disabled, true)
+  } finally { await ui.close() }
+})
+
+test('cancelled scripts require explicit stopped-task confirmation before clearing pending cleanup', async () => {
+  const run = { id: 'cancelled-script', sessionId: 'session-a', kind: 'script', status: 'cancelled', cleanupPending: true, steps: [] }
+  const updates = []
+  const ui = await mount('WorkflowRun', { run, readOnly: false, onChange: value => updates.push(value) }, () => ({ ...run, cleanupPending: false }), activityClock())
+  try {
+    assert.equal(ui.button('Confirm stopped')?.disabled, true)
+    assert.equal(ui.button('Cancel run'), undefined)
+    await React.act(async () => { ui.checkbox('I verified that the tasks have stopped').click(); await tick() })
+    await ui.click('Confirm stopped')
+    assert.deepEqual(ui.calls[0].payload, { sessionId: 'session-a', runId: run.id, verified: true })
+    assert.equal(updates[0].cleanupPending, false)
+    await ui.render({ run: updates[0] })
+    assert.equal(ui.button('Confirm stopped'), undefined)
+  } finally { await ui.close() }
+})
+
+test('a completed script can stop its remaining background tasks while retaining its output', async () => {
+  const run = { id: 'completed-with-job', sessionId: 'session-a', kind: 'script', status: 'done', cleanupPending: true, steps: [], output: 'file won' }
+  const updates = []
+  const ui = await mount('WorkflowRun', { run, readOnly: false, onChange: value => updates.push(value) }, () => ({ ...run, cleanupPending: false }), activityClock())
+  try {
+    assert.equal(ui.button('Stop remaining tasks').disabled, false)
+    await ui.click('Stop remaining tasks')
+    assert.deepEqual(ui.calls[0].payload, { sessionId: 'session-a', runId: run.id })
+    assert.equal(updates[0].status, 'done')
+    assert.equal(updates[0].output, 'file won')
+  } finally { await ui.close() }
+})
+
+test('script recovery needs an actual verified result before it can skip dispatch', async () => {
+  const run = { id: 'verify-script', sessionId: 'session-a', kind: 'script', status: 'needs_verification', steps: [], requiresInput: { type: 'verification', step: 'save#1' }, error: { canRetry: true } }
+  const ui = await mount('WorkflowRun', { run, readOnly: false, onChange() {} }, () => ({ ...run, status: 'done' }))
+  try {
+    assert.equal(Boolean(ui.button('Skip completed step')), false)
+    assert.equal(ui.button('Use verified result')?.disabled, true)
+    await React.act(async () => { ui.checkbox('I checked whether the step completed').click(); await tick() })
+    assert.equal(ui.button('Use verified result').disabled, true)
+    assert.equal(ui.button('Retry failed step').disabled, false)
+    await ui.input('Response', '   ')
+    assert.equal(ui.button('Use verified result').disabled, true)
+    await ui.input('Response', '{"path":"saved.txt"}')
+    await ui.click('Use verified result')
+    assert.deepEqual(ui.calls[0].payload, { sessionId: 'session-a', runId: run.id, response: '{"path":"saved.txt"}', action: 'skip', verified: true })
+  } finally { await ui.close() }
+})
+
+test('local task waits poll their result without asking for a model response', async () => {
+  const run = { id: 'job-script', sessionId: 'session-b', kind: 'script', status: 'waiting', steps: [], requiresInput: { type: 'job', label: 'Build report', prompt: 'Waiting for the local task.' } }
+  const clock = activityClock()
+  const updates = []
+  const ui = await mount('WorkflowRun', { run, readOnly: false, onChange: value => updates.push(value) }, () => ({ ...run, status: 'done' }), clock)
+  try {
+    assert.equal(Boolean(ui.document.querySelector('textarea')), false)
+    assert.equal(Boolean(ui.button('Continue run')), false)
+    assert.equal(ui.button('Cancel run').disabled, false)
+    assert.deepEqual([...clock.pending.values()].map(timer => timer.ms), [1200])
+    await React.act(async () => {
+      const [id, timer] = [...clock.pending][0]
+      clock.pending.delete(id)
+      timer.callback()
+      await tick()
+    })
+    assert.equal(ui.calls[0].endpoint, 'workflow-run-status')
+    assert.equal(updates[0].status, 'done')
+    assert.equal(clock.pending.size, 0)
+  } finally { await ui.close() }
+})
+
+test('script execution details load full saved events on demand and paginate in read-only views', async () => {
+  const run = { id: 'history-script', sessionId: 'session-a', kind: 'script', status: 'done', totalSteps: 300, steps: [{ id: '299', label: 'Recent result', state: 'done' }, { id: '300', label: 'Final result', state: 'done' }] }
+  const first = { sequence: 1, event: 'intent', slot: 'write#1', kind: 'step.file', input: { path: 'old.txt', content: '<img src=x onerror=alert(1)>' } }
+  const second = { sequence: 2, event: 'result', slot: 'write#1', value: 'x'.repeat(1400), ok: true }
+  const ui = await mount('WorkflowRun', { run, readOnly: true, onChange() {} }, (_endpoint, payload) => payload.cursor === 1 ? { events: [second] } : { events: [first], nextCursor: 1 })
+  try {
+    assert.equal(ui.calls.length, 0)
+    assert.match(ui.text(), /Showing 2 of 300 recorded actions/)
+    const details = [...ui.document.querySelectorAll('details')].find(node => node.querySelector('summary')?.textContent === 'Execution details')
+    assert.ok(details)
+    await React.act(async () => { details.open = true; details.dispatchEvent(new ui.document.defaultView.Event('toggle')); await tick() })
+    assert.deepEqual(ui.calls[0].payload, { sessionId: 'session-a', runId: run.id, limit: 40 })
+    assert.match(ui.text(), /old\.txt/)
+    assert.equal(ui.document.querySelector('img'), null)
+    await ui.click('Load more events')
+    assert.deepEqual(ui.calls[1].payload, { sessionId: 'session-a', runId: run.id, cursor: 1, limit: 40 })
+    assert.equal(details.querySelectorAll('pre').length, 2)
+    assert.ok(details.textContent.includes(second.value))
+    assert.equal(ui.button('Load more events'), undefined)
+  } finally { await ui.close() }
+})
+
+test('execution details can retry a deferred journal read and discard an old run response', async () => {
+  const run = { id: 'deferred-script', sessionId: 'session-a', kind: 'script', status: 'running', steps: [] }
+  let finish
+  let reads = 0
+  const ui = await mount('WorkflowRun', { run, readOnly: false, onChange() {} }, () => ++reads === 1 ? { events: [], deferred: true } : new Promise(resolve => { finish = resolve }), activityClock())
+  try {
+    const details = [...ui.document.querySelectorAll('details')].find(node => node.querySelector('summary')?.textContent === 'Execution details')
+    assert.ok(details)
+    await React.act(async () => { details.open = true; details.dispatchEvent(new ui.document.defaultView.Event('toggle')); await tick() })
+    assert.match(ui.text(), /Execution details will be available when the current action settles/)
+    await ui.click('Refresh execution details')
+    const pending = ui.calls.at(-1)
+    await ui.render({ run: { ...run, id: 'another-script', status: 'done' } })
+    assert.equal(pending.signal.aborted, true)
+    await React.act(async () => { finish({ events: [{ sequence: 1, event: 'result', value: 'Old private result' }] }); await tick() })
+    assert.doesNotMatch(ui.text(), /Old private result/)
+  } finally { await ui.close() }
 })

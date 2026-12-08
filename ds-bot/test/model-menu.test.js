@@ -42,6 +42,17 @@ function nodes(tree, match) {
   return [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
 }
 
+test('published model picker distinguishes same model names by group without merging routes', () => {
+  const rows = ['Standard', 'Premium'].map(cloudGroup => ({ ref: `momo-cloud-responses/momo-catalog-${cloudGroup.toLowerCase()}`,
+    id: 'same-wire', name: 'Shared model', source: 'momo-cloud', provider: 'momo-cloud-responses',
+    cloudGroup, cloudWireModel: 'same-wire', cloudCatalogId: cloudGroup.toLowerCase() }))
+  const models = filterModelGroups(rows, '')[0][1]
+  assert.equal(models.length, 2)
+  assert.match(models[0].pickerProtocol, /Standard/)
+  assert.match(models[1].pickerProtocol, /Premium/)
+  assert.equal(filterModelGroups(rows, 'premium')[0][1][0].ref, rows[1].ref)
+})
+
 test('Claude model rows distinguish aliases with the same label and show resolved versions', () => {
   const route = 'local-claude-code@work'
   const entries = [

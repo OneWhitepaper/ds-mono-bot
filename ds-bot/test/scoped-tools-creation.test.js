@@ -448,7 +448,7 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const agent = host.agentOf('a')
   let attempts = 0
-  agent.ctx.tools.register = tool => { if (!tool.name.startsWith('capability_install')) attempts++; throw new Error('unavailable') }
+  agent.ctx.tools.register = tool => { if (!tool.name.startsWith('capability_install') && tool.name !== 'propose_workflow') attempts++; throw new Error('unavailable') }
   const agentDisposers = []
   agent.ctx.effect = execute => { agentDisposers.push(execute()) }
   await host.agentCreated('a')
@@ -463,7 +463,7 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   const other = host.agentOf('b')
   const otherDisposers = []
   other.ctx.effect = execute => { otherDisposers.push(execute()) }
-  other.ctx.tools.register = tool => { if (!tool.name.startsWith('capability_install')) attempts++; throw new Error('unavailable') }
+  other.ctx.tools.register = tool => { if (!tool.name.startsWith('capability_install') && tool.name !== 'propose_workflow') attempts++; throw new Error('unavailable') }
   await host.agentCreated('b')
   for (const dispose of otherDisposers) dispose?.()
   const disposed = attempts
@@ -483,7 +483,7 @@ test('a Bot Session gets its eligible team tools in its own scope', async (t) =>
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('a')
-  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'read_document', 'group_relay', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), 'capability_install', 'capability_install_status'].sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'read_document', 'group_relay', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), 'capability_install', 'capability_install_status', 'propose_workflow'].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
 })
 

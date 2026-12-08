@@ -12,7 +12,7 @@ export { isConsecutiveRecoverableCode }
 
 // -------------------------------------------------------------------------
 // A failed turn in a Bot's chat: what went wrong and what the user can do about it,
-// in place of DSH's row. The copy and the fixes go by DSH's stable failure code, never
+// in place of DSH's row. The copy and the fixes go by DSH's failure code and HTTP status, never
 // by the provider's message, which shows only under Technical details. The chat node
 // carries no HTTP status or request id; the host keeps them, with the failing route's
 // provider, on the Bot as `blocked` while a credential or balance failure stands.
@@ -32,9 +32,11 @@ const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
 const INPUT_CONTENT_BLOCKED = 'INPUT_CONTENT_BLOCKED'
 const REQUEST_TOO_LARGE = 'REQUEST_TOO_LARGE'
 const TOOL_HISTORY_INVALID = 'TOOL_HISTORY_INVALID'
+const isNotFoundFailure = (code, status) => code === 'HTTP_404' || Number(status) === 404
 
 // The sentence for one failure. `status` is the HTTP status, when the host has it.
 export function failureText(code, { name, provider, status }) {
+  if (isNotFoundFailure(code, status)) return t('The model endpoint or model was not found (404). Check the base URL and model ID in model settings.')
   switch (code) {
     case 'MISSING_CREDENTIAL': return t("{name}'s model has no API key yet.", { name })
     case 'INVALID_CREDENTIAL': return t('This API key is not in the right format.')
@@ -102,7 +104,8 @@ export function failureText(code, { name, provider, status }) {
 // The fixes one failure offers, the one to try first leading. Each is offered only
 // where this window can carry it out. A Bot moved onto the account route since a key
 // failure has nothing left to fix there.
-export function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
+export function fixesFor(code, { canSignIn, official, topUp, onAccount = false, status }) {
+  if (isNotFoundFailure(code, status)) return ['model-settings']
   if (onAccount && KEY_CODES.has(code)) return []
   if (SIGNED_OUT.has(code)) return canSignIn ? ['sign-in-again'] : ['model']
   switch (code) {
@@ -266,10 +269,14 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const inspect = typeof actions.openSessionTrace === 'function'
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSessionTrace(sessionId, { turn: data.turn, seq: data.seq }) }, t('Inspect'))
     : null
+  // Native Agent sessions have no Bot identity, but their route settings are shared.
+  const nativeModelSettings = bot === undefined && !later && isNotFoundFailure(data.code, status) ? manageModels(actions) : undefined
   const settled = () => h('div', { className: 'bt-fail', 'data-settled': '', role: 'status' },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
-    inspect ? h('div', { className: 'bt-fail-actions' }, inspect) : null,
+    nativeModelSettings || inspect ? h('div', { className: 'bt-fail-actions' },
+      nativeModelSettings ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: nativeModelSettings }, FIX_LABELS['model-settings']()) : null,
+      inspect) : null,
     h(TechnicalDetails, { facts }))
   if (!current) return settled()
   const official = provider === OFFICIAL
@@ -298,7 +305,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     model: actions.showDetails ? () => actions.showDetails(sessionId) : undefined,
     'model-settings': manageModels(actions),
   }
-  const fixes = fixesFor(data.code, { canSignIn, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
+  const fixes = fixesFor(data.code, { canSignIn, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT, status }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
   const repeatedCount = Number.isInteger(data.consecutive) ? data.consecutive : 1
   const repeatedCleanPart = !fixes.includes('new-part')
     && repeatedCount >= 2

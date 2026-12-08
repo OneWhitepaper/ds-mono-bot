@@ -191,7 +191,7 @@
 }
 
 .dsb-trajectory-paging > button:last-child { margin-inline-start: auto; }
-.dsb-trajectory-paging > span, .dsb-trajectory-message, .dsb-trajectory-history { color: var(--bt-ink-2); }
+.dsb-trajectory-paging > span, .dsb-trajectory-message, .dsb-trajectory-history, .dsb-trajectory-notice { color: var(--bt-ink-2); }
 .dsb-trajectory :is(.dsb-trajectory-paging, .dsb-trajectory-message)[role=alert],
 .dsb-trajectory-paging > [role=alert] { color: var(--bt-danger); }
 .dsb-trajectory-message { padding: 8px 4px; }

@@ -68,3 +68,24 @@ test('Inspect selects the requested event or the latest failure in its turn', ()
   assert.equal(model.traceFocusSeq(entries, { turn: 2 }), 4)
   assert.equal(model.traceFocusSeq(entries, {}), null)
 })
+
+test('trace preserves numeric usage counters while masking credential-shaped values', () => {
+  assert.deepEqual(model.safeValue({ inputTokens: 24, outputTokens: 12, totalTokens: 36, firstTokenTime: null, accessToken: 1234,
+    reasoningTokens: 'private-token-value', cacheReadTokens: 0, cacheWriteTokens: 2 }), {
+    inputTokens: 24, outputTokens: 12, totalTokens: 36, firstTokenTime: null, accessToken: '[redacted]',
+    reasoningTokens: '[redacted]', cacheReadTokens: 0, cacheWriteTokens: 2,
+  })
+})
+
+test('trace detail budgets report actual omissions without calling redaction an omission', () => {
+  const complete = { chars: 100, nodes: 30 }
+  model.safeValue({ authorization: 'private', text: 'Readable' }, complete)
+  assert.equal(complete.omitted, undefined)
+  for (const [value, budget] of [
+    ['long text', { chars: 2, nodes: 30 }], [Array(81).fill(0), { chars: 100, nodes: 100 }],
+    [{ a: { b: true } }, { chars: 100, nodes: 2 }],
+  ]) {
+    model.safeValue(value, budget)
+    assert.equal(budget.omitted, true)
+  }
+})

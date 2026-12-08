@@ -292,6 +292,30 @@
         "Corrections require server-recorded pause/resume boundaries and complete successful source evidence.",
         "Computer actions use fresh native snapshots and retain approval and recovery checkpoints; ambiguous or unsafe actions stay manual."
       ]
+    },
+    {
+      "commit": "943763575e33edc35af9903a6bded672e38543c3",
+      "version": "0.1.199",
+      "reviewedAt": "2026-12-09",
+      "integration": "local-script-workflows",
+      "files": [
+        {
+          "source": "server/skill-burger/script/run.ts",
+          "target": "ds-bot/src/host/workflows/script-worker.js",
+          "changes": "Adapt per-step call counters, effect and durable call contracts, suspension, snapshot resume and journal replay to a bounded local interpreter worker."
+        }
+      ],
+      "tests": [
+        {
+          "source": "server/skill-burger/script/run.test.ts",
+          "target": "ds-bot/test/workflow-script-runtime.test.js",
+          "changes": "Adapt snapshot resume, parallel waits and catchable business errors to the MoMo host protocol."
+        }
+      ],
+      "adaptations": [
+        "MoMo implements host messaging, persistence of committed results before delivery, runtime deadlines, session permissions and local job dispatch.",
+        "The worker uses the npm packages psychoscript 0.12.0 and Acorn 8.16.0. Both use the MIT License and are attributed in NOTICE."
+      ]
     }
   ],
   "audits": [
@@ -310,11 +334,11 @@
         "Reject reserved teammate map names before saving and revalidate stored workflows at launch/resume, preventing prototype-key reply loss without weakening JSON validation."
       ],
       "retainedBoundaries": [
-        "Explicit sharing and session/workspace-bound run ownership.",
-        "Manual UI initiation; chat run/edit/skill publication and automatic judgement handback are not wired.",
-        "Computer actions remain manual until a trusted recorder/resolver is adapted; no upstream cloud infrastructure or process executor is imported.",
-        "Failure writeback, new-path learning and immediate edit undo remain separate unimplemented integrations, recorded in the report."
-      ]
+        "Sharing requires an explicit choice. Runs stay bound to their session and workspace.",
+        "The closed-loop integration added scoped chat invocation, model handback, revision-checked Undo, correction writeback and new-path learning.",
+        "Computer replay uses public DSH tools and fresh local target checks. Ambiguous or unsafe actions require manual handling. Upstream cloud infrastructure and process executors stay outside MoMo."
+      ],
+      "phase": "Historical boundary audit before the closed-loop integration. The closed-loop supplement at this same commit records the subsequent implementation."
     }
   ]
 }

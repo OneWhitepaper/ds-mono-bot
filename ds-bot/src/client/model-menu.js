@@ -328,7 +328,7 @@ export const manualFor = (state, opening) => (state.opening === opening ? state.
 
 const describeCloudProtocol = model => ({
   ...model,
-  pickerProtocol: cloudEfforts(model) ? `${cloudProtocol(model)} · ${t('Adjustable thinking')}` : cloudProtocol(model),
+  pickerProtocol: [model.cloudGroup, cloudProtocol(model), cloudEfforts(model) ? t('Adjustable thinking') : undefined].filter(Boolean).join(' · '),
 })
 
 function cloudChoices(list, matches, current, defaultModel) {
@@ -345,7 +345,7 @@ function cloudChoices(list, matches, current, defaultModel) {
     const selected = matching.find(model => model.ref === current)
     if (selected && preferred && !cloudEfforts(selected)) return [selected, preferred].map(describeCloudProtocol)
     const choice = selected ?? preferred ?? matching.find(model => model.ref === defaultModel) ?? matching[0]
-    return [matching.length < routes.length ? describeCloudProtocol(choice) : choice]
+    return [choice.cloudCatalogId || matching.length < routes.length ? describeCloudProtocol(choice) : choice]
   })
 }
 
@@ -374,7 +374,7 @@ export function filterModelGroups(models, query, { current, defaultModel } = {})
       if (tokens.length === 0) return true
       const source = cloud ? 'MoMo Cloud' : model.source === 'custom-api' ? 'Custom API' : ''
       const protocol = cloud ? cloudProtocol(model) : ''
-      const hay = `${nameOf(model) ?? ''} ${model.name ?? ''} ${model.ref} ${model.provider ?? ''} ${model.providerName ?? ''} ${label} ${source} ${protocol} ${claudeRoute(routeOf(model.ref)) ? model.resolvedModel ?? '' : ''}`.toLowerCase()
+      const hay = `${nameOf(model) ?? ''} ${model.name ?? ''} ${model.ref} ${model.provider ?? ''} ${model.providerName ?? ''} ${label} ${source} ${protocol} ${model.cloudGroup ?? ''} ${model.cloudWireModel ?? ''} ${claudeRoute(routeOf(model.ref)) ? model.resolvedModel ?? '' : ''}`.toLowerCase()
       return tokens.every(token => hay.includes(token))
     }
     const shown = cloud ? cloudChoices(list, matches, current, defaultModel) : list.filter(matches)
@@ -591,7 +591,7 @@ function useModelPicker({ bot, roster, actions, run, isOpen, onPick, onPickEffor
 function compactModelMark({ shown, served, current, local }) {
   if (local) return h(AgentBadge, { engine: routeOf(current), size: 16 })
   if (served && cloudSource(served)) {
-    const logoId = cloudModelFamily({ id: modelIdOf(served), name: served.name })
+    const logoId = cloudModelFamily(served)
     return logoId ? h(ProviderLogo, { logoId, size: 16 }) : h('span', { className: 'bt-model-monogram' }, 'M')
   }
   const mark = { provider: routeOf(current), providerName: shown?.provider, model: current, name: shown?.name }
@@ -844,10 +844,11 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
           h('div', { className: 'bt-model-choice-provider', 'aria-hidden': true }, provider),
           h('div', { className: 'bt-model-choice-chips' }, list.map(model => h('button', {
             key: model.ref, type: 'button', className: 'bt-model-chip', disabled: busy !== '', 'aria-busy': busy === model.ref || undefined,
-            'aria-label': `${model.name} · ${provider}`,
+            'aria-label': [model.name, provider, model.cloudCatalogId ? model.pickerProtocol : undefined].filter(Boolean).join(' · '),
             title: model.ref === roster.defaultModel ? `${model.ref} · ${t('Harness default')}` : model.ref,
             onClick: () => pick(model.ref),
-          }, model.name, busy === model.ref ? h('span', { className: 'bt-model-spin', 'aria-label': t('Saving…') }) : null))))),
+          }, model.cloudCatalogId ? modelRowLabel(model, false) : model.name,
+            busy === model.ref ? h('span', { className: 'bt-model-spin', 'aria-label': t('Saving…') }) : null))))),
         chooseCloud ? h('button', { key: 'cloud', type: 'button', className: 'bt-model-chip bt-model-chip-quiet', onClick: chooseCloud }, h(CloudAccountIcon), t('Choose cloud models')) : null,
         manage ? h('button', { key: 'manage', type: 'button', className: 'bt-model-chip bt-model-chip-quiet', onClick: manage }, h(SlidersIcon), t('Manage models')) : null,
       ]
@@ -908,7 +909,7 @@ function momoModelSetup(connection, open, refresh, refreshing) {
   if (state === 'authorizing') return view('Complete sign-in and desktop authorization in your browser.')
   if (state !== 'connected') return view('The MoMo account service is unavailable. Retry to refresh its status.', 'Retry', refreshing ? null : refresh)
   if (refreshing || connection.catalog === 'syncing' || connection.catalog === 'checking') return view('Syncing MoMo cloud models…')
-  const text = connection.catalog === 'empty' ? 'No cloud models are available for this account.'
+  const text = connection.catalog === 'empty' ? 'No cloud models are currently available on the desktop.'
     : connection.catalog === 'failed' ? 'Could not load cloud models. Retry.'
       : 'MoMo is connected. Refresh your model list to continue.'
   return view(text, 'Refresh cloud models', refresh)

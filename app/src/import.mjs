@@ -19,7 +19,7 @@ const { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = di
 // that the app does not have.
 export const MODEL_ROWS = ['llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai', 'agent-default-model', 'agent-preset-registry']
 // The team's lock, its turns in flight and its workspace belong to the old home.
-const LEFT_BEHIND = new Set(['state.lock', 'inflight.json', 'workspace'])
+const LEFT_BEHIND = new Set(['state.lock', 'inflight.json', 'workspace', 'imported.json'])
 const LOCK_STALE_MS = 60_000
 // Folders that a project makes again from its own files (windows-onboarding §4): the import card
 // offers to leave them out of the work files, and does so by default from 200 MB on.
@@ -640,7 +640,13 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   const oldBot = join(from, 'bot')
   signal?.throwIfAborted()
   await cpSeen(oldBot, join(stage, 'bot'), { recursive: true, seen, filter: path => !LEFT_BEHIND.has(relative(oldBot, path).split(/[\\/]/u)[0]) })
-  const team = readJson(join(stage, 'bot', 'state.json'))
+  const stagedBot = join(stage, 'bot')
+  if (!(await lstat(stagedBot)).isDirectory() || !(await lstat(join(stagedBot, 'state.json'))).isFile()) {
+    throw new Error('The imported team state must be a regular local file.')
+  }
+  const team = readJson(join(stagedBot, 'state.json'))
+  const { createWorkflowImportManifest } = await import('ds-bot/workflow-import')
+  const workflowImport = createWorkflowImportManifest(stagedBot)
   // The new data location registers its own team workspace. A DSH Agent's Sessions do not move
   // to a fresh part, so they would go on working in the old team folder in the user's DSH home.
   delete team.workspaceId
@@ -683,6 +689,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   const summary = {
     from, at: new Date().toISOString(), ...(dsh ? { dsh } : {}),
     bots: found.bots, rooms: found.rooms, sessions: sessions.length, missingSessions: missing,
+    ...(workflowImport ? { workflowImport } : {}),
     keys, keptKeys, modelSettings: rows.length > 0 ? profile : null,
     ...(skipWork ? { workFiles: 'skipped' } : leaveRegenerable ? { workFiles: 'regenerable left out' } : {}),
   }

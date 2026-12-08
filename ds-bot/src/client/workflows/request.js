@@ -3,7 +3,7 @@ import { call } from '../api.js'
 import { hostText } from '../i18n.js'
 import { onChanged } from './state.js'
 
-const MUTATIONS = new Set(['save', 'edit', 'rename', 'delete', 'restore', 'undo', 'keep-fix', 'add-path'])
+const MUTATIONS = new Set(['save', 'script-save', 'edit', 'rename', 'delete', 'restore', 'undo', 'keep-fix', 'add-path'])
 const ACTIVITY = new Set(['run', 'resume', 'cancel'])
 
 export function useWorkflowRequest(scope, readOnly) {

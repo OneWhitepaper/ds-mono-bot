@@ -1,6 +1,6 @@
 import { Component, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
-import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CloudAccountIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
+import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CloudAccountIcon, CompassIcon, ConnectorIcon, GlobeIcon, ImageIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
@@ -41,6 +41,7 @@ import {
   DeepSeekServicesPage,
   FeedbackPage,
   GroupSettingsForm,
+  ImageGenerationPage,
   ImPage,
   KeptPrivateSection,
   LocalAgentsPage,
@@ -74,7 +75,7 @@ const NAV_GROUPS = [
     id: 'models',
     label: 'Models',
     icon: 'models',
-    pages: [['models', 'Providers'], ['local-agents', 'Local agents'], ['bot-models', 'Bot models'], ['deepseek-services', 'DeepSeek services']],
+    pages: [['models', 'Providers'], ['local-agents', 'Local agents'], ['bot-models', 'Bot models'], ['deepseek-services', 'DeepSeek services'], ['image-generation', 'Image generation']],
     section: 'main',
   },
   {
@@ -132,7 +133,7 @@ export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== ''
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
 const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
   dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot((dsh.items ?? []).find(row => row.id === id)?.slot ?? 'settings.general.item', {}, { only: id }))
-const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, 'momo-account': CloudAccountIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
+const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, 'momo-account': CloudAccountIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, 'image-generation': ImageIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // What each MEMORY.md holds by default, in characters of entry text.
 const MEMORY_SIZES = [
@@ -653,6 +654,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined
+  const hasImageGeneration = dsh?.ownWindow === true && typeof actions.imageGeneration === 'function'
   const hasSurface = typeof actions.setSurface === 'function'
   const hasMoMoAccount = typeof actions.openMoMoAccount === 'function' || dsh?.ownWindow === true || typeof globalThis.dsBotApp === 'object'
   const hasAccount = !hasMoMoAccount && hasSection(dsh, 'account')
@@ -661,6 +663,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
   const pageAvailable = key => (key !== 'models' || actions.providers !== undefined)
     && (key !== 'deepseek-services' || actions.deepseekServices !== undefined)
+    && (key !== 'image-generation' || hasImageGeneration)
     && (key !== 'account' || hasAccount)
     && (key !== 'momo-account' || hasMoMoAccount)
     && (key !== 'web-search' || hasWebSearch)
@@ -668,7 +671,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const groups = useMemo(() => NAV_GROUPS.map(group => ({
     ...group,
     pages: group.pages.filter(([key]) => pageAvailable(key)),
-  })).filter(group => group.pages.length > 0), [hasProviders, hasServices, hasAccount, hasMoMoAccount, hasWebSearch, ownWindow])
+  })).filter(group => group.pages.length > 0), [hasProviders, hasServices, hasImageGeneration, hasAccount, hasMoMoAccount, hasWebSearch, ownWindow])
 
   const extra = dshPages(dsh)
   const [rawSectionId, rawSubTarget] = typeof id === 'string' && (page === 'dsh' || page === 'plugins') ? id.split(':', 2) : [id, undefined]
@@ -699,7 +702,8 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // A DSH page is `dsh` with its section id; one no longer registered falls back to Overview.
   const section = resolvedPage === 'dsh' ? extra.find(row => row.id === sectionId) : undefined
   // One model provider's page, or the page that adds one, one level into Models.
-  const providerRoute = resolvedPage === 'models' && hasProviders && typeof id === 'string' && (id === 'add' || id === 'custom' || /^(?:provider|new):./.test(id)) ? id : null
+  const managedMoMoRoute = resolvedPage === 'models' && hasProviders && hasMoMoAccount && id === 'managed-momo-cloud'
+  const providerRoute = managedMoMoRoute ? id : resolvedPage === 'models' && hasProviders && typeof id === 'string' && (id === 'add' || id === 'custom' || /^(?:provider|new):./.test(id)) ? id : null
   // DSH's Plugins page (engine bundles, custom profile plugins, experimental toggles), one level into Plugins.
   const enginePlugins = !isDiagRoute && (legacyEnginePlugins || (resolvedPage === 'plugins' && (sharedPlugins || rawSectionId === 'dsh'))) && hasSection(dsh, 'plugins')
   const nestedEnginePlugins = enginePlugins && !sharedPlugins
@@ -716,7 +720,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const usageFocus = shown === 'usage' && id ? id : null
   const depth = bot || creatingBot || room || nestedEnginePlugins || providerRoute ? 1 : 0
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : nestedEnginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const label = section ? section.label : managedMoMoRoute ? t('MoMo Cloud') : creatingBot ? t('New Bot') : nestedEnginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : nestedEnginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
@@ -1041,7 +1045,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
 
   const partPage = (key) => {
     switch (key) {
-      case 'momo-account': return h(MoMoAccountPage, { Section: SetSection, Row: SetRow, actions, readOnly: Boolean(roster?.readOnly), focusModels: id === 'momo-cloud-models' })
+      case 'momo-account': return h(MoMoAccountPage, { Section: SetSection, Row: SetRow, actions, readOnly: Boolean(roster?.readOnly), focusModels: id === 'momo-cloud-models', configAction: dsh?.renderSlot('settings.action', {}) })
       case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: advancedToken })
       case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', Section: SetSection, Row: SetRow })
       case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
@@ -1056,6 +1060,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           : (hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh:web-search') : undefined),
         openEnginePlugins: hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh') : null,
       })
+      case 'image-generation': return h(ImageGenerationPage, { actions, readOnly: Boolean(roster?.readOnly) })
       case 'bots': return h(BotsPage, { roster, actions, run })
       case 'groups': return h(GroupsPage, { roster, actions, run })
       case 'schedules': return h(SchedulesPage, { key: request('schedules')?.key ?? 'schedules', roster, actions, start: request('schedules')?.id })
@@ -1144,7 +1149,8 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         }, { only: 'plugins' })) : null,
         section ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, openModels: () => actions.openSettings('models') }, { only: section.id })) : null,
         creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
-        providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
+        managedMoMoRoute ? h(MoMoAccountPage, { key: providerRoute, Section: SetSection, Row: SetRow, actions, readOnly: Boolean(roster?.readOnly), modelsOnly: true, onOpenAccount: () => actions.openSettings('momo-account') })
+          : providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
         !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
@@ -1175,7 +1181,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
           h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
-            dsh ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
+            dsh && shown !== 'momo-account' ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {
               type: 'button',
               className: 'bt-soft bt-soft-sm bt-with-icon bt-tour-trigger',

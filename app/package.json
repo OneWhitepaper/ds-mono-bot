@@ -12,7 +12,7 @@
   "main": "src/main.mjs",
   "scripts": {
     "build": "vite build",
-    "prestart": "npm run build && npm run build:computer-helper",
+    "prestart": "npm --prefix ../ds-bot run build && node scripts/check-local-plugin.mjs --refresh && npm run build && npm run build:computer-helper",
     "start": "electron .",
     "prepack": "npm run build",
     "pack": "electron-builder --dir --publish never",

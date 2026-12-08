@@ -9,7 +9,7 @@ const FAMILY_LABELS = {
 
 export function cloudModelFamily(model) {
   // Protocol IDs and the provider prefix in ref describe the connection, not the model.
-  for (const text of [model?.id, model?.name]) {
+  for (const text of [model?.cloudWireModel, model?.model, model?.id, model?.cloudOriginalName ?? model?.name]) {
     const family = matchProviderId({ model: text, prefer: 'model' })
     if (family !== null && Object.hasOwn(FAMILY_LABELS, family)) return family
   }

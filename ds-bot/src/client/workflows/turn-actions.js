@@ -2,7 +2,7 @@ import { bareToolName, metaToolName } from '../../shared/meta-tools.js'
 import { burgerLayers, burgerWorthy } from '../../shared/workflows/layers.js'
 
 const NAMES = { write: 'Write', edit: 'Edit', read: 'Read', bash: 'Bash', glob: 'Glob', grep: 'Grep', web_search: 'WebSearch', web_fetch: 'WebFetch' }
-const INTERNAL = new Set(['list_bots', 'list_bot_models', 'list_capabilities', 'list_agents', 'list_subagent_models', 'ask_user', 'show_view', 'run_workflow'])
+const INTERNAL = new Set(['list_bots', 'list_bot_models', 'list_capabilities', 'list_agents', 'list_subagent_models', 'ask_user', 'show_view'])
 
 export function workflowActions(roots) {
   if (!Array.isArray(roots)) return false
@@ -14,6 +14,7 @@ export function workflowActions(roots) {
     if (tool.kind !== 'tool-result' || tool.isError || tool.error) return false
     const name = tool.name || tool.call?.name || ''
     const bare = bareToolName(name)
+    if (['run_workflow', 'workflow_edit', 'propose_workflow'].includes(bare)) return false
     if (bare !== 'run_code' && !INTERNAL.has(bare) && !metaToolName(bare) && !/^(?:workflow(?:_|$)|save_workflow$)/.test(bare)) {
       const id = `tool-${messages.length}`
       let input = tool.argsRaw ?? tool.call?.argsRaw ?? '{}'

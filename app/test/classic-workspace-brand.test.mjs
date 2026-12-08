@@ -45,7 +45,10 @@ function fixture({ name = 'DS Bot', workspaceId = 'team', teamId = 'team', regis
   const tree = ClassicSidebar({
     useRoster: pick => pick(roster), useSessions: pick => pick(sessions),
     useSessionStatus: pick => pick(new Map()), useUi: pick => pick({}), wide: true,
-    actions: { newAgentSession: (...args) => { calls.push(args); return Promise.resolve() } },
+    actions: {
+      setAgentWorkspaceCollapsed() {},
+      newAgentSession: (...args) => { calls.push(args); return Promise.resolve() },
+    },
   })
   const group = all(tree, node => node.props?.className === 'dsb-classic-workspace-title')[0]
   return { tree, group, calls, roster, sessions, snapshot }

@@ -17,7 +17,7 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, 
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { WorkflowTurnTail } from '../../../ds-bot/src/client/workflows/index.js'
-import { AgentWorkTurnTail } from '../../../ds-bot/src/client/agent-work.js'
+import { AgentWorkCard, AgentWorkTurnTail } from '../../../ds-bot/src/client/agent-work.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { noHover } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
@@ -30,18 +30,21 @@ import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../.
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
+import { ActionCard } from '../../../ds-bot/src/client/ui/card.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
+import { isUserPhoto } from '../../../ds-bot/src/shared/generated-image.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
 import { DeliveredImage } from './delivered-image.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
+import { GeneratedImageGallery } from './generated-image-gallery.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
-import { buildSessionRowParts, extractTurnFacts, groupClassicTurnRows } from './session-transcript.js'
+import { buildSessionRowParts, extractTurnFacts, groupClassicTurnRows, groupGeneratedImageRows } from './session-transcript.js'
 import { ContextRow } from './context-row.js'
 import { buildAgentTurnSections } from './agent-turn-presentation.js'
 import { AgentRunningStatus, AgentTurnView } from './agent-turn-view.js'
@@ -173,15 +176,24 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
   return promise
 }
 
-function userSummaryOf(event) {
-  const { text, attachments } = contentParts(event?.data?.content)
+export function sessionAttachmentCounts(attachments) {
   let images = 0
   let files = 0
   for (const block of attachments) {
-    if (block?.type === 'image') images += 1
+    // Image edits admit the original bytes as a session file, even on text-only chat models.
+    if (isUserPhoto(block)) images += 1
     else if (block?.type === 'file') files += 1
   }
-  return { text, images, files }
+  return { images, files }
+}
+
+export function sessionPromptIds(message) {
+  return [message?.source?.rpcId, message?.id, message?.message?.id].filter(id => typeof id === 'string' && id !== '')
+}
+
+function userSummaryOf(event) {
+  const { text, attachments } = contentParts(event?.data?.content)
+  return { text, ...sessionAttachmentCounts(attachments), promptIds: sessionPromptIds(event?.data) }
 }
 
 function collectUserEvents(events) {
@@ -715,8 +727,9 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       })
       if (genRef.current !== myGen) return
       flushFramesRef.current?.()
-      const next = addPage(logRef.current, page)
-      if (next !== logRef.current) {
+      const prev = logRef.current
+      const next = addPage(prev, page)
+      if (next !== prev) {
         for (const userEv of collectUserEvents(page?.records?.map(record => record.event))) {
           seenUserSeqsRef.current.add(userEv.seq)
         }
@@ -724,7 +737,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         if (scroller && keep) keep.current = scroller.scrollHeight - scroller.scrollTop
         logRef.current = next
       }
-      setState(current => ({ ...current, log: next, paging: false, pageFailed: false }))
+      setState(current => ({ ...current, log: next, paging: false, pageFailed: next === prev && pageBefore(next) === beforeSeq }))
     } catch {
       if (genRef.current !== myGen) return
       setState(current => ({ ...current, paging: false, pageFailed: true }))
@@ -783,6 +796,7 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const cacheKey = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:p`
   const cached = !direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null
   const [loaded, setLoaded] = useState(cached)
+  const [failedSrc, setFailedSrc] = useState(null)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
   const src = direct ?? loaded
@@ -807,7 +821,7 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
     return () => { alive = false; release() }
   }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey])
 
-  if (!src) {
+  if (!src || src === failedSrc) {
     return h('span', { className: 'bt-ufile', title: name },
       h('span', { className: 'dsb-ufile-icon', 'aria-hidden': true }, h(ImageIcon)),
       h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
@@ -828,7 +842,7 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
         event.stopPropagation()
         setCtxMenu({ x: event.clientX, y: event.clientY })
       },
-    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy' })),
+    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy', onError: () => setFailedSrc(src) })),
     h(ImageContextMenu, { menu: ctxMenu, src, loadFull, filename: downloadName, onClose: () => setCtxMenu(null) }),
     h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, downloadName, onClose: () => setZoomed(false) }))
 }
@@ -837,7 +851,7 @@ export function UserAttachments({ attachments, sessionId, parent, mode, ancestor
   if (!attachments || attachments.length === 0) return null
   return h('div', { className: 'bt-uattach' }, attachments.map((block, index) => {
     const file = block.attachment ?? {}
-    if (block.type === 'image') {
+    if (isUserPhoto(block)) {
       return h(UserImageThumb, { key: file.attachmentId ?? file.previewUrl ?? index, sessionId, parent, mode, ancestors, attachment: file })
     }
     const meta = [fileExtension(file.name)?.toUpperCase().slice(0, 8), fileSizeText(file.bytes)].filter(Boolean).join(' · ')
@@ -921,6 +935,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       className: 'dsb-dsh-user',
       'data-bt-flow-kind': 'user',
       'data-open': toolsOpen || undefined,
+      ...messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)),
     },
     h('div', { className: 'dsb-dsh-user-stack' },
       h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors }),
@@ -974,7 +989,24 @@ const CompactionRow = memo(function CompactionRow({ row }) {
     open && hasSummary ? h('div', { className: 'dsb-compaction-summary' }, row.summary) : null)
 })
 
-const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions }) {
+function AgentWorkEventRow({ row, sessionId, sender, prefix, roster, actions, useWork, readOnly }) {
+  const [open, setOpen] = useState(false)
+  const work = useWork(state => state.agentDelegations?.find(item =>
+    item.id === row.workId && item.targetBotId === sender.id
+    && item.requester?.kind === 'agent' && item.requester.sessionId === sessionId
+    && row.agentRequester.sessionId === sessionId && item.requester.agentId === row.agentRequester.agentId))
+  const target = roster.byId?.[sender.id]
+  const available = work && target && target.private !== true
+  return h(Fragment, null,
+    h('div', { className: 'bt-event' },
+      h('button', { type: 'button', className: 'bt-event-whole', title: sender.name, 'aria-expanded': open, onClick: () => setOpen(value => !value) },
+        h('span', null, prefix), h(BotMark, { bot: sender, size: 16 }), h('span', { className: 'bt-event-name' }, sender.name))),
+    open ? h('div', { className: 'bt-agent-work-tail' }, available
+      ? h(AgentWorkCard, { work, sessionId, actions, readOnly: readOnly || Boolean(roster.readOnly), inline: true })
+      : h('p', { className: 'bt-agent-work-note', role: 'status' }, t('Agent work is no longer available.'))) : null)
+}
+
+const SessionEventRow = memo(function SessionEventRow({ row, selfId, sessionId, roster, actions, useWork, readOnly }) {
   switch (row.eventKind) {
     case 'update': return h('div', { className: 'bt-event' }, t('Profile updated'))
     case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
@@ -1013,6 +1045,12 @@ const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, act
         answer: t('Answer from'),
         reply: t('Reply from'),
       }[row.eventKind] ?? t('Message from')
+      if (row.agentRequester?.kind === 'agent' && (row.eventKind === 'reply' || row.eventKind === 'ask_back')) {
+        return h(AgentWorkEventRow, {
+          key: `${sessionId}:${row.workId}:${row.botId}`,
+          row, sessionId, sender, prefix, roster, actions, useWork, readOnly,
+        })
+      }
       return h('div', { className: 'bt-event' },
         h('button', { type: 'button', className: 'bt-event-whole', title: sender.name, onClick: () => { if (selfId && sender.id) actions.openExchange(selfId, sender.id) } },
           h('span', null, prefix), h(BotMark, { bot: sender, size: 16 }), h('span', { className: 'bt-event-name' }, sender.name)))
@@ -1714,7 +1752,7 @@ function renderTranscriptRows({
   selfId, cwd, showThinking, flat,
   openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId = null,
   onSelectFeedback, onRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments, renderEarlierDeliverables,
-  parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
+  parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, onUseImage,
 }) {
   const seenTurnSpeaker = new Set(initialSpeakers)
   let prevTime = initialPrevTime
@@ -1801,7 +1839,12 @@ function renderTranscriptRows({
         })
         case 'compaction': return h(CompactionRow, { row, lang })
         case 'native-command': return h('div', { className: 'dsb-native-command' }, h('code', { className: 'dsb-cmenu-code' }, `/${row.name}`), h('pre', { className: 'dsb-approval-code' }, row.text))
-        case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang })
+        case 'event': return h(SessionEventRow, { row, selfId, sessionId, roster, actions, useWork: resolvedUseWork, readOnly, lang })
+        case 'generated-image': return h(GeneratedImageGallery, {
+          key: sessionId,
+          rows: row.galleryRows ?? [row],
+          actionProps: { sessionId, parent, mode, ancestors, botId: bot?.id, onUseImage: readOnly ? undefined : onUseImage, loadAttachment: loadAttachmentImage },
+        })
         case 'turn-trigger': return h(TurnTriggerRow, { row, lang })
         case 'context': return agentCommands ? h(ContextRow, { row, compact: compactContext }) : h(ContextInjectionRow, { row, lang })
         case 'turn-status': return h(TurnStatusRow, { row, lang })
@@ -1923,7 +1966,7 @@ const TAIL_HYDRATE_BATCH = 16
 const TAIL_MOUNT_THRESHOLD = 24
 
 export function SessionTranscript({
-  log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, agentCommands = false, feed, readOnly = false, onOpenSubagent,
+  log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, agentCommands = false, feed, readOnly = false, onOpenSubagent, onUseImage,
   running = false, connectionPaused = false, waiting = false,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
@@ -1934,7 +1977,7 @@ export function SessionTranscript({
   const lang = useUiLanguage()
   const nodeSlots = useSlotEntries(registry, CHAT_NODE_SLOT)
   const customAssistant = agentCommands && nodeSlots.some(entry => entry.key === 'assistant')
-  const rowParts = useMemo(() => buildSessionRowParts(log, { roster, sessionId, classic: classic && !agentCommands, agentCommands }), [log, roster, sessionId, classic, agentCommands])
+  const rowParts = useMemo(() => groupGeneratedImageRows(buildSessionRowParts(log, { roster, sessionId, classic: classic && !agentCommands, agentCommands })), [log, roster, sessionId, classic, agentCommands])
   // Idle-chunked tail-first mount for long transcripts: paint the visible tail immediately
   // on frame 0 and hydrate earlier offscreen rows in small idle batches (or immediately on
   // scroll-up / message-jump) so boot and rapid chat switching never block on offscreen Markdown.
@@ -2260,7 +2303,7 @@ export function SessionTranscript({
         if (row.kind === 'part-start' || row.kind === 'compaction' || row.kind === 'turn-tail' || row.kind === 'context') continue
         if (row.kind === 'tool' && !hasBotToolInTree(row.block)) continue
         if (row.kind === 'assistant' && row.texts.length === 0 && (row.images?.length ?? 0) === 0 && !(showThinking && (row.activity.length > 0 || row.reasoning !== ''))) continue
-        if (unseenSince(visit, row.time)) return row.key
+        if (unseenSince(visit, row.time) || row.galleryRows?.some(image => unseenSince(visit, image.time))) return row.key
       }
     }
     return null
@@ -2292,7 +2335,7 @@ export function SessionTranscript({
     selfId, cwd, showThinking, flat,
     openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId,
     onSelectFeedback: handleSelectFeedback, onRetractFeedback: handleRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments, renderEarlierDeliverables,
-    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, customAssistant, agentCommands,
+    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, onUseImage, customAssistant, agentCommands,
   }
 
   const classicSplit = useMemo(
@@ -2330,7 +2373,7 @@ export function SessionTranscript({
     selfId, cwd, showThinking, flat,
     openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId,
     handleSelectFeedback, handleRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments, renderEarlierDeliverables,
-    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
+    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, onUseImage,
   ])
   const liveElements = agentCommands
     ? renderAgentTranscriptRows({ ...rowProps, rows: rowParts.live, initialSpeakers: committedSpeakers })

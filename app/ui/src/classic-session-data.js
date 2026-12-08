@@ -19,12 +19,18 @@ export function createClassicSessionData(sessionId) {
   const stats = source(null)
   const cursor = source(null)
   const trajectory = source(null)
+  const rootTrajectory = source(null)
   return {
+    sessionId,
     stats,
     cursor,
     trajectory,
     setCursor: cursor.set,
-    setTrajectory: trajectory.set,
+    rootTrajectory,
+    setTrajectory(next) {
+      trajectory.set(next)
+      if (next.sessionId === sessionId && !next.parent) rootTrajectory.set(next)
+    },
     onStats(event) {
       if (event === null) {
         stats.set(null)
@@ -46,7 +52,7 @@ export function canViewSubagent(row) {
 }
 
 export function subagentPath(rows, id) {
-  const byId = new Map(rows.map(row => [row.id, row]))
+  const byId = rows instanceof Map ? rows : new Map(rows.map(row => [row.id, row]))
   let row = byId.get(id)
   const path = []
   const seen = new Set()

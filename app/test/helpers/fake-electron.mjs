@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 const countStartWindows = () => state.windows.filter(win => (win.options.webPreferences?.additionalArguments ?? []).some(arg => arg.startsWith('--ds-bot-start='))).length
 
@@ -163,7 +163,11 @@ function answerPicker(contents, request) {
     if (request.mode === 'folder') {
       try { mkdirSync(answer.filePaths[0], { recursive: true }) } catch {}
     }
-    const chosen = await state.ipc.get('ds-bot:app-picker-choose')(event, request.id, answer.filePaths[0])
+    const path = answer.filePaths[0]
+    const pick = state.ipc.get('ds-bot:app-picker-choose')
+    const chosen = request.mode === 'save'
+      ? await pick(event, request.id, dirname(path), { name: basename(path) })
+      : await pick(event, request.id, path)
     // A path that the picker refuses leaves it open; the user then cancels.
     if (chosen?.error !== undefined) state.ipc.get('ds-bot:app-picker-cancel')(event, request.id)
   })

@@ -7,13 +7,14 @@ import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, u
 import { createPortal } from 'react-dom'
 import { fileSizeText, MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { Switch } from '../../../ds-bot/src/client/ui/controls.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
+import { decodeBase64ToBytes } from './image-cache.js'
 import { OfficePreview, spreadsheetSelectionText } from './office-preview.js'
 
 const MAX_TABLE_ROWS = 500
@@ -1579,6 +1580,7 @@ export function FilePreview({
   autoRefresh = false,
   onToggleAutoRefresh = null,
   onLoadMore = null,
+  onUseImage = null,
   loadingMore = false,
   onOpenFile = null,
   onRevealFolder = null,
@@ -1667,8 +1669,10 @@ export function FilePreview({
     || (typeof file.text === 'string' && !hasMoreText)
   const canDownload = isMediaStreamDownload || canBlobDownload
   const hasAutoRefresh = typeof onToggleAutoRefresh === 'function'
-  const hasMoreMenu = canOpenApp || canDownload || hasAutoRefresh
-  const hasTopMenuActions = canOpenApp || canDownload
+  const canUseImage = typeof onUseImage === 'function' && file.kind === 'image' && Boolean(file.base64)
+    && /^image\/(?:png|jpeg|webp)$/.test(file.mime)
+  const hasTopMenuActions = canOpenApp || canDownload || canUseImage
+  const hasMoreMenu = hasTopMenuActions || hasAutoRefresh
 
   const badge = file.convertedFrom ? file.convertedFrom.slice(1).toUpperCase()
     : file.kind === 'spreadsheet' ? (file.ext ? file.ext.slice(1).toUpperCase() : 'XLSX')
@@ -1793,6 +1797,18 @@ export function FilePreview({
       label: t('More'),
       className: 'dsb-pv-more-menu',
     },
+    canUseImage ? h('button', {
+      type: 'button',
+      role: 'menuitem',
+      className: 'bt-menu-item',
+      onClick: () => {
+        moreMenu.close()
+        const bytes = decodeBase64ToBytes(file.base64)
+        if (bytes.byteLength > 0) onUseImage(new File([bytes], file.name, { type: file.mime }))
+      },
+    },
+    h(ImageIcon),
+    h('span', { className: 'bt-menu-label' }, t('Use as reference'))) : null,
     canOpenHtmlInBrowser ? h('button', {
       type: 'button',
       role: 'menuitem',

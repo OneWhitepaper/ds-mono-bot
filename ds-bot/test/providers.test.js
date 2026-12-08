@@ -162,6 +162,16 @@ test('a custom API goes in with its endpoint, protocol, compatibility switches a
   assert.equal(writes.at(-1)[1][0].value.compat, undefined)
 })
 
+test('DeepSeek OpenAI-compatible custom routes keep their own endpoint and protocol', async () => {
+  const { rt, writes } = dsh()
+  await rt.addProvider({ custom: true, provider: 'my-deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', models: ['deepseek-flash'] })
+  assert.equal(writes[0][1][0].value.baseURL, 'https://api.deepseek.com/v1')
+  const detail = await rt.providerDetail('my-deepseek')
+  await rt.saveProvider({ provider: 'my-deepseek', revision: detail.revision, patch: { baseURL: 'https://api.deepseek.com' } })
+  assert.equal((await rt.providerDetail('my-deepseek')).baseURL.value, 'https://api.deepseek.com')
+  assert.equal((await rt.providerDetail('my-deepseek')).api.value, 'openai-completions')
+})
+
 test('when DSH advertises google-generative-ai in llm-pi-ai schema, Gemini custom routes and discovery are admitted without OpenAI compat switches', async () => {
   const { rt, writes, discovered } = dsh()
   const origDescribe = rt.ctx.get('settings').describe

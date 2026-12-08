@@ -403,6 +403,23 @@ MoMo removes TypeScript annotations, adapts ESM paths and atomic state writes,
 and supplies its own host adapters. No upstream artwork, UI styles, cloud
 capabilities, process executor or connector tokens are included.
 
+OpenMausBot image generation
+Copyright 2026 Milind Soni and OpenMausBot contributors
+Apache License, Version 2.0 (see LICENSE).
+Source: https://github.com/milind-soni/OpenMausBot
+Source revision: e67019b0e623e3df6e28cf4483f0e0eed0e0201b.
+MoMo adapts the request, multipart references and bounded response handling
+from server/image-generation.ts and raster signatures from server/generated-image.ts.
+The generate/edit tool flow and per-reply image reservations follow
+server/drivers/agents-image-tools.ts and server/routes/image-tools.ts.
+MoMo supports repeated single-image calls with its own session execution
+identities, request limits and partial-result recovery.
+The same-conversation draft action follows
+src/components/MediaCard.tsx. MoMo adapts the avatar prompt and preview/apply
+flow from server/avatar-image.ts and src/components/AvatarImageGenerator.tsx.
+MoMo supplies its own conversation admission, UI components, permissions,
+provider settings, secure storage and billing integration.
+
 Zod
 Source: https://github.com/colinhacks/zod
 The workflow schema uses Zod 4.6.7.
@@ -410,6 +427,47 @@ The workflow schema uses Zod 4.6.7.
 MIT License
 
 Copyright (c) 2025 Colin McDonnell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+OpenMausBot local workflow scripts
+Copyright 2026 Milind Soni and OpenMausBot contributors
+Apache License, Version 2.0 (see LICENSE).
+Source: https://github.com/milind-soni/OpenMausBot
+Source version 0.1.199, commit 943763575e33edc35af9903a6bded672e38543c3.
+MoMo adapts the slot counters, effect and durable call contracts, suspension,
+snapshot resume and journal replay in server/skill-burger/script/run.ts
+to its isolated interpreter worker in src/host/workflows/script-worker.js.
+The host communication, committed result ordering, deadlines and local job
+dispatch use MoMo's own runtime. The snapshot, parallel wait and business
+error cases in test/workflow-script-runtime.test.js adapt run.test.ts.
+
+psychoscript 0.12.0
+Source: https://github.com/anomalyco/psychoscript
+Acorn 8.16.0
+Source: https://github.com/acornjs/acorn
+Both packages are distributed under the MIT License below.
+MIT License
+
+psychoscript: Copyright (c) 2026 Anomaly
+Acorn: Copyright (C) 2012-2022 by various contributors (see AUTHORS in Acorn)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

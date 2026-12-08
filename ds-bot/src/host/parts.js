@@ -22,6 +22,7 @@ import { AUTO_SWITCH_RESUME_LIMIT, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIME
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
+import { generatedImageRef } from '../shared/generated-image.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
 import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
@@ -5524,9 +5525,9 @@ export function install(rt) {
     const liveBotTriggered = live !== undefined && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
-    const stamp = (event, item) => {
+    const stamp = (event, item, itemTurn = turn) => {
       if (typeof event.seq === 'number' && Number.isInteger(event.seq)) item.seq = event.seq
-      if (turn !== undefined) item.turn = turn
+      if (itemTurn !== undefined) item.turn = itemTurn
       items.push(item)
     }
     for (const event of events) {
@@ -5619,6 +5620,17 @@ export function install(rt) {
           }
         }
         continue
+      }
+      if (options.imageResults === true && (event.type === 'tool/result' || event.type === 'tool/ptc-dispatch')) {
+        const image = generatedImageRef(event.data?.meta)
+        if (image) {
+          const eventTurn = event.data?.turn ?? turn
+          if (!hidden.has(eventTurn)) stamp(event, {
+            kind: 'bot', text: '', sessionId: partId, time: event.time,
+            imageRefs: [{ attachmentId: image.attachmentId, mime: image.mediaType, name: image.name }],
+          }, eventTurn)
+          continue
+        }
       }
       if (event.type === 'tool/result') {
         // A group's own Session runs no model; its turns are synthesized group_relay
@@ -6027,7 +6039,7 @@ export function install(rt) {
     if (parts.length === 0) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     const index = Number.isInteger(cursor?.part) ? cursor.part : parts.length - 1
     if (index < 0 || index >= parts.length) return { sessionId: parts.at(-1).sessionId, items: [], cursor: null }
-    return { sessionId: parts.at(-1).sessionId, ...(await partPage(parts, index, cursor, steps)) }
+    return { sessionId: parts.at(-1).sessionId, ...(await partPage(parts, index, cursor, steps, { imageResults: true })) }
   }
 
   function noteDefaultPresetPending(bot, sessionId) {
@@ -6129,7 +6141,7 @@ export function install(rt) {
     // Every Session archived: the Agent is still there, with an empty chat.
     const sessionId = agent.sessions.at(-1)
     if (sessionId === undefined) return { items: [], cursor: null }
-    return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps)) }
+    return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps, { imageResults: true })) }
   }
 
   // Opens a dedicated Session for a Bot's background task (`bot.tasks`).

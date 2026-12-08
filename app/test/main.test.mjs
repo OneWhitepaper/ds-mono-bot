@@ -2,7 +2,7 @@
 // back to it, and a window that is gone for good is built anew and talks to the Host that
 // runs. The Electron parts are test doubles: no display, no DSH, no data of the user.
 import assert from 'node:assert/strict'
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { before, test } from 'node:test'
 import { runInNewContext } from 'node:vm'
@@ -158,6 +158,37 @@ test('the tray opens the window again', async () => {
   trayMenu()[0].click()
   await waitFor(() => win.visible === true, 'show the window')
   assert.equal(win.focused > 0, true, 'the window has the focus')
+})
+
+test('saving a generated image starts in the Host-resolved workspace and writes to the chosen file', async () => {
+  const win = window()
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  const workspace = realpathSync(mkdtempSync(join(paths.root, 'image-workspace-')))
+  const chosen = join(workspace, 'selected-image.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3u8AAAAASUVORK5CYII=', 'base64')
+  const requests = []
+  const previous = [hostState.onSend, state.openAnswer]
+  hostState.onSend = (request, reply) => {
+    if (request?.type !== 'ds-bot:workspace-resolve-target') return
+    requests.push(request)
+    reply({
+      type: 'ds-bot:workspace-resolve-target-response', id: request.id,
+      result: { root: workspace, target: workspace, dir: workspace, isDirectory: true },
+    })
+  }
+  state.openAnswer = { canceled: false, filePaths: [chosen] }
+  try {
+    const save = state.ipc.get('ds-bot:save-image')
+    const saved = await save(event, bytes.toString('base64'), 'workspace-reference.png', { sessionId: 'active-part', botId: 'bot' })
+    assert.deepEqual(requests.map(({ sessionId, botId, path }) => ({ sessionId, botId, path })), [{ sessionId: 'active-part', botId: 'bot', path: '' }])
+    const { mode, start, name } = state.pickers.at(-1)
+    assert.deepEqual({ mode, start, name }, { mode: 'save', start: workspace, name: 'workspace-reference.png' })
+    assert.deepEqual(saved, { ok: true, path: chosen })
+    assert.deepEqual(readFileSync(chosen), bytes)
+  } finally {
+    ;[hostState.onSend, state.openAnswer] = previous
+    rmSync(workspace, { recursive: true, force: true })
+  }
 })
 
 test('open-in-app and start-drag delegate containment to the Host IPC even after renderer spoofs team-workspace to /', async () => {

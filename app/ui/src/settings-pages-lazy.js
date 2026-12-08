@@ -186,6 +186,11 @@ export const DeepSeekServicesPage = lazyPage(
   'DeepSeekServicesPage',
   { chunkPattern: /\/services-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )
+export const ImageGenerationPage = lazyPage(
+  () => import('../../../ds-bot/src/client/image-generation-settings.js'),
+  'ImageGenerationPage',
+  { chunkPattern: /\/image-generation-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i },
+)
 export const OverviewPage = lazyPage(async (attempt) => {
   const [overview, providers] = await Promise.all([
     loadOverviewChunk(attempt),

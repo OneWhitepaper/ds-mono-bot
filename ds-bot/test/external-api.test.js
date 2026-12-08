@@ -1139,7 +1139,7 @@ test('a linked phone owner can type an answer on a waiting API run', async t => 
   const sent = await phone.rpc('bot', { endpoint: 'send', payload: { sessionId, requestId, text: 'Yes, from my phone' } })
   assert.equal(sent.ok, true)
   assert.equal(h.rt.state.questions[sessionId], undefined)
-  assert.equal(h.prompted.at(-1).requestId, requestId)
+  assert.equal(h.prompted.at(-1).requestId, `phone:${requestId}`)
   const done = await get(waiting.runId)
   assert.equal(done.status, 'completed')
   assert.equal(done.output.text, 'Continuing: Yes, from my phone')

@@ -5,6 +5,9 @@ import { addPage, applyFrame, emptyLog, pageBefore } from '../../../ds-bot/src/c
 import { clockLabel } from '../../../ds-bot/src/client/text.js'
 import { NativeSelect } from '../../../ds-bot/src/client/ui/controls.js'
 import { openSessionFollow } from './api.js'
+import { ClassicRecordedModelInput } from './classic-session-ui.js'
+import { ClassicTrajectory } from './classic-trajectory.js'
+import { buildTrajectoryRows } from './classic-trajectory-model.js'
 import { ContextRow } from './context-row.js'
 import { buildSessionTrace, traceFocusSeq } from './session-trace-model.js'
 
@@ -29,7 +32,7 @@ export const TRACE_CSS = `
 
 const CATEGORY_LABELS = { all: 'All events', context: 'Context events', tools: 'Tool events', inference: 'Inference events', errors: 'Retries and errors', other: 'Other events' }
 
-export function SessionTraceView({ log, loading, failed, hasMore, paging, target, onLoadEarlier, onRetry }) {
+export function SessionTraceView({ log, loading, failed, hasMore, paging, target, onLoadEarlier, onRetry, renderModelInput }) {
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const root = useRef(null)
@@ -66,11 +69,14 @@ export function SessionTraceView({ log, loading, failed, hasMore, paging, target
       entry.seq !== null ? h('code', null, `#${entry.seq}`) : null,
       h('span', { className: 'dsb-trace-meta' }, [entry.turn !== null ? `${t('Turn')} ${entry.turn}` : '', entry.step !== null ? `${t('Step')} ${entry.step}` : '', entry.time !== null ? clockLabel(entry.time) : ''].filter(Boolean).join(' · '))),
     entry.context ? h(ContextRow, { row: entry.context }) : null,
+    renderModelInput && entry.type === 'step/start' && entry.turn > 0 && entry.step > 0
+      ? renderModelInput(entry) : null,
     h('details', null, h('summary', null, t('Event details')), h('pre', null, JSON.stringify(entry.data, null, 2)))))))
 }
 
-export function SessionTrace({ sessionId, target, feed, readOnly = false, visible = true }) {
+export function SessionTrace({ sessionId, target, feed, readOnly = false, visible = true, showModelInput = false, presentation = 'events' }) {
   const view = useTraceLog({ sessionId, enabled: visible && Boolean(sessionId), feed, readOnly })
+  const rows = useMemo(() => presentation === 'timeline' ? buildTrajectoryRows(view.log.events) : null, [presentation, view.log.events])
   const requestedPages = useRef(0)
   useEffect(() => { requestedPages.current = 0 }, [sessionId, target?.nonce])
   const firstSeq = view.log.events[0]?.seq
@@ -81,9 +87,12 @@ export function SessionTrace({ sessionId, target, feed, readOnly = false, visibl
     requestedPages.current += 1
     view.loadEarlier()
   }, [visible, focusIsEarlier, view.hasMore, view.loading, view.paging, view.pageFailed, firstSeq, view.loadEarlier])
+  const renderModelInput = showModelInput && visible ? ({ turn, step }) => h(ClassicRecordedModelInput, { key: `${sessionId}:${turn}:${step}`, sessionId, turn, step }) : undefined
+  if (presentation === 'timeline') return h(ClassicTrajectory, { key: sessionId, rows, state: view, target, renderModelInput })
   return h(SessionTraceView, { log: view.log, loading: view.loading, failed: view.failed || view.pageFailed,
     hasMore: view.hasMore, paging: view.paging, target,
     onLoadEarlier: () => view.loadEarlier(), onRetry: view.failed ? view.retry : () => view.loadEarlier(),
+    renderModelInput,
   })
 }
 
@@ -104,8 +113,10 @@ function useTraceLog({ sessionId, enabled, feed, readOnly }) {
   useEffect(() => {
     if (!enabled) return undefined
     const own = ++lifetime.current
-    log.current = emptyLog()
-    resetCursor.current = false
+    if (log.current.header?.id !== sessionId) {
+      log.current = emptyLog()
+      resetCursor.current = false
+    }
     setView({ sessionId, log: log.current, loading: true, failed: false, paging: false, pageFailed: false })
     const handle = openSessionFollow({ sessionId, max: 40, after: () => resetCursor.current ? undefined : log.current.cursor }, (event, frame) => {
       if (lifetime.current !== own) return

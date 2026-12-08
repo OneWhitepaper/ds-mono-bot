@@ -181,7 +181,7 @@ function customApiRoutes(service) {
 }
 
 export function modelCatalogKey(entries, defaultRef) {
-  const key = entries.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoningWritable === false ? ':managed' : ''}${entry.source ? `:${entry.source}` : ''}${entry.pickerHidden ? ':hidden' : ''}${entry.reasoningKey ? `:${entry.reasoningKey}` : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')
+  const key = entries.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoningWritable === false ? ':managed' : ''}${entry.source ? `:${entry.source}` : ''}${entry.pickerHidden ? ':hidden' : ''}${entry.reasoningKey ? `:${entry.reasoningKey}` : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}${entry.source === 'momo-cloud' ? `:${JSON.stringify([entry.name, entry.cloudOriginalName, entry.cloudWireModel, entry.cloudGroup, entry.input])}` : ''}`).join(',')
   return `${key}|${defaultRef ?? ''}`
 }
 
@@ -582,17 +582,23 @@ export function install(rt) {
       for (const model of models) {
         const ref = `${provider.id}/${model.id}`
         const reasoningKey = managed ? rt.momoCloudReasoningKey?.(ref) : undefined
+        const published = managed ? rt.momoCloudModelInfo?.(ref) : undefined
+        const preferences = managed ? rt.momoModelPreferences?.(ref) : undefined
+        const input = preferences?.imageInput === false ? ['text'] : model.inputModalities ?? published?.input
+        const shown = preferences?.visible ?? (managed && rt.isMoMoModelHidden?.(published?.id ?? model.id) !== true)
         entries.push({
           ref,
           provider: provider.id,
           providerName: provider.name ?? provider.id,
           id: model.id,
-          name: model.name ?? model.id,
+          name: preferences?.displayName ?? model.name ?? model.id,
           ...(source === undefined ? {} : { source }),
           ...(managed ? { reasoningWritable: false } : {}),
+          ...(preferences?.displayName ? { cloudOriginalName: model.name ?? model.id } : {}),
           ...(reasoningKey === undefined ? {} : { reasoningKey }),
-          ...(managed && rt.isMoMoModelHidden?.(model.id) === true ? { pickerHidden: true } : {}),
-          ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
+          ...(managed && (rt.isLegacyMoMoReference?.(ref) || !shown) ? { pickerHidden: true } : {}),
+          ...(published ? { cloudCatalogId: published.id, cloudWireModel: published.model, cloudGroup: published.group } : {}),
+          ...(input ? { input: [...input] } : {}),
         })
       }
     }
@@ -670,7 +676,8 @@ export function install(rt) {
     const ref = defaultRef()
     // Neither a refused route nor one that fails for a missing key is picked.
     const list = answerable(usable)
-    return list.find(entry => entry.ref === ref)?.ref ?? list[0]?.ref
+    return list.find(entry => entry.ref === ref)?.ref ?? list.find(entry => entry.ref === rt.momoCloudDefaultRef?.() && !entry.pickerHidden)?.ref
+      ?? list.find(entry => !entry.pickerHidden)?.ref
   }
   const defaultModel = async () => pickDefault(await catalog())
 
@@ -678,18 +685,31 @@ export function install(rt) {
   const pickBotDefault = entries => teamDefault(entries)?.ref ?? pickDefault(entries)
   const defaultBotModel = async () => pickBotDefault(await catalog())
 
+  async function newMoMoAgentDefault() {
+    const ref = rt.momoCloudDefaultRef?.()
+    if (!ref) return undefined
+    const profile = defaultRef()
+    const configured = serviceOf(ctx, 'settings')?.describe?.({ redactSecrets: true })
+      ?.find(entry => entry.ns === 'agent-default-model')?.user
+    if (profile && (configured?.provider || configured?.model)) return undefined
+    const available = await catalog()
+    if (!available.some(entry => entry.ref === ref && !entry.needsKey && !entry.pickerHidden)) return undefined
+    return splitRef(ref)
+  }
+
   // A new Bot fixes its chosen ref at creation. Only automatic choices can prefer
   // a different protocol for the same cloud model.
   async function newBotModel(creatorModel) {
     const available = usableOf(await catalog())
     const preferred = teamDefault(available)
     if (preferred) return preferred.ref
-    const inherited = available.find(entry => entry.ref === creatorModel)
+    const inherited = available.find(entry => entry.ref === creatorModel && !rt.isLegacyMoMoReference?.(entry.ref))
     if (inherited) return (adjustableCloudAlternative(inherited, available) ?? inherited).ref
     const profile = defaultRef()
     const configured = available.find(entry => entry.ref === profile)
     if (configured) return configured.ref
-    const fallback = available.find(entry => !entry.pickerHidden) ?? available[0]
+    const publishedDefault = available.find(entry => entry.ref === rt.momoCloudDefaultRef?.() && !entry.pickerHidden)
+    const fallback = publishedDefault ?? available.find(entry => !entry.pickerHidden)
     return (adjustableCloudAlternative(fallback, available) ?? fallback)?.ref
   }
 
@@ -721,9 +741,10 @@ export function install(rt) {
     const exact = entries.find(entry => entry.ref === wanted)
     if (exact) return exact.ref
     const key = normalize(wanted)
-    const named = entries.filter(entry => normalize(entry.id) === key || normalize(entry.name) === key)
+    const offered = entries.filter(entry => !rt.isLegacyMoMoReference?.(entry.ref))
+    const named = offered.filter(entry => normalize(entry.id) === key || normalize(entry.name) === key)
     if (named.length === 1) return named[0].ref
-    const known = entries.map(entry => entry.ref).join(', ') || 'none'
+    const known = offered.map(entry => entry.ref).join(', ') || 'none'
     throw new Error(named.length > 1
       ? `Model ${wanted} is served by more than one provider; use one of ${named.map(entry => entry.ref).join(', ')}`
       : `Model ${wanted} is not available. Available models: ${known}`)
@@ -740,6 +761,10 @@ export function install(rt) {
     if (isLocal(bot.model)) return bot.model
     const { entries, failed } = await listedCatalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
+    if (rt.isRetiredMoMoModel?.(bot.model)) {
+      const route = splitRef(bot.model)
+      throw Object.assign(new Error('This MoMo Cloud model is no longer available. Choose an available model.'), { code: 'session/model-unavailable', ...route })
+    }
     if (failed.has(splitRef(bot.model)?.provider) && !refused.has(bot.model)) return bot.model
     return usableOf(entries).some(entry => entry.ref === bot.appliedModel) ? bot.appliedModel : pickDefault(entries)
   }
@@ -1549,7 +1574,7 @@ export function install(rt) {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
-    defaultRef, defaultModel, defaultBotModel, newBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
+    defaultRef, defaultModel, defaultBotModel, newBotModel, newMoMoAgentDefault, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
     sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, syncMoMoBotEfforts, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }

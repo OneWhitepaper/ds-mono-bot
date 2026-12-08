@@ -2,6 +2,8 @@
 // App never parses right-panel.js / file-preview.js / changes-review.js during cold start.
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DiffIcon, FileIcon, FolderIcon, SearchIcon, SideIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { SubagentRobotIcon } from './agent-subagents-model.js'
+import { summaryText } from './agent-summary-copy.js'
 
 function resolvePluginTabs(pluginEntries) {
   if (!Array.isArray(pluginEntries)) return []
@@ -118,6 +120,9 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
     } else if (id === 'trajectory' && panel?.trace?.sessionId) {
       seen.add(id)
       tabs.push({ id, label: t('Trajectory'), icon: SearchIcon, closable: true })
+    } else if (id === 'agent-subagents' && panel?.agentSubagents?.sessionId) {
+      seen.add(id)
+      tabs.push({ id, label: summaryText('Session subagents'), icon: SubagentRobotIcon, closable: true })
     } else if (id.startsWith('agent-side:') && panel?.sideChats?.[id]?.id) {
       const label = panel.sideChats[id].title || t('Side chat')
       seen.add(id)

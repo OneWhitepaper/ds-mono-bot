@@ -1,0 +1,150 @@
+/* Adapted from DeepSeek Harness dsh-v0.2.3-alpha.4 TurnNavigator.module.css (MIT; see NOTICE). */
+.dsb-transcript-viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  container-type: inline-size;
+}
+
+.dsb-turn-nav { display: none }
+
+@container (min-width: 540px) {
+  .dsb-transcript-viewport:has(>.dsb-turn-nav)>.dsb-scroll {
+    padding-inline: max(40px, env(safe-area-inset-left, 0px)) max(40px, env(safe-area-inset-right, 0px));
+  }
+
+  .dsb-turn-nav {
+    position: absolute;
+    z-index: 7;
+    inset-block: 32px;
+    inset-inline-end: max(14px, env(safe-area-inset-right, 0px));
+    display: flex;
+    align-items: center;
+    inline-size: 28px;
+    pointer-events: none;
+  }
+}
+
+.dsb-turn-nav-ticks {
+  position: relative;
+  inline-size: 100%;
+  max-block-size: min(100%, 420px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+
+.dsb-turn-nav-ticks::-webkit-scrollbar { display: none }
+
+.dsb-turn-nav-ticks[data-fade-top] {
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor 24px, currentColor 100%);
+}
+
+.dsb-turn-nav-ticks[data-fade-bottom] {
+  mask-image: linear-gradient(to bottom, currentColor 0, currentColor calc(100% - 24px), transparent 100%);
+}
+
+.dsb-turn-nav-ticks[data-fade-top][data-fade-bottom] {
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor 24px, currentColor calc(100% - 24px), transparent 100%);
+}
+
+.dsb-turn-nav-marks { position: relative }
+
+.dsb-turn-nav [data-turn-nav-tick] {
+  position: absolute;
+  inset: 0 0 auto;
+  block-size: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.dsb-turn-nav [data-turn-nav-tick]::before {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 4px;
+  inline-size: 20px;
+  block-size: 2px;
+  border-radius: 2px;
+  background: var(--bt-ink-3);
+  content: '';
+  transform: translateY(-50%) scaleX(.6);
+  transform-origin: right center;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.dsb-turn-nav [data-unloaded]::before {
+  transform: translateY(-50%) scaleX(.4);
+  opacity: .6;
+}
+
+.dsb-turn-nav [data-preview]::before {
+  transform: translateY(-50%) scaleX(.9);
+  background: var(--bt-ink-2);
+  opacity: 1;
+}
+
+.dsb-turn-nav [aria-current="location"]::before {
+  transform: translateY(-50%) scaleX(1);
+  background: var(--bt-ink);
+  opacity: 1;
+}
+
+.dsb-turn-nav [aria-busy="true"]::before {
+  animation: dsb-turn-mark-busy 1s ease-in-out infinite;
+}
+
+.dsb-turn-nav [data-turn-nav-tick]:focus-visible { outline: none }
+
+.dsb-turn-nav [data-turn-nav-tick]:focus-visible::before {
+  transform: translateY(-50%) scaleX(1);
+  background: var(--bt-accent);
+  opacity: 1;
+}
+
+.dsb-turn-nav [data-turn-nav-tick]:focus-visible::after {
+  position: absolute;
+  inset: 0 2px 0 auto;
+  inline-size: 24px;
+  border-radius: inherit;
+  outline: 1px solid var(--bt-accent);
+  outline-offset: -1px;
+  content: '';
+}
+
+.dsb-turn-nav-preview.bt-menu {
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  padding: 10px 12px;
+  gap: 4px;
+  color: var(--bt-ink);
+  --bt-origin: right center;
+}
+
+.dsb-turn-nav-prompt,
+.dsb-turn-nav-response {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+}
+
+.dsb-turn-nav-prompt { font-size: 13px; font-weight: 600; line-height: 18px; -webkit-line-clamp: 1 }
+.dsb-turn-nav-response { color: var(--bt-ink-2); font-size: 12px; line-height: 16px; -webkit-line-clamp: 3 }
+
+@keyframes dsb-turn-mark-busy {
+  0%, 100% { opacity: 1 }
+  50% { opacity: .35 }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsb-turn-nav [data-turn-nav-tick]::before { transition: none; animation: none }
+  .dsb-turn-nav-preview.bt-menu { animation: none }
+}

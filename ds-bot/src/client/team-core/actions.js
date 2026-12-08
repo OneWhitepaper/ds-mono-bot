@@ -594,6 +594,12 @@ export function teamActions({ call, after, partFor, openSession, roster, ui, liv
     setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
+    imageGeneration: signal => call('image-generation-status', undefined, signal),
+    refreshImageGeneration: () => call('image-generation-models'),
+    setImageGeneration: body => call('image-generation-set', body),
+    testImageGeneration: body => call('image-generation-test', body),
+    previewImageGeneration: body => call('image-generation-preview', body),
+    generateAvatar: (body, signal) => call('image-generation-avatar', body, signal),
     phoneSet: settings => after(call('phone-set', settings)),
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),

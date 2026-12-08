@@ -155,7 +155,8 @@ if (startPage !== undefined) {
       if (req.path || req.sessionId) ipcRenderer.send('ds-bot:start-drag', req)
     },
     copyImage: (base64, mime) => ipcRenderer.invoke('ds-bot:copy-image', String(base64 ?? ''), typeof mime === 'string' ? mime : ''),
-    saveImage: (base64, name) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png'),
+    saveImage: (base64, name, context) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png',
+      typeof context?.sessionId === 'string' ? { sessionId: context.sessionId, botId: typeof context.botId === 'string' ? context.botId : '' } : undefined),
     systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),
     onSystemLanguage: (run) => {
       if (typeof run !== 'function') return () => {}

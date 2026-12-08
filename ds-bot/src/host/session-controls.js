@@ -12,6 +12,7 @@ import { serviceOf } from './services.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
 import { conversationOfPart } from './threads.js'
+import { personalModelEffort } from './model-preferences.js'
 
 const SESSION_ID = /^[\w-]{1,128}$/
 const LIST_FILES_SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.cache', '__pycache__'])
@@ -964,24 +965,36 @@ export function install(rt) {
     if (!provider || !model) throw invalid('Invalid model reference')
 
     let reasoningEffort
+    let inherited = false
     if (body?.effort !== undefined) {
       if (body.effort === null || body.effort === '') {
         reasoningEffort = undefined
       } else {
         reasoningEffort = await rt.resolveEffort(ref, String(body.effort), modelScope)
       }
-    } else if (ref === currentControls.model?.ref && currentControls.model?.effort) {
-      reasoningEffort = await rt.resolveEffort(ref, currentControls.model.effort, modelScope).catch(() => undefined)
+    } else if (ref === currentControls.model?.ref) {
+      if (currentControls.model?.effort) reasoningEffort = await rt.resolveEffort(ref, currentControls.model.effort, modelScope).catch(() => undefined)
+      // Clicking the current Cloud model should not promote its session effort to the Harness profile.
+      if (rt.isMoMoProvider?.(provider) && currentControls.model.source === 'session'
+        && (reasoningEffort ?? null) === currentControls.model.effort) return currentControls
+    } else {
+      reasoningEffort = await personalModelEffort(rt, ref, modelScope)
+      inherited = reasoningEffort !== undefined
     }
 
     try {
-      const select = () => controller.selectModel({
-        sessionId,
+      const route = {
         provider,
         model,
         ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-      })
-      await (rt.withSessionModelScope === undefined ? select() : rt.withSessionModelScope(provider, model, modelScope, select))
+      }
+      if (inherited) {
+        // A personal level is a session pick, not an explicit Harness profile default.
+        await rt.selectSessionModel(sessionId, route, { modelScope })
+      } else {
+        const select = () => controller.selectModel({ sessionId, ...route })
+        await (rt.withSessionModelScope === undefined ? select() : rt.withSessionModelScope(provider, model, modelScope, select))
+      }
     } catch (error) {
       throw windowError(error)
     }

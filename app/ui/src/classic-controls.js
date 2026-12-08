@@ -9,6 +9,7 @@ import { CheckIcon, ChevronRightIcon, CloseIcon, GoalIcon, LayersIcon, ListCheck
 import { Caret, ModelMenu, useAnchoredMenu } from '../../../ds-bot/src/client/model-menu.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
+import { Collapse, PopoverMenu } from '../../../ds-bot/src/client/ui/popover.js'
 
 const PRESET_LABELS = {
   'read-only': 'Read only',
@@ -409,42 +410,77 @@ export function ClassicGoalDock({ sessionId, goal, disabled = false, actions, on
     }, h(TrashIcon))))
 }
 
-/**
- * Compact context usage ring + click-open breakdown popover (System / Tools / Messages / Free)
- * with optional `/compact` trigger for Classic mode.
- */
-export function ContextMeter({ pressure, breakdown, subtle = false, disabled = false, onCompact }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(256, subtle ? 'right' : 'left')
-  const [compacting, setCompacting] = useState(false)
-
+function contextUsage(pressure, breakdown) {
   const contextWindow = Number.isFinite(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
   const rawUsed = Number.isFinite(pressure?.pressureTokens)
     ? pressure.pressureTokens
     : (Number.isFinite(pressure?.projectedTokens) ? pressure.projectedTokens : null)
   const breakdownSum = breakdown
     ? (breakdown.systemTokens ?? 0) + (breakdown.toolsTokens ?? 0) + (breakdown.messageTokens ?? 0)
-    : 0
-  const usedTokens = rawUsed ?? (breakdownSum > 0 ? breakdownSum : 0)
+    : null
+  const estimate = rawUsed ?? breakdownSum
+  return { contextWindow, estimate: Number.isFinite(estimate) ? Math.max(0, estimate) : null }
+}
 
-  if (contextWindow <= 0) return null
-  const ratio = Math.max(0, Math.min(1, usedTokens / contextWindow))
+const composerUpperEdge = button => button.closest?.('[data-bt-composer]')?.getBoundingClientRect().top
+
+export function ContextMeter({ pressure, breakdown, subtle = false, disabled = false, onCompact }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(304, subtle ? 'right' : 'left', undefined, composerUpperEdge)
+  const dismissButton = useRef(null)
+  const compactInFlight = useRef(false)
+  const [detailsOpen, setDetailsOpen] = useState(true)
+  const [compacting, setCompacting] = useState(false)
+  const [compactFeedback, setCompactFeedback] = useState(null)
+  const panelId = useId()
+  const detailsId = useId()
+
+  const { contextWindow, estimate } = contextUsage(pressure, breakdown)
+  const usedTokens = estimate ?? 0
+  const ratio = contextWindow > 0 ? Math.max(0, Math.min(1, usedTokens / contextWindow)) : 0
   const pct = Math.min(100, Math.round(ratio * 100))
-  // In subtle Bot mode, only surface when context pressure is noticeably elevated.
-  if (subtle && pct < 70) return null
+  const visible = contextWindow > 0 && (!subtle || pct >= 70)
+
+  useEffect(() => {
+    if (isOpen && !visible) close()
+  }, [isOpen, visible, close])
+  useEffect(() => {
+    if (isOpen && visible) dismissButton.current?.focus()
+  }, [isOpen, visible])
+
+  if (!visible) return null
 
   const tone = pct >= 90 ? 'danger' : pct >= 75 ? 'warn' : 'normal'
   const radius = 6
   const circumference = 2 * Math.PI * radius
   const dashOffset = circumference * (1 - ratio)
   const freeTokens = Math.max(0, contextWindow - usedTokens)
+  const canCompact = typeof onCompact === 'function'
+  const closeAndFocus = () => {
+    close()
+    button.current?.focus?.()
+  }
 
   const triggerCompact = async () => {
-    if (disabled || compacting || typeof onCompact !== 'function') return
-    close()
+    if (!isOpen || disabled || !canCompact || compactInFlight.current) return
+    compactInFlight.current = true
     setCompacting(true)
+    setCompactFeedback(null)
     try {
-      await onCompact()
+      const response = await onCompact()
+      if (response === false) {
+        setCompactFeedback({ failed: true, text: t('Couldn’t run command') })
+        return
+      }
+      const next = contextUsage(response?.controls?.contextPressure, response?.controls?.contextBreakdown)
+      if (estimate !== null && next.estimate !== null && next.contextWindow === contextWindow && next.estimate < estimate) {
+        setCompactFeedback({ text: t('Freed about {tokens} {unit}', { tokens: formatTokensCompact(estimate - next.estimate), unit: t('tokens') }) })
+      } else if (response?.result?.text) {
+        setCompactFeedback({ text: response.result.text })
+      }
+    } catch {
+      setCompactFeedback({ failed: true, text: t('Couldn’t run command') })
     } finally {
+      compactInFlight.current = false
       setCompacting(false)
     }
   }
@@ -456,11 +492,14 @@ export function ContextMeter({ pressure, breakdown, subtle = false, disabled = f
       className: subtle ? 'dsb-ctx-btn dsb-ctx-subtle' : 'dsb-ctl-btn dsb-ctx-btn',
       'data-context-meter': '',
       'data-tone': tone,
-      'aria-haspopup': 'dialog',
+      'aria-controls': shownPlace ? panelId : undefined,
       'aria-expanded': isOpen,
       'aria-label': t('Context usage: {pct}%', { pct }),
       title: `${formatTokensCompact(usedTokens)} / ${formatTokensCompact(contextWindow)} (${pct}%)`,
-      onClick: () => { if (isOpen) close(); else open() },
+      onClick: () => {
+        if (isOpen) close()
+        else { setCompactFeedback(null); open() }
+      },
     },
     h('svg', { className: 'dsb-ctx-ring', width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true },
       h('circle', { className: 'dsb-ctx-track', cx: 8, cy: 8, r: radius }),
@@ -471,33 +510,59 @@ export function ContextMeter({ pressure, breakdown, subtle = false, disabled = f
         r: radius,
         strokeDasharray: circumference,
         strokeDashoffset: dashOffset,
+        visibility: ratio === 0 ? 'hidden' : undefined,
       })),
     h('span', { className: 'dsb-ctx-pct' }, `${pct}%`)),
-    shownPlace ? createPortal(h('div', {
-      ref: menu,
-      className: `bt-menu dsb-ctx-pop${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`,
+    h(PopoverMenu, {
+      id: panelId,
+      menuRef: menu,
+      className: 'dsb-context-meter-pop',
       role: 'region',
-      'aria-label': t('Context usage'),
-      style: shownPlace,
-      'data-leaving': leaving || undefined,
+      label: t('Context window'),
+      place: shownPlace,
+      leaving,
     },
-    h('div', { className: 'dsb-ctx-head' },
-      h('span', { className: 'dsb-ctx-title' }, t('Context')),
-      h('span', { className: 'dsb-ctx-total' }, `${formatTokensCompact(usedTokens)} / ${formatTokensCompact(contextWindow)}`)),
-    h('div', { className: 'dsb-ctx-bar', 'aria-hidden': true },
-      h('span', { className: 'dsb-ctx-bar-fill', 'data-tone': tone, style: { width: `${pct}%` } })),
-    h('dl', { className: 'dsb-ctx-rows' },
-      breakdown ? h(Fragment, null,
-        h('div', { className: 'dsb-ctx-row' }, h('dt', null, t('System')), h('dd', null, formatTokensCompact(breakdown.systemTokens))),
-        h('div', { className: 'dsb-ctx-row' }, h('dt', null, t('Tools')), h('dd', null, formatTokensCompact(breakdown.toolsTokens))),
-        h('div', { className: 'dsb-ctx-row' }, h('dt', null, t('Messages')), h('dd', null, formatTokensCompact(breakdown.messageTokens)))) : null,
-      h('div', { className: 'dsb-ctx-row' }, h('dt', null, t('Free')), h('dd', null, formatTokensCompact(freeTokens)))),
-    typeof onCompact === 'function' ? h('button', {
-      type: 'button',
-      className: 'dsb-ctx-compact',
-      disabled: disabled || compacting,
-      onClick: () => { void triggerCompact() },
-    }, h(LayersIcon), h('span', null, t('Compact conversation'))) : null), document.body) : null)
+    h('div', { className: 'dsb-context-meter-heading' },
+      h('h2', null, t('Context window')),
+      h('button', {
+        type: 'button', ref: dismissButton, className: 'bt-icon-btn dsb-context-meter-close',
+        disabled: leaving, 'aria-label': t('Close'), onClick: closeAndFocus,
+      }, h(CloseIcon))),
+    h('div', { className: 'dsb-context-meter-reading' },
+      h('div', { className: 'dsb-context-meter-main' },
+        h('strong', null, `${pct}%`), h('span', null, t('Used'))),
+      h('div', { className: 'dsb-context-meter-total' },
+        h('b', null, formatTokensCompact(usedTokens)), ` / ${formatTokensCompact(contextWindow)} ${t('tokens')}`)),
+    h('div', {
+      className: 'dsb-context-meter-track',
+      role: 'progressbar',
+      'aria-label': t('Context usage'),
+      'aria-valuenow': Number((ratio * 100).toFixed(2)),
+      'aria-valuetext': t('Context usage: {pct}%', { pct }),
+    }, h('span', { className: 'dsb-context-meter-fill', 'data-tone': tone, style: { width: `${ratio * 100}%` } })),
+    h('div', { className: 'dsb-context-meter-summary' },
+      h('span', null, t('Free'), ' ', h('b', null, formatTokensCompact(freeTokens))),
+      breakdown ? h('button', {
+        className: 'dsb-context-meter-toggle', type: 'button', disabled: leaving,
+        'aria-expanded': detailsOpen, 'aria-controls': detailsId,
+        onClick: () => setDetailsOpen(previous => !previous),
+      }, t('Usage details'), h(Caret)) : null),
+    breakdown ? h('div', { id: detailsId, 'aria-hidden': !detailsOpen || leaving || undefined },
+      h(Collapse, { open: detailsOpen },
+        h('dl', { className: 'dsb-context-meter-details' },
+          h('div', null, h('dt', null, t('System')), h('dd', null, formatTokensCompact(breakdown.systemTokens))),
+          h('div', null, h('dt', null, t('Tools')), h('dd', null, formatTokensCompact(breakdown.toolsTokens))),
+          h('div', null, h('dt', null, t('Messages')), h('dd', null, formatTokensCompact(breakdown.messageTokens)))))) : null,
+    canCompact ? h('div', { className: 'dsb-context-meter-footer' },
+      h('button', {
+        type: 'button',
+        className: 'dsb-context-meter-compact',
+        disabled: leaving || disabled,
+        'aria-disabled': compacting || undefined,
+        onClick: () => { void triggerCompact() },
+      }, h(LayersIcon), h('span', null, compacting ? t('Compacting…') : t('Compact conversation'))),
+      h('div', { className: 'dsb-context-meter-feedback', role: 'status', 'data-failed': compactFeedback?.failed || undefined },
+        compactFeedback?.text)) : null))
 }
 
 export function ClassicModelControl({ sessionId, controls, roster, actions, disabled, onUpdated, openModelRef }) {
@@ -567,7 +632,7 @@ export function ClassicModelControl({ sessionId, controls, roster, actions, disa
     }))
 }
 
-export function ClassicControls({ sessionId, controls, actions, disabled, onUpdated, openPermissionRef, onCompact }) {
+export function ClassicControls({ sessionId, controls, actions, disabled, compactDisabled, onUpdated, openPermissionRef, onCompact }) {
   return h('div', { className: 'dsb-classic-controls', 'data-classic-controls': '' },
     h(ClassicPermissionMenu, {
       sessionId,
@@ -585,9 +650,10 @@ export function ClassicControls({ sessionId, controls, actions, disabled, onUpda
       onUpdated,
     }),
     h(ContextMeter, {
+      key: sessionId,
       pressure: controls?.contextPressure,
       breakdown: controls?.contextBreakdown,
-      disabled,
+      disabled: disabled || compactDisabled,
       onCompact,
     }))
 }

@@ -38,6 +38,45 @@ const textOf = message => (message?.content ?? []).map(block => block.text ?? ''
 // (LlmAdapter.stream receives a hashed sessionId, so seenPrompts keys are not raw SessionIds).
 const completedTurnsByRoot = new WeakMap()
 
+test('a new Agent session keeps its supplied published model after restarting before its first turn', async t => {
+  const host = await createRealDshHost(t, { extraProviders: ['published-test'] })
+  const { sessionId } = await host.rt.createManagedSession({ cwd: host.teamDir, initialModel: { provider: 'published-test', model: 'm1' } })
+  const agent = await host.rt.resolveAgent(sessionId)
+  assert.equal(agent.model.current().provider, 'published-test')
+  await host.root.fiber.dispose()
+  const reopened = await createRealDshHost(t, { extraProviders: ['published-test'], existingHome: host.home, existingRootDir: host.baseDir })
+  assert.equal((await reopened.rt.resolveAgent(sessionId)).model.current().provider, 'published-test')
+})
+
+test('new Agent sessions adopt the selected route’s personal level and keep it across restart', async t => {
+  const options = { extraProviders: ['published-test'], reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } }
+  const host = await createRealDshHost(t, options)
+  await host.rt.load()
+  host.rt.momoCloudDefaultRef = () => 'published-test/m1'
+  host.rt.momoModelPreferences = ref => ({ 'published-test/m1': { effort: 'high' }, 'pool-test/m1': { effort: 'low' } })[ref]
+
+  const agentRecord = await host.rt.addAgent(undefined, host.workspace.id)
+  const [publishedId] = agentRecord.sessions
+  assert.deepEqual((await host.rt.resolveAgent(publishedId)).model.current(), { provider: 'published-test', model: 'm1', reasoningEffort: 'high' })
+
+  host.rt.momoCloudDefaultRef = () => undefined
+  const profileId = await host.rt.createAgentSession(agentRecord.id, host.workspace.id)
+  assert.deepEqual((await host.rt.resolveAgent(profileId)).model.current(), { provider: 'pool-test', model: 'm1', reasoningEffort: 'low' })
+  const switchId = await host.rt.createAgentSession(agentRecord.id, host.workspace.id)
+  const switched = await host.rt.sessionControlsEndpoint('model', { sessionId: switchId, ref: 'published-test/m1' })
+  assert.equal(switched.model.effort, 'high')
+  assert.deepEqual(host.root.agentDefaultModel.currentSelection(), { provider: 'pool-test', model: 'm1' }, 'an inherited selection leaves the profile default alone')
+  await host.root.agentDefaultModel.saveSelection({ provider: 'pool-test', model: 'm1', reasoningEffort: 'high' })
+  const explicitId = await host.rt.createAgentSession(agentRecord.id, host.workspace.id)
+  assert.deepEqual((await host.rt.resolveAgent(explicitId)).model.current(), { provider: 'pool-test', model: 'm1', reasoningEffort: 'high' })
+
+  await host.root.fiber.dispose()
+  const reopened = await createRealDshHost(t, { ...options, existingHome: host.home, existingRootDir: host.baseDir })
+  await reopened.rt.load()
+  assert.deepEqual((await reopened.rt.resolveAgent(publishedId)).model.current(), { provider: 'published-test', model: 'm1', reasoningEffort: 'high' })
+  assert.deepEqual((await reopened.rt.resolveAgent(profileId)).model.current(), { provider: 'pool-test', model: 'm1', reasoningEffort: 'low' })
+})
+
 // Boots a real DSH host stack (JSONL persistence on disk, SQLite
 // SessionQuery, WorkspaceRegistry, SessionTitle, AgentRegistry, AgentLoop,
 // TypertRegistry, and the REAL SessionController Cordis Service).
@@ -46,6 +85,7 @@ async function createRealDshHost(t, {
   existingHome,
   existingRootDir,
   extraProviders = [],
+  reasoning,
 } = {}) {
   const baseDir = existingRootDir ?? mkdtempSync(join(tmpdir(), 'ds-bot-pool-'))
   if (!existingRootDir) tempDirs.push(baseDir)
@@ -75,10 +115,10 @@ async function createRealDshHost(t, {
 
   class PoolTestAdapter extends LlmAdapter {
     async listModels(provider) {
-      return [{ provider, id: 'm1', name: 'm1', inputModalities: ['text'], context: { contextWindow: 128_000 } }]
+      return [await this.resolveModel(provider, 'm1')]
     }
     async resolveModel(provider, id) {
-      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 128_000 } }
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 128_000 }, reasoning }
     }
     async *stream(options) {
       const history = options.messages.map(m => ({ role: m.role, text: textOf(m) }))

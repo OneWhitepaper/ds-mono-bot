@@ -5,6 +5,7 @@ export { toTraditional }
 export const COPY = localeCopy('zh-TW')
 
 const DICT_OVERRIDES = {
+  'The model endpoint or model was not found (404). Check the base URL and model ID in model settings.': '找不到模型服務端點或模型（404）。請在模型設定中檢查基底網址與模型識別碼。',
   'Read aloud': '朗讀',
   'Stop reading': '停止朗讀',
   'Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.': '在 Bot 或 Agent 模式下，點選已完成回覆旁的揚聲器即可朗讀。語音對話共用此設定。',

@@ -74,6 +74,31 @@ test('peer-only packages are excluded from the packaged production dependency gr
   assert.deepEqual(peerOnlyPackages(lock.packages), [], 'add these to "dependencies" in app/package.json')
 })
 
+test('the desktop production graph ships the same interpreter and parser as the plugin', () => {
+  const { packages } = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const pluginLock = JSON.parse(readFileSync(new URL('../../ds-bot/package-lock.json', import.meta.url), 'utf8'))
+  const plugin = resolveLockedDependency(packages, '', 'ds-bot')
+  const interpreter = resolveLockedDependency(packages, plugin, 'psychoscript')
+  assert.equal(packages[plugin].dependencies.psychoscript, pluginLock.packages[''].dependencies.psychoscript)
+  assert.ok(interpreter, 'desktop is missing the workflow interpreter')
+  const parser = resolveLockedDependency(packages, interpreter, 'acorn')
+  const production = productionClosure(packages)
+  for (const [path, name] of [[interpreter, 'psychoscript'], [parser, 'acorn']]) {
+    const reference = pluginLock.packages[`node_modules/${name}`]
+    assert.ok(production.has(path), `${name} must be a production dependency`)
+    assert.equal(packages[path].version, reference.version)
+    assert.equal(packages[path].integrity, reference.integrity)
+  }
+})
+
+test('the copied desktop plugin starts its shipped workflow worker', async () => {
+  const path = new URL('../node_modules/ds-bot/src/host/workflows/script-runtime.js', import.meta.url)
+  const { runScript } = await import(path)
+  const result = await runScript({ source: 'let count = 0; for (const value of [1, 2, 3]) count += value; return count;' })
+  assert.equal(result.status, 'done', JSON.stringify(result.error))
+  assert.equal(result.output, 6)
+})
+
 test('peer-only check distinguishes packages also present in the production graph', () => {
   const packages = {
     '': { dependencies: { consumer: '1.0.0' } },
@@ -190,6 +215,11 @@ test('development startup builds the signed MoMo helper', () => {
   const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(scripts['build:computer-helper'], 'node scripts/build-computer-helper.mjs')
   assert.match(scripts.prestart, /npm run build:computer-helper/u)
+})
+
+test('development startup builds and synchronizes the local host plugin before building the frontend', () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.match(scripts.prestart, /^npm --prefix \.\.\/ds-bot run build && node scripts\/check-local-plugin\.mjs --refresh && npm run build/u)
 })
 
 test('Linux leaves the Host and its dependencies readable by plain Node', () => {

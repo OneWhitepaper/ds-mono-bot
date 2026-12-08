@@ -487,6 +487,183 @@ test('group settings distinguish user mentions from admin assignments', async ()
   })
 })
 
+test('desktop Bot and Agent expose image generation under Models and resolve an image settings search', async () => {
+  const code = await loadBundle(`
+    export { SettingsDialog } from './src/client/settings.js'
+    export { searchHits } from './src/client/settings-palette.js'
+    export { ensureLocale, installLocale } from './src/client/i18n.js'
+  `)
+  const { createLocale } = await import('../../app/ui/src/locale.js')
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog, searchHits, ensureLocale, installLocale } = mod.exports
+    const actions = {
+      openSettings() {}, closeSettings() {},
+      providers: async () => ({ available: true, providers: [], revision: 1 }),
+      deepseekServices: async () => null,
+      imageGeneration: async () => ({ enabled: true, cloud: { status: 'signed-out', models: [] }, custom: null, selection: null }),
+    }
+    const draw = (surfaceMode, ownWindow, page = 'image-generation') => harness.render(harness.React.createElement(SettingsDialog, {
+      page, roster: baseRoster, actions,
+      dsh: { ownWindow, surfaceMode, sections: [], renderSlot: () => null },
+      useUpdate: select => select({}),
+    }))
+    const anchors = tree => findAll(tree, node => node.type === 'button' && node.props['aria-current'] === 'location')
+    await ensureLocale('zh')
+    const off = installLocale(createLocale('zh', { storage: null, target: null }))
+    try {
+      for (const mode of ['bot', 'agent']) {
+        const tree = draw(mode, true)
+        assert.equal(textOf(anchors(tree)[0]), '图像生成', mode)
+        const parts = findAll(tree, node => node.props?.className === 'bt-set-part').map(node => node.props['data-part'])
+        assert.deepEqual(parts.slice(-2), ['deepseek-services', 'image-generation'])
+        assert.equal(searchHits('生图', { roster: baseRoster, dsh: { surfaceMode: mode, ownWindow: true } })[0]?.page, 'image-generation')
+        harness.unmount()
+      }
+      const standalone = draw('bot', false, 'models')
+      assert.equal(findAll(standalone, node => node.props?.['data-part'] === 'image-generation').length, 0)
+      assert.equal(searchHits('生图', { roster: baseRoster, dsh: { surfaceMode: 'bot', ownWindow: false } }).some(entry => entry.page === 'image-generation'), false)
+    } finally {
+      harness.unmount()
+      off()
+    }
+  })
+})
+
+test('image settings test the saved connection separately and confirm before making a paid preview', async () => {
+  const code = await loadBundle("export { ImageGenerationPage } from './src/client/image-generation-settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => id === 'react-dom' ? { createPortal: el => el } : harness.React)
+    const start = {
+      enabled: true,
+      cloud: { status: 'ready', models: [{ id: 'cloud-fixture', name: 'Cloud Fixture' }] },
+      custom: { baseUrl: 'https://images.example.com/v1', model: 'own-fixture', hasKey: true },
+      selection: { source: 'custom', model: 'own-fixture' },
+    }
+    const calls = []
+    const actions = {
+      imageGeneration: async () => start,
+      testImageGeneration: async input => { calls.push(['connection', input]); return { ok: true, verifiedModel: false } },
+      previewImageGeneration: async input => { calls.push(['preview', input]); return { mime: 'image/png', data: 'dGVzdA==' } },
+      setImageGeneration: async input => {
+        calls.push(['save', input])
+        return { ...start, custom: { ...input.custom, hasKey: true } }
+      },
+    }
+    const draw = (readOnly = false) => harness.render(harness.React.createElement(mod.exports.ImageGenerationPage, { actions, readOnly }))
+    const button = (tree, name) => findAll(tree, node => node.type === 'button' && textOf(node) === name)[0]
+    const field = (tree, type) => findAll(tree, node => node.type === 'input' && node.props.type === type)[0]
+    const digest = () => new Promise(resolve => setImmediate(resolve))
+    try {
+      draw()
+      await digest()
+      let tree = draw()
+      assert.equal(field(tree, 'password').props.value, '', 'the server only reports that a key exists')
+      assert.match(textOf(tree), /Your provider bills/)
+      await button(tree, 'Test connection').props.onClick()
+      tree = draw()
+      assert.deepEqual(calls, [['connection', { source: 'custom', model: 'own-fixture' }]])
+
+      button(tree, 'Test image').props.onClick()
+      tree = draw()
+      assert.match(textOf(tree), /may be charged/)
+      assert.equal(calls.length, 1, 'opening the confirmation cannot begin an image request')
+      button(tree, 'Cancel').props.onClick()
+      tree = draw()
+      assert.equal(calls.length, 1)
+      button(tree, 'Test image').props.onClick()
+      tree = draw()
+      await button(tree, 'Generate one image').props.onClick()
+      tree = draw()
+      assert.deepEqual(calls.at(-1), ['preview', { source: 'custom', model: 'own-fixture', confirmed: true }])
+      assert.equal(findAll(tree, node => node.type === 'img' && node.props.src === 'data:image/png;base64,dGVzdA==').length, 1)
+
+      field(tree, 'url').props.onChange({ target: { value: 'https://other.example.com/v1' } })
+      tree = draw()
+      assert.equal(button(tree, 'Save custom API').props.disabled, true, 'changing endpoint needs a new credential')
+      assert.equal(button(tree, 'Test image').props.disabled, true, 'unsaved configurations cannot be used for a paid probe')
+      field(tree, 'password').props.onChange({ target: { value: 'fixture-secret' } })
+      tree = draw()
+      await button(tree, 'Save custom API').props.onClick()
+      tree = draw()
+      assert.deepEqual(calls.at(-1), ['save', { custom: { baseUrl: 'https://other.example.com/v1', model: 'own-fixture', apiKey: 'fixture-secret' } }])
+      assert.equal(field(tree, 'password').props.value, '', 'saved credentials do not stay in the input')
+      const format = tree => findAll(tree, node => node.type === 'button' && node.props['aria-label'] === 'Image response format')[0]
+      assert.equal(textOf(format(tree)), 'Provider default')
+      format(tree).props.onClick({ detail: 0 })
+      button(draw(), 'Request Base64').props.onClick()
+      tree = draw()
+      assert.equal(button(tree, 'Test image').props.disabled, true, 'a changed format must be saved before a paid probe')
+      await button(tree, 'Save custom API').props.onClick()
+      tree = draw()
+      assert.deepEqual(calls.at(-1), ['save', { custom: { baseUrl: 'https://other.example.com/v1', model: 'own-fixture', responseFormat: 'b64_json' } }])
+      assert.equal(textOf(format(tree)), 'Request Base64')
+      assert.equal(button(draw(true), 'Test image').props.disabled, true, 'a read-only window cannot spend')
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
+test('image settings save only the selected model and retain an unavailable default without using another source', async () => {
+  const code = await loadBundle("export { ImageGenerationPage } from './src/client/image-generation-settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => id === 'react-dom' ? { createPortal: el => el } : harness.React)
+    let status = {
+      enabled: true,
+      cloud: { status: 'ready', models: [{ id: 'cloud-fixture', name: 'Cloud Fixture' }] },
+      custom: { baseUrl: 'https://images.example.com/v1', model: 'own-fixture', hasKey: true },
+      selection: null,
+    }
+    const changes = []
+    const actions = {
+      imageGeneration: async () => status,
+      refreshImageGeneration: async () => status,
+      setImageGeneration: async input => {
+        changes.push(input)
+        status = { ...status, ...input }
+        return status
+      },
+    }
+    const draw = () => harness.render(harness.React.createElement(mod.exports.ImageGenerationPage, { actions }))
+    const button = (tree, pred) => findAll(tree, node => node.type === 'button' && pred(node))[0]
+    const picker = tree => button(tree, node => node.props['aria-label'] === 'Default image model')
+    const pick = async (tree, label) => {
+      picker(tree).props.onClick({ detail: 0 })
+      await button(draw(), node => node.props.role === 'option' && textOf(node) === label).props.onClick()
+      await new Promise(resolve => setImmediate(resolve))
+      return draw()
+    }
+    try {
+      draw()
+      await new Promise(resolve => setImmediate(resolve))
+      let tree = await pick(draw(), 'MoMo Cloud · Cloud Fixture')
+      assert.deepEqual(changes, [{ selection: { source: 'cloud', model: 'cloud-fixture' } }])
+      assert.equal(textOf(picker(tree)), 'MoMo Cloud · Cloud Fixture')
+
+      status = { ...status, cloud: { status: 'ready', models: [] } }
+      await button(tree, node => textOf(node) === 'Refresh models').props.onClick()
+      tree = draw()
+      assert.match(textOf(picker(tree)), /cloud-fixture \(unavailable\)/)
+      assert.equal(button(tree, node => textOf(node) === 'Test image').props.disabled, true)
+      assert.equal(changes.length, 1)
+      tree = await pick(tree, 'Custom image API · own-fixture')
+      assert.deepEqual(changes.at(-1), { selection: { source: 'custom', model: 'own-fixture' } })
+      assert.equal(textOf(picker(tree)), 'Custom image API · own-fixture')
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
 test('SettingsDialog opens on Overview, lists 11 nav groups, and switches discrete domain tabs for every legacy deep link', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async () => {

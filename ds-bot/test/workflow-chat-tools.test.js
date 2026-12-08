@@ -7,8 +7,8 @@ test('workflow tools route through the trusted Agent API and normalize nested re
   const agent = { session: { id: 'real-session' } }
   const service = { async modelAction(action, args, exec) { calls.push({ action, args, agent: exec.agent }); return { status: 'done', steps: [] } } }
   const tools = createWorkflowChatTools(service)
-  assert.deepEqual(tools.map(tool => tool.name), ['list_workflows', 'read_workflow', 'run_workflow', 'workflow_edit'])
-  await tools[2].execute({ args: { resume: 'paused-token', response: { answer: 'back' } } }, { agent })
+  assert.deepEqual(tools.map(tool => tool.name), ['propose_workflow', 'list_workflows', 'read_workflow', 'run_workflow', 'workflow_edit'])
+  await tools.find(tool => tool.name === 'run_workflow').execute({ args: { resume: 'paused-token', response: { answer: 'back' } } }, { agent })
   assert.equal(calls[0].action, 'resume')
   assert.equal(calls[0].args.resume, 'paused-token')
   assert.equal(calls[0].args.response, '{"answer":"back"}')
@@ -22,7 +22,7 @@ test('workflow result text hands judgement back and does not invite unverified r
   assert.doesNotMatch(failure, /automatically retry/i)
 })
 
-test('workflow tools and catalog mount only for an eligible session with visible saved workflows', async () => {
+test('eligible empty conversations can propose their first workflow and saved workflows add execution tools', async () => {
   const registered = []
   const handlers = new Map()
   const prompts = []
@@ -37,10 +37,11 @@ test('workflow tools and catalog mount only for an eligible session with visible
   } }
   const sync = installWorkflowChatTools(rt, service)
   await sync(agent)
-  assert.equal(registered.length, 0)
+  assert.deepEqual(registered.map(tool => tool.name), ['propose_workflow'])
+  assert.match(prompts[0].text({ agent }), /propose_workflow/)
   visible = [{ id: 'saved', status: 'active', title: 'Ship report', summary: 'Write the report' }]
   await sync(agent)
-  assert.equal(registered.length, 4)
+  assert.equal(registered.length, 6)
   assert.match(prompts[0].text({ agent }), /Ship report/)
   assert.equal(prompts[0].text({ agent: { session: { id: 'unrelated' } } }), '')
 })

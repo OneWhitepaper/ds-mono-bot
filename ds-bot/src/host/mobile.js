@@ -8,9 +8,11 @@ import { readFileSync } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
+import { generatedImageRef, imageReferenceFileMediaType } from '../shared/generated-image.js'
 import { openTurnAt } from './btw.js'
 import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isSilentTurnText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
+import { rasterMime, readImageReferenceBytes } from './image-provider.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { extractLocalMarkdownImages } from './im/outbound-images.js'
@@ -630,6 +632,10 @@ export function install(rt) {
     const out = []
     if (Array.isArray(event?.data?.content)) out.push(...event.data.content)
     if (Array.isArray(event?.data?.message?.content)) out.push(...event.data.message.content)
+    if (event?.type === 'tool/result' || event?.type === 'tool/ptc-dispatch') {
+      const attachment = generatedImageRef(event.data?.meta)
+      if (attachment) out.push({ type: 'image', attachment })
+    }
     return out
   }
 
@@ -642,17 +648,31 @@ export function install(rt) {
     return { room, botId, ok }
   }
 
+  function imageAttachmentMatches(block, attachmentId, allowReferenceFile) {
+    return block?.attachment?.attachmentId === attachmentId && (block.type === 'image'
+      || (allowReferenceFile && block.type === 'file' && imageReferenceFileMediaType(block.attachment.name) !== undefined))
+  }
+
   async function serveImageBlock(block, wantPreview, attachments) {
-    const key = String(block.attachment.attachmentId)
+    const { attachment } = block
+    // Image-edit originals are stored as file receipts to bypass chat-model image conversion.
+    const referenceMime = block.type === 'file' ? imageReferenceFileMediaType(attachment.name) : undefined
+    const mime = referenceMime ?? mediaOf(attachment) ?? 'image/png'
+    const key = `${block.type}:${mime}:${attachment.attachmentId}`
     const hasCachedPreview = wantPreview && previews.has(key)
     if (hasCachedPreview) {
       if (previews.get(key) !== null) return shown(key)
       keep(key, null)
     }
-    // An image block's ref names no file: DSH reads it as an image, not a file.
-    const bytes = Buffer.from((await attachments.readImage(block.attachment, AbortSignal.timeout(HISTORY_TIMEOUT_MS))).data)
-    const mime = mediaOf(block.attachment) ?? 'image/png'
-    const { width, height } = block.attachment
+    const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+    let bytes
+    if (referenceMime !== undefined) {
+      bytes = await readImageReferenceBytes(attachments, attachment, signal).catch(() => undefined)
+      if (bytes === undefined || rasterMime(bytes) !== referenceMime) throw unavailable()
+    } else {
+      bytes = Buffer.from((await attachments.readImage(attachment, signal)).data)
+    }
+    const { width, height } = attachment
     if (wantPreview && !hasCachedPreview && !(Math.max(width, height) <= PREVIEW_EDGE)) {
       // A photo that cannot be shrunk is sent as it is, and remembered as such.
       const small = await previewImage(bytes, mime).catch(() => null)
@@ -673,7 +693,7 @@ export function install(rt) {
       }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
       for (const record of page.records) {
         for (const block of eventContentBlocks(record.event)) {
-          if (block?.type === 'image' && String(block.attachment?.attachmentId) === String(attachmentId)) {
+          if (imageAttachmentMatches(block, attachmentId, record.event?.type === 'user/message')) {
             return await serveImageBlock(block, wantPreview, attachments)
           }
         }
@@ -730,6 +750,8 @@ export function install(rt) {
 
   async function image(body) {
     const sessionId = String(body.sessionId ?? '')
+    const wantedId = String(body.attachmentId ?? '')
+    if (wantedId === '') throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
     const parent = typeof body.parent === 'string' && body.parent.trim() !== '' ? body.parent.trim() : undefined
     const mode = typeof body.mode === 'string' && body.mode.trim() !== '' ? body.mode.trim() : undefined
     const attachments = ctx.get?.('attachments')
@@ -739,14 +761,13 @@ export function install(rt) {
       const allowed = await verifySubagentAncestry(parent, body.ancestors)
       if (!allowed) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
       const address = addressOf({ sessionId, parent, mode })
-      const found = await scanAddressForImage(address, undefined, body.attachmentId, body.preview === true, attachments)
+      const found = await scanAddressForImage(address, undefined, wantedId, body.preview === true, attachments)
       if (found) return found
       throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
     }
 
     const { room, botId, ok } = resolveKnownOwner(sessionId)
     if (!ok) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
-    const wantedId = String(body.attachmentId)
     const sessions = [...new Set([
       ...(room !== undefined ? [rt.sessionOfRoom(room)] : []),
       sessionId,
@@ -774,7 +795,7 @@ export function install(rt) {
       for (const msg of queuedMsgs) {
         const content = Array.isArray(msg?.content) ? msg.content : []
         for (const block of content) {
-          if (block?.type === 'image' && String(block.attachment?.attachmentId) === wantedId) {
+          if (imageAttachmentMatches(block, wantedId, msg.source?.kind === 'user')) {
             return await serveImageBlock(block, body.preview === true, attachments)
           }
         }
@@ -783,7 +804,7 @@ export function install(rt) {
     for (const targetId of sessions) {
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
-      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, body.attachmentId, body.preview === true, attachments)
+      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, wantedId, body.preview === true, attachments)
       if (found) return found
     }
     throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })

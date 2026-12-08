@@ -41,7 +41,7 @@ export const nextCollapsedWidth = ({ measured, collapsed, animating = false, las
 /**
  * @param {{viewport: number, sidebarWidth: number,
  *   pref: 'open'|'rail'|'hidden', drawer?: boolean,
- *   panel: null | {view: string, yielded: boolean}}} input
+ *   panel: null | {view: string, yielded: boolean, minWidth?: number, minChatWidth?: number}}} input
  * @returns {{left: 'open'|'rail'|'drawer'|'hidden', panel: 'none'|'shown'|'folded'|'overlay', column: number, room: number}}
  *   `column` is what the left column occupies: its full width when open, nothing
  *   when hidden, else the rail's — a drawer floats over the rail's place, so the
@@ -55,7 +55,7 @@ export function frameLayout({ viewport, sidebarWidth, pref, drawer = false, pane
   let occupied = left === 'open' ? sidebarWidth : left === 'hidden' ? 0 : RAIL_WIDTH
   let panelState = 'none'
   if (panel !== null) {
-    const need = (PANEL_MIN[panel.view] ?? PANEL_MIN.details) + MIN_CHAT
+    const need = (panel.minWidth ?? PANEL_MIN[panel.view] ?? PANEL_MIN.details) + (panel.minChatWidth ?? MIN_CHAT)
     if (occupied + need <= viewport) panelState = 'shown'
     else if (panel.yielded === true) {
       // A panel the user asks to see takes the column's room: it falls back to

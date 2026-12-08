@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 
 const stubs = {
   'chat.js': 'export const Chat = () => null\n',
+  'agent-subagents-pane.js': `export const AgentSubagentsPane = props => ({ type: 'agent-subagents-pane', props })`,
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'trace-api.js': 'export const openSessionFollow = (...args) => globalThis.__openTrace(...args)\n',
@@ -95,6 +96,7 @@ const { outputFiles } = await build({
     name: 'right-panel-stubs',
     setup(bundler) {
       bundler.onResolve({ filter: /^\.\/chat\.js$/ }, () => ({ path: 'chat.js', namespace: 'rp-stub' }))
+      bundler.onResolve({ filter: /^\.\/agent-subagents-pane\.js$/ }, () => ({ path: 'agent-subagents-pane.js', namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /^\.\/api\.js$/ }, args => args.importer.replaceAll('\\', '/').endsWith('/session-trace.js') ? ({ path: 'trace-api.js', namespace: 'rp-stub' }) : null)
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, args => ({ path: fileURLToPath(import.meta.resolve(args.path)) }))
       bundler.onResolve({ filter: /^@xterm\/(xterm|addon-fit)$/ }, args => ({ path: args.path, namespace: 'rp-stub' }))
@@ -146,6 +148,7 @@ const react = {
     return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
   },
   useRef: initial => slot(() => ({ current: initial })),
+  useId: () => slot(() => `test-id-${current.fibers.size}-${current.fiber.index}`),
   useMemo(make, deps) {
     const cell = slot(() => ({}))
     if (!cell.deps || deps === undefined || deps.some((value, index) => value !== cell.deps[index])) {
@@ -282,6 +285,11 @@ const makeHostEl = (tag) => {
     scrollWidth: 600,
     clientWidth: 240,
     scrollLeft: 0,
+    scrollTop: 0,
+    scrollHeight: 600,
+    clientHeight: 320,
+    ownerDocument: { getElementById: () => null },
+    getBoundingClientRect: () => ({ top: 0, bottom: 320, left: 0, right: 480, width: 480, height: 320 }),
     listeners,
     contains(element) { return element === this },
     querySelectorAll() { return [] },
@@ -403,6 +411,168 @@ test('trajectory filters original recorded events and keeps source semantics wit
   } finally { inst.unmount() }
 })
 
+test('Agent trajectory requests recorded model input only after expanding an Agent step', async () => {
+  let receive
+  const reads = []
+  sandbox.__openTrace = (_options, listener) => { receive = listener; return { close() {}, reopen() {} } }
+  sandbox.__testCall = async (endpoint, body, signal) => {
+    reads.push({ endpoint, body, signal })
+    return {
+      sessionId: 'agent-s1', selected: { turn: 2, step: 1 },
+      prompt: {
+        header: { authorization: 'mock-private-value' },
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'Recorded input text' }] }],
+      },
+    }
+  }
+  const props = { sessionId: 'agent-s1', showModelInput: false }
+  const inst = mount(SessionTrace, props)
+  const modelInput = tree => all(tree, n => n.props?.['data-trajectory-model-input'] === '')[0]
+  try {
+    inst.render()
+    receive('frame', {
+      type: 'snapshot', header: { id: 'agent-s1' }, cursor: 5, hasMore: false,
+      records: [{ event: { type: 'step/start', seq: 5, data: { turn: 2, step: 1 } } }],
+    })
+    assert.equal(modelInput(inst.render()), undefined)
+    const withModelInput = { ...props, showModelInput: true }
+    const details = modelInput(inst.render(withModelInput))
+    assert.ok(details)
+    assert.equal(reads.length, 0)
+    const element = { open: true }
+    details.props.onToggle({ target: element, currentTarget: element })
+    inst.render()
+    await tick()
+    const tree = inst.render()
+    assert.deepEqual(plain(reads.map(({ endpoint, body }) => ({ endpoint, body }))), [
+      { endpoint: 'session-trace', body: { sessionId: 'agent-s1', turn: 2, step: 1 } },
+    ])
+    assert.match(textOf(tree), /Recorded input text/)
+    assert.doesNotMatch(textOf(tree), /mock-private-value/)
+  } finally {
+    inst.unmount()
+    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
+    sandbox.__testCall = async () => ({})
+  }
+  assert.equal(reads[0].signal.aborted, true)
+})
+
+test('Agent trajectory renders the full ledger and reveals merged event targets before loading a recorded prompt', async () => {
+  let receive
+  const reads = []
+  sandbox.__openTrace = (_options, listener) => { receive = listener; return { close() {}, reopen() {} } }
+  sandbox.__testCall = async (endpoint, body) => {
+    reads.push({ endpoint, body })
+    return { sessionId: 'agent-full', selected: { turn: 1, step: 1 }, prompt: {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Complete recorded prompt' }] }],
+    } }
+  }
+  const props = { sessionId: 'agent-full', presentation: 'timeline', showModelInput: true, target: { seq: 11, nonce: 1 } }
+  const inst = mount(SessionTrace, props)
+  const row = tree => all(tree, n => n.props?.['data-trajectory-seq'] === 10)[0]
+  const event = (seq, type, data) => ({ event: { seq, type, time: seq * 10, data } })
+  const text = value => [{ type: 'text', text: value }]
+  try {
+    inst.render()
+    receive('frame', { type: 'snapshot', header: { id: 'agent-full' }, cursor: 13, hasMore: false, records: [
+      event(1, 'turn/start', { turn: 1 }),
+      event(2, 'system/message', { message: { content: text('Workspace rules') } }),
+      event(3, 'user/message', { source: { kind: 'user' }, content: text('Inspect fixtures') }),
+      event(4, 'step/start', { turn: 1, step: 1 }),
+      ...Array.from({ length: 5 }, (_, i) => event(i + 5, 'user/message', { source: { kind: 'context' }, content: text(`Recorded context ${i}`) })),
+      event(10, 'tool/call', { turn: 1, step: 1, callId: 'c1', name: 'read_file', arguments: '{"path":"fixture.txt"}' }),
+      event(11, 'tool/result', { turn: 1, step: 1, message: { source: { callId: 'c1' }, content: text('Complete tool output') } }),
+      event(12, 'assistant/message', { turn: 1, step: 1, message: { content: text('Finished inspection') } }),
+      event(13, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ] })
+    inst.render()
+    let tree = inst.render()
+    assert.ok(all(tree, n => n.props?.['data-trajectory-seq'] !== undefined).length > 6)
+    assert.deepEqual(all(tree, n => n.props?.['data-trajectory-lane']).map(n => n.props['data-trajectory-lane']), ['input', 'model', 'tool'])
+    assert.equal(row(tree).props['data-selected'], '')
+    assert.match(textOf(row(tree)), /Arguments.*fixture\.txt.*Result.*Complete tool output/s)
+    assert.equal(all(tree, n => n.props?.['data-trajectory-seq'] === 11).length, 0, 'the result belongs to its original call')
+    assert.deepEqual(reads, [])
+
+    inst.render({ ...props, target: { seq: 4, nonce: 2 } })
+    tree = inst.render()
+    const modelInput = all(tree, n => n.props?.['data-trajectory-model-input'] === '')[0]
+    assert.ok(modelInput)
+    assert.deepEqual(reads, [], 'expanding the model row does not request the recorded input')
+    const detail = { open: true }
+    modelInput.props.onToggle({ target: detail, currentTarget: detail })
+    inst.render()
+    await tick()
+    tree = inst.render()
+    assert.match(textOf(tree), /Complete recorded prompt/)
+    assert.deepEqual(plain(reads), [{ endpoint: 'session-trace', body: { sessionId: 'agent-full', turn: 1, step: 1 } }])
+  } finally {
+    inst.unmount()
+    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
+    sandbox.__testCall = async () => ({})
+  }
+})
+
+test('Agent timeline labels bounded event details instead of silently truncating expanded content', () => {
+  let receive
+  sandbox.__openTrace = (_options, listener) => { receive = listener; return { close() {}, reopen() {} } }
+  const inst = mount(SessionTrace, { sessionId: 'bounded', presentation: 'timeline', target: { seq: 1, nonce: 1 } })
+  try {
+    inst.render()
+    receive('frame', { type: 'snapshot', header: { id: 'bounded' }, cursor: 1, hasMore: false, records: [{ event: {
+      seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Readable '.repeat(16000) }] },
+    } }] })
+    inst.render()
+    const tree = inst.render()
+    assert.match(textOf(tree), /Some event details were omitted because of size limits\./)
+    assert.match(textOf(tree), /Readable/)
+  } finally {
+    inst.unmount()
+    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
+  }
+})
+
+test('Agent timeline keeps earlier pages and search across hidden tabs, then clears them for a different session', async () => {
+  const handles = []
+  sandbox.__openTrace = (options, listener) => {
+    const handle = { options, listener, closed: false, close() { this.closed = true }, reopen() {} }
+    handles.push(handle)
+    return handle
+  }
+  const props = { sessionId: 'timeline-one', presentation: 'timeline' }
+  const inst = mount(SessionTrace, props)
+  const records = (seq, value) => [{ event: { seq, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: value }] } } }]
+  sandbox.__testCall = async () => ({ records: records(1, 'Earlier fixture'), hasMore: false })
+  try {
+    inst.render()
+    handles[0].listener('frame', { type: 'snapshot', header: { id: props.sessionId }, cursor: 2, hasMore: true, records: records(2, 'Latest fixture') })
+    let tree = inst.render()
+    all(tree, n => n.type === 'button' && textOf(n) === 'Load earlier events')[0].props.onClick()
+    await tick()
+    tree = inst.render()
+    assert.match(textOf(tree), /Earlier fixture/)
+    all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: 'Earlier' } })
+    inst.render({ ...props, visible: false })
+    assert.equal(handles[0].closed, true)
+    inst.render({ ...props, visible: true })
+    assert.equal(handles[1].options.after(), 2)
+    handles[1].listener('frame', { type: 'snapshot', header: { id: props.sessionId }, cursor: 2, hasMore: true, records: records(2, 'Latest fixture') })
+    tree = inst.render()
+    assert.match(textOf(tree), /Earlier fixture/)
+    assert.equal(all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.value, 'Earlier')
+    inst.render({ ...props, sessionId: 'timeline-two' })
+    assert.equal(handles[1].closed, true)
+    tree = inst.render()
+    assert.doesNotMatch(textOf(tree), /Earlier fixture/)
+    assert.equal(handles[2].options.after(), -1)
+    assert.equal(all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.value, '')
+  } finally {
+    inst.unmount()
+    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
+    sandbox.__testCall = async () => ({})
+  }
+})
+
 test('trajectory follows public durable events, reloads gaps, and cancels pages when its session changes', async () => {
   const handles = []
   const listeners = new Set()
@@ -490,7 +660,140 @@ test('opening trajectory preserves the selected chat and removes its tab on clos
   sandbox.__testCall = async () => ({})
 })
 
-test('Inspect pages toward an older event and stops when the exact target arrives', async () => {
+test('Agent subagents open in a scoped workspace tab and jump within the unchanged conversation', async () => {
+  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Alpha', sessions: ['bot-s1'] }],
+    rooms: [],
+    agents: [{ id: 'a1', name: 'MoMo Agent', sessions: ['agent-s1', 'agent-s2'] }],
+  } : {}
+  try {
+    const team = createTeam()
+    await team.actions.refreshLocale()
+    team.actions.openSession('b1')
+    assert.equal(team.actions.openAgentSubagents('bot-s1'), false)
+    team.actions.openAgentSession('agent-s1')
+    assert.equal(team.actions.openAgentSubagents('agent-s2'), false)
+    team.actions.openFiles()
+    assert.equal(team.actions.openAgentSubagents('agent-s1'), true)
+    assert.equal(team.snapshots.shown(), 'agent-s1')
+    let panel = team.snapshots.ui().rightPanel
+    assert.deepEqual(plain(panel.tabs), ['files', 'agent-subagents'])
+    assert.equal(panel.tab, 'agent-subagents')
+    assert.equal(panel.agentSubagents.sessionId, 'agent-s1')
+    assert.equal(buildWorkspaceTabs(panel)[1].closable, true)
+
+    team.actions.setRightPanelTab('files')
+    team.actions.setRightPanelTab('agent-subagents')
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-subagents')
+    const jumpPath = [{ sessionId: 'parent', parentSessionId: 'agent-s1', mode: 'unknown' },
+      { sessionId: 'child', parentSessionId: 'parent', mode: 'continuable', label: 'Follow up' }]
+    assert.equal(team.actions.openAgentSubagentConversation('agent-s2', jumpPath), false)
+    assert.equal(team.actions.openAgentSubagentConversation('agent-s1', [jumpPath[1]]), false)
+    assert.equal(team.actions.openAgentSubagentConversation('agent-s1', jumpPath.slice(0, 1)), false)
+    assert.equal(team.actions.openAgentSubagentConversation('agent-s1', jumpPath), true)
+    const continuation = team.snapshots.ui().agentSubagentConversation
+    assert.deepEqual(plain(continuation), { sessionId: 'agent-s1', path: jumpPath })
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-subagents')
+    team.actions.finishAgentSubagentConversation(continuation)
+    assert.equal(team.snapshots.ui().agentSubagentConversation, null)
+    assert.equal(team.actions.jumpToAgentMessage('agent-s1', {}), false)
+    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 2, sourceSessionId: 'agent-s2' }), false)
+    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 2, sessionIds: ['agent-s2'] }), false)
+    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 2, messageId: 'event:10' }), true)
+    const jump = team.snapshots.ui().messageJump
+    assert.equal(jump.sessionId, 'agent-s1')
+    assert.equal(jump.messageId, 'event:10')
+    assert.equal(team.snapshots.shown(), 'agent-s1')
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-subagents')
+    team.actions.finishMessageJump(jump)
+    assert.equal(team.snapshots.ui().messageJump, null)
+
+    team.actions.closeWorkspaceTab('agent-subagents')
+    panel = team.snapshots.ui().rightPanel
+    assert.deepEqual(plain(panel.tabs), ['files'])
+    assert.equal(panel.agentSubagents, null)
+    team.actions.setRightPanelTab('agent-subagents')
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'files')
+
+    team.actions.openAgentSubagents('agent-s1')
+    team.actions.openAgentSubagentConversation('agent-s1', jumpPath)
+    team.actions.jumpToAgentMessage('agent-s1', { turn: 3 })
+    team.actions.openAgentSession('agent-s2')
+    panel = team.snapshots.ui().rightPanel
+    assert.deepEqual(plain(panel.tabs), ['files'])
+    assert.equal(panel.agentSubagents, null)
+    assert.equal(team.snapshots.ui().messageJump, null)
+    assert.equal(team.snapshots.ui().agentSubagentConversation, null)
+    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 1 }), false)
+    team.actions.openAgentSubagents('agent-s2')
+    await team.actions.setSurface('bot')
+    assert.equal(team.snapshots.ui().rightPanel, null)
+  } finally {
+    sandbox.__testCall = async () => ({})
+  }
+})
+
+test('the workspace displays subagents only for their own conversation', async () => {
+  const panel = { tabs: ['agent-subagents', 'files'], tab: 'agent-subagents', agentSubagents: { sessionId: 'agent-s1' } }
+  const catalog = { rows: [] }
+  const props = { sessionId: 'agent-s1', panel, team: { actions: {} }, agentSubagents: { sessionId: 'agent-s1', catalog } }
+  const inst = mount(WorkspacePaneBody, props)
+  const getPane = tree => all(tree, node => node.type === 'agent-subagents-pane')[0]
+  try {
+    inst.render()
+    await tick()
+    const active = getPane(inst.render())
+    assert.equal(active.props.visible, true)
+    assert.equal(active.props.catalog, catalog)
+    assert.equal(getPane(inst.render({ ...props, panel: { ...panel, tab: 'files' } })).props.visible, false)
+    assert.equal(getPane(inst.render({ ...props, sessionId: 'agent-s2' })), undefined)
+    const mismatched = getPane(inst.render({ ...props, agentSubagents: { sessionId: 'agent-s2', catalog } }))
+    assert.equal(mismatched.props.catalog, undefined)
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('opening changes reports success only while the originating conversation is still shown', async () => {
+  let resolveChanges
+  sandbox.__testCall = async endpoint => {
+    if (endpoint === 'changes-check') return new Promise(resolve => { resolveChanges = resolve })
+    if (endpoint === 'state') return {
+      revision: 1, bots: [], rooms: [],
+      agents: [{ id: 'a1', name: 'MoMo Agent', sessions: ['agent-s1', 'agent-s2'] }],
+    }
+    return {}
+  }
+  try {
+    const team = createTeam()
+    await team.actions.refreshLocale()
+    team.actions.openAgentSession('agent-s1')
+    assert.equal(await team.actions.openChanges({ sessionId: '', seq: 5 }), false)
+    const unavailable = team.actions.openChanges({ sessionId: 'agent-s1', seq: 5 })
+    resolveChanges(false)
+    assert.equal(await unavailable, false)
+    assert.equal(team.snapshots.ui().rightPanel, null)
+    const stale = team.actions.openChanges({ sessionId: 'agent-s1', seq: 5 })
+    team.actions.openAgentSession('agent-s2')
+    resolveChanges(true)
+    assert.equal(await stale, false)
+    assert.equal(team.snapshots.ui().rightPanel, null)
+    const staleAfterReturn = team.actions.openChanges({ sessionId: 'agent-s2', seq: 5 })
+    team.actions.openAgentSession('agent-s1')
+    team.actions.openAgentSession('agent-s2')
+    resolveChanges(true)
+    assert.equal(await staleAfterReturn, false)
+    const available = team.actions.openChanges({ sessionId: 'agent-s2', seq: 6 })
+    resolveChanges(true)
+    assert.equal(await available, true)
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'changes')
+  } finally {
+    sandbox.__testCall = async () => ({})
+  }
+})
+
+for (const presentation of ['events', 'timeline']) test(`Inspect pages toward an older ${presentation} event and stops when the exact target arrives`, async () => {
   let receive
   sandbox.__openTrace = (_options, onEvent) => { receive = onEvent; return { close() {}, reopen() {} } }
   const reads = []
@@ -499,15 +802,18 @@ test('Inspect pages toward an older event and stops when the exact target arrive
     reads.push(body.beforeSeq)
     return { records: [{ event: { type: 'llm/retry', seq: 4, data: { turn: 1 } } }], hasMore: false }
   }
-  const inst = mount(SessionTrace, { sessionId: 's1', target: { seq: 4, nonce: 1 } })
+  const inst = mount(SessionTrace, { sessionId: 's1', presentation, target: { seq: 4, nonce: 1 } })
   try {
     inst.render()
     receive('frame', { type: 'snapshot', header: { id: 's1' }, cursor: 5, hasMore: true, records: [{ event: { type: 'turn/end', seq: 5, data: { turn: 2 } } }] })
     inst.render()
     await tick()
+    inst.render()
     const tree = inst.render()
     assert.deepEqual(reads, [5])
-    assert.equal(all(tree, node => node.props?.['data-selected'] === '')[0]?.props['data-trace-seq'], 4)
+    const seqAttribute = presentation === 'timeline' ? 'data-trajectory-seq' : 'data-trace-seq'
+    const focused = all(tree, node => node.props?.['data-selected'] === '' && node.props[seqAttribute] !== undefined)[0]
+    assert.equal(focused?.props[seqAttribute], 4)
     inst.render()
     assert.deepEqual(reads, [5])
   } finally {

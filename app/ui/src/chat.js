@@ -20,8 +20,9 @@ import { formatClassicFileMention } from './composer-menus.js'
 import { revokeUrl } from './failed-send-bar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
+import { sessionAttachmentCounts, sessionPromptIds } from './session-chat.js'
 import { createClassicSessionData } from './classic-session-data.js'
-import { ClassicPromptTrace, ClassicSessionBar, ClassicStatsFooter, useClassicTab } from './classic-session-ui.js'
+import { ClassicStatsFooter } from './classic-session-ui.js'
 import { consumeActiveWorkspaceDrag, matchesWorkspaceDragDrop, peekActiveWorkspaceDrag } from './workspace-drag.js'
 
 const EMPTY_OBJ = {}
@@ -307,7 +308,9 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
 // One conversation in the main view, split into `Transcript` (subscribes to the live
 // streaming session log) and `ComposerArea` (composer, docks, and queue, isolated from
 // streaming frames so streaming tokens never re-render the input or docks).
-export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, onViewingSubagentChange, onSubagentCatalogChange, openSubagentRef }) {
+const useNoSessions = select => select(null)
+
+export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, onViewingSubagentChange, sharedClassicData, onImageDraftChange }) {
   const { actions, hooks, chat: feed } = team
   const bot = hooks.useRoster(value => value.byId[sessionId])
   const room = hooks.useRoster(value => value.roomsById[sessionId])
@@ -320,9 +323,11 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   const isAgent = agentId !== undefined
   const isClassic = Boolean(classic || isAgent)
   const classicSessionId = isAgent ? activeSessionId : null
-  const classicData = useMemo(() => classicSessionId ? createClassicSessionData(classicSessionId) : null, [classicSessionId])
-  const classicTabs = useClassicTab()
-  const traceActive = Boolean(classicData && classicTabs.tab === 'trace')
+  const classicData = useMemo(() => classicSessionId ? (sharedClassicData?.sessionId === classicSessionId ? sharedClassicData : createClassicSessionData(classicSessionId)) : null, [classicSessionId, sharedClassicData])
+  const useSessions = hooks.useSessions ?? useNoSessions
+  const workDir = useSessions(value => classicSessionId ? value?.byId?.[classicSessionId]?.cwd : undefined)
+  const requestedSubagent = hooks.useUi(state => !readOnly && !agentIdOverride && classicSessionId
+    && state?.agentSubagentConversation?.sessionId === classicSessionId ? state.agentSubagentConversation : null)
   const agentName = hooks.useRoster(value => value.agentsById?.[agentId]?.name)
   const name = bot?.name ?? room?.name ?? (isClassic ? momoAgentName(agentName) : '')
 
@@ -347,14 +352,14 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   const chatRef = useRef(null)
   const [composerRootEl, setComposerRootEl] = useState(null)
   const scroller = useRef(null)
-  const seenQueuedIdsRef = useRef(new Set())
+  const seenPromptIdsRef = useRef(new Set())
 
   useEffect(() => {
     sendGen.current += 1
     setSubagentStack([])
     setDmWriting(false)
     setRetryableFailure(null)
-    seenQueuedIdsRef.current = new Set()
+    seenPromptIdsRef.current = new Set()
     setPending((list) => {
       for (const entry of list) {
         entry.removed = true
@@ -377,11 +382,19 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   }, [])
 
   const clearPendingUsers = useCallback((freshUsers, initial) => {
+    // An inbox acknowledgment and the later journal event may refer to the same prompt.
+    const seen = seenPromptIdsRef.current
+    const unseen = freshUsers.filter(({ promptIds = [] }) => {
+      const repeated = promptIds.some(id => seen.has(id))
+      for (const id of promptIds) seen.add(id)
+      return !repeated
+    })
+    if (unseen.length === 0) return
     setPending((list) => {
       if (list.length === 0) return list
       const next = list.slice()
       const removed = []
-      for (const item of freshUsers) {
+      for (const item of unseen) {
         const itemImages = item.images ?? item.imageRefs?.length ?? 0
         const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
         const at = next.findIndex(entry => entry.text === item.text
@@ -404,6 +417,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       time,
       images: summary?.images ?? 0,
       fileCount: summary?.files ?? 0,
+      promptIds: summary?.promptIds,
     }], initial)
   }, [clearPendingUsers])
 
@@ -429,17 +443,10 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
     setSubagentStack(prev => (prev.at(-1)?.sessionId === entry.sessionId ? prev : [...prev, entry]))
   }, [])
   useEffect(() => {
-    if (!openSubagentRef) return undefined
-    openSubagentRef.current = openSubagent
-    return () => {
-      if (openSubagentRef.current === openSubagent) openSubagentRef.current = null
-    }
-  }, [openSubagentRef, openSubagent])
-  useEffect(() => {
     if (viewedSessionId === activeSessionId) return
     sendGen.current += 1
     setDmWriting(false)
-    seenQueuedIdsRef.current = new Set()
+    seenPromptIdsRef.current = new Set()
     setPending((list) => {
       for (const entry of list) {
         entry.removed = true
@@ -456,10 +463,12 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
     transcriptRef.current?.resetFollow?.()
     setSubagentStack(prev => prev.slice(0, Math.max(0, depth)))
   }, [])
-  const selectClassicSubagent = useCallback((path) => {
+  useLayoutEffect(() => {
+    if (!requestedSubagent) return
     transcriptRef.current?.resetFollow?.()
-    setSubagentStack(path)
-  }, [])
+    setSubagentStack(requestedSubagent.path)
+    actions.finishAgentSubagentConversation?.(requestedSubagent)
+  }, [actions, requestedSubagent])
 
   useEffect(() => {
     const root = composerRootEl
@@ -585,34 +594,29 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   // Once a Bot has a model (even if kickoff was held after a blocking failure), keep input editable.
   const waitingForModel = !subagentContinuable && bot?.waiting === true && !bot?.model && (!conversation || conversation.isMain)
   const locked = waitingForModel || readOnly
+  const imageDraftSession = !locked && !isRoom && !viewingSubagent && (bot || conversation || isAgent)
+    && !actions.agentSideOwner?.(activeSessionId) && !bot?.model?.startsWith('local-') ? activeSessionId : null
+  const imageDraftSessionRef = useRef(null)
+  imageDraftSessionRef.current = imageDraftSession
+  const addImageReference = useCallback((sourceSessionId, file) => {
+    if (imageDraftSessionRef.current !== sourceSessionId) return false
+    return addFilesRef.current?.([file], { focusComposer: true }) === true
+  }, [])
+  useLayoutEffect(() => {
+    if (!imageDraftSession || !onImageDraftChange) return undefined
+    onImageDraftChange({ chatSessionId: sessionId, sessionId: imageDraftSession, botId, addImage: addImageReference })
+    return () => onImageDraftChange(null)
+  }, [onImageDraftChange, sessionId, imageDraftSession, botId, addImageReference])
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
 
-  // Once an optimistic message lands in the live Queue Dock, drop its faded pending bubble
-  // from the transcript so queued messages are never shown twice. Track seen queue item IDs
-  // so an already-queued identical message never clears a second in-flight send early.
+  // Once an optimistic message lands in the live Queue Dock, drop its pending bubble.
   const queuedRows = useSessionQueues(map => map?.[composerSessionId] ?? EMPTY_LIST)
   useEffect(() => {
     if (!Array.isArray(queuedRows) || queuedRows.length === 0) return
-    const seen = seenQueuedIdsRef.current
-    const freshRows = []
-    for (const row of queuedRows) {
-      const rowId = typeof row?.id === 'string' ? row.id : ''
-      if (rowId !== '') {
-        if (seen.has(rowId)) continue
-        seen.add(rowId)
-      }
-      freshRows.push(row)
-    }
-    if (freshRows.length === 0) return
-    const queuedUsers = freshRows.map((row) => {
+    const queuedUsers = queuedRows.map((row) => {
       const blocks = Array.isArray(row?.content) ? row.content : []
-      let images = 0
-      let files = 0
-      for (const block of blocks) {
-        if (block?.type === 'image') images += 1
-        else if (block?.type === 'file') files += 1
-      }
-      return { text: queueRowText(blocks), images, fileCount: files }
+      const { images, files } = sessionAttachmentCounts(blocks)
+      return { text: queueRowText(blocks), images, fileCount: files, promptIds: sessionPromptIds(row) }
     })
     clearPendingUsers(queuedUsers, false)
   }, [queuedRows, clearPendingUsers])
@@ -731,9 +735,9 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       onWritingChange,
       onRetryableFailureChange: setRetryableFailure,
       onOpenSubagent: openSubagent,
+      onUseImage: imageDraftSession ? addImageReference : undefined,
       onPopSubagent: popSubagent,
       onSelectSubagentDepth: selectSubagentDepth,
-      onSubagentCatalogChange,
       actions,
       hooks,
       feed,
@@ -782,34 +786,15 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   },
   dragging ? h('div', { className: 'dsb-dropzone', 'aria-hidden': true },
     h('div', { className: 'dsb-dropzone-card' }, draggingWorkspaceFile ? t('Drop to reference file') : t('Drop files to attach'))) : null,
-  classicData ? h(ClassicSessionBar, {
-    key: `bar:${classicSessionId}`,
-    sessionId: classicSessionId,
-    data: classicData,
-    tabs: classicTabs,
-    viewedId: viewingSubagent?.sessionId,
-    onSelect: selectClassicSubagent,
-  }) : null,
-  classicData ? h('div', { className: 'dsb-classic-panels' },
-    h('section', { ...classicTabs.panelProps('conversation'), className: 'dsb-classic-conversation', inert: traceActive },
-      transcript),
-    h(ClassicPromptTrace, {
-      key: JSON.stringify([viewedSessionId, viewingSubagent?.parentSessionId, viewingSubagent?.mode]),
-      sessionId: viewedSessionId,
-      parent: viewingSubagent?.parentSessionId,
-      mode: viewingSubagent?.mode,
-      data: classicData,
-      active: traceActive,
-      panelProps: classicTabs.panelProps('trace'),
-    })) : transcript,
+  transcript,
   composer,
-  classicData && !viewingSubagent ? h(ClassicStatsFooter, { data: classicData }) : null,
-  !traceActive ? h(TextSelectionOverlay, {
+  classicData && !viewingSubagent ? h(ClassicStatsFooter, { data: classicData, workDir }) : null,
+  h(TextSelectionOverlay, {
     sessionId: composerSessionId,
     containerRef: scroller,
     insertQuoteRef,
     canQuote: !subagentReadOnly && !readOnly && !locked,
     actions,
     useRoster: hooks.useRoster,
-  }) : null)
+  }))
 }

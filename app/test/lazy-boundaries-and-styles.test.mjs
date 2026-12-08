@@ -634,6 +634,7 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
               export const DeepSeekServicesPage = ok('services')
               export const FeedbackPage = ok('feedback')
               export const GroupSettingsForm = ok('group-settings')
+              export const ImageGenerationPage = ok('image-generation')
               export const ImPage = ok('im')
               export const KeptPrivateSection = ok('kept-private')
               export const LocalAgentsPage = ok('local-agents')

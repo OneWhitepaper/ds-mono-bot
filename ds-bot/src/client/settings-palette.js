@@ -36,6 +36,7 @@ export const SEARCH_ENTRIES = [
   { id: 'local-agents', label: 'Local agents', group: 'Models', page: 'local-agents', icon: 'local-agents', keywords: 'cli claude codex antigravity acp 本地 代理' },
   { id: 'bot-models', label: 'Bot models', group: 'Models', page: 'bot-models', icon: 'bot-models', keywords: 'batch switch models 批量 切换 模型' },
   { id: 'deepseek-services', label: 'DeepSeek services', group: 'Models', page: 'deepseek-services', icon: 'deepseek-services', keywords: 'ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档' },
+  { id: 'image-generation', label: 'Image generation', group: 'Models', page: 'image-generation', icon: 'image-generation', desktopOnly: true, keywords: 'generate image picture drawing paint custom api cloud 图像生成 生图 绘画 画图 生成图片 自定义' },
   { id: 'bots', label: 'Bots', group: 'Team', page: 'bots', icon: 'bots', keywords: 'main bot create private 主bot 新建 隐私' },
   { id: 'groups', label: 'Group chats', group: 'Team', page: 'groups', icon: 'groups', keywords: 'room members admin 群聊 群组 成员' },
   { id: 'schedules', label: 'Scheduled tasks', group: 'Team', page: 'schedules', icon: 'schedules', keywords: 'cron timer automation 定时任务 周期' },
@@ -148,6 +149,7 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
   const settings = [
     ...SEARCH_ENTRIES.filter(entry => pageAvailable(entry.page)
       && (!entry.requiresSurface || hasSurface)
+      && (!entry.desktopOnly || dsh?.ownWindow === true)
       && (!entry.requiresDesktopProxy || hasDesktopProxy)
       && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)).map(entry => ({
       ...entry,

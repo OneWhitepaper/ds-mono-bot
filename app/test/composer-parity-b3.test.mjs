@@ -42,7 +42,7 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: 'assistant-stream.js', namespace: 'b3-stream' }))
       bundler.onLoad({ filter: /.*/, namespace: 'b3-stream' }, () => ({
-        contents: `export const assembleAssistantStream = () => null; export const createAssistantStreamAccumulator = () => ({ apply() {}, snapshot: () => null })`,
+        contents: `export const assembleAssistantStream = () => null; export const assistantStreamFirstTokenTime = () => undefined; export const createAssistantStreamAccumulator = () => ({ apply() {}, snapshot: () => null })`,
         loader: 'js',
       }))
       bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'dsh-primitives.js', namespace: 'b3-stub' }))
@@ -743,7 +743,7 @@ test('Fix #4: Directory drop guard, image count/total-bytes limits, and binary X
   assert.deepEqual(plain(staged.files), ['fallback-1'])
 })
 
-test('Fix #5: TodoDock, ClassicGoalDock, and ContextMeter render and handle actions', async () => {
+test('Fix #5: TodoDock and ClassicGoalDock render and handle actions', async () => {
   // 1. TodoDock hides when all completed, renders collapsible list when active todos exist.
   const doneOnly = mount(TodoDock, { todos: [{ content: 'Done', status: 'completed' }] })
   assert.equal(doneOnly.render(), null, 'TodoDock hides when all todos are completed')
@@ -811,7 +811,9 @@ test('Fix #5: TodoDock, ClassicGoalDock, and ContextMeter render and handle acti
     goalDock.unmount()
   }
 
-  // 3. ContextMeter renders ring + breakdown popover + Compact trigger, and subtle mode respects 70% threshold.
+})
+
+test('Context usage keeps its details separate from the transcript and updates after one compaction', async () => {
   const subtleLow = mount(ContextMeter, {
     pressure: { pressureTokens: 30000, contextWindow: 100000 },
     subtle: true,
@@ -820,27 +822,61 @@ test('Fix #5: TodoDock, ClassicGoalDock, and ContextMeter render and handle acti
   subtleLow.unmount()
 
   let compacted = 0
-  const meter = mount(ContextMeter, {
-    pressure: { pressureTokens: 80000, contextWindow: 100000 },
-    breakdown: { systemTokens: 5000, toolsTokens: 15000, messageTokens: 60000 },
-    onCompact: () => { compacted += 1 },
-  })
+  let finishCompaction
+  const initial = {
+    pressure: { pressureTokens: 16200, contextWindow: 1_000_000 },
+    breakdown: { systemTokens: 2400, toolsTokens: 9600, messageTokens: 2300 },
+    onCompact: () => {
+      compacted += 1
+      return new Promise(resolve => { finishCompaction = resolve })
+    },
+  }
+  const meter = mount(ContextMeter, initial)
   try {
     let tree = meter.render()
     const trigger = all(tree, n => n.type === 'button' && n.props?.className?.includes('dsb-ctx-btn'))[0]
-    assert.ok(trigger && textOf(trigger).includes('80%'))
-    trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 160, top: 400, bottom: 424, width: 60, height: 24 }) }
+    assert.equal(textOf(trigger), '2%')
+    trigger.props.ref.current = {
+      getBoundingClientRect: () => ({ left: 100, right: 160, top: 550, bottom: 574, width: 60, height: 24 }),
+      closest: () => ({ getBoundingClientRect: () => ({ top: 500 }) }),
+    }
     trigger.props.onClick()
     meter.render()
     tree = meter.render()
-    const pop = all(tree, n => n.props?.className?.includes('dsb-ctx-pop'))[0]
+    const find = (nodes, predicate) => all(nodes, node => predicate(node.props ?? {}))[0]
+    const pop = find(tree, props => props.role === 'region')
     assert.ok(pop, 'ContextMeter popover opens on click')
+    assert.equal(pop.props.style.bottom, 308, 'popover opens above the composer')
+    assert.equal(find(pop, props => props.role === 'progressbar').props['aria-valuenow'], 1.62)
+    assert.equal(all(pop, n => n.props?.className === 'dsb-ctx-row').length, 0)
     const popText = textOf(pop)
     assert.ok(popText.includes('System') && popText.includes('Tools') && popText.includes('Messages') && popText.includes('Free'))
-    const compactBtn = all(pop, n => n.type === 'button' && n.props?.className === 'dsb-ctx-compact')[0]
-    assert.ok(compactBtn)
+    assert.ok(popText.includes('16.2K / 1.0M') && popText.includes('984K'))
+    const detailToggle = nodes => find(nodes, props => props.className === 'dsb-context-meter-toggle')
+    const toggle = detailToggle(pop)
+    assert.equal(toggle.props['aria-expanded'], true)
+    toggle.props.onClick()
+    tree = meter.render()
+    assert.equal(find(tree, props => props.id === toggle.props['aria-controls']).props['aria-hidden'], true)
+    detailToggle(tree).props.onClick()
+    tree = meter.render()
+    assert.equal(find(tree, props => props.id === toggle.props['aria-controls']).props['aria-hidden'], undefined)
+    const compactButton = nodes => all(nodes, n => n.type === 'button' && n.props?.className === 'dsb-context-meter-compact')[0]
+    const compactBtn = compactButton(tree)
+    compactBtn.props.onClick()
     compactBtn.props.onClick()
     assert.equal(compacted, 1)
+    assert.equal(compactButton(meter.render()).props['aria-disabled'], true)
+    const next = {
+      contextPressure: { pressureTokens: 14500, contextWindow: 1_000_000 },
+      contextBreakdown: { systemTokens: 2400, toolsTokens: 9600, messageTokens: 600 },
+    }
+    finishCompaction({ controls: next })
+    await tick()
+    tree = meter.render({ ...initial, pressure: next.contextPressure, breakdown: next.contextBreakdown })
+    assert.equal(textOf(find(tree, props => props.role === 'status')), 'Freed about 1.7K tokens')
+    assert.equal(find(tree, props => props.role === 'progressbar').props['aria-valuenow'], 1.45)
+    assert.equal(compactButton(meter.render()).props['aria-disabled'], undefined)
   } finally {
     meter.unmount()
   }

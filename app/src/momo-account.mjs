@@ -8,6 +8,130 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.
   && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 const fail = code => Object.assign(new Error('MoMo account request could not complete. Check the connection and sign-in status.'), { code })
 const text = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200) : ''
+const validImageModelId = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 500
+const CHAT_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages']
+const PUBLISHED_PREFIX = 'momo-catalog-'
+const validPublishedId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)
+const validWireModel = value => validImageModelId(value) && !/[\u0000-\u001f\u007f]/.test(value)
+const IMAGE_MODEL_LIMIT = 1500
+const IMAGE_RESPONSE_LIMIT = 15 * 1024 * 1024
+const IMAGE_MAX_BYTES = 10 * 1024 * 1024
+const IMAGE_DATA_LIMIT = Math.ceil(IMAGE_MAX_BYTES / 3) * 4 + 8
+const IMAGE_INPUT_LIMIT = 4
+const IMAGE_INPUT_BYTES_LIMIT = 10 * 1024 * 1024
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff])
+const imageFailure = code => Object.assign(new Error('MoMo image generation could not complete. Check the selected model, account balance, and network, then try again.'), { code })
+
+async function boundedJson(response, limit = IMAGE_RESPONSE_LIMIT) {
+  if (!response.body) throw imageFailure('invalid-response')
+  const reader = response.body.getReader()
+  const chunks = []
+  let length = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.byteLength
+      if (length > limit) throw imageFailure('invalid-response')
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+    }
+  } finally {
+    try { await reader.cancel() } catch { /* The response is already complete or aborted. */ }
+    reader.releaseLock()
+  }
+  try { return JSON.parse(Buffer.concat(chunks, length).toString('utf8')) }
+  catch { throw imageFailure('invalid-response') }
+}
+
+function cleanImageModels(raw) {
+  if (!Array.isArray(raw) || raw.length > IMAGE_MODEL_LIMIT) throw imageFailure('invalid-response')
+  const seen = new Set()
+  const models = []
+  for (const model of raw) {
+    if (!validImageModelId(model?.id)) continue
+    if (seen.has(model.id)) continue
+    seen.add(model.id)
+    models.push({ id: model.id, name: text(model.name) || model.id,
+      ...(model.supports_edits === true && { supportsEdits: true }) })
+  }
+  return models
+}
+
+function cleanChatModel(m) {
+  const declared = m.inputModalities ?? m.input_modalities ?? m.input
+  const inputModalities = Array.isArray(declared) ? ['text', 'image'].filter(value => declared.includes(value)) : []
+  return { id: m.id, name: typeof m.name === 'string' ? text(m.name) || m.id : m.id, api: m.api,
+    ...(Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+    ...(Number.isSafeInteger(m.maxTokens) && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
+    ...(inputModalities.length ? { inputModalities } : {}),
+    ...(m.reasoningEfforts === false || (m.reasoningEfforts && typeof m.reasoningEfforts === 'object') ? { reasoningEfforts: m.reasoningEfforts } : {}),
+    ...(m.api === 'anthropic-messages' && m.compat?.forceAdaptiveThinking === true ? { compat: { forceAdaptiveThinking: true } } : {}) }
+}
+
+function legacyCatalogRow(rows, matches) {
+  const eligible = rows.filter(row => row.legacy === true && matches(row))
+  return eligible.length === 1 ? eligible[0] : undefined
+}
+
+function cleanModelCatalog(data) {
+  if (!Array.isArray(data?.models)) throw fail('invalid-response')
+  if (!Object.hasOwn(data, 'catalog_version')) return {
+    models: data.models.filter(m => typeof m?.id === 'string' && m.id && CHAT_APIS.includes(m.api)).map(cleanChatModel),
+    imageModels: Object.hasOwn(data, 'image_models') ? cleanImageModels(data.image_models) : undefined,
+  }
+  if (data.catalog_version !== 2 || !Number.isSafeInteger(data.revision) || data.revision < 0
+      || !Array.isArray(data.image_models) || data.models.length + data.image_models.length > IMAGE_MODEL_LIMIT) throw fail('invalid-response')
+  if (data.revision === 0 && (data.models.length || data.image_models.length || data.default_model_id != null || data.default_image_model_id != null)) throw fail('invalid-response')
+  const seen = new Set()
+  const identity = (row, image) => {
+    if (!validPublishedId(row?.id) || !validWireModel(row.model) || seen.has(row.id)
+        || !(image ? row.api === 'image-generation' : CHAT_APIS.includes(row.api))) throw fail('invalid-response')
+    seen.add(row.id)
+    const group = text(row.group)
+    return { id: row.id, model: row.model, ...(group ? { group } : {}), ...(row.legacy === true ? { legacy: true } : {}) }
+  }
+  const models = data.models.map(row => ({ ...identity(row, false), ...cleanChatModel(row) }))
+  const imageModels = data.image_models.map(row => ({ ...identity(row, true), name: text(row.name) || row.model,
+    ...(row.supports_edits === true ? { supportsEdits: true } : {}) }))
+  const defaultModelId = models.find(row => row.id === data.default_model_id)?.id
+  const defaultImageModelId = imageModels.find(row => row.id === data.default_image_model_id)?.id
+  return { catalogVersion: 2, revision: data.revision, models, imageModels, defaultModelId, defaultImageModelId }
+}
+
+function editImageParts(images) {
+  if (!Array.isArray(images) || images.length === 0 || images.length > IMAGE_INPUT_LIMIT) throw imageFailure('invalid-request')
+  let total = 0
+  const parts = []
+  for (const image of images) {
+    const { data, mediaType } = image ?? {}
+    // Base64 IPC is validated again in the desktop process before the relay grant can be used.
+    const remaining = Math.min(IMAGE_MAX_BYTES, IMAGE_INPUT_BYTES_LIMIT - total)
+    if (typeof data !== 'string' || !data.length || data.length > Math.ceil(remaining / 3) * 4
+      || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw imageFailure('invalid-request')
+    const length = data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+    if (length > remaining) throw imageFailure('invalid-request')
+    total += length
+    const bytes = Buffer.from(data, 'base64')
+    let extension
+    if (mediaType === 'image/png' && bytes.subarray(0, 8).equals(PNG_SIGNATURE)) extension = 'png'
+    if (mediaType === 'image/jpeg' && bytes.subarray(0, 3).equals(JPEG_SIGNATURE)) extension = 'jpg'
+    if (mediaType === 'image/webp' && bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') extension = 'webp'
+    if (!extension) throw imageFailure('invalid-request')
+    parts.push({ bytes, mediaType, extension })
+  }
+  return parts
+}
+
+function editImageForm(fields, images) {
+  const form = new FormData()
+  const field = images.length === 1 ? 'image' : 'image[]'
+  for (const [name, value] of Object.entries(fields)) form.append(name, String(value))
+  for (const [index, { bytes, mediaType, extension }] of images.entries()) {
+    form.append(field, new Blob([bytes], { type: mediaType }), `reference-${index + 1}.${extension}`)
+  }
+  return form
+}
 
 export function momoIssuer(value, { allowLoopbackHTTP = false } = {}) {
   if (typeof value !== 'string' || !URL.canParse(value)) throw fail('invalid-issuer')
@@ -50,6 +174,9 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
   let activeLogin
   let signingOut = false
   let accountInfo
+  let liveCatalog
+  let catalogRead = 0
+  let catalogApplied = 0
   let remoteRevocationConfirmed
   let closed = false
   const listeners = new Set()
@@ -58,7 +185,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
     ...(typeof remoteRevocationConfirmed === 'boolean' ? { remoteRevocationConfirmed } : {}),
     ...(storageError ? { code: 'secure-storage-unavailable' } : {}) })
   const publish = () => { const value = status(); onChange(value); for (const listener of listeners) listener(value) }
-  const invalidate = () => { generation++; for (const listener of listeners) listener({ state: 'invalidating' }) }
+  const invalidate = () => { generation++; liveCatalog = undefined; for (const listener of listeners) listener({ state: 'invalidating' }) }
   let writes = Promise.resolve()
   const save = (next, mine = generation) => {
     const result = writes.then(async () => {
@@ -153,6 +280,17 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
       if (generation !== auth.generation || closed) throw fail('cancelled')
       return data
     } catch (error) { if (error.terminal && generation === auth.generation) await expire(); throw error }
+  }
+  const refreshCatalog = async signal => {
+    const read = ++catalogRead
+    const mine = generation
+    const catalog = cleanModelCatalog(await authorized('/api/desktop/models?catalog=2', { signal }))
+    if (mine !== generation) throw fail('cancelled')
+    if (read >= catalogApplied) { liveCatalog = catalog; catalogApplied = read }
+    return liveCatalog
+  }
+  const checkImageIdentity = () => {
+    if (closed || signingOut || !record?.identity || !canUseIdentity({ issuer: record.issuer, id: record.identity.id })) throw fail('needs-sign-in')
   }
   return {
     status,
@@ -293,15 +431,107 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
       return status()
     },
     async listModels() {
-      const data = await authorized('/api/desktop/models')
-      if (!Array.isArray(data?.models)) throw fail('invalid-response')
-      return data.models.filter(m => typeof m?.id === 'string' && m.id && ['openai-completions', 'openai-responses', 'anthropic-messages'].includes(m.api))
-        .map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id, api: m.api,
-          ...(Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
-          ...(Number.isSafeInteger(m.maxTokens) && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
-          ...(Array.isArray(m.inputModalities) ? { inputModalities: m.inputModalities.filter(v => ['text', 'image'].includes(v)) } : {}),
-          ...(m.reasoningEfforts === false || (m.reasoningEfforts && typeof m.reasoningEfforts === 'object') ? { reasoningEfforts: m.reasoningEfforts } : {}),
-          ...(m.api === 'anthropic-messages' && m.compat?.forceAdaptiveThinking === true ? { compat: { forceAdaptiveThinking: true } } : {}) }))
+      return structuredClone((await refreshCatalog()).models)
+    },
+    async listModelCatalog() {
+      const { models, imageModels, catalogVersion, revision, defaultModelId, defaultImageModelId } = await refreshCatalog()
+      return structuredClone(catalogVersion === 2 ? { catalogVersion, revision, defaultModelId, defaultImageModelId, models, imageModels } : models)
+    },
+    async listImageCatalog() {
+      checkImageIdentity()
+      const { imageModels, catalogVersion, defaultImageModelId } = await refreshCatalog()
+      return structuredClone({ status: imageModels === undefined ? 'unsupported' : 'ready', models: imageModels ?? [],
+        ...(catalogVersion === 2 ? { catalogVersion, ...(defaultImageModelId ? { defaultModelId: defaultImageModelId } : {}) } : {}) })
+    },
+    async resolveChatCatalogModel(api, alias, mine, signal) {
+      const catalog = liveCatalog ?? await refreshCatalog(signal)
+      if (mine !== generation) throw fail('needs-sign-in')
+      const isAlias = typeof alias === 'string' && alias.startsWith(PUBLISHED_PREFIX)
+      if (!isAlias && catalog.catalogVersion !== 2) return undefined
+      const selected = catalog.catalogVersion !== 2 ? undefined : isAlias
+        ? catalog.models.find(row => row.id === alias.slice(PUBLISHED_PREFIX.length) && row.api === api)
+        : legacyCatalogRow(catalog.models, row => row.model === alias && row.api === api)
+      if (!selected) throw fail('catalog-model-unavailable')
+      return { id: selected.id, model: selected.model }
+    },
+    async generateImage({ model, catalogId, prompt, images } = {}, { signal, edit = false } = {}) {
+      if (!validImageModelId(model) || (catalogId !== undefined && catalogId !== true)
+        || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4000) throw imageFailure('invalid-request')
+      if (signal?.aborted) throw imageFailure('cancelled')
+      if (!edit && images !== undefined) throw imageFailure('invalid-request')
+      const parts = edit ? editImageParts(images) : undefined
+      const timeout = AbortSignal.timeout(120_000)
+      const revoked = new AbortController()
+      const combined = AbortSignal.any(signal ? [signal, timeout, revoked.signal] : [timeout, revoked.signal])
+      const checkImageRequest = () => {
+        if (signal?.aborted) throw imageFailure('cancelled')
+        if (revoked.signal.aborted) throw imageFailure('authorization-expired')
+        if (timeout.aborted) throw imageFailure('network-timeout')
+      }
+      const onStatus = ({ state }) => { if (state === 'invalidating') revoked.abort() }
+      listeners.add(onStatus)
+      let response
+      try {
+        checkImageRequest()
+        checkImageIdentity()
+        const catalog = await refreshCatalog(combined)
+        const rows = catalog.imageModels ?? []
+        const selected = catalog.catalogVersion === 2
+          ? catalogId === true ? rows.find(entry => entry.id === model) : legacyCatalogRow(rows, entry => entry.model === model)
+          : catalogId === true ? undefined : rows.find(entry => entry.id === model)
+        if (!selected) throw imageFailure('image-model-unavailable')
+        if (edit && selected.supportsEdits !== true) throw imageFailure('image-edit-unavailable')
+        const auth = await credentials()
+        checkImageRequest()
+        checkImageIdentity()
+        const fields = { model: selected.model ?? model, prompt, n: 1, response_format: 'b64_json' }
+        let body
+        let contentType
+        if (edit) {
+          // The proxy fetch and Electron's built-in FormData come from different runtimes.
+          const multipart = new Response(editImageForm(fields, parts))
+          contentType = multipart.headers.get('content-type')
+          body = await multipart.arrayBuffer()
+          checkImageRequest()
+          checkImageIdentity()
+        } else {
+          contentType = 'application/json'
+          body = JSON.stringify(fields)
+        }
+        const published = catalog.catalogVersion === 2
+        const endpoint = `/v1/images/${edit ? 'edits' : 'generations'}${published ? '?momo_catalog=2' : ''}`
+        response = await fetcher(`${auth.issuer}${endpoint}`, {
+          method: 'POST', redirect: 'error', signal: combined,
+          headers: { authorization: `Bearer ${auth.relay}`, accept: 'application/json', 'content-type': contentType,
+            ...(published ? { 'x-momo-catalog-id': selected.id } : {}) },
+          body,
+        })
+        checkImageRequest()
+        if (!response.ok) {
+          if (response.status === 402) throw imageFailure('insufficient-balance')
+          if (response.status === 403) {
+            const denial = await boundedJson(response, 32 * 1024).catch(() => undefined)
+            checkImageRequest()
+            if (denial?.error?.code === 'insufficient_user_quota') throw imageFailure('insufficient-balance')
+          }
+          if (response.status === 401 || response.status === 403) void this.checkRelayDenial(auth.generation)
+          if (response.status === 429) throw imageFailure('rate-limited')
+          throw imageFailure('image-generation-failed')
+        }
+        const answer = await boundedJson(response)
+        checkImageRequest()
+        const data = Array.isArray(answer?.data) ? answer.data[0]?.b64_json : answer?.data?.b64_json
+        if (typeof data !== 'string' || data.length > IMAGE_DATA_LIMIT || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw imageFailure('invalid-response')
+        return { data }
+      } catch (error) {
+        checkImageRequest()
+        if (error?.code) throw error
+        throw imageFailure('image-generation-failed')
+      } finally {
+        listeners.delete(onStatus)
+        void response?.body?.cancel().catch(() => {})
+        if (response?.ok && !revoked.signal.aborted) void this.refresh().catch(() => {})
+      }
     },
     async usage({ page = 1, pageSize = 20 } = {}) {
       if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw fail('invalid-request')

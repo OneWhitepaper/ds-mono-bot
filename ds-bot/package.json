@@ -25,6 +25,7 @@
   "main": "plugin.js",
   "exports": {
     ".": "./plugin.js",
+    "./workflow-import": "./src/host/workflows/script-import.js",
     "./socket-tos-guard": "./src/host/socket-tos-guard.js",
     "./client": "./client.js",
     "./plugin-sdk": "./src/host/plugins/sdk.js",
@@ -130,6 +131,7 @@
     "nodemailer": "10.2.1",
     "playwright-core": "1.64.1",
     "pngjs": "7.0.0",
+    "psychoscript": "0.12.0",
     "saxes": "6.0.0",
     "semver": "^7.8.6",
     "undici": "8.11.2",

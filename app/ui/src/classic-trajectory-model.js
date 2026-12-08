@@ -1,3 +1,4 @@
+import { assistantStreamFirstTokenTime } from '@deepseek-ai/dsh-llm/assistant-stream'
 import { safeValue } from './session-trace-model.js'
 
 const index = value => Number.isSafeInteger(value) ? value : null
@@ -27,7 +28,8 @@ export function safeTrajectoryBlock(block, budget) {
 }
 
 function contentDetail(blocks) {
-  return Array.isArray(blocks) ? blocks.slice(0, 80).map(prepareContentBlock) : undefined
+  // One extra block lets the bounded renderer report omitted content.
+  return Array.isArray(blocks) ? blocks.slice(0, 81).map(prepareContentBlock) : undefined
 }
 
 function messageDetail(event, message, fields = {}) {
@@ -43,9 +45,16 @@ function messageDetail(event, message, fields = {}) {
 }
 
 function finishRecord(stream) {
-  // Credentials can cross delta boundaries. Keep only the reason and its time.
-  const record = Array.isArray(stream) && stream.findLast(item => item?.type === 'chunk' && item.chunk?.type === 'finish')
-  return { reason: record?.chunk?.reason, end: time(record?.time) }
+  // Credentials can cross delta boundaries. Retain timing, never raw fragments.
+  const records = Array.isArray(stream) ? stream : []
+  const record = records.findLast(item => item?.type === 'chunk' && item.chunk?.type === 'finish')
+  let firstTokenTime
+  try {
+    firstTokenTime = time(assistantStreamFirstTokenTime(records))
+  } catch {
+    firstTokenTime = null
+  }
+  return { reason: record?.chunk?.reason, end: time(record?.time), firstTokenTime }
 }
 
 function routeOf(value) {
@@ -73,12 +82,13 @@ function failurePreview(failure) {
 }
 
 function describe({ name: rawName, detail: rawDetail, ...row }) {
-  const detail = rawDetail && safeValue(rawDetail)
+  const budget = { chars: 128 * 1024, nodes: 3000 }
+  const detail = rawDetail && safeValue(rawDetail, budget)
   const name = rawName && text(safeValue(rawName)).slice(0, 200)
   const route = detail?.route ?? detail?.header?.config
   const full = (detail?.source?.form === 'notice' ? text(detail.source.summary) : '')
     || contentPreview(detail?.result?.content ?? detail?.content ?? detail?.summary)
-    || failurePreview(detail?.result?.error ?? detail?.failure ?? detail?.finish?.failure ?? detail?.reason?.error ?? detail?.reason?.reason)
+    || failurePreview(detail?.result?.error ?? detail?.failure ?? detail?.finish?.failure ?? detail?.reason?.error ?? detail?.reason?.reason ?? detail?.error)
     || text(detail?.source?.summary)
     || [text(route?.provider), text(route?.model)].filter(Boolean).join(' / ')
     || (detail?.arguments !== undefined ? JSON.stringify(detail.arguments) : '')
@@ -88,6 +98,7 @@ function describe({ name: rawName, detail: rawDetail, ...row }) {
     ...row, preview,
     ...(name ? { name } : {}),
     ...(detail ? { detail } : {}),
+    ...(budget.omitted ? { detailOmitted: true } : {}),
     searchText: [row.role, row.label, row.status, name, preview, JSON.stringify(detail)].filter(Boolean).join(' ').toLowerCase(),
   }
 }
@@ -103,12 +114,12 @@ function turnStatus(reason) {
   }
 }
 
-function toolRowId(identity, seq) {
+function recordRowId(kind, identity, seq) {
   if (!identity) return `seq:${seq}`
   // Keep the row key stable when a start is paged in, without displaying an opaque provider ID.
   let hash = 0xcbf29ce484222325n
   for (let i = 0; i < identity.length; i++) hash = BigInt.asUintN(64, (hash ^ BigInt(identity.charCodeAt(i))) * 0x100000001b3n)
-  return `tool:${hash.toString(36)}`
+  return `${kind}:${hash.toString(36)}`
 }
 
 const compatibleScope = (left, right) => (left.turn === null || right.turn === null || left.turn === right.turn)
@@ -123,6 +134,7 @@ export function buildTrajectoryRows(events) {
   const tools = new Map()
   const toolDetails = new Map()
   const usedToolIds = new Set()
+  const compactions = new Map()
   const closedTurns = new Map()
   let openTurn = null
   let openStep = null
@@ -153,13 +165,13 @@ export function buildTrajectoryRows(events) {
     const data = event.data ?? {}
     const nested = type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch'
     const starting = type === 'tool/call' || type === 'tool/ptc-dispatch-start'
-    const callId = text(nested ? data.subCallId : starting ? data.callId : data.message?.toolCallId)
+    const callId = text(nested ? data.subCallId : starting ? data.callId : data.message?.source?.callId ?? data.message?.toolCallId ?? data.callId)
     const calls = tools.get(callId) ?? []
     let row = starting ? undefined : calls.findLast(call => call.status === 'running'
       && toolDetails.get(call).nested === nested && compatibleScope(call, scope))
     if (!row) {
       const identity = callId && JSON.stringify(nested ? ['nested', callId] : ['native', callId, scope.turn, scope.step])
-      const baseId = toolRowId(identity, event.seq)
+      const baseId = recordRowId('tool', identity, event.seq)
       const id = usedToolIds.has(baseId) ? `${baseId}:${event.seq}` : baseId
       usedToolIds.add(id)
       row = add(event, scope, 'tool', 'tool', starting ? 'Tool call' : 'Tool result', {
@@ -183,9 +195,43 @@ export function buildTrajectoryRows(events) {
 
     info.resultSeq = event.seq
     const result = nested ? data : data.message
-    row.detail.result = { content: contentDetail(result?.content), ...(data.error ? { error: data.error } : {}), ...(data.meta !== undefined ? { meta: data.meta } : {}) }
+    const error = result?.error ?? data.error
+    row.detail.result = { content: contentDetail(result?.content), ...(error ? { error } : {}), ...(data.meta !== undefined ? { meta: data.meta } : {}) }
     row.end = time(event.time)
     row.status = result?.isError ? 'error' : 'done'
+  }
+
+  function compaction(event, scope) {
+    const data = event.data ?? {}
+    const identity = text(data.compactionId)
+    const summaryEvent = event.type === 'compaction/summary'
+    const { rawOutput: _rawOutput, summary, ...facts } = data
+    if (!identity && summaryEvent) {
+      add(event, scope, 'context', 'input', 'Context summary', { detail: { summary: contentDetail(summary), ...facts } })
+      return
+    }
+    let row = identity ? compactions.get(identity) : undefined
+    if (!row) {
+      row = add(event, { turn: scope.turn, step: null }, 'model', 'model', 'Context summary', {
+        id: recordRowId('compaction', identity, event.seq), start: null, end: null,
+        detail: { purpose: 'compaction', timing: { startedAt: null, summaryAt: null, completedAt: null } },
+      })
+      if (identity) compactions.set(identity, row)
+    } else row.seqs.push(event.seq)
+    Object.assign(row.detail, facts)
+    if (data.turn === null || index(data.turn) !== null) row.turn = data.turn
+    if (event.type === 'compaction/start') {
+      row.start = time(event.time)
+      row.detail.timing.startedAt = row.start
+      row.status = 'running'
+    } else if (summaryEvent) {
+      row.detail.summary = contentDetail(summary)
+      row.detail.timing.summaryAt = time(event.time)
+    } else {
+      row.end = time(event.time)
+      row.detail.timing.completedAt = row.end
+      row.status = data.error === undefined ? 'done' : 'error'
+    }
   }
 
   let previousSeq = null
@@ -279,21 +325,26 @@ export function buildTrajectoryRows(events) {
         add(event, scope, 'context', 'input', changesTools ? 'Tools updated' : 'Developer update', { detail: messageDetail(event, data.message, { headerSeq: data.headerSeq }) })
         break
       }
-      case 'compaction/summary': {
-        const { rawOutput: _rawOutput, summary, ...facts } = data
-        add(event, scope, 'context', 'input', 'Context summary', { detail: { summary: contentDetail(summary), ...facts } })
+      case 'compaction/start':
+      case 'compaction/summary':
+      case 'compaction/end': {
+        compaction(event, scope)
         break
       }
       case 'assistant/message': {
         const finish = finishRecord(data.stream)
         const status = data.interrupted || finish.reason?.kind === 'aborted' ? 'stopped' : finish.reason?.kind === 'error' ? 'error' : 'done'
         const end = time(event.time) ?? finish.end
-        add(event, scope, 'assistant', 'model', 'Assistant output', { start: null, end, status, detail: messageDetail(event, data.message, { finish: finish.reason }) })
+        if (model) model.firstTokenTime ??= finish.firstTokenTime
+        const timing = { stepStartTime: model?.row.start ?? null, firstTokenTime: model?.firstTokenTime ?? finish.firstTokenTime, completedTime: end }
+        const accounting = { timing, ...(data.usage !== undefined ? { usage: data.usage } : {}) }
+        add(event, scope, 'assistant', 'model', 'Assistant output', { start: null, end, status, detail: messageDetail(event, data.message, { finish: finish.reason, ...accounting }) })
         if (model) {
           model.settled = true
           model.row.end = end
           model.row.status = status
           model.row.detail.route = changeRoute(model.row.detail.route, routeOf(data.message?.source))
+          Object.assign(model.row.detail, accounting)
         }
         break
       }
@@ -301,8 +352,13 @@ export function buildTrajectoryRows(events) {
         const finish = finishRecord(data.stream)
         const status = finish.reason?.kind === 'aborted' ? 'stopped' : 'error'
         const end = time(event.time) ?? finish.end
-        add(event, scope, 'error', 'model', 'Model attempt', { start: null, end, status, detail: { finish: finish.reason } })
-        if (model) model.attempt = { status, end }
+        if (model) model.firstTokenTime ??= finish.firstTokenTime
+        const timing = { stepStartTime: model?.row.start ?? null, firstTokenTime: model?.firstTokenTime ?? finish.firstTokenTime, completedTime: end }
+        add(event, scope, 'error', 'model', 'Model attempt', { start: null, end, status, detail: { finish: finish.reason, timing } })
+        if (model) {
+          model.attempt = { status, end }
+          model.row.detail.timing = { ...timing, completedTime: null }
+        }
         break
       }
       case 'llm/retry':

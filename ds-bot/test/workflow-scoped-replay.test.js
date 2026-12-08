@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -309,4 +309,76 @@ test('workflow paths use their owning OS semantics and reject cross-platform abs
   assert.equal(relativeWorkflowPath('C:\\target', '/outside/report.txt', { capture: true }), undefined)
   assert.equal(relativeWorkflowPath('C:\\target', '../outside.txt', { capture: true }), undefined)
   assert.equal(relativeWorkflowPath('/target', 'sub/report.txt'), 'sub/report.txt')
+})
+
+for (const mode of ['native', 'ptc', 'code-only']) test(`${mode} workflow observes and cancels real short-lived local shell jobs`, async t => {
+  const windows = process.platform === 'win32'
+  const name = windows ? 'pwsh' : 'bash'
+  const { default: Subprocess } = await import('@deepseek-ai/dsh-subprocess-local')
+  const { default: Shell } = await import(windows ? '@deepseek-ai/dsh-pwsh-local' : '@deepseek-ai/dsh-bash-local')
+  const { default: Jobs } = await import('@deepseek-ai/dsh-jobs-local')
+  const shellTool = await import(windows ? '@deepseek-ai/dsh-tool-pwsh' : '@deepseek-ai/dsh-tool-bash')
+  const { createScriptJobs } = await import('../src/host/workflows/script-jobs.js')
+  const f = await fixture(t, mode)
+  f.root.agents.register(f.agent)
+  f.root.provide('shellEnv', { collect: () => ({}) })
+  await f.root.plugin(Subprocess)
+  await f.root.plugin(Shell, { cwd: f.workspace })
+  await f.root.plugin(Jobs, { pumpPollMs: 5 })
+  f.root.jobs.attachController('workflow-test')
+  await f.root.plugin(shellTool)
+  f.context.scopeKey = 'test-scope'
+  const adapter = createScriptJobs(f.rt)
+  const entries = []
+  const deps = { record: { id: 'local-run', sessionId: f.session.id, scopeKey: f.context.scopeKey },
+    lease: { append: entry => entries.push(entry) }, resolveTarget: async () => f.context }
+  const start = (slot, command) => adapter.start({ slot, kind: 'local.job' }, { command, shell: name, signal: new AbortController().signal }, deps)
+  symlinkSync(tmpdir(), join(f.workspace, 'elsewhere'), windows ? 'junction' : 'dir')
+  const outside = await adapter.start({ slot: 'outside', kind: 'local.job' }, { command: 'pwd', cwd: 'elsewhere' }, deps)
+  assert.equal(outside.control, true)
+  assert.equal(entries.length, 0)
+  assert.equal(adapter.capability(f.context, name).available, mode !== 'ptc')
+  const success = await start('success', windows ? '[Console]::Write("ok")' : 'printf "ok"')
+  assert.equal(success.waiting, true, JSON.stringify(success))
+  await f.root.jobs.wait(success.request.jobId, 3000, f.session.id)
+  assert.deepEqual((await adapter.poll(success, deps)).output, { jobId: success.request.jobId, exitCode: 0, stdout: 'ok', stderr: '' })
+  const registration = f.events.find(e => e.type === 'job/registered' && e.data.jobId === success.request.jobId)
+  assert.deepEqual(registration.data.toolCall, { callId: success.request.callId, rootCallId: success.request.rootCallId })
+  assert.equal(entries.findLast(e => e.slot === 'success').callId, registration.data.toolCall.callId)
+  const failure = await start('failure', 'exit 17')
+  await f.root.jobs.wait(failure.request.jobId, 3000, f.session.id)
+  assert.equal((await adapter.poll(failure, deps)).exitCode, 17)
+  const promoted = await adapter.start({ slot: 'promoted', kind: 'step.shell' }, { shell: name, timeoutMs: 10,
+    command: windows ? 'Start-Sleep -Milliseconds 100; [Console]::Write("finished")' : 'sleep .1; printf finished' }, deps)
+  assert.equal(promoted.waiting, true, JSON.stringify(promoted))
+  await f.root.jobs.wait(promoted.request.jobId, 5000, f.session.id)
+  assert.equal((await adapter.poll(promoted, deps)).output, 'finished')
+  const pause = windows ? 'Start-Sleep -Seconds 2' : 'sleep 2'
+  const cancelled = await start('cancelled', pause)
+  assert.equal((await adapter.cancel(cancelled, deps)).waiting, true)
+  await f.root.jobs.wait(cancelled.request.jobId, 3000, f.session.id)
+  assert.equal((await adapter.poll(cancelled, deps)).status, 'killed')
+  const released = await start('released', pause)
+  await f.scope.dispose()
+  assert.equal(f.root.jobs.list(f.session.id).some(view => view.id === released.request.jobId), false)
+  assert.equal((await adapter.poll(released, deps)).needsVerification, true)
+})
+
+for (const mode of ['native', 'ptc']) test(`${mode} script policy denial and changed ownership during approval halt later script actions`, async t => {
+  const f = await fixture(t, mode)
+  let changed = false, writes = 0
+  const resolveTarget = async () => ({ ...f.context, scopeKey: changed ? 'other' : 'initial' })
+  const strict = createWorkflowExecutors(f.rt, { runId: 'strict', resolveTarget, beforeDispatch() {}, noteReceipt() {}, stepId: () => 'one', strict: true })
+  f.register('write', async () => { writes++; return 'done' })
+  const write = () => strict.file({ path: 'seen.txt', content: 'text', signal: new AbortController().signal })
+  const off = f.root.tools.guard(exec => exec.name === 'write' ? 'refused by policy' : undefined)
+  const first = await write()
+  assert.equal(first.control, true)
+  assert.equal(first.needsVerification, undefined)
+  off()
+  f.root.on('tools/pre-execute', (exec, next) => exec.name === 'write' ? { kind: 'ask', reason: 'A fixture approval' } : next())
+  f.scope.ctx.on('approval/request', () => { changed = true; return 'allowed-once' })
+  const denied = await write()
+  assert.equal(denied.control, true)
+  assert.equal(writes, 0)
 })

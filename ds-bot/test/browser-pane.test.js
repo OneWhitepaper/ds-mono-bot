@@ -14,7 +14,7 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^\.\/chat-room\.js$/ }, args => (args.importer.replaceAll('\\', '/').endsWith('/browser-pane.js') ? { path: 'chat-room', namespace: 'panel-test' } : null))
       bundler.onLoad({ filter: /^chat-room$/, namespace: 'panel-test' }, () => ({
-        contents: 'export const chatRoom = { setRight() {}, hold() {}, columns: () => [] }', loader: 'js',
+        contents: 'export const chatRoom = { setRight(value) { globalThis.panelRights.push(value) }, hold() {}, columns: () => [] }', loader: 'js',
       }))
     },
   }],
@@ -25,7 +25,7 @@ const { outputFiles: hooksFiles } = await build({
   external: ['react'],
 })
 
-function createHarness() {
+function createHarness({ viewport, saved = {} } = {}) {
   let current
   const listeners = new Map()
   const timers = new Map()
@@ -60,6 +60,7 @@ function createHarness() {
     forwardRef: (c) => c,
   }
   const fakeWindow = {
+    innerWidth: viewport,
     matchMedia: () => ({ matches: false }),
     addEventListener(type, fn) {
       let set = listeners.get(type)
@@ -103,7 +104,8 @@ function createHarness() {
     document: { body: {}, querySelectorAll: () => [] },
     MutationObserver: class { observe() {} disconnect() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: { getItem: key => saved[key] ?? null, setItem: (key, value) => { saved[key] = value } },
+    panelRights: [],
     performance: { now: () => 0 },
     requestAnimationFrame: () => 0,
     cancelAnimationFrame() {},
@@ -140,6 +142,7 @@ function createHarness() {
     window: fakeWindow,
     timers,
     copied,
+    panelRights: ctx.panelRights,
     get intervalCalls() { return intervalCalls },
     mount,
   }
@@ -158,6 +161,38 @@ const textOf = (node) => {
 }
 
 const { orderImportSources, siteMatchesHost } = createHarness().exports
+
+test('Agent workspace has responsive defaults, independent saved sizing, and returns room to chat in narrow flow', () => {
+  const h = createHarness({ viewport: 1033, saved: { 'momo.agent.workspace.width': '300' } })
+  const props = {
+    pane: { id: 'agent-root', view: 'workspace' }, leaving: false, room: 845, overlay: false,
+    roster: { byId: {}, roomsById: {} }, actions: { browserShow() {} },
+    workspace: { tabs: [{ id: 'subagents', label: 'Subagents' }], active: 'subagents', render: () => null,
+      layout: { minWidth: 236, defaultWidthRatio: 0.34, maxDefaultWidth: 420, flowBreakpoint: 720, widthKey: 'momo.agent.workspace.width' } },
+    useBrowserTabs: select => select({}), useBrowserPages: select => select({}),
+  }
+  const instance = h.mount(h.exports.BotPanel, props)
+  try {
+    assert.equal(instance.render().props.style['--bt-panel-w'], '300px')
+    assert.equal(h.panelRights.at(-1), 300)
+    h.window.innerWidth = 640
+    h.window.dispatch('resize')
+    const narrow = instance.render({ ...props, room: 640, overlay: true })
+    assert.equal(narrow.props['data-flow'], true)
+    assert.equal(narrow.props['data-overlay'], undefined)
+    assert.equal(h.panelRights.at(-1), null)
+    assert.equal(allNodes(narrow, node => node.props?.role === 'separator').length, 0)
+    h.window.innerWidth = 1033
+    h.window.dispatch('resize')
+    assert.equal(instance.render(props).props.style['--bt-panel-w'], '300px')
+    assert.equal(h.panelRights.at(-1), 300)
+  } finally { instance.unmount() }
+  for (const [viewport, expected] of [[1033, '351px'], [1440, '420px']]) {
+    const plain = createHarness({ viewport })
+    const inst = plain.mount(plain.exports.BotPanel, { ...props, room: viewport - 188 })
+    try { assert.equal(inst.render().props.style['--bt-panel-w'], expected) } finally { inst.unmount() }
+  }
+})
 
 test('a leaving BotPanel does not restore a browser or change the replacement panel', () => {
   const h = createHarness()

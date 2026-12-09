@@ -34,13 +34,6 @@
   color: var(--bt-ink-2);
 }
 .dsb-frame[data-surface=agent] .dsb-classic-bar-tool svg { width: 17px; height: 17px; }
-.dsb-frame[data-surface=agent] .dsb-agent-summary-button {
-  background: var(--bt-hover);
-  color: var(--bt-ink);
-}
-.dsb-frame[data-surface=agent] .dsb-agent-summary-button:is(:hover,[aria-expanded=true]) {
-  background: var(--bt-active);
-}
 .dsb-frame[data-surface=agent] .dsb-classic-chat .dsb-scroll {
   padding-block: 19px 15px;
 }

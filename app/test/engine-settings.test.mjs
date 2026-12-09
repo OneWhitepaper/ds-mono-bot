@@ -118,7 +118,6 @@ const react = {
     return cell.value
   },
   useCallback: (fn, deps) => react.useMemo(() => fn, deps),
-  useId: () => slot(() => ({ id: 'es-test-id' })).id,
   useEffect: effect,
   useLayoutEffect: effect,
   useSyncExternalStore(subscribe, getSnapshot) {
@@ -811,7 +810,7 @@ for (const surfaceMode of ['bot', 'agent']) {
     tree = harness.render()
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.ok(calls.some(([endpoint]) => endpoint === 'engine-plugin-market-list'))
-    assert.equal(button(tree, 'Discover').props['aria-pressed'], true)
+    assert.equal(button(tree, 'Discover').props['aria-selected'], true)
     button(tree, 'Bot extensions').props.onClick()
     tree = harness.render()
     assert.match(textOf(tree), /Browser backends and per-Bot switches apply to the Bot team/)
@@ -830,7 +829,7 @@ test('shared plugin deep links and repeated navigation select the requested tab 
     renderBotPlugins: ({ initialFilter }) => ({ type: 'bot-plugins', props: { initialFilter, children: [] } }),
   }
   const harness = createHarness(mod.PluginsSettingsPage, base)
-  const selected = tree => findAll(tree, node => node.type === 'button' && node.props['aria-pressed']).map(textOf)
+  const selected = tree => findAll(tree, node => node.props.role === 'tab' && node.props['aria-selected']).map(textOf)
   const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
   harness.render()
   await new Promise(resolve => setTimeout(resolve, 0))
@@ -915,6 +914,54 @@ test('returning to Installed refreshes profile packages after Bot extensions, Di
   assert.deepEqual(bundleNames(harness.render(requestedAgain)), ['installed-before-discovery-detour'])
 })
 
+test('the shared Installed tab groups configurations, searches hidden plugins, and keeps package management in details', async () => {
+  const titlesBundle = '@deepseek-ai/dsh-experimental-session-titles-bundle'
+  const { mod } = loadMod(async endpoint => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [
+      { name: '@deepseek-ai/dsh-experimental-voice-input-bundle', official: true, installed: true, enabled: false },
+      { name: titlesBundle, official: true, installed: true, enabled: false },
+      { name: 'weather', official: false, installed: true, enabled: true, removable: true, meta: { title: 'Weather', description: 'Forecasts the local climate.' } },
+    ] }
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    return {}
+  })
+  const harness = createHarness(mod.PluginsSettingsPage, { shared: true })
+  const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  const config = (tree, id) => findAll(tree, node => node.props['data-builtin-config'] === id)[0]
+  const bundle = (tree, name) => findAll(tree, node => node.props['data-plugin-bundle'] === name)[0]
+  const search = (tree, value) => findAll(tree, node => node.type === 'input' && node.props.type === 'search')[0].props.onChange({ target: { value } })
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = harness.render()
+  const headings = findAll(tree, node => node.type === 'section' && node.props.className.includes('dsb-plugin-group'))
+    .map(section => textOf(findAll(section, node => node.type === 'h3')[0]))
+  assert.deepEqual(headings, ['Built-in plugin settings', 'Experimental plugins', 'Installed plugins'])
+  assert.equal(bundle(tree, titlesBundle), undefined)
+  assert.equal(button(bundle(tree, 'weather'), 'Remove'), undefined)
+  config(tree, 'runtime').props.onClick()
+  tree = harness.render()
+  assert.equal(tree.props['data-plugin-detail'], 'runtime')
+  assert.ok(textOf(tree).includes('Runtime configuration'))
+  button(tree, 'Back to plugins').props.onClick()
+
+  search(harness.render(), 'manually set titles')
+  tree = harness.render()
+  assert.ok(bundle(tree, titlesBundle), 'description matches a plugin that is normally hidden behind More')
+  assert.equal(bundle(tree, 'weather'), undefined)
+  search(tree, 'local CLIMATE')
+  tree = harness.render()
+  const weather = findAll(bundle(tree, 'weather'), node => node.props['data-plugin-detail-trigger'] === 'bundle:weather')[0]
+  weather.props.onClick()
+  tree = harness.render()
+  assert.equal(tree.props['data-plugin-detail'], 'bundle:weather')
+  assert.ok(button(tree, 'Remove'))
+  button(tree, 'Back to plugins').props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, node => node.type === 'input' && node.props.type === 'search')[0].props.value, 'local CLIMATE')
+  search(tree, 'nothing matches this')
+  assert.ok(textOf(harness.render()).includes('No matching plugins.'))
+})
+
 test('read-only shared plugin settings keep browsing available while preventing package and schema writes', async () => {
   const calls = []
   const { mod } = loadMod(async endpoint => {
@@ -935,7 +982,14 @@ test('read-only shared plugin settings keep browsing available while preventing 
   assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Add plugin').length, 0)
   assert.equal(findAll(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose how to add a plugin').length, 0)
   const weather = findAll(tree, node => node.props['data-plugin-bundle'] === 'community-weather')[0]
-  assert.ok(findAll(weather, node => node.type === 'button').every(node => node.props.disabled))
+  const weatherSwitch = findAll(weather, node => node.props.role === 'switch')[0]
+  assert.equal(weatherSwitch.props.disabled, true)
+  const weatherDetail = findAll(weather, node => node.props['data-plugin-detail-trigger'] === 'bundle:community-weather')[0]
+  assert.equal(weatherDetail.props.disabled, undefined)
+  weatherDetail.props.onClick()
+  tree = harness.render()
+  assert.equal(tree.props['data-plugin-detail'], 'bundle:community-weather')
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Remove')[0].props.disabled, true)
   const detail = { ...props, subTarget: 'subagents', navigationKey: 1 }
   harness.render(detail)
   tree = harness.render(detail)

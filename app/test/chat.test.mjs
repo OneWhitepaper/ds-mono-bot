@@ -1683,8 +1683,9 @@ test('Agent main conversation keeps the blank hero, composer, compact stats and 
     const inputIndex = composerChildren.findIndex(n => n?.props?.['data-bt-composer'] !== undefined)
     assert.ok(inputIndex > 0)
     const workspace = composerChildren[inputIndex - 1]
-    assert.equal(workspace.props.className, 'dsb-composer-workspace')
-    assert.equal(workspace.props.title, '/tmp/project-alpha')
+    assert.ok(workspace.props.className.split(' ').includes('dsb-composer-workspace'))
+    const directoryTrigger = all(workspace, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]
+    assert.equal(directoryTrigger.props.title, '/tmp/project-alpha')
     assert.ok(hasText(workspace, 'project-alpha'))
     assert.equal(hasText(stats, 'project-alpha'), false)
     assert.ok(hasText(stats, '32%'))

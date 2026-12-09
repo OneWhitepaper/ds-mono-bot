@@ -2,6 +2,7 @@ import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEf
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { agentDraftKey } from './agent-draft.js'
+import { AgentWorktreePicker } from './agent-worktree-picker.js'
 import { NativeAgentDock, useNativeAgentControls } from './native-agent-controls.js'
 import { CapabilitySessionInstallDock } from '../../../ds-bot/src/client/capability-install-session.js'
 import { AgentWorkDock } from '../../../ds-bot/src/client/agent-work.js'
@@ -668,6 +669,7 @@ export const Composer = memo(function Composer({
   actions,
   feed,
   isSubagent = false,
+  readOnly = false,
   workspaceDir,
   useUi,
   useRoster,
@@ -1271,15 +1273,22 @@ export const Composer = memo(function Composer({
   }, [draftScopeId, sessionId, text, quotes, attachments, syncSavedQuotes])
 
   // Open the chat-reference `@` picker when "+ → Reference a chat" is clicked,
-  // or insert an `@file` mention when triggered from FileTree context menu / drag-and-drop.
+  // or insert references and review feedback from the workspace panel.
   useEffect(() => {
     if (!feed) return undefined
     return feed.on((event, data) => {
-      if (event === 'insert-file-mention' && data?.sessionId === sessionId && typeof data.text === 'string' && data.text !== '') {
+      if (data?.sessionId !== sessionId) return
+      if (event === 'agent-draft-append' && isAgentChat && !isSubagent && !readOnly && typeof data.text === 'string' && data.text.trim()) {
+        const current = textRef.current ?? ''
+        const separator = current === '' || current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n'
+        inputActions.insertText(separator + data.text)
+        return
+      }
+      if (event === 'insert-file-mention' && typeof data.text === 'string' && data.text !== '') {
         inputActions.insertText(data.text, inputActions.captureInsertion())
         return
       }
-      if (event !== 'reference-chat' || data?.sessionId !== sessionId) return
+      if (event !== 'reference-chat') return
       const currentLen = (textRef.current ?? '').length
       const start = Math.max(0, Math.min(data.insertion?.start ?? currentLen, currentLen))
       const end = Math.max(start, Math.min(data.insertion?.end ?? start, currentLen))
@@ -1288,7 +1297,7 @@ export const Composer = memo(function Composer({
       setMenuIndex(0)
       field.current?.focus?.()
     })
-  }, [feed, sessionId, inputActions])
+  }, [feed, sessionId, inputActions, isAgentChat, isSubagent, readOnly])
 
   const addFiles = useCallback((fileList, extraMeta = null) => {
     if (disabled) return false
@@ -2405,8 +2414,14 @@ export const Composer = memo(function Composer({
       onHover: setMenuIndex,
       onSelect: item => selectMenuItem(item, { via: 'click' }),
     }) : null,
-    workspaceName ? h('div', { className: 'dsb-composer-workspace', title: workspaceDir },
-      h(FolderIcon, { 'aria-hidden': true }), h('span', null, workspaceName)) : null,
+    workspaceName ? (isAgentChat && !isSubagent ? h(AgentWorktreePicker, {
+      key: sessionId,
+      sessionId,
+      workspaceDir,
+      readOnly,
+      onSaved: () => field.current?.focus({ preventScroll: true }),
+    }) : h('div', { className: 'dsb-composer-workspace', title: workspaceDir },
+      h(FolderIcon, { 'aria-hidden': true }), h('span', null, workspaceName))) : null,
     h('div', {
       className: 'dsb-composer',
       'data-bt-composer': '',
@@ -2631,6 +2646,7 @@ export const ComposerArea = memo(function ComposerArea({
         actions,
         feed,
         isSubagent: Boolean(viewingSubagent),
+        readOnly,
         workspaceDir,
         useUi: hooks.useUi,
         useRoster: hooks.useRoster,

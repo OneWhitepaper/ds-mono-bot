@@ -152,3 +152,35 @@
 @media (pointer:coarse) {
   .dsb-frame[data-surface=agent] .dsb-classic-chat :is(.bt-plus,.bt-mic,.dsb-send,.dsb-stop,.dsb-ctl-btn) { min-height:44px; }
 }
+
+.dsb-composer-workspace.dsb-worktree-picker { flex-wrap:wrap; gap:2px 6px; }
+.dsb-worktree-trigger { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; min-height:28px; padding:0 5px; margin-inline-start:-5px; border:0; border-radius:6px; background:none; color:inherit; font:inherit; text-align:start; cursor:pointer; }
+.dsb-worktree-trigger > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.dsb-worktree-trigger:is(:hover,[aria-expanded=true]) { background:var(--bt-hover); color:var(--bt-ink); }
+.dsb-worktree-trigger:focus-visible { outline:2px solid var(--bt-accent); outline-offset:1px; }
+.dsb-worktree-branch { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; padding-inline-start:7px; border-inline-start:1px solid var(--bt-line); font:11px/16px var(--bt-mono); }
+.dsb-worktree-badge { flex:none; border-radius:8px; padding:2px 6px; background:var(--bt-hover); color:var(--bt-ink-2); font:11px/16px var(--bt-font); white-space:nowrap; }
+.dsb-worktree-popover.bt-menu { color:var(--bt-ink); padding:8px; overscroll-behavior:contain; }
+.dsb-worktree-popover .dsb-worktree-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-inline-start:4px; padding-block-end:4px; border-bottom:.5px solid var(--bt-line); }
+.dsb-worktree-head h2 { margin:0; font:600 12px/16px var(--bt-font); color:var(--bt-ink-2); }
+.dsb-worktree-popover .dsb-worktree-head .bt-icon-btn { display:inline-grid; place-items:center; width:28px; min-width:28px; min-height:28px; padding:0; border-radius:50%; color:var(--bt-ink-2); }
+.dsb-worktree-head .bt-icon-btn svg { width:14px; height:14px; }
+.dsb-worktree-detail,.dsb-worktree-form { display:grid; justify-items:start; gap:8px; min-width:0; }
+.dsb-worktree-popover > .dsb-worktree-detail { justify-items:stretch; }
+.dsb-worktree-location { display:flex; align-items:flex-start; gap:8px; box-sizing:border-box; width:100%; min-width:0; padding:0 4px; }
+.dsb-worktree-location > svg { flex:none; width:15px; height:15px; margin-block-start:2px; color:var(--bt-ink-2); }
+.dsb-worktree-location > div { flex:1; min-width:0; }
+.dsb-worktree-location strong { display:block; font:500 13px/18px var(--bt-font); overflow-wrap:anywhere; }
+.dsb-worktree-location code { color:var(--bt-ink-2); font:11px/17px var(--bt-mono); overflow-wrap:anywhere; user-select:text; }
+.dsb-worktree-note,.dsb-worktree-error { margin:0; color:var(--bt-ink-2); font:12px/17px var(--bt-font); overflow-wrap:anywhere; }
+.dsb-worktree-error { color:var(--bt-danger); }
+.dsb-worktree-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; }
+.dsb-worktree-actions[data-align=end] { justify-content:flex-end; width:100%; }
+.dsb-worktree-popover .bt-soft,.dsb-worktree-popover .bt-send { display:inline-flex; justify-content:center; width:auto; min-height:28px; height:auto; padding:5px 12px; border-radius:999px; background:var(--bt-hover); font:500 12px/18px var(--bt-font); white-space:normal; text-align:center; }
+.dsb-worktree-popover .bt-soft:hover:not(:disabled) { background:var(--bt-active); }
+.dsb-worktree-popover .bt-send,.dsb-worktree-popover .bt-send:hover:not(:disabled) { background:var(--bt-accent); color:var(--bt-accent-ink); }
+.dsb-worktree-popover .bt-send:hover:not(:disabled) { filter:brightness(.85); }
+.dsb-worktree-form { box-sizing:border-box; width:100%; padding:8px; border:1px solid var(--bt-line); border-radius:8px; }
+.dsb-worktree-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr)); gap:8px; width:100%; }
+.dsb-worktree-field { display:grid; gap:4px; width:100%; min-width:0; color:var(--bt-ink-2); font-size:12px; }
+.dsb-worktree-popover .bt-sel { box-sizing:border-box; width:100%; min-width:0; height:36px; padding:0 8px; border:.5px solid var(--bt-line-2); border-radius:8px; font-size:12px; }

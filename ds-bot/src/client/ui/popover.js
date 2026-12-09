@@ -7,7 +7,7 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import { SPRING_SHAPE, stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
-import { registerPopupOwner } from '../popup-ownership.js'
+import { ownedPopups, registerPopupOwner } from '../popup-ownership.js'
 
 export const MENU_EXIT_MS = 120
 
@@ -32,7 +32,8 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss, getU
   useEffect(() => {
     if (place === null) return undefined
     const onDown = (event) => {
-      if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return
+      if (menu.current?.contains(event.target) || button.current?.contains(event.target)
+        || (menu.current && ownedPopups([menu.current]).some(popup => popup.contains(event.target)))) return
       dismiss('outside')
     }
     const onKey = (event) => {

@@ -231,6 +231,60 @@ function makeRoster(extra = {}) {
   }
 }
 
+test('Forge feedback appends only to the matching editable Agent draft without sending', () => {
+  let listener
+  const sent = []
+  const insertQuoteRef = { current: null }
+  const props = {
+    sessionId: 'forge-agent-session',
+    placeholder: 'Message',
+    onSend: (...args) => { sent.push(args) },
+    insertQuoteRef,
+    actions: {},
+    feed: { on: callback => {
+      listener = callback
+      return () => { listener = null }
+    } },
+    useUi: s => s({}),
+    useRoster: s => s(makeRoster({ agentOf: { 'forge-agent-session': 'agent' } })),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+    useSessionQueues: s => s({}),
+  }
+  const instance = mount(Composer, props)
+  const textarea = tree => all(tree, node => node.type === 'textarea' && node.props['data-bt-composer-input'] === '')[0]
+  const original = 'Keep my existing draft'
+  const feedback = 'Review this feedback and propose a fix:\n\nsrc/index.js:4\n\n> Check the boundary.'
+  textarea(instance.render()).props.onChange({ target: { value: original, selectionStart: 2 } })
+  insertQuoteRef.current('Quoted excerpt')
+  let tree = instance.render()
+  let focused = false
+  let caret
+  textarea(tree).props.ref.current = {
+    focus() { focused = true },
+    style: {},
+    selectionStart: 2,
+    selectionEnd: 5,
+    setSelectionRange(start, end) { caret = [start, end] },
+  }
+
+  listener('agent-draft-append', { sessionId: 'another-session', text: feedback })
+  assert.equal(textarea(instance.render()).props.value, original)
+
+  listener('agent-draft-append', { sessionId: props.sessionId, text: feedback })
+  tree = instance.render()
+  const full = original + '\n\n' + feedback
+  assert.equal(textarea(tree).props.value, full)
+  assert.match(textOf(tree), /Quoted excerpt/)
+  assert.equal(focused, true)
+  assert.deepEqual(caret, [full.length, full.length])
+  assert.deepEqual(sent, [])
+
+  instance.render({ ...props, readOnly: true })
+  listener('agent-draft-append', { sessionId: props.sessionId, text: feedback })
+  assert.equal(textarea(instance.render()).props.value, full)
+})
+
 test('W6 PR C: attachments upload on select, show progress, support per-item retry, zoom lightbox, and honor host imageLimits', async () => {
   const limits = attachmentLimitsOf({ imageLimits: { maxImageBytes: 2 * 1024 * 1024, maxFileBytes: 8 * 1024 * 1024, maxBatchBytes: 16 * 1024 * 1024 } })
   assert.equal(limits.maxImageBytes, 2 * 1024 * 1024)

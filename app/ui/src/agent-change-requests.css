@@ -1,47 +1,94 @@
-.dsb-forge{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;font:13px/18px var(--bt-font);color:var(--bt-ink)}
-.dsb-forge-header{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 12px;border-bottom:1px solid var(--bt-line)}
-.dsb-forge-header>svg{width:16px;height:16px;flex:none;color:var(--bt-ink-2)}
-.dsb-forge-header h2{flex:1;min-width:0;font-size:13px;font-weight:600}
-.dsb-forge-header button{flex:none}
-.dsb-forge-draft-status>span{position:absolute;z-index:1;inset-block-start:52px;inset-inline-end:16px;padding:3px 9px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-green);font-size:12px;pointer-events:none}
+.dsb-forge{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;font:13px/18px var(--bt-font);color:var(--bt-ink)}
+.dsb-forge-header{display:flex;align-items:center;gap:6px;min-height:44px;padding:4px 12px;border-bottom:1px solid var(--bt-line)}
+.dsb-forge-header h2{flex:1;min-width:0;margin:0;font-size:13px;font-weight:600}
+.dsb-forge-header button{flex:none;gap:5px}
 .dsb-forge-content{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1}
+.dsb-forge :is(.dsb-forge-thread,.dsb-forge-compare,.dsb-forge-track,.dsb-forge-request-list,.dsb-forge-request-detail){box-sizing:border-box}
 .dsb-forge-section{display:grid;justify-items:start;gap:8px;padding:12px 16px;border-bottom:1px solid var(--bt-line)}
-.dsb-forge-section h3,.dsb-forge-section p{margin:0}
-.dsb-forge-section h3{font-size:13px;font-weight:600}
+.dsb-forge :is(h3,p){margin:0}
+.dsb-forge h3{font-size:13px;font-weight:600}
 .dsb-forge-detail{display:grid;justify-items:start;gap:8px;min-width:0;width:100%}
 .dsb-forge-note,.dsb-forge-error{color:var(--bt-ink-2);font-size:12px;line-height:16px;overflow-wrap:anywhere}
+.dsb-forge-draft-status:not(:empty){flex:none;padding:6px 16px;border-top:1px solid var(--bt-line)}
 .dsb-forge-error{color:var(--bt-danger)}
 .dsb-forge-path{max-width:100%;color:var(--bt-ink-2);font:12px/16px var(--bt-mono);overflow-wrap:anywhere;user-select:text}
-.dsb-forge-branch,.dsb-forge-row,.dsb-forge-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.dsb-forge-path svg{width:13px;height:13px;vertical-align:text-bottom;margin-inline-end:6px}
+.dsb-forge-row,.dsb-forge-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .dsb-forge-row{width:100%;justify-content:space-between}
-.dsb-forge-branch code{color:var(--bt-ink-2);font:12px/16px var(--bt-mono)}
+.dsb-forge-row>button svg{width:14px;height:14px;margin-inline-end:4px}
 .dsb-forge-field{display:grid;gap:4px;width:100%;max-width:100%;min-width:0;color:var(--bt-ink-2);font-size:12px}
-.dsb-forge-field select{width:100%;min-width:0;color:var(--bt-ink)}
-.dsb-forge-controls button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--bt-accent);color:var(--bt-accent)}
-.dsb-forge-title,.dsb-forge-list li{overflow-wrap:anywhere}
-.dsb-forge a{color:var(--bt-accent);text-underline-offset:2px}
+.dsb-forge-field>.bt-sel{width:100%;min-width:0}
+.dsb-forge a{color:var(--bt-accent);text-underline-offset:2px;overflow-wrap:anywhere}
 .dsb-forge-status{border-radius:8px;padding:2px 6px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px;flex:none}
 .dsb-forge-status[data-status=success],.dsb-forge-status[data-status=merged]{color:var(--bt-green)}
 .dsb-forge-status[data-status=failure]{color:var(--bt-danger)}
 .dsb-forge-list{margin:0;padding:0;list-style:none;width:100%}
-.dsb-forge-list li{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--bt-line)}
-.dsb-forge-list small,.dsb-forge-thread small{display:block;color:var(--bt-ink-3);font-size:11px}
+.dsb-forge-list li{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--bt-line);overflow-wrap:anywhere}
+.dsb-forge-list small,.dsb-forge-thread small{display:block;color:var(--bt-ink-2);font-size:11px}
 .dsb-forge-thread{border:1px solid var(--bt-line);border-radius:8px;width:100%;min-width:0}
 .dsb-forge-thread summary{min-height:28px;padding:5px 8px;cursor:pointer;font:12px/18px var(--bt-mono);overflow-wrap:anywhere}
 .dsb-forge-thread small{display:inline;margin-inline-start:6px;font-family:var(--bt-font)}
 .dsb-forge-comment{display:grid;gap:8px;min-width:0;padding:8px;border-top:1px solid var(--bt-line)}
 .dsb-forge-comment-body{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;user-select:text}
-.dsb-forge-code-block{width:100%;min-width:0;max-height:400px;overflow:auto;border:1px solid var(--bt-line);border-radius:8px;overscroll-behavior:contain}
-.dsb-forge-code{margin:0;font:12px/18px var(--bt-mono);min-width:max-content;user-select:text}
-.dsb-forge-code-row{display:grid;grid-template-columns:6ch 6ch 1fr;align-items:center;min-height:22px}
-.dsb-forge-code-text{padding:0 8px;white-space:pre}
-.dsb-forge-line-num{appearance:none;min-width:0;margin:0;padding:2px 4px;border:0;background:transparent;color:var(--bt-ink-2);font:inherit;text-align:right;user-select:none}
-button.dsb-forge-line-num{cursor:pointer;border-radius:4px}
+
+.dsb-forge-toolbar{position:sticky;inset-block-start:0;z-index:1;display:grid;gap:4px;padding:8px 16px;border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
+.dsb-forge-toolbar .bt-sel{max-width:100%;min-width:0;font-weight:500}
+.dsb-forge-context{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;color:var(--bt-ink-2);font-size:12px}
+.dsb-forge-context svg{width:13px;height:13px;color:var(--bt-ink-2)}
+.dsb-forge-context code{font:12px/16px var(--bt-mono);overflow-wrap:anywhere}
+.dsb-forge-local-content{border-bottom:0}
+.dsb-forge-compare,.dsb-forge-track{display:grid;gap:8px;width:100%;min-width:0;padding:10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-hover)}
+.dsb-forge-compare{grid-template-columns:repeat(auto-fit,minmax(min(142px,100%),1fr))}
+.dsb-forge-compare>p{grid-column:1/-1}
+
+.dsb-forge-diff{display:grid;gap:8px;min-width:0;width:100%}
+.dsb-forge-diff-bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}
+.dsb-forge-diff-bar .bt-soft-sm{padding-inline:8px}
+.dsb-forge-delta{display:inline-flex;align-items:center;flex:none;gap:5px;font:11px/16px var(--bt-mono)}
+.dsb-forge-file{min-width:0;border:1px solid var(--bt-line);border-radius:8px;overflow:hidden}
+.dsb-forge-file-head{display:flex;align-items:center;gap:6px;padding-inline-end:6px;background:var(--bt-sidebar)}
+.dsb-forge-file-toggle{display:flex;align-items:center;gap:6px;flex:1;min-width:0;min-height:38px;border:0;background:none;color:var(--bt-ink);padding:5px 8px;font:inherit;text-align:start;cursor:pointer}
+.dsb-forge-file-toggle svg{flex:none;width:13px;height:13px;color:var(--bt-ink-2)}
+.dsb-forge-file-toggle svg:first-child{transition:transform .14s ease}
+.dsb-forge-file-toggle[aria-expanded=true] svg:first-child{transform:rotate(90deg)}
+.dsb-forge-file-toggle code{flex:1;min-width:0;font:12px/16px var(--bt-mono);overflow-wrap:anywhere}
+.dsb-forge-file-toggle code span{color:var(--bt-ink-2)}
+.dsb-forge :is(.dsb-forge-file-toggle,.dsb-forge-request-row):hover{background:var(--bt-hover)}
+.dsb-forge :is(.dsb-forge-file-toggle,.dsb-forge-request-row):focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.dsb-forge-file-content{border-top:1px solid var(--bt-line)}
+.dsb-forge-file-content>p{padding:8px}
+.dsb-forge-code-block{width:100%;min-width:0}
+.dsb-forge-code{margin:0;min-width:0;font:12px/18px var(--bt-mono);user-select:text}
+.dsb-forge-code-row{display:grid;grid-template-columns:36px 36px minmax(0,1fr);align-items:start;min-height:24px}
+.dsb-forge-code-text{min-width:0;padding:3px 8px;white-space:pre-wrap;overflow-wrap:anywhere;border-inline-start:1px solid var(--bt-line)}
+.dsb-forge-line-num{appearance:none;min-width:0;margin:0;padding:3px 5px;border:0;background:transparent;color:var(--bt-ink-2);font:inherit;text-align:end;user-select:none}
+button.dsb-forge-line-num{display:grid;position:relative;justify-items:end;cursor:pointer;border-radius:4px;min-width:28px}
+button.dsb-forge-line-num svg{position:absolute;inset-inline-start:2px;inset-block-start:6px;width:11px;height:11px;opacity:0}
 button.dsb-forge-line-num:hover{background:var(--bt-hover)}
+button.dsb-forge-line-num:is(:hover,:focus-visible,[aria-pressed=true]) svg{opacity:1}
 button.dsb-forge-line-num:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 button.dsb-forge-line-num[aria-pressed=true]{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .dsb-forge-code-block>button{margin:8px}
-.dsb-forge-suggestion{box-sizing:border-box;padding:8px;border:1px solid var(--bt-line);border-radius:8px}
-.dsb-forge-suggestion textarea{min-height:64px;max-height:180px;padding:6px;resize:vertical;font-family:var(--bt-font);line-height:1.4}
+.dsb-forge-suggestion{display:grid;gap:8px;padding:10px;border-block:1px solid var(--bt-line);font:13px/18px var(--bt-font);background:var(--bt-sidebar)}
+.dsb-forge-suggestion textarea{min-height:64px;max-height:180px;resize:vertical}
+.dsb-forge-suggestion .dsb-forge-controls,.dsb-forge-track .dsb-forge-controls{justify-content:flex-end}
+.dsb-forge :is(.dsb-forge-suggestion,.dsb-forge-track) .bt-send:hover:not(:disabled){filter:brightness(1.08)}
 
-.dsb-forge-suggestion .bt-send:hover:not(:disabled){filter:brightness(1.08)}
+.dsb-forge-requests{border-bottom:0}
+.dsb-forge-request-list{min-width:0;width:100%;overflow:hidden;border:1px solid var(--bt-line);border-radius:8px}
+.dsb-forge-request+.dsb-forge-request{border-top:1px solid var(--bt-line)}
+.dsb-forge-request-row{display:flex;align-items:center;gap:8px;min-height:44px;width:100%;border:0;background:var(--bt-card);color:var(--bt-ink);text-align:start;font:inherit;padding:8px 10px;cursor:pointer}
+.dsb-forge-request-row[aria-expanded=true]{background:var(--bt-hover)}
+.dsb-forge-request-row svg{flex:none;width:14px;height:14px;color:var(--bt-ink-2)}
+.dsb-forge-request-row[aria-expanded=true] svg:last-child{transform:rotate(90deg)}
+.dsb-forge-request-name{flex:1;min-width:0;overflow-wrap:anywhere}
+.dsb-forge-request-name strong{font-weight:600}
+.dsb-forge-request-name small{display:block;font:11px/16px var(--bt-mono);color:var(--bt-ink-2)}
+.dsb-forge-request-detail,.dsb-forge-request-overview{display:grid;justify-items:start;gap:12px;min-width:0;width:100%}
+.dsb-forge-request-detail{padding:10px;border-top:1px solid var(--bt-line)}
+body[data-bt-theme=mono] .dsb-forge :is(.dsb-chg-plus,.dsb-forge-status[data-status]){color:var(--bt-ink)}
+body[data-bt-theme=mono] .dsb-forge :is(.dsb-chg-minus,.dsb-forge-error){color:var(--bt-ink-2)}
+body[data-bt-theme=mono] .dsb-forge .dsb-chg-row.is-add{background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-card))}
+body[data-bt-theme=mono] .dsb-forge .dsb-chg-row.is-del{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-card))}
+@media (hover:none){button.dsb-forge-line-num svg{opacity:1}}
+@media (prefers-reduced-motion:reduce){.dsb-forge-file-toggle svg:first-child{transition:none}}

@@ -2503,7 +2503,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     hasForge && visible && activeTab === 'forge' && actions.isAgentSession?.(sessionId)
       ? h('div', { className: 'dsb-ws-pane' }, h(Suspense, { fallback: h('p', { role: 'status' }, t('Loading…')) },
         h(AgentChangeRequestsPanel, { sessionId, readOnly, actions, onOpenPlugins: onOpenAgentPlugins,
-          onClose: () => actions.closeWorkspaceTab('forge'), onAddToDraft: actions.addForgeCommentToDraft,
+          onAddToDraft: actions.addForgeCommentToDraft,
         }))) : null,
     mountedPlugins.map(plugin => h('div', {
       key: plugin.id,

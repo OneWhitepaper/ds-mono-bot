@@ -823,16 +823,20 @@ for (const presentation of ['events', 'timeline']) test(`Inspect pages toward an
   }
 })
 
-test('Forge local checkout stages seen files, recovers stale reads and offers commit ranges in another worktree without write controls', async () => {
+test('Forge expands independent file diffs, preserves them on refresh and stages only from the writable checkout', async () => {
   const calls = []
   let stale = true
   const feature = { ref: 'refs/heads/feature', name: 'feature', worktree: '/repo-linked' }
   const commits = [{ sha: 'a'.repeat(40), title: 'First change' }, { sha: 'b'.repeat(40), title: 'Second change' }]
+  const hunk = line => ({ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [line] })
   sandbox.__testCall = async (endpoint, body) => {
     calls.push([endpoint, plain(body)])
     if (endpoint === 'workspace-forge-local-bases') return { automatic: { name: 'main' }, local: body.head ? [] : [feature], remote: [] }
     if (endpoint === 'workspace-forge-local-commits') return { commits, truncated: false }
-    if (endpoint === 'workspace-forge-local-diff') return { files: [{ path: 'src/main.js', previousPath: null, digest: 'seen-file', additions: 1, deletions: 0, hunks: [] }] }
+    if (endpoint === 'workspace-forge-local-diff') return { files: [
+      { path: 'src/main.js', digest: 'seen-file', additions: 1, deletions: 0, hunks: [hunk('+first diff')] },
+      { path: 'src/other.js', digest: 'other-file', additions: 1, deletions: 0, hunks: [hunk('+second diff')] },
+    ] }
     if (endpoint === 'workspace-forge-local-write') {
       if (stale) throw Object.assign(new Error('The file changed. Refresh and try again.'), { code: 'forgePanel/local-stale' })
       return { undo: 'c'.repeat(40) }
@@ -841,48 +845,83 @@ test('Forge local checkout stages seen files, recovers stale reads and offers co
   }
   const props = { sessionId: 'agent', revision: 0, readOnly: false, state: { directory: '/repo', checkout: { state: 'ready', checkout: { root: '/repo', branch: 'main', commit: '123abcd' } } } }
   const inst = mount(AgentLocalCheckout, props)
-  const field = (tree, title) => all(tree, node => node.type === 'label' && textOf(node).startsWith(title))[0]
-  const select = (tree, title, value) => all(field(tree, title), node => node.type === 'select')[0].props.onChange({ target: { value } })
+  const ariaButton = (tree, label) => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === label)[0]
+  const fileToggle = (tree, path) => all(tree, node => node.type === 'button' && node.props?.title === path)[0]
+  const clickText = (tree, label) => all(tree, node => node.type === 'button' && textOf(node).trim() === label)[0].props.onClick()
+  const select = (tree, title, label) => {
+    const trigger = ariaButton(tree, title)
+    assert.equal(trigger.props['aria-haspopup'], 'listbox')
+    trigger.props.onClick({ detail: 1 })
+    const opened = inst.render()
+    const options = all(opened, node => node.props?.role === 'listbox' && node.props?.['aria-label'] === title)[0]
+    const option = all(options, node => node.props?.role === 'option' && textOf(node).trim() === label)[0]
+    assert.ok(option, `Missing ${label} option for ${title}`)
+    option.props.onClick()
+  }
+  const renderResult = async (next = inst.props) => {
+    inst.render(next)
+    await tick()
+    return inst.render()
+  }
+  const writeControls = tree => all(tree, node => node.type === 'button'
+    && /^(?:Stage|Unstage)(?: (?:all files|src\/.*))?$/.test(node.props['aria-label'] ?? textOf(node).trim()))
   try {
-    inst.render(); await tick()
-    let tree = inst.render()
-    select(tree, 'Local comparison', 'unstaged')
-    inst.render(); await tick(); tree = inst.render()
-    all(tree, node => node.type === 'button' && textOf(node) === 'Stage selected file')[0].props.onClick()
-    await tick(); tree = inst.render()
+    let tree = await renderResult()
+    assert.equal(ariaButton(tree, 'Local comparison').props['data-value'], 'unstaged')
+    assert.equal(fileToggle(tree, 'src/main.js').props['aria-expanded'], true)
+    assert.equal(fileToggle(tree, 'src/other.js').props['aria-expanded'], false)
+    fileToggle(tree, 'src/other.js').props.onClick()
+    tree = inst.render()
+    assert.match(textOf(tree), /first diff/)
+    assert.match(textOf(tree), /second diff/)
+    tree = await renderResult({ ...props, revision: 1 })
+    assert.equal(fileToggle(tree, 'src/main.js').props['aria-expanded'], true)
+    assert.equal(fileToggle(tree, 'src/other.js').props['aria-expanded'], true)
+    clickText(tree, 'Collapse all')
+    tree = inst.render()
+    assert.doesNotMatch(textOf(tree), /first diff|second diff/)
+    clickText(tree, 'Expand all')
+    tree = inst.render()
+    assert.equal(fileToggle(tree, 'src/other.js').props['aria-expanded'], true)
+    ariaButton(tree, 'Stage src/main.js').props.onClick()
+    tree = await renderResult()
     assert.match(textOf(tree), /The file changed\. Refresh and try again\./)
     stale = false
-    all(tree, node => node.type === 'button' && textOf(node) === 'Refresh changes')[0].props.onClick()
-    inst.render(); await tick(); tree = inst.render()
-    all(tree, node => node.type === 'button' && textOf(node) === 'Stage selected file')[0].props.onClick()
-    await tick(); inst.render(); await tick(); tree = inst.render()
+    clickText(tree, 'Refresh changes')
+    tree = await renderResult()
+    ariaButton(tree, 'Stage src/main.js').props.onClick()
+    await tick()
+    tree = await renderResult()
     assert.deepEqual(calls.filter(([name]) => name === 'workspace-forge-local-write').at(-1)[1], {
       sessionId: 'agent', directory: '/repo', write: { kind: 'stage', files: [{ path: 'src/main.js', digest: 'seen-file' }] },
     })
-    select(tree, 'Local comparison', 'staged')
-    inst.render(); await tick(); tree = inst.render()
-    all(tree, node => node.type === 'button' && textOf(node) === 'Unstage selected file')[0].props.onClick()
+    select(tree, 'Local comparison', 'Staged changes')
+    tree = await renderResult()
+    ariaButton(tree, 'Unstage src/main.js').props.onClick()
     await tick()
     assert.deepEqual(calls.filter(([name]) => name === 'workspace-forge-local-write').at(-1)[1].write, { kind: 'unstage', paths: ['src/main.js'] })
-    inst.render(); await tick(); tree = inst.render()
-    select(tree, 'Read branch or worktree', feature.ref)
-    inst.render(); await tick(); tree = inst.render()
-    assert.equal(all(tree, node => node.type === 'button' && /^(?:Stage|Unstage)/.test(textOf(node))).length, 0)
+    tree = await renderResult()
+    select(tree, 'Read branch or worktree', 'feature · Linked worktree')
+    tree = await renderResult()
+    assert.equal(writeControls(tree).length, 0)
     assert.match(textOf(tree), /Reading another worktree/)
-    select(tree, 'Local comparison', 'branch')
-    inst.render(); await tick(); tree = inst.render()
-    select(tree, 'First commit', commits[0].sha)
-    inst.render(); await tick(); tree = inst.render()
-    select(tree, 'Last commit', commits[1].sha)
-    inst.render(); await tick(); tree = inst.render()
+    select(tree, 'Local comparison', 'Changes since base')
+    tree = await renderResult()
+    select(tree, 'First commit', 'aaaaaaaa · First change')
+    tree = await renderResult()
+    select(tree, 'Last commit', 'bbbbbbbb · Second change')
+    tree = await renderResult()
     const scope = calls.filter(([name]) => name === 'workspace-forge-local-diff').at(-1)[1].scope
     assert.deepEqual(scope, { kind: 'branch', head: feature.ref, base: null, commits: { from: commits[0].sha, to: commits[1].sha } })
-    select(tree, 'Read branch or worktree', '')
+    select(tree, 'Read branch or worktree', 'Current checkout')
     tree = inst.render()
-    select(tree, 'Local comparison', 'staged')
-    inst.render({ ...props, readOnly: true }); await tick()
-    assert.equal(all(inst.render(), node => node.type === 'button' && /^(?:Stage|Unstage)/.test(textOf(node))).length, 0)
-  } finally { inst.unmount() }
+    select(tree, 'Local comparison', 'Staged changes')
+    tree = await renderResult({ ...props, readOnly: true })
+    assert.equal(writeControls(tree).length, 0)
+  } finally {
+    inst.unmount()
+    sandbox.__testCall = async () => ({})
+  }
 })
 
 test('parseDelimitedTable handles quoted commas, escaped quotes, empty records, CRLF, TSV, and exact row caps', () => {

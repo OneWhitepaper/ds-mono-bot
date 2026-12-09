@@ -1,8 +1,7 @@
 // MoMo agent sidebar, session header, and blank-session hero for the desktop
 // app's own interface (docs/plans/2026-11-21-own-frontend.md): a plain session list
 // (create, rename, archive) sharing the exact same conversation view and workspace right panel.
-import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { call } from '../../../ds-bot/src/client/api.js'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MoMoMark } from '../../../ds-bot/src/client/brand.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
@@ -12,7 +11,9 @@ import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { summaryText } from './agent-summary-copy.js'
+import { isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
+
 
 const CLASSIC_BROWSER_OWNER = 'classic'
 
@@ -254,49 +255,24 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
 
 const NO_STATUS_MAP = new Map()
 const NO_UI_STATE = {}
-const EMPTY_LIST = []
 const NO_ROSTER_STATE = { browser: true }
 const useNoStatus = selector => selector(NO_STATUS_MAP)
 const useNoUi = selector => selector(NO_UI_STATE)
 const useNoRoster = selector => selector(NO_ROSTER_STATE)
 
-export function ClassicBackgroundJobs({ sessionId, feed, readOnly }) {
-  const [snapshot, setSnapshot] = useState(null)
-  const [previewId, setPreviewId] = useState(null)
-  const currentRequest = useRef(null)
-  const current = snapshot?.sessionId === sessionId ? snapshot : null
-  const jobs = current?.jobs ?? EMPTY_LIST
-  const runningCount = jobs.filter(item => item?.status === 'running' || item?.status === 'stopping').length
+export function ClassicBackgroundJobs({ sessionId, feed, readOnly, state, initialJobId }) {
+  const standalone = useClassicBackgroundJobs(sessionId, feed, !state)
+  const [previewId, setPreviewId] = useState(initialJobId ?? null)
+  useEffect(() => { setPreviewId(initialJobId ?? null) }, [sessionId, initialJobId])
+  const { jobs, loading, error, refresh } = state ?? standalone
 
-  const refresh = useCallback(async () => {
-    if (!sessionId) return
-    currentRequest.current?.abort()
-    const request = new AbortController()
-    currentRequest.current = request
-    try {
-      const res = await call('job-list', { sessionId }, request.signal)
-      if (!request.signal.aborted) setSnapshot({ sessionId, jobs: Array.isArray(res?.jobs) ? res.jobs : EMPTY_LIST })
-    } catch {
-      if (!request.signal.aborted) setSnapshot({ sessionId, error: true })
-    }
-  }, [sessionId])
-
-  useEffect(() => {
-    setPreviewId(null)
-    if (!sessionId) return undefined
-    void refresh()
-    const off = feed?.on?.((event, data) => {
-      if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refresh()
-    })
-    return () => { currentRequest.current?.abort(); off?.() }
-  }, [sessionId, feed, refresh])
-
-  if (!current) return h('p', { className: 'dsb-summary-meta', role: 'status' }, t('Loading…'))
-  if (current.error) return h('div', { className: 'dsb-summary-meta', role: 'status' },
+  if (loading) return h('p', { className: 'dsb-summary-meta', role: 'status' }, t('Loading…'))
+  if (error) return h('div', { className: 'dsb-summary-meta', role: 'status' },
     summaryText('Couldn’t load background jobs'), ' ',
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: refresh }, t('Retry')))
   if (!jobs.length) return h('p', { className: 'dsb-summary-meta' }, summaryText('No background jobs'))
 
+  const runningCount = jobs.filter(isActiveBackgroundJob).length
   return h('div', { className: 'dsb-summary-jobs' },
     runningCount > 0 ? h('div', { className: 'dsb-classic-pop-head' },
       h('span', { className: 'dsb-tool-pill', 'data-tone': 'warn' }, t('{count} running', { count: runningCount }))) : null,

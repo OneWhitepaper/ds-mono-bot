@@ -19,6 +19,7 @@ export function visibleAgentEvents(events, hiddenTurns) {
 
 export function summarizeAgentEvents(events) {
   const sources = []
+  const deliverables = []
   const changes = []
   const generated = new Set()
   for (const event of events ?? []) {
@@ -33,7 +34,7 @@ export function summarizeAgentEvents(events) {
     } else if (event.type === 'deliverables/presented' && Array.isArray(data?.files)) {
       for (const [index, file] of data.files.entries()) {
         if (typeof file?.path !== 'string' || !file.path.trim()) continue
-        sources.push({ key: `${event.seq}:${index}`, path: file.path, name: nameOf(file.path) })
+        deliverables.push({ key: `${event.seq}:${index}`, path: file.path, name: nameOf(file.path) })
       }
     } else if (event.type === 'workspace/changes') {
       changes.push({ seq: event.seq, time: event.time })
@@ -42,12 +43,22 @@ export function summarizeAgentEvents(events) {
       if (!image || generated.has(image.attachmentId)) continue
       generated.add(image.attachmentId)
       const { attachmentId, mediaType, width, height, bytes } = image
-      sources.push({ key: `${event.seq}:generated`, generated: true,
+      deliverables.push({ key: `${event.seq}:generated`, generated: true,
         block: { type: 'image', attachment: { attachmentId, mediaType, width, height, bytes } },
       })
     }
   }
-  return { sources: sources.reverse(), changes: changes.reverse() }
+  const latestFiles = new Set()
+  return {
+    deliverables: deliverables.reverse().filter(entry => {
+      if (!entry.path) return true
+      if (latestFiles.has(entry.path)) return false
+      latestFiles.add(entry.path)
+      return true
+    }),
+    sources: sources.reverse(),
+    changes: changes.reverse(),
+  }
 }
 
 export function trajectoryOverview(events, rows) {

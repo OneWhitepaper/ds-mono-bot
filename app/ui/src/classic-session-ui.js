@@ -1,7 +1,6 @@
 import { createElement as h, useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { FolderIcon } from '../../../ds-bot/src/client/icons.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { safeTrajectoryBlock } from './classic-trajectory-model.js'
 import { safeValue as redactTraceValue } from './session-trace-model.js'
@@ -73,7 +72,7 @@ function RecordedPrompt({ prompt }) {
 
 const renderPromptBlocks = blocks => blocks?.map((block, i) => h('pre', { key: i }, block?.type === 'text' ? block.text : JSON.stringify(block, null, 2)))
 
-export function ClassicStatsFooter({ data, workDir }) {
+export function ClassicStatsFooter({ data }) {
   const statsId = useId()
   const menu = useAnchoredMenu(264)
   const stats = useSyncExternalStore(data.stats.subscribe, data.stats.getSnapshot)
@@ -93,9 +92,7 @@ export function ClassicStatsFooter({ data, workDir }) {
     ['Tool time', duration(sessionStats?.toolMs)],
     ['Avg. first token', duration(average)],
   ]
-  const folder = typeof workDir === 'string' && workDir ? workDir.split(/[\\/]/).filter(Boolean).at(-1) || workDir : ''
   return h('footer', { className: 'dsb-classic-stats', 'aria-label': t('Session statistics') },
-    folder ? h('span', { className: 'dsb-classic-stats-workspace', title: workDir }, h(FolderIcon), h('span', null, folder)) : null,
     h('button', {
       ref: menu.button, type: 'button', className: 'dsb-classic-stats-trigger',
       'aria-label': t('Session statistics'), title: t('Session statistics'),

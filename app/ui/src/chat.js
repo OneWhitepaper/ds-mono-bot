@@ -755,6 +755,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       waitingForModel,
       readOnly,
       viewingSubagent,
+      workspaceDir: viewingSubagent ? undefined : workDir,
       dmWriting,
       pendingQueue,
       composerRootRef: setComposerRootEl,
@@ -788,7 +789,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
     h('div', { className: 'dsb-dropzone-card' }, draggingWorkspaceFile ? t('Drop to reference file') : t('Drop files to attach'))) : null,
   transcript,
   composer,
-  classicData && !viewingSubagent ? h(ClassicStatsFooter, { data: classicData, workDir }) : null,
+  classicData && !viewingSubagent ? h(ClassicStatsFooter, { data: classicData }) : null,
   h(TextSelectionOverlay, {
     sessionId: composerSessionId,
     containerRef: scroller,

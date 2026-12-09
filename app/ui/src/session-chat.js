@@ -1458,7 +1458,7 @@ function hasBotToolInTree(block) {
 // and never per stream chunk. `lang` rides along because the cards carry translated copy.
 const SessionToolRow = memo(function SessionToolRow({
   row, classic = false, cwd, sessionId, bot, roster, actions, registry, lang,
-  loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
+  loadImage, feed, readOnly, compactTools, subagentCatalog, onOpenSubagent,
   useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
 }) {
   const toolHooks = useMemo(
@@ -1524,6 +1524,7 @@ const SessionToolRow = memo(function SessionToolRow({
 
   return h(ToolCallCard, {
     entry: row,
+    compactTools,
     cwd,
     openFile: actions?.openFile,
     loadImage,
@@ -1831,7 +1832,7 @@ function renderTranscriptRows({
         }
         case 'tool': return h(SessionToolRow, {
           row, classic, bot, cwd, sessionId, roster: safeRoster, actions: toolActions, registry, lang,
-          loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
+          loadImage, feed, readOnly, compactTools: agentCommands, subagentCatalog, onOpenSubagent,
           useRoster: resolvedUseRoster, useUi: resolvedUseUi, useWork: resolvedUseWork,
           useHeldCards: resolvedUseHeldCards, useBrowserHolds: resolvedUseBrowserHolds,
           useBrowserTabs: resolvedUseBrowserTabs, useBrowserPages: resolvedUseBrowserPages,

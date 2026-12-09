@@ -107,10 +107,11 @@ const effect = (make, deps) => {
   }
 }
 const field = {
-  style: {}, scrollHeight: 0, selectionStart: 0, selectionEnd: 0, focused: false,
+  style: {}, dataset: {}, children: [], clientWidth: 0,
+  scrollHeight: 0, selectionStart: 0, selectionEnd: 0, focused: false,
   focus() { this.focused = true },
   setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
-  closest: () => null, contains: () => false,
+  closest: () => null, contains: () => false, querySelector: () => null,
   addEventListener() {}, removeEventListener() {}, abort() {},
 }
 class TestComponent {
@@ -127,7 +128,7 @@ const react = {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
   },
-  useRef: initial => slot(() => ({ current: initial === null ? field : initial })),
+  useRef: initial => slot(() => ({ current: initial })),
   useEffect: effect, useLayoutEffect: effect,
   useMemo: make => make(),
   useCallback: fn => fn,
@@ -262,6 +263,8 @@ const expand = (node, path = 'root') => {
       current.fiber = prev
     }
   }
+  const ref = node.props?.ref
+  if (ref && typeof ref === 'object' && ref.current === null) ref.current = field
   return { ...node, props: { ...node.props, children: expand(node.props?.children, `${path}.c`) } }
 }
 
@@ -1630,12 +1633,24 @@ test('Agent side conversations create once, keep the main selection and reopen w
   } finally { sandbox.__testCall = savedCall }
 })
 
-test('preset runtime options stage bounded todo changes and require explicit revision-checked Save', async () => {
+const runtimeReminder = (scope, id = `${scope}-todo`) => ({
+  id, scope, moduleName: '@deepseek-ai/dsh-tool-todo', revision: 'r1',
+  values: { reminder: { enabled: false, intervalSteps: 64, maxReminderChars: 16384 } },
+})
+const runtimeControl = scope => ({
+  id: `${scope}-control`, scope, moduleName: '@deepseek-ai/dsh-tool-subagent-control',
+  revision: 'r1', values: { interrupt: true },
+})
+const runtimeButton = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0]
+const runtimeSwitch = (tree, name) => all(tree, node => node.props?.role === 'switch' && node.props['aria-label'] === name)[0]
+const runtimeInterval = tree => all(tree, node => node.type === 'input' && node.props?.min === 1)[0]
+const submitRuntime = tree => all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+
+test('preset runtime options keep independent drafts and save only the selected preset with its revision', async () => {
   const savedCall = sandbox.__testCall
   const calls = []
   let data = { available: true, writable: true, items: [
-    { id: 'standard-todo', scope: 'standard', moduleName: '@deepseek-ai/dsh-tool-todo', revision: 'r1', values: { reminder: { enabled: false, intervalSteps: 64, maxReminderChars: 16384 } } },
-    { id: 'standard-control', scope: 'standard', moduleName: '@deepseek-ai/dsh-tool-subagent-control', revision: 'r1', values: { interrupt: true } },
+    runtimeReminder('custom'), runtimeReminder('standard'), runtimeControl('standard'), runtimeReminder('host'),
   ] }
   sandbox.__testCall = async (endpoint, body) => {
     if (endpoint === 'engine-runtime-options') return data
@@ -1648,23 +1663,86 @@ test('preset runtime options stage bounded todo changes and require explicit rev
   try {
     inst.render(); await tick()
     let tree = inst.render()
-    const switches = all(tree, node => node.props?.role === 'switch')
-    assert.equal(switches.length, 2)
-    assert.equal(switches[0].props['aria-checked'], false)
-    switches[0].props.onClick()
+    const presets = all(tree, node => node.type === 'button' && node.props?.['aria-pressed'] !== undefined)
+    assert.deepEqual(Array.from(presets, textOf), ['host', 'standard', 'custom'])
+    assert.equal(presets[0].props['aria-pressed'], true)
+    assert.equal(runtimeInterval(tree).props.disabled, true)
+    runtimeSwitch(tree, 'Task progress reminders').props.onClick()
     assert.equal(calls.length, 0)
     tree = inst.render()
-    const interval = all(tree, node => node.props?.['aria-label'] === 'Reminder interval (completed steps)')[0]
-    interval.props.onChange({ target: { value: '0' } })
+    runtimeInterval(tree).props.onChange({ target: { value: '0' } })
     tree = inst.render()
-    assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save')[0].props.disabled, true)
-    all(tree, node => node.props?.['aria-label'] === 'Reminder interval (completed steps)')[0].props.onChange({ target: { value: '32' } })
+    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
+    runtimeInterval(tree).props.onChange({ target: { value: '32' } })
     tree = inst.render()
-    all(tree, node => node.type === 'button' && textOf(node) === 'Save')[0].props.onClick()
+    runtimeButton(tree, 'standard').props.onClick()
+    tree = inst.render()
+    assert.equal(runtimeInterval(tree).props.value, '64')
+    runtimeSwitch(tree, 'Subagent interruption').props.onClick()
+    tree = inst.render()
+    runtimeButton(tree, 'host').props.onClick()
+    tree = inst.render()
+    assert.equal(runtimeInterval(tree).props.value, '32')
+    assert.equal(runtimeButton(tree, 'Save').props.disabled, false)
+    await submitRuntime(tree)
     await tick()
-    assert.deepEqual(plain(calls), [{ id: 'standard-todo', expectedRevision: 'r1', values: { reminder: { enabled: true, intervalSteps: 32, maxReminderChars: 16384 } } }])
+    assert.deepEqual(plain(calls), [{ id: 'host-todo', expectedRevision: 'r1', values: { reminder: { enabled: true, intervalSteps: 32, maxReminderChars: 16384 } } }])
+    tree = inst.render()
+    assert.match(textOf(tree), /Settings saved/)
+    runtimeButton(tree, 'standard').props.onClick()
+    tree = inst.render({ agent: true })
+    assert.equal(runtimeSwitch(tree, 'Subagent interruption').props['aria-checked'], false)
+    assert.equal(runtimeButton(tree, 'Save').props.disabled, false)
     tree = inst.render({ agent: true, readOnly: true })
     assert.equal(all(tree, node => node.props?.role === 'switch').every(node => node.props.disabled), true)
+    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
+  } finally { inst.unmount(); sandbox.__testCall = savedCall }
+})
+
+test('preset runtime options preserve a conflicted draft and do not retry a successful write', async () => {
+  const savedCall = sandbox.__testCall
+  const writes = []
+  let data = { available: true, writable: true, items: [
+    runtimeControl('standard'), runtimeReminder('standard'), runtimeReminder('standard', 'another-todo'),
+  ] }
+  const update = (id, patch) => { data = { ...data, items: data.items.map(item => item.id === id ? { ...item, ...patch } : item) } }
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'engine-runtime-options') return data
+    assert.equal(endpoint, 'engine-runtime-options-set')
+    writes.push(body)
+    assert.equal(body.expectedRevision, 'r1')
+    if (body.id === 'standard-todo') {
+      update(body.id, { revision: 'r2', values: { reminder: { enabled: true, intervalSteps: 128, maxReminderChars: 16384 } } })
+      throw Object.assign(new Error('Changed elsewhere'), { code: 'bot/stale' })
+    }
+    update(body.id, { values: body.values, revision: 'r2' })
+    return data
+  }
+  const inst = mount(RuntimeOptionsSettings, { agent: true })
+  try {
+    inst.render(); await tick()
+    let tree = inst.render()
+    const reminders = all(tree, node => node.props?.role === 'switch' && node.props['aria-label'] === 'Task progress reminders')
+    assert.equal(reminders.length, 2)
+    runtimeSwitch(tree, 'Subagent interruption').props.onClick()
+    reminders[0].props.onClick()
+    tree = inst.render()
+    runtimeInterval(tree).props.onChange({ target: { value: '32' } })
+    tree = inst.render()
+    const saving = submitRuntime(tree)
+    await submitRuntime(tree)
+    await saving
+    inst.render(); await tick()
+    tree = inst.render()
+    assert.deepEqual(writes.map(({ id }) => id), ['standard-control', 'standard-todo'])
+    assert.match(textOf(tree), /Runtime options changed elsewhere/)
+    assert.equal(runtimeInterval(tree).props.value, '32')
+    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
+    runtimeButton(tree, 'Discard').props.onClick()
+    tree = inst.render()
+    assert.equal(runtimeInterval(tree).props.value, '128')
+    assert.equal(runtimeSwitch(tree, 'Subagent interruption').props['aria-checked'], false)
+    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
   } finally { inst.unmount(); sandbox.__testCall = savedCall }
 })
 
@@ -1710,6 +1788,37 @@ test('plugin update requires review and a server-issued build approval before re
     assert.equal(requests.filter(([endpoint]) => endpoint === 'engine-plugins-update').length, 2)
     assert.deepEqual(plain(requests.at(-1)[1]), { name: 'one', version: '2.0.0', buildApproval: 'receipt' })
   } finally { inst.unmount(); sandbox.__testCall = savedCall }
+})
+
+test('an update that finishes after leaving the plugin list refreshes the parent and releases its lock', async () => {
+  const savedCall = sandbox.__testCall
+  let finishUpdate
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'engine-plugins-check-version') return { status: 'listed', versions: [{ version: '2.0.0', bundle: true }] }
+    assert.equal(endpoint, 'engine-plugins-update')
+    return new Promise(resolve => { finishUpdate = resolve })
+  }
+  const events = []
+  const inst = mount(PluginUpdates, {
+    bundles: [{ name: 'one', installed: true, update: 'registry' }],
+    onUpdated: () => events.push('refreshed'),
+    onBusyChange: busy => events.push(busy),
+  })
+  const click = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0].props.onClick()
+  try {
+    click(inst.render(), 'Check plugin updates')
+    await tick()
+    click(inst.render(), 'Review update')
+    click(inst.render(), 'Confirm update')
+    assert.deepEqual(events, [true])
+    inst.unmount()
+    finishUpdate({ result: { application: 'applied' } })
+    await tick()
+    assert.deepEqual(events, [true, 'refreshed', false])
+  } finally {
+    inst.unmount()
+    sandbox.__testCall = savedCall
+  }
 })
 
 

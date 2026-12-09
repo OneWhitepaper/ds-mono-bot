@@ -1,6 +1,15 @@
 // MoMo additions layered onto the shared, lazily loaded locale packs.
 export const MOMO_COPY = {
   "zh": {
+    "Find plugins": "查找插件",
+    "Runtime configuration": "运行时配置",
+    "Manage subagent interruption and task progress reminders by preset.": "按预设管理子代理中断和任务进度提醒。",
+    "Try a plugin name or description.": "试试插件名称或描述。",
+    "Runtime options are unavailable on this host.": "当前主机无法提供运行时配置。",
+    "No runtime options are available.": "暂无可配置的运行时选项。",
+    "Set subagent depth, concurrency, and available models.": "设置子智能体的递归层级、并发数和可用模型。",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "运行时配置已在其他位置更改。请放弃当前修改后重试。",
+    "Settings saved": "设置已保存",
     "Conversation navigation": "会话导航",
     "Jump to turn {turn}": "跳到第 {turn} 轮",
     "Load and jump to turn {turn}": "加载并跳到第 {turn} 轮",
@@ -676,6 +685,15 @@ export const MOMO_COPY = {
     "MoMo bot is shutting down": "MoMo bot 正在关闭"
   },
   "zh-TW": {
+    "Find plugins": "尋找外掛",
+    "Runtime configuration": "執行階段設定",
+    "Manage subagent interruption and task progress reminders by preset.": "依預設管理子代理中斷和工作進度提醒。",
+    "Try a plugin name or description.": "試試外掛名稱或描述。",
+    "Runtime options are unavailable on this host.": "目前主機無法提供執行階段設定。",
+    "No runtime options are available.": "目前沒有可設定的執行階段選項。",
+    "Set subagent depth, concurrency, and available models.": "設定子代理的遞迴深度、並行數和可用模型。",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "執行階段設定已在其他位置變更。請放棄目前的修改後再試。",
+    "Settings saved": "設定已儲存",
     "Conversation navigation": "對話導覽",
     "Jump to turn {turn}": "跳到第 {turn} 輪",
     "Load and jump to turn {turn}": "載入並跳到第 {turn} 輪",
@@ -1351,6 +1369,15 @@ export const MOMO_COPY = {
     "MoMo bot is shutting down": "MoMo bot 正在關閉"
   },
   "ja": {
+    "Find plugins": "プラグインを検索",
+    "Runtime configuration": "ランタイム設定",
+    "Manage subagent interruption and task progress reminders by preset.": "プリセットごとにサブエージェントの中断とタスク進捗リマインダーを管理します。",
+    "Try a plugin name or description.": "プラグイン名や説明を検索してください。",
+    "Runtime options are unavailable on this host.": "このホストではランタイム設定を利用できません。",
+    "No runtime options are available.": "利用可能なランタイム設定はありません。",
+    "Set subagent depth, concurrency, and available models.": "サブエージェントの深さ、同時実行数、利用可能なモデルを設定します。",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "ランタイム設定が別の場所で変更されました。編集内容を破棄して再試行してください。",
+    "Settings saved": "設定を保存しました",
     "Conversation navigation": "会話ナビゲーション",
     "Jump to turn {turn}": "ターン {turn} に移動",
     "Load and jump to turn {turn}": "ターン {turn} を読み込んで移動",
@@ -2025,6 +2052,15 @@ export const MOMO_COPY = {
     "Mark as read": "既読にする"
   },
   "ko": {
+    "Find plugins": "플러그인 찾기",
+    "Runtime configuration": "런타임 설정",
+    "Manage subagent interruption and task progress reminders by preset.": "프리셋별로 하위 에이전트 중단과 작업 진행 알림을 관리합니다.",
+    "Try a plugin name or description.": "플러그인 이름이나 설명으로 검색해 보세요.",
+    "Runtime options are unavailable on this host.": "이 호스트에서는 런타임 설정을 사용할 수 없습니다.",
+    "No runtime options are available.": "사용 가능한 런타임 옵션이 없습니다.",
+    "Set subagent depth, concurrency, and available models.": "하위 에이전트의 깊이, 동시 실행 수, 사용 가능한 모델을 설정합니다.",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "다른 곳에서 런타임 설정이 변경되었습니다. 편집 내용을 버리고 다시 시도하세요.",
+    "Settings saved": "설정 저장됨",
     "Conversation navigation": "대화 탐색",
     "Jump to turn {turn}": "턴 {turn}(으)로 이동",
     "Load and jump to turn {turn}": "턴 {turn} 불러와 이동",
@@ -2700,6 +2736,15 @@ export const MOMO_COPY = {
     "Mark as read": "읽음으로 표시"
   },
   "es": {
+    "Find plugins": "Buscar plugins",
+    "Runtime configuration": "Configuración de ejecución",
+    "Manage subagent interruption and task progress reminders by preset.": "Gestiona la interrupción de subagentes y los recordatorios de progreso por preajuste.",
+    "Try a plugin name or description.": "Prueba con el nombre o la descripción de un plugin.",
+    "Runtime options are unavailable on this host.": "Las opciones de ejecución no están disponibles en este equipo.",
+    "No runtime options are available.": "No hay opciones de ejecución disponibles.",
+    "Set subagent depth, concurrency, and available models.": "Configura la profundidad, la concurrencia y los modelos disponibles de los subagentes.",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "Las opciones de ejecución cambiaron en otro lugar. Descarta los cambios e inténtalo de nuevo.",
+    "Settings saved": "Configuración guardada",
     "Conversation navigation": "Navegación de la conversación",
     "Jump to turn {turn}": "Ir al turno {turn}",
     "Load and jump to turn {turn}": "Cargar e ir al turno {turn}",
@@ -3374,6 +3419,15 @@ export const MOMO_COPY = {
     "Mark as read": "Marcar como leída"
   },
   "fr": {
+    "Find plugins": "Rechercher des plugins",
+    "Runtime configuration": "Configuration d’exécution",
+    "Manage subagent interruption and task progress reminders by preset.": "Gérez l’interruption des sous-agents et les rappels de progression par préréglage.",
+    "Try a plugin name or description.": "Essayez un nom ou une description de plugin.",
+    "Runtime options are unavailable on this host.": "Les options d’exécution sont indisponibles sur cet hôte.",
+    "No runtime options are available.": "Aucune option d’exécution disponible.",
+    "Set subagent depth, concurrency, and available models.": "Définissez la profondeur, le nombre d’exécutions simultanées et les modèles disponibles des sous-agents.",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "Les options d’exécution ont été modifiées ailleurs. Ignorez vos modifications puis réessayez.",
+    "Settings saved": "Paramètres enregistrés",
     "Conversation navigation": "Navigation dans la conversation",
     "Jump to turn {turn}": "Aller au tour {turn}",
     "Load and jump to turn {turn}": "Charger le tour {turn} et y accéder",
@@ -4049,6 +4103,15 @@ export const MOMO_COPY = {
     "Mark as read": "Marquer comme lue"
   },
   "de": {
+    "Find plugins": "Plugins suchen",
+    "Runtime configuration": "Laufzeitkonfiguration",
+    "Manage subagent interruption and task progress reminders by preset.": "Unteragenten-Unterbrechungen und Aufgabenerinnerungen je Voreinstellung verwalten.",
+    "Try a plugin name or description.": "Versuchen Sie einen Plugin-Namen oder eine Beschreibung.",
+    "Runtime options are unavailable on this host.": "Auf diesem Host sind keine Laufzeitoptionen verfügbar.",
+    "No runtime options are available.": "Keine Laufzeitoptionen verfügbar.",
+    "Set subagent depth, concurrency, and available models.": "Tiefe, Parallelität und verfügbare Modelle für Unteragenten festlegen.",
+    "Runtime options changed elsewhere. Discard your edits and try again.": "Die Laufzeitoptionen wurden an anderer Stelle geändert. Verwerfen Sie Ihre Änderungen und versuchen Sie es erneut.",
+    "Settings saved": "Einstellungen gespeichert",
     "Conversation navigation": "Unterhaltung durchsuchen",
     "Jump to turn {turn}": "Zu Runde {turn} springen",
     "Load and jump to turn {turn}": "Runde {turn} laden und dorthin springen",

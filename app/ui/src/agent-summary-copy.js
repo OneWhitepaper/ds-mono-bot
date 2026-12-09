@@ -7,6 +7,7 @@ const copy = {
   'Back to summary': ['返回摘要', '返回摘要', '概要に戻る', '요약으로 돌아가기', 'Volver al resumen', 'Retour au résumé', 'Zurück zur Übersicht'],
   'Back to sources': ['返回来源与附件', '返回來源與附件', 'ソースと添付に戻る', '출처 및 첨부로 돌아가기', 'Volver a fuentes y adjuntos', 'Retour aux sources et pièces jointes', 'Zurück zu Quellen und Anhängen'],
   'Session subagents': ['子智能体', '子代理程式', 'サブエージェント', '하위 에이전트', 'Subagentes de la sesión', 'Sous-agents de la session', 'Unteragenten der Sitzung'],
+  'Team delegations': ['团队委派', '團隊委派', 'チームへの委任', '팀 위임', 'Delegaciones del equipo', 'Délégations de l’équipe', 'Delegierte Teamaufgaben'],
   'No background jobs': ['暂无后台任务', '暫無背景工作', 'バックグラウンドジョブはありません', '백그라운드 작업이 없습니다', 'No hay tareas en segundo plano', 'Aucune tâche en arrière-plan', 'Keine Hintergrundaufgaben'],
   'Couldn’t load background jobs': ['无法加载后台任务', '無法載入背景工作', 'バックグラウンドジョブを読み込めませんでした', '백그라운드 작업을 불러오지 못했습니다', 'No se pudieron cargar las tareas en segundo plano', 'Impossible de charger les tâches en arrière-plan', 'Hintergrundaufgaben konnten nicht geladen werden'],
   'Ended': ['已结束', '已結束', '終了済み', '종료됨', 'Finalizados', 'Terminés', 'Beendet'],

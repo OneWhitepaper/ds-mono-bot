@@ -1101,6 +1101,7 @@ export function App({ initialTeam } = {}) {
         onViewingSubagentChange: setViewingSubagent,
         onImageDraftChange: setWorkspaceImageDraft,
         sharedClassicData: classicData,
+        agentWorkInSummary: agentSummarySession === shown,
       }))) : null
   return h('div', {
     className: 'dsb-frame',
@@ -1189,7 +1190,7 @@ export function App({ initialTeam } = {}) {
     actions, onRetry: LazyAgentSummaryDock.reset,
   }, h(Suspense, { fallback: null }, h(LazyAgentSummaryDock, {
     id: summaryId, sessionId: agentSummarySession, leaving: summaryLeaving,
-    open: summaryOpen, data: classicData, catalog, actions, feed: team.chat, readOnly, portalTarget: summarySlot, onClose: closeSummary,
+    open: summaryOpen, data: classicData, catalog, actions, feed: team.chat, readOnly, useWork: hooks.useWork, portalTarget: summarySlot, onClose: closeSummary,
   }))) : null,
   h(Contain, { onError: closeOverlays },
     h(Overlays, { ...views, renderInbox: renderInboxPanel, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),

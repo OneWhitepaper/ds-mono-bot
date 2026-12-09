@@ -2887,6 +2887,57 @@ test('the Agent summary more menu preserves capabilities, forge and jobs in an e
   }
 })
 
+test('the Agent summary shows delegation details for the selected conversation only', () => {
+  const work = (id, sessionId, status, extra = {}) => ({
+    id, status, workRef: id, targetName: 'Writer', targetBotId: 'writer', revision: 1,
+    requester: { kind: 'agent', sessionId, displayName: 'MoMo agent' }, ...extra,
+  })
+  let workState = { agentDelegations: [
+    work('W1', 'root', 'done', { result: 'Saved the draft.' }),
+    work('W2', 'root', 'waiting', { canAnswer: true, pendingQuestion: 'Which format?', updatedAt: 10 }),
+    work('W3', 'other', 'done', { result: 'Other conversation result.' }),
+  ] }
+  const props = {
+    id: 'summary', open: true, sessionId: 'root', readOnly: true, actions: {}, onClose() {},
+    useWork: pick => pick(workState),
+  }
+  const dock = mount(AgentSummaryDock, props)
+  const entry = tree => all(tree, node => node.type === 'button' && node.props?.title === 'Team delegations')[0]
+  try {
+    dock.render()
+    const overview = dock.render()
+    const row = entry(overview)
+    assert.ok(row)
+    assert.equal(textOf(row), 'Team delegations2')
+    let focused = false
+    const ownerDocument = {
+      activeElement: { id: row.props.id, isConnected: false },
+      getElementById: id => id === row.props.id ? { focus() { focused = true } } : null,
+    }
+    all(overview, node => node.props?.id === 'summary')[0].props.ref.current = { ownerDocument }
+    row.props.onClick()
+    const details = dock.render()
+    const cards = all(details, node => node.props?.['data-agent-work'])
+    assert.deepEqual(cards.map(node => node.props['data-agent-work']), ['W2', 'W1'])
+    assert.match(textOf(cards[0]), /Which format\?/)
+    assert.equal(all(cards[0], node => node.type === 'textarea')[0].props.disabled, true)
+    assert.match(textOf(cards[1]), /Completed.*Saved the draft/)
+    all(details, node => node.props?.['aria-label'] === 'Back to summary')[0].props.onClick()
+    entry(dock.render()).props.onClick()
+    assert.equal(focused, true, 'returning restores focus to the remounted delegation entry')
+    dock.render()
+
+    workState = { agentDelegations: [work('W3', 'other', 'done')] }
+    dock.render()
+    const empty = dock.render()
+    assert.equal(entry(empty), undefined)
+    assert.deepEqual(all(empty, node => node.props?.['data-agent-work']), [])
+    assert.equal(all(empty, node => node.type === 'h2').map(textOf)[0], 'Session summary')
+  } finally {
+    dock.unmount()
+  }
+})
+
 test('Agent title catch-up updates the sidebar and header when the Bot team revision stays unchanged', async t => {
   const fixture = await agentTitleFixture(t, [{ id: 'title-one', title: '', blank: true }])
   assert.equal(all(fixture.render(), node => node.props?.className === 'dsb-classic-title').some(node => textOf(node) === 'New session'), true)

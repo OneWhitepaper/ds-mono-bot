@@ -55,11 +55,10 @@ export function PluginUpdates({ bundles = [], refresh = 0, readOnly = false, dis
     setNotice('')
     try {
       const response = await call('engine-plugins-update', review.request)
-      if (!mounted.current) return
       const outcome = response?.result ?? response
       const pendingBuilds = outcome?.pendingBuilds ?? response?.pendingBuilds
       if (pendingBuilds?.length && response?.buildApproval) {
-        setReview({ ...review, packages: pendingBuilds, request: { ...review.request, buildApproval: response.buildApproval } })
+        if (mounted.current) setReview({ ...review, packages: pendingBuilds, request: { ...review.request, buildApproval: response.buildApproval } })
         return
       }
       if (outcome?.application === 'failed' || outcome?.application === 'overridden') {
@@ -67,12 +66,18 @@ export function PluginUpdates({ bundles = [], refresh = 0, readOnly = false, dis
         const restored = response?.restore ? (response.restore.application === 'failed' ? t('Restoring the previous version failed.') : t('The previous version was restored.')) : ''
         throw new Error([detail, restored].filter(Boolean).join(' '))
       }
-      if (outcome?.application === 'restart-required') setNotice(t('Restart required for this plugin change to take effect.'))
-      setReview(null)
-      setChecks(previous => previous.filter(item => item.name !== review.request.name))
+      if (mounted.current) {
+        if (outcome?.application === 'restart-required') setNotice(t('Restart required for this plugin change to take effect.'))
+        setReview(null)
+        setChecks(previous => previous.filter(item => item.name !== review.request.name))
+      }
       await onUpdated?.()
     } catch (failure) { if (mounted.current) setError(hostText(failure?.message ?? String(failure))) }
-    finally { busyRef.current = false; if (mounted.current) { setBusy(false); onBusyChange?.(false) } }
+    finally {
+      busyRef.current = false
+      if (mounted.current) setBusy(false)
+      onBusyChange?.(false)
+    }
   }
   const candidates = bundles.filter(bundle => bundle.installed && ['registry', 'git'].includes(bundle.update))
   if (candidates.length === 0) return null

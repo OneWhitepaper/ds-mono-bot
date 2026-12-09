@@ -629,6 +629,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   // Each explicit trip to a page counts, so going again to the part already routed (or to
   // the first part of the open domain) still scrolls to it.
   const [jump, setJump] = useState(0)
+  const [pluginHeaderActions, setPluginHeaderActions] = useState(null)
   const pluginsNavigation = useMemo(() => [navigationKey, jump], [navigationKey, jump])
   const go = useCallback((nextPage, nextId) => {
     setJump(count => count + 1)
@@ -1141,6 +1142,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           close, subTarget: pluginTarget, jump, navigationKey: pluginsNavigation,
           ...(sharedPlugins ? {
             shared: true,
+            headerActionsTarget: pluginHeaderActions,
             renderBotPlugins: ({ initialFilter } = {}) => h(PluginsPage, {
               key: initialFilter ?? 'all', roster, actions, Section: SetSection, Row: SetRow, initialFilter, ownWindow: dsh?.ownWindow,
               engineDiagnostics: hasEngineDiagnostics ? dsh.renderSlot('settings.section', { close, subTarget: diagSubTarget, openToken: diagOpenToken }, { only: 'engine-diagnostics' }) : null,
@@ -1181,7 +1183,9 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
           h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
-            dsh && shown !== 'momo-account' ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
+            sharedPlugins && enginePlugins ? h('div', { ref: setPluginHeaderActions, className: 'dsb-plugin-header-actions' }) : null,
+            dsh && shown !== 'momo-account' ? h('div', { className: 'bt-settings-actions' },
+              dsh.renderSlot('settings.action', {}, sharedPlugins && enginePlugins ? { exclude: 'open-document' } : undefined)) : null,
             showSectionGuide ? h('button', {
               type: 'button',
               className: 'bt-soft bt-soft-sm bt-with-icon bt-tour-trigger',

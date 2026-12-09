@@ -100,15 +100,15 @@ export function AgentWorkTurnTail({ sessionId, turn, useRoster, useWork, useTurn
     own.map(work => h(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions })))
 }
 
-export function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
+export function AgentWorkDock({ sessionId, useRoster, useWork, actions, showHistory = true }) {
   const roster = useRoster(value => value)
   const items = (useWork ?? useNothing)(value => value.agentDelegations ?? EMPTY) ?? EMPTY
   const [historySession, setHistorySession] = useState(null)
   useLayoutEffect(() => { setHistorySession(null) }, [sessionId])
   const own = agentWorkForSession(items, sessionId)
-  if (!own.length) return null
   const pending = own.filter(pendingAgentWork)
-  const history = own.filter(work => !pendingAgentWork(work))
+  const history = showHistory ? own.filter(work => !pendingAgentWork(work)) : EMPTY
+  if (!pending.length && !history.length) return null
   const open = historySession === sessionId
   const cards = values => values.map(work => h(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions }))
   return h('section', { className: 'bt-agent-work-dock', 'aria-label': t('Team work') },

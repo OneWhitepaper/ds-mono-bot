@@ -1,5 +1,7 @@
 import { createElement as h, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DiffIcon, DotsIcon, FileIcon, ImageIcon, PaperclipIcon, ReplyIcon } from '../../../ds-bot/src/client/icons.js'
+import { AgentWorkCard } from '../../../ds-bot/src/client/agent-work.js'
+import { agentWorkForSession } from '../../../ds-bot/src/client/agent-work-model.js'
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DiffIcon, DotsIcon, FileIcon, ImageIcon, PaperclipIcon, PeopleIcon, ReplyIcon } from '../../../ds-bot/src/client/icons.js'
 import { sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { SPRING_SLIDE } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -21,8 +23,8 @@ const notAvailable = () => null
 const noSubscription = () => notAvailable
 const EMPTY_ROWS = []
 
-function Row({ icon: Icon, leading, label, subtitle, meta, onClick, className = '' }) {
-  return h('button', { type: 'button', className: `dsb-summary-row ${className}`.trim(), onClick, title: label },
+function Row({ id, icon: Icon, leading, label, subtitle, meta, onClick, className = '' }) {
+  return h('button', { id, type: 'button', className: `dsb-summary-row ${className}`.trim(), onClick, title: label },
     leading ?? (Icon ? h('span', { className: 'dsb-summary-icon' }, h(Icon)) : null),
     h('span', { className: 'dsb-summary-row-copy' },
       h('span', { className: 'dsb-summary-row-label' }, label),
@@ -86,13 +88,16 @@ function SubagentsEntry({ catalog, onOpen }) {
     h(ChevronRightIcon)))
 }
 
-export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, actions, feed, readOnly, portalTarget, onClose }) {
+export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, actions, feed, readOnly, useWork = notAvailable, portalTarget, onClose }) {
   const [view, setView] = useState({ section: 'summary' })
   const paneRef = useRef(null)
   const closeRef = useRef(null)
   const backRef = useRef(null)
   const fromRowRef = useRef(null)
   const restoreRowRef = useRef(false)
+  const work = useWork(state => state.agentDelegations)
+  const delegations = useMemo(() => agentWorkForSession(work, sessionId), [work, sessionId])
+  const hasDelegations = delegations.length > 0
   useEscape(() => onClose(true), open, { priority: ESCAPE_PRIORITY.PANEL + 1 })
   useLayoutEffect(() => {
     if (open) {
@@ -105,13 +110,21 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
     if (view.section !== 'summary') backRef.current?.focus({ preventScroll: true })
     else if (restoreRowRef.current) {
       restoreRowRef.current = false
-      if (fromRowRef.current?.isConnected) fromRowRef.current.focus({ preventScroll: true })
-      else closeRef.current?.focus({ preventScroll: true })
+      const previous = fromRowRef.current
+      const trigger = previous?.isConnected ? previous : previous?.id && paneRef.current?.ownerDocument.getElementById(previous.id)
+      const target = trigger || closeRef.current
+      target?.focus({ preventScroll: true })
     }
   }, [view.section, open])
   useLayoutEffect(() => {
     if (paneRef.current) paneRef.current.inert = leaving
   }, [leaving])
+  useLayoutEffect(() => {
+    if (view.section === 'delegations' && !hasDelegations) {
+      restoreRowRef.current = true
+      setView({ section: 'summary' })
+    }
+  }, [view.section, hasDelegations])
   const source = data?.rootTrajectory
   const snapshot = useSyncExternalStore(source?.subscribe ?? noSubscription, source?.getSnapshot ?? notAvailable)
   const state = snapshot?.sessionId === sessionId ? snapshot : null
@@ -126,6 +139,7 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
   const sections = {
     summary: 'Session summary', sources: 'Sources and attachments',
     attachment: 'Sources and attachments', changes: 'Workspace changes', jobs: 'Background jobs',
+    delegations: 'Team delegations',
   }
   const setSection = section => {
     if (view.section === 'summary') fromRowRef.current = paneRef.current?.ownerDocument.activeElement
@@ -150,6 +164,8 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
   })
   const sectionBody = () => {
     if (view.section === 'jobs') return h(ClassicBackgroundJobs, { sessionId, feed, readOnly })
+    if (view.section === 'delegations') return h('div', { className: 'dsb-summary-section dsb-summary-delegations' },
+      delegations.map(work => h(AgentWorkCard, { key: work.id, work, sessionId, actions, readOnly })))
     if (view.section === 'sources') return h('div', { className: 'dsb-summary-section' },
       sources.slice(0, sourceLimit).map(entry => fileRow(entry, 'sources')),
       sources.length > sourceLimit ? h(Row, { label: t('Show {count} more', { count: Math.min(12, sources.length - sourceLimit) }), onClick: () => setSourceLimit(value => value + 12) }) : null)
@@ -175,13 +191,15 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
       catalog?.rows?.length || catalog?.error ? h('div', { className: 'dsb-summary-group' }, h(SubagentsEntry, { catalog, onOpen: () => {
         if (actions.openAgentSubagents(sessionId)) onClose(true)
       } })) : null,
+      hasDelegations ? h('div', { className: 'dsb-summary-group' },
+        h(Row, { id: `${id}-delegations`, label: t('Team delegations'), icon: PeopleIcon, meta: delegations.length, onClick: () => setSection('delegations') })) : null,
       sources.length ? h('div', { className: 'dsb-summary-group' },
         h(Row, { label: t('Sources and attachments'), icon: PaperclipIcon, meta: sources.length, onClick: () => setSection('sources') }),
         sources.slice(0, 2).map(entry => fileRow(entry, 'summary'))) : null,
       changes.length ? h('div', { className: 'dsb-summary-group' },
         h(Row, { label: t('Workspace changes'), icon: DiffIcon, meta: changes.length, onClick: () => setSection('changes') }),
         h(Row, { label: t('Change requests and worktrees'), onClick: () => handOff(() => actions.setRightPanelTab('forge')) })) : null,
-      !sources.length && !changes.length && !catalog?.rows?.length ? h('p', { className: 'dsb-summary-empty' }, t(!state || state.loading || catalog?.loading ? 'Loading…' : 'Sources, changes and subagents will appear here as you work.')) : null,
+      !sources.length && !changes.length && !hasDelegations && !catalog?.rows?.length ? h('p', { className: 'dsb-summary-empty' }, t(!state || state.loading || catalog?.loading ? 'Loading…' : 'Sources, changes and subagents will appear here as you work.')) : null,
       state?.hasMore && (sources.length || changes.length) ? h('p', { className: 'dsb-summary-note' }, t('Counts reflect loaded history')) : null)
   }
 

@@ -281,8 +281,9 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
           `${SETTINGS_SECTION_SLOT}:${id}`, entry.meta?.sync !== true)
       },
       renderSlot(name, props = {}, options = {}) {
-        const list = byName[name] ?? []
-        const { only, fallback = null } = options
+        const { only, exclude, fallback = null } = options
+        const entries = byName[name] ?? []
+        const list = exclude === undefined ? entries : entries.filter(entry => entry.id !== exclude)
         if (only !== undefined) {
           const match = list.find(entry => entry.id === only)
           if (!match) {

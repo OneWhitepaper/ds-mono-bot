@@ -90,6 +90,36 @@ async function delegatedFixture(t, name) {
   return { ...f, sent, service, api, save: () => api('save', { sessionId: 'source', draftId: draft.draftId, workflow: definition }) }
 }
 
+test('local capture preview derives a draft without calling the model', async t => {
+  const f = await fixture(t)
+  let modelCalls = 0
+  f.rt.assembleLlm = async () => {
+    modelCalls++
+    return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: '{"conditions":[]}' }] }
+  }
+  f.contexts.get('source').agent.model = { current: () => ({ provider: 'fixture', model: 'fixture' }) }
+  const service = createWorkflowService(f.rt, { ...f.options, capture: async (context, { turn }) => ({
+    sessionId: context.sessionId, turn, messages: [
+      { id: 'prompt', role: 'user', kind: 'text', text: 'Write two notes' },
+      ...['first.txt', 'second.txt'].map((path, index) => ({
+        id: `write-${index}`, role: 'bot', kind: 'activity',
+        tool: { name: 'Write', nativeName: 'write', input: JSON.stringify({ file_path: path, content: 'example' }), ok: true, output: 'Done' },
+      })),
+      { id: 'reply', role: 'bot', kind: 'text', text: 'Both notes are ready.' },
+    ],
+  }) })
+  t.after(() => service.dispose())
+  const preview = body => service.endpoint('preview', { sessionId: 'source', turn: 12, ...body }, undefined, allowed)
+  const local = await preview({ localOnly: true })
+  assert.equal(local.decisionStatus, 'pending')
+  assert.equal(local.workflow.steps.length, 2)
+  assert.equal(modelCalls, 0)
+  const full = await preview({})
+  assert.equal(modelCalls, 1)
+  assert.equal(full.workflow.steps.length, 2)
+  assert.notEqual(full.decisionStatus, 'pending')
+})
+
 test('a queued workflow anchors to its first actual execution rather than the previous chat turn', async t => {
   const f = await fixture(t)
   f.rt.live = new Map([['target', { turn: 3 }]])

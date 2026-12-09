@@ -3,7 +3,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { applyChoices } from '../../shared/workflows/draft-view.js'
 import { runRows } from '../../shared/workflows/run-view.js'
 import { workflowsEnabled } from '../../shared/workflows/feature.js'
-import { previewCapturedWorkflow } from './capture.js'
+import { draftCapturedWorkflow, previewCapturedWorkflow } from './capture.js'
 import { resolveWorkflowContext } from './context.js'
 import { applyEdit, editSchema } from './core/edit.js'
 import { resumeRun, runArgs, runFrom } from './core/runner.js'
@@ -782,7 +782,9 @@ export function createWorkflowService(rt, options = {}) {
       }
       assertWrite()
       assertEnabled()
-      const view = await previewCapturedWorkflow(rt, context, captured, { signal })
+      const view = body.localOnly === true
+        ? { ...draftCapturedWorkflow(rt, context, captured), decisionStatus: 'pending' }
+        : await previewCapturedWorkflow(rt, context, captured, { signal })
       if ((await getContext(body.sessionId, signal)).scopeKey !== context.scopeKey) throw workflowError('refused', 'The source session changed. Preview the turn again.')
       assertWrite()
       assertEnabled()

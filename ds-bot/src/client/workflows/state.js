@@ -4,7 +4,8 @@ const CHANGED = 'momo:workflows-changed'
 const CLOSE_KEY = 'momo-workflow-closes'
 const CLOSE_LIMIT = 3
 const CLOSE_COOLDOWN = 7 * 24 * 60 * 60_000
-const saved = new Set()
+const saved = new Map()
+const saving = new Set()
 const dismissed = new Set()
 const listeners = new Set()
 let closes = { count: 0, lastClose: 0 }
@@ -46,14 +47,36 @@ function saveCloseState(value) {
   } catch {}
 }
 
-export function markSaved(scope) {
+export function markSaved(scope, details = null) {
   if (!scope) return
-  saved.add(scope)
+  saved.set(scope, details)
   dismissed.delete(scope)
   saveCloseState({ count: 0, lastClose: 0 })
 }
 
-export const isSaved = scope => saved.has(scope)
+export const isSaved = scope => saved.has(scope) && !saved.get(scope)?.restored
+export const savedDetails = scope => isSaved(scope) ? saved.get(scope) : undefined
+export const restoredCapture = scope => saved.get(scope)?.restored
+export const isCaptureSaving = scope => saving.has(scope)
+
+export function restoreCapture(scope) {
+  const details = savedDetails(scope)
+  if (!details?.preview) { clear(scope); return }
+  const { preview, skipped, selected } = details
+  // The save consumes the draft ID. Keep the reviewed steps while a new lease is fetched.
+  saved.set(scope, { restored: { preview: { ...preview, editorKey: preview.editorKey ?? preview.draftId, draftId: null }, skipped, selected } })
+}
+
+export function beginCaptureSave(scope, sessionId) {
+  if (!scope || saving.has(scope) || isSaved(scope)) return false
+  saving.add(scope)
+  onChanged(sessionId)
+  return true
+}
+
+export function endCaptureSave(scope, sessionId) {
+  if (saving.delete(scope)) onChanged(sessionId)
+}
 
 export function dismiss(scope) {
   if (!scope || dismissed.has(scope)) return

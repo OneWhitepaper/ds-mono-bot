@@ -62,10 +62,15 @@ test('three dismissed offers pause fresh suggestions for seven days and saving r
 test('only the offer cooldown persists across client reloads', async () => {
   const saved = storage()
   const before = await state({ storage: saved })
-  before.markSaved('saved:1')
+  const details = { undo: { token: 'mock-undo-token' }, selected: 3 }
+  before.markSaved('saved:1', details)
+  assert.deepEqual(before.savedDetails('saved:1'), details)
+  assert.equal(before.savedDetails('other:1'), undefined)
   for (const scope of ['a:1', 'b:2', 'c:3']) before.dismiss(scope)
   const after = await state({ storage: saved })
   assert.equal(after.isSaved('saved:1'), false)
+  assert.equal(after.savedDetails('saved:1'), undefined)
+  assert.doesNotMatch(JSON.stringify([...saved.values]), /mock-undo-token|saved:1/)
   assert.equal(after.isDismissed('new:1'), true)
   assert.deepEqual(Object.keys(JSON.parse(saved.values.get('momo-workflow-closes'))).sort(), ['count', 'lastClose'])
 })
@@ -82,4 +87,25 @@ test('malformed and unavailable browser storage do not break offers or their coo
   assert.equal(flow.isDismissed('d:1'), true)
   flow.markSaved('d:1')
   assert.equal(flow.isDismissed('e:1'), false)
+})
+
+test('only one capture save may be pending for a source and settlement releases it', async () => {
+  const flow = await state()
+  const sessions = []
+  const unsubscribe = flow.subscribe(event => sessions.push(event.sessionId))
+  try {
+    assert.equal(flow.beginCaptureSave('source-a', 'session-a'), true)
+    assert.equal(flow.isCaptureSaving('source-a'), true)
+    assert.equal(flow.isCaptureSaving('source-b'), false)
+    assert.equal(flow.beginCaptureSave('source-a', 'session-a'), false)
+    flow.endCaptureSave('source-a', 'session-a')
+    flow.endCaptureSave('source-a', 'session-a')
+    assert.equal(flow.isCaptureSaving('source-a'), false)
+    assert.equal(flow.beginCaptureSave('source-a', 'session-a'), true)
+    flow.markSaved('source-a')
+    flow.endCaptureSave('source-a', 'session-a')
+    assert.equal(flow.isCaptureSaving('source-a'), false)
+    assert.equal(flow.beginCaptureSave('source-a', 'session-a'), false)
+    assert.deepEqual(sessions, Array(4).fill('session-a'))
+  } finally { unsubscribe() }
 })

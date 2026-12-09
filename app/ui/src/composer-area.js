@@ -2562,7 +2562,6 @@ export const ComposerArea = memo(function ComposerArea({
   return h('div', { ref: composerRootRef, className: 'dsb-composer-root' },
     !isRoom && !viewingSubagent ? h(CapabilitySessionInstallDock, { sessionId: activeSessionId, useRoster: hooks.useRoster }) : null,
     isClassic && !isRoom && !viewingSubagent ? h(AgentWorkDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, actions }) : null,
-    !isRoom && !viewingSubagent ? h(MemoWorkflowActivityDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
     !viewingSubagent ? h(CardDock, null,
       dock('member', h(MemoMemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions })),
       dock('model-choice', h(MemoModelChoiceDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions })),
@@ -2602,6 +2601,7 @@ export const ComposerArea = memo(function ComposerArea({
       classic: isClassic,
       onWithdraw,
     })) : null,
+    !isRoom && !viewingSubagent ? h(MemoWorkflowActivityDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
     subagentReadOnly
       ? h(MemoSubagentReadOnlyBar, { onBack: popSubagent })
       : subagentContinuable && isClassic && typeof actions.subagentControls === 'function'

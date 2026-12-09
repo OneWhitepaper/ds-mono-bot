@@ -218,6 +218,45 @@ export function themeVars(mode, dark, accent = mode.accent) {
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
+export const WORKFLOW_CAPTURE_THEME_CSS = `body{
+  --bt-capture-card:#fff;
+  --bt-capture-panel:#f0eff2;
+  --bt-capture-step:#e8e7eb;
+  --bt-capture-number:#dedce2;
+  --bt-capture-ink:#26212b;
+  --bt-capture-muted:#77717e;
+  --bt-capture-faint:#9a949f;
+  --bt-capture-line:#e9e6ec;
+  --bt-capture-hover:#f5f2f7;
+  --bt-capture-detail-hover:#eeeaf1;
+  --bt-capture-accent:#7650bd;
+  --bt-capture-accent-hover:#6841af;
+  --bt-capture-accent-ink:#fff;
+  --bt-capture-green:#168452;
+  --bt-capture-handle:#bbb7c0;
+  --bt-capture-scrollbar:#c9c5cf;
+  --bt-capture-footer:rgba(255,255,255,.34);
+  --bt-capture-shadow:0 12px 34px rgba(37,28,48,.13);
+  --bt-capture-button-shadow:0 4px 15px rgba(37,28,48,.09);
+  --bt-capture-button-hover-shadow:0 6px 18px rgba(37,28,48,.13);
+}
+body[data-ds-dark-theme]{
+  --bt-capture-card:#25202c;
+  --bt-capture-panel:#302a36;
+  --bt-capture-step:#3a3441;
+  --bt-capture-number:#48414f;
+  --bt-capture-ink:#f4eef8;
+  --bt-capture-muted:#c2bacb;
+  --bt-capture-faint:#92899c;
+  --bt-capture-line:#3c3445;
+  --bt-capture-hover:#322b3a;
+  --bt-capture-detail-hover:#322b3a;
+  --bt-capture-accent:#bd9aef;
+  --bt-capture-accent-hover:#ab80e9;
+  --bt-capture-green:#5bd092;
+  --bt-capture-footer:rgba(0,0,0,.08);
+  --bt-capture-shadow:0 12px 34px rgba(0,0,0,.3);
+}`
 // A preset accent is saved as its light value; in dark mode it takes the preset's dark
 // value, as Bot names do, so Charcoal does not vanish on a dark background. A custom
 // accent is the same in both modes. A preset is matched the way Settings marks it.

@@ -13,7 +13,7 @@ export function useTurnFacts(sessionId, actions, active = true) {
     const read = () => {
       if (!live) return
       const next = actions.turnFacts(sessionId)
-      setState(current => (current.sessionId === sessionId && current.actions === actions && current.facts.turns === next.turns && current.facts.openTurn === next.openTurn && current.facts.workflowActivity?.turn === next.workflowActivity?.turn && current.facts.workflowActivity?.key === next.workflowActivity?.key ? current : { sessionId, actions, facts: next }))
+      setState(current => (current.sessionId === sessionId && current.actions === actions && current.facts.turns === next.turns && current.facts.openTurn === next.openTurn && current.facts.workflowActivity?.turn === next.workflowActivity?.turn && current.facts.workflowActivity?.key === next.workflowActivity?.key && current.facts.workflowCaptureTurn === next.workflowCaptureTurn ? current : { sessionId, actions, facts: next }))
     }
     read()
     const off = actions.watchTurns(sessionId, read)

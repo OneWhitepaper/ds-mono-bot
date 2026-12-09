@@ -15,32 +15,42 @@ export function useWorkflowRequest(scope, readOnly) {
     current.current.mounted = true
     return () => {
       current.current.mounted = false
-      pending.current?.abort()
+      if (!pending.current?.onCommitted) pending.current?.controller.abort()
       pending.current = null
     }
   }, [scope])
   const cancel = () => {
-    pending.current?.abort()
+    pending.current?.controller.abort()
     pending.current = null
     setState({ scope, busy: false, error: '' })
   }
-  const run = async (action, payload, accept, { write = true } = {}) => {
-    if (!current.current.mounted || current.current.scope !== scope || (write && current.current.readOnly) || pending.current) return
+  const isCurrent = operation => pending.current === operation && current.current.mounted && current.current.scope === scope
+  const run = async (action, payload, accept, { write = true, onCommitted, onSettled } = {}) => {
+    if (!current.current.mounted || current.current.scope !== scope || (write && current.current.readOnly) || pending.current) { onSettled?.(); return }
     const controller = new AbortController()
-    pending.current = controller
+    const operation = { controller, onCommitted }
+    pending.current = operation
     setState({ scope, busy: true, error: '' })
     try {
       const value = await call(`workflow-${action}`, payload, controller.signal)
-      if (pending.current !== controller || !current.current.mounted || current.current.scope !== scope) return
-      accept?.(value)
-      if (MUTATIONS.has(action) || ACTIVITY.has(action)) onChanged(payload.sessionId)
-    } catch (error) {
-      if (pending.current === controller && current.current.mounted && current.current.scope === scope && error?.name !== 'AbortError') setState({ scope, busy: false, error: hostText(error?.message ?? 'Request failed') })
-    } finally {
-      if (pending.current === controller) {
-        pending.current = null
-        if (current.current.mounted && current.current.scope === scope) setState(previous => ({ ...previous, busy: false }))
+      const notify = () => {
+        if (MUTATIONS.has(action) || ACTIVITY.has(action)) onChanged(payload.sessionId)
       }
+      if (onCommitted) {
+        try {
+          onCommitted(value)
+          if (isCurrent(operation)) accept?.(value)
+        } finally { notify() }
+      } else if (isCurrent(operation)) {
+        accept?.(value)
+        notify()
+      }
+    } catch (error) {
+      if (isCurrent(operation) && error?.name !== 'AbortError') setState({ scope, busy: false, error: hostText(error?.message ?? 'Request failed') })
+    } finally {
+      if (isCurrent(operation)) setState(previous => ({ ...previous, busy: false }))
+      if (pending.current === operation) pending.current = null
+      onSettled?.()
     }
   }
   return { busy: state.scope === scope && state.busy, error: state.scope === scope ? state.error : '', run, cancel }

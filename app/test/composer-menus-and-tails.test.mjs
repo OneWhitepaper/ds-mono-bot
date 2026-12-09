@@ -112,6 +112,7 @@ const field = {
   setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
   closest: () => null, contains: () => false,
   addEventListener() {}, removeEventListener() {}, abort() {},
+  get controller() { return this },
 }
 class TestComponent {
   constructor(props) { this.props = props; this.state = {} }
@@ -1739,6 +1740,83 @@ test('production desktop Bot and Agent composers expose idle paused workflow tas
       } finally { chat.unmount() }
     }
   } finally { sandbox.__testCall = savedCall }
+})
+
+test('desktop Agent composer offers capture only for the active conversation’s latest replayable reply', () => {
+  const sessionId = 'workflow-capture-origin'
+  const otherId = 'workflow-capture-other'
+  const roster = {
+    ready: true, prefs: {}, bots: [], byId: {}, rooms: [], roomsById: {},
+    agents: [{ id: 'owner', name: 'MoMo Agent', sessions: [sessionId, otherId] }],
+    agentOf: { [sessionId]: 'owner', [otherId]: 'owner' },
+    agentsById: { owner: { name: 'MoMo Agent' } },
+  }
+  const { actions } = createTeam()
+  const useRoster = select => select(roster)
+  const team = {
+    actions: { ...actions, speech: () => undefined },
+    hooks: {
+      useRoster, useUi: select => select({}),
+      useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()),
+    },
+    chat: { on: () => () => {} },
+  }
+  const event = (seq, type, data) => ({ seq, type, data, time: 1000 + seq })
+  const message = (seq, turn, text) => event(seq, 'assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text }] } })
+  const complete = (seq, turn) => event(seq, 'turn/end', { turn, reason: { kind: 'completed' } })
+  const task = [event(1, 'turn/start', { turn: 1 })]
+  for (const [name, args] of [
+    ['read', { file_path: 'project.json' }],
+    ['write', { file_path: 'report.md', content: 'Report' }],
+    ['write', { file_path: 'notes.md', content: 'Notes' }],
+  ]) {
+    const seq = task.length + 1
+    const callId = 'task-' + seq
+    task.push(
+      event(seq, 'tool/call', { turn: 1, step: 1, callId, name, arguments: args }),
+      event(seq + 1, 'tool/result', { turn: 1, step: 1, message: { toolCallId: callId, content: [{ type: 'text', text: 'Done' }] } }),
+    )
+  }
+  task.push(message(8, 1, 'I wrote the report and notes.'))
+  const completed = [...task, complete(9, 1)]
+  const greeting = [event(10, 'turn/start', { turn: 2 }), message(11, 2, 'Hello!'), complete(12, 2)]
+  const logOf = (id, events) => applyFrame(emptyLog(), {
+    type: 'snapshot', header: { id, cwd: '/isolated/project' }, cursor: events.at(-1).seq,
+    hasMore: false, records: events.map(value => ({ type: 'event', event: value })),
+  }).log
+  const transcriptProps = { sessionId, log: logOf(sessionId, task), classic: true, roster, useRoster, actions }
+  const transcript = mount(SessionTranscript, transcriptProps)
+  const otherTranscript = mount(SessionTranscript, { ...transcriptProps, sessionId: otherId, log: logOf(otherId, greeting) })
+  const chat = mount(Chat, { sessionId, team })
+  const review = tree => all(tree, node => node.type === 'button' && node.props?.className?.includes('bt-workflow-capture-pill'))
+  const originalCall = sandbox.__testCall
+  const calls = []
+  sandbox.__testCall = async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    return endpoint === 'workflow-runs' ? { runs: [], changes: [] } : {}
+  }
+  try {
+    transcript.render()
+    assert.equal(actions.turnFacts(sessionId).openTurn, 1)
+    assert.equal(review(chat.render()).length, 0)
+    transcript.render({ ...transcriptProps, log: logOf(sessionId, completed) })
+    assert.equal(actions.turnFacts(sessionId).workflowCaptureTurn, 1)
+    assert.deepEqual(review(chat.render()).map(pill => textOf(pill).trim()), ['Review steps'])
+
+    otherTranscript.render()
+    assert.equal(actions.turnFacts(otherId).workflowCaptureTurn, undefined)
+    assert.equal(review(chat.render({ sessionId: otherId, team })).length, 0)
+    chat.render({ sessionId, team })
+    transcript.render({ ...transcriptProps, log: logOf(sessionId, [...completed, ...greeting]) })
+    assert.equal(actions.turnFacts(sessionId).turns.get(2).status, 'closed')
+    assert.equal(actions.turnFacts(sessionId).workflowCaptureTurn, undefined)
+    assert.equal(review(chat.render()).length, 0)
+  } finally {
+    chat.unmount()
+    otherTranscript.unmount()
+    transcript.unmount()
+    sandbox.__testCall = originalCall
+  }
 })
 
 test('desktop workflow evidence tracks native and PTC writes without refreshing on discovery or greetings', () => {

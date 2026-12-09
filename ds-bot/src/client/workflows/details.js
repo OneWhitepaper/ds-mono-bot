@@ -4,7 +4,7 @@ import { actionLine } from '../../shared/workflows/computer.js'
 
 const valueText = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2)
 
-export function WorkflowDraftDetails({ step, view, composed = [] }) {
+export function WorkflowDraftDetails({ step, view, composed = [], embedded = false }) {
   const text = useLocalText()
   const asked = view?.asked ?? (step.tasks ?? []).map(task => ({ who: task.bot.name, text: valueText(task.message) }))
   const back = view?.back ?? []
@@ -12,8 +12,8 @@ export function WorkflowDraftDetails({ step, view, composed = [] }) {
   const detail = view?.detail || step.prompt || step.run || step.path
   const hasContent = detail || asked.length || back.length || computerActions?.length || composed.length || view?.tries || view?.rounds || view?.reviewRounds || view?.doneWhen || view?.manualReason
   if (!hasContent) return null
-  return h('details', { className: 'bt-workflow-draft-detail', 'data-workflow-step-details': step.id },
-    h('summary', null, text('Step details')),
+  return h(embedded ? 'div' : 'details', { className: 'bt-workflow-draft-detail', 'data-workflow-step-details': step.id },
+    embedded ? null : h('summary', null, text('Step details')),
     detail ? h('pre', { className: 'bt-workflow-output', tabIndex: 0 }, detail) : null,
     view?.who?.length ? h('p', { className: 'bt-set-hint' }, view.who.map(who => [who.name, who.role].filter(Boolean).join(' · ')).join(', ')) : null,
     asked.length ? h('div', null, h('strong', null, text('Asked')), asked.map((one, index) => h('p', { key: index }, h('b', null, one.who), ' · ', one.text))) : null,

@@ -34,3 +34,8 @@ export function workflowActions(roots) {
   // a draft from missing history or an unfinished PTC child.
   return roots.every(visit) && burgerWorthy(burgerLayers(messages))
 }
+
+export function isWorkflowCaptureTurn(turn, roots = turn?.workflowTools) {
+  return turn?.status === 'closed' && turn.start && turn.end?.data?.reason?.kind === 'completed'
+    && Number.isSafeInteger(turn.turn) && turn.turn > 0 && workflowActions(roots)
+}

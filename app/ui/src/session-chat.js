@@ -16,6 +16,7 @@ import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
+import { isWorkflowCaptureTurn } from '../../../ds-bot/src/client/workflows/turn-actions.js'
 import { WorkflowTurnTail } from '../../../ds-bot/src/client/workflows/index.js'
 import { AgentWorkCard, AgentWorkTurnTail } from '../../../ds-bot/src/client/agent-work.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
@@ -1644,6 +1645,7 @@ const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, cwd, onO
 function turnFactsSignature(facts) {
   if (!facts?.turns && !Array.isArray(facts?.userMessages)) return ''
   const parts = [`open:${facts.openTurn ?? ''}`]
+  if (facts.workflowCaptureTurn !== undefined) parts.push('capture:' + facts.workflowCaptureTurn)
   if (facts.workflowActivity) parts.push(`workflow:${facts.workflowActivity.turn}:${facts.workflowActivity.key}`)
   for (const entry of facts.turns?.values() ?? []) {
     const replyLen = facts.closingReplies?.get(entry.turn)?.length ?? 0
@@ -2077,7 +2079,12 @@ export function SessionTranscript({
     (attachmentId, options) => loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: options?.preview ?? true }),
     [sessionId, parent, mode, ancestors],
   )
-  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId }), [log?.events, roster, sessionId])
+  const turnFacts = useMemo(() => {
+    const facts = extractTurnFacts(log?.events, { roster, sessionId })
+    const lastTail = rowParts.live.findLast(row => row.kind === 'turn-tail')
+      ?? rowParts.committed.findLast(row => row.kind === 'turn-tail')
+    return isWorkflowCaptureTurn(lastTail?.turnInfo) ? { ...facts, workflowCaptureTurn: lastTail.turn } : facts
+  }, [log?.events, roster, sessionId, rowParts.live, rowParts.committed])
   const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
   const turnFactsRef = useRef(turnFacts)
   turnFactsRef.current = turnFacts

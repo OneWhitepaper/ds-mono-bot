@@ -1,6 +1,9 @@
-import { createElement as h, useState } from 'react'
+import { createElement as h, Fragment, useState } from 'react'
 import { ActionCard, CardDock, SettledCard } from '../ui/card.js'
 import { ScriptConfirmation } from './script-editor.js'
+import { OverlayBoundary } from '../overlay-boundary.js'
+import { WorkflowCaptureDock } from './capture-dock.js'
+import { isWorkflowCaptureTurn } from './turn-actions.js'
 import { WorkflowRun } from './run.js'
 import { WorkflowUndo } from './undo.js'
 import { workflowTarget, RUN_STATUS } from './model.js'
@@ -16,11 +19,29 @@ export function WorkflowActivityDock({ sessionId, useRoster, actions, useTurnToo
   const roster = useRoster(value => value)
   const active = workflowsEnabled(roster.prefs) && typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   const facts = useTurnFacts(sessionId, actions, active)
-  const turn = facts.openTurn ?? (facts.turns?.values ? Math.max(-1, ...[...facts.turns.values()].map(row => row.turn)) : -1)
+  const latest = latestTurn(facts.turns)
+  const turn = facts.openTurn ?? latest?.turn
   const tools = useTurnTools(String(turn))
-  const evidence = workflowToolEvidence(tools?.map(value => value.root), turn) ?? facts.workflowActivity
+  const roots = tools?.map(value => value.root)
+  const evidence = workflowToolEvidence(roots, turn) ?? facts.workflowActivity
+  const eligible = active && workflowTarget({ ...roster, readOnly: false }, sessionId).allowed
+  const scope = useWorkflowActivityScope(roster, sessionId, actions, eligible)
   if (!active) return null
-  return h(WorkflowActivity, { sessionId, roster, actions, dock: true, openTurn: facts.openTurn, evidence })
+  const capture = eligible && latest && facts.openTurn === undefined
+    && (isWorkflowCaptureTurn(latest, roots) || facts.workflowCaptureTurn === latest.turn)
+  const captureKey = JSON.stringify([scope, turn])
+  return h(Fragment, null,
+    h(WorkflowActivity, { sessionId, roster, actions, dock: true, openTurn: facts.openTurn, evidence }),
+    capture ? h(OverlayBoundary, { name: 'workflow-preview', reset: captureKey, actions },
+      h(WorkflowCaptureDock, { key: captureKey, sessionId, turn, roster, scope })) : null)
+}
+
+function latestTurn(turns) {
+  let latest
+  for (const row of turns?.values() ?? []) {
+    if (!latest || row.turn > latest.turn) latest = row
+  }
+  return latest
 }
 
 export function WorkflowActivity({ sessionId, turn, roster, actions, dock = false, openTurn, evidence }) {

@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>插件 · MoMo 交互原型</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #161616; --muted: #626262; --line: #e9e9e9; --edge: #d9d9d9;
+    --panel: #fff; --rail: #f7f7f7; --hover: #f3f3f3; --active: #e8e8e8;
+    font: 14px/1.5 "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); background: #fdfdfd; }
+  button, input, select { font: inherit; }
+  button { border: 0; color: inherit; background: none; cursor: pointer; }
+  button:disabled { opacity: .48; cursor: default; }
+  :focus-visible { outline: 2px solid #515151; outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  h1, h2, h3, p { margin: 0; }
+  .ico { width: 18px; height: 18px; flex: 0 0 auto; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+  .system { position: fixed; inset: 0; display: grid; grid-template-columns: 242px 1fr; }
+  .system-rail { position: relative; padding: 19px 14px; border-right: 1px solid var(--line); background: #f2f2f2; }
+  .lights { display: flex; gap: 7px; margin: 0 0 29px 4px; }
+  .lights i { display: block; width: 12px; height: 12px; border-radius: 50%; background: #ff6058; }
+  .lights i:nth-child(2) { background: #ffbd2e; } .lights i:nth-child(3) { background: #28c840; }
+  .brand { display: flex; align-items: center; gap: 9px; margin: 0 0 21px 5px; font-size: 16px; font-weight: 670; }
+  .brand img { width: 35px; height: 35px; object-fit: contain; }
+  .system-row { display: flex; align-items: center; gap: 10px; padding: 9px 9px; min-height: 37px; }
+  .system-group { margin-top: 18px; color: var(--muted); font-size: 13px; }
+  .system-bottom { position: absolute; bottom: 18px; left: 18px; display: flex; gap: 10px; align-items: center; }
+  .system-main { position: relative; display: grid; grid-template-rows: 50px 1fr; }
+  .system-header { border-bottom: 1px solid var(--line); padding: 13px 20px; font-weight: 620; }
+  .system-compose { position: absolute; left: 18%; right: 18%; bottom: 28px; border: 1px solid var(--edge); border-radius: 15px; padding: 14px; min-height: 74px; color: var(--muted); }
+  .backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 28px; background: #16161652; }
+  .settings { position: relative; display: grid; grid-template-columns: 206px minmax(0, 1fr); width: min(1120px, 100%); height: min(816px, 100%); min-height: 0; background: var(--panel); border: 1px solid #00000015; border-radius: 20px; overflow: hidden; box-shadow: 0 22px 70px #00000024; }
+  .settings-rail { min-height: 0; padding: 21px 12px 14px; display: flex; flex-direction: column; background: var(--rail); border-right: 1px solid var(--line); }
+  .rail-title { padding: 0 10px 14px; font-size: 15px; font-weight: 680; }
+  .rail-nav { display: grid; gap: 3px; overflow: auto; }
+  .rail-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; min-height: 35px; border-radius: 8px; color: var(--muted); font-size: 13px; }
+  .rail-row .ico { width: 16px; height: 16px; }
+  .rail-row[aria-current] { background: var(--active); color: var(--ink); font-weight: 640; }
+  .rail-group { margin: 14px 10px 4px; font-size: 11px; color: var(--muted); }
+  .rail-footer { margin-top: auto; padding: 12px 10px 0; color: var(--muted); font-size: 11px; }
+  .main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .header { flex: none; padding: 27px 34px 0; }
+  .headrow, .tabrow, .group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .headrow { align-items: flex-start; }
+  h1 { font-size: 28px; line-height: 1.25; font-weight: 690; letter-spacing: -.03em; }
+  .intro { margin-top: 7px; color: var(--muted); font-size: 13px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex: none; }
+  .btn { display: inline-flex; justify-content: center; align-items: center; gap: 6px; padding: 0 13px; min-height: 34px; border: 1px solid transparent; border-radius: 9px; white-space: nowrap; font-size: 13px; font-weight: 540; }
+  .btn .ico { width: 15px; height: 15px; }
+  .btn:not(:disabled):hover, .icon-btn:hover { background: var(--hover); }
+  .btn.outline { border-color: var(--edge); background: var(--panel); }
+  .btn.positive, .split { border-color: #191919; color: #fff; background: #191919; }
+  .btn.positive:not(:disabled):hover, .split > button:hover { background: #363636; }
+  .split { display: flex; align-items: stretch; border-radius: 9px; position: relative; }
+  .split .btn { border-radius: 9px 0 0 9px; }
+  .split .split-trigger { border-left: 1px solid #ffffff30; border-radius: 0 9px 9px 0; width: 32px; padding: 0; }
+  .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: var(--muted); }
+  .menu { position: absolute; z-index: 4; top: calc(100% + 7px); right: 0; width: 204px; padding: 5px; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); box-shadow: 0 8px 28px #0002; }
+  .menu button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; color: var(--ink); padding: 0 9px; border-radius: 6px; text-align: start; font-size: 13px; }
+  .menu button:hover { background: var(--hover); }
+  .menu .ico { width: 15px; height: 15px; color: var(--muted); }
+  .tabrow { margin-top: 19px; border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; align-items: center; gap: 20px; }
+  .tab { position: relative; min-height: 40px; padding: 0 2px; color: var(--muted); white-space: nowrap; font-size: 13px; }
+  .tab[aria-selected=true] { color: var(--ink); font-weight: 650; }
+  .tab[aria-selected=true]::after { content: ""; position: absolute; bottom: -1px; left: 0; right: 0; height: 2px; border-radius: 2px; background: var(--ink); }
+  .config-file, .subtle { display: inline-flex; align-items: center; gap: 4px; border-radius: 7px; color: var(--muted); font-size: 12px; padding: 5px 7px; white-space: nowrap; }
+  .config-file:hover, .subtle:hover { color: var(--ink); background: var(--hover); }
+  .config-file .ico, .subtle .ico { width: 14px; height: 14px; }
+  .body { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 17px 34px 28px; scrollbar-color: #d8d8d8 transparent; }
+  .filter { display: flex; align-items: center; gap: 7px; width: min(232px, 100%); padding: 0 10px; min-height: 34px; margin: 0 0 15px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
+  .filter:focus-within { border-color: #919191; }
+  .filter .ico { width: 15px; height: 15px; }
+  .filter input { width: 100%; outline: none; border: 0; color: var(--ink); font-size: 13px; background: none; }
+  .group + .group { margin-top: 19px; padding-top: 17px; border-top: 1px solid var(--line); }
+  .group-head { min-height: 25px; margin: 0 0 5px; }
+  h2 { font-size: 16px; line-height: 1.35; font-weight: 675; }
+  .list { display: grid; }
+  .list-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 57px; padding: 3px 8px 3px 0; border-radius: 9px; }
+  .list-row:hover, .list-row:focus-within { background: var(--hover); }
+  .row-main { display: flex; min-width: 0; align-items: center; gap: 11px; padding: 4px 0; text-align: left; width: 100%; border-radius: 8px; }
+  .row-main:focus-visible { outline-offset: 0; }
+  .tile { width: 37px; height: 37px; display: grid; place-items: center; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: #464646; }
+  .tile .ico { width: 19px; height: 19px; }
+  .row-copy { min-width: 0; flex: 1; display: grid; gap: 2px; overflow-wrap: anywhere; }
+  .row-title { font-size: 13.5px; font-weight: 640; }
+  .desc { color: var(--muted); font-size: 12px; }
+  .chev { color: #777; }
+  .chev .ico { width: 15px; height: 15px; }
+  .toggle { position: relative; width: 35px; height: 20px; padding: 0; border-radius: 20px; background: #d7d7d7; flex: none; }
+  .toggle::after { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0002; transition: transform .15s ease; }
+  .toggle[aria-checked=true] { background: #171717; }
+  .toggle[aria-checked=true]::after { transform: translateX(15px); }
+  .empty { display: grid; justify-items: start; gap: 10px; padding: 22px; border: 1px solid var(--line); border-radius: 11px; }
+  .empty h2 { font-size: 15px; }
+  .empty .tile { margin-bottom: 2px; background: var(--rail); }
+  .sticky-status { flex: none; min-height: 26px; margin: 0; padding: 4px 34px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
+  .sticky-status:empty { min-height: 0; padding-block: 0; border: 0; }
+  .detail { max-width: 690px; display: grid; gap: 17px; }
+  .back { width: fit-content; margin-left: -6px; }
+  .detail-head { display: flex; align-items: center; gap: 11px; }
+  .detail-head .tile { width: 45px; height: 45px; }
+  .detail-head h2 { font-size: 20px; margin-bottom: 2px; }
+  .scopes { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-block: 3px; }
+  .scope-label { color: var(--muted); font-size: 12px; }
+  .segments { display: inline-flex; padding: 3px; gap: 3px; border-radius: 9px; background: var(--hover); }
+  .segments button { min-height: 29px; min-width: 66px; padding: 0 10px; border-radius: 7px; color: var(--muted); }
+  .segments button[aria-pressed=true] { background: var(--panel); box-shadow: 0 0 0 1px var(--line), 0 1px 2px #0001; color: var(--ink); font-weight: 620; }
+  .settings-form { border: 1px solid var(--line); border-radius: 11px; overflow: hidden; }
+  .form-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 13px 15px; }
+  .form-row h3 { font-size: 13px; margin: 0 0 3px; }
+  .form-row + .form-row, .form-actions { border-top: 1px solid var(--line); }
+  .fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding: 2px 15px 14px; }
+  .field { display: grid; gap: 6px; font-size: 12px; min-width: 0; }
+  .field input, .field select { width: 100%; padding: 7px 9px; min-height: 35px; border: 1px solid var(--edge); border-radius: 7px; background: var(--panel); color: var(--ink); }
+  .field input:disabled { background: var(--rail); color: var(--muted); }
+  .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 11px 15px; }
+  dialog { width: min(440px, calc(100% - 28px)); border: 1px solid var(--edge); border-radius: 15px; padding: 19px; color: var(--ink); box-shadow: 0 16px 60px #0003; }
+  dialog::backdrop { background: #0004; }
+  .dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .dialog-body { display: grid; gap: 11px; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  input[type=checkbox] { accent-color: var(--ink); }
+  code { font: 12px/1.6 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; }
+  .config-sample { padding: 12px; border-radius: 8px; background: var(--hover); white-space: pre-wrap; }
+  @media (max-width: 850px) {
+    .backdrop { padding: 14px; }
+    .settings { grid-template-columns: 160px minmax(0, 1fr); height: 100%; }
+    .header { padding: 21px 22px 0; }
+    .body { padding-inline: 22px; }
+  }
+  @media (max-width: 640px) {
+    .backdrop { padding: 0; }
+    .settings { grid-template-columns: minmax(0, 1fr); height: 100%; border-radius: 0; border: 0; }
+    .settings-rail { display: none; }
+    .header { padding: 17px 14px 0; }
+    .headrow { display: grid; gap: 9px; }
+    .toolbar { padding-right: 42px; }
+    .close-settings { position: absolute; top: 14px; right: 12px; }
+    .config-file span { display: none; }
+    .tabs { gap: 14px; }
+    .body { padding: 13px 14px 18px; }
+    .list-row { min-height: 60px; gap: 7px; padding-right: 4px; }
+    .row-main { gap: 8px; }
+    .tile { width: 33px; height: 33px; }
+    .system { grid-template-columns: min(48%, 177px) 1fr; }
+    .sticky-status { padding-inline: 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::after { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="system" id="desktop" inert>
+  <aside class="system-rail">
+    <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="brand"><img src="../../app/src/start/momo-cat-ui.png" alt="">MoMo agent</div>
+    <div id="desktopRows"></div>
+    <div class="system-bottom"><button class="icon-btn" id="openSettings" aria-label="打开插件设置"></button><span>返回 MoMo bot</span></div>
+  </aside>
+  <div class="system-main"><div class="system-header">新会话</div><div class="system-compose">给 MoMo agent 发消息</div></div>
+</div>
+<div class="backdrop" id="backdrop">
+  <section class="settings" role="dialog" aria-modal="true" aria-labelledby="title">
+    <aside class="settings-rail">
+      <div class="rail-title">设置</div>
+      <nav class="rail-nav" id="settingsNav" aria-label="设置分类"></nav>
+      <div class="rail-footer">交互原型 · 示例数据</div>
+    </aside>
+    <main class="main">
+      <header class="header">
+        <div class="headrow">
+          <div><h1 id="title">插件</h1><p class="intro">安装、启用和配置 MoMo bot 与 MoMo agent 共用的插件。</p></div>
+          <div class="toolbar">
+            <button class="btn outline" id="refresh">刷新</button>
+            <div class="split" id="split">
+              <button class="btn" id="addPlugin">添加插件</button>
+              <button class="btn split-trigger" id="addOptions" aria-label="其他添加方式" aria-expanded="false" aria-controls="addMenu"></button>
+              <div class="menu" id="addMenu" hidden></div>
+            </div>
+            <button class="icon-btn close-settings" id="closeSettings" aria-label="关闭设置"></button>
+          </div>
+        </div>
+        <div class="tabrow">
+          <div role="tablist" class="tabs" aria-label="插件分类">
+            <button class="tab" role="tab" id="tab-installed" aria-selected="true" aria-controls="body" data-tab="installed">已安装</button>
+            <button class="tab" role="tab" id="tab-discover" aria-selected="false" aria-controls="body" data-tab="discover" tabindex="-1">发现</button>
+            <button class="tab" role="tab" id="tab-bot" aria-selected="false" aria-controls="body" data-tab="bot" tabindex="-1">Bot 扩展</button>
+          </div>
+          <button class="config-file" id="configFile" aria-label="查看配置文件示例"><span>打开配置文件</span></button>
+        </div>
+      </header>
+      <div class="body" id="body" role="tabpanel" aria-labelledby="tab-installed"></div>
+      <p class="sticky-status" id="status" role="status"></p>
+    </main>
+  </section>
+</div>
+<dialog id="dialog" aria-labelledby="dialogTitle">
+  <form id="dialogForm"><div class="dialog-head"><h2 id="dialogTitle"></h2><button type="button" class="icon-btn" id="dialogClose" aria-label="关闭"></button></div>
+  <div class="dialog-body" id="dialogBody"></div><div class="dialog-actions" id="dialogActions"></div></form>
+</dialog>
+<script type="module">
+const icons = {
+  plus:'<path d="M12 5v14M5 12h14"/>', refresh:'<path d="M20 7v5h-5M20 12a8 8 0 1 1-2.4-5.7L20 9"/>',
+  down:'<path d="m6 9 6 6 6-6"/>', right:'<path d="m9 6 6 6-6 6"/>', left:'<path d="m15 6-6 6 6 6"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18"/>', search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  plugin:'<path d="M5 4h6V3a2 2 0 0 1 4 0v1h4v6h1a2 2 0 0 1 0 4h-1v6H5v-6H4a2 2 0 0 1 0-4h1z"/>',
+  grid:'<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
+  stack:'<path d="m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5m-18 5 9 5 9-5"/>',
+  child:'<rect x="3" y="3" width="11" height="11" rx="2"/><path d="M17 10h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-2"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+  loop:'<path d="M19.8 9a8 8 0 0 0-13-3l-2 2M4 4v5h5m-4.8 6a8 8 0 0 0 13 3l2-2M20 20v-5h-5"/>',
+  terminal:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>',
+  tune:'<path d="M4 7h4m4 0h8M4 17h8m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>',
+  wave:'<path d="M4 10v4m4-7v10m4-14v18m4-15v12m4-8v4"/>',
+  shield:'<path d="m12 3 8 3v5c0 5-4 9-8 10-4-1-8-5-8-10V6zm-4 9 3 3 5-6"/>',
+  git:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10m12-8c0 5-5 7-12 7"/>',
+  file:'<path d="M6 3h8l4 4v14H6zm8 0v5h4M9 12h6m-6 4h6"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9H3z"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  people:'<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2m1-14a3 3 0 0 1 0 6m2 2a4 4 0 0 1 3 4v2"/>',
+  box:'<path d="m12 3 8 4v10l-8 4-8-4V7zm-8 4 8 4 8-4m-8 4v10"/>',
+  link:'<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h9"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+  brush:'<path d="M12 3a9 9 0 1 0 0 18h2a2 2 0 1 0 0-4h-1a2 2 0 0 1 0-4h4a4 4 0 0 0 4-4c0-3-4-6-9-6ZM7 11h.01m3-4h.01m5 0h.01"/>'
+};
+const icon = name => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.plugin}</svg>`;
+const $ = id => document.getElementById(id);
+const html = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
+const row = (id, name, desc, mark) => ({id, name, desc, mark});
+const builtins = [
+  row('subagent','子智能体','设置子智能体的递归层级、数量和可用模型。','child'),
+  row('web','网页搜索与获取','选择网页搜索和网页内容获取使用的提供方。','globe'),
+  row('loop','Agent 循环','控制 Agent 如何派发工具调用。','loop'),
+  row('terminal','终端','限制命令运行时长和最大输出。','terminal'),
+  row('runtime','运行时配置','按预设管理子代理中断和任务进度提醒。','tune')
+];
+const experimental = [
+  row('voice','语音输入','在本机转写录音，首次使用需要安装依赖。','wave'),
+  row('indexes','自定义插件索引','从你添加的插件索引浏览和安装插件。','grid'),
+  row('review','自动授权审查','在每次工具调用前，根据会话要求进行授权审查。','shield'),
+  row('forge','变更请求与工作树','审阅代码差异、跟踪变更请求并管理本地工作树。','git'),
+  row('titles','自动会话标题','根据会话内容更新自动生成的标题。','file')
+];
+const installed = [row('momo','MoMo bot 核心','提供团队、会话和工作流能力。','plugin')];
+const bot = [
+  row('browser','团队浏览器','配置 Bot 使用的浏览器后端。','globe'),
+  row('bot-settings','按 Bot 配置','为不同 Bot 启用可用扩展。','people')
+];
+const store = {tab:'installed', detail:null, preset:'host', more:false, query:'', scroll:0, indexes:[],
+  enabled:{voice:true,indexes:false,review:true,forge:false,titles:false,momo:true},
+  runtime:{host:{interrupt:false,reminder:false,interval:64,max:16384},standard:{interrupt:true,reminder:false,interval:64,max:16384}},
+  values:{}, browser:'desktop', botEnabled:{main:true,designer:false}};
+let noticeTimer, returnFocus, dialogMode, runtimeDraft, runtimeDrafts;
+const sampleIndex = 'https://example.com/momo-plugin-index.json';
+const tabLabels = {installed:'已安装',discover:'发现',bot:'Bot 扩展'};
+const tabIds = Object.keys(tabLabels);
+const nativeIcons = ['grid','people','tune','brush','tune','people','link','stack','terminal','plugin','wave'];
+$('settingsNav').innerHTML = ['总览','MoMo 账号','通用','外观','模型','团队','连接','技能与 MCP','工具','插件','用量'].map((item,i)=>`<span class="rail-row"${item==='插件'?' aria-current="page"':''}>${icon(nativeIcons[i])}${item}</span>`).join('') +
+  `<div class="rail-group">引擎</div><span class="rail-row">${icon('stack')}Agent 预设</span><span class="rail-row">${icon('box')}已归档会话</span>`;
+$('desktopRows').innerHTML = [['plus','新会话'],['clock','定时任务'],['folder','添加项目工作区'],['folder','MoMo 默认工作区']].map(([mark,name],i)=>`<div class="system-row${i===3?' system-group':''}">${icon(mark)}${name}</div>`).join('');
+for (const [id,name] of Object.entries({refresh:'refresh',addPlugin:'plus',addOptions:'down',closeSettings:'close',openSettings:'tune',configFile:'file',dialogClose:'close'})) $(id).insertAdjacentHTML('afterbegin',icon(name));
+const menuOptions = [['package','plus','从包名或仓库安装'],['archive','box','选择本地 .tgz'],['folder','folder','选择本地源码文件夹'],['create','plugin','创建插件']];
+$('addMenu').innerHTML = menuOptions.map(([mode,mark,label])=>`<button type="button" data-dialog="${mode}">${icon(mark)}${label}</button>`).join('');
+
+const tile = mark => `<span class="tile">${icon(mark)}</span>`;
+const toggle = (key, label, checked) => `<button type="button" class="toggle" role="switch" aria-label="${html(label)}" aria-checked="${checked}" data-switch="${key}"></button>`;
+const button = (key, label, kind='outline') => `<button type="button" class="btn ${kind}" data-action="${key}">${label}</button>`;
+function listRow(item, end='') {
+  return `<div class="list-row"><button type="button" class="row-main" data-detail="${item.id}">${tile(item.mark)}<span class="row-copy"><span class="row-title">${html(item.name)}</span><span class="desc">${html(item.desc)}</span></span>${end?'':`<span class="chev">${icon('right')}</span>`}</button>${end}</div>`;
+}
+function group(title, rows, action='') {
+  return rows.length ? `<section class="group"><div class="group-head"><h2>${title}</h2>${action}</div><div class="list">${rows.join('')}</div></section>` : '';
+}
+function empty(mark, title, desc, action='') {
+  return `<div class="empty">${tile(mark)}<h2>${title}</h2><p class="desc">${desc}</p>${action}</div>`;
+}
+function notice(message='') {
+  clearTimeout(noticeTimer); $('status').textContent = message;
+  if (message) noticeTimer = setTimeout(() => { $('status').textContent = ''; }, 2600);
+}
+function installedList() {
+  const match = item => (item.name + item.desc).toLowerCase().includes(store.query.trim().toLowerCase());
+  const optional = (store.more || store.query.trim() ? experimental : experimental.slice(0,4)).filter(match);
+  const more = store.query.trim()?'':`<button type="button" class="subtle" aria-expanded="${store.more}" data-action="more">${store.more?'收起':'更多'}${icon(store.more?'down':'right')}</button>`;
+  $('results').innerHTML =
+    group('内置插件配置',builtins.filter(match).map(item => listRow(item))) +
+    group('实验性插件',optional.map(item => listRow(item,toggle(item.id,item.name,store.enabled[item.id]))),more) +
+    group('已安装插件',installed.filter(match).map(item => listRow(item))) ||
+    empty('search','没有匹配的插件','试试插件名称或用途。');
+}
+function discover() {
+  if (!store.enabled.indexes) return empty('grid','自定义插件索引未启用','启用后，可以添加索引并查看可安装的插件。',button('enable-indexes','启用插件索引'));
+  if (!store.indexes.length) return empty('grid','还没有插件索引','添加你信任的插件索引后，这里会显示可安装的插件。',button('add-index','添加插件索引','positive'));
+  return `<div class="group"><div class="group-head"><h2>插件索引</h2>${button('add-index','添加插件索引')}</div>
+    ${store.indexes.map(address=>`<div class="form-row"><code>${html(address)}</code></div>`).join('')}</div>
+    ${group('可安装插件',[listRow(row('preview-package','项目文件预览','从示例索引安装 · 1.2.0','file'),button('install-version','安装'))])}`;
+}
+function labeledNumber(name,label,value,disabled=false,min=1) {
+  return `<label class="field">${label}<input name="${name}" type="number" min="${min}" required value="${value}"${disabled?' disabled':''}></label>`;
+}
+function selectField(name,label,options,value) {
+  return `<label class="field">${label}<select name="${name}">${options.map(([id,text])=>`<option value="${id}"${id===value?' selected':''}>${text}</option>`).join('')}</select></label>`;
+}
+function footer() { return '<div class="form-actions"><button type="submit" class="btn positive" disabled>保存</button></div>'; }
+function runtimeForm() {
+  const state = runtimeDraft;
+  return `<div class="scopes"><span class="scope-label">Agent 预设</span><div class="segments" role="group" aria-label="Agent 预设">${Object.keys(store.runtime).map(id=>`<button type="button" data-preset="${id}" aria-pressed="${store.preset===id}">${id}</button>`).join('')}</div></div>
+  <form class="settings-form" id="runtimeForm">
+    <div class="form-row"><div><h3>子代理中断</h3><p class="desc">允许新启动的代理使用 interrupt_agent 中断子代理。</p></div>${toggle('interrupt','子代理中断',state.interrupt)}</div>
+    <div class="form-row"><div><h3>任务进度提醒</h3><p class="desc">提醒代理更新尚未完成的任务。</p></div>${toggle('reminder','任务进度提醒',state.reminder)}</div>
+    <div class="fields">${labeledNumber('interval','提醒间隔（已完成步骤数）',state.interval,!state.reminder)}${labeledNumber('max','提醒最大字符数',state.max,!state.reminder)}</div>
+    ${footer()}
+  </form>`;
+}
+const config = {
+  subagent:saved => labeledNumber('depth','最大递归层级',saved.depth ?? 2)+labeledNumber('count','并行子智能体数量',saved.count ?? 4),
+  web:saved => selectField('search','搜索提供方',[['auto','自动'],['off','关闭']],saved.search ?? 'auto')+selectField('fetch','网页获取提供方',[['auto','自动'],['off','关闭']],saved.fetch ?? 'auto'),
+  loop:saved => labeledNumber('parallel','并行工具调用上限',saved.parallel ?? 8),
+  terminal:saved => labeledNumber('duration','命令最长运行时间（秒）',saved.duration ?? 120)+labeledNumber('output','最大输出字符数',saved.output ?? 32768),
+  browser:() => selectField('browser','浏览器后端',[['desktop','MoMo 桌面浏览器'],['local','本机浏览器后端']],store.browser)
+};
+function detail() {
+  const item = [...builtins,...experimental,...installed,...bot,
+    row('preview-package','项目文件预览','从示例索引安装 · 1.2.0','file')].find(x=>x.id===store.detail);
+  let contents = '';
+  if (item.id==='runtime') contents = runtimeForm();
+  else if (config[item.id]) contents = `<form class="settings-form" id="detailForm"><div class="fields" style="padding-top:14px">${config[item.id](store.values[item.id] || {})}</div>${footer()}</form>`;
+  else if (item.id==='bot-settings') contents = `<div class="settings-form">${[['main','MoMo agent'],['designer','设计 Bot']].map(([id,name])=>`<div class="form-row"><h3>${name}</h3>${toggle('bot-'+id,name,store.botEnabled[id])}</div>`).join('')}</div>`;
+  else if (item.id==='preview-package') contents = button('install-version','安装 1.2.0','positive');
+  else if (item.id in store.enabled && item.id !== 'momo') contents = `<section class="settings-form"><div class="form-row"><h3>启用插件</h3>${toggle(item.id,item.name,store.enabled[item.id])}</div></section>${item.id==='indexes'?button('go-discover','前往发现'):''}`;
+  else contents = `<div class="settings-form"><div class="form-row"><div><h3>插件状态</h3><p class="desc">${item.id==='momo'?'系统内置 · 已启用':store.enabled[item.id]?'已启用':'未启用'}</p></div>${item.id==='momo'?'':toggle(item.id,item.name,store.enabled[item.id])}</div></div>`;
+  $('body').innerHTML = `<article class="detail"><button type="button" class="subtle back" data-action="back">${icon('left')}返回${tabLabels[store.tab]}</button><div class="detail-head">${tile(item.mark)}<div><h2 tabindex="-1">${html(item.name)}</h2><p class="desc">${html(item.desc)}</p></div></div>${contents}</article>`;
+  updateSave();
+}
+function updateSave() {
+  if (!store.detail || store.detail!=='runtime') return;
+  const form = $('runtimeForm');
+  if (form) form.querySelector('[type=submit]').disabled = JSON.stringify(runtimeDraft) === JSON.stringify(store.runtime[store.preset]);
+}
+function render() {
+  for (const button of document.querySelectorAll('[role=tab]')) {
+    const selected = button.dataset.tab===store.tab;
+    button.setAttribute('aria-selected',String(selected)); button.tabIndex=selected?0:-1;
+  }
+  $('body').setAttribute('aria-labelledby','tab-'+store.tab);
+  if (store.detail) { detail(); return; }
+  if (store.tab==='installed') {
+    $('body').innerHTML = `<label class="filter">${icon('search')}<input type="search" id="filter" aria-label="查找插件" placeholder="查找插件" value="${html(store.query)}"></label><div id="results"></div>`;
+    installedList();
+  } else $('body').innerHTML = store.tab==='discover' ? discover() : group('Bot 扩展设置',bot.map(item=>listRow(item)));
+}
+function top() { $('body').scrollTop=0; }
+function selectTab(id) { store.tab=id; store.detail=null; notice(); render(); top(); }
+function openDetail(id) {
+  store.scroll=$('body').scrollTop; store.detail=id;
+  if (id==='runtime') {
+    store.preset='host'; runtimeDrafts={host:{...store.runtime.host},standard:{...store.runtime.standard}};
+    runtimeDraft=runtimeDrafts.host;
+  }
+  render(); top(); $('body').querySelector('h2').focus({preventScroll:true});
+}
+function closeDetail() {
+  const id=store.detail; store.detail=null; render(); $('body').scrollTop=store.scroll;
+  $('body').querySelector(`[data-detail="${id}"]`)?.focus({preventScroll:true});
+}
+function changeSwitch(target) {
+  const key=target.dataset.switch, next=target.getAttribute('aria-checked')!=='true';
+  if (key==='interrupt' || key==='reminder') {
+    runtimeDraft[key]=next;
+    if (key==='reminder') for (const input of $('runtimeForm').querySelectorAll('input')) input.disabled=!next;
+    updateSave();
+  } else if (key.startsWith('bot-')) { store.botEnabled[key.slice(4)]=next; notice('已更新 Bot 扩展'); }
+  else if (key in store.enabled) { store.enabled[key]=next; notice(next?'已启用插件':'已停用插件'); }
+  target.setAttribute('aria-checked',String(next));
+}
+function showMenu(open, restore=false) {
+  $('addMenu').hidden=!open; $('addOptions').setAttribute('aria-expanded',String(open));
+  if (open) $('addMenu').querySelector('button').focus();
+  if (restore) $('addOptions').focus();
+}
+function openDialog(mode) {
+  returnFocus = $('addMenu').contains(document.activeElement) ? $('addOptions') : document.activeElement;
+  showMenu(false);
+  dialogMode=mode;
+  const titles={package:'添加插件',archive:'从 .tgz 安装',folder:'从源码文件夹安装',create:'创建插件',index:'添加插件索引',version:'确认安装版本',config:'配置文件示例'};
+  $('dialogTitle').textContent=titles[mode];
+  const source = mode==='package'?'<label class="field">包名或 Git 仓库<input name="source" required placeholder="例如 @scope/plugin"></label>':
+    mode==='archive'?'<label class="field">选择 .tgz 安装包<input name="source" type="file" accept=".tgz" required></label>':
+    '<label class="field">选择插件源码文件夹<input name="source" type="file" webkitdirectory required></label>';
+  if (['package','archive','folder'].includes(mode)) {
+    $('dialogBody').innerHTML = source + (mode==='package'?'<label class="field">自定义 Registry（可选）<input name="registry" type="url" placeholder="https://registry.npmjs.org"></label>':'')+
+      '<label class="check"><input name="activate" type="checkbox" checked>安装后启用</label><p class="desc">仅安装你信任的插件来源。</p>';
+  } else if (mode==='index') $('dialogBody').innerHTML = `<label class="field">索引地址<input name="address" type="url" required placeholder="${sampleIndex}"></label>${button('sample-index','填入示例地址')}`;
+  else if (mode==='version') $('dialogBody').innerHTML = '<p>项目文件预览 <code>1.2.0</code></p><p class="desc">确认后将添加到已安装插件。</p>';
+  else if (mode==='config') $('dialogBody').innerHTML = '<p class="desc">这里展示配置文件在本原型中的入口。</p><code class="config-sample">plugins:\n  momo-bot:\n    enabled: true</code>';
+  else $('dialogBody').innerHTML = '<p>打开新的 Agent 会话，协助你设计和实现自己的插件。</p>';
+  $('dialogActions').innerHTML = '<button type="button" class="btn outline" data-dialog-cancel>'+(mode==='config'?'关闭':'取消')+'</button>'+
+    (mode==='config'?'':`<button type="submit" class="btn positive">${mode==='index'?'添加索引':mode==='create'?'开始创建':'安装'}</button>`);
+  $('dialog').showModal();
+  $('dialogBody').querySelector('input')?.focus();
+}
+function submitDialog(event) {
+  event.preventDefault();
+  const data=new FormData(event.currentTarget), mode=dialogMode;
+  $('dialog').close();
+  if (mode==='index') {
+    const address=data.get('address').trim();
+    if (!store.indexes.includes(address)) store.indexes.push(address);
+    selectTab('discover'); notice('已添加插件索引'); return;
+  }
+  if (mode==='create') {
+    setSettingsOpen(false); notice();
+    document.querySelector('.system-compose').textContent='帮我创建一个 MoMo 插件。请先询问插件的用途。';
+    return;
+  }
+  const source=data.get('source');
+  const name=mode==='version'?'项目文件预览':typeof source==='string'?source.trim():source?.webkitRelativePath?.split('/')[0] || source?.name;
+  if (!name) return;
+  const existing=installed.find(item=>item.name===name);
+  const id=existing?.id || 'plugin-'+installed.length;
+  if (!existing) installed.push(row(id,name,'通过插件管理安装','plugin'));
+  store.enabled[id]=mode==='version'||data.has('activate');
+  store.query=''; selectTab('installed'); $('body').scrollTop=$('body').scrollHeight; notice('插件已添加到已安装列表');
+  returnFocus=$('body').querySelector(`[data-detail="${id}"]`);
+}
+function setSettingsOpen(open) {
+  $('backdrop').hidden=!open; $('desktop').inert=open;
+  if (open) document.querySelector('[aria-selected=true]').focus(); else $('openSettings').focus();
+}
+$('body').addEventListener('click',event=>{
+  const target=event.target.closest('button'); if (!target) return;
+  if ('switch' in target.dataset) { changeSwitch(target); return; }
+  if (target.dataset.detail) { openDetail(target.dataset.detail); return; }
+  if (target.dataset.preset && target.dataset.preset!==store.preset) {
+    store.preset=target.dataset.preset; runtimeDraft=runtimeDrafts[store.preset]; detail();
+    $('body').querySelector(`[data-preset="${store.preset}"]`).focus(); return;
+  }
+  const action=target.dataset.action;
+  if (action==='back') closeDetail();
+  if (action==='more') { store.more=!store.more; installedList(); $('results').querySelector('[data-action=more]').focus(); }
+  if (action==='enable-indexes') { store.enabled.indexes=true; render(); notice('已启用自定义插件索引'); }
+  if (action==='add-index') openDialog('index');
+  if (action==='go-discover') selectTab('discover');
+  if (action==='install-version') openDialog('version');
+});
+$('body').addEventListener('input',event=>{
+  if (event.target.id==='filter') { store.query=event.target.value; installedList(); return; }
+  const form=event.target.form;
+  if (form?.id==='runtimeForm' && event.target.validity.valid) { runtimeDraft[event.target.name]=event.target.valueAsNumber; updateSave(); }
+  if (form?.id==='detailForm') form.querySelector('[type=submit]').disabled=false;
+});
+$('body').addEventListener('submit',event=>{
+  event.preventDefault();
+  if (event.target.id==='runtimeForm') {
+    store.runtime[store.preset]={...runtimeDraft}; updateSave(); notice(`已保存 ${store.preset} 预设的设置`);
+  } else {
+    store.values[store.detail]=Object.fromEntries(new FormData(event.target));
+    if (store.detail==='browser') store.browser=store.values.browser.browser;
+    event.target.querySelector('[type=submit]').disabled=true; notice('已保存插件设置');
+  }
+});
+document.querySelector('[role=tablist]').addEventListener('click',event=>{
+  const tab=event.target.closest('[role=tab]'); if (tab) selectTab(tab.dataset.tab);
+});
+document.querySelector('[role=tablist]').addEventListener('keydown',event=>{
+  if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+  event.preventDefault();
+  const index=tabIds.indexOf(store.tab), next=event.key==='Home'?0:event.key==='End'?2:(index+(event.key==='ArrowLeft'?2:1))%3;
+  selectTab(tabIds[next]); $('tab-'+tabIds[next]).focus();
+});
+$('addOptions').addEventListener('click',()=>showMenu($('addMenu').hidden));
+$('addMenu').addEventListener('click',event=>{ const mode=event.target.closest('button')?.dataset.dialog; if (mode) openDialog(mode); });
+$('addPlugin').onclick=()=>openDialog('package');
+$('configFile').onclick=()=>openDialog('config');
+$('refresh').onclick=()=>notice('插件列表已刷新');
+$('dialogForm').onsubmit=submitDialog;
+$('dialogClose').onclick=()=>$('dialog').close();
+$('dialog').addEventListener('click',event=>{
+  const btn=event.target.closest('button');
+  if (btn?.hasAttribute('data-dialog-cancel')) $('dialog').close();
+  if (btn?.dataset.action==='sample-index') { const field=$('dialogForm').elements.address; field.value=sampleIndex; field.focus(); }
+});
+$('dialog').addEventListener('close',()=>{ if (!$('backdrop').hidden && returnFocus?.isConnected) returnFocus.focus({preventScroll:true}); });
+$('closeSettings').onclick=()=>setSettingsOpen(false);
+$('openSettings').onclick=()=>setSettingsOpen(true);
+document.addEventListener('pointerdown',event=>{ if (!$('addMenu').hidden && !$('split').contains(event.target)) showMenu(false); });
+document.addEventListener('keydown',event=>{
+  if (event.key!=='Escape' || $('dialog').open || $('backdrop').hidden) return;
+  if (!$('addMenu').hidden) { showMenu(false,true); return; }
+  if (store.detail) closeDetail(); else setSettingsOpen(false);
+});
+render();
+</script>
+</body>
+</html>

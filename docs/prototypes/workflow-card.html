@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>MoMo 工作流交互预览</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --main: #fff;
+      --sidebar: #f7f5f8;
+      --card: #fff;
+      --ink: #26212b;
+      --ink-soft: #77717e;
+      --ink-faint: #9a949f;
+      --line: #e9e6ec;
+      --hover: #f5f2f7;
+      --accent: #7650bd;
+      --accent-strong: #6841af;
+      --accent-soft: #f0eafb;
+      --green: #168452;
+      --green-soft: #e8f5ed;
+      --panel-surface: #f0eff2;
+      --step-surface: #e8e7eb;
+      --step-number-surface: #dedce2;
+      --shadow: 0 12px 34px rgba(37, 28, 48, .13);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    * { box-sizing: border-box; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; background: var(--main); color: var(--ink); }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    .app { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar { display: flex; flex-direction: column; height: 100vh; padding: 20px 14px 15px; border-right: 1px solid var(--line); background: var(--sidebar); }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 3px 10px 26px; font-size: 15px; font-weight: 650; letter-spacing: -.02em; }
+    .brand-mark, .avatar { display: grid; place-items: center; flex: none; color: #fff; background: linear-gradient(145deg, #9876db, #6941b0); }
+    .brand-mark { width: 32px; height: 32px; border-radius: 11px; }
+    .side-label { margin: 16px 10px 7px; color: var(--ink-faint); font-size: 11px; font-weight: 600; letter-spacing: .07em; }
+    .side-link { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: 9px; color: var(--ink-soft); font-size: 13px; }
+    .side-link.active { color: var(--ink); background: #ece6f3; font-weight: 550; }
+    .side-link .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+    .side-foot { margin-top: auto; padding: 12px 10px 0; color: var(--ink-faint); font-size: 11px; line-height: 1.6; }
+
+    .main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; flex: none; height: 62px; padding: 0 30px; border-bottom: 1px solid var(--line); }
+    .conversation { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .avatar { width: 31px; height: 31px; border-radius: 50%; font-size: 13px; font-weight: 600; }
+    .conversation-name { font-size: 13px; font-weight: 600; }
+    .conversation-context { color: var(--ink-faint); font-size: 12px; }
+    .top-actions { display: flex; gap: 8px; }
+    .quiet-icon { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 50%; color: var(--ink-soft); background: var(--card); }
+
+    .thread { width: min(900px, 100%); flex: 1; min-height: 0; margin: 0 auto; padding: 43px 34px 130px; overflow: auto; }
+    .date-line { margin: 0 0 30px; color: var(--ink-faint); text-align: center; font-size: 11px; }
+    .user-message { width: fit-content; max-width: min(78%, 580px); margin: 0 0 30px auto; padding: 11px 15px; border-radius: 15px 15px 4px 15px; background: #eee7f7; font-size: 13px; line-height: 1.65; }
+    .bot-message { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 15px; }
+    .bot-message .avatar { width: 27px; height: 27px; margin-top: 2px; }
+    .reply { min-width: 0; max-width: 680px; padding-top: 3px; font-size: 13px; line-height: 1.7; }
+    .reply p { margin: 0 0 9px; }
+    .reply strong { font-weight: 620; }
+    .completion { display: flex; align-items: center; gap: 7px; margin: 0 0 15px 37px; color: var(--ink-soft); font-size: 11px; }
+    .completion-mark { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--green); background: var(--green-soft); }
+
+    .workflow-dock { position: fixed; right: 28px; bottom: 88px; z-index: 5; width: min(500px, calc(100vw - 300px)); }
+    .workflow-panel { display: grid; grid-template-rows: 0fr; margin-bottom: 0; opacity: 0; transform: translateY(8px) scale(.985); transform-origin: bottom right; pointer-events: none; transition: grid-template-rows .26s ease-out, opacity .18s ease-out, transform .26s ease-out, margin-bottom .26s ease-out; }
+    .workflow-panel[data-open="true"] { grid-template-rows: 1fr; margin-bottom: 11px; opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+    .panel-surface { display: flex; flex-direction: column; min-height: 0; max-height: min(520px, calc(100dvh - 190px)); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--panel-surface); box-shadow: var(--shadow); }
+    .panel-handle { display: flex; justify-content: center; gap: 4px; flex: none; height: 15px; padding-top: 6px; }
+    .panel-handle span { width: 4px; height: 4px; border-radius: 50%; background: #bbb7c0; }
+    .panel-head { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: start; gap: 10px; padding: 8px 15px 12px; border-bottom: 1px solid var(--line); }
+    .panel-title { margin: 0; overflow: hidden; font-size: 13px; font-weight: 620; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+    .panel-subtitle { margin: 3px 0 0; color: var(--ink-soft); font-size: 11px; }
+    .close-button { display: grid; place-items: center; width: 30px; height: 30px; margin-top: -4px; border: 0; border-radius: 8px; color: var(--ink-soft); background: transparent; cursor: pointer; }
+    .close-button:hover { background: var(--hover); }
+    .close-button svg { width: 16px; height: 16px; }
+    .step-list { display: grid; grid-auto-rows: max-content; align-content: start; gap: 5px; flex: 1 1 auto; min-height: 0; margin: 0; padding: 10px; overflow-y: auto; list-style: none; scrollbar-color: #c9c5cf transparent; scrollbar-width: thin; }
+    .step { overflow: hidden; border: 1px solid transparent; border-radius: 9px; background: var(--step-surface); transition: opacity .14s ease, background .14s ease, border-color .14s ease; }
+    .step[data-included="false"] { opacity: .52; background: transparent; }
+    .step-row { display: grid; grid-template-columns: 17px 18px minmax(0, 1fr) 28px; align-items: center; gap: 9px; min-height: 42px; padding: 4px 7px; }
+    .step-check { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+    .step-number { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 6px; color: var(--ink-soft); background: var(--step-number-surface); font-size: 10px; font-variant-numeric: tabular-nums; }
+    .step-label { min-width: 0; overflow: hidden; font-size: 11px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+    .step-kind { display: block; margin-top: 1px; color: var(--ink-faint); font-size: 9px; }
+    .step-kind.manual { color: #956018; }
+    .detail-button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; color: var(--ink-soft); background: transparent; cursor: pointer; }
+    .detail-button:hover { color: var(--ink); background: #eeeaf1; }
+    .detail-button svg { width: 15px; height: 15px; transition: transform .18s ease; }
+    .step[data-detail="open"] .detail-button svg { transform: rotate(90deg); }
+    .step-detail { max-height: 0; padding: 0 12px 0 59px; overflow: hidden; color: var(--ink-soft); font-size: 10px; line-height: 1.55; opacity: 0; transition: max-height .2s ease, padding .2s ease, opacity .16s ease; }
+    .step[data-detail="open"] .step-detail { max-height: 96px; padding-bottom: 10px; opacity: 1; }
+    .panel-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 10px 12px 10px 15px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, .34); }
+    .foot-hint { min-width: 0; color: var(--ink-faint); font-size: 10px; line-height: 1.45; }
+    .button { flex: none; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink-soft); font-size: 11px; font-weight: 550; white-space: nowrap; cursor: pointer; }
+    .button:hover { background: var(--hover); }
+    .button.primary { border-color: var(--accent); color: #fff; background: var(--accent); }
+    .button.primary:hover { border-color: var(--accent-strong); background: var(--accent-strong); }
+    .button:disabled { opacity: .45; cursor: not-allowed; }
+    .dock-row { display: flex; justify-content: flex-end; gap: 8px; }
+    .step-toggle, .add-button { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 43px; padding: 0 14px; border: 1px solid var(--line); border-radius: 24px; background: var(--card); box-shadow: 0 4px 15px rgba(37, 28, 48, .09); cursor: pointer; transition: width .2s ease, border-color .18s ease, background-color .18s ease, box-shadow .18s ease, transform .15s ease; }
+    .step-toggle:hover, .add-button:hover { background: var(--hover); box-shadow: 0 6px 18px rgba(37, 28, 48, .13); transform: translateY(-1px); }
+    .step-toggle:active, .add-button:active { transform: scale(.98); }
+    .step-toggle { width: var(--pill-width, max-content); flex: none; color: var(--ink); }
+    .step-toggle svg { width: 17px; height: 17px; color: var(--ink-soft); }
+    .step-toggle[data-expanded="true"] { border-color: color-mix(in srgb, var(--accent) 34%, var(--line)); }
+    .pill-content { display: flex; align-items: center; gap: 9px; width: max-content; white-space: nowrap; }
+    .step-count { font-size: 13px; font-weight: 550; white-space: nowrap; }
+    .step-toggle[data-saved="true"] .saved-mark { color: var(--green); }
+    .add-button { min-width: 76px; border-color: var(--accent); color: #fff; background: var(--accent); font-size: 12px; font-weight: 600; }
+    .add-button:hover { border-color: var(--accent-strong); color: #fff; background: var(--accent-strong); }
+    .add-button[hidden] { display: none; }
+    .saved-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 27px; margin-bottom: 5px; padding: 0 4px; color: var(--ink-soft); font-size: 11px; }
+    .saved-bar[hidden] { display: none; }
+    .saved-copy { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .saved-copy svg { width: 14px; height: 14px; flex: none; color: var(--green); }
+    .saved-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .undo-button { padding: 6px 2px 6px 8px; border: 0; color: var(--accent-strong); background: transparent; font-size: 11px; font-weight: 550; cursor: pointer; }
+    .undo-button:hover { text-decoration: underline; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .notice { position: fixed; right: 28px; bottom: 153px; z-index: 8; display: flex; align-items: center; gap: 9px; max-width: min(370px, calc(100vw - 32px)); padding: 11px 14px; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: var(--card); box-shadow: var(--shadow); font-size: 12px; opacity: 0; transform: translateY(7px); pointer-events: none; transition: opacity .17s ease, transform .17s ease; }
+    .notice.visible { opacity: 1; transform: translateY(0); }
+    .notice-mark { color: var(--green); font-size: 15px; }
+
+    .composer-wrap { position: fixed; right: 0; bottom: 0; left: 236px; z-index: 2; padding: 15px max(24px, calc((100% - 820px) / 2)) 20px; background: linear-gradient(0deg, var(--main) 78%, rgba(255,255,255,0)); }
+    .composer { display: flex; align-items: center; gap: 10px; min-height: 49px; padding: 7px 9px 7px 14px; border: 1px solid var(--line); border-radius: 15px; background: var(--card); box-shadow: 0 4px 17px rgba(37, 28, 48, .05); }
+    .composer-placeholder { flex: 1; color: var(--ink-faint); font-size: 12px; }
+    .composer-add, .composer-send { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border: 0; border-radius: 50%; color: var(--ink-soft); background: var(--hover); }
+    .composer-send { color: #fff; background: var(--accent); }
+    .composer svg { width: 15px; height: 15px; }
+    .prototype-label { position: fixed; top: 74px; right: 25px; z-index: 1; color: var(--ink-faint); font-size: 10px; }
+
+    @media (prefers-color-scheme: dark) {
+      :root { color-scheme: dark; --main: #19151f; --sidebar: #211b29; --card: #25202c; --ink: #f4eef8; --ink-soft: #c2bacb; --ink-faint: #92899c; --line: #3c3445; --hover: #322b3a; --accent: #bd9aef; --accent-strong: #ab80e9; --accent-soft: #382e49; --green: #5bd092; --green-soft: #243b30; --panel-surface: #302a36; --step-surface: #3a3441; --step-number-surface: #48414f; --shadow: 0 12px 34px rgba(0, 0, 0, .3); }
+      .side-link.active { color: var(--ink); background: #342b40; }
+      .user-message { background: #392d49; }
+      .step { background: var(--step-surface); }
+      .step-number { background: var(--step-number-surface); }
+      .panel-foot { background: rgba(0, 0, 0, .08); }
+      .composer-wrap { background: linear-gradient(0deg, var(--main) 78%, rgba(25,21,31,0)); }
+    }
+    @media (max-width: 760px) {
+      .app { grid-template-columns: 58px minmax(0, 1fr); }
+      .sidebar { align-items: center; padding: 14px 6px 12px; }
+      .brand { padding: 0 0 20px; }
+      .brand-name, .side-label, .side-link span:not(.dot), .side-foot { display: none; }
+      .side-link { justify-content: center; width: 40px; padding: 0; }
+      .topbar { padding: 0 14px; }
+      .thread { padding: 28px 14px 120px; }
+      .user-message { max-width: 88%; }
+      .composer-wrap { left: 58px; padding: 12px 10px 14px; }
+      .workflow-dock { right: 10px; bottom: 77px; left: 70px; width: auto; }
+      .panel-surface { max-height: min(520px, calc(100dvh - 175px)); }
+      .panel-head { padding: 13px 12px 10px; }
+      .step-list { padding: 8px; }
+      .step-row { grid-template-columns: 16px 18px minmax(0, 1fr) 27px; gap: 6px; padding-inline: 5px; }
+      .step-label { font-size: 10px; }
+      .step-detail { padding-left: 48px; }
+      .saved-bar { min-height: 42px; }
+      .notice { right: 10px; bottom: 140px; }
+      .prototype-label { top: 68px; right: 11px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span class="brand-name">MoMo bot</span></div>
+      <div class="side-label">工作区</div>
+      <div class="side-link active"><span class="dot" aria-hidden="true"></span><span>与 Moss 对话</span></div>
+      <div class="side-link"><span aria-hidden="true">⌂</span><span>工作流</span></div>
+      <div class="side-label">最近会话</div>
+      <div class="side-link"><span aria-hidden="true">◌</span><span>整理项目资料</span></div>
+      <div class="side-link"><span aria-hidden="true">◌</span><span>周报草稿</span></div>
+      <div class="side-foot">本机工作区<br>保存后可在工作流中再次运行</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="conversation">
+          <span class="avatar" aria-hidden="true">M</span>
+          <span class="conversation-name">Moss</span>
+          <span class="conversation-context">· 项目工作区</span>
+        </div>
+        <div class="top-actions" aria-label="会话操作">
+          <button class="quiet-icon" type="button" aria-label="会话设置" title="会话设置">···</button>
+        </div>
+      </header>
+
+      <section class="thread" aria-label="对话">
+        <p class="date-line">今天 · 10:42</p>
+        <div class="user-message">帮我梳理一下这个项目的结构，整理成以后可以重复执行的步骤。</div>
+        <div class="bot-message">
+          <span class="avatar" aria-hidden="true">M</span>
+          <div class="reply">
+            <p>我检查了项目目录、说明文件和主要模块，也完成了相关测试。</p>
+            <p><strong>项目结构概览</strong>已经整理好。你可以展开下面的步骤，看看哪些操作适合保存成工作流。</p>
+          </div>
+        </div>
+        <div class="completion"><span class="completion-mark" aria-hidden="true">✓</span><span>任务已完成</span></div>
+      </section>
+
+      <div class="workflow-dock" id="workflow-dock">
+        <section class="workflow-panel" id="workflow-panel" data-open="false" aria-labelledby="panel-title" aria-hidden="true" inert>
+          <div class="panel-surface">
+            <div class="panel-handle" aria-hidden="true"><span></span><span></span><span></span></div>
+            <header class="panel-head">
+              <div>
+                <h2 class="panel-title" id="panel-title">整理项目结构并形成可复用步骤</h2>
+                <p class="panel-subtitle"><span id="panel-count">13 个步骤</span> · 来自刚完成的对话</p>
+              </div>
+              <button class="close-button" id="close-panel" type="button" aria-label="收起步骤">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+              </button>
+            </header>
+            <ol class="step-list" id="step-list"></ol>
+            <footer class="panel-foot">
+              <span class="foot-hint">取消步骤时，依赖它的后续步骤会一起取消</span>
+              <button class="button primary" id="panel-add" type="button">添加工作流</button>
+            </footer>
+            </div>
+        </section>
+        <div class="saved-bar" id="saved-bar" hidden>
+          <div class="saved-copy">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 4 4 8-8"/></svg>
+            <span>已添加到工作流</span>
+          </div>
+          <button class="undo-button" id="undo-button" type="button">撤销</button>
+        </div>
+        <div class="dock-row">
+          <button class="step-toggle" id="step-toggle" type="button" aria-expanded="false" aria-controls="workflow-panel">
+            <span class="pill-content" id="pill-content">
+              <svg class="terminal-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4-4 4M10 14h6"/></svg>
+              <svg class="saved-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="m4 10 4 4 8-8"/></svg>
+              <span class="step-count" id="step-count">13 个步骤</span>
+            </span>
+          </button>
+          <button class="add-button" id="add-button" type="button">添加工作流</button>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer" aria-label="发送消息">
+          <button class="composer-add" type="button" aria-label="添加内容"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg></button>
+          <span class="composer-placeholder">给 Moss 发送消息</span>
+          <button class="composer-send" type="button" aria-label="发送"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15V5M6 9l4-4 4 4"/></svg></button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="prototype-label">交互预览 · 示例数据</div>
+  <div class="notice" id="notice" role="status" aria-live="polite"><span class="notice-mark" id="notice-mark" aria-hidden="true">✓</span><span id="notice-text"></span></div>
+
+  <script>
+    const stepData = [
+      { id: 'root', command: 'Read project root and identify main folders', kind: '文件检查', needs: [], detail: '读取当前工作区的一级目录，确认项目的主要模块和入口位置。' },
+      { id: 'readme', command: 'Read README.md and project instructions', kind: '文件检查', needs: ['root'], detail: '查看项目介绍、运行方式和当前工作区中的协作说明。' },
+      { id: 'manifest', command: 'Inspect package.json and build scripts', kind: '文件检查', needs: ['root'], detail: '读取项目依赖和可用的开发、构建与测试命令。' },
+      { id: 'sources', command: 'List source directories and entry points', kind: '文件检查', needs: ['root', 'manifest'], detail: '定位主要源码目录和应用入口，确定后续检查范围。' },
+      { id: 'git', command: 'Run git status --short', kind: '终端命令', needs: ['root'], detail: '确认当前工作区已有的本地改动，避免把它们误认为本次任务产物。' },
+      { id: 'host', command: 'Inspect host-side modules and APIs', kind: '文件检查', needs: ['sources'], detail: '梳理运行端模块、服务入口和它们之间的调用关系。' },
+      { id: 'client', command: 'Inspect client UI and shared components', kind: '文件检查', needs: ['sources'], detail: '查看客户端页面结构，并定位可以复用的通用组件。' },
+      { id: 'search', command: 'Search for related workflow features', kind: '代码搜索', needs: ['host', 'client'], detail: '搜索相关功能的定义、调用位置和界面入口。' },
+      { id: 'tests', command: 'Find focused tests and test fixtures', kind: '测试检查', needs: ['sources'], detail: '检查覆盖相关行为的测试和可复用测试数据。' },
+      { id: 'run-tests', command: 'Run the focused workflow tests', kind: '终端命令', needs: ['tests', 'search'], detail: '执行针对相关功能的测试，确认当前行为和回归情况。' },
+      { id: 'review-output', command: 'Read test results and inspect failures', kind: '结果确认', needs: ['run-tests'], detail: '检查测试输出，区分通过项与需要进一步处理的问题。' },
+      { id: 'verify', command: 'Verify changed files and generated output', kind: '结果确认', needs: ['git', 'review-output'], detail: '再次核对文件变化和生成文件状态，确保结果可追溯。' },
+      { id: 'summary', command: 'Prepare a concise project structure summary', kind: '需要你确认', needs: ['verify'], manual: true, detail: '汇总主要模块、关键入口和测试结果。运行时仍会遵循当前 Bot 的权限和确认要求。' }
+    ]
+
+    const panel = document.querySelector('#workflow-panel')
+    const list = document.querySelector('#step-list')
+    const panelCount = document.querySelector('#panel-count')
+    const stepCount = document.querySelector('#step-count')
+    const panelAdd = document.querySelector('#panel-add')
+    const addButton = document.querySelector('#add-button')
+    const toggleButton = document.querySelector('#step-toggle')
+    const pillContent = document.querySelector('#pill-content')
+    const savedBar = document.querySelector('#saved-bar')
+    const notice = document.querySelector('#notice')
+    const noticeText = document.querySelector('#notice-text')
+    const noticeMark = document.querySelector('#notice-mark')
+    let selected = new Set(stepData.map(step => step.id))
+    let isSaved = false
+    let noticeTimer
+
+    function showNotice(message, mark) {
+      noticeText.textContent = message
+      noticeMark.textContent = mark || '✓'
+      notice.classList.add('visible')
+      clearTimeout(noticeTimer)
+      noticeTimer = setTimeout(() => notice.classList.remove('visible'), 2400)
+    }
+
+    function makeStep(step, index) {
+      const item = document.createElement('li')
+      item.className = 'step'
+      item.dataset.step = step.id
+      item.dataset.included = 'true'
+
+      const row = document.createElement('div')
+      row.className = 'step-row'
+      const checkbox = document.createElement('input')
+      checkbox.className = 'step-check'
+      checkbox.type = 'checkbox'
+      checkbox.checked = true
+      checkbox.setAttribute('aria-label', '保留步骤：' + step.command)
+
+      const number = document.createElement('span')
+      number.className = 'step-number'
+      number.textContent = String(index + 1)
+
+      const label = document.createElement('span')
+      label.className = 'step-label'
+      label.title = step.command
+      label.textContent = step.command
+      const kind = document.createElement('span')
+      kind.className = 'step-kind' + (step.manual ? ' manual' : '')
+      kind.textContent = step.kind
+      label.append(kind)
+
+      const detailButton = document.createElement('button')
+      detailButton.className = 'detail-button'
+      detailButton.type = 'button'
+      detailButton.setAttribute('aria-expanded', 'false')
+      detailButton.setAttribute('aria-label', '查看步骤详情：' + step.command)
+      detailButton.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg>'
+
+      const detail = document.createElement('div')
+      detail.className = 'step-detail'
+      detail.id = 'detail-' + step.id
+      detail.setAttribute('aria-hidden', 'true')
+      detail.textContent = step.detail
+      detailButton.setAttribute('aria-controls', detail.id)
+
+      row.append(checkbox, number, label, detailButton)
+      item.append(row, detail)
+      return item
+    }
+
+    function renderSteps() {
+      list.replaceChildren(...stepData.map(makeStep))
+      updateSelection()
+    }
+
+    function updateSelection() {
+      const count = selected.size
+      const labels = count + ' 个步骤'
+      panelCount.textContent = labels
+      stepCount.textContent = labels
+      panelAdd.disabled = count === 0 || isSaved
+      addButton.disabled = count === 0 || isSaved
+
+      for (const item of list.children) {
+        const included = selected.has(item.dataset.step)
+        item.dataset.included = String(included)
+        const checkbox = item.querySelector('.step-check')
+        checkbox.checked = included
+        checkbox.disabled = isSaved
+      }
+    }
+
+    const pillResizeObserver = new ResizeObserver(() => {
+      const styles = getComputedStyle(toggleButton)
+      const edges = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
+        .reduce((total, key) => total + Number.parseFloat(styles[key]), 0)
+      const width = pillContent.getBoundingClientRect().width + edges
+      toggleButton.style.setProperty('--pill-width', `${width}px`)
+    })
+    pillResizeObserver.observe(pillContent)
+
+    function dependentIds(stepId) {
+      const affected = new Set([stepId])
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const step of stepData) {
+          if (!affected.has(step.id) && step.needs.some(id => affected.has(id))) {
+            affected.add(step.id)
+            changed = true
+          }
+        }
+      }
+      return affected
+    }
+
+    function prerequisiteIds(stepId) {
+      const prerequisites = new Set()
+      const visit = id => {
+        const step = stepData.find(item => item.id === id)
+        if (!step) return
+        for (const dependency of step.needs) {
+          if (!prerequisites.has(dependency)) {
+            prerequisites.add(dependency)
+            visit(dependency)
+          }
+        }
+      }
+      visit(stepId)
+      return prerequisites
+    }
+
+    list.addEventListener('change', event => {
+      if (!event.target.matches('.step-check')) return
+      const stepId = event.target.closest('.step').dataset.step
+      if (event.target.checked) {
+        selected.add(stepId)
+        for (const id of prerequisiteIds(stepId)) selected.add(id)
+      } else {
+        for (const id of dependentIds(stepId)) selected.delete(id)
+      }
+      updateSelection()
+    })
+
+    list.addEventListener('click', event => {
+      const button = event.target.closest('.detail-button')
+      if (!button) return
+      const item = button.closest('.step')
+      const open = item.dataset.detail !== 'open'
+      item.dataset.detail = open ? 'open' : 'closed'
+      button.setAttribute('aria-expanded', String(open))
+      item.querySelector('.step-detail').setAttribute('aria-hidden', String(!open))
+    })
+
+    function setPanelOpen(open, restoreFocus = true) {
+      panel.dataset.open = String(open)
+      panel.setAttribute('aria-hidden', String(!open))
+      panel.inert = !open
+      toggleButton.setAttribute('aria-expanded', String(open))
+      toggleButton.dataset.expanded = String(open)
+      if (open) {
+        if (restoreFocus) document.querySelector('#close-panel').focus()
+      } else if (restoreFocus) {
+        toggleButton.focus()
+      }
+    }
+
+    toggleButton.addEventListener('click', event => {
+      const open = toggleButton.getAttribute('aria-expanded') !== 'true'
+      setPanelOpen(open, event.detail === 0)
+    })
+    document.querySelector('#close-panel').addEventListener('click', () => setPanelOpen(false))
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && panel.dataset.open === 'true') setPanelOpen(false)
+    })
+
+    function saveWorkflow() {
+      if (!selected.size || isSaved) return
+      isSaved = true
+      savedBar.hidden = false
+      addButton.hidden = true
+      panelAdd.textContent = '已保存'
+      toggleButton.dataset.saved = 'true'
+      toggleButton.querySelector('.terminal-mark').hidden = true
+      toggleButton.querySelector('.saved-mark').hidden = false
+      updateSelection()
+      setPanelOpen(false)
+      showNotice('已添加到工作流，可以在工作流页面查看')
+    }
+
+    panelAdd.addEventListener('click', saveWorkflow)
+    addButton.addEventListener('click', saveWorkflow)
+
+    document.querySelector('#undo-button').addEventListener('click', () => {
+      isSaved = false
+      savedBar.hidden = true
+      addButton.hidden = false
+      panelAdd.textContent = '添加工作流'
+      toggleButton.dataset.saved = 'false'
+      toggleButton.querySelector('.terminal-mark').hidden = false
+      toggleButton.querySelector('.saved-mark').hidden = true
+      updateSelection()
+      showNotice('已从工作流中移除')
+    })
+
+    renderSteps()
+  </script>
+</body>
+</html>

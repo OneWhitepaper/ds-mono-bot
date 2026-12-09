@@ -5,7 +5,7 @@
   .dsb-frame[data-agent-summary-open] .dsb-agent-conversation-body{margin-right:var(--dsb-summary-width)}
 }
 .dsb-agent-summary-button.bt-icon-btn{border-radius:50%;width:28px;height:28px}
-.dsb-agent-summary-button[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
+.dsb-agent-summary-button.bt-icon-btn[aria-expanded=true]{background:var(--bt-active);color:var(--bt-ink)}
 .bt-menu.dsb-agent-summary{
   width:calc(var(--dsb-summary-width,clamp(238px,28vw,300px)) - 24px);min-width:0;
   max-height:calc(100dvh - max(var(--bt-titlebar-h,48px),var(--dsb-band,52px)) - 28px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));

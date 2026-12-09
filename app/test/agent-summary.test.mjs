@@ -49,11 +49,13 @@ test('the summary lists retained sources and changes without hidden, failed or d
     event(10, 'tool/ptc-dispatch', { meta }),
     event(11, 'workspace/changes', { turn: 2 }),
     event(12, 'deliverables/presented', { files: [{ path: '/some/notes.txt' }, { path: '' }] }),
+    event(13, 'deliverables/presented', { files: [{ path: '/some/notes.txt' }, { path: '/other/notes.txt' }] }),
   ]
   const result = summarizeAgentEvents(visibleAgentEvents(events, [1]))
   assert.deepEqual(result.changes.map(change => change.seq), [11])
-  assert.deepEqual(result.sources.map(item => item.name ?? item.block.attachment.attachmentId), ['notes.txt', 'image-1', 'source.png'])
-  assert.equal(result.sources[1].generated, true)
-  assert.deepEqual(result.sources[1].block.attachment, image)
-  assert.equal(result.sources[2].seq, 7)
+  assert.deepEqual(result.deliverables.map(item => item.key), ['13:1', '13:0', '9:generated'])
+  assert.deepEqual(result.deliverables.slice(0, 2).map(item => item.path), ['/other/notes.txt', '/some/notes.txt'])
+  assert.equal(result.deliverables[2].generated, true)
+  assert.deepEqual(result.deliverables[2].block.attachment, image)
+  assert.deepEqual(result.sources.map(item => [item.name, item.seq]), [['source.png', 7]])
 })

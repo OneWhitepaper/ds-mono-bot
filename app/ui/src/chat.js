@@ -310,7 +310,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
 // streaming frames so streaming tokens never re-render the input or docks).
 const useNoSessions = select => select(null)
 
-export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, onViewingSubagentChange, sharedClassicData, onImageDraftChange }) {
+export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, onViewingSubagentChange, sharedClassicData, onImageDraftChange, agentWorkInSummary }) {
   const { actions, hooks, chat: feed } = team
   const bot = hooks.useRoster(value => value.byId[sessionId])
   const room = hooks.useRoster(value => value.roomsById[sessionId])
@@ -750,6 +750,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       botId,
       isRoom,
       isClassic,
+      showAgentWorkHistory: !agentWorkInSummary,
       name,
       locked,
       waitingForModel,

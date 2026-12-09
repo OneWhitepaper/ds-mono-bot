@@ -97906,7 +97906,7 @@ function AgentWorkTurnTail({ sessionId, turn, useRoster, useWork, useTurnTools =
     own.map((work) => (0, import_react127.createElement)(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions }))
   );
 }
-function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
+function AgentWorkDock({ sessionId, useRoster, useWork, actions, showHistory = true }) {
   const roster = useRoster((value) => value);
   const items = (useWork ?? useNothing2)((value) => value.agentDelegations ?? EMPTY4) ?? EMPTY4;
   const [historySession, setHistorySession] = (0, import_react127.useState)(null);
@@ -97914,9 +97914,9 @@ function AgentWorkDock({ sessionId, useRoster, useWork, actions }) {
     setHistorySession(null);
   }, [sessionId]);
   const own = agentWorkForSession(items, sessionId);
-  if (!own.length) return null;
   const pending = own.filter(pendingAgentWork);
-  const history = own.filter((work) => !pendingAgentWork(work));
+  const history = showHistory ? own.filter((work) => !pendingAgentWork(work)) : EMPTY4;
+  if (!pending.length && !history.length) return null;
   const open = historySession === sessionId;
   const cards = (values2) => values2.map((work) => (0, import_react127.createElement)(AgentWorkCard, { key: `${sessionId}:${work.id}`, work, sessionId, readOnly: Boolean(roster.readOnly), actions }));
   return (0, import_react127.createElement)(

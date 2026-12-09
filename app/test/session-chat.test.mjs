@@ -1928,7 +1928,7 @@ function agentReplyLog(events, sessionId = 'agent-native-reply') {
 
 const agentReplyRoster = { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: { thinking: true } }
 
-test('Agent folds completed context and tool process while retaining every assistant reply and turn-tail controls outside the disclosure', () => {
+test('Agent folds completed work and its commentary while keeping the answer and turn-tail controls visible', () => {
   const log = agentReplyLog([
     { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect the folder and summarize.' }] } },
     { type: 'turn/start', data: { turn: 1 } },
@@ -1957,13 +1957,14 @@ test('Agent folds completed context and tool process while retaining every assis
     assert.ok(toggles.length > 0)
     assert.ok(toggles.every(n => n.props['aria-expanded'] === false), 'successful process is folded by default')
     const replies = all(tree, n => hasClass(n, 'dsb-dsh-asst'))
-    assert.equal(replies.length, 2, 'every text-bearing assistant step remains visible once')
+    assert.equal(replies.length, 2, 'both text-bearing assistant steps remain mounted once')
     assert.match(textOf(replies[0]), /I will inspect the folder\./)
     assert.match(textOf(replies[1]), /The repository contains app\/ and ds-bot\/\./)
     for (const process of processes) {
-      assert.equal(all(process, n => hasClass(n, 'dsb-dsh-asst')).length, 0, 'reply bodies never disappear into the process disclosure')
+      assert.doesNotMatch(textOf(process), /The repository contains app\/ and ds-bot\/\./, 'the final answer is outside the disclosure')
       assert.equal(all(process, n => hasClass(n, 'native-tail-control')).length, 0, 'task and learning actions stay at their original turn tail')
     }
+    assert.match(textOf(all(tree, n => hasClass(n, 'dsb-agent-work-items'))[0]), /I will inspect the folder\./)
     assert.equal(all(tree, n => hasClass(n, 'native-tail-control')).length, 1)
     assert.equal(tailRows[0].turnInfo.end.data.reason.kind, 'completed')
     assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 0)
@@ -2019,7 +2020,7 @@ test('Agent shows reply actions only once the turn ends and only below the final
     instance.render()
     await tick()
     assert.deepEqual(controls(instance.render()), [earlier, [progress, []], [moreProgress, []]],
-      'durable progress steps stay readable without their own actions while the turn runs')
+      'durable progress steps remain available without their own actions while the turn runs')
 
     append(message(2, 3, 'final-answer', finalAnswer))
     assert.deepEqual(controls(instance.render({ ...props, log })), [earlier, [progress, []], [moreProgress, []], [finalAnswer, []]],
@@ -2113,32 +2114,107 @@ test('Agent shows compact context and running feedback before a reply while Bot 
   }
 })
 
-test('Agent failure and retry controls remain visible and retain exact event targets beside an expanded process', () => {
+test('Agent condenses a long failed turn while keeping partial replies, outputs, and recovery controls visible', () => {
+  const turn = 2
+  const step = 1
+  const call = (name, callId, args, text = 'Done.') => [
+    { type: 'tool/call', data: { turn, step, callId, name, arguments: args } },
+    { type: 'tool/result', data: { turn, step, message: { toolCallId: callId, content: [{ type: 'text', text }], isError: false } } },
+  ]
+  const commentary = 'I will inspect the inputs first.'
+  const partial = 'The template is ready for your review.'
   const log = agentReplyLog([
-    { type: 'turn/start', data: { turn: 2 } },
-    { type: 'developer/message', data: { turn: 2, message: { source: { kind: 'time-context', form: 'notice' }, content: [{ type: 'text', text: 'Current time context.' }] } } },
-    { type: 'llm/retry', data: { turn: 2, retry: 1 } },
-    { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: 'Provider is unavailable.' } } } },
+    { type: 'turn/start', data: { turn } },
+    { type: 'developer/message', data: { turn, message: { source: { kind: 'time-context', form: 'notice' }, content: [{ type: 'text', text: 'Current time context.' }] } } },
+    { type: 'assistant/message', data: { turn, step, message: { content: [{ type: 'text', text: commentary }] } } },
+    ...call('skill', 'skill', { name: 'sample-tooling' }),
+    ...call('todo_write', 'plan', { todos: [{ content: 'Check the input files.', status: 'in_progress' }] }),
+    ...Array.from({ length: 12 }, (_, index) => call('read_file', `file-${index}`, { path: `fixtures/input-${index}.txt` })).flat(),
+    { type: 'assistant/message', data: { turn, step: 2, message: { content: [{ type: 'text', text: partial }] } } },
+    { type: 'deliverables/presented', data: { turn, files: [{ path: '/repo/results/template.txt', description: 'Reviewable output' }] } },
+    { type: 'llm/retry', data: { turn, retry: 1 } },
+    { type: 'turn/end', data: { turn, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: 'Provider is unavailable.' } } } },
   ])
   const opened = []
   const instance = mount(SessionTranscript, {
     log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: false,
-    roster: agentReplyRoster, actions: { openSessionTrace: (...args) => opened.push(args) },
+    roster: agentReplyRoster, actions: { openSessionTrace: (...args) => opened.push(args) }, forceFullMount: true,
   })
   try {
-    const tree = instance.render()
+    let tree = instance.render()
     const toggles = all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))
-    assert.ok(toggles.length > 0)
-    assert.ok(toggles.every(n => n.props['aria-expanded'] === true), 'failed process stays expanded for inspection')
+    assert.equal(toggles.length, 1)
+    assert.match(textOf(toggles[0]), /Failed/)
+    assert.equal(toggles[0].props.disabled, true, 'the failed turn remains open')
+    const groups = all(tree, n => hasClass(n, 'dsb-agent-work-group'))
+    assert.equal(groups.length, 1, 'adjacent work shares one disclosure even in a failed turn')
+    const [workToggle] = all(groups[0], n => hasClass(n, 'dsb-agent-work-toggle'))
+    const [workItems] = all(groups[0], n => hasClass(n, 'dsb-agent-work-items'))
+    assert.equal(workToggle.props['aria-expanded'], false)
+    assert.equal(workToggle.props['aria-controls'], workItems.props.id)
+    assert.equal(workItems.props.hidden, true)
+    assert.match(textOf(workToggle), /12/)
+    assert.match(textOf(workItems), new RegExp(commentary, 'u'))
+    assert.doesNotMatch(textOf(workItems), /The template is ready|template\.txt|Too many requests/)
+    assert.match(textOf(tree), /The template is ready for your review\./)
+    assert.match(textOf(tree), /template\.txt/)
+    const anchors = all(workItems, n => /^file-\d+$/.test(n.props?.['data-bt-call-id'] ?? ''))
+    assert.deepEqual(anchors.map(n => n.props['data-bt-anchor-key']), Array.from({ length: 12 }, (_, index) => `call:file-${index}`))
     const inspect = all(tree, n => n.type === 'button' && textOf(n) === 'Inspect')
     assert.equal(inspect.length, 2)
     for (const process of all(tree, n => hasClass(n, 'dsb-agent-process'))) {
       assert.equal(all(process, n => n.type === 'button' && textOf(n) === 'Inspect').length, 0, 'retry and failure actions cannot be hidden by process collapse')
     }
     for (const button of inspect) button.props.onClick()
-    assert.deepEqual(plain(opened), [['agent-native-reply', { turn: 2, seq: 3 }], ['agent-native-reply', { turn: 2, seq: 4 }]])
+    assert.deepEqual(plain(opened), [['agent-native-reply', { turn, seq: log.cursor - 1 }], ['agent-native-reply', { turn, seq: log.cursor }]])
     assert.match(textOf(tree), /Too many requests\. Wait a moment, then try again\./, 'the existing actionable failure message remains visible')
     assert.equal(all(tree, n => hasClass(n, 'dsb-agent-running')).length, 0)
+    workToggle.props.onClick()
+    tree = instance.render()
+    assert.equal(all(tree, n => hasClass(n, 'dsb-agent-work-items'))[0].props.hidden, false)
+    assert.equal(all(tree, n => n.props?.['data-bt-call-id'] === 'file-11').length, 1)
+  } finally { instance.unmount() }
+})
+
+test('Agent exposes active tools and pending questions while keeping tool disclosure state on settlement', () => {
+  const turn = 1
+  const step = 1
+  const read = { type: 'tool/call', data: { turn, step, callId: 'live-read', name: 'read_file', arguments: { path: 'fixture.txt' } } }
+  const questionnaire = { type: 'tool/call', data: { turn, step, callId: 'pending-question', name: 'ask_user_question', arguments: {} } }
+  const result = { type: 'tool/result', data: { turn, step, message: { toolCallId: 'live-read', content: [{ type: 'text', text: 'Read.' }] } } }
+  const events = [{ type: 'turn/start', data: { turn } }, read, questionnaire]
+  const registry = createSlotRegistry()
+  registry.register({ name: TOOL_VIEW_SLOT, key: 'read_file' }, ({ useDisclosure }) => {
+    const { expanded, toggle } = useDisclosure()
+    return react.createElement('button', { className: 'test-read-detail', onClick: toggle, 'aria-expanded': expanded }, 'Read detail')
+  })
+  const props = {
+    sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: true,
+    roster: agentReplyRoster, actions: {}, registry,
+  }
+  const instance = mount(SessionTranscript, { ...props, log: agentReplyLog(events) })
+  try {
+    let tree = instance.render()
+    const inView = (node, predicate) => {
+      if (Array.isArray(node)) return node.flatMap(child => inView(child, predicate))
+      if (!node || typeof node !== 'object' || node.props?.hidden) return []
+      return [...(predicate(node) ? [node] : []), ...inView(node.props?.children, predicate)]
+    }
+    const question = n => n.props?.['data-bt-call-id'] === 'pending-question'
+    const detail = n => hasClass(n, 'test-read-detail')
+    let work = all(tree, n => hasClass(n, 'dsb-agent-work-group'))[0]
+    assert.equal(inView(work, detail).length, 1, 'the in-flight reading card is available without opening past activity')
+    assert.equal(all(work, question).length, 0, 'the pending question is not inside the work group')
+    assert.equal(inView(tree, question).length, 1)
+    inView(work, detail)[0].props.onClick()
+
+    tree = instance.render({ ...props, log: agentReplyLog([events[0], read, result, questionnaire]) })
+    work = all(tree, n => hasClass(n, 'dsb-agent-work-group'))[0]
+    assert.equal(inView(work, detail).length, 0, 'settled reading collapses while the question remains visible')
+    assert.equal(inView(tree, question).length, 1)
+    all(work, n => hasClass(n, 'dsb-agent-work-toggle'))[0].props.onClick()
+    tree = instance.render()
+    assert.equal(inView(tree, detail)[0].props['aria-expanded'], true, 'the mounted reading card retains the detail the user opened')
   } finally { instance.unmount() }
 })
 
@@ -2447,6 +2523,9 @@ test('Agent separates injected context groups around assistant and tool rows wit
     assert.ok(timeline.indexOf('Progress separating the injected batches.') < timeline.indexOf('Inspect file action'))
     assert.ok(timeline.indexOf('Inspect file action') < timeline.indexOf('Second injected batch.'))
     all(tree, n => hasClass(n, 'dsb-agent-process-toggle'))[0].props.onClick()
+    tree = instance.render()
+    const work = all(tree, n => hasClass(n, 'dsb-agent-work-toggle'))[0]
+    if (work.props['aria-expanded'] === false) work.props.onClick()
     tree = instance.render()
     controls = all(tree, n => hasClass(n, 'tool-approval-control'))
     assert.equal(controls.length, 1)

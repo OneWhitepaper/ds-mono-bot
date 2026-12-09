@@ -31,12 +31,12 @@ const visibleSystemSeqs = events => flatten(buildAgentTurnSections({
   committed: events.filter(event => event.type === 'system/message').map(systemRow), events,
 })).filter(item => item.row.source?.kind === 'system-prompt').map(item => item.row.seq)
 
-test('Agent process items preserve every reply and the order around each assistant step', () => {
+test('Agent process items preserve sequence and distinguish same-step commentary from an answer', () => {
   const rows = [
     { kind: 'user', key: 'user:1', texts: ['Investigate'] },
     { kind: 'context', key: 'context:3', turn: 1 },
     assistant('assistant:4', 1, 1, 'I will inspect the file.', 'First, inspect.'),
-    { kind: 'tool', key: 'call:read', turn: 1, step: 1 },
+    { kind: 'tool', key: 'call:read', toolName: 'read_file', turn: 1, step: 1, phase: 'result' },
     assistant('assistant:7', 1, 2, 'The implementation is correct.', 'Compare the output.'),
     { kind: 'turn-tail', key: 'turn-tail:1', turn: 1 },
   ]
@@ -46,7 +46,7 @@ test('Agent process items preserve every reply and the order around each assista
   assert.deepEqual(sections[1].items.map(item => [item.key, item.mode, item.process]), [
     ['context:3', 'full', true],
     ['assistant:4:reasoning', 'reasoning', true],
-    ['assistant:4:reply', 'reply', false],
+    ['assistant:4:reply', 'reply', true],
     ['call:read', 'full', true],
     ['assistant:7:reasoning', 'reasoning', true],
     ['assistant:7:reply', 'reply', false],
@@ -56,6 +56,28 @@ test('Agent process items preserve every reply and the order around each assista
   assert.equal(sections[1].durationMs, 1_370)
   assert.equal(sections[1].hasProcess, true)
   assert.equal(sections[1].alwaysOpen, false)
+})
+
+test('Agent never infers that an answer is commentary across user-facing boundaries or unknown steps', () => {
+  const tool = { kind: 'tool', key: 'call:tool', toolName: 'read_file', phase: 'result', turn: 1, step: 2 }
+  const closed = { ...assistant('assistant:closed', 1, 2, 'The confirmed answer.'), isClosingReply: true }
+  const partial = assistant('assistant:partial', 1, 2, 'One finding is available.')
+  const differentStep = assistant('assistant:earlier', 1, 1, 'A separate response.')
+  const noStep = assistant('assistant:no-step', 1, undefined, 'A response from an earlier page.')
+  const image = { ...assistant('assistant:image', 1, 2, 'Here is an image.'), images: [{ url: 'local-result' }] }
+  const replyIsVisible = (reply, boundary) => {
+    const committed = [reply, ...(boundary ? [boundary] : []), tool]
+    const items = flatten(buildAgentTurnSections({ committed, events: facts('error') }))
+    assert.equal(items.find(item => item.row === reply && item.mode === 'reply')?.process, false)
+  }
+  for (const reply of [closed, differentStep, noStep, image]) replyIsVisible(reply)
+  for (const boundary of [
+    { kind: 'user', key: 'user:input', turn: 1 },
+    { kind: 'answer', key: 'answer:input', turn: 1 },
+    { kind: 'deliverables', key: 'deliverables:files', turn: 1 },
+    { kind: 'model-retry', key: 'retry:model', turn: 1 },
+    { kind: 'tool', key: 'call:question', toolName: 'ask_user_question', phase: 'start', turn: 1, step: 2 },
+  ]) replyIsVisible(partial, boundary)
 })
 
 test('row references remain immutable and final images stay in the visible reply', () => {
@@ -247,6 +269,18 @@ test('retry, error, workflow tails, deliverables and changes are never process-o
   const sections = buildAgentTurnSections({ committed: rows, events: facts('error') })
   assert.ok(flatten(sections).every(item => !item.process && item.mode === 'full'))
   assert.ok(sections.filter(section => section.kind === 'turn').every(section => section.alwaysOpen))
+})
+
+test('Agent keeps interactive calls and nested prompts outside the work disclosure', () => {
+  const calls = ['read_file', 'ask_user_question', 'ask_user', 'request_secret', 'show_view', 'present']
+    .map(toolName => ({ kind: 'tool', key: `call:${toolName}`, toolName, turn: 1, step: 1, phase: 'result' }))
+  const nestedQuestion = { name: 'ask_user_question', callId: 'nested-question', phase: 'start' }
+  const program = { ...calls[0], key: 'call:program', toolName: 'run_code', block: { name: 'run_code', subCalls: [nestedQuestion] } }
+  const sections = buildAgentTurnSections({ committed: [...calls, program], events: facts() })
+  assert.deepEqual(flatten(sections).map(item => [item.key, item.process]), [
+    ['call:read_file', true], ['call:ask_user_question', false], ['call:ask_user', false],
+    ['call:request_secret', false], ['call:show_view', false], ['call:present', false], ['call:program', false],
+  ])
 })
 
 test('only a real completed end permits default folding; stopping or losing running state never fabricates success', () => {

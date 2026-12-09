@@ -1,5 +1,24 @@
 const knownTurn = value => Number.isSafeInteger(value) && value >= 0
 const hasItems = value => Array.isArray(value) && value.length > 0
+const ACTION_TOOLS = new Set([
+  'present', 'ask_user', 'ask_user_question', 'request_user_input', 'exit_plan_mode',
+  'show_view', 'request_secret', 'request_connector', 'mail_send', 'propose_action',
+  'browser_handoff', 'computer_handoff', 'cua',
+])
+
+const toolName = block => block?.name || block?.call?.name || ''
+
+function toolNeedsMainTranscript(row) {
+  const blocks = [row.block]
+  while (blocks.length) {
+    const block = blocks.pop()
+    const name = toolName(block) || row.toolName || ''
+    if (ACTION_TOOLS.has(name) || name.startsWith('cua_driver_native__')
+      || block?.error?.code === 'AUTO_REVIEW_DENIED') return true
+    if (hasItems(block?.subCalls)) blocks.push(...block.subCalls)
+  }
+  return false
+}
 
 function endStatus(reason) {
   switch (reason?.kind) {
@@ -147,7 +166,8 @@ function orderedAgentRows(rows, facts, { visible: systemUpdates, rawSystemSeqs }
 
 function rowItems(row, customAssistant) {
   if (row.kind !== 'assistant' || customAssistant) {
-    return [{ key: row.key, row, mode: 'full', process: row.kind === 'context' || row.kind === 'tool' }]
+    const process = row.kind === 'context' || (row.kind === 'tool' && !toolNeedsMainTranscript(row))
+    return [{ key: row.key, row, mode: 'full', process }]
   }
   const items = []
   if ((typeof row.reasoning === 'string' && row.reasoning.trim() !== '') || hasItems(row.activity)) {
@@ -157,6 +177,24 @@ function rowItems(row, customAssistant) {
     items.push({ key: `${row.key}:reply`, row, mode: 'reply', process: false })
   }
   return items.length > 0 ? items : [{ key: row.key, row, mode: 'full', process: false }]
+}
+
+function markProgressReplies(items) {
+  // A tool in the same model step identifies commentary. Boundaries and partial
+  // history can remove that evidence, so keep ambiguous replies in the transcript.
+  const toolSteps = new Set()
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    const { row } = item
+    if (item.process) {
+      if (row.kind === 'tool' && knownTurn(row.step)) toolSteps.add(row.step)
+    } else if (item.mode === 'reply' && knownTurn(row.step) && toolSteps.has(row.step)
+      && !row.isClosingReply && !hasItems(row.images)) {
+      item.process = true
+    } else {
+      toolSteps.clear()
+    }
+  }
 }
 
 /**
@@ -219,6 +257,7 @@ export function buildAgentTurnSections({ committed = [], live = [], events = [],
       ? fact.endTime - fact.startTime
       : undefined
     for (const [index, section] of segments.entries()) {
+      markProgressReplies(section.items)
       section.status = status
       section.showHeader = index === 0
       section.hasStart = fact?.hasStart === true

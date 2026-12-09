@@ -668,6 +668,7 @@ export const Composer = memo(function Composer({
   actions,
   feed,
   isSubagent = false,
+  workspaceDir,
   useUi,
   useRoster,
   useWork,
@@ -2372,6 +2373,9 @@ export const Composer = memo(function Composer({
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
+  const workspaceName = typeof workspaceDir === 'string' && workspaceDir
+    ? workspaceDir.split(/[\\/]/).filter(Boolean).at(-1) || workspaceDir
+    : ''
   return h('div', { className: 'dsb-composer-wrap' },
     !hasExternalControls ? h(TodoDock, { todos: classicControls?.todos, classic: isAgentChat }) : null,
     !hasExternalControls && isAgentChat ? h(ClassicGoalDock, {
@@ -2401,6 +2405,8 @@ export const Composer = memo(function Composer({
       onHover: setMenuIndex,
       onSelect: item => selectMenuItem(item, { via: 'click' }),
     }) : null,
+    workspaceName ? h('div', { className: 'dsb-composer-workspace', title: workspaceDir },
+      h(FolderIcon, { 'aria-hidden': true }), h('span', null, workspaceName)) : null,
     h('div', {
       className: 'dsb-composer',
       'data-bt-composer': '',
@@ -2484,6 +2490,7 @@ export const ComposerArea = memo(function ComposerArea({
   waitingForModel,
   readOnly,
   viewingSubagent,
+  workspaceDir,
   dmWriting,
   pendingQueue,
   composerRootRef,
@@ -2624,6 +2631,7 @@ export const ComposerArea = memo(function ComposerArea({
         actions,
         feed,
         isSubagent: Boolean(viewingSubagent),
+        workspaceDir,
         useUi: hooks.useUi,
         useRoster: hooks.useRoster,
         useWork,

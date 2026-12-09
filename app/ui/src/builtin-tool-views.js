@@ -980,10 +980,9 @@ function WebFetchToolView({ block, phase, useDisclosure }) {
   rawResult !== '' ? h(CodeSection, { label: isError ? t('Error') : t('Output'), text: rawResult, error: isError }) : null)
 }
 
-function TodoToolView({ block, phase, useDisclosure }) {
+function TodoToolView({ block, phase, useDisclosure, compactTools = false }) {
   const items = useMemo(() => parseTodoItems(block), [block])
-  // Start open regardless of initial readiness so live preparing->start streams expand cleanly.
-  const disclosure = useDisclosure(true)
+  const disclosure = useDisclosure(!compactTools)
   const isError = phase === 'result' && block?.isError === true
   const done = items.filter(item => item.status === 'completed').length
   const active = items.find(item => item.status === 'in_progress')

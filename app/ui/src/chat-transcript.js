@@ -10,6 +10,7 @@ import { findMessageRow, highlightMessage, messageJumpStep } from '../../../ds-b
 import { reducedMotion } from '../../../ds-bot/src/client/motion.js'
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { revealAgentWork } from './agent-turn-view.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
@@ -1014,6 +1015,7 @@ export const Transcript = memo(function Transcript({
       loadEarlierRef.current(railJump)
     } else if (step === 'found') {
       let frame = requestAnimationFrame(() => {
+        if (isAgent) revealAgentWork(row)
         frame = requestAnimationFrame(() => {
           keep.current = null
           stopJumpCentering.current = watchMessageCenter(node, row, () => { stopJumpCentering.current = undefined })
@@ -1037,7 +1039,7 @@ export const Transcript = memo(function Transcript({
       finish()
     }
     return undefined
-  }, [messageJump, currentTurnJump, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
+  }, [messageJump, currentTurnJump, isAgent, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
 
   // Auto-load the previous page when the user scrolls near the top, mirroring `EarlierParts`.
   // Gated on `!following` so initial open (before scroll-to-bottom) and live tail following never trigger it.

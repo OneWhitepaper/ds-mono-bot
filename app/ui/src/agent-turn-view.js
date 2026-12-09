@@ -17,30 +17,123 @@ function AgentContextGroup({ items, elements, hidden }) {
       items.map(item => h('div', { key: item.key }, elements.get(item.key)))))
 }
 
-function turnChildren(section, elements, open) {
+const TOOL_ACTIVITY = new Map([
+  ['read', 'Read file'], ['read_file', 'Read file'], ['read_image', 'Read image'],
+  ['grep', 'Search'], ['glob', 'Search'], ['web_search', 'Web search'], ['web_fetch', 'Web fetch'],
+  ['write', 'Edit'], ['write_file', 'Edit'], ['edit', 'Edit'], ['edit_file', 'Edit'],
+  ['apply_patch', 'Edit'], ['str_replace_editor', 'Edit'],
+  ['bash', 'Command'], ['pwsh', 'Command'], ['run_code', 'Run code'],
+  ['skill', 'Skill'], ['todo_write', 'Tasks'],
+  ['subagent', 'Subagent'], ['subagent_fork', 'Subagent'], ['wait_agent', 'Subagent'],
+  ['send_message', 'Subagent'], ['list_agents', 'Subagent'], ['spawn_teammate', 'Subagent'],
+  ['list_subagent_models', 'Subagent'], ['interrupt_agent', 'Subagent'],
+])
+
+function summarizeWork(items) {
+  const counts = new Map()
+  const visits = new Set()
+  const add = label => counts.set(label, (counts.get(label) ?? 0) + 1)
+  for (const { row, mode } of items) {
+    if (row.kind !== 'tool') {
+      add(mode === 'reply' ? 'Progress' : mode === 'reasoning' ? 'Thought it through' : 'Context')
+      continue
+    }
+    const countCall = (block, fallbackName, fallbackId) => {
+      const id = block?.callId || fallbackId
+      if (id && visits.has(id)) return
+      if (id) visits.add(id)
+      add(TOOL_ACTIVITY.get(block?.name || block?.call?.name || fallbackName) ?? 'Tool call')
+      if (Array.isArray(block?.subCalls)) for (const call of block.subCalls) countCall(call)
+    }
+    countCall(row.block, row.toolName, row.callId)
+  }
+  return [...counts].map(([label, count]) => count === 1 ? t(label) : `${t(label)} ×${count}`).join(' · ')
+}
+
+function hasPendingCall(block) {
+  return block?.phase === 'start' || block?.phase === 'preparing'
+    || (Array.isArray(block?.subCalls) && block.subCalls.some(hasPendingCall))
+}
+
+function AgentWorkGroup({ items, elements, hidden, running }) {
+  const [expanded, setExpanded] = useState(false)
+  const bodyId = useId()
   const children = []
+  let hasLiveWork = false
   let contexts = []
   const flushContexts = () => {
     if (contexts.length === 0) return
-    children.push(h(AgentContextGroup, { key: `context-group:${contexts[0].key}`, items: contexts, elements, hidden: !open }))
+    children.push(h(AgentContextGroup, {
+      key: `context-group:${contexts[0].key}`, items: contexts, elements, hidden: !expanded,
+    }))
     contexts = []
   }
-  for (const item of section.items) {
-    const element = elements.get(item.key)
-    if (item.process && item.row.kind === 'context' && element) {
+  for (const item of items) {
+    if (item.row.kind === 'context') {
       contexts.push(item)
       continue
     }
-    // Replies, inputs and tool controls keep their own place and identity.
     flushContexts()
-    if (element) children.push(h('div', {
+    const { row } = item
+    const live = running && (
+      (row.kind === 'tool' && (row.phase === 'start' || row.phase === 'preparing' || hasPendingCall(row.block)))
+      || (row.kind === 'assistant' && row.streaming)
+    )
+    hasLiveWork ||= live
+    children.push(h('div', {
       key: item.key,
-      className: item.process ? 'dsb-agent-process' : 'dsb-agent-reply',
-      hidden: item.process && !open,
-    }, element))
+      className: item.mode === 'reply' ? 'dsb-agent-work-note' : undefined,
+      hidden: !expanded && !live,
+    }, elements.get(item.key)))
   }
   flushContexts()
+  return h('div', { className: 'dsb-agent-process dsb-agent-work-group', hidden },
+    h('button', {
+      type: 'button', className: 'dsb-agent-work-toggle',
+      'aria-expanded': expanded, 'aria-controls': bodyId,
+      onClick: () => setExpanded(value => !value),
+    }, h(ChevronDownIcon),
+    h('span', { className: 'dsb-agent-work-title' }, t('Work log')),
+    h('span', { className: 'dsb-agent-work-summary' }, summarizeWork(items))),
+    h('div', { id: bodyId, className: 'dsb-agent-work-items', hidden: !expanded && !hasLiveWork }, children))
+}
+
+function turnChildren(section, elements, open) {
+  const children = []
+  let work = []
+  const flushWork = () => {
+    if (work.length === 0) return
+    const items = work.filter(item => elements.has(item.key))
+    if (items.length > 0) {
+      const Group = items.every(item => item.row.kind === 'context') ? AgentContextGroup : AgentWorkGroup
+      children.push(h(Group, {
+        key: `work:${work[0].key}`, items, elements, hidden: !open, running: section.status === 'running',
+      }))
+    }
+    work = []
+  }
+  for (const item of section.items) {
+    if (item.process) {
+      work.push(item)
+      continue
+    }
+    const element = elements.get(item.key)
+    if (!element) continue
+    flushWork()
+    children.push(h('div', { key: item.key, className: 'dsb-agent-reply' }, element))
+  }
+  flushWork()
   return children
+}
+
+export function revealAgentWork(row) {
+  if (!row.closest?.('[hidden]')) return
+  const group = row.closest('.dsb-agent-work-group')
+  if (!group) return
+  if (group.hidden) {
+    group.closest('.dsb-agent-turn')?.querySelector(':scope > .dsb-agent-process-toggle[aria-expanded=false]')?.click()
+  }
+  group.querySelector(':scope > .dsb-agent-work-toggle[aria-expanded=false]')?.click()
 }
 
 // Presentation follows DSH ui-chat's TurnProcessNodeView and RunningStatus.
@@ -59,6 +152,7 @@ export const AgentTurnView = memo(function AgentTurnView({ section, elements }) 
   return h('div', { className: 'dsb-agent-turn', 'data-agent-turn': section.turn },
     settled && section.showHeader !== false ? h('button', {
       type: 'button', className: 'dsb-agent-process-toggle',
+      'data-status': section.status,
       disabled: !hasProcess || section.alwaysOpen,
       'aria-expanded': hasProcess ? open : undefined,
       'aria-controls': hasProcess ? bodyId : undefined,

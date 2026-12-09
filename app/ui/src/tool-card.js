@@ -247,7 +247,7 @@ export function AutoReviewDeniedCard({ callId, toolName, phase, block, useDisclo
 
 function ToolCallBranch({
   block, cwd, openFile, loadImage, registry, fallback,
-  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+  sessionId, botId, roster, actions, feed, readOnly, compactTools, hooks, subagentCatalog, onOpenSubagent,
 }) {
   const callId = block?.callId ?? ''
   const toolName = block?.name || block?.call?.name || ''
@@ -267,6 +267,7 @@ function ToolCallBranch({
     actions,
     feed,
     readOnly: Boolean(readOnly),
+    compactTools,
     hooks,
     subagentCatalog,
     onOpenSubagent,
@@ -321,6 +322,7 @@ function ToolCallBranch({
         actions,
         feed,
         readOnly,
+        compactTools,
         hooks,
         subagentCatalog,
         onOpenSubagent,
@@ -333,12 +335,12 @@ function ToolCallBranch({
  */
 export function ToolCallCard({
   entry, block, cwd, openFile, loadImage, registry = defaultSlots, fallback,
-  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+  sessionId, botId, roster, actions, feed, readOnly, compactTools, hooks, subagentCatalog, onOpenSubagent,
 }) {
   const target = block ?? entry?.block
   if (!target) return null
   return h(ToolCallBranch, {
     block: target, cwd, openFile, loadImage, registry, fallback,
-    sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+    sessionId, botId, roster, actions, feed, readOnly, compactTools, hooks, subagentCatalog, onOpenSubagent,
   })
 }

@@ -1678,7 +1678,15 @@ test('Agent main conversation keeps the blank hero, composer, compact stats and 
     await tick()
     tree = view.render()
     const stats = all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats')[0]
-    assert.ok(hasText(stats, 'project-alpha'))
+    const [composer] = all(tree, n => n.props?.className === 'dsb-composer-wrap')
+    const composerChildren = composer.props.children
+    const inputIndex = composerChildren.findIndex(n => n?.props?.['data-bt-composer'] !== undefined)
+    assert.ok(inputIndex > 0)
+    const workspace = composerChildren[inputIndex - 1]
+    assert.equal(workspace.props.className, 'dsb-composer-workspace')
+    assert.equal(workspace.props.title, '/tmp/project-alpha')
+    assert.ok(hasText(workspace, 'project-alpha'))
+    assert.equal(hasText(stats, 'project-alpha'), false)
     assert.ok(hasText(stats, '32%'))
     assert.equal(hasText(stats, 'Output tokens'), false)
     const statsButton = all(stats, n => n.type === 'button' && n.props.className === 'dsb-classic-stats-trigger')[0]

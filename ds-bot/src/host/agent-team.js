@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { SOURCE_KIND } from './constants.js'
+import { REPLY_KIND, SOURCE_KIND } from './constants.js'
+import { isContextOnlySource } from './context-messages.js'
 import { resolveWorkflowContext } from './workflows/context.js'
 import { isMissingSessionError } from './threads.js'
 
 const TERMINAL = new Set(['done', 'failed', 'stopped'])
+const INACTIVE_WORK = new Set([...TERMINAL, 'stopping', 'paused', 'needs_verification'])
 const WRITES = new Set(['delegate', 'answer', 'cancel', 'resume'])
 const error = (message, code = 'refused') => Object.assign(new Error(message), { code: 'bot/' + code })
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -19,6 +21,7 @@ export function createAgentTeamService(rt) {
   const sending = new Set()
   const workflowDispatch = new WeakSet()
   const triggers = new WeakMap()
+  const staleWakes = new WeakMap()
   let disposed = false
   let reconciling
   const dbOf = write => {
@@ -28,18 +31,26 @@ export function createAgentTeamService(rt) {
     if (!db || db.isClosed?.() || (write && db.readonly)) throw error('Team coordination is unavailable.', 'read-only')
     return db
   }
-  const activeRequester = requester => {
+  const pendingModelAgent = sessionId => rt.isPendingAgentEditExecution?.(sessionId) === true
+    ? rt.ctx.get?.('agents')?.get?.(sessionId)
+    : undefined
+  const activeRequester = (requester, modelAgent) => {
+    const sessionId = requester?.sessionId
+    const logicalId = rt.agentExecutionOwner?.(sessionId) ?? sessionId
+    const executionId = rt.activeAgentExecution?.(logicalId) ?? logicalId
     const owner = rt.state.agents?.[requester?.agentId]
     const archived = rt.ctx.workspaceRegistry?.archivedSessionIds
-    const agent = rt.ctx.get?.('agents')?.get?.(requester?.sessionId)
+    const agent = rt.ctx.get?.('agents')?.get?.(sessionId)
     const provider = agent?.session?.requestHeader?.()?.config?.provider ?? agent?.model?.current?.()?.provider
-    return owner?.sessions?.includes(requester?.sessionId) === true
-      && !(owner.sideSessions ?? []).some(side => side.id === requester.sessionId)
-      && !(owner.retiredSessions ?? []).includes(requester.sessionId)
-      && !archived?.includes?.(requester.sessionId) && !archived?.has?.(requester.sessionId)
-      && rt.isLocalAgentSession?.(requester.sessionId) !== true && !(provider ?? '').startsWith('local-')
+    return owner?.sessions?.includes(logicalId) === true
+      && (executionId === sessionId || (agent !== undefined && modelAgent === agent && pendingModelAgent(sessionId) === agent))
+      && !(owner.sideSessions ?? []).some(side => side.id === sessionId)
+      && !(owner.retiredSessions ?? []).includes(logicalId)
+      && ![sessionId, logicalId].some(id => archived?.includes?.(id) || archived?.has?.(id))
+      && rt.isLocalAgentSession?.(sessionId) !== true && !(provider ?? '').startsWith('local-')
       && !['side', 'subagent'].includes(agent?.session?.header?.origin)
   }
+  const activeWorkRequester = requester => activeRequester(requester, pendingModelAgent(requester?.sessionId))
   const allWorks = () => {
     try { return dbOf(false).listWorks({ limit: null }).filter(work => requesterOf(work)) } catch { return [] }
   }
@@ -51,16 +62,17 @@ export function createAgentTeamService(rt) {
   }
   async function identity(sessionId, { write = false, signal, agent } = {}) {
     let context
-    try { context = await resolveWorkflowContext(rt, sessionId, { write, signal }) } catch (cause) {
+    try { context = await resolveWorkflowContext(rt, sessionId, { write, signal, modelAgent: agent }) } catch (cause) {
       if (isMissingSessionError(cause) || cause.code === 'SESSION_QUERY_SESSION_NOT_FOUND' || cause.name === 'WorkspaceUnknownSessionError') throw error('The originating Agent session no longer exists.', 'requester-unavailable')
       if (['workflow/ineligible-session', 'workflow/stale-context'].includes(cause.code)) throw error('Choose an active top-level MoMo Agent session.', 'requester-unavailable')
       throw error(cause.code === 'workflow/read-only' ? cause.message : 'The originating Agent session could not be verified.', cause.code === 'workflow/read-only' ? 'read-only' : 'unavailable')
     }
     if (context.kind !== 'agent' || !context.captureSupported || (agent && context.agent !== agent)) throw error('Choose an active top-level MoMo Agent session.', 'requester-unavailable')
     const requester = { kind: 'agent', agentId: context.agentId, sessionId: context.sessionId, displayName: context.name || 'MoMo Agent', key: 'agent:' + context.agentId + ':' + context.sessionId }
-    if (!activeRequester(requester)) throw error('Choose an active top-level MoMo Agent session.', 'requester-unavailable')
+    if (!activeRequester(requester, agent)) throw error('Choose an active top-level MoMo Agent session.', 'requester-unavailable')
     return { requester, context }
   }
+  const workIdentity = (requester, options) => identity(requester.sessionId, { ...options, agent: pendingModelAgent(requester.sessionId) })
   function ownWork(id, requester) {
     const work = find(id)
     const saved = requesterOf(work)
@@ -127,11 +139,11 @@ export function createAgentTeamService(rt) {
   }
   async function bind(work, { wake = true } = {}) {
     const target = rt.botOf(work.botId)
-    if (!target || target.private === true || !activeRequester(requesterOf(work))) throw error('Choose an available teammate.')
+    if (!target || target.private === true || !activeWorkRequester(requesterOf(work))) throw error('Choose an available teammate.')
     const existing = (target.tasks ?? []).find(task => task.workId === work.workId)
     const task = existing ?? await rt.spawnAgentHandoffTask?.(target, { workId: work.workId, workRef: work.workRef, requester: requesterOf(work), title: work.title, goal: work.meta.goal })
     if (!task?.sessionId) throw error('The teammate task could not be created.')
-    if (!activeRequester(requesterOf(work)) || rt.botOf(work.botId)?.private === true) throw error('The requester or teammate is no longer available.')
+    if (!activeWorkRequester(requesterOf(work)) || rt.botOf(work.botId)?.private === true) throw error('The requester or teammate is no longer available.')
     const db = dbOf(true)
     db.transaction(() => {
       db.rebindSession(work.workId, task.sessionId)
@@ -195,8 +207,8 @@ export function createAgentTeamService(rt) {
     inflight.set(id, task)
     try { return await task } finally { if (inflight.get(id) === task) inflight.delete(id) }
   }
-  async function mutate(action, args, requester, { requireRevision = false } = {}) {
-    await identity(requester.sessionId, { write: true })
+  async function mutate(action, args, requester, { requireRevision = false, modelAgent } = {}) {
+    await identity(requester.sessionId, { write: true, agent: modelAgent })
     const db = dbOf(true)
     let work = ownWork(args.id ?? args.work_id ?? args.target, requester)
     if (requireRevision) checkRevision(work, args.revision)
@@ -241,7 +253,7 @@ export function createAgentTeamService(rt) {
     const work = find(args.work_id)
     if (!work || work.sessionId !== exec.agent?.session?.id || rt.selfOf?.(work.sessionId) !== work.botId || TERMINAL.has(work.status)) throw error('That work is not assigned to this Bot.')
     if (!rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The teammate is no longer public.')
-    if (!activeRequester(requesterOf(work))) throw error('The originating Agent session is no longer available.')
+    if (!activeWorkRequester(requesterOf(work))) throw error('The originating Agent session is no longer available.')
     const question = typeof args.question === 'string' ? args.question.trim() : ''
     if (!question || question.length > 64000) throw error('Write a question up to 64000 characters.')
     const pending = questionOf(work)
@@ -263,30 +275,108 @@ export function createAgentTeamService(rt) {
     if (dbOf(false).listWorks({ rootWorkId: work.workId, activeOnly: true, limit: null }).length) await stopTree(work, reason, 'system')
     updateReceipt(work.workId, { status: 'undeliverable', error: reason })
   }
-  async function guardWorker(agent) {
+  const inactiveRequest = () => error('This Agent request is no longer active.', 'requester-unavailable')
+  const isContextSource = source => isContextOnlySource(source) || (source?.kind === SOURCE_KIND && source.role === 'task-handoff')
+  const workerSource = source => !isContextSource(source)
+    && (source?.kind === SOURCE_KIND || (source?.kind === REPLY_KIND && source.coordDirectContinuation === true))
+  const workIdOfSource = source => workerSource(source) ? source.coordWorkId ?? rt.workOf?.(source) : undefined
+  const canRunWorker = (work, root, sessionId, source, preStep) => {
+    if (!work || !root || INACTIVE_WORK.has(work.status) || TERMINAL.has(root.status) || root.status === 'stopping') return false
+    // Part switching can forward input before rebinding the durable work row.
+    if (work.sessionId !== sessionId && rt.resolveLogicalSession?.(work.logicalAddress) !== sessionId
+      && (!work.claimToken || !rt.hasActiveWorkClaim?.(work.workId, work.claimToken, sessionId))) return false
+    // The adapter may still have to adopt a restored direct continuation.
+    if (preStep && source?.coordDirectContinuation === true) return true
+    const matchesClaim = (token, key) => (source?.coordClaimToken === undefined || source.coordClaimToken === token)
+      && (source?.coordDeliveryKey === undefined || source.coordDeliveryKey === key)
+    if (matchesClaim(work.claimToken, work.activeDeliveryKey)) return true
+    const restored = work.meta?.requeuedClaim
+    return work.status === 'queued' && source?.retried !== true && restored
+      && matchesClaim(restored.claimToken, restored.deliveryKey)
+  }
+
+  async function workerError(sessionId, workId, source, { dedicated = false, preStep = false } = {}) {
+    if (!workId) return
     let db
     try { db = dbOf(false) } catch (cause) { if (rt.coordDbError?.()) throw cause; return }
-    const candidate = db.listWorks({ limit: null }).find(work => work.sessionId === agent?.session?.id && (requesterOf(work) || requesterOf(db.getWork(work.rootWorkId))))
-    if (!candidate) return
-    const root = requesterOf(candidate) ? candidate : db.getWork(candidate.rootWorkId)
-    const target = rt.botOf(root.botId)
-    if (!activeRequester(requesterOf(root)) || !target || target.private === true || TERMINAL.has(candidate.status)) {
-      await stopUnavailable(root, 'The originating Agent session or public teammate is no longer available.')
-      throw error('This Agent request is no longer active.', 'requester-unavailable')
+    const work = db.getWork(workId)
+    const root = requesterOf(work) ? work : work && db.getWork(work.rootWorkId)
+    const requester = requesterOf(root)
+    if (!requester) return dedicated ? inactiveRequest() : undefined
+    if (!canRunWorker(work, root, sessionId, source, preStep)) return inactiveRequest()
+    const unavailable = () => {
+      const target = rt.botOf(root.botId)
+      return !activeWorkRequester(requester) || !target || target.private === true
     }
-    try { await identity(requesterOf(root).sessionId) } catch (cause) {
-      if (cause.code === 'bot/requester-unavailable') await stopUnavailable(root, cause.message)
-      else dbOf(true).pauseWork(root.workId, { status: 'needs_verification', reason: 'agent_requester_unverified' })
-      throw cause
+    let failure
+    try {
+      if (!unavailable()) await workIdentity(requester)
+    } catch (cause) {
+      failure = cause
     }
+    // Requester verification may yield while cancellation or reassignment changes the claim.
+    if (!canRunWorker(db.getWork(workId), db.getWork(root.workId), sessionId, source, preStep)) return inactiveRequest()
+    if (unavailable() || failure?.code === 'bot/requester-unavailable') {
+      await stopUnavailable(root, failure?.message ?? 'The originating Agent session or public teammate is no longer available.')
+      return failure ?? inactiveRequest()
+    }
+    if (failure) dbOf(true).pauseWork(root.workId, { status: 'needs_verification', reason: 'agent_requester_unverified' })
+    return failure
+  }
+
+  function assignedTaskWork(sessionId) {
+    const task = rt.taskBySession?.(sessionId)?.task
+    const workId = task?.workId ?? (task?.origin === 'bot-handoff' ? task.exchangeId : undefined)
+    return { workId, dedicated: task?.origin === 'agent-handoff' }
+  }
+
+  async function guardWorker(agent, turn) {
+    const sessionId = agent?.session?.id
+    if (!sessionId) return
+    const live = rt.live?.get(sessionId)
+    const source = live?.turn !== undefined && (turn === undefined || live.turn === turn) ? live.info : undefined
+    const workId = workIdOfSource(source)
+    const task = assignedTaskWork(sessionId)
+    const failure = await workerError(sessionId, workId, source, { dedicated: workId === task.workId && task.dedicated })
+      ?? (workId !== task.workId ? await workerError(sessionId, task.workId, undefined, task) : undefined)
+    if (failure) throw failure
+  }
+
+  async function guardWorkerStep({ agent, turn, step, messages }) {
+    const sessionId = agent?.session?.id
+    if (!sessionId) return
+    if (step > 1) await guardWorker(agent, turn)
+
+    const task = assignedTaskWork(sessionId)
+    const surviving = []
+    let checkedAssignment = false
+    for (const message of messages) {
+      const workId = workIdOfSource(message.source)
+      if (workId) {
+        const assigned = workId === task.workId
+        if (await workerError(sessionId, workId, message.source, { preStep: step === 1, dedicated: assigned && task.dedicated })) continue
+        if (assigned) checkedAssignment = true
+      }
+      surviving.push(message)
+    }
+    if (surviving.length !== messages.length) {
+      // The Harness continuation closes over this claimed batch. Rejecting an
+      // empty wake consumes it; throwing would put its messages back in the inbox.
+      messages.splice(0, messages.length, ...surviving)
+      if (step === 1 && !surviving.some(message => !isContextSource(message.source))) {
+        if (!rt.taskOwners?.has(sessionId)) staleWakes.set(agent, turn)
+        return { kind: 'reject' }
+      }
+    }
+    if (step === 1 && !checkedAssignment && await workerError(sessionId, task.workId, undefined, task)) return { kind: 'reject' }
   }
   async function deliverReceipt(work) {
     if (sending.has(work.workId) || disposed) return
     const requester = requesterOf(work)
     const db = dbOf(true)
     const target = rt.botOf(work.botId)
-    if (!activeRequester(requester) || !target || target.private === true) {
-      await stopUnavailable(work, !activeRequester(requester) ? 'The originating Agent session is no longer available.' : 'The teammate is no longer public.')
+    if (!activeWorkRequester(requester) || !target || target.private === true) {
+      await stopUnavailable(work, !activeWorkRequester(requester) ? 'The originating Agent session is no longer available.' : 'The teammate is no longer public.')
       return
     }
     const key = receiptKey(work)
@@ -305,10 +395,10 @@ export function createAgentTeamService(rt) {
       let status = await rt.queryDeliveryStatus?.(requester.sessionId, { idempotencyKey: key })
       if (!current()) return
       if (!status || !['not_found', 'queued', 'running', 'completed', 'failed', 'aborted'].includes(status.status)) throw error('Delivery evidence is unavailable or unreadable.')
-      const { context } = await identity(requester.sessionId, { write: true })
+      const { context } = await workIdentity(requester, { write: true })
       work = current()
       if (!work) return
-      if (!activeRequester(requester) || !rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The originating Agent session or public teammate is no longer available.', 'requester-unavailable')
+      if (!activeWorkRequester(requester) || !rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The originating Agent session or public teammate is no longer available.', 'requester-unavailable')
       if (status.status === 'queued') {
         // Hydrating a cold Agent releases restored input. A still parked live item
         // can be woken using the same identity, with no duplicate pending message.
@@ -327,7 +417,7 @@ export function createAgentTeamService(rt) {
       }
       if (status?.consumed === true || ['queued', 'running'].includes(status?.status)) {
         if (!['queued', 'running', 'completed', 'failed', 'aborted'].includes(status?.status)) throw error('Delivery evidence is unavailable or unreadable.')
-        if (!activeRequester(requester) || !rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The originating Agent session or public teammate is no longer available.', 'requester-unavailable')
+        if (!activeWorkRequester(requester) || !rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The originating Agent session or public teammate is no longer available.', 'requester-unavailable')
         updateReceipt(work.workId, { status: 'delivered', key, enqueued: true, consumed: status.consumed === true })
         return
       }
@@ -338,7 +428,7 @@ export function createAgentTeamService(rt) {
       const body = result.text
       const long = body.length > 8000 ? await rt.attachLong?.(body, 'Agent work ' + work.workRef + ' result.txt') : undefined
       if (!current()) return
-      if (!activeRequester(requester) || !rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The originating Agent session or public teammate is no longer available.', 'requester-unavailable')
+      if (!activeWorkRequester(requester) || !rt.botOf(work.botId) || rt.botOf(work.botId)?.private === true) throw error('The originating Agent session or public teammate is no longer available.', 'requester-unavailable')
       const truncated = body.length > 8000
       const files = long?.files ?? []
       const displayBody = files.length ? long.text : body.slice(0, 8000) + (truncated ? '\n[Result truncated. Read the rest with read_team_work({work_id:"' + work.workRef + '",offset:8000,limit:8000}) before acting on it.]' : '')
@@ -353,7 +443,7 @@ export function createAgentTeamService(rt) {
         agentRequester: requester, resultLength: result.length ?? body.length, resultTruncated: truncated, resultComplete: result.complete,
         ...(question ? { askWork: work.workId } : {}),
       } })
-      if (!current() || !activeRequester(requester)) return
+      if (!current() || !activeWorkRequester(requester)) return
       context.agent.followup(message)
       enqueued = true
       await rt.ctx.sessions?.flush?.(context.agent.session)
@@ -374,7 +464,7 @@ export function createAgentTeamService(rt) {
     reconciling = (async () => {
       for (const work of allWorks()) {
         if (disposed) break
-        try { await identity(requesterOf(work).sessionId) } catch (cause) {
+        try { await workIdentity(requesterOf(work)) } catch (cause) {
           if (cause.code === 'bot/requester-unavailable') await stopUnavailable(work, cause.message)
           else if (!TERMINAL.has(work.status) && work.pauseReason !== 'agent_requester_unverified') dbOf(true).pauseWork(work.workId, { status: 'needs_verification', reason: 'agent_requester_unverified' })
           continue
@@ -397,12 +487,19 @@ export function createAgentTeamService(rt) {
     }
     const workId = ownWork(args.id ?? args.work_id ?? args.target, requester).workId
     const previous = mutations.get(workId)
-    const operation = Promise.resolve(previous).catch(() => {}).then(() => mutate(action, args, requester, { requireRevision: ui }))
+    const operation = Promise.resolve(previous).catch(() => {}).then(() => mutate(action, args, requester, {
+      requireRevision: ui,
+      ...(ui ? {} : { modelAgent: resolved.context.agent }),
+    }))
     mutations.set(workId, operation)
     try { return await operation } finally { if (mutations.get(workId) === operation) mutations.delete(workId) }
   }
   const service = {
-    views, peers, reconcile, askBack, activeRequester, guardWorker,
+    views, peers, reconcile, askBack, activeRequester, guardWorker, guardWorkerStep,
+    consumeStaleWake(agent, turn) {
+      if (staleWakes.get(agent) !== turn) return false
+      return staleWakes.delete(agent)
+    },
     isAgentWork: id => { try { return Boolean(find(id)) } catch { return false } },
     receiptFor(context, reference, targetId) {
       const work = find(reference)
@@ -466,7 +563,7 @@ export function install(rt) {
     if (!agent?.session?.id) return
     let eligible = false
     try {
-      const context = await resolveWorkflowContext(rt, agent.session.id)
+      const context = await resolveWorkflowContext(rt, agent.session.id, { modelAgent: agent })
       eligible = context.kind === 'agent' && context.captureSupported && context.agent === agent
     } catch { /* Unknown, archived, side and Bot Sessions receive no Agent tools. */ }
     if (!eligible) { unmount(agent); return }
@@ -491,8 +588,9 @@ export function install(rt) {
   const offCreated = rt.ctx.on('agent/created', ({ agent }) => sync(agent))
   const offDisposed = rt.ctx.on('agent/disposed', ({ agent }) => unmount(agent))
   const offStep = rt.ctx.on('agent/pre-step', async (input, next) => {
-    await service.guardWorker(input.agent)
     await sync(input.agent)
+    const blocked = await service.guardWorkerStep(input)
+    if (blocked) return blocked
     service.noteMessages(input.agent, input.messages ?? [])
     return next()
   })

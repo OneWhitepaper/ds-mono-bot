@@ -110,6 +110,20 @@ function latestCompletedPrefixBoundary(events) {
   return boundary
 }
 
+function agentEditPrefixBoundary(events, beforeUserSeq) {
+  const boundary = beforeUserSeq - 1
+  for (let seq = boundary; seq >= 0; seq -= 1) {
+    const event = events[seq]
+    // An opening prompt is recorded after the engine sets up its turn. Let the
+    // replacement run its own setup. Keep the exact cut for input during real work.
+    if (event?.type === 'turn/start') return seq - 1
+    if (event?.type === 'step/start' || event?.type === 'agent/inbox/spliced'
+      || (event?.type === 'system/message' && event.data?.message?.source?.kind === 'system-prompt')) continue
+    break
+  }
+  return boundary
+}
+
 export function install(rt) {
   const { ctx } = rt
   const owned = sharedHandles(ctx)
@@ -616,11 +630,13 @@ export function install(rt) {
     }
   }
 
-  async function forkManagedSession(request = {}) {
+  async function forkManagedSession(request = {}, edit) {
     assertActiveContext()
-    const { sessionId: fromSessionId, atSeq, allowMigration } = request
+    const { sessionId: fromSessionId, atSeq, allowMigration, settledAtReply = false } = request
     const buildForkSeed = await loadBuildForkSeed()
     if (request.origin !== undefined || !canOwnAgents() || buildForkSeed === undefined) {
+      if (edit) throw new RemoteError('session/edit-unavailable', 'Message editing is not available on this host')
+      if (settledAtReply) throw new RemoteError('session/fork-unavailable', 'Message branching is not available on this host')
       return ctx.sessionController.fork(request)
     }
     if (allowMigration === false && service('sessions')?.get?.(fromSessionId) === undefined) {
@@ -644,8 +660,19 @@ export function install(rt) {
     }
     try {
       assertActiveContext()
-      const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events)
-      if (boundary === undefined || source.events[boundary]?.seq !== boundary) {
+      if (edit) {
+        const message = source.events[edit.beforeUserSeq]
+        if (message?.seq !== edit.beforeUserSeq || message.type !== 'user/message' || message.surfaceOp !== 'append'
+          || message.data?.source?.kind !== 'user' || message.data.source.principal !== undefined) {
+          throw new RemoteError('session/edit-unavailable', 'This message is no longer available to edit')
+        }
+      }
+      if (settledAtReply && source.events[atSeq]?.type !== 'turn/end') {
+        throw new RemoteError('session/fork-unavailable', 'This reply is no longer available to branch from')
+      }
+      const boundary = edit ? agentEditPrefixBoundary(source.events, edit.beforeUserSeq)
+        : atSeq ?? latestCompletedPrefixBoundary(source.events)
+      if (boundary === undefined || (!(edit && boundary === -1) && source.events[boundary]?.seq !== boundary)) {
         throw new RemoteError(
           'session/fork-unavailable',
           atSeq === undefined
@@ -654,27 +681,52 @@ export function install(rt) {
           { sessionId: fromSessionId },
         )
       }
-      const seed = buildForkSeed(source.events, boundary)
+      const seed = boundary === -1 ? [] : buildForkSeed(source.events, boundary)
       const workspace = await forkWorkspace(source.header)
       assertActiveContext()
-      // Derive the forked child's initial route solely from the seeded event prefix
-      // written to the child so historical forks never inherit a provider chosen after `atSeq`.
-      const recordedSelection = recordedModelSelection(undefined, seed)
+      // A separate branch preserves its historical route. An edit keeps the model
+      // already selected in the conversation before the user pressed Send.
+      const liveSource = edit ? liveAgent(fromSessionId) : undefined
+      const recordedSelection = edit
+        ? selectionOf(liveSource?.model?.current?.()) ?? recordedModelSelection(source.projections?.values?.modelSelection, source.events)
+        : recordedModelSelection(undefined, seed)
+      const permissionPresets = edit ? service('permissionPresets') : undefined
+      const permission = (liveSource && permissionPresets?.current?.(liveSource.session)) ?? source.projections?.values?.permissions?.currentValue
+      if (edit && permission === 'custom') {
+        throw new RemoteError('session/edit-unavailable', 'Choose a permission preset before editing this message')
+      }
+      const workingDirectory = edit ? service('workingDirectory') : undefined
+      const cwd = (liveSource && workingDirectory?.get?.(liveSource.session))
+        ?? (edit ? source.projections?.values?.workingDirectory : undefined)
+        ?? source.header?.cwd
       const composition = await composeAgent(source.projections?.values?.agentPreset ?? undefined, { fallbackSessionId: fromSessionId })
       assertActiveContext()
       const agents = ownerAgents()
-      const childId = `session-${randomUUID()}`
+      const childId = edit?.executionId ?? `session-${randomUUID()}`
       const handle = await runWithoutInitiator(agents, () => agents.create({
         sessionId: childId,
         seed,
         inheritedEventCount: boundary + 1,
         meta: {
-          ...(source.header?.cwd !== undefined ? { cwd: source.header.cwd } : {}),
-          isSeeded: true,
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(boundary >= 0 ? { isSeeded: true } : {}),
           ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
         },
         agentOptions: agentOptions(recordedSelection),
-        setup: composition.setup,
+        setup: settledAtReply || edit ? async (agentCtx, agent) => {
+          const commit = await composition.setup(agentCtx, agent)
+          // DSH releases a seeded inbox after setup. Only messages already in the
+          // conversation belong in a message branch.
+          agent.inbox.clear()
+          if (edit) {
+            if (recordedSelection !== undefined) agent.model.select(recordedSelection)
+            if (permission !== undefined && permissionPresets !== undefined) permissionPresets.set(agent.session, permission)
+            if (cwd !== undefined && workingDirectory?.get?.(agent.session) !== cwd) {
+              await workingDirectory?.set?.(agent, cwd)
+            }
+          }
+          return commit
+        } : composition.setup,
       }))
       try {
         // The inherited prefix replays every `agent-preset/selected` the source logged
@@ -687,7 +739,9 @@ export function install(rt) {
           && service('agentPresets')?.presetForSession?.(handle.agent.session) !== composition.agentPreset) {
           handle.agent.session.append?.('agent-preset/selected', { agentPreset: composition.agentPreset })
         }
-        await service('sessions')?.flush?.(handle.agent.session)
+        if (await service('sessions')?.flush?.(handle.agent.session) === false && edit) {
+          throw new RemoteError('session/edit-pending', 'The edited execution could not be saved')
+        }
       } catch (error) {
         await handle.dispose().catch(() => {})
         throw error
@@ -710,6 +764,27 @@ export function install(rt) {
     } finally {
       try { source?.[Symbol.dispose]?.() } catch {}
     }
+  }
+
+  async function forkAgentExecution({ sessionId, executionId, beforeUserSeq }) {
+    const attached = service('sessions')?.get?.(executionId)
+    const stored = attached ?? await service('sessionPersistence')?.stat?.(executionId)
+    if (stored === undefined) return forkManagedSession({ sessionId }, { executionId, beforeUserSeq })
+    if (isArchivedSession(executionId)) throw new RemoteError('session/edit-unavailable', 'This edited execution was discarded')
+    const source = await readSessionHeader(sessionId)
+    const workspace = source === undefined ? undefined : await forkWorkspace(source)
+    if (workspace !== undefined && !workspace.sessionIds.includes(executionId)) await workspace.attachSession(executionId)
+    await resolveAgent(executionId)
+    return { sessionId: executionId }
+  }
+
+  async function discardAgentExecution(sessionId) {
+    try {
+      await ctx.workspaceRegistry.archiveSession(sessionId)
+    } catch (error) {
+      if (error?.name !== 'WorkspaceUnknownSessionError' || error.sessionId !== sessionId) throw error
+    }
+    rt.releaseSession?.(sessionId, { reason: 'edit-failed' })
   }
 
   const canDisposeArchived = (sessionId, handle) => (
@@ -787,6 +862,8 @@ export function install(rt) {
   }, 'ds-bot: session pool')
 
   Object.assign(rt, {
+    forkAgentExecution,
+    discardAgentExecution,
     resolveAgent,
     liveAgent,
     resolveLiveAgent,

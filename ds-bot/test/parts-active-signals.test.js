@@ -132,6 +132,34 @@ test('activeWorkSignals protects pending approvals below lines.hard from steward
   assert.equal(hard.counts().switchesStarted, 1, 'above lines.hard emergency switch must still proceed')
 })
 
+test('a blocked stale delegation wake resumes the remaining Bot inbox in order', async () => {
+  const host = buildActiveSignalsHost({ tokens: 10_000 })
+  const agent = await host.rt.resolveAgent('s1')
+  const end = { type: 'turn/end', data: { turn: 2, reason: { kind: 'blocked' } } }
+  agent.session.eventAt = seq => seq === 1 ? end : undefined
+  const pending = [{ id: 'first' }, { id: 'second' }]
+  agent.inbox.nextTurn = [...pending]
+  agent.inbox.remove = id => {
+    const index = agent.inbox.nextTurn.findIndex(message => message.id === id)
+    if (index === -1) return false
+    agent.inbox.nextTurn.splice(index, 1)
+    return true
+  }
+  const wakes = []
+  agent.send = (message, target, wake) => {
+    wakes.push({ message, target, wake })
+    agent.inbox.nextTurn.push(message)
+  }
+  let staleWake = false
+  host.rt.agentTeam = { consumeStaleWake: (checked, turn) => checked === agent && turn === 2 && staleWake }
+  await host.triggerIdle()
+  assert.deepEqual(wakes, [])
+  staleWake = true
+  await host.triggerIdle()
+  assert.deepEqual(wakes, [{ message: pending[1], target: 'next-turn', wake: true }])
+  assert.deepEqual(agent.inbox.nextTurn, pending)
+})
+
 test('activeWorkSignals protects open required coordDb waits (call/ask/need_input) and resumes switching once resolved', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-active-coord-'))
   const db = openCoordinationDb({ path: join(dir, 'coordination.sqlite') })

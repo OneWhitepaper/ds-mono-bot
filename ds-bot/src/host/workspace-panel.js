@@ -23,7 +23,7 @@ const MAX_LIST_ENTRIES = 500
 const PARALLEL_LIST_INSPECTS = 8
 const MAX_TEXT_BYTES = 512 * 1024
 const MAX_BINARY_BYTES = 16 * 1024 * 1024
-const MAX_OFFICE_INPUT_BYTES = 32 * 1024 * 1024
+export const MAX_OFFICE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_OUTPUT_BYTES = 24 * 1024 * 1024
 const MAX_OFFICE_CONVERSIONS = 2
 const MAX_MEDIA_TOKENS = 64
@@ -486,7 +486,7 @@ export function classifyOfficeError(error) {
   return 'unavailable'
 }
 
-async function convertOfficeToPdf(inputRealPath, ext, signal) {
+async function convertOfficeToPdf(input, ext, signal) {
   if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
   if (activeOfficeConversions >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
@@ -506,7 +506,11 @@ async function convertOfficeToPdf(inputRealPath, ext, signal) {
     workDir = await mkdtemp(join(tmpdir(), 'dsb-office-'))
     const stagedInput = join(workDir, `source${ext}`)
     const outputPdf = join(workDir, 'preview.pdf')
-    await copyFile(inputRealPath, stagedInput)
+    if (typeof input === 'string') await copyFile(input, stagedInput)
+    else {
+      const file = await open(stagedInput, 'wx', 0o600)
+      try { await file.writeFile(input) } finally { await file.close() }
+    }
     if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
     converter = await kit.createConverter({
       timeoutMs: 45_000,
@@ -525,6 +529,37 @@ async function convertOfficeToPdf(inputRealPath, ext, signal) {
     activeOfficeConversions = Math.max(0, activeOfficeConversions - 1)
     await converter?.dispose?.().catch(() => {})
     if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+export const supportsOfficePreview = name => OFFICE_EXTS.has(extname(name).toLowerCase())
+
+export async function officeFilePreview(file, { readBytes, source, convert = convertOfficeToPdf, format, signal }) {
+  const { name, size } = file
+  const ext = extname(name).toLowerCase()
+  if (size > MAX_OFFICE_INPUT_BYTES) return { ...file, kind: 'too-large', maxBytes: MAX_OFFICE_INPUT_BYTES }
+  if (XLSX_EXTS.has(ext) && format !== 'pdf') {
+    try {
+      const bytes = await readBytes()
+      if (bytes) return { ...file, kind: 'spreadsheet', ext, ...await parseXlsxBuffer(bytes) }
+    } catch (problem) {
+      if (problem?.code === 'bot/aborted') throw problem
+      // Encrypted and non-standard workbooks can still have a PDF preview.
+    }
+  }
+  try {
+    const converted = await convert(await source(), ext, signal)
+    if (converted.status === 'ok') {
+      return { ...file, kind: 'pdf', convertedFrom: ext, mime: 'application/pdf', base64: converted.bytes.toString('base64') }
+    }
+    if (converted.status === 'too-large') {
+      return { ...file, kind: 'too-large', convertedFrom: ext, size: converted.size, maxBytes: converted.maxBytes }
+    }
+    const reason = converted.reason ?? classifyOfficeError(converted.error)
+    return { ...file, kind: 'office-unavailable', ext, reason, ...(converted.error ? { error: converted.error } : {}) }
+  } catch (problem) {
+    if (problem?.code === 'bot/aborted') throw problem
+    return { ...file, kind: 'office-unavailable', ext, reason: classifyOfficeError(problem), error: problem?.message ?? String(problem) }
   }
 }
 
@@ -1808,51 +1843,18 @@ export function install(rt) {
       }
 
       if (OFFICE_EXTS.has(ext)) {
-        if (info.size > MAX_OFFICE_INPUT_BYTES) {
-          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: info.size, maxBytes: MAX_OFFICE_INPUT_BYTES })
-        }
-        if (XLSX_EXTS.has(ext) && body.format !== 'pdf') {
-          try {
+        const payload = { name: fileName, path: relPath, size: info.size }
+        const preview = await officeFilePreview(payload, {
+          format: body.format,
+          readBytes: async () => {
             const { bytes, truncated } = await readBoundedBytes(target, MAX_OFFICE_INPUT_BYTES)
-            if (!truncated) {
-              const parsed = await parseXlsxBuffer(bytes)
-              return withRoot({
-                kind: 'spreadsheet',
-                ext,
-                name: fileName,
-                path: relPath,
-                size: info.size,
-                ...parsed,
-              })
-            }
-          } catch {
-            // Fall through to LibreOffice PDF conversion for encrypted or non-standard workbooks.
-          }
-        }
-        try {
-          const convertFn = typeof rt.convertOfficeToPdf === 'function' ? rt.convertOfficeToPdf : convertOfficeToPdf
-          const converted = await convertFn(target, ext, signal)
-          if (converted.status === 'ok') {
-            return withRoot({
-              kind: 'pdf',
-              convertedFrom: ext,
-              name: fileName,
-              path: relPath,
-              size: info.size,
-              mime: 'application/pdf',
-              base64: converted.bytes.toString('base64'),
-            })
-          }
-          if (converted.status === 'too-large') {
-            return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes })
-          }
-          const reason = converted.reason ?? classifyOfficeError(converted.error)
-          return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: info.size, reason, ...(converted.error ? { error: converted.error } : {}) })
-        } catch (error) {
-          if (error?.code === 'bot/aborted') throw error
-          const reason = classifyOfficeError(error)
-          return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: info.size, reason, error: error?.message ?? String(error) })
-        }
+            return truncated ? undefined : bytes
+          },
+          source: () => target,
+          convert: typeof rt.convertOfficeToPdf === 'function' ? rt.convertOfficeToPdf : undefined,
+          signal,
+        })
+        return withRoot(preview)
       }
 
       const rawOffset = body.offset === undefined ? 0 : Number(body.offset)

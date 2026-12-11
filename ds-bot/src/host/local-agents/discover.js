@@ -2,13 +2,15 @@
 // login-shell PATH plus the usual install folders, and an environment that
 // keeps their own sign-in but leaks nothing of ours.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, posix, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { compareSemver, parseSemver } from '../../shared/semver.js'
 import { isInjectedGitConfigEnvKey } from '../git-config-env.js'
+import { loginPathCommand, parseLoginPathOutput, resolveLoginShell } from '../shell-path.js'
+import { codexCustomAuth, geminiAuthSettings, geminiNativeEnv, hasGeminiOAuth } from './auth-config.js'
 
 // The CLI signs in by itself; an API key or another agent's backend variable in
 // our environment would shadow that or leak, so neither reaches the child.
@@ -56,7 +58,7 @@ export function cleanEnv(extra = {}) {
   // A CLI found outside our sparse PATH (a script with `#!/usr/bin/env node`)
   // needs the same folders to find its interpreter. Windows spells it `Path`.
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-  env[pathKey] = searchDirs().join(delimiter)
+  env[pathKey] = searchDirs({ preferLogin: process.platform !== 'win32' }).join(delimiter)
   for (const [key, value] of Object.entries(extra)) {
     setCaseInsensitiveEnv(env, key, value)
   }
@@ -166,6 +168,7 @@ export function runProbeCommand(file, args, {
   env,
   input,
   onStdout,
+  onStderr,
   timeoutMs = 5_000,
   forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS,
   maxOutputBytes = MAX_PROBE_OUTPUT_BYTES,
@@ -308,7 +311,10 @@ export function runProbeCommand(file, args, {
         return
       }
       stderrBytes += size
-      if (onStdout === undefined) stderr += Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk)
+      const content = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk)
+      if (onStderr !== undefined) {
+        try { onStderr(content) } catch (error) { inputError = error; beginKill() }
+      } else if (onStdout === undefined) stderr += content
     })
 
     child.once('error', spawnError => finish({ spawnError }))
@@ -381,9 +387,35 @@ export async function windowsBundledClis({ env = process.env, query = outputOf, 
 // macOS/Linux apps launched from a dock icon inherit a sparse PATH; the login
 // shell knows where the user actually installed things, and so does npm's global
 // prefix. Both are looked up in the background and kept for a minute.
-let found = { at: 0, dirs: [], bundled: {} }
+const PATH_PROBE_ENV = ['HOME', 'USER', 'LOGNAME', 'SHELL', 'ZDOTDIR', 'TERM', 'LANG', 'LC_ALL', 'LC_CTYPE',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TMPDIR', 'MISE_OFFLINE']
+let found = { at: 0, loginDirs: [], npmBin: undefined, bundled: {} }
 let looking
 let lookingForced
+
+async function probeLoginDirs(shell, env) {
+  const command = loginPathCommand(shell)
+  const options = { env, spawnOptions: { cwd: homedir() }, timeoutMs: 2_500 }
+  for (const flags of [['-l', '-i'], ['-l']]) {
+    const stdout = await outputOf(shell, [...flags, '-c', command], options)
+    const dirs = parseLoginPathOutput(stdout).filter(isAbsolute)
+    if (dirs.length > 0) return dirs
+  }
+  return []
+}
+
+async function posixSearchDirs() {
+  const env = Object.fromEntries(PATH_PROBE_ENV.filter(key => process.env[key] !== undefined)
+    .map(key => [key, process.env[key]]))
+  env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
+  const loginDirs = await probeLoginDirs(resolveLoginShell(), env)
+  // npm bin -g is gone since npm 9. Resolve npm against the fresh shell PATH.
+  const npmPath = searchDirs({ preferLogin: true, loginDirs, npmBin: null }).join(delimiter)
+  const stdout = await outputOf('npm', ['prefix', '-g'], { env: { ...env, PATH: npmPath } })
+  const prefix = stdout?.trim()
+  const npmBin = prefix !== undefined && isAbsolute(prefix) && !/[\r\n:]/.test(prefix) ? join(prefix, 'bin') : undefined
+  return { loginDirs, npmBin, bundled: {} }
+}
 
 export function isBundledExecutable(command, path) {
   return typeof path === 'string' && Object.hasOwn(found.bundled, command) && found.bundled[command] === path
@@ -391,33 +423,30 @@ export function isBundledExecutable(command, path) {
 
 export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis } = {}) {
   const windows = platform === 'win32'
-  if (!(windows && force) && Date.now() - found.at < 60_000) return Promise.resolve()
+  if (!force && Date.now() - found.at < 60_000) return Promise.resolve()
   if (looking) {
     // A normal scan may already have read the old package location before an update.
-    if (windows && force && !lookingForced) return looking.then(() => refreshSearchDirs({ force, platform, scanBundled }))
+    if (force && !lookingForced) return looking.then(() => refreshSearchDirs({ force, platform, scanBundled }))
     return looking
   }
-  lookingForced = windows && force
-  looking = Promise.all([
-    windows ? undefined : outputOf(process.env.SHELL ?? '/bin/sh', ['-l', '-c', 'printf %s "$PATH"']),
-    // `npm bin -g` is gone since npm 9; the prefix holds the bin folder. Node starts
-    // no `.cmd` without a shell, and npm's Windows prefix is fixed, so it is not asked.
-    windows ? undefined : outputOf('npm', ['prefix', '-g']),
-    windows ? scanBundled() : {},
-  ]).then(([loginPath, prefix, bundled]) => {
-    const npmBin = windows ? (process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined)
-      : prefix?.trim() ? join(prefix.trim(), 'bin') : undefined
-    found = { at: Date.now(), dirs: [...(loginPath ?? '').split(delimiter).filter(Boolean), ...(npmBin ? [npmBin] : [])], bundled }
+  lookingForced = force
+  const probe = windows ? Promise.resolve(scanBundled()).then(bundled => ({
+    loginDirs: [], npmBin: process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined, bundled,
+  })) : posixSearchDirs()
+  looking = probe.then(result => {
+    found = { at: Date.now(), ...result }
   }).finally(() => { looking = undefined })
   return looking
 }
 
 // Every folder a CLI may hide in, in lookup order.
-function searchDirs() {
+function searchDirs({ preferLogin = false, loginDirs = found.loginDirs, npmBin = found.npmBin } = {}) {
   const home = homedir()
-  const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+  const hostDirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+  const dirs = preferLogin ? [...new Set([...loginDirs, ...hostDirs.filter(isAbsolute)])] : hostDirs
   for (const extra of [
-    ...found.dirs,
+    ...loginDirs,
+    npmBin ?? '',
     join(home, '.local', 'bin'),
     join(home, '.local', 'share', 'devin', 'cli', '_versions', 'current', 'bin'),
     join(home, '.opencode', 'bin'),
@@ -437,24 +466,24 @@ function searchDirs() {
   return dirs
 }
 
-// The executable's full path, or undefined when the CLI is not installed. Only
-// file checks: the folders from refreshSearchDirs() join once it has run.
-export function findExecutable(name, { platform = process.platform, env = process.env, isFile: fileExists = isFile } = {}) {
+function* executablePaths(name, { platform = process.platform, env = process.env, isFile: fileExists = isFile, preferLogin = false } = {}) {
   const windows = platform === 'win32'
   const pathJoin = windows ? win32.join : join
   const allowedExt = ['.cmd', '.exe', '.bat', '.com']
   const hasExtension = allowedExt.includes(win32.extname(name).toLowerCase())
   if (name.includes('/') || name.includes('\\')) {
-    if (windows && !hasExtension) return undefined
+    if (windows && !hasExtension) return
     const path = name.startsWith('~') ? join(homedir(), name.slice(1)) : name
-    return fileExists(path) ? path : undefined
+    if (fileExists(path)) yield path
+    return
   }
   const pathExt = env.PATHEXT === undefined ? allowedExt : env.PATHEXT.split(';').map(ext => ext.toLowerCase()).filter(ext => allowedExt.includes(ext))
   const extensions = windows && !hasExtension ? pathExt : ['']
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-  const dirs = windows ? [...(env[pathKey] ?? '').split(';').filter(Boolean), ...(platform === process.platform ? searchDirs() : [])] : searchDirs()
+  const dirs = windows ? [...(env[pathKey] ?? '').split(';').filter(Boolean), ...(platform === process.platform ? searchDirs() : [])] : searchDirs({ preferLogin })
   const seen = windows ? new Set() : undefined
   for (const dir of dirs) {
+    if (!windows && preferLogin && !isAbsolute(dir)) continue
     if (seen !== undefined) {
       if (!win32.isAbsolute(dir)) continue
       const key = win32.normalize(dir).replace(/\\+$/u, '')
@@ -463,18 +492,49 @@ export function findExecutable(name, { platform = process.platform, env = proces
     }
     for (const ext of extensions) {
       const path = pathJoin(dir, `${name}${ext}`)
-      if (fileExists(path)) return path
+      if (fileExists(path)) yield path
     }
   }
   // A desktop application's private tools must not join the general command PATH.
   if (windows && extensions.includes('.exe') && Object.hasOwn(found.bundled, name)) {
     const executable = found.bundled[name]
-    if (executable && fileExists(executable)) return executable
+    if (executable && fileExists(executable)) yield executable
   }
-  return undefined
+}
+
+// Only file checks: the folders from refreshSearchDirs() join once it has run.
+export const findExecutable = (name, options) => executablePaths(name, options).next().value
+
+function selectableExecutable(path) {
+  if (!isFile(path)) return false
+  try {
+    accessSync(path, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    return true
+  } catch { return false }
+}
+
+export function validateExecutablePath(value) {
+  if (typeof value !== 'string' || [...value].some(char => char < ' ' || char === '\u007f')) return undefined
+  const path = value.trim()
+  if (!isAbsolute(path) || !selectableExecutable(path)) return undefined
+  if (process.platform === 'win32' && !/\.(?:cmd|exe|bat|com)$/iu.test(path)) return undefined
+  return path
+}
+
+export function findAgentExecutable(name) {
+  return findExecutable(name, { isFile: selectableExecutable, preferLogin: true })
+}
+
+export function findEngineExecutables(spec) {
+  return [...new Set((spec.commands ?? [spec.command])
+    .flatMap(command => [...executablePaths(command, { isFile: selectableExecutable, preferLogin: true })])
+    .filter(isAbsolute))]
 }
 
 export function findEngineExecutable(spec, find = findExecutable) {
+  if (spec.executablePath !== undefined) {
+    return typeof spec.executablePath === 'string' && isAbsolute(spec.executablePath) ? find(spec.executablePath) : undefined
+  }
   for (const command of spec.commands ?? [spec.command]) {
     const path = find(command)
     if (path !== undefined) return path
@@ -485,7 +545,7 @@ export function findEngineExecutable(spec, find = findExecutable) {
 // Keep a normal launch synchronous up to spawn; only a missing Windows bundle needs I/O.
 export function findEngineExecutableForLaunch(spec, find, { platform = process.platform, refresh = refreshSearchDirs } = {}) {
   const path = findEngineExecutable(spec, find)
-  if (path !== undefined || platform !== 'win32' || !['codex', 'claude'].includes(spec.command)) return path
+  if (path !== undefined || spec.executablePath !== undefined || platform !== 'win32' || !['codex', 'claude'].includes(spec.command)) return path
   // A desktop update can remove the cached version directory between listing and launch.
   return refresh({ force: true }).then(() => findEngineExecutable(spec, find))
 }
@@ -581,7 +641,7 @@ export async function probeVersion(executable, args, env, { timeoutMs = 10_000, 
   }
 }
 
-function parseJsonSignIn(stdout) {
+function parseJsonAuth(stdout, check) {
   const trimmed = String(stdout ?? '').trim()
   if (trimmed === '') return null
   const candidate = trimmed.startsWith('{') ? trimmed : trimmed.match(/\{[\s\S]*\}$/u)?.[0]
@@ -590,18 +650,34 @@ function parseJsonSignIn(stdout) {
     const parsed = JSON.parse(candidate)
     if (parsed === null || typeof parsed !== 'object') return null
     for (const key of ['loggedIn', 'logged_in', 'authenticated', 'signedIn', 'signed_in']) {
-      if (typeof parsed[key] === 'boolean') return parsed[key]
+      const signedIn = parsed[key]
+      if (typeof signedIn !== 'boolean') continue
+      const authMethod = signedIn && check.auth === 'claude' ? claudeAuthMethod(parsed.authMethod) : null
+      return { signedIn, authMethod }
     }
   } catch {}
   return null
 }
 
+function claudeAuthMethod(value) {
+  const method = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (/^(claude[._-]?ai|oauth|oauth_token|subscription)$/u.test(method)) return 'account'
+  if (/^(api[_-]?key|api[_-]?key[_-]?helper|bedrock|vertex|foundry)$/u.test(method)) return 'api'
+  return null
+}
+
 function classifySignIn(error, stdout, stderr, check) {
-  const fromJson = parseJsonSignIn(stdout)
+  const fromJson = parseJsonAuth(stdout, check) ?? parseJsonAuth(stderr, check)
   if (fromJson !== null) return fromJson
   const text = `${stdout ?? ''}${stderr ?? ''}`
   if (/not (?:logged|signed) in|not authenticated|unauthenticated|partially authenticated|no (?:active )?(?:account|credentials|token)|please (?:log ?in|sign ?in|authenticate)/iu.test(text)) {
     return false
+  }
+  if (check.auth === 'codex' && error === null) {
+    if (/^\s*(?:API key configured\b|Logged in using (?:an? )?API key\b)/imu.test(text)) {
+      return { signedIn: true, authMethod: 'api' }
+    }
+    if (/^\s*Logged in using ChatGPT\b/imu.test(text)) return { signedIn: true, authMethod: 'account' }
   }
   if (/(?:logged|signed) in/iu.test(text) || /^authenticated(?:\s|$|[:.,])/imu.test(text)) {
     return true
@@ -862,6 +938,9 @@ function probeOne(executable, check, { home, platform, env, extraEnv, isolated, 
   const fileEnv = isIsolated
     ? (isolated === true || (extraEnv !== undefined && extraEnv !== null) ? (extraEnv ?? {}) : env)
     : mergeExtraEnv(env, extraEnv)
+  if (check.auth === 'gemini') return probeGeminiAuth({ home, platform, fileEnv, isIsolated, spawnKeychain, timeoutMs, signal })
+  const codexAuth = check.auth === 'codex' ? probeCodexCustomAuth({ home, platform, fileEnv, env, extraEnv, isIsolated }) : false
+  if (codexAuth === true) return Promise.resolve({ signedIn: true, authMethod: 'api' })
   if (check.macKeychain !== undefined) {
     // macOS Keychain stores the global default account; never attribute it to an isolated profile.
     if (isIsolated) return Promise.resolve(null)
@@ -901,22 +980,55 @@ function probeOne(executable, check, { home, platform, env, extraEnv, isolated, 
       spawnOptions: launch.options,
     }).then((result) => {
       if (result.timedOut || result.aborted || result.overflowed) return null
-      return classifySignIn(result.ok ? null : result.error, result.stdout, result.stderr, check)
+      const auth = classifySignIn(result.ok ? null : result.error, result.stdout, result.stderr, check)
+      // A custom endpoint can use project credentials the inventory has no way to inspect.
+      return codexAuth === null && auth === false ? null : auth
     })
   } catch {
     return Promise.resolve(null)
   }
 }
 
-// true, false, or null when the check cannot tell. Only a CLI's status command
-// can say false; a missing credential in one store proves nothing.
-export async function probeSignIn(executable, check, { home = homedir(), platform = process.platform, env = process.env, extraEnv, isolated = false, spawnKeychain = spawn, spawnWinCred = spawn, timeoutMs = SIGN_IN_TIMEOUT_MS, forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS, maxOutputBytes = MAX_PROBE_OUTPUT_BYTES, signal } = {}) {
-  const deadline = Date.now() + timeoutMs
-  for (let current = check; current !== undefined; current = current.fallback) {
-    if (signal?.aborted) return null
-    const result = await probeOne(executable, current, { home, platform, env, extraEnv, isolated, spawnKeychain, spawnWinCred, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline })
-    if (signal?.aborted) return null
-    if (result !== null) return result
+function probeCodexCustomAuth({ home, platform, fileEnv, env, extraEnv, isIsolated }) {
+  const root = resolveSimpleFile({ file: ['.codex'], envDir: 'CODEX_HOME' }, home, platform, fileEnv, { isolated: isIsolated })
+  if (root === undefined) return null
+  return codexCustomAuth(root, key => !isDroppedEnvKey(key) && envValue(probeEnvWithOverride(env, extraEnv), key, platform) !== '')
+}
+
+async function probeGeminiAuth({ home, platform, fileEnv, isIsolated, spawnKeychain, timeoutMs, signal }) {
+  const profileHome = envValue(fileEnv, 'GEMINI_CLI_HOME', platform) || home
+  if (isIsolated || !isAbsoluteFor(profileHome, platform)) return null
+  const root = join(profileHome, '.gemini')
+  const { selected, external } = geminiAuthSettings(root)
+  if (external) return null
+  const nativeEnv = geminiNativeEnv(root)
+  if (selected === 'vertex-ai') return nativeEnv.vertex ? { signedIn: true, authMethod: 'api' } : null
+  const keychain = platform === 'darwin' && !nativeEnv.forceFile && envValue(fileEnv, 'GEMINI_FORCE_FILE_STORAGE', platform) !== 'true'
+  const stored = (service, account) => keychain && probeMacKeychain({ service, account }, spawnKeychain, timeoutMs, signal)
+  if (selected === 'gemini-api-key' || selected === undefined && nativeEnv.gemini) {
+    if (nativeEnv.gemini || await stored('gemini-cli-api-key', 'default-api-key')) return { signedIn: true, authMethod: 'api' }
+    return null
+  }
+  if (selected !== undefined && selected !== 'oauth-personal') return null
+  if (hasGeminiOAuth(root) || await stored('gemini-cli-oauth', 'main-account')) {
+    return { signedIn: true, authMethod: 'account' }
   }
   return null
+}
+
+// true, false, or null when the check cannot tell. Only a CLI's status command
+// can say false; a missing credential in one store proves nothing.
+export async function probeSignIn(executable, check, options) {
+  return (await probeAuth(executable, check, options)).signedIn
+}
+
+export async function probeAuth(executable, check, { home = homedir(), platform = process.platform, env = process.env, extraEnv, isolated = false, spawnKeychain = spawn, spawnWinCred = spawn, timeoutMs = SIGN_IN_TIMEOUT_MS, forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS, maxOutputBytes = MAX_PROBE_OUTPUT_BYTES, signal } = {}) {
+  const deadline = Date.now() + timeoutMs
+  for (let current = check; current !== undefined; current = current.fallback) {
+    if (signal?.aborted) break
+    const result = await probeOne(executable, current, { home, platform, env, extraEnv, isolated, spawnKeychain, spawnWinCred, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline })
+    if (signal?.aborted) break
+    if (result !== null) return typeof result === 'boolean' ? { signedIn: result, authMethod: null } : result
+  }
+  return { signedIn: null, authMethod: null }
 }

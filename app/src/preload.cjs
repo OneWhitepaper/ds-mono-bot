@@ -44,6 +44,7 @@ if (startPage !== undefined) {
     teamWorkspaceChanged: (path) => { ipcRenderer.send('ds-bot:team-workspace', String(path)) },
     pickPluginSource: (kind) => ipcRenderer.invoke('ds-bot:plugin-pick-source', kind),
     pickWorkspaceFolder: () => ipcRenderer.invoke('ds-bot:workspace-pick-folder'),
+    pickLibraryFolders: () => ipcRenderer.invoke('ds-bot:library-pick-folders'),
     // The Bot browsers, in the shape of DSH Desktop's browser bridge so that ds-bot drives both
     // alike; `forget` clears a key's storage, which here outlives the app.
     browser: browserBridge(),

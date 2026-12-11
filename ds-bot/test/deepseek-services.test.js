@@ -202,6 +202,49 @@ test('status is local: no fetch, prefs normalized, speech.ready requires registr
   assert.match(afterDuplicate.speech.reason, /id taken/)
 })
 
+test('Harness owns DeepSeek dictation and reports its live readiness independently of the API key setting', async () => {
+  let attempts = 0
+  let providers = []
+  const { rt } = setup({ speechToText: {
+    snapshot: () => ({ providers }),
+    register: () => { attempts++; throw new Error('Speech provider already registered: deepseek-asr') },
+  } })
+  assert.equal((await rt.servicesStatus()).speech.registered, false)
+  providers = [{ id: 'deepseek-asr', preparation: { phase: 'ready' } }]
+  const ready = await rt.servicesStatus()
+  assert.equal(attempts, 0, 'MoMo must not compete with the native provider during startup')
+  assert.equal(ready.key.configured, false)
+  assert.deepEqual(ready.speech, {
+    registered: true, providerId: 'deepseek-asr', enabled: true, configured: true, ready: true, reason: undefined,
+  })
+
+  providers = [{ id: 'deepseek-asr', preparation: { phase: 'unavailable', reason: 'sign-in-required' } }]
+  const signedOut = await rt.servicesStatus()
+  assert.equal(signedOut.speech.registered, true)
+  assert.equal(signedOut.speech.configured, false)
+  assert.equal(signedOut.speech.ready, false)
+})
+
+test('turning off DeepSeek blocks explicit and automatic cloud dictation while preserving local dictation', async () => {
+  const { rt } = setup({ prefs: { deepseekServices: { asr: false } } })
+  let selection = 'deepseek-asr'
+  const calls = []
+  const speech = {
+    catalog: () => ({ selection: { providerId: selection } }),
+    transcribe: request => { calls.push(request); return { text: 'dictation' } },
+  }
+  const signal = new AbortController().signal
+  const audio = { audioBase64: 'AAAA' }
+  await assert.rejects(rt.transcribeSpeech(speech, audio, signal), /speech recognition is off/i)
+  selection = 'sensevoice-local'
+  await assert.rejects(rt.transcribeSpeech(speech, { ...audio, providerId: 'deepseek-asr' }, signal), /speech recognition is off/i)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(await rt.transcribeSpeech(speech, audio, signal), { text: 'dictation' })
+  assert.deepEqual(calls, [{ ...audio, providerId: 'sensevoice-local' }])
+  await rt.deepseekEndpoint('deepseek-services-config', { asr: true })
+  assert.deepEqual(await rt.transcribeSpeech(speech, { ...audio, providerId: 'deepseek-asr' }, signal), { text: 'dictation' })
+})
+
 test('config patch: absent keeps, null resets, invalid refuses', async () => {
   const { rt, saved } = setup({ keys: { DEEPSEEK_API_KEY: 'sk-x' } })
   const first = await rt.deepseekEndpoint('deepseek-services-config', { ocr: true, tts: 'deepseek' })

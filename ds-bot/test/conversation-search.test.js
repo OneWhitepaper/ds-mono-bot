@@ -83,6 +83,42 @@ test('reading a hit returns its original message and neighbours from the selecte
   await assert.rejects(rt.readConversation({ botId: 'a', conversationId: 'project', sessionId: 'a-old', seq: 0 }), /does not belong/)
 })
 
+test('desktop Agent search keeps each revision and omits its inherited prefix before paginating', async t => {
+  const { rt, history } = await setup(t)
+  rt.state.agents = { agent: { id: 'agent', name: 'MoMo Agent', sessions: ['original'], retiredSessions: ['archived', 'removed'] } }
+  rt.ctx.workspaceRegistry = { archivedSessionIds: ['archived', 'unrelated'] }
+  rt.readClassicSessionMetadata = async () => new Map([['original', { title: 'Launch Chat' }], ['archived', { title: 'Archived Chat' }]])
+  rt.getAgentConversationVersions = id => id === 'original'
+    ? [{ executionId: id }, { executionId: 'revision-1', beforeSeq: 1 }, { executionId: 'revision-2', beforeSeq: 3, inheritedEventCount: 2 }]
+    : [{ executionId: id }]
+  for (const [id, texts] of Object.entries({
+    original: ['launch beginning', 'launch original'],
+    'revision-1': ['launch beginning', 'launch first edit', 'launch former reply'],
+    'revision-2': ['launch beginning', 'launch first edit', 'launch second edit'],
+    archived: ['launch archived conversation'], removed: ['launch removed conversation'],
+    pending: ['launch pending edit'], unrelated: ['launch unrelated conversation'],
+  })) history[id] = texts.map((text, seq) => ({ seq, time: 100, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } }))
+  const options = { includeAgents: true }
+  const all = []
+  let before
+  do {
+    const page = await rt.searchConversations({ query: 'launch', agentId: 'agent', limit: 2, before }, options)
+    all.push(...page.hits)
+    before = page.cursor
+  } while (before)
+  assert.deepEqual(all.map(hit => hit.anchor), ['revision-2#2', 'revision-1#2', 'revision-1#1', 'original#1', 'original#0', 'archived#0'])
+  assert.deepEqual(all.slice(0, 5).map(hit => [hit.conversationId, hit.title]), Array(5).fill(['original', 'Launch Chat']))
+  assert.equal(all.find(hit => hit.archived)?.conversationId, 'archived')
+  assert.equal((await rt.searchConversations({ query: 'launch' }, options)).hits.filter(hit => hit.agentId).length, 6)
+  assert.equal((await rt.searchConversations({ query: 'launch' }, { ...options, callerSessionId: 'a-now' })).hits.some(hit => hit.agentId), false)
+  assert.equal((await rt.searchConversations({ query: 'launch' })).hits.some(hit => hit.agentId), false)
+  const detail = await rt.readConversation(all[0], options)
+  assert.equal(detail.exact, true)
+  assert.deepEqual(detail.messages.map(hit => hit.text), ['launch beginning', 'launch first edit', 'launch second edit'])
+  await assert.rejects(rt.readConversation({ ...all[0], sessionId: 'pending' }, options), /does not belong/)
+  await assert.rejects(rt.readConversation(all[0], { ...options, callerSessionId: 'a-now' }), /only.*available/i)
+})
+
 test('equal-time pagination keeps numeric message order beyond sequence nine and date bounds', async t => {
   const { rt, history } = await setup(t)
   history['project-now'] = Array.from({ length: 14 }, (_, seq) => ({ seq, time: 200, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `equal message ${seq}` }] } }))

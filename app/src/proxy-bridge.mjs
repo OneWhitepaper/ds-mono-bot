@@ -649,7 +649,7 @@ export async function createProxyBridge({
     return undiciPromise
   }
 
-  const createFetch = () => async (input, init) => {
+  const createFetch = ({ headersTimeoutMs = 0 } = {}) => async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
     let useDirect = false
     if (typeof rawUrl === 'string') {
@@ -660,8 +660,35 @@ export async function createProxyBridge({
     }
     const mod = await ensureUndici()
     const dispatcher = useDirect ? directDispatcher : proxyDispatcher
-    return mod.fetch(input, init ? { ...init, dispatcher } : { dispatcher })
+    if (!Number.isFinite(headersTimeoutMs) || headersTimeoutMs <= 0) {
+      return mod.fetch(input, { ...init, dispatcher })
+    }
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(new Error('Request headers timed out')), headersTimeoutMs)
+    timer.unref()
+    try {
+      const callerSignal = init?.signal === undefined ? input?.signal : init.signal
+      const signal = callerSignal ? AbortSignal.any([callerSignal, timeout.signal]) : timeout.signal
+      return await mod.fetch(input, { ...init, dispatcher, signal })
+    } finally {
+      // Once headers arrive, the caller's signal still controls the response body.
+      clearTimeout(timer)
+    }
   }
+
+  // electron-updater uses Electron's net stack, which cannot take the undici dispatcher.
+  const sessionProxy = () => (closed ? null : {
+    mode: 'fixed_servers',
+    proxyRules: `http=127.0.0.1:${String(bridgePort)};https=127.0.0.1:${String(bridgePort)}`,
+  })
+  const answerLogin = authInfo => (!closed
+    && authInfo?.isProxy === true
+    && String(authInfo.scheme ?? '').toLowerCase() === 'basic'
+    && authInfo.realm === 'MoMo bot'
+    && stripBrackets(authInfo.host) === '127.0.0.1'
+    && Number(authInfo.port) === bridgePort
+    ? { username: 'dsbot', password: secret }
+    : null)
 
   const close = async () => {
     if (closed) return
@@ -676,5 +703,5 @@ export async function createProxyBridge({
     await new Promise(resolve => server.close(() => resolve()))
   }
 
-  return { port: bridgePort, proxyUrl, applyHostEnv, createFetch, close }
+  return { port: bridgePort, proxyUrl, applyHostEnv, createFetch, sessionProxy, answerLogin, close }
 }

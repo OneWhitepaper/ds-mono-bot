@@ -1,15 +1,16 @@
 // MoMo agent sidebar, session header, and blank-session hero for the desktop
 // app's own interface (docs/plans/2026-11-21-own-frontend.md): a plain session list
 // (create, rename, archive) sharing the exact same conversation view and workspace right panel.
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MoMoMark } from '../../../ds-bot/src/client/brand.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { ArchiveIcon, ChevronRightIcon, ClockIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronRightIcon, ClockIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
 import { SPRING_POP } from '../../../ds-bot/src/client/motion.js'
+import { visibleClassicSessions } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
+import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
-import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { summaryText } from './agent-summary-copy.js'
 import { isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
@@ -29,7 +30,7 @@ function folderBaseName(cwd) {
   return parts[parts.length - 1] || trimmed
 }
 
-function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
+function ClassicSessionRow({ session, agent, actions, renaming, menuOpen, showChatSelection }) {
   const inputRef = useRef(null)
   const settledRef = useRef(false)
   useLayoutEffect(() => {
@@ -59,7 +60,7 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
         }
       })()
     }
-    return h('div', { className: 'dsb-classic-row dsb-classic-editing', role: 'listitem' },
+    return h('div', { className: 'dsb-classic-row dsb-classic-editing', role: 'listitem', 'data-session-id': session.id },
       h('input', {
         ref: inputRef,
         className: 'bt-input dsb-classic-input',
@@ -78,90 +79,90 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
       }))
   }
 
+  const selected = showChatSelection && session.active
+  const canOpenMenu = Boolean(actions.openMenu)
+  const openMenu = (event, { anchored = false, focusFirst = false } = {}) => {
+    if (!canOpenMenu) return
+    event.preventDefault?.()
+    event.stopPropagation()
+    const trigger = event.currentTarget
+    const rect = anchored ? trigger?.getBoundingClientRect?.() : null
+    actions.openMenu({ kind: 'agent-session', id: session.id, agentId: agent.id,
+      x: rect ? rect.left : event.clientX, y: rect ? rect.bottom + 4 : event.clientY,
+      origin: 'sidebar', trigger, focusFirst })
+  }
   return h('div', {
     className: 'dsb-classic-row',
     role: 'listitem',
-    'data-active': session.active ? '' : undefined,
-    'data-has-actions': !readOnly ? '' : undefined,
+    'data-active': selected ? '' : undefined,
+    'data-has-actions': canOpenMenu ? '' : undefined,
+    'data-menu-open': menuOpen ? '' : undefined,
     'data-session-id': session.id,
   },
   h('button', {
     type: 'button',
     className: 'dsb-classic-btn',
-    'aria-current': session.active ? 'page' : undefined,
+    'aria-current': selected ? 'page' : undefined,
     onClick: () => actions.openAgentSession(session.id),
-    onContextMenu: (event) => {
-      event.preventDefault()
-      event.stopPropagation()
-      actions.openMenu?.({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
+    onContextMenu: event => openMenu(event, { anchored: !event.clientX && !event.clientY }),
+    onKeyDown: (event) => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event, { anchored: true, focusFirst: true })
     },
   },
+  session.pinned ? h('span', { className: 'dsb-classic-pin', role: 'img', 'aria-label': t('Pinned'), title: t('Pinned') }, h(PinIcon)) : null,
+  session.unread ? h('span', { className: 'dsb-classic-unread', role: 'img', 'aria-label': t('Unread activity'), title: t('Unread activity') }) : null,
   h('span', { className: 'dsb-classic-title' }, sessionLabel(session)),
   session.running
     ? h('span', { className: 'dsb-classic-spinner', role: 'status', 'aria-label': t('Working…'), title: t('Working…') }, h(SpinnerIcon))
     : session.at > 0 ? h('span', { className: 'dsb-classic-time' }, relativeShort(session.at)) : null),
-  !readOnly ? h('div', { className: 'dsb-classic-acts' },
-    h('button', {
+  canOpenMenu ? h('button', {
       type: 'button',
-      className: 'bt-icon-btn dsb-classic-act',
-      'aria-label': t('Rename'),
-      title: t('Rename'),
+      className: 'bt-icon-btn dsb-classic-acts',
+      'aria-label': t('Session actions'),
+      'aria-haspopup': 'menu',
+      'aria-expanded': menuOpen,
+      title: t('Session actions'),
       onClick: (event) => {
-        event.stopPropagation()
-        actions.beginAgentRename?.(session.id)
+        if (menuOpen && actions.closeMenu) actions.closeMenu()
+        else openMenu(event, { anchored: true, focusFirst: event.detail === 0 })
       },
-    }, h(PencilIcon)),
-    h('button', {
-      type: 'button',
-      className: 'bt-icon-btn dsb-classic-act dsb-classic-archive',
-      'aria-label': t('Archive'),
-      title: t('Archive'),
-      onClick: (event) => {
-        event.stopPropagation()
-        void actions.archiveAgentSession(agent.id, session.id).catch(error => actions.reportError?.(error, 'agent-archive'))
+      onKeyDown: (event) => {
+        if (event.key === 'ArrowDown') openMenu(event, { anchored: true, focusFirst: true })
       },
-    }, h(ArchiveIcon))) : null)
+    }, h(DotsIcon)) : null)
 }
 
-function AgentNavigation({ page, actions, children }) {
-  return h('nav', { className: 'dsb-agent-nav', 'aria-label': t('MoMo agent navigation') },
-    h('button', {
-      type: 'button', className: 'dsb-agent-nav-row',
-      'aria-current': page?.id === 'automations' ? 'page' : undefined,
-      onClick: () => actions.openAgentPage?.('automations'),
-    }, h(ClockIcon), h('span', null, t('Scheduled tasks'))),
-    children)
-}
-
-export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi, actions, wide, page, pluginRows }) {
+export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi, actions, wide, pluginRows, showChatSelection = true, allowInlineRename = true }) {
   const roster = useRoster(value => value)
   const agent = (roster.agents ?? [])[0] ?? null
   const readOnly = Boolean(roster.readOnly)
   const renaming = useUi(value => value.renameAgent)
+  const menuSession = useUi(value => value.menu?.origin === 'sidebar' ? value.menu.id : null)
 
   const sessionIds = agent?.sessions ?? []
-  const infoKey = useSessions(list => JSON.stringify(sessionIds.map((id, order) => {
+  const infoKey = useSessions(list => JSON.stringify(visibleClassicSessions(roster, list.byId).map(({ id, updatedAt }) => {
     const row = list.byId[id]
     const blank = row?.blank === true
     return {
       id,
-      order,
       blank,
       title: blank ? '' : (row?.displayTitle || row?.title || ''),
-      at: activityTime(row?.updatedAt),
+      at: updatedAt,
+      pinned: row?.pinned === true,
+      unread: row?.unread === true,
       running: row?.running === true,
-      active: !page && (row?.retainedBy?.mainView ?? 0) > 0,
+      active: (row?.retainedBy?.mainView ?? 0) > 0,
       workspaceId: row?.workspaceId || '',
       workspaceName: row?.workspaceName || '',
     }
-  }).sort((a, b) => (b.at - a.at) || (b.order - a.order))))
+  })))
 
   const workspacesKey = useSessions(list => JSON.stringify(list.workspaces ?? []))
   const folded = useUi(value => value.agentWorkspaceFolds) ?? NO_UI_STATE
   const workspaceOrder = useRef([])
   const statusKey = useSessionStatus(map => JSON.stringify(sessionIds.map(id => ({
     id,
-    running: map.get(id)?.running,
+    running: map.get(agent?.conversationVersions?.[id]?.executionId ?? id)?.running,
   }))))
 
   const sessions = useMemo(() => {
@@ -227,13 +228,12 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     },
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PencilIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
-    h(AgentNavigation, { page, actions },
-      !readOnly && actions.openAgentWorkspace ? h('button', {
+    !readOnly && actions.openAgentWorkspace ? h('button', {
         type: 'button', className: 'dsb-agent-nav-row dsb-classic-workspace-add', 'aria-haspopup': 'dialog',
         onClick: () => actions.openAgentWorkspace(result => {
           if (result?.id) actions.setAgentWorkspaceCollapsed(result.id, false)
         }),
-      }, h(PlusIcon), h('span', null, t('Add project workspace'))) : null),
+      }, h(PlusIcon), h('span', null, t('Add project workspace'))) : null,
     pluginRows,
     h('div', { className: 'dsb-classic-list' },
       groups.length === 0 ? h('div', { className: 'dsb-classic-empty' },
@@ -250,7 +250,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
               },
             }, h(PlusIcon)) : null),
           !folded[group.id] && group.sessions.length ? h('div', { role: 'list', 'aria-label': group.name },
-            group.sessions.map(session => h(ClassicSessionRow, { key: session.id, session, agent, actions, renaming: renaming === session.id, readOnly }))) : null))))
+            group.sessions.map(session => h(ClassicSessionRow, { key: session.id, session, agent, actions, renaming: allowInlineRename && renaming === session.id, menuOpen: menuSession === session.id, showChatSelection }))) : null))))
 }
 
 const NO_STATUS_MAP = new Map()
@@ -297,8 +297,48 @@ export function ClassicBackgroundJobs({ sessionId, feed, readOnly, state, initia
     })))
 }
 
+function ConversationVersionMenu({ sessionId, executionId, history, onOpenSession }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240)
+  const label = t('Version history')
+  useLayoutEffect(() => {
+    if (isOpen) menu.current?.querySelector('[aria-checked="true"]')?.focus()
+  }, [isOpen, menu])
+
+  return h(Fragment, null,
+    h('button', {
+      ref: button,
+      type: 'button',
+      className: 'dsb-classic-bar-pill',
+      'aria-label': label,
+      'aria-haspopup': 'menu',
+      'aria-expanded': isOpen,
+      title: label,
+      onClick: () => { (isOpen ? close : open)() },
+    }, h(ClockIcon), label),
+    h(PopoverMenu, { menuRef: menu, place: shownPlace, leaving, label }, history.versions.map((version, index) => {
+      const current = version.executionId === history.executionId
+      const selected = version.executionId === executionId
+      return h('button', {
+        key: version.executionId,
+        type: 'button',
+        role: 'menuitemradio',
+        'aria-checked': selected,
+        onClick: () => {
+          if (leaving) return
+          close()
+          button.current?.focus({ preventScroll: true })
+          if (selected) return
+          if (current) onOpenSession(sessionId)
+          else onOpenSession(sessionId, { executionId: version.executionId })
+        },
+      }, h('span', { className: 'bt-menu-label' }, t(current ? 'Version {version} (current)' : 'Version {version}', { version: index + 1 })),
+      selected ? h('span', { className: 'bt-menu-check', 'aria-hidden': true }, h(CheckIcon)) : null)
+    }).reverse()))
+}
+
 export function ClassicHeader({
   sessionId,
+  executionId = sessionId,
   agent,
   useSessions,
   useSessionStatus,
@@ -322,7 +362,7 @@ export function ClassicHeader({
     const outline = row.projectionValues?.turnOutline
     return !Array.isArray(outline) || outline.length === 0
   })
-  const running = (useSessionStatus ?? useNoStatus)(map => map.get(sessionId)?.running === true)
+  const running = (useSessionStatus ?? useNoStatus)(map => map.get(executionId)?.running === true) && !readOnly
   const renaming = (useUi ?? useNoUi)(value => value.renameAgent === sessionId)
   const panelView = (useUi ?? useNoUi)(value => (value.details ? value.view : null))
   const browserEnabled = (useRoster ?? useNoRoster)(value => value.browser !== false)
@@ -343,8 +383,11 @@ export function ClassicHeader({
   const showActions = !readOnly && Boolean(agent) && hasRow && !blank
   const canToggleRightPanel = typeof actions?.toggleRightPanel === 'function' || typeof actions?.openFiles === 'function'
   const canToggleBrowser = browserEnabled && (typeof actions?.toggleBrowser === 'function' || typeof actions?.openBrowser === 'function')
+  const history = agent?.conversationVersions?.[sessionId]
 
   const toolbar = h('div', { className: 'dsb-classic-bar-tools' },
+    !inlineRename && history?.versions?.length > 1 && typeof actions?.openAgentSession === 'function'
+      ? h(ConversationVersionMenu, { sessionId, executionId, history, onOpenSession: actions.openAgentSession }) : null,
     inlineRename ? null : controls,
     !inlineRename && controls && (canToggleBrowser || canToggleRightPanel)
       ? h('span', { className: 'dsb-classic-tools-divider', 'aria-hidden': true }) : null,
@@ -416,7 +459,7 @@ export function ClassicHeader({
     const rect = moreRef.current?.getBoundingClientRect?.()
     const x = rect ? Math.round(rect.left) : event.clientX
     const y = rect ? Math.round(rect.bottom + 6) : event.clientY
-    actions.openMenu?.({ kind: 'agent-session', id: sessionId, agentId: agent.id, x, y })
+    actions.openMenu?.({ kind: 'agent-session', id: sessionId, agentId: agent.id, x, y, trigger: moreRef.current, focusFirst: event.detail === 0 })
   }
 
   if (blank) {

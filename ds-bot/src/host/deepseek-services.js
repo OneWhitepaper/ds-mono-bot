@@ -1,8 +1,7 @@
 // DeepSeek's document and speech services (api.deepseek.com/v1/tools/{ocr,asr,tts}):
-// an optional OCR tool for every Bot, a speech-to-text provider for DSH's voice input,
-// and speech synthesis for the voice chat's own reading. These are paid calls on the
-// official endpoint only, billed on the user's DeepSeek API key — never the account
-// sign-in — and each is off until the user turns it on or selects it.
+// an optional OCR tool for every Bot, policy for DSH's voice input, and speech
+// synthesis for the voice chat's own reading. MoMo's direct service calls use
+// the official endpoint and API key. The native recognizer owns its credentials.
 // https://api-docs.deepseek.com/guides/ocr.md /asr.md /tts.md
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -355,7 +354,7 @@ export function install(rt) {
       // Cold start loads first, the same guarantee the status and config endpoints carry.
       await rt.load?.()
       if (servicePrefs(rt).asr === false) {
-        throw new Error('DeepSeek speech recognition is off. Turn it on in DS Bot settings before using this recognizer.')
+        throw dictationOff()
       }
       if (asrReady !== true) {
         const key = await refreshAsrKey()
@@ -373,6 +372,9 @@ export function install(rt) {
       let unregister
       try {
         const service = serviceOf(ctx, 'speechToText')
+        // The current voice bundle owns deepseek-asr. Waiting to see its id is
+        // racy: the recognizer can mount after the registry becomes available.
+        if (typeof service?.snapshot === 'function') return
         if (typeof service?.register !== 'function') return
         unregister = service.register(asrProvider)
         asrRegistration = 'registered'
@@ -404,6 +406,16 @@ export function install(rt) {
     }
   } else if (ctx.get?.('speechToText') !== undefined) {
     mountAsr(ctx)
+  }
+
+  const dictationOff = () => refused('DeepSeek speech recognition is off. Turn it on in DS Bot settings before using this recognizer.')
+
+  async function transcribeSpeech(speech, request, signal) {
+    await rt.load?.()
+    if (servicePrefs(rt).asr !== false) return speech.transcribe(request, signal)
+    const providerId = request.providerId ?? (await speech.catalog()).selection?.providerId
+    if (!providerId || providerId === ASR_PROVIDER_ID) throw dictationOff()
+    return speech.transcribe({ ...request, providerId }, signal)
   }
 
   // ---- text-to-speech -----------------------------------------------------------
@@ -675,7 +687,10 @@ export function install(rt) {
   async function servicesStatus() {
     const key = await refreshAsrKey()
     const prefs = servicePrefs(rt)
-    const speechService = ctx.get?.('speechToText') !== undefined
+    const speech = serviceOf(ctx, 'speechToText')
+    const nativeSnapshot = speech?.snapshot?.()
+    const nativeProvider = nativeSnapshot?.providers.find(provider => provider.id === ASR_PROVIDER_ID)
+    const preparation = nativeProvider?.preparation
     return {
       endpoint: OFFICIAL_ORIGIN,
       key,
@@ -693,15 +708,17 @@ export function install(rt) {
         reason: key.configured !== true ? (key.reason ?? `The DeepSeek API key (${key.ref}) is not set`) : undefined,
       },
       speech: {
-        registered: asrRegistration === 'registered',
+        registered: nativeSnapshot ? nativeProvider !== undefined : asrRegistration === 'registered',
         providerId: ASR_PROVIDER_ID,
         // Absent preference reads as enabled: dictation only ever runs after the
         // user selects this recognizer, so nothing is silently on — and nothing
         // an upgrade writes turns an existing selection off.
         enabled: prefs.asr !== false,
-        configured: key.configured,
-        ready: asrRegistration === 'registered' && key.configured === true && asrReady === true,
-        reason: speechService === false ? 'This DSH has no speech-to-text service (voice input is not mounted)'
+        configured: nativeSnapshot ? nativeProvider !== undefined && preparation?.reason !== 'sign-in-required' : key.configured,
+        ready: nativeSnapshot ? ['ready', 'standby', 'waking'].includes(preparation?.phase)
+          : asrRegistration === 'registered' && key.configured === true && asrReady === true,
+        reason: nativeSnapshot ? undefined
+          : speech === undefined ? 'This DSH has no speech-to-text service (voice input is not mounted)'
           : asrRegistration === 'pending' ? 'The speech provider is registering'
             : asrRegistration === 'registered'
               ? (key.configured !== true ? (key.reason ?? `The DeepSeek API key (${key.ref}) is not set`) : undefined)
@@ -772,5 +789,5 @@ export function install(rt) {
     void Promise.resolve(rt.load?.()).then(() => { syncOcrTool() }).catch(() => {})
   })
 
-  Object.assign(rt, { servicesStatus, deepseekEndpoint, servicePrefs: () => servicePrefs(rt), syncDeepseekTools: syncOcrTool })
+  Object.assign(rt, { servicesStatus, deepseekEndpoint, transcribeSpeech, servicePrefs: () => servicePrefs(rt), syncDeepseekTools: syncOcrTool })
 }

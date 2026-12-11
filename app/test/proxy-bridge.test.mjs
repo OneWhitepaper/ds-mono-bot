@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { Request } from 'undici'
 import { createProxyBridge } from '../src/proxy-bridge.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -875,5 +877,58 @@ test('forwarded https:// to a trusted IP-literal target verifies IP SAN without 
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     await closeServer(tlsTarget)
+  }
+})
+
+test('the update header timeout closes stalled proxy sockets and preserves streaming bodies', async () => {
+  const openProxySockets = new Set()
+  let proxyConnections = 0
+  const silentProxy = net.createServer(socket => {
+    proxyConnections += 1
+    openProxySockets.add(socket)
+    socket.once('close', () => openProxySockets.delete(socket))
+    socket.on('error', () => socket.destroy())
+    socket.resume()
+  })
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.write('first-')
+    const timer = setTimeout(() => res.end('second'), 650)
+    res.once('close', () => clearTimeout(timer))
+  })
+  let bridge
+  try {
+    const proxyPort = await listen(silentProxy)
+    const serverPort = await listen(server)
+    let prefs = { mode: 'custom', url: `http://127.0.0.1:${proxyPort}`, bypass: '' }
+    bridge = await createProxyBridge({
+      getPrefs: () => prefs,
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      timeoutMs: 1_200,
+    })
+    const fetchUpdate = bridge.createFetch({ headersTimeoutMs: 400 })
+    for (const scheme of ['http', 'https']) {
+      const previousConnections = proxyConnections
+      await assert.rejects(fetchUpdate(`${scheme}://release.example.test/asset`), /Request headers timed out/)
+      assert.ok(proxyConnections > previousConnections, `the ${scheme} request reached the stalled proxy`)
+      const deadline = Date.now() + 2_000
+      while (openProxySockets.size && Date.now() < deadline) await delay(20)
+      assert.equal(openProxySockets.size, 0)
+    }
+
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const feed = `http://127.0.0.1:${serverPort}/updates`
+    const download = await fetchUpdate(feed)
+    assert.equal(await download.text(), 'first-second')
+
+    const caller = new AbortController()
+    const cancelled = await fetchUpdate(new Request(feed, { signal: caller.signal }))
+    caller.abort(new Error('caller-cancelled'))
+    await assert.rejects(cancelled.text(), /caller-cancelled/)
+  } finally {
+    for (const socket of openProxySockets) socket.destroy()
+    await bridge?.close()
+    await Promise.all([closeServer(silentProxy), closeServer(server)])
   }
 })

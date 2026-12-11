@@ -52,8 +52,8 @@ const CLIS = {
       },
     },
   },
-  'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
-  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], signedIn: { args: ['login', 'status'] } },
+  'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], signedIn: { args: ['auth', 'status'], auth: 'claude', fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
+  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], signedIn: { args: ['login', 'status'], auth: 'codex' } },
   'cursor-cli': {
     name: 'Cursor CLI', kind: 'acp', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login',
     // `cursor-agent status` validates over the network and requires either both OAuth
@@ -78,7 +78,7 @@ const CLIS = {
     },
   },
   'copilot-cli': { name: 'GitHub Copilot', kind: 'acp', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot' },
-  'gemini-cli': { name: 'Gemini CLI', kind: 'acp', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', signedIn: { file: ['.gemini', 'oauth_creds.json'] } },
+  'gemini-cli': { name: 'Gemini CLI', kind: 'acp', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', signedIn: { auth: 'gemini' } },
   'antigravity': {
     name: 'Antigravity', kind: 'acp', command: 'agy', args: ['acp'], version: ['--version'], signIn: 'agy acp --login',
     quota: { minVersion: '1.5.20', probe: probeAntigravityQuota },
@@ -176,11 +176,12 @@ function quotePowerShellSingle(value) {
 // An engine found under another product's command (Qoder CN) signs in through that command.
 // Isolated profile specs include their config directory environment variable so the user
 // signs into that profile instead of the default global account.
-export function signInFor(spec, path, { platform = process.platform } = {}) {
+export function signInFor(spec, path, { platform = process.platform, exact = false } = {}) {
   let base = spec?.signInBy?.[executableCommand(path)] ?? spec?.signIn
   if (!base || (typeof path === 'string' && hasControlChars(path))) return undefined
-  if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
-    base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
+  if ((exact && typeof path === 'string') || (platform === 'win32' && isBundledExecutable(spec.command, path))) {
+    const command = platform === 'win32' ? `& ${quotePowerShellSingle(path)}` : quotePosixSingle(path)
+    base = command + base.slice(base.split(' ', 1)[0].length)
   }
   if (spec?.profile === true && spec.profileEnvKey && spec.profileDir) {
     const key = String(spec.profileEnvKey)

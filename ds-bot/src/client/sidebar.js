@@ -7,7 +7,7 @@ import { inkFill } from './inks.js'
 import { isMainOf, sectionCollapsed, conversationsOf, conversationFor, currentConversationPart } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
-import { orderedTeamEntries } from './sidebar-order.js'
+import { groupBotSidebarEntries, orderedTeamEntries } from './sidebar-order.js'
 import { PlusIcon, PencilIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, CloudAccountIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { characterMarkup, lookOf, MAIN_LOOK, MASK_ID, nextMarkSerial } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -82,6 +82,7 @@ const withTime = (text, time) => (time ? `${text} · ${time}` : text)
 
 const sameBotRow = (a, b) => a.bot === b.bot
   && a.wide === b.wide
+  && a.showChatSelection === b.showChatSelection
   && a.marked === b.marked
   && a.actions === b.actions
   && a.onDragStart === b.onDragStart
@@ -105,7 +106,7 @@ const anyConversationRunning = (conversations, statuses) => conversations.some(c
   !conversation.archived && statuses.get(conversation.sessionId)?.running === true
 ))
 
-const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, onDragStart }) {
+const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, showChatSelection, marked, onDragStart }) {
   const id = bot.id
   const featured = roster.mainBotId === id
   const hasConversationList = wide && typeof actions.openConversation === 'function'
@@ -202,7 +203,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const engineBadge = bot.engine ? h(AgentBadge, { engine: bot.engine }) : null
   const taskPill = h(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })
   const row = h('button', {
-    type: 'button', className: chiefCard ? 'bt-row bt-chief-row' : 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
+    type: 'button', className: chiefCard ? 'bt-row bt-chief-row' : 'bt-row', 'aria-label': label, 'aria-current': showChatSelection && active ? 'page' : undefined,
     'aria-expanded': hasConversationList ? conversationsExpanded : undefined,
     'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines].join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
@@ -243,11 +244,13 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     h(BotConversations, {
       bot, roster, actions, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork,
       readOnly: Boolean(roster.readOnly), expanded: conversationsExpanded, onExpandedChange: setConversationsExpanded, showHeading: false,
+      showChatSelection,
     }))
 }, sameBotRow, 'BotRow')
 
 const sameRoomRow = (a, b) => a.room === b.room
   && a.wide === b.wide
+  && a.showChatSelection === b.showChatSelection
   && a.marked === b.marked
   && a.actions === b.actions
   && a.onDragStart === b.onDragStart
@@ -258,7 +261,7 @@ const sameRoomRow = (a, b) => a.room === b.room
   && a.roster.byId === b.roster.byId
   && a.roster.inbox === b.roster.inbox
 
-const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, onDragStart }) {
+const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, showChatSelection, marked, onDragStart }) {
   const id = room.id
   // The group's own Session is a chain of parts; the row shows the current one.
   const sessionId = room.sessionId ?? id
@@ -281,7 +284,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   const openTasks = () => { actions.openSession(id); actions.openTaskDeck?.(id) }
   const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', taskCounts.active > 0 ? t('{count} background tasks running', { count: taskCounts.active }) : '', waitLine ?? ''].filter(Boolean).join(', ')
   return h('button', {
-    type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
+    type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': showChatSelection && active ? 'page' : undefined,
     'data-room-id': id, title: wide ? undefined : room.name,
     draggable: wide && onDragStart ? true : undefined,
     onDragStart: wide && onDragStart ? event => onDragStart(event, id) : undefined,
@@ -304,7 +307,7 @@ const agentSessionTitle = session => (session.title === '' ? t('New session') : 
 
 // One expanded agent Session row: title, relative stamp, rename field, and a
 // context menu for rename/archive.
-function AgentSessionRow({ session, agent, actions, renaming, index }) {
+function AgentSessionRow({ session, agent, actions, renaming, index, showChatSelection }) {
   const input = useRef(null)
   useLayoutEffect(() => {
     if (!renaming) return
@@ -337,7 +340,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
       }))
   }
   return h('button', {
-    type: 'button', className: 'bt-agent-sub-row', 'aria-current': session.active ? 'page' : undefined, style: { '--i': index },
+    type: 'button', className: 'bt-agent-sub-row', 'aria-current': showChatSelection && session.active ? 'page' : undefined, style: { '--i': index },
     onClick: () => actions.openAgentSession(session.id),
     onContextMenu: (event) => {
       event.preventDefault()
@@ -350,7 +353,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
 }
 
 // The agent's Session list lives in the Bot workspace alongside the Bots.
-function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked, onDragStart }) {
+function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, showChatSelection, marked, onDragStart }) {
   const artwork = useMoMoArtwork()
   const info = useSessions(list => JSON.stringify(agent.sessions.map((id) => {
     const row = list.byId[id]
@@ -385,7 +388,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const open = active && wide
   return h('div', { className: 'bt-agent' },
     h('button', {
-      type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
+      type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': showChatSelection && active ? 'page' : undefined,
       'data-agent-id': agent.id, title: wide ? undefined : name,
       draggable: wide && onDragStart ? true : undefined,
       onDragStart: wide && onDragStart ? event => onDragStart(event, agent.id) : undefined,
@@ -405,7 +408,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         h('button', { type: 'button', className: 'bt-agent-sub-row bt-agent-new', style: { '--i': 0 }, onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session')) } },
           h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))),
         sessions.map((session, index) => h(AgentSessionRow, {
-          key: session.id, session, agent, actions, index: index + 1,
+          key: session.id, session, agent, actions, index: index + 1, showChatSelection,
           renaming: renaming === session.id,
         })))) : null)
 }
@@ -416,6 +419,18 @@ function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
     : entry.kind === 'room'
       ? h(RoomRow, { key: entry.item.id, ...rowProps, room: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
       : h(AgentRow, { key: entry.item.id, ...rowProps, agent: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
+}
+
+function renderSidebarEntries(entries, rowProps, markedUnread, onDragStart, groupBotsAndRooms) {
+  const render = entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)
+  if (!groupBotsAndRooms) return entries.map(render)
+  return groupBotSidebarEntries(entries).map(({ kind, entries: rows }) => {
+    if (rows.length === 0) return null
+    const label = kind === 'room' ? t('Group chats') : t('Team bots')
+    return h('div', { key: kind, className: 'bt-sidebar-kind', role: 'group', 'aria-label': label },
+      rowProps.wide ? h('div', { className: 'bt-sidebar-kind-title', 'aria-hidden': true }, label) : null,
+      rows.map(render))
+  })
 }
 
 const entrySessionIds = entry => (
@@ -438,8 +453,8 @@ function pileFaces(bots, roster, parsedStatuses) {
   }).sort((a, b) => a.rank - b.rank).slice(0, 3)
 }
 
-function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
-  const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
+function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec, groupBotsAndRooms }) {
+  const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide, showChatSelection } = rowProps
   const input = useRef(null)
   useLayoutEffect(() => {
     if (!renaming) return
@@ -527,7 +542,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
           h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
         h('button', {
           type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, title: `${section.name} (${visibleEntries.length})`,
-          'aria-current': activeEntry ? 'page' : undefined,
+          'aria-current': showChatSelection && activeEntry ? 'page' : undefined,
           onClick: toggle,
           onContextMenu: (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY) },
         },
@@ -537,7 +552,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     return h(Fragment, null,
       h('div', { className: 'bt-rail-sec-div', 'data-sec-id': section.id, title: section.name, onClick: toggle },
         h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
-      entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)))
+      renderSidebarEntries(entries, rowProps, markedUnread, undefined, groupBotsAndRooms))
   }
   const commitRename = (keep) => {
     const value = input.current?.value ?? ''
@@ -607,7 +622,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     'aria-hidden': section.collapsed ? true : undefined,
   },
     h('div', { className: 'bt-sec-body-in' },
-      entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))))
+      renderSidebarEntries(entries, rowProps, markedUnread, onDragStart, groupBotsAndRooms))))
 }
 
 function useListGlide(listRef, layout, key) {
@@ -656,8 +671,8 @@ function useListGlide(listRef, layout, key) {
 // collapsed sidebar: the open column or the avatar rail push the conversation
 // over, the drawer floats above it. Its right edge drags the open width, and
 // down to the rail.
-function LeftColumn({ columnRef, mode, width, onGrip, leaving, children }) {
-  return h('div', { ref: columnRef, className: 'bt-leftcol', 'data-left': mode, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, style: { width: `${width}px` } },
+function LeftColumn({ columnRef, mode, width, leadingWidth, onGrip, leaving, children }) {
+  return h('div', { ref: columnRef, className: 'bt-leftcol', 'data-left': mode, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, inert: leaving || undefined, style: { width: `${width}px`, left: leadingWidth ? `${leadingWidth}px` : undefined } },
     children,
     h('div', { className: 'bt-leftcol-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize sidebar'), title: t('Resize sidebar'), onPointerDown: onGrip }))
 }
@@ -672,7 +687,7 @@ function TitleToggle({ hidden, mode, onToggle }) {
   if (!titlebar && !hidden) return null
   const label = t(hidden ? 'Expand sidebar' : 'Collapse sidebar')
   return h('button', {
-    type: 'button', className: titlebar ? 'bt-title-toggle' : 'bt-round bt-title-toggle', 'data-left': mode, 'aria-label': label, title: label, onClick: onToggle,
+    type: 'button', className: titlebar ? 'bt-title-toggle' : 'bt-round bt-title-toggle', 'data-left': mode, 'aria-label': label, 'aria-expanded': !hidden, title: label, onClick: onToggle,
   }, h(SidebarIcon))
 }
 
@@ -697,7 +712,7 @@ function BootFailed({ actions }) {
 }
 
 export function TeamSidebar(props) {
-  const { wide, useRoster, useUi, useSessions, actions, showAgents = true } = props
+  const { wide, useRoster, useUi, useSessions, actions, showAgents = true, groupBotsAndRooms = false, showChatSelection = true, externalNavigation = false, navigation } = props
   const artwork = useMoMoArtwork()
   const listRef = useRef(null)
   const roster = useRoster(value => value)
@@ -712,6 +727,7 @@ export function TeamSidebar(props) {
   const inboxOpen = useUi(value => value.inbox === true)
   props.useRegistry(value => value)
   const frameSnap = props.useFrame ? props.useFrame(value => value) : { viewport: typeof window === 'undefined' ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 }
+  const leadingWidth = frameSnap.leadingWidth ?? 0
   const pref = props.useSidebarPref ? props.useSidebarPref(value => value) : 'open'
   const layout = frameLayout({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
@@ -793,6 +809,7 @@ export function TeamSidebar(props) {
   const pushed = mode === 'open' ? openWidth : mode === 'hidden' ? 0 : RAIL_WIDTH
   const collapsedWidth = frameSnap.collapsedWidth ?? 0
   const targetMargin = Math.max(0, pushed - collapsedWidth)
+  const paneOffset = leadingWidth + pushed
   const targetSlide = mode === 'hidden' ? 0 : (mode === 'rail' ? RAIL_WIDTH : openWidth)
   const settleTimer = useRef(0)
   const springTimer = useRef(0)
@@ -821,9 +838,10 @@ export function TeamSidebar(props) {
       prevViewport: 0,
       docked: shown !== 'drawer',
       collapsedWidth,
+      leadingWidth,
       width: ourWidth,
       finalMargin: targetMargin,
-      finalPushed: pushed,
+      finalPushed: paneOffset,
       activeCols: [],
       activePanes: [],
       snapPx,
@@ -872,7 +890,7 @@ export function TeamSidebar(props) {
         const margin = state.docked
           ? Math.max(0, snapPx(slide - state.collapsedWidth))
           : Math.max(0, snapPx(values.margin))
-        const paneLeft = state.docked ? slide : Math.max(0, snapPx(values.pane))
+        const paneLeft = state.docked ? state.leadingWidth + slide : Math.max(state.leadingWidth, snapPx(values.pane))
         if (col) {
           col.dataset.sliding = ''
           col.style.transform = `translate3d(${Math.min(0, slide - width)}px,0,0)`
@@ -908,12 +926,13 @@ export function TeamSidebar(props) {
     if (mode !== 'hidden') setHeldMode(mode)
     const docked = shown !== 'drawer'
     if (activeDrag.current !== null) {
-      state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed })
+      state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: paneOffset })
       state.docked = docked
       state.collapsedWidth = collapsedWidth
+      state.leadingWidth = leadingWidth
       state.width = ourWidth
       state.finalMargin = targetMargin
-      state.finalPushed = pushed
+      state.finalPushed = paneOffset
       state.prevHidden = mode === 'hidden'
       state.prevViewport = frameSnap.viewport
       chatRoom.setLeft(targetMargin)
@@ -928,10 +947,11 @@ export function TeamSidebar(props) {
       state.prevViewport = frameSnap.viewport
       state.docked = docked
       state.collapsedWidth = collapsedWidth
+      state.leadingWidth = leadingWidth
       state.width = ourWidth
       state.finalMargin = targetMargin
-      state.finalPushed = pushed
-      state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, true)
+      state.finalPushed = paneOffset
+      state.springs.set({ slide: targetSlide, margin: targetMargin, pane: paneOffset }, curves, true)
       return
     }
     const hiddenChanged = isHidden !== state.prevHidden
@@ -940,9 +960,10 @@ export function TeamSidebar(props) {
     state.prevViewport = frameSnap.viewport
     state.docked = docked
     state.collapsedWidth = collapsedWidth
+    state.leadingWidth = leadingWidth
     state.width = ourWidth
     state.finalMargin = targetMargin
-    state.finalPushed = pushed
+    state.finalPushed = paneOffset
     const inFlight = state.springs.isRunning()
     const canAnimate = typeof requestAnimationFrame === 'function' && !reducedMotion() && !viewportChanged
     if (abortedDrag && col) {
@@ -950,7 +971,7 @@ export function TeamSidebar(props) {
       col.style.width = `${ourWidth}px`
     }
     if (!canAnimate || (!hiddenChanged && !inFlight)) {
-      state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, true)
+      state.springs.set({ slide: targetSlide, margin: targetMargin, pane: paneOffset }, curves, true)
       return
     }
     // If an active or settling drag was aborted by hiding, seed from the reconciled
@@ -958,7 +979,7 @@ export function TeamSidebar(props) {
     if (abortedDrag) {
       const startPushed = docked ? ourWidth : RAIL_WIDTH
       const startMargin = Math.max(0, startPushed - collapsedWidth)
-      state.springs.seed({ slide: ourWidth, margin: startMargin, pane: startPushed })
+      state.springs.seed({ slide: ourWidth, margin: startMargin, pane: leadingWidth + startPushed })
       chatRoom.setLeft(startMargin)
     }
     state.activeCols = chatRoom.columns()
@@ -968,16 +989,16 @@ export function TeamSidebar(props) {
     const liveNow = state.springs.current()
     if (liveNow !== null && state.activePanes.length > 0) {
       const paneNow = docked
-        ? Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide)))
-        : Math.max(0, state.snapPx(liveNow.pane))
+        ? leadingWidth + Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide)))
+        : Math.max(leadingWidth, state.snapPx(liveNow.pane))
       for (const pane of state.activePanes) pane.style.left = `${paneNow}px`
     }
     if (!isHidden && !inFlight && col) {
       col.dataset.sliding = ''
       col.style.transform = `translate3d(${-ourWidth}px,0,0)`
     }
-    state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, false)
-  }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, frameSnap.viewport])
+    state.springs.set({ slide: targetSlide, margin: targetMargin, pane: paneOffset }, curves, false)
+  }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, leadingWidth, paneOffset, frameSnap.viewport])
   useEffect(() => () => {
     activeDrag.current?.cancel(false)
     slideRef.current?.stop(true)
@@ -1016,7 +1037,7 @@ export function TeamSidebar(props) {
       const occupied = at.left === 'open' ? width : RAIL_WIDTH
       const push = Math.max(0, occupied - collapsedWidthRef.current)
       for (const col of columns) col.style.setProperty('margin-left', `${push}px`, 'important')
-      for (const pane of panes) pane.style.left = `${occupied}px`
+      for (const pane of panes) pane.style.left = `${leadingWidth + occupied}px`
     }
     // A snap crossing arms the spring for the switch's glide; the timer takes it
     // back off once the switch has had its duration, or immediately if the pointer
@@ -1037,7 +1058,7 @@ export function TeamSidebar(props) {
     }
     const track = (x) => {
       const prev = last
-      last = dragColumn(x, window.innerWidth)
+      last = dragColumn(x - leadingWidth, window.innerWidth - leadingWidth)
       if (last.left !== liveLeft) {
         liveLeft = last.left
         if (!reducedMotion()) springOn()
@@ -1173,12 +1194,13 @@ export function TeamSidebar(props) {
   useEffect(() => {
     if (mode !== 'drawer') return undefined
     const onDown = (event) => {
-      if (event.target instanceof Element && event.target.closest('.bt-leftcol')) return
+      if (event.target instanceof Element && (event.target.closest('.bt-leftcol')
+        || (externalNavigation && event.target.closest('.dsb-navigation-rail,.bt-account-menu')))) return
       actions.setLeftDrawer?.(false)
     }
     window.addEventListener('mousedown', onDown)
     return () => { window.removeEventListener('mousedown', onDown) }
-  }, [mode])
+  }, [mode, externalNavigation])
 
   const leftDrawerRef = useRef(leftDrawer)
   leftDrawerRef.current = leftDrawer
@@ -1204,7 +1226,7 @@ export function TeamSidebar(props) {
       },
     }
   }, [actions])
-  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
+  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent, showChatSelection }
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === ' ' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
@@ -1246,17 +1268,21 @@ export function TeamSidebar(props) {
         main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…')),
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
   // The foot stands in for the shell's hidden footer; the rail adds a new-chat button.
+  const footerActions = props.renderFooterActions?.(wideContent)
   const foot = wideContent
-    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(AgentReturn, { wide: true, actions }))
+    ? h('div', { className: 'bt-leftcol-foot' }, externalNavigation ? null : h(AccountLauncher, { seat: false, actions }), h(AgentReturn, { wide: true, actions }), footerActions)
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
-        h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
+        externalNavigation ? null : h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PencilIcon)),
-        h(AccountLauncher, { seat: false, actions }),
-        h(AgentReturn, { wide: false, actions }))
-  const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
+        externalNavigation ? null : h(AccountLauncher, { seat: false, actions }),
+        h(AgentReturn, { wide: false, actions }), footerActions)
+  const ungroupedRows = renderSidebarEntries(ungrouped, rowProps, markedUnread, onDragStart, groupBotsAndRooms)
+  const content = navigation && wideContent
+    ? h('div', { className: 'bt-side', 'data-side-navigation': '' }, navigation, foot)
+    : h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
-    wideContent ? h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }) : null,
+    wideContent && !externalNavigation ? h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
@@ -1271,8 +1297,8 @@ export function TeamSidebar(props) {
             'data-drop': dropTarget === '__none__' ? 'true' : undefined,
             onDragOver: event => onDragOverSec(event, '__none__'),
             onDrop: event => onDropSec(event, null),
-          }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+          }, ungroupedRows)
+        : ungroupedRows,
       sections.map(section => h(SectionBlock, {
         key: section.id,
         section,
@@ -1284,13 +1310,14 @@ export function TeamSidebar(props) {
         onDragStart,
         onDragOverSec,
         onDropSec,
+        groupBotsAndRooms,
       }))),
     foot)
   const hideTitleToggle = props.hideTitleToggle === true
   // Chromium collects native drag regions in DOM order. Keep the no-drag toggle
   // after the column in one portal, including when an expanded column remounts.
   const sidebar = h(Fragment, null,
-    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content),
+    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, leadingWidth, onGrip: startDrag, leaving }, content),
     hideTitleToggle ? null : h(TitleToggle, { hidden: mode === 'hidden', mode, onToggle }))
   return typeof document === 'undefined' ? sidebar : createPortal(sidebar, document.body)
 }
@@ -1418,7 +1445,7 @@ const NO_SNAPSHOT = () => null
 // `seat` is the shell's settings.launcher seat: at priority -10 the whale wins it
 // over a shell account plugin's own launcher (the Desktop's "··· More"), which comes
 // back in Agent mode; FooterAccount stands in while no seat exists at all.
-export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSettings, actions: rawActions }) {
+export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSettings, actions: rawActions, side = false, label }) {
   const actions = rawActions && typeof rawActions.openSettings === 'function'
     ? rawActions
     : {
@@ -1496,7 +1523,9 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
   const tick = useViewport(open)
   const anchor = () => {
     const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 })
+    if (rect) setBox(side
+      ? { left: rect.right + 6, bottom: Math.max(8, viewBottom() - rect.bottom) }
+      : { left: rect.left, bottom: viewBottom() - rect.top + 5 })
   }
   useLayoutEffect(() => { if (open) anchor() }, [open, tick])
   const toggle = () => {
@@ -1526,7 +1555,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
   } else if (signedIn) groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
   else if (signedOut) groups.push([[t('Sign in to DeepSeek'), SignInIcon, () => actions.signIn()]])
   return h(Fragment, null,
-    h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
+    h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': label ?? t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
       h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon))),
     open && box ? createPortal(h('div', { ref: menuRef, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
       confirm !== null ? h('div', { className: 'bt-confirm', role: 'alertdialog', 'aria-label': accountT('signOut') },
@@ -1540,7 +1569,10 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
           group.map(([label, Icon, run, hint, stay]) => h('button', {
             key: label, type: 'button', role: 'menuitem',
             onClick: () => {
-              if (stay !== true) setOpen(false)
+              if (stay !== true) {
+                if (side) button.current?.focus()
+                setOpen(false)
+              }
               try {
                 void Promise.resolve(run()).catch(error => actions.reportError?.(error, 'menu'))
               } catch (error) {
@@ -1867,7 +1899,12 @@ ${BOT_CONVERSATIONS_CSS}
 /* Sidebar sections: collapsible header with a 3D character pile and live status when
    folded, active conversation peek, drag-and-drop highlight, and 88px rail cluster. */
 .bt-sec-ungrouped{display:flex;flex-direction:column;gap:3px;border-radius:10px;transition:min-height .14s ease,background-color .14s ease,box-shadow .14s ease}
-.bt-sec-ungrouped[data-dragging=true]:empty{min-height:28px;margin-bottom:2px;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
+.bt-sidebar-kind{display:flex;flex-direction:column;gap:3px}
+.bt-sidebar-kind:not(:has(.bt-row)){display:none}
+.bt-sidebar-kind-title{color:var(--bt-ink-2);font-size:13px;font-weight:600;line-height:18px;padding:8px 10px 2px}
+.bt-sidebar-kind:has(.bt-row)+.bt-sidebar-kind{margin-top:8px}
+.bt-rail .bt-sidebar-kind{align-items:center;gap:8px}
+.bt-sec-ungrouped[data-dragging=true]:not(:has(.bt-row)){min-height:28px;margin-bottom:2px;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}

@@ -1704,6 +1704,7 @@ export function install(rt) {
       const rows = []
       for (const part of parts) {
         for await (const line of rt.partLines(part.sessionId, AbortSignal.timeout(INDEX_TIMEOUT_MS), { pages: Infinity, throughSeq: part.throughSeq })) {
+          if (Number.isInteger(part.fromSeq) && line.seq < part.fromSeq) continue
           const row = { ...line, session: part.sessionId }
           if (!terms.every(term => row.text.toLowerCase().includes(term))) continue
           if (Number.isFinite(fromTime) && row.time < fromTime || Number.isFinite(toTime) && row.time > toTime) continue
@@ -1721,6 +1722,11 @@ export function install(rt) {
     const bounds = parts.filter(part => Number.isInteger(part.throughSeq)).map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
     const { sql, args } = termQuery(terms, parts.map(part => part.sessionId), max + 1, undefined, bounds)
     const filters = []
+    for (const part of parts) {
+      if (!Number.isInteger(part.fromSeq)) continue
+      filters.push('NOT (session = ? AND seq < ?)')
+      args.push(part.sessionId, part.fromSeq)
+    }
     if (before) {
       filters.push('(time < ? OR (time = ? AND (session < ? OR (session = ? AND seq < ?))))')
       args.push(before.time, before.time, before.session, before.session, before.seq)

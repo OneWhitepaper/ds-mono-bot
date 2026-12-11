@@ -389,6 +389,7 @@ export function createSessionStore({
       const nextOutline = [...byTurn.values()].sort((a, b) => a.turn - b.turn)
       if (nextOutline.length > 0) reconciledMaxTurn = nextOutline[nextOutline.length - 1].turn
       return {
+        ...list,
         ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
         byId: {
           ...list.byId,

@@ -66,7 +66,7 @@ const FAILURES = {
   TOOL_HISTORY_INVALID: 'The conversation history has an incomplete tool call',
   LOCAL_AGENT_SESSION_LOST: 'The local agent session could not be resumed',
   LOCAL_AGENT_MISSING: 'The local agent is not available',
-  LOCAL_AGENT_SIGNIN: 'The local agent needs a sign-in',
+  LOCAL_AGENT_SIGNIN: 'Local agent authentication failed',
   LOCAL_AGENT_QUOTA: 'The local agent is out of quota',
   LOCAL_AGENT_BUSY: 'The local agent is busy right now',
   LOCAL_AGENT_EXIT: 'The local agent closed unexpectedly',

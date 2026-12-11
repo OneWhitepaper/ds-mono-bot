@@ -215,6 +215,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
     '--bt-tag-bg': rgba(mode.text, dark ? 0.09 : 0.06), '--bt-tag-ink': rgba(mode.text, 0.58),
     // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
     '--bt-warn': dark ? '#f0b84a' : '#8a5a00',
+    '--bt-inbox-dot': dark ? '#78a9fa' : '#3476d5',
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')

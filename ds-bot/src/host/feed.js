@@ -239,7 +239,7 @@ export function install(rt) {
     clearWritingFor(id)
   })
 
-  ctx.on('session/event', (session, event) => {
+  ctx.on('session/event', function onFeedSessionEvent(session, event) {
     if (!listening()) {
       if (lastLocalLeftAt > 0) invalidateReplay()
       return

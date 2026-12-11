@@ -4,9 +4,108 @@ import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { AGENT_SESSION_TITLE_MAX } from './constants.js'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
+import { indexAgentEditExecutions, installAgentMessageEdits } from './agent-message-edits.js'
 import { installAgentSideSessions } from './agent-side-sessions.js'
 import { serviceOf } from './services.js'
 import { personalModelEffort } from './model-preferences.js'
+
+const rootSessionIds = state => new Set(Object.values(state.agents ?? {}).flatMap(agent => agent.sessions ?? []))
+
+function numberedTitle(title) {
+  const match = /^(.*?)(?:\s*（([1-9]\d*)）|\s+\(([1-9]\d*)\))$/u.exec(title)
+  const number = Number(match?.[2] ?? match?.[3])
+  return match && Number.isSafeInteger(number) && number >= 2 && number < Number.MAX_SAFE_INTEGER
+    ? { base: match[1], number }
+    : undefined
+}
+
+function formatForkTitle(base, number) {
+  const suffix = `（${number}）`
+  // The pinned Harness also caps persisted titles at 80 UTF-8 bytes.
+  let remaining = AGENT_SESSION_TITLE_MAX - Buffer.byteLength(suffix)
+  let prefix = ''
+  for (const codePoint of base) {
+    remaining -= Buffer.byteLength(codePoint)
+    if (remaining < 0) break
+    prefix += codePoint
+  }
+  return prefix.trimEnd() + suffix
+}
+
+function nextForkTitle(sourceTitle, titles) {
+  const source = numberedTitle(sourceTitle)
+  const siblings = titles.map(numberedTitle).filter(Boolean)
+  const sameFamily = (base, member) => formatForkTitle(base, member.number) === formatForkTitle(member.base, member.number)
+  // A numbered child's base may have been shortened to fit the byte limit.
+  // Recover the complete base from the source name when it still exists.
+  const root = source && titles.find(title => title !== sourceTitle && sameFamily(title, source))
+  const numberedSource = source && (root || siblings.some(sibling => sibling.number !== source.number && sameFamily(source.base, sibling)))
+  const base = numberedSource ? (root || source.base) : sourceTitle
+  let highest = numberedSource ? source.number : 1
+  for (const sibling of siblings) {
+    if (sameFamily(base, sibling)) highest = Math.max(highest, sibling.number)
+  }
+  return formatForkTitle(base, highest + 1)
+}
+
+function pinnedSessionIds(rt) {
+  const owned = rootSessionIds(rt.state)
+  const archived = new Set(rt.ctx.workspaceRegistry?.archivedSessionIds ?? [])
+  return [...(rt.ctx.workspaceRegistry?.pinnedSessionIds ?? [])].filter(id => owned.has(id) && !archived.has(id))
+}
+
+function sessionReadingService(ctx) {
+  const service = serviceOf(ctx, 'sessionStatus')
+  return typeof service?.mark === 'function' && typeof service.follow === 'function' ? service : undefined
+}
+
+async function sessionReadingBaseline(service, signal) {
+  const controller = new AbortController()
+  const signals = [controller.signal, AbortSignal.timeout(5_000)]
+  if (signal) signals.push(signal)
+  const iterator = service.follow(AbortSignal.any(signals))[Symbol.asyncIterator]()
+  try {
+    const first = await iterator.next()
+    if (first.done || first.value?.type !== 'baseline' || !Array.isArray(first.value.items)) {
+      throw new Error('Session reading state is not available on this host')
+    }
+    return first.value.items
+  } finally {
+    controller.abort()
+    await iterator.return?.()
+  }
+}
+
+function agentSessionReadingState(rt, records) {
+  const owned = rootSessionIds(rt.state)
+  const archived = new Set(rt.ctx.workspaceRegistry?.archivedSessionIds ?? [])
+  const activeIds = new Map([...owned].filter(id => !archived.has(id)).map(id => [rt.activeAgentExecution?.(id) ?? id, id]))
+  const sessionReadStates = records.filter(record => activeIds.has(record.sessionId))
+    .map(({ sessionId, completedTurn, readTurn, manualUnread }) => ({ sessionId: activeIds.get(sessionId), completedTurn, readTurn, manualUnread }))
+  const unreadSessionIds = sessionReadStates.filter(record => record.manualUnread === true || record.completedTurn > record.readTurn)
+    .map(record => record.sessionId)
+  return { sessionReadStates, unreadSessionIds }
+}
+
+export async function agentSessionMenuState(rt, signal) {
+  const registry = rt.ctx.workspaceRegistry
+  const state = {
+    pinnedSessionIds: pinnedSessionIds(rt),
+    unreadSessionIds: [],
+    sessionReadStates: [],
+    sessionPinAvailable: typeof registry?.pinSession === 'function' && typeof registry.unpinSession === 'function',
+    sessionUnreadAvailable: false,
+  }
+  const service = sessionReadingService(rt.ctx)
+  if (service === undefined) return state
+  try {
+    const records = await sessionReadingBaseline(service, signal)
+    return { ...state, ...agentSessionReadingState(rt, records), sessionUnreadAvailable: true }
+  } catch {
+    signal?.throwIfAborted()
+  }
+  return state
+}
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -14,16 +113,33 @@ export function install(rt) {
   /** @type {Map<string, string>} Session id -> MoMo agent record id. */
   const sessionIndex = new Map()
   const retiredIndex = new Map()
+  const executionOwners = new Map()
   // store.js calls this from indexSessions after every adopt and save.
   rt.indexAgents = () => {
     sessionIndex.clear()
     retiredIndex.clear()
+    executionOwners.clear()
     for (const agent of Object.values(state.agents)) {
-      for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
+      for (const sessionId of agent.sessions ?? []) {
+        sessionIndex.set(sessionId, agent.id)
+        executionOwners.set(sessionId, sessionId)
+      }
       if (Array.isArray(agent.retiredSessions)) {
-        for (const sessionId of agent.retiredSessions) retiredIndex.set(sessionId, agent.id)
+        for (const sessionId of agent.retiredSessions) {
+          retiredIndex.set(sessionId, agent.id)
+          executionOwners.set(sessionId, sessionId)
+        }
       }
       const reachable = new Set([...(agent.sessions ?? []), ...(agent.retiredSessions ?? [])])
+      indexAgentEditExecutions(agent, (executionId, parentId) => {
+        sessionIndex.set(executionId, agent.id)
+        executionOwners.set(executionId, parentId)
+        reachable.add(executionId)
+      }, (executionId, parentId) => {
+        retiredIndex.set(executionId, agent.id)
+        executionOwners.set(executionId, parentId)
+        reachable.add(executionId)
+      })
       const activeSideIds = new Set((agent.sideSessions ?? []).map(item => item.id))
       const pending = [...(agent.sideSessions ?? []), ...(agent.retiredSideSessions ?? [])].filter(item => item?.origin === 'side' && typeof item.id === 'string' && typeof item.parentSessionId === 'string')
       for (let pass = 0; pass < pending.length; pass++) {
@@ -98,24 +214,59 @@ export function install(rt) {
     return sessionId
   }
 
-  async function forkAgentSession(sessionId, { atSeq } = {}) {
+  let forkQueue = Promise.resolve()
+  function forkAgentSession(sessionId, options) {
+    // Choose the next title only after the preceding fork has been saved.
+    const fork = forkQueue.then(() => rt.withAgentConversationWrite(sessionId, executionId => (
+      forkAgentSessionInner(executionOwners.get(sessionId) ?? sessionId, executionId, options)
+    )))
+    forkQueue = fork.catch(() => {})
+    return fork
+  }
+
+  async function forkAgentSessionInner(sessionId, executionId, { atSeq, settledAtReply = false } = {}) {
     writeCheck()
     const agent = agentOf(sessionId)
     if (agent === undefined) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
+    if (settledAtReply) {
+      activeRootSession(sessionId)
+      if (rt.forkManagedSession === undefined) throw new Error('Message branching is not available on this host')
+    }
     const doFork = rt.forkManagedSession ?? (typeof ctx.sessionController?.fork === 'function' ? req => ctx.sessionController.fork(req) : undefined)
     if (doFork === undefined) throw new Error('Session fork is not available on this host')
     const req = {
-      sessionId,
+      sessionId: executionId,
       ...(Number.isSafeInteger(atSeq) && atSeq >= 0 ? { atSeq } : {}),
+      ...(settledAtReply ? { settledAtReply } : {}),
     }
+    if (typeof serviceOf(ctx, 'sessionTitle')?.rename !== 'function') {
+      throw new Error('Session renaming is not available on this host')
+    }
+    const title = await agentForkTitle(agent, sessionId)
     const res = await doFork(req)
     const forkedId = typeof res === 'string' ? res : res?.sessionId
-    if (typeof forkedId !== 'string' || forkedId === '') {
+    if (typeof forkedId !== 'string' || forkedId === '' || forkedId === executionId) {
       throw new Error('Failed to fork session')
     }
-    if (!agent.sessions.includes(forkedId)) agent.sessions.push(forkedId)
-    await rt.save()
-    return { sessionId: forkedId, agentId: agent.id }
+    let accepted
+    try {
+      accepted = await writeSessionTitle(forkedId, title, { flush: true })
+      if (agentById(agent.id) !== agent) throw new Error(`Unknown ${MOMO_AGENT_NAME}`)
+      if (!agent.sessions.includes(forkedId)) agent.sessions.push(forkedId)
+      await rt.save({ required: true })
+    } catch (error) {
+      agent.sessions = agent.sessions.filter(id => id !== forkedId)
+      rt.indexAgents()
+      try { await ctx.workspaceRegistry.archiveSession(forkedId) } catch {}
+      rt.releaseSession?.(forkedId, { reason: 'fork-failed' })
+      throw error
+    }
+    return {
+      sessionId: forkedId,
+      agentId: agent.id,
+      title: accepted?.title ?? title,
+      titleSeq: accepted?.eventSeq,
+    }
   }
 
   // A root Session the user opened from a MoMo agent page (the hero's workspace
@@ -172,21 +323,32 @@ export function install(rt) {
   const alreadyGone = (error, sessionId) => error?.name === 'WorkspaceUnknownSessionError'
     && error?.sessionId === sessionId
 
-  async function archiveAgentSession(agentId, sessionId) {
-    writeCheck()
-    const agent = record(agentId)
-    if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
-    // Archive first: the Session leaves the Agent only once it is actually gone,
-    // so a failed archive stays retryable and keeps its tool restriction.
-    try {
-      await ctx.workspaceRegistry.archiveSession(sessionId)
-    } catch (error) {
-      if (!alreadyGone(error, sessionId)) throw error
+  const conversationSessions = sessionId => [...executionOwners]
+    .filter(([id, owner]) => owner === sessionId && id !== sessionId).map(([id]) => id).concat(sessionId)
+
+  async function archiveConversation(sessionId) {
+    const ids = conversationSessions(sessionId)
+    for (const id of ids) {
+      try {
+        await ctx.workspaceRegistry.archiveSession(id)
+      } catch (error) {
+        if (!alreadyGone(error, id)) throw error
+      }
     }
-    agent.sessions = agent.sessions.filter(id => id !== sessionId)
-    rememberRetired(agent, sessionId)
-    await rt.save()
-    rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
+    return ids
+  }
+
+  async function archiveAgentSession(agentId, sessionId) {
+    return lockConversation(sessionId, async () => {
+      writeCheck()
+      const agent = record(agentId)
+      if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
+      const ids = await archiveConversation(sessionId)
+      agent.sessions = agent.sessions.filter(id => id !== sessionId)
+      rememberRetired(agent, sessionId)
+      await rt.save()
+      for (const id of ids) rt.releaseSession?.(id, { reason: 'agent-archived' })
+    })
   }
 
   // A permanent delete by another plugin leaves a reference whose Session can never
@@ -225,16 +387,84 @@ export function install(rt) {
     }
   })
 
+  async function agentForkTitle(agent, sessionId) {
+    const metadata = await rt.readClassicSessionMetadata()
+    const ids = new Set([sessionId, ...agent.sessions, ...(agent.retiredSessions ?? [])])
+    const titles = new Map([...ids].map(id => [id, metadata.get(id)?.title?.trim() || '']))
+    const query = serviceOf(ctx, 'sessionQuery')
+    if (typeof query?.readTitleSnapshots === 'function') {
+      // The standard list can omit cold titles when the projection cache is absent.
+      const needsTitle = [...ids].filter(id => id === sessionId || (!titles.get(id) && metadata.get(id)?.blank !== true))
+      const snapshots = await query.readTitleSnapshots(needsTitle, AbortSignal.timeout(15_000))
+      for (const snapshot of snapshots) {
+        if (snapshot.status === 'fulfilled') titles.set(snapshot.sessionId, snapshot.value.title?.title || '')
+      }
+    }
+    const sourceTitle = titles.get(sessionId) || 'New session'
+    titles.delete(sessionId)
+    return nextForkTitle(sourceTitle, [...titles.values()].filter(Boolean))
+  }
+
+  function writeSessionTitle(sessionId, title, { flush = false } = {}) {
+    return (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
+      const agent_ = await rt.resolveAgent(sessionId)
+      const accepted = await ctx.sessionTitle.rename(agent_.session, title)
+      if (flush && await serviceOf(ctx, 'sessions')?.flush?.(agent_.session) === false) {
+        throw new Error('Failed to save the forked session title')
+      }
+      return accepted
+    })
+  }
+
   async function renameAgentSession(agentId, sessionId, title) {
     writeCheck()
     const agent = record(agentId)
     if (!agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
     const clean = String(title ?? '').trim()
     if (clean === '') throw new Error('A session needs a title')
-    await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
-      const agent_ = await rt.resolveAgent(sessionId)
-      await ctx.sessionTitle.rename(agent_.session, clean.slice(0, AGENT_SESSION_TITLE_MAX))
-    })
+    await writeSessionTitle(sessionId, clean.slice(0, AGENT_SESSION_TITLE_MAX))
+  }
+
+  function activeRootSession(sessionId) {
+    const agent = agentOf(sessionId)
+    if (agent === undefined || !agent.sessions.includes(sessionId)) throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
+    if (ctx.workspaceRegistry?.archivedSessionIds?.includes(sessionId)) throw new Error('Restore the archived session before changing it')
+  }
+
+  async function setAgentSessionPinned(sessionId, pinned) {
+    writeCheck()
+    activeRootSession(sessionId)
+    if (typeof pinned !== 'boolean') throw new Error('Session pinned state must be a boolean')
+    const registry = ctx.workspaceRegistry
+    const method = pinned ? 'pinSession' : 'unpinSession'
+    if (typeof registry?.[method] !== 'function') throw new Error('Session pinning is not available on this host')
+    await registry[method](sessionId)
+    return { pinnedSessionIds: pinnedSessionIds(rt) }
+  }
+
+  async function setAgentSessionUnread(sessionId, unread, { throughTurn, preserveManual } = {}, signal) {
+    writeCheck()
+    activeRootSession(sessionId)
+    if (typeof unread !== 'boolean') throw new Error('Session unread state must be a boolean')
+    if (throughTurn !== undefined && (!Number.isSafeInteger(throughTurn) || throughTurn < 0)) throw new Error('Read turn must be a nonnegative integer')
+    if (preserveManual !== undefined && typeof preserveManual !== 'boolean') throw new Error('Preserving a manual unread mark must be a boolean')
+    const service = sessionReadingService(ctx)
+    if (service === undefined) throw new Error('Session reading state is not available on this host')
+    const executionId = rt.activeAgentExecution(sessionId)
+    let action = { type: 'unread' }
+    if (!unread) {
+      if (throughTurn === undefined) {
+        const records = await sessionReadingBaseline(service, signal)
+        throughTurn = records.find(item => item.sessionId === executionId)?.completedTurn ?? 0
+        writeCheck()
+        activeRootSession(sessionId)
+        if (rt.activeAgentExecution(sessionId) !== executionId) throw new Error('The active conversation version changed')
+      }
+      action = { type: preserveManual === true ? 'acknowledge' : 'read', throughTurn }
+    }
+    signal?.throwIfAborted()
+    await service.mark(executionId, action)
+    return agentSessionReadingState(rt, await sessionReadingBaseline(service, signal))
   }
 
   async function removeAgent(agentId) {
@@ -242,10 +472,11 @@ export function install(rt) {
     const agent = record(agentId)
     const sessions = [...agent.sessions, ...(agent.sideSessions ?? []).map(item => item.id)]
     const kept = []
+    const executions = []
     let failure
     for (const sessionId of sessions) {
       try {
-        await ctx.workspaceRegistry.archiveSession(sessionId)
+        executions.push(...await lockConversation(sessionId, () => archiveConversation(sessionId)))
       } catch (error) {
         // A Session deleted outside dsh is already gone; it must not keep the
         // whole Agent alive forever.
@@ -260,7 +491,7 @@ export function install(rt) {
     }
     // What could not be archived stays with the Agent, so it keeps its tool
     // restriction and the removal can be retried from the same place.
-    const archivedIds = sessions.filter(id => !kept.includes(id))
+    const archivedIds = [...new Set([...sessions.filter(id => !kept.includes(id)), ...executions])]
     if (kept.length > 0) {
       agent.sessions = kept.filter(id => agent.sessions.includes(id))
       agent.retiredSideSessions = [...(agent.retiredSideSessions ?? []), ...(agent.sideSessions ?? []).filter(item => !kept.includes(item.id))]
@@ -276,5 +507,6 @@ export function install(rt) {
 
   installAgentSideSessions(rt, { record, writeCheck, agentOf })
 
-  Object.assign(rt, { agentOf, agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, forkAgentSession, removeAgent })
+  Object.assign(rt, { agentOf, agentExecutionOwner: id => executionOwners.get(id), agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, setAgentSessionPinned, setAgentSessionUnread, forkAgentSession, removeAgent })
+  const lockConversation = installAgentMessageEdits(rt, { agentOf, agentScheduleOwnerOf, agentById, writeCheck })
 }

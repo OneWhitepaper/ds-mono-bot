@@ -19,7 +19,7 @@ const CSS = `
 .bt-cs-message[data-match]{background:var(--bt-accent-soft);border-radius:8px;padding:8px}
 `
 
-export function ConversationSearch({ actions, roster, onClose, onOpenHit, initialFilters = {} }) {
+export function ConversationSearch({ actions, roster, onClose, onOpenHit, initialFilters = {}, includeAgents = false }) {
   const [query, setQuery] = useState(initialFilters.query ?? '')
   const [scope, setScope] = useState(initialFilters.roomId ? `room:${initialFilters.roomId}` : initialFilters.botId ? `bot:${initialFilters.botId}` : '')
   const [conversationId, setConversationId] = useState(initialFilters.conversationId ?? '')
@@ -36,6 +36,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
   const mounted = useRef(true)
   const botId = scope.startsWith('bot:') ? scope.slice(4) : undefined
   const roomId = scope.startsWith('room:') ? scope.slice(5) : undefined
+  const agentId = includeAgents && scope.startsWith('agent:') ? scope.slice(6) : undefined
   const bot = roster.bots.find(item => item.id === botId)
   const titleOf = item => {
     if (item.roomId) return item.title
@@ -44,7 +45,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
     return item.title === 'New conversation' ? t('New conversation') : item.title || t('Untitled conversation')
   }
   const text = query.trim()
-  const filterKey = JSON.stringify([text, scope, conversationId, from, until])
+  const filterKey = JSON.stringify([text, scope, conversationId, from, until, includeAgents])
   const close = () => { if (!leaving) { setLeaving(true); setTimeout(onClose, EXIT_MS) } }
   useEscape(close)
   useEffect(() => {
@@ -53,6 +54,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
   }, [])
   const body = () => ({
     query: text, ...(botId ? { botId } : {}), ...(roomId ? { roomId } : {}),
+    ...(includeAgents ? { includeAgents: true } : {}), ...(agentId ? { agentId } : {}),
     ...(conversationId && botId ? { conversationId } : {}),
     ...(from ? { fromTime: new Date(`${from}T00:00:00`).getTime() } : {}),
     ...(until ? { toTime: new Date(`${until}T23:59:59.999`).getTime() } : {}),
@@ -100,7 +102,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
     setDetail(null)
     setError('')
     try {
-      const page = await actions.readConversation(hit)
+      const page = await actions.readConversation(includeAgents ? { ...hit, includeAgents: true } : hit)
       if (mounted.current && mine === pageRequest.current) setDetail(page)
     } catch (failure) {
       if (mounted.current && mine === pageRequest.current) setError(failure?.message ?? String(failure))
@@ -124,6 +126,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
         h('button', { type: 'button', className: 'bt-palette-clear', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),
       h('div', { className: 'bt-cs-filters' },
         select('Search scope', scope, changeScope, [h('option', { key: 'all', value: '' }, t('All conversations')),
+          ...(includeAgents ? roster.agents ?? [] : []).map(agent => h('option', { key: `agent:${agent.id}`, value: `agent:${agent.id}` }, agent.name)),
           ...roster.bots.map(item => h('option', { key: item.id, value: `bot:${item.id}` }, item.name)),
           ...(roster.rooms ?? []).map(room => h('option', { key: room.id, value: `room:${room.id}` }, room.name))]),
         bot ? select('Conversation', conversationId, event => setConversationId(event.target.value), [h('option', { key: 'all', value: '' }, t('All conversations')),
@@ -135,7 +138,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
       h('div', { className: 'bt-gs-body', 'aria-live': 'polite' },
         picked ? h('div', { className: 'bt-gs-detail' },
           h('button', { type: 'button', className: 'bt-gs-back', onClick: () => { pageRequest.current += 1; setPicked(null); setDetail(null); setError('') } }, h(ChevronLeftIcon), t('Back to results')),
-          h('div', { className: 'bt-gs-meta' }, [picked.botName, titleOf(picked), clockLabel(picked.time)].filter(Boolean).join(' · ')),
+          h('div', { className: 'bt-gs-meta' }, [picked.agentName ?? picked.botName, titleOf(picked), clockLabel(picked.time)].filter(Boolean).join(' · ')),
           !detail ? h('p', { role: 'status' }, error ? null : t('Loading…')) : detail.messages.map(message => h('div', {
             key: hitKey(message), className: 'bt-gs-ctx bt-cs-message', 'data-match': message.seq === picked.seq || undefined,
           }, h('div', { className: 'bt-gs-meta' }, `${message.who ?? ''} · #${message.seq}`), message.text)),
@@ -144,7 +147,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
             : !result && busy ? h('div', { className: 'bt-palette-empty', role: 'status' }, t('Searching…'))
               : result?.hits.length === 0 ? h('div', { className: 'bt-palette-empty' }, t('No messages found'))
                 : (result?.hits ?? []).map(hit => h('button', { type: 'button', className: 'bt-gs-row', key: hitKey(hit), onClick: () => { void open(hit) } },
-                  h('div', { className: 'bt-gs-meta' }, [hit.botName, titleOf(hit), clockLabel(hit.time)].filter(Boolean).join(' · ')),
+                  h('div', { className: 'bt-gs-meta' }, [hit.agentName ?? hit.botName, titleOf(hit), clockLabel(hit.time)].filter(Boolean).join(' · ')),
                   h('div', { className: 'bt-gs-snippet' }, hit.snippet)))),
       h('div', { className: 'bt-gs-foot' },
         h('span', null, result ? t('{count} matches', { count: result.hits.length }) : ''),

@@ -7,6 +7,7 @@ import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
 import { installAgentForks } from '../src/client/agent-fork.js'
+import { agentSessionMenuState } from '../src/host/agents.js'
 
 const flush = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve() }
 
@@ -317,6 +318,131 @@ test('agent-rename retitles an owned Session and refuses others', async (t) => {
   assert.equal((await call('agent-rename', { agentId: agent.id, sessionId: 'm1', title: 'x' })).ok, false)
 })
 
+test('agent-rename invalidates classic session metadata before the next list response', async (t) => {
+  const { call, stop, ctx } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const [sessionId] = agent.sessions
+  let title = 'Original title'
+  let reads = 0
+  ctx.sessionController.list = async () => {
+    reads++
+    return { items: [{ sessionId, projections: { values: { title } } }] }
+  }
+  ctx.sessionTitle.rename = async (session, nextTitle) => {
+    title = nextTitle
+    for (const listener of ctx.listeners.get('session/event') ?? []) {
+      await listener(session, { type: 'session/title', seq: 1, data: { title } })
+    }
+  }
+  assert.equal((await call('engine-classic-sessions')).value.sessions[0].title, 'Original title')
+  assert.equal((await call('engine-classic-sessions')).value.sessions[0].title, 'Original title')
+  assert.equal(reads, 1)
+  assert.equal((await call('agent-rename', { agentId: agent.id, sessionId, title: 'New title' })).ok, true)
+  assert.equal((await call('engine-classic-sessions')).value.sessions[0].title, 'New title')
+  assert.equal(reads, 2)
+})
+
+test('agent-session-pin uses Harness pin state and rejects unowned, archived, and invalid targets', async (t) => {
+  const { call, stop, ctx } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const sessionId = agent.sessions[0]
+  const calls = []
+  ctx.workspaceRegistry.pinnedSessionIds = ['other-plugin']
+  ctx.workspaceRegistry.archivedSessionIds = []
+  ctx.workspaceRegistry.pinSession = async (id) => {
+    calls.push(['pin', id])
+    ctx.workspaceRegistry.pinnedSessionIds.unshift(id)
+  }
+  ctx.workspaceRegistry.unpinSession = async (id) => {
+    calls.push(['unpin', id])
+    ctx.workspaceRegistry.pinnedSessionIds = ctx.workspaceRegistry.pinnedSessionIds.filter(item => item !== id)
+  }
+  assert.deepEqual((await call('agent-session-pin', { sessionId, pinned: true })).value, { pinnedSessionIds: [sessionId] })
+  assert.deepEqual((await call('engine-classic-sessions')).value.pinnedSessionIds, [sessionId])
+  assert.deepEqual((await call('agent-session-pin', { sessionId, pinned: false })).value, { pinnedSessionIds: [] })
+  for (const payload of [{ sessionId: 'm1', pinned: true }, { sessionId: 'unknown', pinned: true }, { sessionId, pinned: 'true' }]) {
+    assert.equal((await call('agent-session-pin', payload)).ok, false)
+  }
+  ctx.workspaceRegistry.archivedSessionIds.push(sessionId)
+  assert.equal((await call('agent-session-pin', { sessionId, pinned: true })).ok, false)
+  assert.deepEqual(calls, [['pin', sessionId], ['unpin', sessionId]])
+})
+
+test('agent-session-unread shares Harness records, preserves newer completions, and closes baseline followers', async (t) => {
+  const { call, stop, ctx, rt } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const sessionId = agent.sessions[0]
+  const records = [
+    { sessionId, completedTurn: 4, readTurn: 4, manualUnread: false },
+    { sessionId: 'm1', completedTurn: 2, readTurn: 0, manualUnread: true },
+  ]
+  const marks = []
+  let opened = 0
+  let closed = 0
+  let completionDuringMark = false
+  ctx.sessionStatus = {
+    async *follow(signal) {
+      opened++
+      try { yield { type: 'baseline', items: records.map(record => ({ ...record })) } }
+      finally { assert.equal(signal.aborted, true); closed++ }
+    },
+    async mark(id, action) {
+      marks.push([id, action])
+      const record = records.find(item => item.sessionId === id)
+      if (completionDuringMark) record.completedTurn++
+      if (action.type !== 'acknowledge') record.manualUnread = action.type === 'unread'
+      if (action.type !== 'unread') record.readTurn = Math.max(record.readTurn, Math.min(action.throughTurn, record.completedTurn))
+    },
+  }
+  const marked = (await call('agent-session-unread', { sessionId, unread: true })).value
+  assert.deepEqual(marked.unreadSessionIds, [sessionId])
+  assert.deepEqual(marked.sessionReadStates, [{ sessionId, completedTurn: 4, readTurn: 4, manualUnread: true }])
+  assert.deepEqual((await call('engine-classic-sessions')).value.unreadSessionIds, [sessionId])
+  assert.deepEqual((await call('agent-session-unread', { sessionId, unread: false, throughTurn: 4, preserveManual: true })).value.unreadSessionIds, [sessionId])
+  assert.deepEqual((await call('agent-session-unread', { sessionId, unread: false })).value.unreadSessionIds, [])
+  completionDuringMark = true
+  assert.deepEqual((await call('agent-session-unread', { sessionId, unread: false })).value.unreadSessionIds, [sessionId])
+  for (const payload of [{ sessionId: 'm1', unread: true }, { sessionId: 'unknown', unread: false }, { sessionId, unread: 'false' },
+    { sessionId, unread: false, throughTurn: -1 }, { sessionId, unread: false, preserveManual: 'true' }]) {
+    assert.equal((await call('agent-session-unread', payload)).ok, false)
+  }
+  assert.deepEqual(marks, [
+    [sessionId, { type: 'unread' }],
+    [sessionId, { type: 'acknowledge', throughTurn: 4 }],
+    [sessionId, { type: 'read', throughTurn: 4 }],
+    [sessionId, { type: 'read', throughTurn: 4 }],
+  ])
+  ctx.workspaceRegistry.archivedSessionIds = [sessionId]
+  assert.deepEqual((await agentSessionMenuState(rt)).unreadSessionIds, [])
+  assert.equal((await call('agent-session-unread', { sessionId, unread: true })).ok, false)
+  assert.equal(opened, closed)
+})
+
+test('Agent menu mutations leave unsupported Harness services and read-only windows untouched', async (t) => {
+  const { call, stop, ctx, rt } = start({ ...TEAM, agents: { a1: { id: 'a1', sessions: ['s1'] } } })
+  t.after(stop)
+  await call('state', {})
+  assert.equal((await call('agent-session-pin', { sessionId: 's1', pinned: true })).ok, false)
+  assert.equal((await call('agent-session-unread', { sessionId: 's1', unread: true })).ok, false)
+  assert.equal((await agentSessionMenuState(rt)).sessionUnreadAvailable, false)
+  let mutations = 0
+  ctx.workspaceRegistry.pinSession = async () => { mutations++ }
+  ctx.sessionStatus = { mark: async () => { mutations++ }, follow: async function* () { yield { type: 'baseline', items: [] } } }
+  rt.readOnly = () => 'Another dsh holds this team'
+  for (const endpoint of ['agent-session-pin', 'agent-session-unread']) {
+    const result = await call(endpoint, { sessionId: 's1', pinned: true, unread: true })
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, 'bot/read-only')
+  }
+  assert.equal(mutations, 0)
+})
+
 test('remove-agent keeps the Agent with the Sessions it could not archive', async (t) => {
   const { call, stop, archived, failArchive } = start(TEAM)
   t.after(stop)
@@ -514,4 +640,88 @@ test('session-fork forks a Classic agent session, adopts it into the agent, and 
   const lastCreated = created.at(-1)
   const resolvedPath = lastCreated.cwd ?? ctx.workspaceRegistry.get(lastCreated.workspaceId)?.path
   assert.equal(resolvedPath, customDir)
+})
+
+test('session forks use the current title and share a durable numbering sequence with archived siblings', async (t) => {
+  const { call, stop, ctx, archived } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const [sourceId] = agent.sessions
+  const titles = new Map([[sourceId, '分支测试']])
+  ctx.sessionController.list = async () => ({ items: [...titles].filter(([id]) => !archived.includes(id))
+    .map(([id, title]) => ({ id, projections: { values: { title: id === sourceId ? '你好' : title } } })) })
+  ctx.sessionQuery = {
+    readTitleSnapshots: async ids => ids.map(sessionId => ({ sessionId, status: 'fulfilled', value: { title: { title: titles.get(sessionId) } } })),
+  }
+  let forks = 0
+  ctx.sessionController.fork = async () => {
+    const sessionId = `forked-${++forks}`
+    titles.set(sessionId, '你好')
+    return { sessionId }
+  }
+  const flushed = []
+  ctx.sessions.flush = async session => { flushed.push(session.id); return true }
+  ctx.sessionTitle.rename = async (session, title) => {
+    titles.set(session.id, title)
+    return { title, eventSeq: 42 }
+  }
+
+  const first = await call('session-fork', { sessionId: sourceId, atSeq: 5 })
+  assert.deepEqual(first.value, { sessionId: 'forked-1', agentId: agent.id, title: '分支测试（2）', titleSeq: 42 })
+  await call('agent-archive', { agentId: agent.id, sessionId: first.value.sessionId })
+  titles.set('forked-1', '分支测试 (2)')
+  const next = await Promise.all([
+    call('session-fork', { sessionId: sourceId }),
+    call('session-fork', { sessionId: sourceId }),
+  ])
+  assert.deepEqual(next.map(result => result.value.title).sort(), ['分支测试（3）', '分支测试（4）'])
+  const fromSibling = await call('session-fork', { sessionId: next[0].value.sessionId })
+  assert.equal(fromSibling.value.title, '分支测试（5）')
+  assert.equal(titles.get(sourceId), '分支测试')
+  assert.deepEqual(flushed, ['forked-1', 'forked-2', 'forked-3', 'forked-4'])
+})
+
+test('session forks preserve a manually named numbered title when there is no existing branch family', async (t) => {
+  const { call, stop, ctx } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const [sourceId] = agent.sessions
+  ctx.sessionController.list = async () => ({ items: [{ sessionId: sourceId, title: '路线图（2026）' }] })
+  ctx.sessionController.fork = async () => ({ sessionId: 'forked-roadmap' })
+  const forked = await call('session-fork', { sessionId: sourceId })
+  assert.equal(forked.value.title, '路线图（2026）（2）')
+})
+
+test('session forks keep the suffix when the Unicode source title fills the Harness title limit', async (t) => {
+  const { call, stop, ctx, renamed } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const [sourceId] = agent.sessions
+  ctx.sessionController.list = async () => ({ items: [{ sessionId: sourceId, displayTitle: '📝'.repeat(20) }] })
+  ctx.sessionController.fork = async () => ({ sessionId: 'forked-long' })
+  const forked = await call('session-fork', { sessionId: sourceId })
+  assert.equal(forked.value.title, `${'📝'.repeat(18)}（2）`)
+  assert.deepEqual(renamed, [{ id: 'forked-long', title: forked.value.title }])
+})
+
+test('a failed fork title write archives the unadopted child and allows a retry', async (t) => {
+  const { call, stop, ctx, archived } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const [sourceId] = agent.sessions
+  ctx.sessionController.list = async () => ({ items: [{ sessionId: sourceId, title: 'Original' }] })
+  let forks = 0
+  ctx.sessionController.fork = async () => ({ sessionId: `forked-${++forks}` })
+  const rename = ctx.sessionTitle.rename
+  ctx.sessionTitle.rename = async () => { throw new Error('cannot rename') }
+  assert.equal((await call('session-fork', { sessionId: sourceId })).ok, false)
+  assert.deepEqual(archived, ['forked-1'])
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, [sourceId])
+  ctx.sessionTitle.rename = rename
+  const retried = await call('session-fork', { sessionId: sourceId })
+  assert.equal(retried.value.title, 'Original（2）')
 })

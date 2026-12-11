@@ -62,6 +62,10 @@
     - id: session-controller
       name: '@deepseek-ai/dsh-api-session-controller'
 
+    # Host reading records used by the desktop Agent session menu.
+    - id: ui-session-status
+      name: '@deepseek-ai/dsh-client-ui-session-status'
+
     # Host-only Cordis runtime & inspect providers for the cordis preset (Creator Mode).
     - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'

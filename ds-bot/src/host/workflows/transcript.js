@@ -13,7 +13,7 @@ const SECRET_FIELD = /(?:password|passwd|secret|token|cookie|authorization|api[_
 const error = (code, message) => Object.assign(new Error(message), { code: `workflow/${code}` })
 const incomplete = () => error('incomplete-calls', 'The turn contains failed, missing or incomplete tool calls.')
 const ownTool = name => /(?:^|__)(?:workflow(?:_|$)|(?:save|run|read)_workflow$|list_workflows$)/.test(name)
-const unsafeTool = name => /^(?:(?:request|read|write|list|delete|set|store|reveal|unlock|refresh)_secret(?:s|_|$)|secret(?:s|_|$)|api_(?:token|config)|(?:create|update|delete)_bot$|(?:create|update|delete)_group$|(?:set|grant|revoke)_(?:permission|credential)|capability_install|connector_(?:configure|authorize)|schedule_(?:create|edit|delete)|(?:install|remove)_plugin$)/i.test(name)
+const unsafeTool = name => /^(?:(?:request|read|write|list|delete|set|store|reveal|unlock|refresh)_secret(?:s|_|$)|secret(?:s|_|$)|api_(?:token|config)|(?:create|update|delete)_bot$|(?:create|update|delete)_group$|(?:set|grant|revoke)_(?:permission|credential)|capability_install|connector_(?:configure|authorize)|(?:group_)?schedule_(?:create|edit|delete)|(?:install|remove)_plugin$)/i.test(name)
 const replacement = event => event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : ''
 const callIdOf = event => event.data?.callId ?? event.data?.message?.toolCallId ?? event.data?.message?.source?.callId

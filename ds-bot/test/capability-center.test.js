@@ -7,7 +7,7 @@ const skill = (name, source = 'bundled', provider = 'bundled', extra = {}) => ({
   invocation: { modelInvocable: true, userInvocable: true }, ...extra,
 })
 
-function fixture() {
+function fixture(options) {
   const bot = { id: 'writer', name: 'Writer', sessionId: 'bot-session', capabilities: ['shared', 'echo'], packs: ['on-demand'],
     segments: [{ sessionId: 'old-part' }], conversations: [
       { id: 'conversation', title: 'Project', sessionId: 'conversation-session' },
@@ -57,7 +57,7 @@ function fixture() {
     },
     redactSecrets: value => String(value).replaceAll('fixture-secret', '[redacted]'),
   }
-  install(rt)
+  install(rt, options)
   const endpoint = (...args) => {
     assert.equal(typeof rt.capabilityCenterEndpoint, 'function', 'install exposes the capability center endpoint')
     return rt.capabilityCenterEndpoint(...args)
@@ -465,4 +465,66 @@ test('installer records retain their owner and complete resource preview without
   agents.get('agent-session').visibleTools = [{ name: 'mcp__mi-fixture__read' }]
   view = await endpoint('list', { sessionId: 'agent-session' })
   assert.equal(view.items.find(row => row.id === installed.id).status, 'ready')
+})
+
+test('desktop group availability uses only existing live member scopes and never allocates or resumes sessions', async () => {
+  const { rt, endpoint, seen, agents, bot } = fixture({ desktop: true })
+  const cold = { id: 'cold', name: 'Cold', capabilities: [] }
+  const unallocated = { id: 'new', name: 'New', capabilities: [] }
+  const room = { id: 'room', name: 'Editorial', members: [bot.id, cold.id, unallocated.id],
+    sessions: { [bot.id]: 'member-session', [cold.id]: 'cold-session' } }
+  const live = { ...agents.get('bot-session'), session: { id: 'member-session', header: { cwd: '/room/editorial' } },
+    visibleTools: [{ name: 'mcp__echo__send' }, { name: 'skill' }] }
+  rt.roomOf = id => id === room.id ? room : undefined
+  rt.botOf = id => [bot, cold, unallocated].find(member => member.id === id)
+  rt.groupOwners = new Map([['member-session', { roomId: room.id, botId: bot.id }], ['cold-session', { roomId: room.id, botId: cold.id }]])
+  const liveReads = []
+  rt.liveAgent = id => { liveReads.push(id); return id === live.session.id ? live : undefined }
+  rt.ensureCapabilities = () => assert.fail('Group reads must not mount capabilities')
+  rt.createSession = () => assert.fail('Group reads must not allocate an Agent')
+  rt.capabilityInstaller = { rows: () => assert.fail('Installations do not target group member sessions') }
+  const meta = { localUI: true }
+  const target = { roomId: room.id, memberId: bot.id }
+  const view = await endpoint('room-list', target, undefined, meta)
+  assert.deepEqual(view.currentContext, { kind: 'group-member', roomId: room.id, botId: bot.id, label: 'Editorial · Writer' })
+  assert.equal(view.groupStatus, 'observed')
+  assert.equal(seen.snapshots[0].scope, live)
+  assert.equal(seen.snapshots[0].cwd, '/room/editorial')
+  assert.equal(view.items.find(row => row.id === 'capability:shared').status, 'unknown')
+  assert.equal(view.items.find(row => row.id === 'capability:echo').status, 'ready')
+  assert.ok(view.items.every(row => !row.editable && !row.removable))
+  const detail = await endpoint('room-read', { ...target, id: 'capability:echo' }, undefined, meta)
+  assert.deepEqual(detail.tools, ['mcp__echo__send'])
+  assert.equal(detail.editable, false)
+  const observed = await endpoint('room-list', { ...target, memberId: cold.id }, undefined, meta)
+  const blank = await endpoint('room-list', { ...target, memberId: unallocated.id }, undefined, meta)
+  for (const view of [observed, blank]) {
+    assert.equal(view.groupStatus, 'cold')
+    assert.ok(view.items.length > 0)
+    assert.ok(view.items.every(row => row.status === 'unknown' && /not loaded/.test(row.reason)))
+    assert.equal(view.items.some(row => row.origin === 'workspace'), false)
+  }
+  assert.equal(seen.snapshots.at(-1).scope, undefined)
+  assert.equal(liveReads.includes(undefined), false)
+  assert.deepEqual(seen.resolved, [])
+  await assert.rejects(endpoint('list', { sessionId: live.session.id }, undefined, meta), { code: 'bot/not-found' })
+  await assert.rejects(endpoint('room-list', { roomId: room.id, memberId: 'removed' }, undefined, meta), { code: 'bot/not-found' })
+  await assert.rejects(endpoint('room-read', { ...target, sessionId: 'bot-session', id: 'capability:echo' }, undefined, meta), { code: 'bot/invalid' })
+  for (const disallowed of [{}, { localUI: true, remote: true }, { localUI: true, viaPhone: true }, { localUI: true, model: true }]) {
+    await assert.rejects(endpoint('room-list', target, undefined, disallowed), { code: 'bot/refused' })
+  }
+  const other = fixture({ desktop: false }).endpoint
+  await assert.rejects(other('room-list', target, undefined, meta), { code: 'bot/refused' })
+})
+
+test('group availability rejects a member who leaves during live discovery', async () => {
+  const { rt, endpoint, seen, agents, bot, skills, catalog } = fixture({ desktop: true })
+  const live = { ...agents.get('bot-session'), session: { id: 'member-session', header: { cwd: '/room/editorial' } } }
+  const room = { id: 'editorial', members: [bot.id], sessions: { [bot.id]: live.session.id } }
+  rt.roomOf = () => room
+  rt.groupOwners = new Map([[live.session.id, { roomId: room.id, botId: bot.id }]])
+  rt.liveAgent = () => live
+  skills.snapshot = async () => { room.members = []; return catalog }
+  await assert.rejects(endpoint('room-list', { roomId: room.id, memberId: bot.id }, undefined, { localUI: true }), { code: 'bot/not-found' })
+  assert.deepEqual(seen.resolved, [])
 })

@@ -61,6 +61,10 @@ runInNewContext(outputFiles[0].text, {
 })
 const { FailureCell, accountModel, failureFacts, failureText, fixesFor, retryShown, installLocale } = module.exports
 
+test('invalid tool arguments show an unreadable-reply message', () => {
+  assert.equal(failureText('INVALID_TOOL_ARGUMENTS', {}), 'The model returned an unreadable reply. Try again.')
+})
+
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const walk = (node, match, out = []) => {
   if (Array.isArray(node)) { node.forEach(child => walk(child, match, out)); return out }

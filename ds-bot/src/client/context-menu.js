@@ -4,10 +4,12 @@ import { isMuted, toggleMuted } from './notifications.js'
 import { inkFill } from './inks.js'
 import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
-import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SearchIcon, SignOutIcon } from './icons.js'
+import { ArchiveIcon, ChevronRightIcon, GearIcon, OpenExternalIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SearchIcon, SignOutIcon, TerminalIcon } from './icons.js'
+import { writeClipboard } from './dsh-primitives.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
+import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
+import { MENU_EXIT_MS, PopoverMenu } from './ui/popover.js'
 import { t } from './i18n.js'
 import { ConversationMenu } from './bot-conversations.js'
 
@@ -47,12 +49,18 @@ function transcriptOf(list, id, name, hiddenTurns = []) {
 }
 
 export function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = false }) {
-  useEscape(() => actions.closeMenu(), !leaving, { priority: ESCAPE_PRIORITY.MENU })
   const ref = useRef(null)
-  const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const trigger = useRef(menu.trigger ?? (typeof document === 'undefined' ? null : document.activeElement))
+  useEscape(() => {
+    actions.closeMenu()
+    if (menu.kind === 'agent-session') trigger.current?.focus?.({ preventScroll: true })
+  }, !leaving, { priority: ESCAPE_PRIORITY.MENU })
   const [armedDelete, setArmedDelete] = useState(false)
   useEffect(() => {
-    const onDown = (event) => { if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) actions.closeMenu() }
+    const onDown = (event) => {
+      if (menu.origin === 'sidebar' && event.button === 0 && trigger.current?.contains?.(event.target)) return
+      if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) actions.closeMenu()
+    }
     const onKey = (event) => { stepMenuFocus(ref.current, event, trigger.current) }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
@@ -74,8 +82,12 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
   const waits = useMemo(() => JSON.parse(waitsRaw), [waitsRaw])
   const sessionsRef = useRef(null)
   const useReadSessions = useSessions ?? useNullSessions
-  useReadSessions((list) => { sessionsRef.current = list; return null })
-  if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving })
+  useReadSessions((list) => {
+    sessionsRef.current = list
+    const row = list?.byId?.[menu.id]
+    return menu.kind === 'agent-session' ? JSON.stringify([row?.pinned, row?.unread, list?.sessionPinAvailable, list?.sessionUnreadAvailable]) : null
+  })
+  if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving, sessions: sessionsRef.current })
   if (menu.kind === 'section' || menu.kind === 'section-add') return h(SectionMenu, { menu, roster, actions, leaving })
   if (menu.kind === 'conversation') return h(ConversationMenu, { menu, roster, actions, innerRef: ref, place, leaving })
   const entry = bot ?? room
@@ -229,50 +241,162 @@ function SectionMenu({ menu, roster, actions, leaving }) {
 }
 
 // Menus for the standalone agent and its Sessions.
-function AgentMenu({ menu, roster, actions, leaving }) {
+function AgentMenu({ menu, roster, actions, leaving, sessions }) {
   const ref = useRef(null)
-  const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const trigger = useRef(menu.trigger ?? (typeof document === 'undefined' ? null : document.activeElement))
   useEffect(() => {
-    const onKey = (event) => { stepMenuFocus(ref.current, event, trigger.current) }
+    if (leaving) return undefined
+    const onKey = (event) => {
+      if (event.key === 'Tab' && menu.kind === 'agent-session') {
+        if (document.activeElement?.closest('.bt-session-menu')) trigger.current?.focus?.({ preventScroll: true })
+        actions.closeMenu()
+        return
+      }
+      stepMenuFocus(ref.current, event, trigger.current)
+    }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
+  }, [leaving])
+  useEffect(() => {
+    if (menu.focusFirst) ref.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
   }, [])
   const [place, setPlace] = useState({ left: menu.x, top: menu.y })
   const tick = useViewport()
   useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
+    const box = ref.current
     if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.offsetWidth - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.offsetHeight - 8)) })
+  }, [menu.x, menu.y, tick, sessions?.sessionPinAvailable, sessions?.sessionUnreadAvailable])
   const agent = roster.agentsById[menu.kind === 'agent' ? menu.id : menu.agentId]
   if (agent === undefined) return null
-  const groups = menu.kind === 'agent'
-    ? [
-        [
-          [agent.pinned ? t('Unpin') : t('Pin'), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })],
-        ],
-        sectionMoveItems(agent, roster, actions),
-        [
-          [t('Remove MoMo agent'), TrashIcon, () => actions.removeAgent(agent.id), true],
-        ],
-      ].filter(group => group.length > 0)
-    : [
-        typeof actions.openSessionTrace === 'function' ? [[t('Trajectory'), SearchIcon, () => actions.openSessionTrace(menu.id)]] : [],
-        [
-          [t('Rename'), PencilIcon, () => actions.beginAgentRename(menu.id)],
-          typeof actions.forkSession === 'function'
-            ? [t('Fork session'), DuplicateIcon, () => actions.forkSession(menu.id)]
-            : null,
-        ].filter(Boolean),
-        [
-          [t('Archive'), TrashIcon, () => actions.archiveAgentSession(agent.id, menu.id), true],
-        ],
-      ].filter(group => group.length > 0)
-  return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': menu.kind === 'agent' ? momoAgentName(agent.name) : t('Session actions'), style: place, 'data-leaving': leaving || undefined },
+  if (menu.kind === 'agent-session') return h(AgentSessionMenu, { menu, agent, actions, leaving, sessions, readOnly: Boolean(roster.readOnly), menuRef: ref, place })
+  const groups = [
+    [[agent.pinned ? t('Unpin') : t('Pin'), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })]],
+    sectionMoveItems(agent, roster, actions),
+    [[t('Remove MoMo agent'), TrashIcon, () => actions.removeAgent(agent.id), true]],
+  ].filter(group => group.length > 0)
+  return h(PopoverMenu, { menuRef: ref, label: momoAgentName(agent.name), place, leaving },
     groups.map((group, index) => h(Fragment, { key: index },
       index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       group.map(([label, Icon, run, danger, checked]) => h('button', {
         key: label, type: 'button', role: 'menuitem', className: danger ? 'bt-danger' : undefined,
-        onClick: () => { actions.closeMenu(); void Promise.resolve(run()).catch(error => console.warn('[ds-bot]', error)) },
+        onClick: () => { actions.closeMenu(); void Promise.resolve().then(run).catch(error => actions.reportError(error, 'menu')) },
       }, h(Icon), h('span', { className: 'bt-menu-label' }, label), checked ? h('span', { className: 'bt-menu-check' }, h(CheckIcon)) : null)))))
+}
+
+function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, menuRef, place }) {
+  const session = sessions?.byId?.[menu.id]
+  const appButton = useRef(null)
+  const appMenu = useRef(null)
+  const focusApp = useRef(false)
+  const [appsOpen, setAppsOpen] = useState(false)
+  const [apps, setApps] = useState(null)
+  const [appError, setAppError] = useState(false)
+  const [appAttempt, setAppAttempt] = useState(0)
+  const [appPlace, setAppPlace] = useState(null)
+  const [shownAppPlace, appLeaving] = useLinger(appsOpen && !leaving ? appPlace : null, MENU_EXIT_MS)
+  const tick = useViewport(appsOpen)
+
+  const closeApps = () => { setAppsOpen(false); appButton.current?.focus() }
+  useEscape(closeApps, appsOpen && !leaving, { priority: ESCAPE_PRIORITY.MENU + 1 })
+  useEffect(() => {
+    if (!appsOpen) return undefined
+    const onKey = (event) => {
+      if (event.key === 'ArrowLeft' && appMenu.current?.contains(document.activeElement)) {
+        event.preventDefault()
+        closeApps()
+      } else stepMenuFocus(appMenu.current, event)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [appsOpen])
+  useEffect(() => {
+    if (!appsOpen) return undefined
+    let cancelled = false
+    setAppError(false)
+    setApps(null)
+    void Promise.resolve().then(() => actions.listAgentSessionApps(menu.id)).then(result => {
+      if (!cancelled) setApps(Array.isArray(result?.apps) ? result.apps : [])
+    }).catch(() => { if (!cancelled) setAppError(true) })
+    return () => { cancelled = true }
+  }, [appsOpen, menu.id, appAttempt])
+  useLayoutEffect(() => {
+    if (!appsOpen) return
+    const trigger = appButton.current?.getBoundingClientRect()
+    if (!trigger) return
+    const parent = menuRef.current?.getBoundingClientRect() ?? trigger
+    const width = Math.min(220, window.innerWidth - 16)
+    const height = appMenu.current?.offsetHeight ?? 44
+    const rightSpace = window.innerWidth - parent.right
+    const side = rightSpace >= width || rightSpace >= parent.left ? 'right' : 'left'
+    const left = side === 'right' ? parent.right - 2 : parent.left - width + 2
+    setAppPlace({
+      left: Math.max(8, Math.min(left, window.innerWidth - width - 8)),
+      top: Math.max(8, Math.min(trigger.top - 6, viewBottom() - height - 8)),
+      width, minWidth: 0,
+    })
+  }, [appsOpen, apps, appError, tick, place.left, place.top])
+  useEffect(() => {
+    if (appsOpen && focusApp.current && (apps || appError) && appPlace) {
+      appMenu.current?.querySelector('[role="menuitem"]')?.focus()
+      focusApp.current = false
+    }
+  }, [appsOpen, apps, appError, appPlace])
+
+  const run = (fn) => {
+    if (document.activeElement?.closest?.('.bt-session-menu')) menu.trigger?.focus?.({ preventScroll: true })
+    actions.closeMenu()
+    try { void Promise.resolve(fn()).catch(error => actions.reportError?.(error, 'session-menu')) }
+    catch (error) { actions.reportError?.(error, 'session-menu') }
+  }
+  const item = (key, Icon, label, fn) => h('button', {
+    key, type: 'button', role: 'menuitem',
+    onPointerEnter: () => setAppsOpen(false),
+    onFocus: () => setAppsOpen(false),
+    onClick: () => run(fn),
+  }, h(Icon), h('span', { className: 'bt-menu-label' }, label))
+  const separator = key => h('div', { key, className: 'bt-menu-sep', role: 'separator' })
+  const openApps = (focus = false) => {
+    if (focus) {
+      const first = appsOpen && appMenu.current?.querySelector('[role="menuitem"]')
+      if (first) first.focus()
+      else focusApp.current = true
+    }
+    setAppsOpen(true)
+  }
+
+  return h(Fragment, null,
+    h(PopoverMenu, { menuRef, label: t('Session actions'), place, leaving, className: 'bt-session-menu' },
+      !readOnly ? [
+        item('rename', PencilIcon, t('Rename'), () => actions.beginAgentRename(menu.id)),
+        sessions?.sessionPinAvailable && actions.setAgentSessionPinned
+          ? item('pin', PinIcon, t(session?.pinned ? 'Unpin session' : 'Pin session'), () => actions.setAgentSessionPinned(menu.id, !session?.pinned)) : null,
+        sessions?.sessionUnreadAvailable && actions.markAgentSessionUnread
+          ? item('unread', UnreadIcon, t('Mark as Unread'), () => actions.markAgentSessionUnread(menu.id)) : null,
+        separator('manage'),
+        actions.forkSession ? item('fork', DuplicateIcon, t('Fork session'), () => actions.forkSession(menu.id)) : null,
+      ] : null,
+      actions.openSessionTrace ? item('trace', SearchIcon, t('Trajectory'), () => actions.openSessionTrace(menu.id)) : null,
+      !readOnly || actions.openSessionTrace ? separator('inspect') : null,
+      item('copy', CopyIcon, t('Copy Session ID'), async () => {
+        if (!await writeClipboard(menu.id)) throw new Error(t('Could not copy Session ID'))
+      }),
+      actions.listAgentSessionApps && actions.openAgentSessionInApp ? h('button', {
+        ref: appButton, type: 'button', role: 'menuitem', 'aria-haspopup': 'menu',
+        'aria-expanded': appsOpen, 'aria-controls': shownAppPlace ? 'bt-session-app-menu' : undefined,
+        onPointerEnter: (event) => { if (event.pointerType === 'mouse') openApps() },
+        onClick: () => openApps(true),
+        onKeyDown: (event) => {
+          if (event.key === 'ArrowRight') { event.preventDefault(); openApps(true) }
+        },
+      }, h(OpenExternalIcon), h('span', { className: 'bt-menu-label' }, t('Open in app')), h(ChevronRightIcon)) : null,
+      !readOnly ? [separator('archive'), item('archive', ArchiveIcon, t('Archive'), () => actions.archiveAgentSession(agent.id, menu.id))] : null),
+    h(PopoverMenu, { id: 'bt-session-app-menu', menuRef: appMenu, label: t('Open in app'), place: shownAppPlace, leaving: appLeaving || leaving, className: 'bt-session-menu' },
+      appError ? [
+        h('span', { key: 'error', className: 'bt-session-menu-note', role: 'status' }, t('Could not load apps')),
+        h('button', { key: 'retry', type: 'button', role: 'menuitem', onClick: () => { focusApp.current = true; setAppAttempt(value => value + 1) } }, t('Retry')),
+      ] : apps === null ? h('span', { className: 'bt-session-menu-note', role: 'status' }, t('Loading…'))
+        : apps.length === 0 ? h('span', { className: 'bt-session-menu-note', role: 'status' }, t('No supported apps installed'))
+          : apps.map(app => h('button', { key: app.id, type: 'button', role: 'menuitem', onClick: () => run(() => actions.openAgentSessionInApp(menu.id, app.id)) },
+            h(app.category === 'terminal' ? TerminalIcon : OpenExternalIcon), h('span', { className: 'bt-menu-label' }, app.name)))))
 }

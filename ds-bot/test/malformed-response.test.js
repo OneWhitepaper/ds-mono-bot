@@ -274,6 +274,23 @@ test('a retry decided downstream asks for one tool call only after malformed too
   assert.equal(warnings.length, 0)
 })
 
+test('a downstream invalid-tool-arguments retry requests one tool regardless of message wording', async () => {
+  const { run, hint } = handler()
+  const retry = { kind: 'retry' }
+  const p = { ...payload(), failure: { code: 'INVALID_TOOL_ARGUMENTS', message: 'Expected a JSON object' } }
+  assert.equal(await run(p, async () => retry), retry)
+  assert.match(hint(p), /call at most one tool/)
+  assert.equal(hint(p), '')
+})
+
+test('invalid tool arguments do not override an explicit empty-response-only policy', async () => {
+  const policy = { mode: 'normal', maxRetries: 1, retryableCodes: ['EMPTY_RESPONSE'] }
+  const { run, warnings } = handler(policy)
+  const failure = { code: 'INVALID_TOOL_ARGUMENTS', message: 'Tool call "bash": Expected a JSON object' }
+  assert.equal(await run({ ...payload(), failure }, next), undefined)
+  assert.equal(warnings.length, 0)
+})
+
 test('malformed responses leave the retry to a normal policy that already retries MALFORMED_RESPONSE', async () => {
   const { run, warnings } = handler()
   assert.equal(await run({ ...payload(), retryPolicy: { mode: 'normal', maxRetries: 1, retryableCodes: ['MALFORMED_RESPONSE'] } }, next), undefined)
@@ -342,6 +359,21 @@ test('auxiliary malformed responses retry twice, discarding partial attempts', a
   const result = await assembleLlmStream(ctx, { provider: 'mock', model: 'mock' }, { backoff: { initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 } })
   assert.equal(attempts, 3)
   assert.equal(result.finish.failure.code, 'MALFORMED_RESPONSE')
+})
+
+test('auxiliary invalid tool arguments retry twice when permitted by the provider policy', async () => {
+  let attempts = 0
+  const failure = { code: 'INVALID_TOOL_ARGUMENTS', message: 'Expected a JSON object' }
+  const ctx = { llm: {
+    providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 5, retryableCodes: ['INVALID_TOOL_ARGUMENTS'] }),
+    async *stream() {
+      attempts += 1
+      yield { type: 'finish', reason: { kind: 'error', failure } }
+    },
+  } }
+  const result = await assembleLlmStream(ctx, { provider: 'mock', model: 'mock' }, { backoff: { initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 } })
+  assert.equal(attempts, 3)
+  assert.equal(result.finish.failure.code, 'INVALID_TOOL_ARGUMENTS')
 })
 
 for (const [policy, retries] of [

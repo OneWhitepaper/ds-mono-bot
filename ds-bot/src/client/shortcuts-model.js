@@ -1,5 +1,5 @@
 import { isImeComposing } from './enter-key.js'
-import { orderedTeamEntries } from './sidebar-order.js'
+import { groupBotSidebarEntries, orderedTeamEntries } from './sidebar-order.js'
 import { sectionCollapsed } from './sources.js'
 import { currentPart } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
@@ -743,9 +743,10 @@ export function matchShortcutEvent(event, {
  * 1. Primary Main Bot tile (when present and visible)
  * 2. Ungrouped entries (pinned first, then most recently updated)
  * 3. Expanded sections in order (pinned first, then most recently updated)
+ * In desktop Bot mode, rooms come before Bots within each list.
  * Hidden Bots/rooms are skipped unless currently active.
  */
-export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
+export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds, { groupBotsAndRooms = false } = {}) {
   if (!roster) return []
   const isVisible = (item, kind) => {
     if (kind === 'agent') return true
@@ -760,31 +761,24 @@ export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null
   const sections = roster.sections ?? []
   const sectionSet = new Set(sections.map(sec => sec.id))
   const targets = []
+  const append = (entries) => {
+    const shown = groupBotsAndRooms ? groupBotSidebarEntries(entries).flatMap(section => section.entries) : entries
+    for (const { kind, item } of shown) targets.push({ kind, id: item.id, name: item.name ?? 'DSH Agent' })
+  }
 
   const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null
   if (main && isVisible(main, 'bot')) {
     targets.push({ kind: 'bot', id: main.id, name: main.name })
   }
-  for (const entry of ordered) {
-    if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
-      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
-    }
-  }
+  append(ordered.filter(entry => !sectionSet.has(entry.item.sectionId)))
   for (const section of sections) {
     if (sectionCollapsed(section, sectionFolds)) continue
-    for (const entry of ordered) {
-      if (entry.item.sectionId === section.id) {
-        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
-      }
-    }
+    append(ordered.filter(entry => entry.item.sectionId === section.id))
   }
   return targets
 }
 
-/**
- * Computes visible Classic Agent sessions in exact `ClassicSidebar` display order:
- * primary agent only, sorted by updatedAt descending then array order descending.
- */
+// Orders the primary Agent's sessions by pin and activity before workspace grouping.
 export function visibleClassicSessions(roster, sessionsById = {}) {
   const agent = (roster?.agents ?? [])[0]
   if (!agent) return []
@@ -793,7 +787,8 @@ export function visibleClassicSessions(roster, sessionsById = {}) {
       id: sid,
       agentId: agent.id,
       order,
+      pinOrder: sessionsById?.[sid]?.pinOrder ?? Number.MAX_SAFE_INTEGER,
       updatedAt: activityTime(sessionsById?.[sid]?.updatedAt),
     }))
-    .sort((a, b) => (b.updatedAt - a.updatedAt) || (b.order - a.order))
+    .sort((a, b) => (a.pinOrder - b.pinOrder) || (b.updatedAt - a.updatedAt) || (b.order - a.order))
 }

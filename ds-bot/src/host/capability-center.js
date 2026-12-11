@@ -6,7 +6,8 @@ import { INSTALLED_SKILL_PROVIDER } from './capability-installed-runtime.js'
 
 const MAX_ITEMS = 1500
 const MAX_CONTENT = 250_000
-const actions = new Set(['list', 'read', 'mcp-save', 'mcp-toggle', 'mcp-delete', 'mcp-probe', 'mcp-restart'])
+const roomReads = new Set(['room-list', 'room-read'])
+const actions = new Set(['list', 'read', ...roomReads, 'mcp-save', 'mcp-toggle', 'mcp-delete', 'mcp-probe', 'mcp-restart'])
 const errorCodes = new Set(['bot/invalid', 'bot/refused', 'bot/not-found', 'bot/stale', 'bot/read-only', 'bot/cancelled'])
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const knownId = value => typeof value === 'string' && value.length > 0 && value.length <= 1024
@@ -24,7 +25,7 @@ function originOf(skill) {
   return 'plugin'
 }
 
-export function install(rt) {
+export function install(rt, { desktop = process.env.DS_BOT_APP === '1' } = {}) {
   const { ctx, state } = rt
   const native = createMcpCenter(rt)
   const clean = (value, limit = 2000) => {
@@ -64,17 +65,38 @@ export function install(rt) {
     return contexts
   }
 
-  async function observation(sessionId, signal) {
+  function roomMemberScope(roomId, memberId) {
+    const room = rt.roomOf?.(roomId)
+    const bot = rt.botOf?.(memberId)
+    if (!room || room.id !== roomId || !bot || !room.members.includes(memberId) || rt.deletingRooms?.has(roomId)) throw missing()
+    const sessionId = Object.hasOwn(room.sessions ?? {}, memberId) ? room.sessions[memberId] : undefined
+    const owner = rt.groupOwners?.get(sessionId)
+    const currentSessionId = knownId(sessionId) && owner?.roomId === roomId && owner.botId === memberId && !rejectedSession(sessionId) ? sessionId : undefined
+    return { roomId, memberId, bot, sessionId: currentSessionId,
+      context: { kind: 'group-member', roomId, botId: memberId, label: clean(`${room.name} · ${bot.name}`, 160) } }
+  }
+
+  function assertCurrentRoomScope(groupScope, agent) {
+    const latest = roomMemberScope(groupScope.roomId, groupScope.memberId)
+    if (latest.sessionId !== groupScope.sessionId || (agent && rt.liveAgent?.(groupScope.sessionId) !== agent)) throw missing()
+  }
+
+  async function observation(sessionId, signal, groupScope) {
     const contexts = contextsView()
-    const currentContext = sessionId === undefined ? null : contexts.find(item => item.sessionId === sessionId)
+    const currentContext = groupScope?.context ?? (sessionId === undefined ? null : contexts.find(item => item.sessionId === sessionId))
     if (sessionId !== undefined && !currentContext) throw missing()
     const warnings = []
     let complete = true
     const incomplete = message => { complete = false; warnings.push(clean(message, 500)) }
-    const local = currentContext !== null && rt.isLocalAgentSession?.(sessionId) === true
+    const local = currentContext !== null && (sessionId !== undefined && rt.isLocalAgentSession?.(sessionId) === true
+      || groupScope !== undefined && rt.isLocalAgentRef?.(groupScope.bot.model ?? groupScope.bot.appliedModel) === true)
     let agent
     if (local) incomplete('This Bot runs in a local agent CLI. Its own skills and MCP tools cannot be confirmed from the Harness catalog.')
-    else if (currentContext !== null) {
+    else if (groupScope) {
+      // Reading a group must never allocate or wake a member session.
+      const live = sessionId === undefined ? undefined : rt.liveAgent?.(sessionId)
+      if (live?.session?.id === sessionId && live?.ctx) agent = live
+    } else if (currentContext !== null) {
       try {
         agent = await rt.resolveAgent(sessionId)
         if (agent?.session?.id !== sessionId || !agent.ctx) throw missing()
@@ -84,7 +106,7 @@ export function install(rt) {
       }
     }
     signal?.throwIfAborted()
-    if (currentContext && !contextsView().some(item => item.sessionId === sessionId)) throw missing()
+    if (!groupScope && currentContext && !contextsView().some(item => item.sessionId === sessionId)) throw missing()
     let cwd
     let directoryAvailable = true
     if (agent) {
@@ -122,7 +144,7 @@ export function install(rt) {
     let nativeView = { items: [], nativeMcpAvailable: false }
     const tasks = [
       async () => {
-        if (!rt.capabilityInstaller) return
+        if (groupScope || !rt.capabilityInstaller) return
         try {
           const result = await rt.capabilityInstaller.rows(sessionId, signal)
           if (!Array.isArray(result)) throw new Error()
@@ -156,7 +178,7 @@ export function install(rt) {
         } catch { incomplete('The native MCP catalog is unavailable.') }
       },
       async () => {
-        if (local || !directoryAvailable || (currentContext && !agent)) return
+        if ((local && !groupScope) || !directoryAvailable || (currentContext && !agent && !groupScope)) return
         try {
           if (typeof skills?.snapshot !== 'function') throw new Error()
           const result = await skills.snapshot(options)
@@ -168,8 +190,8 @@ export function install(rt) {
     ]
     await Promise.all(tasks.map(task => task()))
     signal?.throwIfAborted()
-    if (currentContext !== null && !local && !agent) snapshot = { skills: [], complete: false }
-    const bot = currentContext?.kind === 'bot' ? state.bots?.[currentContext.botId] : undefined
+    if (!groupScope && currentContext !== null && !local && !agent) snapshot = { skills: [], complete: false }
+    const bot = groupScope?.bot ?? (currentContext?.kind === 'bot' ? state.bots?.[currentContext.botId] : undefined)
     const includes = (attached, name) => attached?.some(entry => entry === name
       || library.find(item => item.name === entry && item.kind === 'pack')?.items?.includes(name)) === true
     const modeFor = (owner, name) => includes(owner?.capabilities, name) ? 'always' : includes(owner?.packs, name) ? 'catalog' : 'off'
@@ -259,6 +281,7 @@ export function install(rt) {
       if (skill?.provider === INSTALLED_SKILL_PROVIDER) continue
       if (!knownId(skill?.name) || !knownId(skill.provider) || !knownId(skill.source)) continue
       const origin = originOf(skill)
+      if (groupScope && !agent && origin === 'workspace') continue
       const availability = currentContext ? skillAvailability() : { status: 'configured' }
       let { status, reason } = availability
       if (skill.invocation?.modelInvocable !== true) {
@@ -294,11 +317,23 @@ export function install(rt) {
         }
       }
     }
+    if (groupScope) {
+      assertCurrentRoomScope(groupScope, agent)
+      for (const row of rows) {
+        row.editable = false
+        row.removable = false
+        if (!agent) {
+          row.status = 'unknown'
+          row.reason = local ? 'The local agent CLI controls its own skills and MCP tools.' : 'This member’s group session is not loaded. Availability has not been checked.'
+        }
+      }
+    }
     if (rows.length > MAX_ITEMS) incomplete('The catalog is too large to show completely. Narrow its source and refresh.')
     return {
       view: { items: rows.slice(0, MAX_ITEMS), contexts, currentContext, complete, warnings: [...new Set(warnings)], nativeMcpAvailable: nativeView.nativeMcpAvailable === true,
+        ...(groupScope ? { groupStatus: local ? 'external' : agent ? 'observed' : 'cold' } : {}),
         ...(nativeView.namespace !== undefined ? { nativeMcpNamespace: nativeView.namespace } : {}), ...(nativeView.revision !== undefined ? { nativeMcpRevision: nativeView.revision } : {}) },
-      skills, options, library, plugins, toolNames, snapshot,
+      skills, options, library, plugins, toolNames, snapshot, agent,
     }
   }
 
@@ -307,8 +342,8 @@ export function install(rt) {
     return [`mcp__${name}__`]
   }
 
-  async function read(body, signal) {
-    const found = await observation(body.sessionId, signal)
+  async function read(body, signal, groupScope) {
+    const found = await observation(groupScope ? groupScope.sessionId : body.sessionId, signal, groupScope)
     const row = found.view.items.find(item => item.id === body.id)
     if (!row) throw missing()
     if (row.owner === 'installed') return { ...await rt.capabilityInstaller.read(row.id, body.sessionId, signal), ...row }
@@ -316,6 +351,7 @@ export function install(rt) {
       const definition = await found.skills.get(row.sourceId, found.options)
       signal?.throwIfAborted()
       if (!definition || skillId(definition) !== row.id) throw missing()
+      if (groupScope) assertCurrentRoomScope(groupScope, found.agent)
       return { ...row, content: contentView(definition.content), ...(definition.path ? { path: clean(definition.path, 4000) } : {}) }
     }
     if (row.owner === 'capability') {
@@ -329,18 +365,29 @@ export function install(rt) {
       return { ...row, tools: found.toolNames?.filter(name => plugin.toolPrefixes?.some(prefix => name.startsWith(prefix))).map(name => clean(name, 1024)) ?? [] }
     }
     const detail = await native.read(row.id, signal)
+    if (groupScope) assertCurrentRoomScope(groupScope, found.agent)
     const activeTools = found.toolNames?.filter(name => nativePrefixes(row).some(prefix => name.startsWith(prefix))).map(name => clean(name, 1024))
-    return { ...detail, ...row, ...(activeTools ? { activeTools, tools: detail.tools ?? activeTools } : {}) }
+    return { ...detail, ...row, ...(activeTools ? { activeTools, tools: groupScope ? activeTools : detail.tools ?? activeTools } : {}),
+      ...(groupScope && !found.agent ? { tools: [] } : {}) }
   }
 
   const endpoint = async (action, body = {}, signal, meta = {}) => {
     if (meta.remote === true) throw error('refused', 'Skills and MCP are available on locally authenticated pages only.')
     if (!actions.has(action) || !record(body)) throw error('invalid', 'Unknown capability center operation.')
     if (body.sessionId !== undefined && !knownId(body.sessionId)) throw error('invalid', 'Choose a valid conversation.')
-    if ((action === 'read' || body.id !== undefined) && !knownId(body.id)) throw error('invalid', 'Choose a valid capability.')
+    const roomRead = roomReads.has(action)
+    if (roomRead) {
+      if (!desktop || meta.localUI !== true || meta.viaPhone === true || meta.model === true) throw error('refused', 'Group capability availability is available on the local MoMo desktop only.')
+      if (!knownId(body.roomId) || !knownId(body.memberId) || body.sessionId !== undefined) throw error('invalid', 'Choose a valid group member.')
+    }
+    if ((action === 'read' || action === 'room-read' || body.id !== undefined) && !knownId(body.id)) throw error('invalid', 'Choose a valid capability.')
     signal?.throwIfAborted()
     await rt.load?.()
     signal?.throwIfAborted()
+    if (roomRead) {
+      const groupScope = roomMemberScope(body.roomId, body.memberId)
+      return action === 'room-read' ? read(body, signal, groupScope) : (await observation(groupScope.sessionId, signal, groupScope)).view
+    }
     if (action === 'list') return (await observation(body.sessionId, signal)).view
     if (action === 'read') return read(body, signal)
     if (readonly()) throw error('read-only', clean(rt.readOnly(), 500))

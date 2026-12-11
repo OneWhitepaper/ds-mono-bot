@@ -138,6 +138,43 @@ test('context switches discard late snapshots and unmount discards pending reque
   assert.equal(ui.writes, writes)
 })
 
+test('Workflows defaults to the open Agent session and respects an explicit shared overview', async () => {
+  const ui = await load((_endpoint, payload) => snapshot(undefined, payload.sessionId ? { sessionId: payload.sessionId, kind: 'agent' } : null))
+  const props = { currentSessionId: 'agent-a' }
+  const draw = () => ui.render(props)
+  const workflow = tree => nodes(tree, node => node.type?.name === 'WorkflowLibrary')[0]
+  const scope = tree => byLabel(tree, 'Current context')
+  try {
+    draw(); ui.effects(); await tick()
+    assert.equal(scope(draw()).props.value, '')
+    byText(draw(), 'Workflows').props.onClick()
+    assert.equal(workflow(draw()).props.sessionId, 'agent-a')
+    assert.equal(scope(draw()).props.value, 'agent-a')
+
+    scope(draw()).props.onChange('')
+    assert.equal(workflow(draw()).props.sessionId, null)
+    byText(draw(), 'Skills').props.onClick()
+    byText(draw(), 'Workflows').props.onClick()
+    assert.equal(workflow(draw()).props.sessionId, null)
+
+    scope(draw()).props.onChange('session-b')
+    assert.equal(workflow(draw()).props.sessionId, 'session-b')
+  } finally { ui.unmount() }
+})
+
+test('the workflow library displays the logical Agent selection and acts on the current execution', async () => {
+  const ui = await load(() => snapshot())
+  const agent = { sessions: ['agent-a'], conversationVersions: { 'agent-a': { executionId: 'agent-edit', versions: [{ executionId: 'agent-a' }, { executionId: 'agent-edit' }] } } }
+  const props = { roster: { capabilities: [], bots: [], agentOf: { 'agent-a': 'agent', 'agent-edit': 'agent' }, agentsById: { agent } },
+    currentSessionId: 'agent-edit', presentation: 'desktop-center', surfaceMode: 'agent', selectedKind: 'workflow' }
+  try {
+    ui.render(props); ui.effects(); await tick()
+    const library = nodes(ui.render(props), node => node.type?.name === 'WorkflowLibrary')[0]
+    assert.equal(byLabel(library.props.contextControl, 'Current context').props.value, 'agent-a')
+    assert.equal(library.props.sessionId, 'agent-edit')
+  } finally { ui.unmount() }
+})
+
 test('a failed discovery can retry and an incomplete snapshot stays visible', async () => {
   let fail = true
   const ui = await load(() => { if (fail) throw new Error('Catalog unavailable'); return { ...snapshot(), complete: false, warnings: ['Workspace catalog unavailable'] } })
@@ -389,4 +426,60 @@ test('installation revision changes refresh an open catalog and its selected det
   assert.match(updated, /Installed/)
   assert.doesNotMatch(updated, /Connected|current-tool/)
   assert.deepEqual(ui.calls.map(call => call.endpoint), ['capability-center-list', 'capability-center-read', 'capability-center-list', 'capability-center-read'])
+})
+
+test('desktop group scope defaults to a room member and stays read-only while global management remains reachable', async () => {
+  const room = { id: 'room-1', sessionId: 'room-current', name: 'Design', members: ['b', 'cold'] }
+  const roster = { capabilities: [], rooms: [room], roomsById: { [room.sessionId]: room },
+    byId: { b: { id: 'b', name: 'Writer' }, cold: { id: 'cold', name: 'Reviewer' } } }
+  const view = { ...native, connectionStatus: 'connected', status: 'unknown' }
+  const ui = await load((endpoint, payload) => {
+    if (endpoint === 'capability-center-room-list') return { ...snapshot([view]), groupStatus: payload.memberId === 'cold' ? 'cold' : 'observed' }
+    if (endpoint === 'capability-center-room-read') return view
+    return snapshot([native])
+  })
+  const props = { roster, currentSessionId: room.sessionId, presentation: 'desktop-center', surfaceMode: 'bot', selectedKind: 'mcp' }
+  const draw = (partial = {}) => ui.render({ ...props, ...partial })
+  const addMenus = tree => {
+    const header = nodes(tree, node => node.type?.name === 'CapabilityPageHeader')[0]
+    return nodes(header?.props.tools, node => node.type?.name === 'CapabilityAddMenu')
+  }
+  draw(); ui.effects(); await tick()
+  assert.deepEqual(plain(ui.calls[0]), { endpoint: 'capability-center-room-list', payload: { roomId: room.id, memberId: 'b' } })
+  const scope = byLabel(draw(), 'Current context')
+  const reviewer = scope.props.options.flatMap(option => option.options ?? [option]).find(option => option.label === 'Group · Design · Reviewer')
+  assert.ok(reviewer)
+  assert.match(textOf(draw()), /Availability for this group member/)
+  scope.props.onChange(reviewer.value)
+  draw(); ui.effects(); await tick()
+  assert.match(textOf(draw()), /Availability has not been checked/)
+  const item = nodes(draw(), node => node.props.item?.id === native.id)[0]
+  assert.equal(item.props.status, 'Not checked')
+  item.props.onClick()
+  draw(); ui.effects(); await tick()
+  const detail = draw()
+  assert.match(textOf(detail), /Connection status: Connected/)
+  for (const action of ['Probe connection', 'Restart server', 'Edit', 'Delete', 'Disable']) assert.equal(byText(detail, action), undefined)
+  assert.equal(addMenus(detail).length, 0)
+  byText(draw(), 'Back').props.onClick()
+  byLabel(draw(), 'Current context').props.onChange('')
+  draw(); ui.effects(); await tick()
+  assert.equal(ui.calls.at(-1).endpoint, 'capability-center-list')
+  assert.equal(addMenus(draw()).length, 1)
+  const workflow = draw({ selectedKind: 'workflow' })
+  const workflowScope = nodes(workflow, node => node.type?.name === 'WorkflowLibrary')[0].props.contextControl
+  assert.match(textOf(workflowScope), /Showing shared workflows/)
+  assert.equal(byLabel(workflowScope, 'Current context').props.options.some(option => option.options?.length), false)
+})
+
+test('desktop Bot scopes surface groups from a private chat while Agent and Settings scopes remain unchanged', async () => {
+  const room = { id: 'room-1', name: 'Design', members: ['b'] }
+  const roster = { capabilities: [], rooms: [room], byId: { b: { id: 'b', name: 'Writer' } } }
+  const ui = await load(() => snapshot([skill], context))
+  const props = { roster, currentSessionId: context.sessionId, presentation: 'desktop-center', surfaceMode: 'bot' }
+  ui.render(props); ui.effects(); await tick()
+  const roomLabel = tree => byLabel(tree, 'Current context').props.options.find(option => option.options)?.options.map(option => option.label)
+  assert.deepEqual(plain(roomLabel(ui.render(props))), ['Group · Design · Writer'])
+  assert.equal(roomLabel(ui.render({ ...props, surfaceMode: 'agent' })), undefined)
+  assert.equal(roomLabel(ui.render({ roster })), undefined)
 })

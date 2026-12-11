@@ -63,7 +63,7 @@ const sandbox = {
 runInNewContext(outputFiles[0].text, sandbox)
 const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } = module.exports
 
-function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name: 'Team', members: [], createdAt: 2 } } = {}) {
+function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name: 'Team', members: [], createdAt: 2 }, groupBotsAndRooms, showAgents } = {}) {
   const calls = []
   const refs = []
   const bot = { id: 'writer', name: 'Writer', createdAt: 1 }
@@ -86,9 +86,10 @@ function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name
     refIndex = 0
     layoutEffects = []
     const tree = TeamSidebar({
-      wide, actions,
+      wide, actions, groupBotsAndRooms, showAgents,
       useRoster: pick => pick(roster), useUi: pick => pick({ unread: {}, leftDrawer }), useRegistry: pick => pick({}),
       useSessions: pick => pick(sessions), useUpdate: () => ({}),
+      useSessionStatus: pick => pick(new Map()),
     })
     renderRefs = undefined
     const effects = layoutEffects
@@ -96,6 +97,7 @@ function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name
     effects.forEach(effect => effect())
     rows.length = 0
     walk(tree)
+    return tree
   }
   render()
   return { calls, rows, actions, render, roster }
@@ -177,6 +179,58 @@ test('sidebar and shortcuts order unopened chats by their saved activity', () =>
   render()
   assert.deepEqual(rows.map(({ props }) => (props.bot ?? props.room ?? props.agent).id), ['writer', 'room', 'agent'])
   assert.deepEqual(visibleSidebarTargets(roster, {}).map(item => item.id), ['writer', 'room', 'agent'])
+})
+
+test('desktop Bot sidebar separates group chats and Bots within each folder and matches shortcut order', () => {
+  viewport.innerWidth = 1280
+  const sidebar = navigationSidebar(true, { groupBotsAndRooms: true, showAgents: false })
+  const bots = [
+    { id: 'chief', name: 'Chief' },
+    { id: 'writer', name: 'Writer', createdAt: 5 },
+    { id: 'editor', name: 'Editor', createdAt: 1, pinned: true },
+    { id: 'checker', name: 'Checker', sectionId: 'project', pinned: true },
+    { id: 'archivist', name: 'Archivist', sectionId: 'closed' },
+  ]
+  const rooms = [
+    { id: 'older-chat', name: 'Older chat', members: [], createdAt: 4 },
+    { id: 'newer-chat', name: 'Newer chat', members: [], createdAt: 3 },
+    { id: 'pinned-chat', name: 'Pinned chat', members: [], createdAt: 2, pinned: true },
+    { id: 'project-chat', name: 'Project chat', members: [], sectionId: 'project' },
+  ]
+  const sections = [
+    { id: 'project', name: 'Project folder', collapsed: false },
+    { id: 'closed', name: 'Closed folder', collapsed: true },
+  ]
+  Object.assign(sidebar.roster, { bots, rooms, sections, mainBotId: 'chief', byId: Object.fromEntries(bots.map(bot => [bot.id, bot])) })
+  const byId = { 'newer-chat': { updatedAt: 10 } }
+  const tree = sidebar.render(true, { ids: Object.keys(byId), byId })
+  const collect = (node, predicate, matches = []) => {
+    if (Array.isArray(node)) node.forEach(child => collect(child, predicate, matches))
+    else if (node && typeof node === 'object' && !node.props?.inert) {
+      if (predicate(node)) matches.push(node)
+      if (node.type?.name === 'SectionBlock') collect(node.type(node.props), predicate, matches)
+      else collect(node.props?.children, predicate, matches)
+    }
+    return matches
+  }
+  const rowIds = node => collect(node, row => ['BotRow', 'RoomRow', 'AgentRow'].includes(row.type?.name))
+    .map(row => (row.props.bot ?? row.props.room ?? row.props.agent).id)
+  const groups = node => collect(node, row => row.props?.className?.split(' ').includes('bt-sidebar-kind'))
+  const expected = ['chief', 'pinned-chat', 'newer-chat', 'older-chat', 'editor', 'writer', 'project-chat', 'checker']
+  assert.deepEqual(rowIds(tree), expected)
+  assert.deepEqual(visibleSidebarTargets(sidebar.roster, byId, null, undefined, { groupBotsAndRooms: true }).map(item => item.id), expected)
+  assert.deepEqual(groups(tree).map(group => [group.props.role, group.props['aria-label'], rowIds(group)]), [
+    ['group', 'Group chats', ['pinned-chat', 'newer-chat', 'older-chat']],
+    ['group', 'Team bots', ['editor', 'writer']],
+    ['group', 'Group chats', ['project-chat']],
+    ['group', 'Team bots', ['checker']],
+  ])
+
+  const standalone = navigationSidebar(true)
+  Object.assign(standalone.roster, sidebar.roster)
+  const standaloneTree = standalone.render(true, { ids: Object.keys(byId), byId })
+  assert.deepEqual(groups(standaloneTree), [])
+  assert.deepEqual(rowIds(standaloneTree), ['chief', 'pinned-chat', 'editor', 'newer-chat', 'writer', 'older-chat', 'agent', 'checker', 'project-chat'])
 })
 
 // A Bot working in its own chat previews what it is doing, the way a group row does

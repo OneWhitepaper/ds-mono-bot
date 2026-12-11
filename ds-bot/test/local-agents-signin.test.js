@@ -68,9 +68,10 @@ const dom = new JSDOM('<!doctype html><body></body>')
 const module = { exports: {} }
 // The clipboard is swapped per test: the row reads it when the button is clicked.
 const nav = { clipboard: { writeText: async () => {} } }
+let connectionResponse = async () => { throw new Error('Unexpected request') }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  btoa,
+  btoa, AbortController, fetch: (...args) => connectionResponse(...args),
   document: dom.window.document,
   navigator: nav,
   window: { matchMedia: () => ({ matches: false }), dshDesktop: {}, open: () => null },
@@ -232,7 +233,7 @@ test('OpenCode has no sign-in check or Sign in button', () => {
   assert.equal(shortVersion('1.5.9'), '1.5.9')
 })
 
-test('Antigravity with unknown sign-in renders its logo, Sign in button, no state label, and copies agy acp --login', async () => {
+test('Antigravity with unknown sign-in can be tested or use its usual login command', async () => {
   assert.equal(ENGINES['local-antigravity'].signIn, 'agy acp --login')
   const written = []
   nav.clipboard = { writeText: async (value) => { written.push(value) } }
@@ -241,7 +242,8 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
     Row,
   }
   render()
-  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-state')).length, 0, 'no status label when signedIn is unknown (null)')
+  assert.match(text(concrete), /Authentication status unknown/)
+  assert.match(text(concrete), /Test connection/)
   assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 1, 'shows Sign in button')
   const logo = collect(n => n.type === 'img' && String(n.props?.className ?? '').includes('bt-cli-logo'))[0]
   assert.ok(logo?.props?.src?.startsWith('data:image/png;base64,'), 'renders the Antigravity PNG logo')
@@ -250,6 +252,32 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
   click('Sign in')
   await flush()
   assert.deepEqual(written, ['agy acp --login'])
+})
+
+test('API configuration retains the optional account command and tests the selected route only on click', async () => {
+  const requests = []
+  connectionResponse = async (_path, request) => {
+    requests.push(JSON.parse(request.body))
+    return { ok: true, json: async () => ({ ok: true, value: { status: 'ok' } }) }
+  }
+  props = { agent: { ...agent, route: 'local-codex-cli', signedIn: true, authMethod: 'api' }, Row }
+  render()
+  assert.match(text(concrete), /API configured/)
+  assert.doesNotMatch(text(concrete), /Sign in/)
+  assert.match(text(concrete), /Account sign-in command/)
+  assert.deepEqual(requests, [])
+  click('Test connection')
+  await flush()
+  assert.deepEqual(requests, [{ endpoint: 'local-agent-test', payload: { route: 'local-codex-cli' } }])
+  assert.match(text(note('status')), /Connection successful/)
+})
+
+test('a locally authenticated subscription retains its account status', () => {
+  props = { agent: { ...agent, authMethod: 'account', signedIn: true }, Row }
+  render()
+  assert.match(text(concrete), /Account signed in/)
+  assert.match(text(concrete), /Test connection/)
+  assert.doesNotMatch(text(concrete), /Sign in/)
 })
 
 test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager, or file fallbacks (#2479, #2684)', async (t) => {
@@ -485,7 +513,7 @@ test('Local Agents detects Qoder CN sign-in without using its credential for glo
 
   const selectCli = (name) => {
     const cli = join(home, `${name}.cmd`)
-    writeFileSync(cli, '')
+    writeFileSync(cli, '', { mode: 0o755 })
     ENGINES[route] = { ...qoder, commands: [cli] }
   }
   selectCli('qoderclicn')
@@ -496,7 +524,7 @@ test('Local Agents detects Qoder CN sign-in without using its credential for glo
   })
   const refresh = async () => (await rt.localAgentsEndpoint('local-agent-refresh', {})).detected.find(entry => entry.route === route)
   const unknown = await refresh()
-  assert.equal(unknown.signIn, 'qoderclicn')
+  assert.equal(unknown.signIn, process.platform === 'win32' ? `& '${unknown.path}'` : `'${unknown.path}'`)
   assert.equal(unknown.signedIn, null)
 
   const auth = join(home, '.qoder-cn', '.auth')

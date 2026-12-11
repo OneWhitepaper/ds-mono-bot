@@ -20,6 +20,7 @@ import * as requests from '../src/host/requests.js'
 import * as tools from '../src/host/tools.js'
 import * as botTasks from '../src/host/bot-tasks.js'
 import * as agentTeam from '../src/host/agent-team.js'
+import { SOURCE_KIND } from '../src/host/constants.js'
 import * as workflows from '../src/host/workflows/service.js'
 import { createWorkflowStore } from '../src/host/workflows/store.js'
 import { captureDelegation } from '../src/host/workflows/replay.js'
@@ -96,7 +97,10 @@ try {
   coordination.install(rt); adapter.install(rt); handoffs.install(rt); requests.install(rt); tools.install(rt)
   const turns = new Map(), replies = new Map()
   ctx.on('session/event', (session, event) => {
-    history.push({ sessionId: session.id, type: event.type, seq: event.seq, ...(event.type === 'user/message' ? { source: event.data.source } : {}) })
+    history.push({ sessionId: session.id, type: event.type, seq: event.seq,
+      ...(event.type === 'user/message' ? { messageId: event.data.id, source: event.data.source } : {}),
+      ...(event.type === 'turn/end' ? { reason: event.data.reason } : {}),
+    })
     if (event.type === 'turn/start') { turns.set(session.id, event.data.turn); replies.delete(session.id); rt.live.set(session.id, { turn: event.data.turn, userInput: !rt.taskOwners.has(session.id) }); rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: session.id, turn: event.data.turn }) }
     if (event.type === 'user/message') { if (rt.live.has(session.id)) rt.live.get(session.id).info = event.data.source; rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: session.id, turn: turns.get(session.id), source: event.data.source }) }
     if (event.type === 'assistant/message') replies.set(session.id, textOf(event.data.message))
@@ -177,6 +181,71 @@ try {
   assert.equal(history.filter(item => item.source?.role === 'reply').length, deliveriesBefore)
   assert.equal((await rt.agentTeam.endpoint('list', { sessionId: two.session.id }, undefined, { localUI: true })).items.length, 0)
   results.push('Restarted receipt service reconciles durable public Session evidence without duplicate input and preserves two-session ownership')
+
+  const foreground = await harness.create(SessionId('peer-main'), { provider: 'agent-team-mock', model: 'worker' }, { cwd: workerDir })
+  // Model a historical descendant whose saved association is now the Bot's main Session.
+  const oldChild = rt.coordDb.createWork({
+    botId: 'peer', kind: 'task', parentWorkId: work.workId, status: 'done', sessionId: foreground.session.id,
+  }).work
+  const foregroundClaims = new Map()
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+    if (agent === foreground) foregroundClaims.set(message.id, turn)
+  })
+  const foregroundEvents = start => history.slice(start).filter(event => event.sessionId === foreground.session.id)
+  const initialReceipt = rt.coordDb.getWork(work.workId).apiMeta.agentReceipt
+  const foregroundStart = history.length
+  const followup = sourceMessage('Write a new foreground chat report.')
+  plans.set(foreground.session.id, [
+    { tool: 'write', args: { file_path: 'foreground.txt', content: 'Fresh work from the foreground conversation' } },
+    { text: 'The foreground report is ready.' },
+  ])
+  foreground.followup(followup)
+  await foreground.whenIdle()
+  const foregroundTurn = foregroundEvents(foregroundStart)
+  assert.deepEqual(foregroundTurn.filter(event => event.type === 'turn/end').map(event => event.reason), [{ kind: 'completed' }])
+  assert.equal(foregroundTurn.filter(event => event.type === 'user/message' && event.messageId === followup.id).length, 1)
+  assert.equal(await readFile(join(workerDir, 'foreground.txt'), 'utf8'), 'Fresh work from the foreground conversation')
+  assert.equal(replies.get(foreground.session.id), 'The foreground report is ready.')
+  assert.deepEqual(rt.coordDb.getWork(work.workId).apiMeta.agentReceipt, initialReceipt)
+  results.push('A terminal Agent delegation child sharing the Bot main session cannot prevent a fresh foreground turn or its tool call')
+
+  const staleDelivery = key => createUserMessage({
+    content: [{ type: 'text', text: 'Obsolete coordinated input' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'request', work: oldChild.workId, coordWorkId: oldChild.workId,
+      coordClaimToken: 'settled-claim', coordDeliveryKey: key, idempotencyKey: key },
+  })
+  const mixedStart = history.length
+  const mixed = staleDelivery('settled-mixed-delivery')
+  const mixedUserInput = sourceMessage('Respond to the live input from this batch.')
+  plans.set(foreground.session.id, [{ text: 'Only the live message entered.' }])
+  // Public Harness claims pending next-step input with the next-turn follow-up.
+  foreground.inject(mixed)
+  foreground.followup(mixedUserInput)
+  await foreground.whenIdle()
+  const mixedTurn = foregroundEvents(mixedStart)
+  assert.deepEqual(mixedTurn.filter(event => event.type === 'turn/end').map(event => event.reason), [{ kind: 'completed' }])
+  assert.ok(foregroundClaims.has(mixed.id))
+  assert.equal(foregroundClaims.get(mixed.id), foregroundClaims.get(mixedUserInput.id))
+  assert.ok(mixedTurn.some(event => event.type === 'user/message' && event.messageId === mixedUserInput.id))
+  assert.ok(!mixedTurn.some(event => event.messageId === mixed.id))
+  assert.equal(replies.get(foreground.session.id), 'Only the live message entered.')
+
+  const staleOnlyStart = history.length
+  const modelRequestsBeforeStale = modelRequests.length
+  const stale = staleDelivery('settled-only-delivery')
+  foreground.send(stale, 'next-turn', true)
+  await foreground.whenIdle()
+  const staleTurn = foregroundEvents(staleOnlyStart)
+  const endReasons = staleTurn.filter(event => event.type === 'turn/end').map(event => event.reason.kind)
+  assert.equal(endReasons.length, 1)
+  assert.ok(['blocked', 'completed'].includes(endReasons[0]), endReasons[0])
+  assert.ok(foregroundClaims.has(stale.id))
+  assert.ok(!staleTurn.some(event => event.messageId === stale.id))
+  assert.equal(modelRequests.length, modelRequestsBeforeStale)
+  assert.equal(foreground.inbox.nextTurn.length + foreground.inbox.nextStep.length, 0)
+  assert.deepEqual(rt.coordDb.getWork(work.workId).apiMeta.agentReceipt, initialReceipt)
+  results.push('Stale coordinated input is consumed without model calls or repeat errors, and valid input in the same batch enters normally')
+
   assert.ok(approvalCount >= 2)
   assert.equal(warnings.length, 0, warnings.join('\n'))
   const report = { harness: '@deepseek-ai/dsh 0.2.3-alpha.4', model: 'scripted mock, no API keys', results, approvalCount, modelRequests: modelRequests.length, agentWorks: rt.agentTeam.views().map(view => ({ workRef: view.workRef, status: view.status, receiptDelivery: view.receiptDelivery.status })), warnings }

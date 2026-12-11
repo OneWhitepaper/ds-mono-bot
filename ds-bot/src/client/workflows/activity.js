@@ -9,7 +9,6 @@ import { WorkflowUndo } from './undo.js'
 import { workflowTarget, RUN_STATUS } from './model.js'
 import { useLocalText } from './copy.js'
 import { useTurnFacts } from '../turn-facts.js'
-import { workflowsEnabled } from '../../shared/workflows/feature.js'
 import { pendingWorkflow, workflowActivityRows, workflowToolEvidence } from './activity-model.js'
 import { useWorkflowActivityState, useWorkflowActivityScope } from './activity-state.js'
 
@@ -17,17 +16,17 @@ const useNoTools = () => undefined
 
 export function WorkflowActivityDock({ sessionId, useRoster, actions, useTurnTools = useNoTools }) {
   const roster = useRoster(value => value)
-  const active = workflowsEnabled(roster.prefs) && typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
+  const active = workflowTarget({ ...roster, readOnly: false }, sessionId).allowed
+    && typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   const facts = useTurnFacts(sessionId, actions, active)
   const latest = latestTurn(facts.turns)
   const turn = facts.openTurn ?? latest?.turn
   const tools = useTurnTools(String(turn))
   const roots = tools?.map(value => value.root)
   const evidence = workflowToolEvidence(roots, turn) ?? facts.workflowActivity
-  const eligible = active && workflowTarget({ ...roster, readOnly: false }, sessionId).allowed
-  const scope = useWorkflowActivityScope(roster, sessionId, actions, eligible)
+  const scope = useWorkflowActivityScope(roster, sessionId, actions, active)
   if (!active) return null
-  const capture = eligible && latest && facts.openTurn === undefined
+  const capture = latest && facts.openTurn === undefined
     && (isWorkflowCaptureTurn(latest, roots) || facts.workflowCaptureTurn === latest.turn)
   const captureKey = JSON.stringify([scope, turn])
   return h(Fragment, null,

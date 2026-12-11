@@ -127,10 +127,10 @@ export function createWorkflowService(rt, options = {}) {
     if (disposed || error !== undefined) throw workflowError('read-only', typeof error === 'string' ? error : 'The workflow library is read-only.')
   }
 
-  async function getContext(sessionId, signal, write = false, required = true) {
+  async function getContext(sessionId, signal, write = false, required = true, modelAgent) {
     if (sessionId === undefined && !required) return undefined
     try {
-      let context = await contextOf(sessionId, { signal, write })
+      let context = await contextOf(sessionId, { signal, write, modelAgent })
       const inbox = context.agent?.inbox
       if (write && context.agent?.status === 'idle' && !bySession.has(context.sessionId) && typeof inbox?.remove === 'function') {
         // DSH restores queued host messages after a crash; an unissued workflow marker cannot resume its old turn.
@@ -139,7 +139,7 @@ export function createWorkflowService(rt, options = {}) {
         if (orphaned.length) {
           assertWrite()
           for (const message of orphaned) inbox.remove(message.id)
-          context = await contextOf(sessionId, { signal, write })
+          context = await contextOf(sessionId, { signal, write, modelAgent })
         }
       }
       return context
@@ -585,7 +585,7 @@ export function createWorkflowService(rt, options = {}) {
     const sessionId = exec.agent?.session?.id
     const signal = exec.signal
     signal?.throwIfAborted()
-    const context = await getContext(sessionId, signal, !['list', 'read'].includes(action))
+    const context = await getContext(sessionId, signal, !['list', 'read'].includes(action), true, exec.agent)
     if (!context.agent || context.agent !== exec.agent) throw workflowError('refused', 'This workflow call is not from the current Agent.')
     if (!context.captureSupported) throw workflowError('refused', 'This local Agent cannot run saved Harness actions.')
     const meta = { [MODEL]: { agent: exec.agent, scopeKey: context.scopeKey } }
@@ -608,7 +608,7 @@ export function createWorkflowService(rt, options = {}) {
     await rt.load?.()
     if (disposed) throw notFound()
     assertEnabled()
-    const context = await getContext(exec.agent?.session?.id, exec.signal)
+    const context = await getContext(exec.agent?.session?.id, exec.signal, false, true, exec.agent)
     exec.signal?.throwIfAborted()
     if (disposed) throw notFound()
     assertEnabled()
@@ -682,8 +682,9 @@ export function createWorkflowService(rt, options = {}) {
     subscribeJobs()
     signal?.throwIfAborted()
     if (WRITES.has(action) && action !== 'cancel') assertEnabled()
+    const requestContext = (write, required) => getContext(body.sessionId, signal, write, required, meta[MODEL]?.agent)
     if (meta[MODEL]) {
-      const actor = await getContext(body.sessionId, signal, WRITES.has(action))
+      const actor = await requestContext(WRITES.has(action))
       if (actor.agent !== meta[MODEL].agent || actor.scopeKey !== meta[MODEL].scopeKey) throw workflowError('refused', 'This workflow call is not from the current Agent.')
     }
     if (LIFECYCLE_ACTIONS.has(action)) {
@@ -692,20 +693,20 @@ export function createWorkflowService(rt, options = {}) {
       return result
     }
     if (action === 'runs') {
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       const pendingDrafts = [...drafts.entries()].filter(([, draft]) => draft.modelOrigin && draft.workflow.kind === 'script' && now() - draft.at <= DRAFT_TTL && draft.source.sessionId === context.sessionId && draft.source.ownerKey === context.ownerKey && draft.source.scopeKey === context.scopeKey)
         .map(([draftId, draft]) => ({ draftId, digest: draft.digest, title: draft.title, workflow: draft.workflow, ...draft.capabilities, turn: draft.source.turn, ...(draft.itemId ? { id: draft.itemId, revision: draft.revision } : {}) }))
       return { runs: store.list('runs').filter(run => run.sessionId === context.sessionId && run.ownerKey === context.ownerKey && run.scopeKey === context.scopeKey).map(runView), drafts: pendingDrafts, changes: changes.filter(change => change.sessionId === context.sessionId && change.ownerKey === context.ownerKey && change.scopeKey === context.scopeKey).map(({ sessionId: _session, ownerKey: _owner, scopeKey: _scope, ...view }) => view), context: publicContext(context) }
     }
     if (action === 'run-events') {
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       const run = readRun(context, body.runId)
       if (!isScriptWorkflow(run.workflow)) throw notFound()
       if (active.has(run.id)) return { events: [], deferred: true }
       return scriptHistory(store, run.id, body)
     }
     if (action === 'run-input') {
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       const run = readRun(context, body.runId)
       if (!isScriptWorkflow(run.workflow) || run.status !== 'waiting' || active.has(run.id) || run.scopeKey !== context.scopeKey) throw notFound()
       const ask = run.state.waiting?.asks?.[0]
@@ -724,7 +725,7 @@ export function createWorkflowService(rt, options = {}) {
       return preview
     }
     if (action === 'script-preview' || action === 'script-edit-preview') {
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       if (!context.captureSupported) throw workflowError('refused', 'This conversation cannot run local workflows.')
       const previous = action === 'script-edit-preview' ? store.read('items', body.id) : undefined
       if (action === 'script-edit-preview' && (!canRead(previous, context) || previous.source.ownerKey !== context.ownerKey || !isScriptWorkflow(previous.workflow))) throw notFound()
@@ -737,7 +738,7 @@ export function createWorkflowService(rt, options = {}) {
       const checked = await validateScript(workflow.source)
       if (!checked.ok) throw workflowError('invalid', checked.error.message)
       signal?.throwIfAborted()
-      const fresh = await getContext(body.sessionId, signal)
+      const fresh = await requestContext()
       assertWrite()
       assertEnabled()
       if (fresh.agent !== context.agent || fresh.scopeKey !== context.scopeKey || fresh.ownerKey !== context.ownerKey) throw workflowError('refused', 'The source conversation changed. Preview the script again.')
@@ -755,7 +756,7 @@ export function createWorkflowService(rt, options = {}) {
     }
     if (action === 'script-save') {
       if (meta[MODEL]) throw workflowError('refused', 'Confirm the complete script in the local workflow preview.')
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       const draft = drafts.get(body.draftId)
       if (!draft || now() - draft.at > DRAFT_TTL || draft.source.sessionId !== context.sessionId || draft.source.ownerKey !== context.ownerKey || draft.source.scopeKey !== context.scopeKey) throw workflowError('refused', 'This preview expired or its source changed. Preview the script again.')
       if (draft.imported) resolveWorkflowImport(rt.home, store, { manifestId: draft.imported.manifestId, id: draft.imported.id }, rt.state?.agents)
@@ -773,7 +774,7 @@ export function createWorkflowService(rt, options = {}) {
       return { ...itemView(item, context), undo }
     }
     if (action === 'preview') {
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       let captured
       try { captured = await capture(context, { turn: body.turn, signal }) } catch (error) {
         if (error?.code === 'workflow/no-actions') return null
@@ -785,7 +786,7 @@ export function createWorkflowService(rt, options = {}) {
       const view = body.localOnly === true
         ? { ...draftCapturedWorkflow(rt, context, captured), decisionStatus: 'pending' }
         : await previewCapturedWorkflow(rt, context, captured, { signal })
-      if ((await getContext(body.sessionId, signal)).scopeKey !== context.scopeKey) throw workflowError('refused', 'The source session changed. Preview the turn again.')
+      if ((await requestContext()).scopeKey !== context.scopeKey) throw workflowError('refused', 'The source session changed. Preview the turn again.')
       assertWrite()
       assertEnabled()
       const created = now()
@@ -796,7 +797,7 @@ export function createWorkflowService(rt, options = {}) {
       return { draftId, source: sourceView(source), ...view }
     }
     if (action === 'save') {
-      const context = await getContext(body.sessionId, signal)
+      const context = await requestContext()
       assertWrite()
       assertEnabled()
       const draft = drafts.get(body.draftId)
@@ -814,7 +815,7 @@ export function createWorkflowService(rt, options = {}) {
       return { ...itemView(item, context), undo }
     }
     if (['run-status', 'resume', 'cancel'].includes(action)) {
-      const context = await getContext(body.sessionId, signal, action === 'resume')
+      const context = await requestContext(action === 'resume')
       const run = readRun(context, body.runId)
       if (action === 'run-status') return runView(run)
       assertWrite()
@@ -880,7 +881,7 @@ export function createWorkflowService(rt, options = {}) {
       return launch(run, context, { response, action: review ? body.action : '', inline: Boolean(meta[MODEL]), signal })
     }
     const requireContext = !['list', 'read'].includes(action)
-    const resolved = await getContext(body.sessionId, signal, action === 'run', requireContext)
+    const resolved = await requestContext(action === 'run', requireContext)
     const context = meta[MODEL] && resolved ? { ...resolved, busy: false } : resolved
     if (action === 'list') return { items: store.list('items').filter(item => canRead(item, context)).map(item => {
       const view = itemView(item, context)

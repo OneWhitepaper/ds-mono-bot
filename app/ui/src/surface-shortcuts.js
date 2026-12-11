@@ -33,7 +33,7 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
 function closeTopUiModal(uiSnap, actions) {
   if (!uiSnap || !actions) return false
   // Mirrors z-index stacking in resolveActiveModal:
-  // shortcuts > palette / groupSearch > releaseNotes > memory > settings > dialogs > inbox.
+  // shortcuts > palette / groupSearch > releaseNotes > memory > settings > dialogs.
   if (uiSnap.shortcuts) { actions.closeShortcuts?.(); return true }
   if (uiSnap.palette) { actions.closePalette?.(); return true }
   if (uiSnap.groupSearch) { actions.closeGroupSearch?.(); return true }
@@ -44,7 +44,6 @@ function closeTopUiModal(uiSnap, actions) {
   if (uiSnap.exchange) { (actions.closeExchange ?? actions.closeOverlay)?.(); return true }
   if (uiSnap.voice) { actions.closeVoice?.(); return true }
   if (uiSnap.signIn) { actions.closeSignIn?.(); return true }
-  if (uiSnap.inbox) { actions.closeInbox?.(); return true }
   return false
 }
 
@@ -67,6 +66,10 @@ export function closeActiveSurface({
   if (isRecording?.() === true) return true
   if (closeTopOverlay?.() === true) return true
   if (closeTopUiModal(uiSnap, actions)) return true
+  if (uiSnap?.inbox) {
+    actions?.closeInbox?.()
+    return true
+  }
 
   if (uiSnap?.details) {
     if (uiSnap.view === 'workspace') {

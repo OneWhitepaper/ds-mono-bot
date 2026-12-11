@@ -1,7 +1,7 @@
 // What a Bot runs on, as the user chooses it: the local agent cards of the Create Bot
 // form and the Runs on card of a Bot's settings. Changing it starts a new part of every
 // conversation of the Bot, so it asks first.
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
 import { AgentBadge } from './agent-badge.js'
 import { call } from './api.js'
@@ -30,10 +30,12 @@ export function useLocalAgents(wanted) {
       version: profile.version,
       signIn: profile.signIn,
       signedIn: profile.signedIn,
+      authMethod: profile.authMethod,
+      path: profile.path,
       configDir: profile.configDir,
     }))
   const agents = view === null ? [] : [
-    ...view.detected,
+    ...view.detected.filter(agent => agent.available !== false),
     ...profiles,
     ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })),
   ]
@@ -57,12 +59,66 @@ export function AgentLogo({ route, name = '', size = 28, className = 'bt-cli-log
     (name.trim() || '?').slice(0, 2).toUpperCase())
 }
 
-const SIGNED_IN = { true: 'Signed in', false: 'Not signed in', null: 'Sign-in unknown' }
+export function agentAuthLabel(agent) {
+  if (agent.available === false) return t('Not installed')
+  if (agent.signedIn === true) {
+    if (agent.authMethod === 'api') return t('API configured')
+    if (agent.authMethod === 'account') return t('Account signed in')
+    return t('Signed in')
+  }
+  if (agent.signedIn === false && agent.authMethod !== 'api') return t('Not signed in')
+  return t('Authentication status unknown')
+}
+
+const TEST_RESULTS = {
+  ok: 'Connection successful',
+  launch: 'Could not start the selected CLI.',
+  auth: 'Authentication failed. Check the credentials in the CLI.',
+  endpoint: 'Check the API address in the CLI configuration.',
+  network: 'The CLI could not reach the model service.',
+  denied: 'Access denied. Check the model and API permissions.',
+  request: 'The CLI could not complete the test request.',
+  timeout: 'The test request timed out.',
+  cancelled: 'Connection test cancelled.',
+  busy: 'A connection test is already running.',
+  unsupported: 'This CLI does not support an isolated connection test.',
+}
+
+export function AgentConnectionTest({ route, className = '', disabled = false }) {
+  const request = useRef(null)
+  const [status, setStatus] = useState(null)
+  useEffect(() => () => request.current?.abort(), [])
+  const test = async () => {
+    if (request.current !== null) return
+    const controller = new AbortController()
+    request.current = controller
+    setStatus('testing')
+    try {
+      const result = await call('local-agent-test', { route }, controller.signal)
+      if (!controller.signal.aborted) setStatus(Object.hasOwn(TEST_RESULTS, result?.status) ? result.status : 'request')
+    } catch {
+      if (!controller.signal.aborted) setStatus('request')
+    } finally {
+      if (request.current === controller) request.current = null
+    }
+  }
+  return h('span', { className: `bt-la-test ${className}` },
+    h('button', {
+      type: 'button', className: 'bt-soft bt-soft-sm',
+      disabled: disabled || status === 'testing',
+      title: t('Sends a short request in a temporary folder using the CLI’s default model and user configuration.'), onClick: () => void test(),
+    }, status === 'testing' ? t('Testing connection…') : t('Test connection')),
+    status && status !== 'testing' ? h('span', {
+      role: 'status', className: status === 'ok' ? 'bt-set-hint' : 'bt-set-hint bt-danger',
+    }, t(TEST_RESULTS[status])) : null)
+}
 
 function cliMeta(agent) {
-  if (agent.signedIn === true || agent.signedIn === false || agent.signIn) {
+  if (agent.signedIn === true || agent.signedIn === false || agent.signIn || agent.authMethod) {
+    const version = shortVersion(agent.version)
     return h('span', { className: 'bt-cli-meta', 'data-state': String(agent.signedIn) },
-      h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), t(SIGNED_IN[agent.signedIn]))
+      h('i', { className: 'bt-cli-dot', 'aria-hidden': true }),
+      version === '' ? agentAuthLabel(agent) : `${version} · ${agentAuthLabel(agent)}`)
   }
   const detail = shortVersion(agent.version) || [agent.command, ...(agent.args ?? [])].filter(Boolean).join(' ')
   return detail ? h('span', { className: 'bt-cli-meta' }, detail) : null
@@ -79,12 +135,13 @@ function CliCard({ agent, selected, onPick }) {
     h('button', { type: 'button', className: 'bt-cli-pick', 'aria-pressed': selected, onClick: onPick },
       h(AgentLogo, { route: agent.route, name: agent.name, size: 28 }),
       h('span', { className: 'bt-cli-copy' },
-        h('span', { className: 'bt-cli-name' }, agent.name),
+        h('span', { className: 'bt-cli-name', title: agent.path || agent.configDir }, agent.name),
         cliMeta(agent)),
       selected ? h('span', { className: 'bt-cli-check', 'aria-hidden': true }, h(CheckIcon)) : null),
-    agent.signedIn === false && agent.signIn
+    agent.signedIn === false && agent.authMethod !== 'api' && agent.signIn
       ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cli-login', title: t('Copies the sign-in command'), onClick: copySignIn }, copied ? t('Copied') : t('Sign in'))
-      : null)
+      : null,
+    selected ? h(AgentConnectionTest, { key: `${agent.route}:${agent.path ?? ''}`, route: agent.route, className: 'bt-cli-login' }) : null)
 }
 
 // The cards, or what to do when this machine has none.
@@ -160,7 +217,7 @@ export const AGENT_CARDS_CSS = `
 .bt-cli-list{display:flex;flex-direction:column;gap:8px}
 .bt-cli{display:flex;align-items:center;gap:4px;padding:5px 6px 5px 8px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);transition:background-color .12s ease,box-shadow .12s ease}
 .bt-cli:hover{background:var(--bt-hover)}
-.bt-cli[data-selected]{box-shadow:inset 0 0 0 1.5px var(--bt-accent)}
+.bt-cli[data-selected]{box-shadow:inset 0 0 0 1.5px var(--bt-accent);flex-wrap:wrap}
 .bt-cli-pick{display:flex;align-items:center;gap:10px;flex:1;min-width:0;min-height:42px;padding:2px 4px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
 .bt-cli-pick:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-cli-logo{flex:none;width:28px;height:28px;border-radius:8px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover}
@@ -172,6 +229,7 @@ export const AGENT_CARDS_CSS = `
 .bt-cli-meta[data-state=true] .bt-cli-dot{background:var(--bt-green)}
 .bt-cli-check{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-accent)}
 .bt-cli-login{flex:none;margin-right:2px}
+.bt-cli>.bt-la-test{margin-left:auto}
 .bt-cli-none{display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 12px;border:1px dashed var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
 .bt-cli-none .bt-empty{padding:0}
 .bt-cli-none-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}

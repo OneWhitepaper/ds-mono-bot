@@ -2,6 +2,9 @@
 // across delivery, parts, and local-agent adapters.
 import { SOURCE_KIND } from './constants.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_MEMORY_SOURCE } from './memory-copy.js'
+import { LIBRARY_REFERENCE_SOURCE } from '../shared/file-sources.js'
+
+export { LIBRARY_REFERENCE_SOURCE }
 
 export const CLOCK_SOURCE_KINDS = new Set([
   'runtime-context',
@@ -21,6 +24,7 @@ export const CONTEXT_ONLY_SOURCE_KINDS = new Set([
   'compact-checkpoint',
   'snapshot',
   FORWARDED_UNKNOWN_SOURCE_KIND,
+  LIBRARY_REFERENCE_SOURCE,
   OWN_MEMORY_SOURCE,
   GROUP_MEMORY_SOURCE,
   MEMORY_UPDATE_SOURCE,

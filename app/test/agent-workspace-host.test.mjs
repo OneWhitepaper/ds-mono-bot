@@ -20,6 +20,7 @@ const emptyViews = `
   export const ContextMenu = () => null
   export const MemoryDialog = () => null
   export const GroupSearch = () => null
+  export const GroupActivityDialog = () => null
   export const CommandPalette = () => null
   export const ConversationEditor = () => null
   export const ConversationSearch = () => null
@@ -30,7 +31,7 @@ const emptyViews = `
 `
 
 async function loadHost(entry) {
-  const views = /\/(notifications|notification-watcher|new-chat|inbox|exchange|voice|settings-entry|settings-entry-lazy|privacy-page|release-notes-dialog|context-menu|memory-panel|group-search|palette|bot-conversations|conversation-search|conversation-memory-panel|opening|opening-model)\.js$/
+  const views = /\/(notifications|notification-watcher|new-chat|inbox|exchange|voice|settings-entry|settings-entry-lazy|privacy-page|release-notes-dialog|context-menu|memory-panel|group-search|group-activity|palette|bot-conversations|conversation-search|conversation-memory-panel|opening|opening-model)\.js$/
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
     bundle: true, format: 'cjs', write: false, external: ['react', 'react-dom'],

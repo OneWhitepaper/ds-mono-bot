@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -19,6 +19,7 @@ import { LoopbackMcp, flattenSchema } from '../src/host/local-agents/mcp.js'
 import { cleanEnv, refreshSearchDirs } from '../src/host/local-agents/discover.js'
 import { ENGINES, validateCustom, isLocalAgentRoute, cliMode, acpMode, sortEfforts, isMetaToolCall, localTeamCall } from '../src/host/local-agents/engines.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
+import { install as installLibrary, LIBRARY_REQUEST_PREFIX, LIBRARY_TOOL_NAMES } from '../src/host/library.js'
 import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/client/agent-routes.js'
 import { INKS } from '../src/client/inks.js'
 import { install as partsInstall } from '../src/host/parts.js'
@@ -947,7 +948,8 @@ test('env sanitization drops agent and key variables', () => {
   assert.equal(env.EXTRA, '1')
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH')
   assert.ok(pathKey)
-  assert.ok(env[pathKey].startsWith(process.env[pathKey]))
+  const dirs = new Set(env[pathKey].split(delimiter))
+  for (const dir of process.env[pathKey].split(delimiter).filter(isAbsolute)) assert.ok(dirs.has(dir), dir)
 })
 
 test('env sanitization matches the explicit denylist and host prefixes case-insensitively', () => {
@@ -978,7 +980,8 @@ test('agent env PATH includes the folders CLIs are found in', { skip: process.pl
   process.env.PATH = '/usr/bin:/bin'
   try {
     const dirs = cleanEnv().PATH.split(':')
-    assert.deepEqual(dirs.slice(0, 2), ['/usr/bin', '/bin'])
+    assert.ok(dirs.includes('/usr/bin'))
+    assert.ok(dirs.includes('/bin'))
     assert.ok(dirs.includes(join(home, '.local', 'bin')))
     assert.equal(cleanEnv({ PATH: '/only' }).PATH, '/only')
   } finally {
@@ -3612,7 +3615,7 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
   const rt = {
     ctx,
     state: { bots: {}, localAgents: { custom: [{ id: 'x', name: 'X', command: process.execPath, args: [] }], sessions: {} } },
-    teamTools: [{ name: 'message_bot' }, { name: 'bot_remember' }],
+    teamTools: [{ name: 'message_bot' }, { name: 'bot_remember' }, { name: 'group_schedule_create' }],
     warn() {},
     save: async () => {},
   }
@@ -3620,7 +3623,7 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
   t.after(() => ctx.dispose())
   const adapter = ctx.adapters?.[0]?.adapter
   assert.ok(adapter !== undefined, 'the local-agent adapter registered')
-  const given = ['message_bot', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'bash', 'read_file', 'delegate_work']
+  const given = ['message_bot', 'group_schedule_create', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'bash', 'read_file', 'delegate_work']
     .map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
   const bridged = adapter.deps.toolsFor({ tools: given }).map(tool => tool.name)
   // DSH's schedule tools cross: without them the CLI only has its native scheduler.
@@ -3628,10 +3631,117 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
     assert.ok(bridged.includes(name), `${name} bridged`)
   }
   assert.ok(bridged.includes('message_bot'), 'team tools cross')
+  assert.ok(bridged.includes('group_schedule_create'), 'the scoped group schedule tool crosses as a team tool')
+  assert.ok(!adapter.deps.toolsFor({ tools: given.filter(tool => tool.name !== 'group_schedule_create') })
+    .some(tool => tool.name === 'group_schedule_create'), 'a CLI outside the group does not get the tool')
   // The harness's own tools and unlisted Bot-side tools stay out.
   for (const name of ['bash', 'read_file', 'delegate_work']) {
     assert.ok(!bridged.includes(name), `${name} stays out`)
   }
+})
+
+test('the local CLI discovers scoped library tools and receives tool results and selected reference text', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-library-cli-'))
+  const home = join(root, 'home')
+  const shared = join(root, 'shared')
+  const cwd = join(root, 'workspace')
+  for (const path of [home, shared, cwd]) mkdirSync(path)
+  const path = 'brand.md'
+  const excerpt = 'Use the ocean-blue product label.'
+  writeFileSync(join(shared, path), excerpt)
+  const scoped = new Map()
+  const agents = new Map(['allowed', 'other'].map(id => {
+    const tools = new Map()
+    scoped.set(id, tools)
+    return [id, {
+      session: { id },
+      ctx: { tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } } },
+    }]
+  }))
+  const ctx = fakeContext({ services: { agents } })
+  ctx.tools.getAll = agent => [...scoped.get(agent.session.id).values()]
+  const rt = {
+    ctx, home,
+    state: {
+      bots: { writer: { id: 'writer' }, reader: { id: 'reader' } }, rooms: {},
+      localAgents: { custom: [{ id: 'fake', name: 'Fake CLI', command: process.execPath, args: [] }], sessions: {} },
+    },
+    chatOwners: new Map([['allowed', 'writer'], ['other', 'reader']]),
+    botOf: id => rt.state.bots[id],
+    async load() {},
+    async save() {},
+    warn() {},
+    teamTools: [],
+  }
+  const appVars = { DS_BOT_APP: '1', DS_BOT_LIBRARY_CONFIG: join(home, 'shared-library.json') }
+  const previousEnv = Object.keys(appVars).map(key => [key, process.env[key]])
+  Object.assign(process.env, appVars)
+  try {
+    installLibrary(rt)
+  } finally {
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  installLocalAgents(rt)
+  const toolsFor = ctx.adapters[0].adapter.deps.toolsFor
+  const adapter = makeAdapter({ toolsFor, cwdFor: async () => cwd, codexArgs: ['--cache-mcp-tools', '--echo-prompt'] })
+  rt.notifyLocalAgentToolsChanged = id => adapter.notifyToolsChanged(id)
+  t.after(async () => {
+    await adapter.dispose()
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const localUI = { localUI: true }
+  const endpoint = (name, body) => rt.library.endpoint(name, body, undefined, localUI)
+  const grant = { kind: 'bot', id: 'writer' }
+  await endpoint('configure', { path: shared })
+  await endpoint('configure', { grants: [grant] })
+  const agent = agents.get('allowed')
+  await ctx.emitAsync('agent/created', { agent })
+
+  const stream = (id, messages) => collect(adapter.stream(options(id, messages, { provider: 'local-codex-cli', tools: [] })))
+  const history = [user('list', 'list-team-tools')]
+  const discovered = await stream('allowed', history)
+  assert.deepEqual(new Set(discovered.text.split(', ')), new Set(LIBRARY_TOOL_NAMES))
+  assert.equal((await stream('other', [user('list', 'list-team-tools')])).text, '')
+
+  const invoke = async (name, args) => {
+    history.push(user(`ask-${name}`, `call-team-tool ${name} ${JSON.stringify(args)}`))
+    const next = await stream('allowed', history)
+    assert.equal(next.finish.kind, 'tool-calls')
+    const [call] = next.calls
+    assert.equal(call.name, name)
+    assert.deepEqual(JSON.parse(call.arguments), args)
+    const result = await scoped.get('allowed').get(name).execute(args, { agent })
+    history.push(toolResult(`result-${name}`, call.id, result))
+    const resumed = await stream('allowed', history)
+    assert.equal(resumed.finish.kind, 'stop')
+    assert.ok(resumed.text.includes(`called:${name}:${result}`))
+    return JSON.parse(result)
+  }
+  const search = await invoke('search_shared_library', { query: 'brand' })
+  assert.deepEqual(search.entries.map(row => row.path), [path])
+  assert.equal((await invoke('read_shared_library', { path })).text, excerpt)
+
+  const selected = await endpoint('stage-reference', { path, sessionId: 'allowed' })
+  const requestId = LIBRARY_REQUEST_PREFIX + 'test-reference'
+  await rt.library.prepareReferences(grant, 'allowed', requestId, [selected])
+  history.push({ ...user('ref', 'Apply the selected brand label.'), source: { kind: 'user', rpcId: requestId } })
+  const preStep = (ctx.listeners.get('agent/pre-step') ?? []).reduceRight(
+    (next, listener) => () => listener({ agent }, next),
+    async () => ({ kind: 'allow', messages: history }),
+  )
+  const decision = await preStep()
+  const answer = await stream('allowed', decision.messages)
+  assert.match(answer.text, /Apply the selected brand label\./u)
+  assert.match(answer.text, /Shared-library references selected/u)
+  assert.ok(answer.text.includes(excerpt), 'the CLI received the referenced text in the same prompt')
+  await endpoint('configure', { grants: [] })
+  await ctx.emitAsync('agent/created', { agent })
+  const revoked = await stream('allowed', [...history, user('revoked', 'cached-team-tools')])
+  assert.equal(revoked.text, '')
 })
 
 test('clearing reasoningEffort restores ACP thought_level after session/load and Host restart', async (t) => {
@@ -4326,6 +4436,7 @@ test('ACP upstream error data preserves code, detail and status (#1806)', async 
     { data: { status: 403, error: { code: 'content_policy_rejected', message: detail } }, code: 'content_policy_rejected', text: detail, status: 403 },
     { data: { error: { status: 403, code: 'content_policy_rejected', message: 'Request rejected', detail } }, code: 'content_policy_rejected', text: detail, status: 403 },
     { data: { message: 'Login required', code: 'auth_failed', status: 401 }, code: 'LOCAL_AGENT_SIGNIN', text: 'Login required', status: 401 },
+    { data: { message: 'Invalid API key', code: 'authentication_failed', status: 401 }, code: 'LOCAL_AGENT_SIGNIN', text: 'Check the account or API configuration in the CLI.', status: 401 },
     { data: { detail: 'Rate limit reached', code: 'rate_limit_exceeded', status: 429 }, code: 'LOCAL_AGENT_QUOTA', text: 'Rate limit reached', status: 429 },
     ...['This request exceeded the allowed usage policy limits.', 'This request contains too many tokens prohibited by policy.', 'Unauthorized content was rejected.'].flatMap(text => ['detail', 'message'].map(field => ({
       data: { status: 403, code: 'content_policy_rejected', [field]: text }, code: 'content_policy_rejected', text, status: 403,
@@ -4722,7 +4833,7 @@ test('failed CLI resume preserves a >2000-char request followed by a clock messa
   // doubled injection or a hash over the pre-refresh system both fail.
   assert.equal(freshPrompt.split('## Working inside MoMo bot').length - 1, 1, 'bridge rules appear exactly once after the memory refresh')
   assert.equal(freshPrompt.split('schedule_create / schedule_list / schedule_view / schedule_edit').length - 1, 1, 'the schedule bridge line is not duplicated after the memory refresh')
-  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside MoMo bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside MoMo bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(refreshedInstructions).digest('hex'), 'promptHash covers the refreshed instructions exactly once')
 
   // On Codex fallback thread/start (after thread/resume fails), startup developerInstructions
@@ -4794,7 +4905,7 @@ test('bridge rules reach ACP prompts exactly once with a matching promptHash, an
   // The recorded hash describes exactly what the prompt carried: the team's words
   // plus one copy of the rules — recomputed here byte for byte, so a doubled
   // injection or a hash over different content both fail.
-  const expectedInstructions = `${sysText}\n## Working inside MoMo bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const expectedInstructions = `${sysText}\n## Working inside MoMo bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(expectedInstructions).digest('hex'), 'promptHash covers the instructions exactly once')
 
   // Codex and Claude native channels stay verbatim after the same instructions.

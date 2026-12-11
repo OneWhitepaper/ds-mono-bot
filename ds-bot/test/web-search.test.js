@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import {
-  createAutoSearchProvider, decodeBingUrl, findSources, parseBing, parseDuckDuckGo, planNative,
+  apply, createAutoSearchProvider, decodeBingUrl, findSources, parseBing, parseDuckDuckGo, planNative,
   readDeclared, readGemini, readMessages, readResponses, resolveConfig, routeOf, SEARCH_APIS,
 } from '../web-search.js'
 
@@ -260,6 +260,127 @@ test('a DeepSeek account route searches with only the account token, resolved fo
   assert.equal(init.headers['x-dsh-auth-token'], 'acct-token')
   assert.equal(init.headers.authorization, undefined)
   assert.match(result.content, /billed to the DeepSeek account sign-in/)
+})
+
+function mountAccountSearch(services) {
+  let provider
+  const session = { requestContext: () => ({ provider: DS_ACCOUNT.provider, model: DS_ACCOUNT.model }) }
+  const host = {
+    agents: { currentInitiator: () => ({ session }) },
+    launchEnvironment: { get: () => ({ value: DS_ACCOUNT.baseURL }) },
+    ...services,
+  }
+  apply({
+    get: key => host[key],
+    web: {
+      registerSearchProvider: search => { provider = search },
+      fetch: () => page(fixture('bing.html')),
+    },
+  })
+  return provider
+}
+
+test('DeepSeek search authorizes each account request for its exact destination', async (t) => {
+  const endpoints = [
+    'https://api.deepseek.com/v1/tools/search',
+    'https://api.deepseek.com/anthropic/v1/messages',
+  ]
+  const signal = new AbortController().signal
+  const requests = []
+  const credentials = []
+  const provider = mountAccountSearch({
+    deepseekAuth: {
+      authorize(request, callerSignal) {
+        credentials.push({ request, callerSignal })
+        return {
+          kind: 'account', endpoint: request.destination.url,
+          headers: { 'x-dsh-auth-token': request.destination.url === endpoints[0] ? 'search-grant' : 'messages-grant' },
+          revoked: new AbortController().signal,
+          reject: () => {},
+        }
+      },
+    },
+  })
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    requests.push([url, init.headers['x-dsh-auth-token'], init.redirect])
+    return url === endpoints[0] ? json({}, 404) : json(MESSAGES_HIT)
+  })
+  const result = await provider.search({ query: 'q' }, signal)
+  assert.equal(result.sources[0].url, 'https://m.example/')
+  assert.deepEqual(requests, [
+    [endpoints[0], 'search-grant', 'error'],
+    [endpoints[1], 'messages-grant', 'error'],
+  ])
+  assert.deepEqual(credentials, endpoints.map(url => ({
+    request: { consumer: 'web-search-auto', accepts: ['account'], billing: 'account', destination: { url } },
+    callerSignal: signal,
+  })))
+})
+
+test('DeepSeek search does not replace an account denial with a different credential', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => json(DS_HIT))
+  const provider = mountAccountSearch({
+    deepseekAuth: { authorize: () => undefined },
+    deepseekAccount: {
+      resolveRequestCredential: () => ({ headers: { 'x-dsh-auth-token': 'unused-account-grant' } }),
+      resolveToken: () => 'unused-legacy-token',
+    },
+    credentials: { resolve: () => ({ value: 'unused-api-key' }) },
+  })
+  const result = await provider.search({ query: 'q' })
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.match(result.content, /keyless fallback/)
+})
+
+test('a rejected account grant is invalidated without delaying search after re-sign-in', async (t) => {
+  let grant = 'expired-grant'
+  let rejected = 0
+  const headers = []
+  const revoked = new AbortController()
+  const provider = mountAccountSearch({
+    deepseekAccount: {
+      resolveRequestCredential: () => ({
+        headers: { 'x-dsh-auth-token': grant },
+        revoked: grant === 'expired-grant' ? revoked.signal : new AbortController().signal,
+        reject: () => { rejected++; revoked.abort() },
+      }),
+    },
+  })
+  t.mock.method(globalThis, 'fetch', (_url, init) => {
+    const sent = init.headers['x-dsh-auth-token']
+    headers.push(sent)
+    return sent === 'expired-grant' ? json({}, 401) : json(DS_HIT)
+  })
+  const first = await provider.search({ query: 'q' })
+  assert.match(first.content, /keyless fallback/)
+  assert.match(first.content, /HTTP 401/)
+  assert.equal(rejected, 1)
+  grant = 'new-grant'
+  const second = await provider.search({ query: 'q' })
+  assert.equal(second.sources[0].url, 'https://d.example/')
+  assert.deepEqual(headers, ['expired-grant', 'new-grant'])
+})
+
+test('account sign-out cancels the in-flight native search and permits keyless fallback', async (t) => {
+  const revoked = new AbortController()
+  const provider = mountAccountSearch({
+    deepseekAccount: {
+      resolveRequestCredential: () => ({
+        headers: { 'x-dsh-auth-token': 'active-grant' },
+        revoked: revoked.signal,
+        reject: () => {},
+      }),
+    },
+  })
+  const http = t.mock.method(globalThis, 'fetch', (_url, { signal }) => {
+    revoked.abort()
+    assert.equal(signal.aborted, true)
+    throw signal.reason
+  })
+  const result = await provider.search({ query: 'q' })
+  assert.equal(http.mock.callCount(), 1)
+  assert.match(result.content, /keyless fallback/)
+  assert.match(result.content, /sign-in was revoked/)
 })
 
 test('a signed-out account route falls back instead of searching with a key it does not own', async () => {

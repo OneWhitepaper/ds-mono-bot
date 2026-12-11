@@ -752,6 +752,38 @@ async function newClassicSessionFixture({ blank = false, workspaceId = 'work-a',
   }
 }
 
+test('Agent edit versions keep one sidebar selection and pin original search hits to their transcript', async () => {
+  const view = await newClassicSessionFixture()
+  const { actions, snapshots } = view.team
+  view.agents[0].conversationVersions = {
+    'cs-1': { executionId: 'edit-1', versions: [{ executionId: 'cs-1' }, {
+      executionId: 'edit-1', parentExecutionId: 'cs-1', beforeSeq: 8,
+    }] },
+  }
+  view.bumpRevision()
+  await actions.refreshClassicSessions()
+  assert.equal(actions.canEditAgentMessage('edit-1'), true)
+  assert.equal(actions.canEditAgentMessage('cs-1'), false)
+  assert.equal(actions.openConversationHit({
+    agentId: 'a1', conversationId: 'cs-1', sessionId: 'cs-1', seq: 8, role: 'user',
+  }), true)
+  assert.equal(view.shown(), 'cs-1')
+  assert.equal(snapshots.ui().agentHistoryView.executionId, 'cs-1')
+  assert.equal(snapshots.ui().messageJump.messageId, 'event:8')
+  assert.equal(snapshots.ui().messageJump.sessionId, 'cs-1')
+  assert.equal(actions.openAgentMessageVersion('cs-1', 'unowned', { anchor: 'event:8' }), false)
+  assert.equal(actions.openAgentSession('cs-1'), true)
+  assert.equal(snapshots.ui().agentHistoryView, null)
+  assert.equal(actions.canEditAgentMessage('edit-1'), true)
+  assert.deepEqual(Array.from(snapshots.roster().agents[0].sessions), ['cs-1'])
+  assert.equal(snapshots.sessions().byId['edit-1'], undefined)
+  assert.equal(actions.openConversationHit({ agentId: 'a1', conversationId: 'archived', sessionId: 'archived-edit', seq: 14 }), false)
+  assert.equal(actions.openConversationHit({ agentId: 'a1', conversationId: 'archived', sessionId: 'archived-edit', seq: 14, archived: true }), true)
+  assert.equal(view.shown(), 'cs-1')
+  assert.equal(snapshots.ui().rightPanel.trace.sessionId, 'archived-edit')
+  assert.equal(snapshots.ui().rightPanel.trace.seq, 14)
+})
+
 test('ordinary New session reuses the current or latest blank session after creation while the list lags', async () => {
   const view = await newClassicSessionFixture({ laggingList: true })
   assert.equal(await view.team.actions.newAgentSession('a1'), 'cs-2')
@@ -1191,23 +1223,17 @@ test('ClassicSidebar and its shortcuts agree on the order of untimed sessions', 
   assert.deepEqual(visibleClassicSessions(roster, byId).map(entry => entry.id), rows)
 })
 
-test('ClassicSidebar exposes a New session row and hover Rename/Archive; ClassicHeader stays quiet on blank sessions and offers menu on named ones', () => {
+test('ClassicSidebar opens a session menu from each row; ClassicHeader stays quiet on blank sessions and offers the same menu on named ones', () => {
   const { mod } = loadMod()
   const openedMenus = []
-  const renamed = []
-  const archived = []
   const created = []
-  const pages = []
   const workspaceDialogs = []
   const addedWorkspaces = []
   const actions = {
     openAgentSession: () => {},
     newAgentSession: id => { created.push(id); return Promise.resolve('s-new') },
-    beginAgentRename: id => renamed.push(id),
-    archiveAgentSession: (aid, sid) => { archived.push([aid, sid]); return Promise.resolve() },
     openMenu: menu => openedMenus.push(menu),
     toggleSidebar: () => {},
-    openAgentPage: id => pages.push(id),
     openAgentWorkspace: onAdded => workspaceDialogs.push(onAdded),
     addAgentWorkspace: path => addedWorkspaces.push(path),
   }
@@ -1228,22 +1254,17 @@ test('ClassicSidebar exposes a New session row and hover Rename/Archive; Classic
   const useUi = sel => sel({ renameAgent: null })
 
   const sidebar = renderTree(mod.ClassicSidebar, { useRoster, useSessions, useSessionStatus, useUi, actions, wide: true })
-  const [navigation] = findAll(sidebar, n => n.type === 'nav' && n.props['aria-label'] === 'MoMo agent navigation')
-  const navigationButtons = findAll(navigation, n => n.type === 'button')
-  assert.equal(navigationButtons.length, 2, 'navigation offers Scheduled tasks followed by Add project workspace')
-  assert.deepEqual(navigationButtons[0].props.children[1].props.children, ['Scheduled tasks'])
-  navigationButtons[0].props.onClick()
-  assert.deepEqual(pages, ['automations'])
-  assert.deepEqual(navigationButtons[1].props.children[1].props.children, ['Add project workspace'])
-  assert.equal(navigationButtons[1].props['aria-haspopup'], 'dialog')
-  navigationButtons[1].props.onClick()
+  const workspaceButtons = findAll(sidebar, n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog')
+  assert.equal(workspaceButtons.length, 1, 'the conversation list offers Add project workspace')
+  assert.deepEqual(workspaceButtons[0].props.children[1].props.children, ['Add project workspace'])
+  workspaceButtons[0].props.onClick()
   assert.equal(workspaceDialogs.length, 1)
   assert.equal(typeof workspaceDialogs[0], 'function')
   assert.deepEqual(addedWorkspaces, [], 'opening the dialog must not add a workspace directly')
   const readOnlySidebar = renderTree(mod.ClassicSidebar, {
     useRoster: sel => sel({ ...roster, readOnly: true }), useSessions, useSessionStatus, useUi, actions, wide: true,
   })
-  assert.equal(findAll(readOnlySidebar, n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog').length, 0, 'read-only navigation hides Add project workspace')
+  assert.equal(findAll(readOnlySidebar, n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog').length, 0, 'the read-only conversation list hides Add project workspace')
   const [brand] = findAll(sidebar, n => n.props?.className === 'dsb-classic-brand')
   assert.deepEqual(findAll(brand, n => n.props?.className === 'dsb-classic-brand-name')[0].props.children, ['MoMo agent'])
   const [logo] = findAll(brand, n => n.type === 'svg')
@@ -1259,13 +1280,14 @@ test('ClassicSidebar exposes a New session row and hover Rename/Archive; Classic
   // Blank session displays "New session" rather than raw workspace folder title.
   const blankTitle = findAll(rows[0], n => n.props?.className === 'dsb-classic-title')[0]
   assert.deepEqual(blankTitle.props.children, ['New session'])
-  // Every session row exposes Rename + Archive icon buttons.
-  const rowActs = findAll(rows[1], n => n.type === 'button' && String(n.props?.className ?? '').includes('dsb-classic-act'))
-  assert.equal(rowActs.length, 2)
-  rowActs[0].props.onClick({ stopPropagation() {} })
-  rowActs[1].props.onClick({ stopPropagation() {} })
-  assert.deepEqual(renamed, ['s-named'])
-  assert.deepEqual(archived, [['a1', 's-named']])
+  const rowActs = findAll(rows[1], n => n.type === 'button' && n.props['aria-haspopup'] === 'menu')
+  assert.equal(rowActs.length, 1)
+  const trigger = { getBoundingClientRect: () => ({ left: 200, bottom: 40 }) }
+  rowActs[0].props.onClick({ stopPropagation() {}, currentTarget: trigger, detail: 0 })
+  const [rowMenu] = openedMenus.splice(0)
+  assert.equal(rowMenu.id, 's-named')
+  assert.equal(rowMenu.trigger, trigger)
+  assert.equal(rowMenu.focusFirst, true)
 
   // Blank session ClassicHeader renders a quiet borderless DSH header bar with ZERO action buttons or floating pill.
   const blankHeader = renderTree(mod.ClassicHeader, { sessionId: 's-blank', agent, useSessions, useSessionStatus, useUi, actions })

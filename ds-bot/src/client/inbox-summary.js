@@ -55,7 +55,7 @@ export function InboxEntry({ roster, open, rail, actions }) {
   const label = count > 0 ? t('Inbox, {count} waiting for you', { count }) : t('Inbox')
   const toggle = () => (open ? actions.closeInbox?.() : actions.openInbox?.())
   return h('button', {
-    type: 'button', className: rail ? 'bt-round bt-ib-trigger' : 'bt-row bt-ib-trigger bt-ib-nav', 'aria-label': label, title: label,
+    type: 'button', className: rail ? 'bt-round bt-ib-trigger' : 'bt-row bt-sidebar-nav-row bt-ib-trigger bt-ib-nav', 'aria-label': label, title: label,
     'aria-current': open ? 'page' : undefined, 'data-has': count > 0 || undefined, 'data-rail': rail || undefined, onClick: toggle,
   },
   h(InboxIcon, { size: 16 }),

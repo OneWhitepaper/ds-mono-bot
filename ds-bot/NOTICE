@@ -7,6 +7,15 @@ MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
 
+Selected upstream DS-Bot changes were incorporated from v0.4.8
+(910097d5dd79a6fc3e0f7b8cdc599bf54115d2b3), v0.4.9
+(26ea17e6f12b216b5e9c3ddc1e78042bd3cc3a70), and the development commits
+through 7230a6e0e912bd39405210dcdb436ac2f1cc9003. The plugin changes
+cover group activity and scheduling, conversation history, foreground recovery,
+browser and API lifecycle, input and context handling, local agent session
+compatibility, and their tests.
+See docs/plans/2026-12-11-upstream-compatibility.md in the source repository.
+
 MoMo plush-cat artwork
 The repository owner supplied "紫色背景毛绒猫咪图标.png" and the MoMo bot IP
 model sheet for this distribution. Source copies are preserved in

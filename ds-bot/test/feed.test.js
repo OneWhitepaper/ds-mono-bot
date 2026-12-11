@@ -52,6 +52,12 @@ function start({ pages = {}, services = {}, team = TEAM } = {}) {
   return { ctx, call, stop, routes }
 }
 
+function feedSessionEvent(ctx) {
+  const listener = ctx.listeners.get('session/event')?.find(item => item.name === 'onFeedSessionEvent')
+  assert.ok(listener)
+  return listener
+}
+
 // Reads Server-Sent Events off a response, one `{ event, data, id? }` per call.
 function reader(response, { withId = false } = {}) {
   const source = response.body.getReader()
@@ -233,8 +239,7 @@ test('the live feed tells a window about saves, new chat entries and the reply b
   assert.equal(saved.event, 'revision')
   assert.equal(saved.data.revision > TEAM.revision, true)
 
-  // The feed's own listener sits right before im's on session/event; the others need a live dsh.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   onEvent({ id: 'm1c' }, userMessage('hello', 60))
   assert.deepEqual(await next(), { event: 'message', data: { botId: 'm1', sessionId: 'm1c', item: { kind: 'user', text: 'hello', time: 60 } } })
   // A group Session or an earlier part is not a Bot's own chat now.
@@ -321,7 +326,7 @@ test('a window that stops reading the feed is dropped', { timeout: 10_000 }, asy
   t.after(stop)
   await call('state')
   const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed'))
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   for (let index = 0; index < 1000; index += 1) onEvent({ id: 'm1c' }, userMessage(`line ${index}`, index))
   // What was queued before the drop still arrives, then the stream ends.
   const next = reader(response)
@@ -412,7 +417,7 @@ test('view replay omits hidden, refused and interactive calls in pages and the l
   const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal }))
   const next = reader(response)
   assert.equal((await next()).event, 'hello')
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   for (const event of events) onEvent({ id: 'm1c' }, event)
   assert.deepEqual(await next(), { event: 'message', data: { botId: 'm1', sessionId: 'm1c', item: expected } })
 })
@@ -506,7 +511,7 @@ test('HTTP feed clean rotation resumes with resumed: true and zero duplicate eve
   assert.equal(hello2.id, `${boot}:${hello1.data.feedSeq}`)
 
   // Emit a live event while connected, then rotate and emit two events during the reconnect gap.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   onEvent({ id: 'm1c' }, userMessage('before-gap', 60))
   const msg1 = await second()
   assert.equal(msg1.event, 'message')
@@ -590,7 +595,7 @@ test('HTTP feed delivers full 512-event replay with concurrent live events witho
   assert.equal(await first(), undefined)
 
   // Fill the replay ring to its full 512-event capacity during the rotation gap.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   for (let i = 1; i <= 512; i += 1) {
     onEvent({ id: 'm1c' }, userMessage(`replay-${i}`, 100 + i))
   }
@@ -674,7 +679,7 @@ test('HTTP feed reports resumed: false on sequence gap, future cursor, or mismat
   assert.equal(futureHello.data.resumed, false)
 
   // Overflow the replay ring (> 512 events) so startSeq is evicted -> resumed: false.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   for (let i = 0; i < 600; i += 1) onEvent({ id: 'm1c' }, userMessage(`ev-${i}`, 100 + i))
 
   const gapped = reader(await connect(`?after=${startSeq}&boot=${encodeURIComponent(boot)}`), { withId: true })
@@ -695,7 +700,7 @@ test('HTTP feed stamps per-seq block ordinal on multi-block messages including i
   const next = reader(response)
   assert.equal((await next()).event, 'hello')
 
-  const onEvent = ctx.listeners.get('session/event').at(-2)
+  const onEvent = feedSessionEvent(ctx)
   onEvent({ id: 'm1c' }, {
     type: 'assistant/message',
     seq: 42,

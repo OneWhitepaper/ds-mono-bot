@@ -803,5 +803,5 @@ export function install(rt) {
     ocrFailed.clear()
   }, 'ds-bot: images cleanup')
 
-  Object.assign(rt, { imagesForGroup })
+  Object.assign(rt, { imagesForGroup, readsImages })
 }

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
+import { createWorkflowService } from '../../src/host/workflows/service.js'
 
 const { outputFiles } = await build({
   stdin: {
@@ -113,6 +115,211 @@ test('Add skill routes an executable workflow into the existing editor and keeps
       assert.deepEqual(errors, [])
     } finally { await page.close() }
   } finally { await browser.close() }
+})
+
+test('settings shows a saved Agent workflow for the current conversation without sharing it', async t => {
+  let browser
+  try { browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : {}) }) }
+  catch (error) {
+    try { browser = await chromium.launch({ channel: 'chrome', headless: true }) }
+    catch { if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) { t.skip('Chromium or Chrome is required'); return } throw error }
+  }
+  t.after(() => browser.close())
+  const home = await mkdtemp(join(tmpdir(), 'momo-settings-workflow-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const source = { sessionId: 'agent-chat', label: 'ComfyUI conversation', kind: 'agent', agentId: 'project' }
+  const other = { sessionId: 'other-chat', label: 'Other Agent conversation', kind: 'agent', agentId: 'other' }
+  const contexts = [source, other]
+  const service = createWorkflowService({ home, readOnly: () => undefined }, {
+    resolveContext: async sessionId => {
+      const context = contexts.find(item => item.sessionId === sessionId)
+      assert.ok(context)
+      return { ...context, ownerKey: 'agent:' + context.agentId, scopeKey: sessionId, cwd: home, private: false, busy: false, captureSupported: true }
+    },
+    capture: async (context, { turn }) => ({ sessionId: context.sessionId, turn, messages: [
+      { id: 'prompt', role: 'user', kind: 'text', text: 'Write a sample note' },
+      { id: 'write', role: 'bot', kind: 'activity', tool: { name: 'Write', nativeName: 'write', input: JSON.stringify({ file_path: 'note.txt', content: 'sample' }), itemId: 'call1', ok: true, output: 'Wrote note.txt' } },
+    ] }),
+  })
+  t.after(() => service.dispose())
+  const workflow = (action, payload) => service.endpoint(action, payload, undefined, { localUI: true })
+  const { draftId } = await workflow('preview', { sessionId: source.sessionId, turn: 1, localOnly: true })
+  const title = 'Saved ComfyUI workflow'
+  const saved = await workflow('save', { sessionId: source.sessionId, draftId, title })
+  assert.equal(saved.shared, false)
+  const bundle = await build({
+    stdin: {
+      resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+      contents: `import {createElement as h} from 'react';
+        import {createRoot} from 'react-dom/client';
+        import {CapabilityCenter} from './src/client/capability-center.js';
+        import {indexRoster} from './src/client/sources.js';
+        import {SHELL_CSS} from './src/client/styles.js';
+        import {WORKFLOW_CSS} from './src/client/workflows/styles.js';
+        const style=document.createElement('style');style.textContent=SHELL_CSS+WORKFLOW_CSS;document.head.append(style);
+        const roster=indexRoster({agents:[{id:'project',sessions:['agent-chat']},{id:'other',sessions:['other-chat']}]});
+        createRoot(document.getElementById('root')).render(h(CapabilityCenter,{currentSessionId:'agent-chat',roster,actions:{}}));`,
+    },
+    bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
+  })
+  const page = await browser.newPage({ viewport: { width: 960, height: 760 }, reducedMotion: 'reduce' })
+  page.setDefaultTimeout(7000)
+  const calls = []
+  const overview = Promise.withResolvers()
+  t.after(overview.resolve)
+  await page.route('http://momo-workflow-settings.test/**', async route => {
+    if (!route.request().url().endsWith('/api/bot')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="en"><body><main class="bt-shell" style="display:block"><div id="root"></div></main></body></html>' })
+    const { endpoint, payload } = route.request().postDataJSON()
+    calls.push({ endpoint, payload })
+    if (endpoint === 'capability-center-list' && !payload.sessionId) await overview.promise
+    const value = endpoint === 'capability-center-list'
+      ? { items: [], contexts, currentContext: contexts.find(item => item.sessionId === payload.sessionId) ?? null, complete: true }
+      : await workflow(endpoint.slice('workflow-'.length), payload)
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, value }) })
+  })
+  await page.goto('http://momo-workflow-settings.test/')
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  const scope = page.getByRole('button', { name: 'Current context' })
+  const openWorkflows = () => page.getByRole('button', { name: 'Workflows', exact: true }).click()
+  const card = page.getByRole('button', { name: title, exact: true })
+  const selectScope = async name => {
+    await scope.click()
+    await page.getByRole('option', { name, exact: true }).click()
+  }
+  assert.equal(await scope.textContent(), 'Library overview')
+  await openWorkflows()
+  await page.getByText('Loading…', { exact: true }).waitFor()
+  assert.equal(calls.filter(({ endpoint }) => endpoint === 'workflow-list').length, 0)
+  overview.resolve()
+  await card.waitFor()
+  assert.equal(await card.getAttribute('data-workflow-id'), saved.id)
+  assert.equal(await scope.textContent(), source.label)
+  await selectScope(other.label)
+  await page.getByText('No workflows saved.', { exact: true }).waitFor()
+  assert.equal(await card.count(), 0)
+  await selectScope('Shared workflows')
+  await page.getByText('No shared workflows saved.', { exact: true }).waitFor()
+  assert.equal(await card.count(), 0)
+  assert.equal(await scope.textContent(), 'Shared workflows')
+  await page.getByRole('button', { name: 'Skills', exact: true }).click()
+  assert.equal(await scope.textContent(), 'Library overview')
+  await openWorkflows()
+  assert.equal(await scope.textContent(), 'Shared workflows')
+  assert.equal(await card.count(), 0)
+  await page.getByText('No shared workflows saved.', { exact: true }).waitFor()
+  await selectScope(source.label)
+  await card.waitFor()
+  assert.equal(calls.some(({ endpoint }) => !['capability-center-list', 'workflow-list'].includes(endpoint)), false)
+  assert.deepEqual(calls.filter(({ endpoint }) => endpoint === 'workflow-list').map(({ payload }) => payload.sessionId),
+    [source.sessionId, other.sessionId, undefined, undefined, source.sessionId])
+  assert.equal((await workflow('read', { sessionId: source.sessionId, id: saved.id })).shared, false)
+})
+
+test('saved workflow cards preview steps and run or manage the selected item', async t => {
+  let browser
+  try { browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : {}) }) }
+  catch (error) {
+    try { browser = await chromium.launch({ channel: 'chrome', headless: true }) }
+    catch { if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) { t.skip('Chromium or Chrome is required'); return } throw error }
+  }
+  t.after(() => browser.close())
+  const bundle = await build({
+    stdin: {
+      resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+      contents: `import {createElement as h} from 'react';
+        import {createRoot} from 'react-dom/client';
+        import {WorkflowLibrary} from './src/client/workflows/library.js';
+        import {indexRoster} from './src/client/sources.js';
+        import {SHELL_CSS} from './src/client/styles.js';
+        import {WORKFLOW_CSS} from './src/client/workflows/styles.js';
+        const style=document.createElement('style');style.textContent=SHELL_CSS+WORKFLOW_CSS;document.head.append(style);
+        const roster=indexRoster({agents:[{id:'project',sessions:['agent-chat']}]});
+        createRoot(document.getElementById('root')).render(h(WorkflowLibrary,{sessionId:'agent-chat',roster,actions:{}}));`,
+    },
+    bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
+  })
+  const page = await browser.newPage({ viewport: { width: 360, height: 820 }, reducedMotion: 'reduce' })
+  page.setDefaultTimeout(5000)
+  const title = 'Prepare and export the ComfyUI project ' + 'LongWorkflowName'.repeat(5)
+  const step = { id: 'write', kind: 'file', label: 'Write output', path: 'output.txt', content: 'done' }
+  const replay = { id: 'replay', revision: 1, status: 'active', runnable: true, editable: true, title,
+    workflow: { version: 1, summary: 'Export the current workspace project', args: {}, steps: [step] } }
+  const withInput = { ...replay, id: 'with-input', title: 'Export a named project',
+    workflow: { ...replay.workflow, args: { project: { label: 'Project name' } },
+      steps: [step, { ...step, id: 'check' }, { ...step, id: 'export' }, { ...step, id: 'copy' }] } }
+  const items = new Map([[replay.id, replay], [withInput.id, withInput]])
+  const calls = [], pageErrors = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+  await page.route('http://momo-workflow-cards.test/**', async route => {
+    if (!route.request().url().endsWith('/api/bot')) {
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="en"><body><main class="bt-shell" style="display:block;padding:16px"><div id="root"></div></main></body></html>' })
+    }
+    const { endpoint, payload } = route.request().postDataJSON()
+    calls.push({ endpoint, payload })
+    const item = items.get(payload.id)
+    let value
+    if (endpoint === 'workflow-list') value = { items: [...items.values()] }
+    else if (endpoint === 'workflow-read') value = { ...item, history: [] }
+    else if (endpoint === 'workflow-run') value = {
+      id: payload.id + '-run', workflowId: payload.id, revision: payload.revision,
+      title: item.title, sessionId: payload.sessionId, status: 'done', steps: [],
+    }
+    else if (endpoint === 'workflow-rename' || endpoint === 'workflow-delete') {
+      value = { ...item, revision: item.revision + 1, title: payload.title ?? item.title, status: endpoint === 'workflow-delete' ? 'deleted' : item.status }
+      items.set(item.id, value)
+    }
+    else throw new Error(`Unexpected endpoint: ${endpoint}`)
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, value }) })
+  })
+  await page.goto('http://momo-workflow-cards.test/')
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  const tile = id => page.locator('.bt-workflow-tile').filter({ has: page.locator(`[data-workflow-id="${id}"]`) })
+  const detail = id => page.locator(`[data-workflow-detail="${id}"]`)
+  const button = (area, name) => area.getByRole('button', { name, exact: true })
+  const runCalls = () => calls.filter(call => call.endpoint === 'workflow-run')
+  const menu = page.getByRole('menu')
+  const menuAction = name => menu.getByRole('menuitem', { name, exact: true })
+  const replayTile = tile(replay.id)
+  await button(replayTile, title).waitFor()
+  await replayTile.getByText('1 step', { exact: true }).waitFor()
+  await tile(withInput.id).getByText('4 steps', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+  if (process.env.WORKFLOW_QA_DIR) {
+    await mkdir(process.env.WORKFLOW_QA_DIR, { recursive: true })
+    await page.screenshot({ path: join(process.env.WORKFLOW_QA_DIR, 'workflow-library-cards-360.png'), fullPage: true, animations: 'disabled' })
+  }
+
+  await button(replayTile, 'Run').click()
+  await detail(replay.id).locator('.bt-workflow-run [data-workflow-state="done"]').waitFor()
+  assert.equal(runCalls().length, 1)
+  assert.deepEqual(runCalls()[0].payload, { sessionId: 'agent-chat', id: replay.id, revision: 1, inputs: {} })
+  assert.ok(calls.slice(0, calls.indexOf(runCalls()[0])).some(call => call.endpoint === 'workflow-read' && call.payload.id === replay.id))
+  await button(tile(withInput.id), 'Run').click()
+  const input = detail(withInput.id).getByRole('textbox', { name: 'Project name', exact: true })
+  await input.waitFor()
+  assert.equal(runCalls().length, 1, 'opening a parameterized workflow does not start it')
+  await input.fill('Example workspace')
+  await button(detail(withInput.id), 'Run workflow').click()
+  await detail(withInput.id).locator('.bt-workflow-run [data-workflow-state="done"]').waitFor()
+  assert.deepEqual(runCalls()[1].payload, { sessionId: 'agent-chat', id: withInput.id, revision: 1, inputs: { project: 'Example workspace' } })
+
+  const openMore = () => button(replayTile, 'More actions').click()
+  await openMore()
+  for (const name of ['View details', 'Edit workflow', 'Rename', 'Delete workflow']) await menuAction(name).waitFor()
+  await menuAction('Rename').click()
+  const name = detail(replay.id).getByRole('textbox', { name: 'Workflow name', exact: true })
+  await name.fill('ComfyUI export')
+  await button(detail(replay.id), 'Save name').click()
+  await button(replayTile, 'ComfyUI export').waitFor()
+  await openMore()
+  await menuAction('Delete workflow').click()
+  const confirm = page.getByRole('button', { name: 'Confirm delete', exact: true })
+  await confirm.waitFor()
+  assert.equal(calls.some(call => call.endpoint === 'workflow-delete'), false)
+  await confirm.click()
+  await replayTile.waitFor({ state: 'hidden' })
+  assert.deepEqual(calls.find(call => call.endpoint === 'workflow-delete')?.payload, { sessionId: 'agent-chat', id: replay.id, revision: 2 })
+  assert.deepEqual(pageErrors, [])
 })
 
 test('script recovery, local waits, stopped-task confirmation and full records work in the shared run view', async t => {
@@ -419,8 +626,9 @@ test('script forms confirm the full program and inputs before saving in Bot and 
             await page.screenshot({ animations: 'disabled', path: join(process.env.WORKFLOW_QA_DIR, `script-${sessionId}-${lang}-${width}.png`), fullPage: true })
           }
           await button('Confirm and save', '确认并保存').press('Enter')
-          await button('Run workflow', '运行工作流').waitFor()
-          assert.equal(await button('Run workflow', '运行工作流').isEnabled(), true)
+          const runButton = page.locator('[data-workflow-detail="flow-1"]').getByRole('button', { name: zh ? '运行工作流' : 'Run workflow', exact: true })
+          await runButton.waitFor()
+          assert.equal(await runButton.isEnabled(), true)
           assert.deepEqual(calls.find(call => call.endpoint === 'workflow-script-save').payload, { sessionId, draftId: 'draft-id', digest: 'source-digest', title: 'Project name' })
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
           assert.deepEqual(errors, [])

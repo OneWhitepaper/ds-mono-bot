@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
+import AttachmentStore from '@deepseek-ai/dsh-attachment-local'
+import FileUploads from '@deepseek-ai/dsh-client-file-upload'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
@@ -17,6 +20,9 @@ import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { createRuntime } from '../index.js'
+import { AcpEngine } from '../src/host/local-agents/acp.js'
+import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { customRoute } from '../src/host/local-agents/engines.js'
 
 const SessionPersistence = typeof Jsonl.apply === 'function' ? Jsonl : Jsonl.default
 
@@ -86,6 +92,8 @@ async function createRealDshHost(t, {
   existingRootDir,
   extraProviders = [],
   reasoning,
+  withAttachments = false,
+  withLocalAgent = false,
 } = {}) {
   const baseDir = existingRootDir ?? mkdtempSync(join(tmpdir(), 'ds-bot-pool-'))
   if (!existingRootDir) tempDirs.push(baseDir)
@@ -118,7 +126,7 @@ async function createRealDshHost(t, {
       return [await this.resolveModel(provider, 'm1')]
     }
     async resolveModel(provider, id) {
-      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 128_000 }, reasoning }
+      return { provider, id, name: id, inputModalities: withAttachments ? ['text', 'image'] : ['text'], context: { contextWindow: 128_000 }, reasoning }
     }
     async *stream(options) {
       const history = options.messages.map(m => ({ role: m.role, text: textOf(m) }))
@@ -144,6 +152,26 @@ async function createRealDshHost(t, {
     }
   }
   root.llm.registerAdapter(['pool-test', ...extraProviders], new PoolTestAdapter())
+  if (withLocalAgent) {
+    const records = new Map()
+    const fixture = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
+    const adapter = new LocalAgentAdapter({
+      rt: { ctx: root, warn() {} },
+      customAgents: () => [{ id: 'edit-test', name: 'Edit CLI', command: 'x', args: [] }],
+      findExecutable: path => path,
+      spawnEngine: (_kind, route, spec) => new AcpEngine(route, {
+        ...spec, command: process.execPath, args: [fixture, '--record', join(baseDir, 'local-agent.jsonl')],
+      }, { findExecutable: path => path }),
+      record: id => records.get(id),
+      saveRecord: (id, record) => { records.set(id, record) },
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => teamDir,
+      probeCwd: () => teamDir,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+    root.llm.registerAdapter([customRoute('edit-test')], adapter)
+  }
   await mountAgentLoopTestHarness(root)
 
   const defaultSelection = { provider: 'pool-test', model: 'm1' }
@@ -161,22 +189,28 @@ async function createRealDshHost(t, {
   await root.plugin(TypertRegistry)
   root.provide('typertGateway', {})
   root.provide('remoteAccess', { allows: () => true })
-  root.provide('attachments', {
-    imageLimits: {
-      maxImageBytes: 5_000_000,
-      maxImagesPerMessage: 4,
-      maxMessageImageBytes: 20_000_000,
-      maxImagePixels: 16_000_000,
-      maxImageDimension: 4096,
-      mediaTypes: ['image/png'],
-    },
-    admitPromptContent: async content => content,
-  })
-  root.provide('fileUploads', {
-    registerAgentResolver: () => () => {},
-    resolve: () => undefined,
-    bindPrompt: () => ({ commit() {}, [Symbol.dispose]() {} }),
-  })
+  if (withAttachments) {
+    root.provide('commands', { list: () => [], registerFileReceiptResolver: () => () => {} })
+    await root.plugin(AttachmentStore, { dshHome: dshDir })
+    await root.plugin(FileUploads)
+  } else {
+    root.provide('attachments', {
+      imageLimits: {
+        maxImageBytes: 5_000_000,
+        maxImagesPerMessage: 4,
+        maxMessageImageBytes: 20_000_000,
+        maxImagePixels: 16_000_000,
+        maxImageDimension: 4096,
+        mediaTypes: ['image/png'],
+      },
+      admitPromptContent: async content => content,
+    })
+    root.provide('fileUploads', {
+      registerAgentResolver: () => () => {},
+      resolve: () => undefined,
+      bindPrompt: () => ({ commit() {}, [Symbol.dispose]() {} }),
+    })
+  }
   const activeSkills = new Map()
   root.provide('skills', {
     register: (skill) => {
@@ -487,4 +521,266 @@ test('real DSH SessionController: historical fork derives initial model route fr
     'pool-test',
     'early fork resumed after restart must also route to default provider A',
   )
+})
+
+test('reply forks cut at a completed turn and discard inherited pending input', async (t) => {
+  const { root, rt, workspace, seenPrompts, baseDir, home } = await createRealDshHost(t)
+  await rt.load()
+  const { id: agentId, sessions: [sourceId] } = await rt.addAgent(undefined, workspace.id)
+  const first = 'first original message'
+  const original = 'prompt answered before branching'
+  const later = 'message queued before the prompt was answered'
+  let entered = false
+  const release = Promise.withResolvers()
+  const stop = root.on('agent/pre-step', async (payload, next) => {
+    if (payload.agent.id === sourceId && payload.messages.some(message => textOf(message) === original)) {
+      entered = true
+      await release.promise
+    }
+    return next()
+  })
+  t.after(() => { release.resolve(); stop() })
+
+  const source = root.agents.get(sourceId)
+  await sendUser(root, sourceId, first)
+  await source.whenIdle()
+  await sendUser(root, sourceId, original)
+  try {
+    await settle(() => entered, 5000, 'chosen prompt reached pre-step before it was committed')
+    await sendUser(root, sourceId, later)
+  } finally {
+    release.resolve()
+  }
+  await source.whenIdle()
+
+  const readEvents = async sessionId => {
+    const observation = await root.sessionQuery.observeSession(sessionId)
+    try { return [...observation.events] } finally { observation[Symbol.dispose]?.() }
+  }
+  const title = '分支测试'
+  await rt.renameAgentSession(agentId, sourceId, title)
+  const sourceEvents = await readEvents(sourceId)
+  const userEvents = sourceEvents.filter(event => event.type === 'user/message' && event.data.source?.kind === 'user')
+  assert.deepEqual(userEvents.map(event => textOf(event.data)), [first, original, later])
+  const pending = sourceEvents.find(event => event.type === 'agent/inbox/spliced'
+    && event.data.inserted.some(message => textOf(message) === later))
+  const replyEnd = sourceEvents.find(event => event.type === 'turn/end' && event.seq > userEvents[1].seq)
+  assert.ok(pending.seq < replyEnd.seq && replyEnd.seq < userEvents[2].seq, 'fixture leaves the later input in the inherited queue')
+
+  const workspaceSessions = [...root.workspaceRegistry.get(workspace.id).sessionIds]
+  const rejectedEdit = await rt.channelCall('session-fork', { sessionId: sourceId, beforeUserSeq: userEvents[1].seq })
+  assert.equal(rejectedEdit.ok, false)
+  assert.equal(rejectedEdit.error.code, 'session/edit-unavailable')
+  const rejectedBoundary = await rt.channelCall('session-fork', { sessionId: sourceId, atSeq: userEvents[1].seq, settledAtReply: true })
+  assert.equal(rejectedBoundary.ok, false)
+  assert.equal(rejectedBoundary.error.message, 'This reply is no longer available to branch from')
+  assert.deepEqual(root.workspaceRegistry.get(workspace.id).sessionIds, workspaceSessions)
+
+  const forked = await rt.channelCall('session-fork', { sessionId: sourceId, atSeq: replyEnd.seq, settledAtReply: true })
+  assert.equal(forked.ok, true, forked.error?.message)
+  const { sessionId } = forked.value
+  assert.equal(forked.value.title, '分支测试（2）')
+  const child = root.agents.get(sessionId)
+  assert.equal(child.session.header.cwd, source.session.header.cwd)
+  assert.ok(root.workspaceRegistry.get(workspace.id).sessionIds.includes(sessionId))
+  const prompt = 'first prompt sent in the new branch'
+  await sendUser(root, sessionId, prompt)
+  await child.whenIdle()
+  const branchCalls = [...seenPrompts.values()].find(calls => calls.some(history => history.at(-1)?.text === prompt))
+  assert.equal(branchCalls?.length, 1)
+  assert.deepEqual(branchCalls[0].filter(row => row.role === 'user').map(row => row.text), [first, original, prompt])
+  assert.match(branchCalls[0].filter(row => row.role === 'assistant').at(-1)?.text ?? '', /prompt answered before branching/)
+  assert.deepEqual((await readEvents(sourceId)).map(event => event.seq), sourceEvents.map(event => event.seq))
+
+  await root.fiber.dispose()
+  const reopened = await createRealDshHost(t, { existingRootDir: baseDir, existingHome: home })
+  const restoredSource = await reopened.rt.resolveAgent(sourceId)
+  const restoredChild = await reopened.rt.resolveAgent(sessionId)
+  assert.equal(reopened.root.sessionTitle.get(restoredSource.session)?.title, title)
+  assert.equal(reopened.root.sessionTitle.get(restoredChild.session)?.title, '分支测试（2）')
+})
+
+test('editing an earlier Agent message keeps one visible session and runs only the corrected history', async t => {
+  const host = await createRealDshHost(t, { extraProviders: ['pool-alt'] })
+  const { root, rt, workspace, seenPrompts } = host
+  await rt.load()
+  const { id: agentId, sessions: [sessionId] } = await rt.addAgent(undefined, workspace.id)
+  const source = await rt.resolveAgent(sessionId)
+  await sendUser(root, sessionId, 'context before the edit')
+  await source.whenIdle()
+  await sendUser(root, sessionId, 'old question')
+  await source.whenIdle()
+  await sendUser(root, sessionId, 'later question')
+  await source.whenIdle()
+  await root.sessionController.selectModel({ sessionId, provider: 'pool-alt', model: 'm1' })
+  await rt.renameAgentSession(agentId, sessionId, 'Original conversation')
+
+  const observation = await root.sessionQuery.observeSession(sessionId)
+  const seq = observation.events.find(event => event.type === 'user/message' && textOf(event.data) === 'old question').seq
+  const inheritedEventCount = observation.events.slice(0, seq).findLast(event => event.type === 'turn/start').seq
+  observation[Symbol.dispose]?.()
+  const request = { executionId: sessionId, seq, text: 'corrected question', requestId: 'edit-request-1' }
+  const result = await rt.editAgentMessage(sessionId, request)
+  const { executionId } = result
+  assert.deepEqual(result, { sessionId, executionId })
+  assert.notEqual(executionId, sessionId)
+  assert.deepEqual(rt.agentById(agentId).sessions, [sessionId])
+  assert.equal(rt.agentExecutionOwner(executionId), sessionId)
+  assert.equal(rt.activeAgentExecution(sessionId), executionId)
+  assert.deepEqual(rt.getAgentConversationVersions(sessionId), [
+    { executionId: sessionId }, { executionId, parentExecutionId: sessionId, beforeSeq: seq, inheritedEventCount },
+  ])
+  const child = await rt.resolveAgent(executionId)
+  await child.whenIdle()
+  assert.equal(child.session.header.cwd, source.session.header.cwd)
+  assert.deepEqual(child.model.current(), { provider: 'pool-alt', model: 'm1' })
+  const calls = [...seenPrompts.values()].find(list => list.some(history => history.some(row => row.text === 'corrected question')))
+  assert.equal(calls?.length, 1)
+  assert.deepEqual(calls[0].filter(row => row.role === 'user' || row.role === 'assistant')
+    .filter(row => !row.text.startsWith('[model changed:')).map(row => [row.role, row.text.replace(/^Reply\([^)]*\): /, '')]),
+  [['user', 'context before the edit'], ['assistant', 'context before the edit'], ['user', 'corrected question']])
+  assert.deepEqual(child.session.snapshotEvents().filter(event => event.type === 'turn/end').map(event => event.data.reason.kind),
+    ['completed', 'completed'])
+  assert.equal(root.sessionTitle.get(source.session)?.title, 'Original conversation')
+  assert.deepEqual(await rt.editAgentMessage(sessionId, request), result)
+  await assert.rejects(rt.editAgentMessage(sessionId, { ...request, text: 'other edit' }), { code: 'session/edit-conflict' })
+  await assert.rejects(rt.editAgentMessage(sessionId, { ...request, requestId: 'another-edit' }), { code: 'session/edit-stale' })
+
+  await root.fiber.dispose()
+  const reopened = await createRealDshHost(t, { extraProviders: ['pool-alt'], existingHome: host.home, existingRootDir: host.baseDir })
+  await reopened.rt.load()
+  assert.equal(reopened.rt.activeAgentExecution(sessionId), executionId)
+  assert.deepEqual(await reopened.rt.editAgentMessage(sessionId, request), result)
+  assert.equal((await reopened.rt.resolveAgent(executionId)).model.current().provider, 'pool-alt')
+})
+
+test('editing the first Agent message keeps its image and its original uploaded file', async t => {
+  const { root, rt, workspace } = await createRealDshHost(t, { withAttachments: true })
+  await rt.load()
+  const { sessions: [sessionId] } = await rt.addAgent(undefined, workspace.id)
+  const bytes = Buffer.from('retained source document')
+  const { receiptId } = await root.fileUploads.uploadStream({
+    sessionId, name: 'document.txt', data: (async function* () { yield bytes })(),
+  })
+  const image = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR4nGNgQAcAABIAAXfx+gAAAAAASUVORK5CYII='
+  await root.sessionController.prompt({
+    sessionId,
+    requestId: 'original-with-attachments',
+    content: [
+      { type: 'text', text: 'first draft' }, { type: 'file', receiptId },
+      { type: 'image', name: 'picture.png', mediaType: 'image/png', data: image },
+    ],
+  }, AbortSignal.timeout(5000))
+  const original = await rt.resolveAgent(sessionId)
+  await original.whenIdle()
+  const first = original.session.snapshotEvents().find(event => event.type === 'user/message' && event.data.source?.rpcId === 'original-with-attachments')
+  assert.ok(first)
+  const { executionId } = await rt.editAgentMessage(sessionId, { executionId: sessionId, seq: first.seq, text: 'first revision', requestId: 'with-attachments' })
+  const edited = await rt.resolveAgent(executionId)
+  await edited.whenIdle()
+  assert.deepEqual(edited.session.snapshotEvents().filter(event => event.type === 'turn/end').map(event => event.data.reason.kind), ['completed'])
+  const inputs = edited.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.source?.kind === 'user')
+  assert.equal(inputs.length, 1)
+  const blocks = inputs[0].data.content
+  assert.deepEqual(blocks.map(block => block.type), ['text', 'file', 'image'])
+  assert.equal(blocks[0].text, 'first revision')
+  assert.equal(blocks[1].attachment.name, 'document.txt')
+  const read = await Array.fromAsync(root.attachments.readFileStream(blocks[1].attachment))
+  assert.deepEqual(Buffer.concat(read), bytes)
+  assert.equal(blocks[2].attachment.attachmentId, first.data.content[2].attachment.attachmentId)
+})
+
+test('editing a steering message keeps the earlier work in the same Agent turn', async t => {
+  let source
+  let queued = false
+  const { root, rt, workspace, seenPrompts } = await createRealDshHost(t, {
+    onStream() {
+      if (queued) return
+      queued = true
+      source.inbox.append('next-step', createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'old steering' }],
+      }))
+    },
+  })
+  await rt.load()
+  const { sessions: [sessionId] } = await rt.addAgent(undefined, workspace.id)
+  source = await rt.resolveAgent(sessionId)
+  await sendUser(root, sessionId, 'original opening')
+  await source.whenIdle()
+  const events = source.session.snapshotEvents()
+  const seq = events.find(event => event.type === 'user/message' && textOf(event.data) === 'old steering').seq
+  assert.equal(events.slice(0, seq).some(event => event.type === 'turn/end'), false)
+  assert.ok(events.slice(0, seq).some(event => event.type === 'assistant/message'))
+
+  const { executionId } = await rt.editAgentMessage(sessionId, {
+    executionId: sessionId, seq, text: 'corrected steering', requestId: 'steering-edit',
+  })
+  const edited = await rt.resolveAgent(executionId)
+  await edited.whenIdle()
+  assert.equal(edited.session.inheritedEventCount, seq)
+  const history = [...seenPrompts.values()].flat().find(messages => messages.some(row => row.text === 'corrected steering'))
+  assert.deepEqual(history.filter(row => row.role === 'user').map(row => row.text), ['original opening', 'corrected steering'])
+  assert.match(history.find(row => row.role === 'assistant')?.text ?? '', /original opening/)
+})
+
+test('a restart recovers an admitted edit without running its prompt a second time', async t => {
+  const host = await createRealDshHost(t)
+  const { root, rt, workspace } = host
+  await rt.load()
+  const { sessions: [sessionId] } = await rt.addAgent(undefined, workspace.id)
+  const source = await rt.resolveAgent(sessionId)
+  await sendUser(root, sessionId, 'first draft before restart')
+  await source.whenIdle()
+  const seq = source.session.snapshotEvents().find(event => event.type === 'user/message' && event.data.source?.kind === 'user').seq
+  const confirm = rt.confirmAgentEditPrompt
+  let physicalId
+  rt.confirmAgentEditPrompt = async (delivered, requestId, executionId) => {
+    const result = await confirm(delivered, requestId, executionId)
+    assert.equal(result.durable, true)
+    physicalId = executionId
+    return { durable: false }
+  }
+  const request = { executionId: sessionId, seq, text: 'revise before restarting', requestId: 'restart-during-edit' }
+  await assert.rejects(rt.editAgentMessage(sessionId, request), { code: 'session/edit-pending' })
+  assert.equal(rt.activeAgentExecution(sessionId), sessionId)
+  await (await rt.resolveAgent(physicalId)).whenIdle()
+  await root.fiber.dispose()
+
+  const reopened = await createRealDshHost(t, { existingHome: host.home, existingRootDir: host.baseDir })
+  await reopened.rt.load()
+  await settle(() => reopened.rt.activeAgentExecution(sessionId) === physicalId, 5000, 'edit resumes after startup')
+  assert.deepEqual(await reopened.rt.editAgentMessage(sessionId, request), { sessionId, executionId: physicalId })
+  assert.equal(reopened.seenPrompts.size, 0, 'restart recognized the already dispatched prompt')
+  const observation = await reopened.root.sessionQuery.observeSession(physicalId)
+  try {
+    const prompts = observation.events.filter(event => event.type === 'user/message' && event.data.source?.kind === 'user')
+    assert.deepEqual(prompts.map(event => textOf(event.data)), ['revise before restarting'])
+  } finally {
+    observation[Symbol.dispose]?.()
+  }
+})
+
+test('editing an Agent using a local CLI opens a new CLI session with only the retained prefix', async t => {
+  const { root, rt, workspace, baseDir } = await createRealDshHost(t, { withLocalAgent: true })
+  await rt.load()
+  const { sessions: [sessionId] } = await rt.addAgent(undefined, workspace.id)
+  const source = await rt.resolveAgent(sessionId)
+  await root.sessionController.selectModel({ sessionId, provider: customRoute('edit-test'), model: 'default' })
+  for (const text of ['retained prefix context', 'obsolete original request', 'obsolete later request']) {
+    await sendUser(root, sessionId, text)
+    await source.whenIdle()
+  }
+  assert.ok(source.session.snapshotEvents().some(event => event.type === 'assistant/message'), JSON.stringify(source.session.snapshotEvents().filter(event => /end|error/u.test(event.type)).map(event => event.data?.reason)))
+  const seq = source.session.snapshotEvents().find(event => event.type === 'user/message' && textOf(event.data) === 'obsolete original request').seq
+  const result = await rt.editAgentMessage(sessionId, { executionId: sessionId, seq, text: 'corrected CLI request', requestId: 'cli-edit' })
+  await (await rt.resolveAgent(result.executionId)).whenIdle()
+  const requests = readFileSync(join(baseDir, 'local-agent.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const prompts = requests.filter(request => request.method === 'session/prompt')
+  assert.equal(prompts.length, 4)
+  assert.notEqual(prompts[3].params.sessionId, prompts[2].params.sessionId)
+  assert.equal(requests.some(request => request.method === 'session/load'), false)
+  const replay = JSON.stringify(prompts[3].params.prompt)
+  assert.match(replay, /retained prefix context/u)
+  assert.match(replay, /corrected CLI request/u)
+  assert.doesNotMatch(replay, /obsolete (original|later) request/u)
 })

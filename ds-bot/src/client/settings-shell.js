@@ -257,6 +257,7 @@ export function SettingsShell(props) {
   const update = useDesktopUpdate(value => value)
   const shortcut = useSettingsShortcut(value => value)
   const active = useSessions(onboardingActive)
+  const currentSessionId = useSessions(list => Object.values(list?.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
   const [completed, setCompleted] = useState(() => new Set())
   useEffect(() => { if (!active) setCompleted(new Set()) }, [active])
   const step = pickStep({ steps, requested, active, completed })
@@ -310,7 +311,7 @@ export function SettingsShell(props) {
       reset: `${kept.page}:${kept.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
     }, createPortal(h(SettingsDialog, {
-      page: kept.page, id: kept.id, roster, actions, useUpdate, leaving,
+      page: kept.page, id: kept.id, roster, actions, useUpdate, leaving, currentSessionId,
       dsh: { sections, items, renderSlot, renderFactorySlot, preferences },
     }), document.body)) : null,
     rnKept ? h(OverlayBoundary, {

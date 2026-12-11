@@ -310,7 +310,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
 // streaming frames so streaming tokens never re-render the input or docks).
 const useNoSessions = select => select(null)
 
-export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, onViewingSubagentChange, sharedClassicData, onImageDraftChange, agentWorkInSummary }) {
+export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, agentConversationId, historicalAgentVersion = false, onViewingSubagentChange, sharedClassicData, onImageDraftChange, agentWorkInSummary, onOpenLibrary }) {
   const { actions, hooks, chat: feed } = team
   const bot = hooks.useRoster(value => value.byId[sessionId])
   const room = hooks.useRoster(value => value.roomsById[sessionId])
@@ -319,13 +319,13 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   const conversation = hooks.useRoster(value => conversationFor(value, sessionId))
   const activeSessionId = hooks.useRoster(value => isRoom ? sessionId : currentConversationPart(value, sessionId))
   const agentId = hooks.useRoster(value => (!isRoom && !bot ? (agentIdOverride ?? value.agentOf?.[activeSessionId] ?? value.agentOf?.[sessionId]) : undefined))
-  const readOnly = hooks.useRoster(value => Boolean(value.readOnly) || conversation?.archived === true)
+  const readOnly = hooks.useRoster(value => Boolean(value.readOnly) || historicalAgentVersion || conversation?.archived === true)
   const isAgent = agentId !== undefined
   const isClassic = Boolean(classic || isAgent)
   const classicSessionId = isAgent ? activeSessionId : null
   const classicData = useMemo(() => classicSessionId ? (sharedClassicData?.sessionId === classicSessionId ? sharedClassicData : createClassicSessionData(classicSessionId)) : null, [classicSessionId, sharedClassicData])
   const useSessions = hooks.useSessions ?? useNoSessions
-  const workDir = useSessions(value => classicSessionId ? value?.byId?.[classicSessionId]?.cwd : undefined)
+  const workDir = useSessions(value => classicSessionId ? value?.byId?.[agentConversationId ?? classicSessionId]?.cwd : undefined)
   const requestedSubagent = hooks.useUi(state => !readOnly && !agentIdOverride && classicSessionId
     && state?.agentSubagentConversation?.sessionId === classicSessionId ? state.agentSubagentConversation : null)
   const agentName = hooks.useRoster(value => value.agentsById?.[agentId]?.name)
@@ -338,6 +338,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   const [dmWriting, setDmWriting] = useState(false)
   const [retryableFailure, setRetryableFailure] = useState(null)
   const sendGen = useRef(0)
+  const librarySendRetry = useRef(null)
   const dragDepth = useRef(0)
   const addFilesRef = useRef(undefined)
   const withdrawRef = useRef(undefined)
@@ -503,11 +504,12 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
     transcriptRef.current?.followBottom?.()
     const myGen = sendGen.current
     const sendMode = options?.mode === 'steer' ? 'steer' : (options?.mode === 'queue' ? 'queue' : undefined)
-    const pendingAttachments = items.map(item => (item.isImage
+    const pendingAttachments = items.map(item => (item.isImage && item.previewUrl
       ? { type: 'image', attachment: { name: item.name, previewUrl: item.previewUrl } }
       : { type: 'file', attachment: { name: item.name, bytes: item.size } }))
+    // Text references render a chip while sending but enter DSH as context, not as a native file.
     const imageCount = items.filter(item => item.isImage).length
-    const fileCount = items.length - imageCount
+    const fileCount = items.filter(item => !item.isImage && !item.libraryReference).length
     const entry = {
       requestId: `pending-${++pendingSendSeq}`,
       queued: runningRef.current && !isRoomRef.current && sendMode !== 'steer',
@@ -524,6 +526,15 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
     }
     setPending(list => [...list, entry])
     const targetId = composerSessionId
+    const libraryReferences = items.flatMap(({ libraryReference }) => {
+      if (!libraryReference) return []
+      const { folderId, path, revision } = libraryReference
+      return [{ folderId, path, revision }]
+    })
+    const signature = libraryReferences.length ? JSON.stringify([targetId, text, libraryReferences, items.filter(item => !item.libraryReference).map(item => item.id)]) : null
+    const referenceRequest = signature
+      ? librarySendRetry.current?.signature === signature ? librarySendRetry.current : { signature, id: globalThis.crypto.randomUUID() }
+      : null
     const cancelSent = actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time })
     let lastHadPreStaged = false
     const dispatchSend = async (forceReupload) => {
@@ -538,9 +549,11 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
         ...(imageIds.length > 0 ? { images: imageIds } : {}),
         ...(fileIds.length > 0 ? { files: fileIds } : {}),
         ...(sendMode === 'steer' ? { mode: 'steer' } : {}),
+        ...(referenceRequest ? { libraryReferences, requestId: referenceRequest.id } : {}),
+        ...(agentConversationId && !viewingSubagent ? { expectedExecutionId: targetId } : {}),
       }
       if (Object.keys(sendOpts).length > 0) {
-        await actions.send(targetId, text, sendOpts)
+        await actions.send(agentConversationId && !viewingSubagent ? agentConversationId : targetId, text, sendOpts)
       } else {
         await actions.send(targetId, text)
       }
@@ -558,8 +571,10 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       // Ownership of previewUrls transfers here: if pending already cleared (e.g. fast SSE or
       // rollover before React committed a re-render), revoke immediately via `entry.removed`.
       entry.settled = true
+      if (referenceRequest && librarySendRetry.current?.id === referenceRequest.id) librarySendRetry.current = null
       if (entry.removed) revokeEntryUrls(entry)
     } catch (error) {
+      if (referenceRequest) librarySendRetry.current = referenceRequest
       if (typeof cancelSent === 'function') cancelSent()
       if (sendGen.current === myGen) {
         entry.removed = true
@@ -567,7 +582,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       }
       throw error
     }
-  }, [composerSessionId, actions])
+  }, [composerSessionId, agentConversationId, viewingSubagent, actions])
 
   const roomId = room?.id
   const botId = bot?.id
@@ -726,6 +741,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       classicData,
       name,
       readOnly,
+      historyEditBlocked: historicalAgentVersion || pending.some(entry => !entry.removed) || queuedRows.length > 0,
       pending,
       transcriptPending,
       scrollerRef: scroller,
@@ -743,7 +759,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       feed,
       registry,
     }))
-  const composer = h(ChatErrorBoundary, { name: 'composer', resetKey: composerSessionId, variant: 'compact', actions },
+  const composer = historicalAgentVersion ? null : h(ChatErrorBoundary, { name: 'composer', resetKey: composerSessionId, variant: 'compact', actions },
     h(ComposerArea, {
       activeSessionId,
       viewedSessionId,
@@ -751,6 +767,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       isRoom,
       isClassic,
       showAgentWorkHistory: !agentWorkInSummary,
+      agentConversationId,
       name,
       locked,
       waitingForModel,
@@ -766,6 +783,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
       insertTextRef,
       retryableFailure,
       onContinueFailure,
+      onOpenLibrary,
       runningRef,
       onSend: send,
       onStop,

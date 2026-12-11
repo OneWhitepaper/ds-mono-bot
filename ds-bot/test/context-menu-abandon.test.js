@@ -27,8 +27,8 @@ const react = {
 }
 const sandbox = {
   module, exports: module.exports,
-  require: name => (name === 'react' ? react : {}),
-  document: { activeElement: null, addEventListener() {}, removeEventListener() {} },
+  require: name => name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {},
+  document: { activeElement: null, body: {}, addEventListener() {}, removeEventListener() {} },
   window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
 }
 runInNewContext(bundle.outputFiles[0].text, sandbox)
@@ -40,6 +40,7 @@ const roster = { bots: [bot], rooms: [room], byId: { b: bot }, roomsById: { r: r
 const nodes = (tree, match, found = []) => {
   if (Array.isArray(tree)) { for (const item of tree) nodes(item, match, found); return found }
   if (tree === null || typeof tree !== 'object') return found
+  if (typeof tree.type === 'function') return nodes(tree.type({ ...tree.props, children: tree.children }), match, found)
   if (match(tree)) found.push(tree)
   for (const child of tree.children ?? []) nodes(child, match, found)
   return found
@@ -86,8 +87,7 @@ test('the Agent session menu opens trajectory without changing its session', () 
   const opened = []
   const actions = { closeMenu() {}, openSessionTrace: id => opened.push(id) }
   const agent = { id: 'agent', name: 'MoMo agent', sessions: ['agent-current'] }
-  const node = ContextMenu({ menu: { kind: 'agent-session', id: 'agent-current', agentId: 'agent', x: 10, y: 10 }, roster: { ...roster, agentsById: { agent } }, actions })
-  const tree = typeof node.type === 'function' ? node.type(node.props) : node
+  const tree = ContextMenu({ menu: { kind: 'agent-session', id: 'agent-current', agentId: 'agent', x: 10, y: 10 }, roster: { ...roster, agentsById: { agent } }, actions })
   const trajectory = menuitems(tree).find(button => labelOf(button) === 'Trajectory')
   assert.ok(trajectory)
   trajectory.props.onClick()

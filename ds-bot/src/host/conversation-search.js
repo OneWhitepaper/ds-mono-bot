@@ -1,6 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { excerpt } from './text.js'
 import { output } from './tools.js'
+import { agentHistoryIds, agentHistoryTitles, agentHistoryVersions } from './agent-history.js'
 
 const fail = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const keyOf = row => `${row.roomId ? `room:${row.roomId}` : row.sessionId}#${String(row.seq).padStart(16, '0')}`
@@ -47,6 +48,25 @@ export function install(rt) {
     sessionId: row.session, seq: row.seq, time: row.time ?? 0, who: row.who,
     text: redact(row.text), anchor: `${row.session}#${row.seq}`,
   })
+  const agentParts = conversationId => agentHistoryVersions(rt, conversationId)
+    .map(({ executionId, beforeSeq, inheritedEventCount }) => ({ sessionId: executionId, fromSeq: inheritedEventCount ?? beforeSeq }))
+  const agentHitOf = (row, agent, conversationId, title) => ({
+    agentId: agent.id, agentName: redact(agent.name), conversationId, title,
+    ...(!agent.sessions?.includes(conversationId) ? { archived: true } : {}),
+    sessionId: row.session, seq: row.seq, time: row.time ?? 0, who: row.who,
+    text: redact(row.text), anchor: `${row.session}#${row.seq}`,
+  })
+  const agentsOf = (body, caller, options) => {
+    if (caller || options.includeAgents !== true) {
+      if (body.agentId) throw fail('Agent conversations are only available in local desktop search.')
+      return []
+    }
+    if (body.botId || body.roomId) return []
+    const agents = Object.values(rt.state.agents ?? {})
+    const selected = body.agentId ? agents.filter(agent => agent.id === body.agentId) : agents
+    if (body.agentId && selected.length === 0) throw fail('Unknown Agent.')
+    return selected
+  }
   const groupRecords = room => {
     rt.groupSearch?.(room.id, '_')
     return (rt.ledger?.records?.(`group-${room.id}`) ?? room.log ?? []).filter(row => row && row.event === undefined && row.kind === undefined && typeof row.text === 'string' && row.text.trim() !== '')
@@ -63,8 +83,9 @@ export function install(rt) {
   async function searchConversations(body = {}, options = {}) {
     await rt.load()
     const caller = callerOf(options)
-    const bots = botsOf(body, caller)
-    const rooms = roomsOf(body, caller)
+    const agents = agentsOf(body, caller, options)
+    const bots = body.agentId ? [] : botsOf(body, caller)
+    const rooms = body.agentId ? [] : roomsOf(body, caller)
     const query = String(body.query ?? '').trim().slice(0, 200)
     if (query === '') return { hits: [], cursor: null, incomplete: false }
     const before = readCursor(body.before)
@@ -76,27 +97,36 @@ export function install(rt) {
     const eligible = hit => (!before || hit.time < before.time || hit.time === before.time && keyOf(hit) < before.key)
       && (!Number.isFinite(body.fromTime) || hit.time >= body.fromTime)
       && (!Number.isFinite(body.toTime) || hit.time <= body.toTime)
+    // Apply the global cursor per thread to keep equal-time hits visible on later pages.
+    const cursorMatch = before && /^(.*)#(\d+)$/.exec(before.key)
+    const pageOptions = {
+      limit: limit + 1,
+      ...(cursorMatch ? { before: { time: before.time, session: cursorMatch[1], seq: Number(cursorMatch[2]) } } : before ? { toTime: before.time } : {}),
+      ...(Number.isFinite(body.fromTime) ? { fromTime: body.fromTime } : {}),
+      ...(Number.isFinite(body.toTime) ? { toTime: body.toTime } : {}),
+    }
+    async function appendChatHits(parts, makeHit) {
+      const page = await rt.searchChatParts(parts, query, pageOptions)
+      incomplete ||= page.incomplete === true
+      more ||= page.hasMore
+      for (const row of page.rows) {
+        const hit = makeHit(row)
+        if (eligible(hit)) hits.push(hit)
+      }
+    }
     if (!body.roomId) {
       for (const bot of bots) {
         const threads = conversations(bot).filter(conversation => !body.conversationId || conversation.id === body.conversationId)
         if (body.conversationId && threads.length === 0 && body.botId) throw fail('Unknown conversation.')
         for (const conversation of threads) {
-          const parts = partsOf(conversation)
-          // The global cursor is also a per-thread cutoff. A wider per-thread page
-          // would otherwise hide valid equal-time messages on later pages.
-          const cursorMatch = before && /^(.*)#(\d+)$/.exec(before.key)
-          const page = await rt.searchChatParts(parts, query, {
-            limit: limit + 1,
-            ...(cursorMatch ? { before: { time: before.time, session: cursorMatch[1], seq: Number(cursorMatch[2]) } } : before ? { toTime: before.time } : {}),
-            ...(Number.isFinite(body.fromTime) ? { fromTime: body.fromTime } : {}),
-            ...(Number.isFinite(body.toTime) ? { toTime: body.toTime } : {}),
-          })
-          incomplete ||= page.incomplete === true
-          more ||= page.hasMore
-          for (const row of page.rows) {
-            const hit = hitOf(row, bot, conversation)
-            if (eligible(hit)) hits.push(hit)
-          }
+          await appendChatHits(partsOf(conversation), row => hitOf(row, bot, conversation))
+        }
+      }
+      for (const agent of agents) {
+        const ids = agentHistoryIds(rt, agent).filter(id => !body.conversationId || id === body.conversationId)
+        if (body.agentId && body.conversationId && ids.length === 0) throw fail('Unknown conversation.')
+        for (const id of ids) {
+          await appendChatHits(agentParts(id), row => agentHitOf(row, agent, id))
         }
       }
     }
@@ -110,6 +140,13 @@ export function install(rt) {
     }
     hits.sort(order)
     const selected = hits.slice(0, limit).map(hit => ({ ...hit, snippet: excerpt(hit.text, terms.find(term => hit.text.toLowerCase().includes(term)) ?? '', 240) }))
+    const agentIds = [...new Set(selected.filter(hit => hit.agentId).map(hit => hit.conversationId))]
+    if (agentIds.length > 0) {
+      const titles = await agentHistoryTitles(rt, agentIds)
+      for (const hit of selected) {
+        if (hit.agentId) hit.title = redact(titles.get(hit.conversationId) || '')
+      }
+    }
     return { hits: selected, cursor: selected.length > 0 && (more || hits.length > limit) ? cursorOf(selected.at(-1)) : null, incomplete }
   }
 
@@ -118,6 +155,14 @@ export function install(rt) {
     const caller = callerOf(options)
     const seq = Number(body.seq)
     if (!Number.isInteger(seq) || seq < 0) throw fail('A message needs a non-negative sequence number.')
+    if (body.agentId) {
+      const [agent] = agentsOf(body, caller, options)
+      const id = body.conversationId
+      if (!agent || !agentHistoryIds(rt, agent).includes(id)) throw fail('Unknown conversation.')
+      const page = await rt.readChatPart(agentParts(id), String(body.sessionId ?? id), seq)
+      const title = redact((await agentHistoryTitles(rt, [id])).get(id) || '')
+      return { agentId: agent.id, conversationId: id, title, exact: page.exact, messages: page.rows.map(row => agentHitOf(row, agent, id, title)) }
+    }
     if (body.roomId) {
       const room = roomsOf(body, caller)[0]
       const rows = groupRecords(room)

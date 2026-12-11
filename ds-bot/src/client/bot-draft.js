@@ -60,7 +60,7 @@ export function runModeNotes({ bot, roster, target, agent }) {
   notes.push(t('Earlier messages stay readable. Its memory and instructions stay the same.'))
   if (!isLocalRoute(target)) return notes
   if ((bot.capabilities ?? []).length > 0) notes.push(t('Its shared MCP servers and skills do not reach a local agent.'))
-  if (agent?.signedIn === false) notes.push(t('{agent} is not signed in. Sign in first, or its turns fail.', { agent: agent.name }))
+  if (agent?.signedIn === false) notes.push(t('{agent} is not signed in. Test the CLI connection before sending a message.', { agent: agent.name }))
   if (bot.private === true) notes.push(t('The privacy rules of a private Bot do not cover the tools of a local agent.'))
   return notes
 }

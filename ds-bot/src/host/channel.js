@@ -17,6 +17,7 @@ import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE } from './constants.js'
 import { momoAgentName } from '../shared/brand.js'
 import { directInstallSource } from './capability-install-intent.js'
+import { LIBRARY_READS, LIBRARY_REQUEST_PREFIX } from './library.js'
 import { WORKFLOW_READS } from './workflows/service.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
@@ -471,7 +472,11 @@ export function install(rt) {
     // model-visible history; the side panel reads them here.
     sideChats: rt.sideView?.() ?? {},
     // Project the new default name without rewriting saved Agent records.
-    agents: Object.values(state.agents).map(({ retiredSessions: _, ...agent }) => ({ ...agent, name: momoAgentName(agent.name) })),
+    agents: Object.values(state.agents).map(({ retiredSessions: _, conversationEdits: _edits, ...agent }) => {
+      const conversationVersions = rt.agentConversationVersions?.(state.agents[agent.id])
+      return { ...agent, name: momoAgentName(agent.name),
+        ...(conversationVersions && Object.keys(conversationVersions).length > 0 ? { conversationVersions } : {}) }
+    }),
     // Sidebar sections that group Bots, group chats and MoMo agent by workflow.
     sections: state.sections ?? [],
     // Key names and who may use them; values never leave the host.
@@ -625,10 +630,13 @@ export function install(rt) {
   READS.add('session-subagent-controls')
   READS.add('capability-center-list')
   READS.add('capability-center-read')
+  READS.add('capability-center-room-list')
+  READS.add('capability-center-room-read')
   READS.add('capability-install-list')
   READS.add('capability-install-status')
   READS.add('bot-conversation-status')
   for (const endpoint of WORKFLOW_READS) READS.add(endpoint)
+  for (const endpoint of LIBRARY_READS) READS.add(endpoint)
   for (const endpoint of ['agent-work-list', 'agent-work-read']) READS.add(endpoint)
   READS.add('local-agent-quota')
 
@@ -983,10 +991,10 @@ export function install(rt) {
           return ok({ conversation: await rt.updateConversation(body) })
         case 'conversation-search':
           await rt.load()
-          return ok(await rt.searchConversations(body))
+          return ok(await rt.searchConversations(body, { includeAgents: !remote && meta?.localUI === true && body.includeAgents === true }))
         case 'conversation-read':
           await rt.load()
-          return ok(await rt.readConversation(body))
+          return ok(await rt.readConversation(body, { includeAgents: !remote && meta?.localUI === true && body.includeAgents === true }))
         case 'inbox-read':
           return ok(await rt.inboxRead(body))
         case 'inbox-unread':
@@ -1284,10 +1292,28 @@ export function install(rt) {
           await rt.load()
           await rt.renameAgentSession(body.agentId, body.sessionId, body.title)
           return ok(true)
+        case 'agent-session-pin':
+          if (remote) return fail('Session pinning is available on the computer', 'bot/refused')
+          await rt.load()
+          return ok(await rt.setAgentSessionPinned(body.sessionId, body.pinned))
+        case 'agent-session-unread':
+          if (remote) return fail('Session reading state is available on the computer', 'bot/refused')
+          await rt.load()
+          return ok(await rt.setAgentSessionUnread(body.sessionId, body.unread, body, signal))
+        case 'agent-message-edit':
+          if (remote || meta?.localUI !== true) return fail('Message editing is available on the computer', 'bot/refused')
+          await rt.load()
+          return ok(await rt.editAgentMessage(body.sessionId, {
+            executionId: body.executionId, seq: body.seq, text: body.text, requestId: body.requestId,
+          }))
         case 'session-fork':
+          if (body.beforeUserSeq !== undefined) {
+            return fail('This message is no longer available to edit', 'session/edit-unavailable')
+          }
           await rt.load()
           return ok(await rt.forkAgentSession(String(body.sessionId ?? ''), {
             ...(Number.isSafeInteger(body.atSeq) ? { atSeq: body.atSeq } : {}),
+            settledAtReply: body.settledAtReply === true,
           }))
         case 'remove-agent':
           await rt.load()
@@ -1569,13 +1595,18 @@ export function install(rt) {
           const text = String(body.text ?? '').trim()
           const ids = Array.isArray(body.images) ? body.images.map(String) : []
           const fileIds = Array.isArray(body.files) ? body.files.map(String) : []
+          const libraryReferences = body.libraryReferences
+          if (libraryReferences !== undefined && (endpoint !== 'send' || !rt.library?.allow({ ...meta, remote }))) {
+            return fail('Shared references can be sent from the local MoMo desktop only.', 'bot/refused')
+          }
           if ((text === '' && ids.length === 0 && fileIds.length === 0) || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           if (new Set(ids).size !== ids.length || new Set(fileIds).size !== fileIds.length) return fail('Duplicate attachment reference', 'bot/invalid')
           const callerRequestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
           const clientRequestId = callerRequestId ?? randomUUID()
           const viaPhone = meta?.viaPhone === true
           // Harness saves this ID in the user message, so phone sends retain their origin.
-          const requestId = viaPhone ? `phone:${clientRequestId}` : clientRequestId
+          const requestId = libraryReferences !== undefined ? LIBRARY_REQUEST_PREFIX + clientRequestId
+            : viaPhone ? `phone:${clientRequestId}` : clientRequestId
           const retrySend = id => fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', {
             requestId: viaPhone ? clientRequestId : id,
           })
@@ -1591,6 +1622,7 @@ export function install(rt) {
               const targetSessionId = resolveSendTarget(body.sessionId)
               const admittedBefore = await rt.findAdmittedForSend?.({
                 ref: body.sessionId,
+                refs: agentSendVersions(body.sessionId),
                 sessionId: targetSessionId,
                 requestId,
                 callerSupplied: true,
@@ -1647,12 +1679,14 @@ export function install(rt) {
               requestId,
               callerSupplied: callerRequestId !== undefined,
               ownerComposer: meta?.ownerComposer === true,
+              ...(endpoint === 'send' && typeof body.expectedExecutionId === 'string' ? { expectedExecutionId: body.expectedExecutionId } : {}),
               mode,
               content: [
                 ...(text === '' ? [] : [{ type: 'text', text }]),
                 ...images.map(({ mediaType, data, name }) => ({ type: 'image', mediaType, data, ...(name ? { name } : {}) })),
               ],
               ...(files.length > 0 ? { files } : {}),
+              libraryReferences,
             })
           } catch (error) {
             restoreClaimed()
@@ -1806,6 +1840,11 @@ export function install(rt) {
         case 'im-login-wait':
           await rt.load()
           return ok(await rt.imEndpoint(endpoint, body))
+        case 'local-agent-executable-set':
+        case 'local-agent-test':
+          if (remote || meta?.localUI !== true) return fail('Local Agent settings are available on locally authenticated pages only.', 'bot/refused')
+          await rt.load()
+          return ok(await rt.localAgentsEndpoint(endpoint, body, signal))
         case 'local-agents':
         case 'local-agent-models':
         case 'local-agent-quota':
@@ -1915,7 +1954,7 @@ export function install(rt) {
             ...(body?.providerId === undefined ? {} : { providerId: String(body.providerId) }),
             ...(body?.language === undefined ? {} : { language: String(body.language) }),
           }
-          return ok(await speech.transcribe(req, signal ?? new AbortController().signal))
+          return ok(await rt.transcribeSpeech(speech, req, signal ?? new AbortController().signal))
         }
         case 'diagnostics':
           await rt.load()
@@ -1970,6 +2009,10 @@ export function install(rt) {
             return ok(await rt.capabilityInstaller.endpoint(endpoint.slice('capability-install-'.length), body, signal, { ...meta, remote: false, local: true }))
           }
           if (endpoint.startsWith('agent-work-')) return ok(await rt.agentTeam.endpoint(endpoint.slice('agent-work-'.length), body, signal, { ...meta, remote }))
+          if (endpoint.startsWith('library-')) {
+            if (!rt.library) return fail('The library is available on the local MoMo desktop only.', 'bot/refused')
+            return ok(await rt.library.endpoint(endpoint.slice('library-'.length), body, signal, { ...meta, remote }))
+          }
           if (endpoint.startsWith('workflow-')) return ok(await rt.workflows.endpoint(endpoint.slice('workflow-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('capability-center-')) return ok(await rt.capabilityCenterEndpoint(endpoint.slice('capability-center-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('agent-automations-')) return ok(await agentAutomations.endpoint(endpoint.slice('agent-automations-'.length), body, signal, { remote }))
@@ -2185,7 +2228,14 @@ export function install(rt) {
   function resolveSendTarget(ref) {
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref) ?? (past?.roomId !== undefined ? rt.roomOf(past.roomId) : undefined)
-    return ownThreadTarget(ref, past) ?? (room !== undefined ? rt.sessionOfRoom(room) : ref)
+    return ownThreadTarget(ref, past) ?? (room !== undefined ? rt.sessionOfRoom(room) : rt.activeAgentExecution?.(ref) ?? ref)
+  }
+
+  function agentSendVersions(ref) {
+    const logicalId = rt.agentExecutionOwner?.(ref) ?? ref
+    const agent = Object.values(state.agents ?? {}).find(entry => entry.sessions?.includes(logicalId))
+    if (!agent) return undefined
+    return rt.agentConversationVersions?.(agent)?.[logicalId]?.versions?.map(entry => entry.executionId)
   }
 
   function eventsHaveRequestState(events, requestId) {
@@ -2644,13 +2694,19 @@ export function install(rt) {
     return confirmed
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, installIntent, allowImageReferences = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  function sendUser(input) {
+    if (input.agentEditExecution || !rt.withAgentConversationWrite) return sendUserInConversation(input)
+    return rt.withAgentConversationWrite(input.sessionId, activeExecutionId => sendUserInConversation(input, activeExecutionId))
+  }
+
+  async function sendUserInConversation({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, installIntent, allowImageReferences = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts, libraryReferences, expectedExecutionId, agentEditExecution = false }, activeExecutionId) {
     const requestId = providedRequestId ?? randomUUID()
     const directInstall = installIntent === localInstallIntent
       ? directInstallSource((content ?? []).filter(item => item.type === 'text').map(item => item.text).join('\n')) : null
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
-    const resolveTarget = () => resolveSendTarget(ref)
+    const resolveTarget = () => agentEditExecution ? ref : activeExecutionId !== undefined && activeExecutionId !== ref ? activeExecutionId : resolveSendTarget(ref)
     let sessionId = resolveTarget()
+    const libraryScope = libraryReferences === undefined ? undefined : await rt.library?.uiScope(ref)
     const ownerBotId = rt.chatOwners.get(sessionId)
     const conversationBot = rt.botOf(ownerBotId ?? rt.pastOwners.get(ref)?.botId)
       ?? Object.values(state.bots).find(bot => bot.conversations?.some(item => item.id === ref || item.sessionId === sessionId))
@@ -2663,8 +2719,12 @@ export function install(rt) {
       durable: result.durable === true,
       userMessage: result.userMessage === true,
     })
-    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+    const refs = agentEditExecution ? undefined : agentSendVersions(ref)
+    const admittedBefore = await rt.findAdmittedForSend?.({ ref, refs, sessionId, requestId, callerSupplied })
     if (admittedBefore?.admitted === true) return admission(admittedBefore)
+    if (expectedExecutionId !== undefined && expectedExecutionId !== sessionId) {
+      throw Object.assign(new Error('This conversation changed. Review the current version and send again.'), { code: 'session/edit-stale' })
+    }
     let handoffFallback = false
     if (ownerBotId !== undefined && !rt.groupOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
       const bot = rt.botOf(ownerBotId)
@@ -2681,7 +2741,7 @@ export function install(rt) {
         }
       }
     }
-    const admittedAfter = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+    const admittedAfter = await rt.findAdmittedForSend?.({ ref, refs, sessionId, requestId, callerSupplied })
     if (admittedAfter?.admitted === true) return admission(admittedAfter)
     let blocks = content
     const hasFiles = Array.isArray(files) && files.length > 0
@@ -2724,7 +2784,8 @@ export function install(rt) {
     await rt.ensureCapabilities(sessionId)
     if (allowImageReferences && rt.imageGeneration) {
       // Keep editing references verbatim and scoped to the receiving Session across steer retries.
-      blocks = await rt.imageGeneration.prepareReferences(sessionId, blocks, requestId, AbortSignal.timeout(30_000))
+      const editedAgent = agentEditExecution ? ctx.get?.('agents')?.get?.(sessionId) : undefined
+      blocks = await rt.imageGeneration.prepareReferences(sessionId, blocks, requestId, AbortSignal.timeout(30_000), editedAgent)
     }
     await rt.capabilityInstaller?.ensure?.(sessionId)
     rt.capabilityInstaller?.clearIntent?.(sessionId)
@@ -2760,6 +2821,10 @@ export function install(rt) {
         try {
           if (beforeGroupPrompt?.(sessionId) === false) return false
           beforePrompt?.()
+          if (libraryReferences !== undefined) {
+            if (!libraryScope) throw Object.assign(new Error('This conversation has no access to the shared folder.'), { code: 'bot/refused' })
+            await rt.library.prepareReferences(libraryScope, sessionId, requestId, libraryReferences, blocks)
+          }
           const prompt = rt.promptSession ?? ((request, signal) => ctx.sessionController.prompt(request, signal))
           await prompt({
             requestId,
@@ -2891,7 +2956,12 @@ export function install(rt) {
     return issueReportResult === undefined ? true : { issueReportResult }
   }
 
-  Object.assign(rt, { sendUser, answerQuestion, answerView, resolveUserQuestionWait })
+  Object.assign(rt, {
+    sendUser, answerQuestion, answerView, resolveUserQuestionWait,
+    sendAgentEditPrompt: (sessionId, content, requestId, files = []) =>
+      sendUser({ sessionId, content, requestId, files, ownerComposer: true, agentEditExecution: true }),
+    confirmAgentEditPrompt: confirmSendForHttp,
+  })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {
@@ -3054,7 +3124,7 @@ export function install(rt) {
         const endpoint = String(body?.endpoint ?? '')
         const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, localUI: true })
         const headers = { 'content-type': 'application/json' }
-        if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
+        if (endpoint === 'session-trace' || endpoint === 'session-subagents' || endpoint.startsWith('library-')) headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
       },
     })

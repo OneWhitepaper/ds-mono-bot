@@ -1,3 +1,4 @@
+import { libraryText } from './library-copy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
@@ -122,6 +123,10 @@ const draftRevisions = new Map()
 const MAX_DRAFT_REVISIONS = 256
 let draftRevisionSeq = 0
 const nextDraftRevision = () => ++draftRevisionSeq
+const draftAttachment = item => item.libraryReference
+  ? { kind: 'library', libraryReference: item.libraryReference }
+  : { kind: item.isImage ? 'image' : 'file', file: item.file, ...(item.pastedText ? { pastedText: item.pastedText } : {}) }
+const libraryMenuLabel = () => libraryText('Reference from library')
 let lastDraftPersisted = true
 const writeDraft = (entry) => {
   const next = nextDraftRevision()
@@ -218,6 +223,7 @@ export async function stageAttachmentItems(items, actions, { forceReupload = fal
   const stagedById = new Map()
   let hadPreStaged = false
   for (const item of items) {
+    if (item.libraryReference) continue
     let stagedId = !forceReupload && typeof item.stagedId === 'string' && item.stagedId !== '' ? item.stagedId : null
     if (stagedId) hadPreStaged = true
     if (!stagedId && !forceReupload && pendingUploads?.has?.(item.id)) {
@@ -507,7 +513,7 @@ function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBackPaste 
       ? t('Uploading…')
       : status === 'error'
         ? (item.uploadError || t('Upload failed'))
-        : baseMeta
+        : item.libraryReference ? item.libraryReference.folderName || libraryText('Shared reference') : baseMeta
     if (item.isImage && item.previewUrl) {
       return h('div', {
         key: item.id,
@@ -572,7 +578,7 @@ const keepComposerFocus = event => event.preventDefault()
 
 // The composer's "+" menu for DSH Agent sessions (in Bot & group chats, ComposerPlus owns
 // the seat). Shares the exact .bt-plus trigger, spring rotation, and portal menu chrome.
-function AgentComposerPlus({ disabled, fileInput, actions }) {
+function AgentComposerPlus({ disabled, fileInput, actions, openLibrary }) {
   const [open, setOpen] = useState(false)
   const [shown, leaving] = useLinger(open, 120)
   const buttonRef = useRef(null)
@@ -610,7 +616,7 @@ function AgentComposerPlus({ disabled, fileInput, actions }) {
   const canAttach = !disabled
   const canFiles = typeof actions?.openFiles === 'function'
   const canTerminal = !disabled && actions?.canOpenTerminal?.() === true && typeof actions?.newTerminal === 'function'
-  const hasAny = canAttach || canFiles || canTerminal
+  const hasAny = canAttach || canFiles || canTerminal || Boolean(openLibrary)
 
   const attach = () => {
     setOpen(false)
@@ -647,6 +653,8 @@ function AgentComposerPlus({ disabled, fileInput, actions }) {
       'data-leaving': leaving || undefined,
     },
     canAttach ? h('button', { type: 'button', role: 'menuitem', onClick: attach }, h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, t('Add files'))) : null,
+    openLibrary ? h('button', { type: 'button', role: 'menuitem', onClick: () => { setOpen(false); openLibrary() } },
+      h(FolderIcon), h('span', { className: 'bt-menu-label' }, libraryMenuLabel())) : null,
     canFiles ? h('button', { type: 'button', role: 'menuitem', onClick: openFiles }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Files'))) : null,
     canTerminal ? h('button', { type: 'button', role: 'menuitem', onClick: openTerminal }, h(TerminalIcon), h('span', { className: 'bt-menu-label' }, t('Terminal'))) : null), document.body) : null)
 }
@@ -662,6 +670,8 @@ export const Composer = memo(function Composer({
   withdrawRef,
   insertQuoteRef,
   insertTextRef,
+  onOpenLibrary,
+  libraryLabel,
   retryableFailure = null,
   onContinueFailure = null,
   externalControls,
@@ -669,6 +679,7 @@ export const Composer = memo(function Composer({
   actions,
   feed,
   isSubagent = false,
+  agentConversationId,
   readOnly = false,
   workspaceDir,
   useUi,
@@ -686,7 +697,7 @@ export const Composer = memo(function Composer({
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
   const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
   const chatInfo = chatOfSession(roster, sessionId)
-  const chatId = isAgentChat ? agentDraftKey(sessionId) : chatInfo?.id ?? null
+  const chatId = isAgentChat ? agentDraftKey(agentConversationId ?? sessionId) : chatInfo?.id ?? null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
   const chatKey = chatId ?? sessionId
   const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
@@ -813,11 +824,7 @@ export const Composer = memo(function Composer({
         part: sessionIdRef.current,
         text: textRef.current ?? '',
         quotes: nextQuotes,
-        files: (attachmentsRef.current ?? []).map(item => ({
-          kind: item.isImage ? 'image' : 'file',
-          file: item.file,
-          ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-        })),
+        files: (attachmentsRef.current ?? []).map(draftAttachment),
       })
       syncSavedQuotes(chatKeyRef.current, nextQuotes, { forceMemory: !lastDraftPersisted })
       return
@@ -1107,6 +1114,33 @@ export const Composer = memo(function Composer({
     startAttachmentUpload(target)
   }, [startAttachmentUpload])
 
+  const libraryAttachment = useCallback((reference) => ({
+    id: `att-${++seqRef.current}`,
+    libraryReference: reference,
+    name: reference.name,
+    size: reference.kind === 'image' ? reference.size : 0,
+    isImage: reference.kind === 'image',
+    status: 'ready',
+  }), [])
+  const openLibrary = !disabled && !isSubagent && onOpenLibrary ? () => {
+    const owner = sessionId
+    onOpenLibrary({ sessionId: owner, label: libraryLabel, onReference(reference) {
+      if (!mountedRef.current || sessionIdRef.current !== owner) return false
+      const current = attachmentsRef.current ?? []
+      const refs = current.filter(item => item.libraryReference)
+      const matching = refs.find(({ libraryReference }) => libraryReference.folderId === reference.folderId
+        && libraryReference.path === reference.path)
+      if (!matching && refs.length >= 4) throw new Error(libraryText('Choose up to four different shared files.'))
+      const attachment = libraryAttachment(reference)
+      const next = matching ? current.map(item => item === matching ? attachment : item) : [...current, attachment]
+      draftEditSeqRef.current += 1
+      attachmentsRef.current = next
+      setAttachments(next)
+      setError(null)
+      return true
+    } })
+  } : undefined
+
   const buildAttachmentEntries = useCallback((rawList, extraMeta = null) => {
     const limits = attachmentLimitsOf(rosterRef.current)
     const next = []
@@ -1119,6 +1153,10 @@ export const Composer = memo(function Composer({
     let overImageCount = 0
     let overImageBytes = 0
     for (const entry of rawList) {
+      if (entry?.libraryReference && typeof entry.libraryReference.revision === 'string') {
+        next.push(libraryAttachment(entry.libraryReference))
+        continue
+      }
       const file = entry?.file ?? entry
       if (!file) continue
       const size = Number.isFinite(file.size) ? file.size : 0
@@ -1169,7 +1207,7 @@ export const Composer = memo(function Composer({
       })
     }
     return { next, oversizedBytes, overBudgetBytes, overImageCount, overImageBytes }
-  }, [])
+  }, [libraryAttachment])
 
   // Restore saved draft text, staged quotes, and in-memory files once per chat/subagent scope.
   useEffect(() => {
@@ -1239,11 +1277,7 @@ export const Composer = memo(function Composer({
         part: sessionId,
         text: merged,
         quotes: quotesRef.current ?? [],
-        files: (attachmentsRef.current ?? []).map(item => ({
-          kind: item.isImage ? 'image' : 'file',
-          file: item.file,
-          ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-        })),
+        files: (attachmentsRef.current ?? []).map(draftAttachment),
       })
       setText(merged)
       setCaret(merged.length)
@@ -1263,11 +1297,7 @@ export const Composer = memo(function Composer({
       part: sessionId,
       text,
       quotes,
-      files: attachments.map(item => ({
-        kind: item.isImage ? 'image' : 'file',
-        file: item.file,
-        ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-      })),
+      files: attachments.map(draftAttachment),
     })
     syncSavedQuotes(chatKeyRef.current, quotes, { forceMemory: !lastDraftPersisted })
   }, [draftScopeId, sessionId, text, quotes, attachments, syncSavedQuotes])
@@ -1345,11 +1375,7 @@ export const Composer = memo(function Composer({
         part: sessionId,
         text: textRef.current,
         quotes: quotesRef.current ?? [],
-        files: next.map(item => ({
-          kind: item.isImage ? 'image' : 'file',
-          file: item.file,
-          ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-        })),
+        files: next.map(draftAttachment),
       })
     }
     setAttachments(next)
@@ -1797,13 +1823,14 @@ export const Composer = memo(function Composer({
   const hasUploadingAttachment = attachments.some(item => item.status === 'uploading')
   const hasErrorAttachment = attachments.some(item => item.status === 'error')
   const attachmentSendBlocked = hasUploadingAttachment || hasErrorAttachment
-  const canSend = !disabled && !attachmentSendBlocked && (text.trim() !== '' || quotes.length > 0 || attachments.length > 0)
+  const canSend = !disabled && !attachmentSendBlocked && (text.trim() !== '' || quotes.length > 0 || attachments.some(item => !item.libraryReference))
   const submit = async (options = {}) => {
     const rawValue = text.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
     const value = composeQuotedMessage(stagedQuotes, rawValue)
     const items = attachments.slice()
-    if ((value === '' && items.length === 0) || disabled) return
+    const hasReferences = items.some(item => item.libraryReference)
+    if ((value === '' && !items.some(item => !item.libraryReference)) || disabled) return
     if (items.some(item => item.status === 'uploading')) {
       setError(t('Still uploading…'))
       return
@@ -1832,7 +1859,7 @@ export const Composer = memo(function Composer({
     // In Bot DM & group chats, intercept `/side` (with or without arguments) via side-model:
     // refuses cleanly in group chats, with attachments, or when empty; asks `side-ask` with
     // `recent: true` and opens the side chat instead of leaking `/side ...` to the main thread.
-    if (!isAgentChat && stagedQuotes.length === 0) {
+    if (!isAgentChat && !hasReferences && stagedQuotes.length === 0) {
       const parsedSide = parseSideLine(rawValue)
       if (parsedSide !== null) {
         if (submittingSideRef.current) return
@@ -1902,7 +1929,7 @@ export const Composer = memo(function Composer({
     // `/shortcuts`) and leading `/cmd` (including localized Chinese aliases `/计划`, `/压缩`,
     // `/目标`, `/权限`, `/导出`, `/反馈`), decorating bare `/permission` and bare `/feedback`
     // with interactive pickers/dialogs and executing host commands via `session-command-run`.
-    if (isAgentChat && stagedQuotes.length === 0 && rawValue.startsWith('/')) {
+    if (isAgentChat && !hasReferences && stagedQuotes.length === 0 && rawValue.startsWith('/')) {
       const match = /^\/([^\s]+)/u.exec(rawValue)
       const rawToken = match?.[1] ?? ''
       const rest = match ? rawValue.slice(match[0].length) : ''
@@ -2058,11 +2085,7 @@ export const Composer = memo(function Composer({
             part: originSessionId,
             text: rawValue,
             quotes: stagedQuotes,
-            files: items.map(item => ({
-              kind: item.isImage ? 'image' : 'file',
-              file: item.file,
-              ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-            })),
+            files: items.map(draftAttachment),
           })
           if (stagedQuotes.length > 0) syncSavedQuotes(originChatKey, stagedQuotes, { forceMemory: !lastDraftPersisted })
           // `writeDraft` keeps the raw File objects; returning to this chat creates fresh URLs.
@@ -2472,7 +2495,7 @@ export const Composer = memo(function Composer({
         h('div', { className: 'dsb-classic-footer' },
           h('div', { className: 'dsb-classic-footer-left' },
             h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
+              h(AgentComposerPlus, { disabled, fileInput, actions, openLibrary })),
             h(ClassicControls, {
               sessionId,
               controls: classicControls,
@@ -2487,7 +2510,7 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, openLibrary, libraryLabel: openLibrary ? libraryMenuLabel() : undefined })),
         inputField,
         trailingControls)))
 })
@@ -2501,6 +2524,7 @@ export const ComposerArea = memo(function ComposerArea({
   isRoom,
   isClassic,
   showAgentWorkHistory = true,
+  agentConversationId,
   name,
   locked,
   waitingForModel,
@@ -2514,6 +2538,7 @@ export const ComposerArea = memo(function ComposerArea({
   withdrawRef,
   insertQuoteRef,
   insertTextRef,
+  onOpenLibrary,
   retryableFailure = null,
   onContinueFailure = null,
   runningRef,
@@ -2631,6 +2656,7 @@ export const ComposerArea = memo(function ComposerArea({
         ? h(SubagentComposer, { key: viewingSubagent.sessionId, rootSessionId: activeSessionId, entry: viewingSubagent, actions, hooks, feed, readOnly, running: dmWriting, onBack: popSubagent })
       : h(Composer, {
         sessionId: composerSessionId,
+        agentConversationId,
         disabled: locked,
         running,
         placeholder,
@@ -2640,6 +2666,8 @@ export const ComposerArea = memo(function ComposerArea({
         withdrawRef,
         insertQuoteRef,
         insertTextRef,
+        onOpenLibrary: viewingSubagent ? undefined : onOpenLibrary,
+        libraryLabel: name,
         retryableFailure,
         onContinueFailure,
         externalControls: sessionControls,

@@ -19,7 +19,8 @@ const ROUTE_WAIT_MS = 30_000
 const ADAPTERS_SYNC_MS = 100
 // The DeepSeek account's sign-in grant (dsh-deepseek-account-platform).
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
-const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE'])
+const MALFORMED_CODES = new Set(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])
+const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', ...MALFORMED_CODES])
 const MALFORMED_RETRIES = 2
 const SCHEDULED_REQUEST_RETRIES = 2
 const GROUP_OVERLOAD_RETRIES = 3
@@ -58,7 +59,6 @@ const GEMINI_MALFORMED = new Set([
 function failureCode(failure) {
   const code = failure?.code
   if (typeof code !== 'string' || code === '') return code
-  if (code === 'INVALID_TOOL_ARGUMENTS' && failure?.message?.startsWith('Tool call "')) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
@@ -124,7 +124,11 @@ function abortedAssembler(failure) {
 function canRetryPolicy(policy, code, retry) {
   if (policy?.mode !== 'normal' && policy?.mode !== 'always') return false
   if (NON_RETRYABLE_ALWAYS_CODES.has(code)) return false
-  if (code === 'MALFORMED_RESPONSE') return retry <= (policy.mode === 'normal' ? Math.min(MALFORMED_RETRIES, policy.maxRetries) : MALFORMED_RETRIES)
+  if (MALFORMED_CODES.has(code)) {
+    if (code === 'INVALID_TOOL_ARGUMENTS' && policy.mode === 'normal'
+      && !dshRetries(policy, code) && !dshRetries(policy, 'MALFORMED_RESPONSE')) return false
+    return retry <= (policy.mode === 'normal' ? Math.min(MALFORMED_RETRIES, policy.maxRetries) : MALFORMED_RETRIES)
+  }
   if (policy.mode === 'always') return retry <= ALWAYS_AUX_RETRY_MAX
   if (policy.mode !== 'normal') return false
   return Array.isArray(policy.retryableCodes) && policy.retryableCodes.includes(code) && retry <= policy.maxRetries
@@ -282,7 +286,8 @@ export function install(rt) {
   // A retry after malformed tool-call arguments (often parallel calls fused into one) asks for
   // one tool call, whoever decided the retry.
   const askOneTool = (agent, signal, failure) => {
-    if (signal !== undefined && failureCode(failure) === 'MALFORMED_RESPONSE' && failure.message?.startsWith('Tool call "')) {
+    if (signal !== undefined && (failure.code === 'INVALID_TOOL_ARGUMENTS'
+      || (failure.code === 'MALFORMED_RESPONSE' && failure.message?.startsWith('Tool call "')))) {
       singleToolRetries.set(signal, agent.id)
     }
   }
@@ -304,13 +309,13 @@ export function install(rt) {
     // DSH's `retryPolicy.mode === 'always'` ignores both retryableCodes and maxRetries,
     // which turns fatal quota/auth errors or persistent provider failures into an endless
     // loop. Short-circuit fatal codes and cap transient retries per step for Bot sessions,
-    // while handling `MALFORMED_RESPONSE` directly below so its independent cap and
+    // while handling malformed responses directly below so their independent cap and
     // `singleToolRetries` hint always stay active.
     let decided
     const totalRetries = stepBudget(alwaysRetries, agent, turn, step)
     if (!signal?.aborted && rt.isBotSession(agent.id) && policy?.mode === 'always') {
       if (NON_RETRYABLE_ALWAYS_CODES.has(code)) return undefined
-      if (code === 'MALFORMED_RESPONSE') {
+      if (MALFORMED_CODES.has(code)) {
         decided = undefined
       } else {
         if (totalRetries.count >= ALWAYS_RETRY_MAX) {
@@ -374,9 +379,8 @@ export function install(rt) {
         return { kind: 'retry' }
       }
     }
-    if (code !== 'MALFORMED_RESPONSE' || signal?.aborted || !rt.isBotSession(agent.id)) return decided
-    // A retry policy may name MALFORMED_RESPONSE (DSH 0.2.2-rc.5 offers it as a choice), so
-    // dsh-llm-retry may retry first.
+    if (!MALFORMED_CODES.has(code) || signal?.aborted || !rt.isBotSession(agent.id)) return decided
+    // Let DSH spend the configured budget on its own error code before the fallback.
     if (decided !== undefined) {
       if (decided.kind === 'retry') askOneTool(agent, signal, failure)
       return decided

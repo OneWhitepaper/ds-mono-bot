@@ -322,7 +322,7 @@ test('DeepSeek search does not replace an account denial with a different creden
   const provider = mountAccountSearch({
     deepseekAuth: { authorize: () => undefined },
     deepseekAccount: {
-      resolveRequestCredential: () => ({ headers: { 'x-dsh-auth-token': 'unused-account-grant' } }),
+      resolveRequestCredential: () => ({ headers: { 'x-dsh-auth-token': 'mock-grant' } }),
       resolveToken: () => 'unused-legacy-token',
     },
     credentials: { resolve: () => ({ value: 'unused-api-key' }) },

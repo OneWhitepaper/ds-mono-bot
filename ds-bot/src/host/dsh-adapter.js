@@ -4179,10 +4179,10 @@ export function install(rt) {
     wasFallbackYielded,
     abortWorkExecution,
     markWorkDeliveredPairs,
-    hasActiveWorkClaim(workId, claimToken) {
+    hasActiveWorkClaim(workId, claimToken, sessionId) {
       if (typeof workId !== 'string' || workId === '') return false
       const sid = activeWorkClaims.get(workId)
-      if (sid === undefined) return false
+      if (sid === undefined || (sessionId !== undefined && sid !== sessionId)) return false
       const claim = activeClaims.get(sid)
       if (claim === undefined || claim.workId !== workId) return false
       return claimToken === undefined || claim.claimToken === claimToken

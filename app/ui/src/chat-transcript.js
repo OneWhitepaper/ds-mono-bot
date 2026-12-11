@@ -6,8 +6,9 @@ import { retryShown } from '../../../ds-bot/src/client/turn-error.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowDownIcon } from '../../../ds-bot/src/client/icons.js'
 import { useRosterPick } from '../../../ds-bot/src/client/memo.js'
-import { findMessageRow, highlightMessage, messageJumpStep } from '../../../ds-bot/src/client/message-jump.js'
+import { findMessageRow, highlightMessage, messageJumpStep, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { reducedMotion } from '../../../ds-bot/src/client/motion.js'
+import { partPageKey } from '../../../ds-bot/src/client/btw-model.js'
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { revealAgentWork } from './agent-turn-view.js'
@@ -20,6 +21,8 @@ import { UserMessageText } from './user-text.js'
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
 const MAX_JUMP_PAGES = 20
+const JUMP_CATCHUP_MS = 3000
+export const MAX_AUTO_FILL_PAGES = 8
 const MAX_SCROLL_CACHE = 100
 const scrollPositionCache = new Map()
 
@@ -84,6 +87,50 @@ const itemIdKey = item => (item?.id !== undefined && item?.id !== null
   ? `${item.sessionId ?? ''}:${item.id}`
   : null)
 
+// Prepends earlier room rows without duplicating items already present in the transcript.
+export function prependRoomItems(currentItems, earlierItems) {
+  if (!Array.isArray(earlierItems) || earlierItems.length === 0) return currentItems
+  if (!Array.isArray(currentItems) || currentItems.length === 0) return earlierItems
+  const existing = new Set()
+  for (const item of currentItems) {
+    const key = itemIdKey(item)
+    if (key !== null) existing.add(key)
+  }
+  const unique = earlierItems.filter((item) => {
+    const key = itemIdKey(item)
+    if (key === null) return true
+    if (existing.has(key)) return false
+    existing.add(key)
+    return true
+  })
+  return unique.length === 0 ? currentItems : [...unique, ...currentItems]
+}
+
+// Decides whether an open transcript following the tail should automatically fetch an
+// earlier page: triggers when visible content is empty or fails to fill the viewport
+// (so the user cannot scroll up to activate the top IntersectionObserver), bounded by
+// `maxPages` and cursor deduplication so runaway scans pause cleanly at `Load earlier`.
+export function shouldAutoFillEarlier({
+  messageJump = false,
+  canAutoLoadEarlier = false,
+  deferringHead = false,
+  following = true,
+  isEmpty = false,
+  scroller = null,
+  cursorKey = null,
+  fillCount = 0,
+  tried = null,
+  maxPages = MAX_AUTO_FILL_PAGES,
+}) {
+  if (messageJump || !canAutoLoadEarlier || deferringHead || !following) return false
+  if (cursorKey === null || fillCount >= maxPages) return false
+  if (tried && tried.has(cursorKey)) return false
+  if (isEmpty) return true
+  const clientHeight = scroller?.clientHeight
+  if (!Number.isFinite(clientHeight) || clientHeight <= 0) return false
+  return (scroller?.scrollHeight ?? 0) <= clientHeight + 1
+}
+
 // Identity match for merging incremental room pages (`itemsEqual` compares rendered content).
 const sameRoomItemIdentity = (a, b) => (a.id !== undefined && b.id !== undefined
   ? a.id === b.id && (a.sessionId ?? null) === (b.sessionId ?? null) && a.kind === b.kind && (a.time ?? null) === (b.time ?? null)
@@ -112,6 +159,7 @@ export function adaptRoomItem(item) {
       time: item.time,
       ...(Number.isFinite(item.duration) ? { duration: item.duration } : {}),
       ...(item.changes ? { changes: item.changes } : {}),
+      ...(Array.isArray(item.fileSources) && item.fileSources.length ? { fileSources: item.fileSources } : {}),
       ...(item.claims && typeof item.claims === 'object' && !Array.isArray(item.claims)
         && (item.claims.inProgress === true || (Array.isArray(item.claims.missingFiles) && item.claims.missingFiles.length > 0))
         ? { claims: item.claims } : {}),
@@ -212,7 +260,10 @@ export function mergeLatestPage(currentItems, currentCursor, nextItems, nextCurs
   if (currentItems.length === 0) return { items: nextItems, cursor: nextCursor }
   if (nextItems.length === 0) {
     // A freshly rolled-over empty new part (`cursor: { part: N - 1 }` with no `beforeSeq`)
-    // must keep already-displayed earlier-part history on screen until messages arrive in it.
+    // keeps already-displayed earlier-part history on screen until messages arrive in it.
+    // An intra-part empty scan (`beforeSeq` set) returns the host's resumable checkpoint so
+    // auto-fill / `Load earlier` can recover any sandwiched newer message in order without
+    // leaving stale live replies stranded behind a discarded cursor.
     if (nextCursor && nextCursor.beforeSeq === undefined && Number.isInteger(nextCursor.part)) {
       return { items: currentItems, cursor: currentCursor }
     }
@@ -300,6 +351,42 @@ function writeCachedRoomChat(cache, roomId, entry) {
   }
 }
 
+function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pageCursor, isIncremental, refresh }) {
+  if (isIncremental) {
+    if (
+      current.sessionId === pageSessionId
+      && (pagePartSessionId === null || current.partSessionId === pagePartSessionId)
+    ) {
+      const nextItems = mergeIncrementalItems(current.items, pageItems)
+      if (nextItems === current.items && !current.loading && !current.failed) return current
+      return { ...current, items: nextItems, loading: false, failed: false, refreshFailed: false }
+    }
+    return current.loading ? { ...current, loading: false } : current
+  }
+  if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
+    const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor)
+    const nextCursor = merged.cursor ?? null
+    if (merged.items === current.items && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
+    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: nextCursor, loading: false, failed: false, refreshFailed: false }
+  }
+  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, cursor: pageCursor ?? null, loading: false, failed: false, refreshFailed: false }
+}
+
+function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, pageCursor }) {
+  if (current.sessionId !== pageSessionId) return current
+  if (partPageKey(current.cursor) !== requestKey) {
+    return current.loading ? { ...current, loading: false } : current
+  }
+  return {
+    ...current,
+    items: prependRoomItems(current.items, pageItems),
+    cursor: pageCursor ?? null,
+    loading: false,
+    failed: false,
+    refreshFailed: false,
+  }
+}
+
 // Group chat: pages from `room-chat`, incrementally appended when the live feed announces room activity.
 function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   const active = roomId !== undefined
@@ -312,6 +399,8 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   })
   const viewRef = useRef(view)
   viewRef.current = view
+  const cursorRef = useRef(view.cursor)
+  cursorRef.current = view.cursor
   const ready = useRef(false)
   const busy = useRef(false)
   const reloadQueued = useRef(false)
@@ -351,25 +440,32 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       const pageSessionId = roomId ?? part
       const pagePartSessionId = page.tip?.sessionId ?? null
       if (cursor === undefined) {
+        if (page.incremental === true) {
+          const snap = viewRef.current
+          const matchesSnap = snap.sessionId === pageSessionId
+            && (pagePartSessionId === null || snap.partSessionId === pagePartSessionId)
+          if (!matchesSnap) {
+            tipRef.current = null
+            reloadQueued.current = true
+            reloadFullQueued.current = true
+            setView(current => (current.loading ? { ...current, loading: false } : current))
+            return
+          }
+        }
         ready.current = true
         if (page.tip !== undefined) tipRef.current = page.tip
-        setView((current) => {
-          if (
-            page.incremental === true
-            && current.sessionId === pageSessionId
-            && (pagePartSessionId === null || current.partSessionId === pagePartSessionId)
-          ) {
-            const nextItems = mergeIncrementalItems(current.items, pageItems)
-            if (nextItems === current.items && !current.loading && !current.failed) return current
-            return { ...current, items: nextItems, loading: false, failed: false, refreshFailed: false }
-          }
-          if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
-            const merged = mergeLatestPage(current.items, current.cursor, pageItems, page.cursor)
-            if (merged.items === current.items && merged.cursor === current.cursor && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
-            return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: merged.cursor, loading: false, failed: false, refreshFailed: false }
-          }
-          return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, cursor: page.cursor, loading: false, failed: false, refreshFailed: false }
-        })
+        const latestParams = {
+          pageSessionId,
+          pagePartSessionId,
+          pageItems,
+          pageCursor: page.cursor,
+          isIncremental: page.incremental === true,
+          refresh,
+        }
+        const nextSnap = reduceLatestRoomView(viewRef.current, latestParams)
+        viewRef.current = nextSnap
+        cursorRef.current = nextSnap.cursor ?? null
+        setView(current => reduceLatestRoomView(current, latestParams))
         const initial = !hasLoaded.current
         hasLoaded.current = true
         const freshUsers = []
@@ -385,9 +481,18 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         for (const item of pageItems) {
           if (item.kind === 'user') knownUserIds.current.add(userItemKey(item))
         }
+        const earlierParams = {
+          pageSessionId,
+          requestKey: partPageKey(cursor),
+          pageItems,
+          pageCursor: page.cursor,
+        }
+        const nextSnap = reduceEarlierRoomView(viewRef.current, earlierParams)
+        viewRef.current = nextSnap
+        cursorRef.current = nextSnap.cursor ?? null
         // Content added above the viewport would push the view down; keep its distance from the end.
         if (scroller) keep.current = scroller.scrollHeight - scroller.scrollTop
-        setView(current => ({ ...current, items: [...pageItems, ...current.items], cursor: page.cursor, loading: false }))
+        setView(current => reduceEarlierRoomView(current, earlierParams))
       }
     } catch {
       if (gen.current !== myGen) return
@@ -401,7 +506,15 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         if (earlierQueued.current !== null) {
           const pendingEarlier = earlierQueued.current
           earlierQueued.current = null
-          void loadRef.current(pendingEarlier.cursor, pendingEarlier.scroller)
+          const activeCursorKey = partPageKey(cursorRef.current)
+          if (activeCursorKey !== null && partPageKey(pendingEarlier.cursor) === activeCursorKey) {
+            void loadRef.current(pendingEarlier.cursor, pendingEarlier.scroller)
+          } else if (reloadQueued.current) {
+            const forceFull = reloadFullQueued.current
+            reloadQueued.current = false
+            reloadFullQueued.current = false
+            void loadRef.current(undefined, undefined, true, { incremental: !forceFull })
+          }
         } else if (reloadQueued.current) {
           const forceFull = reloadFullQueued.current
           reloadQueued.current = false
@@ -429,10 +542,15 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     hasLoaded.current = false
     knownUserIds.current.clear()
     if (cached) {
+      viewRef.current = cached.view
+      cursorRef.current = cached.view.cursor ?? null
       setView(cached.view)
       void loadRef.current(undefined, undefined, true, { incremental: false })
     } else {
-      setView({ sessionId: null, partSessionId: null, items: [], cursor: null, loading: active, failed: false })
+      const emptyView = { sessionId: null, partSessionId: null, items: [], cursor: null, loading: active, failed: false }
+      viewRef.current = emptyView
+      cursorRef.current = null
+      setView(emptyView)
       if (active) void loadRef.current(undefined)
     }
     return () => {
@@ -549,6 +667,7 @@ export const Transcript = memo(function Transcript({
   classicData,
   name,
   readOnly,
+  historyEditBlocked,
   pending,
   transcriptPending,
   scrollerRef,
@@ -580,6 +699,7 @@ export const Transcript = memo(function Transcript({
   const externalJump = hooks.useUi?.(state => (state?.messageJump?.viewSessionId ?? state?.messageJump?.sessionId) === sessionId ? state.messageJump : null)
   const [turnJump, setTurnJump] = useState(null)
   const [landedTurn, setLandedTurn] = useState(null)
+  const [expiredJump, setExpiredJump] = useState(null)
   const currentTurnJump = turnJump?.sessionId === viewedSessionId ? turnJump : null
   const messageJump = externalJump ?? currentTurnJump
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
@@ -631,6 +751,8 @@ export const Transcript = memo(function Transcript({
   }
 
   const deferHeadRef = useRef(false)
+  const dmVisibleRef = useRef({ count: 0, hasEarlierBridge: false })
+  const maybeAutoFillRef = useRef(null)
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
@@ -724,6 +846,25 @@ export const Transcript = memo(function Transcript({
     if (!viewingSubagent) classicData?.setCursor(dmChat.log.cursor)
   }, [classicData, viewingSubagent, dmChat.log.cursor])
   const { log: { events }, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry } = dmChat
+  const reportAgentView = actions.noteAgentSessionView
+  const readingSession = isAgent && !readOnly && !viewingSubagent && activeSessionId === viewedSessionId ? viewedSessionId : null
+  const renderedThroughTurn = useMemo(() => {
+    if (!readingSession || loading || failed || terminalError) return null
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]
+      const turn = event?.data?.turn
+      if (!Number.isSafeInteger(turn)) continue
+      if (event.type === 'turn/end') return Math.max(turn, 0)
+      if (event.type === 'turn/start') return Math.max(turn - 1, 0)
+    }
+    return 0
+  }, [readingSession, loading, failed, terminalError, events])
+  useEffect(() => {
+    if (readingSession) reportAgentView?.(readingSession, renderedThroughTurn)
+  }, [readingSession, renderedThroughTurn, reportAgentView])
+  useEffect(() => () => {
+    if (readingSession) reportAgentView?.(readingSession, null)
+  }, [readingSession, reportAgentView])
   const hiddenSummaryTurns = hooks.useRoster(value => classicData ? value.exchangeTurns?.[activeSessionId] : undefined)
   useEffect(() => {
     classicData?.setTrajectory({
@@ -815,11 +956,13 @@ export const Transcript = memo(function Transcript({
       const end = scrollEnd(node)
       if (follow.current) {
         if (end !== lastScrollEndRef.current) pinTail(node, end)
+        if (end === 0) maybeAutoFillRef.current?.()
       } else if (end === 0) {
         pinTail(node, end)
         userBrokeFollowRef.current = false
         follow.current = true
         setFollowing(true)
+        maybeAutoFillRef.current?.()
       }
     })
     observer.observe(column)
@@ -941,15 +1084,55 @@ export const Transcript = memo(function Transcript({
     if (activeSessionId) rememberScrollPosition(activeSessionId, { atBottom: follow.current, scrollTop: node.scrollTop })
   }, [activeSessionId, breakFollow, isRoom, scrollerRef, viewedSessionId])
 
+  const roomMatches = Boolean(room?.id) && roomChat.view.sessionId === room.id
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
+  const exactEventJump = !isRoom && externalJump?.sessionId === viewedSessionId
+    && Number.isSafeInteger(externalJump?.seq) && externalJump.messageId === sessionEventMessageId(externalJump.seq)
+  // A newly indexed event can reach the library before the active transcript catches up.
+  const cursorBehindJump = exactEventJump && dmChat.log.cursor < externalJump.seq
+  const waitingForJumpEvent = cursorBehindJump && expiredJump !== messageJump
+  useEffect(() => {
+    if (!waitingForJumpEvent || busy) return undefined
+    const timer = setTimeout(() => setExpiredJump(messageJump), JUMP_CATCHUP_MS)
+    return () => clearTimeout(timer)
+  }, [waitingForJumpEvent, busy, messageJump])
   const canAutoLoadEarlier = isRoom
-    ? Boolean(roomChat.view.cursor && !roomChat.view.loading && !roomChat.view.failed && roomChat.view.sessionId !== null)
+    ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.view.failed)
     : Boolean(dmChat.hasMore && !dmChat.loading && !dmChat.paging && !dmChat.pageFailed)
+  const earlierCursorKey = isRoom
+    ? (roomMatches ? partPageKey(roomChat.view.cursor) : null)
+    : (pageBefore(dmChat.log) ?? null)
+  const autoLoadKey = isRoom ? (room?.id ? `room:${room.id}` : '') : (viewedSessionId ? `dm:${viewedSessionId}` : '')
+  const autoLoadRef = useRef({
+    key: '',
+    fillCount: 0,
+    emptyScrollCount: 0,
+    tried: new Set(),
+    pendingScrollBaseCount: null,
+  })
+  if (autoLoadRef.current.key !== autoLoadKey) {
+    autoLoadRef.current = {
+      key: autoLoadKey,
+      fillCount: 0,
+      emptyScrollCount: 0,
+      tried: new Set(),
+      pendingScrollBaseCount: null,
+    }
+  }
+  const resetAutoLoad = useCallback(() => {
+    autoLoadRef.current = {
+      key: autoLoadKey,
+      fillCount: 0,
+      emptyScrollCount: 0,
+      tried: new Set(),
+      pendingScrollBaseCount: null,
+    }
+  }, [autoLoadKey])
   const loadEarlierRef = useRef(null)
   loadEarlierRef.current = (preserveScroll = true) => {
     const scroller = preserveScroll ? scrollerRef.current : undefined
     if (isRoom) {
-      if (roomChat.view.cursor) void roomChat.load(roomChat.view.cursor, scroller)
+      if (roomMatches && roomChat.view.cursor) void roomChat.load(roomChat.view.cursor, scroller)
     } else if (dmChat.hasMore) {
       void dmChat.loadEarlier(scroller)
     }
@@ -985,10 +1168,9 @@ export const Transcript = memo(function Transcript({
     if (railJump && keep.current !== null) node.scrollTop = node.scrollHeight - keep.current
     keep.current = null
     setFollowing(false)
-    const roomCursor = roomChat.view.cursor
     const cursor = isRoom
-      ? (Number.isInteger(roomCursor?.part) ? `${roomCursor.part}:${roomCursor.beforeSeq ?? 'start'}` : null)
-      : (pageBefore(dmChat.log) ?? null)
+      ? partPageKey(roomChat.view.cursor)
+      : (cursorBehindJump ? null : pageBefore(dmChat.log) ?? null)
     const tried = jumpProgress.current.tried
     if (!busy && !failed) jumpProgress.current.retryPreviousPage = false
     const willRetry = !busy && failed && jumpProgress.current.retryPreviousPage
@@ -1009,9 +1191,10 @@ export const Transcript = memo(function Transcript({
       else dmChat.retry()
       return undefined
     }
-    const step = messageJumpStep({ row, waiting: busy, failed, cursor: covered ? null : cursor }, tried)
+    const step = messageJumpStep({ row, waiting: busy || (waitingForJumpEvent && !failed), failed, cursor: covered ? null : cursor }, tried)
     if (step === 'load' && (railJump || tried.size < MAX_JUMP_PAGES)) {
       tried.add(cursor)
+      if (earlierCursorKey !== null) autoLoadRef.current.tried.add(earlierCursorKey)
       loadEarlierRef.current(railJump)
     } else if (step === 'found') {
       let frame = requestAnimationFrame(() => {
@@ -1030,32 +1213,95 @@ export const Transcript = memo(function Transcript({
         follow.current = true
         setFollowing(true)
       }
-      const notice = failed || (cursor !== null && tried.has(cursor))
-        ? t('Could not load earlier messages')
-        : cursor !== null && !covered
-          ? t('Message is further back; scroll up to load more')
-          : t('Message not found in history')
-      actions.notice?.(notice)
+      if (exactEventJump && actions.openSessionTrace) {
+        actions.openSessionTrace(messageJump.sessionId, { seq: messageJump.seq, turn: messageJump.turn })
+      } else {
+        const notice = failed || (cursor !== null && tried.has(cursor))
+          ? t('Could not load earlier messages')
+          : cursor !== null && !covered
+            ? t('Message is further back; scroll up to load more')
+            : t('Message not found in history')
+        actions.notice?.(notice)
+      }
       finish()
     }
     return undefined
-  }, [messageJump, currentTurnJump, isAgent, isRoom, busy, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
+  }, [messageJump, currentTurnJump, isAgent, isRoom, busy, exactEventJump, cursorBehindJump, waitingForJumpEvent, dmChat.log, dmChat.failed, dmChat.pageFailed, dmChat.terminalError, roomChat.view, viewedSessionId, viewingSubagent, onSelectSubagentDepth, actions, scrollerRef])
+
+  const [roomTailWindow, setRoomTailWindow] = useState({ roomId: null, count: ROOM_TAIL_MOUNT_SIZE })
+  const roomTotal = isRoom ? roomChat.view.items.length : 0
+  const rawRoomMounted = roomTailWindow.roomId === room?.id ? roomTailWindow.count : ROOM_TAIL_MOUNT_SIZE
+  const forceRoomFull = Boolean(messageJump) || !following
+  const roomHydrated = forceRoomFull || rawRoomMounted === Infinity || (roomTotal > 0 && roomTotal <= ROOM_TAIL_MOUNT_THRESHOLD)
+  const roomMounted = roomHydrated ? Infinity : rawRoomMounted
+  const deferRoomHead = isRoom
+    && !roomHydrated
+    && roomTotal > ROOM_TAIL_MOUNT_THRESHOLD
+    && roomMounted < roomTotal
+    && typeof requestAnimationFrame === 'function'
+    && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
+  if (isRoom) deferHeadRef.current = deferRoomHead
+
+  const visibleCountOf = () => (isRoom ? roomChat.view.items.length : dmVisibleRef.current.count)
+  maybeAutoFillRef.current = () => {
+    const tracker = autoLoadRef.current
+    const isEmpty = isRoom
+      ? roomChat.view.items.length === 0
+      : (dmVisibleRef.current.count === 0 && !dmVisibleRef.current.hasEarlierBridge)
+    if (!shouldAutoFillEarlier({
+      messageJump: Boolean(messageJump),
+      canAutoLoadEarlier,
+      deferringHead: deferHeadRef.current,
+      following: follow.current,
+      isEmpty,
+      scroller: scrollerRef.current,
+      cursorKey: earlierCursorKey,
+      fillCount: tracker.fillCount,
+      tried: tracker.tried,
+      maxPages: MAX_AUTO_FILL_PAGES,
+    })) return
+    tracker.fillCount += 1
+    tracker.tried.add(earlierCursorKey)
+    loadEarlierRef.current?.(false)
+  }
+
+  // While following the tail (`following === true`), automatically pull earlier pages when
+  // the opening/current window has zero visible rows or does not fill the viewport yet.
+  useEffect(() => {
+    maybeAutoFillRef.current?.()
+  }, [messageJump, canAutoLoadEarlier, following, isRoom, earlierCursorKey, contentRevision, deferRoomHead, autoLoadKey])
 
   // Auto-load the previous page when the user scrolls near the top, mirroring `EarlierParts`.
-  // Gated on `!following` so initial open (before scroll-to-bottom) and live tail following never trigger it.
+  // Gated on `!following` so tail-following filled views never trigger it; non-empty scrollback
+  // stays unlimited while consecutive empty pages pause at `MAX_AUTO_FILL_PAGES` on `Load earlier`.
   useEffect(() => {
-    if (messageJump || !canAutoLoadEarlier || following || typeof IntersectionObserver !== 'function') return undefined
+    const tracker = autoLoadRef.current
+    if (!busy && tracker.pendingScrollBaseCount !== null) {
+      const failed = isRoom ? roomChat.view.failed : dmChat.pageFailed
+      if (!failed) {
+        if (visibleCountOf() > tracker.pendingScrollBaseCount) tracker.emptyScrollCount = 0
+        else tracker.emptyScrollCount += 1
+      }
+      tracker.pendingScrollBaseCount = null
+    }
+    if (messageJump || !canAutoLoadEarlier || following || earlierCursorKey === null || typeof IntersectionObserver !== 'function') return undefined
+    if (tracker.emptyScrollCount >= MAX_AUTO_FILL_PAGES || tracker.tried.has(earlierCursorKey)) return undefined
     const topNode = earlierTopRef.current
     const rootNode = scrollerRef.current
     if (!topNode || !rootNode) return undefined
     const observer = new IntersectionObserver((entries) => {
-      if (!follow.current && entries.some(entry => entry.isIntersecting)) {
-        loadEarlierRef.current?.()
+      if (follow.current) return
+      const currentTracker = autoLoadRef.current
+      if (currentTracker.emptyScrollCount >= MAX_AUTO_FILL_PAGES || currentTracker.tried.has(earlierCursorKey)) return
+      if (entries.some(entry => entry.isIntersecting)) {
+        currentTracker.tried.add(earlierCursorKey)
+        currentTracker.pendingScrollBaseCount = visibleCountOf()
+        loadEarlierRef.current?.(true)
       }
     }, { root: rootNode, rootMargin: '600px 0px 0px 0px' })
     observer.observe(topNode)
     return () => observer.disconnect()
-  }, [messageJump, canAutoLoadEarlier, following, isRoom, roomChat.view.cursor, dmChat.hasMore, scrollerRef])
+  }, [messageJump, busy, canAutoLoadEarlier, following, isRoom, earlierCursorKey, contentRevision, roomChat.view.failed, dmChat.pageFailed, scrollerRef])
 
   const syncScrollAfterHydration = useCallback(() => {
     const node = scrollerRef.current
@@ -1067,19 +1313,55 @@ export const Transcript = memo(function Transcript({
       keep.current = null
     } else if (follow.current) {
       pinTail(node)
+      if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
   }, [scrollerRef, messageJump, pinTail])
-  const onDmDeferState = useCallback((deferring) => {
+  const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false) => {
     deferHeadRef.current = deferring
+    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge }
   }, [])
 
   const earlier = isRoom
-    ? (roomChat.view.loading && roomChat.view.sessionId !== null ? h(Shimmer, null, t('Loading earlier messages…'))
-      : roomChat.view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => roomChat.load(roomChat.view.refreshFailed ? undefined : (roomChat.view.cursor ?? undefined), scrollerRef.current) }, t('Couldn’t load earlier messages · Retry'))
-        : roomChat.view.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => roomChat.load(roomChat.view.cursor, scrollerRef.current) }, t('Load earlier')) : null)
+    ? (roomChat.view.loading && roomMatches ? h(Shimmer, null, t('Loading earlier messages…'))
+      : roomChat.view.failed && (roomMatches || roomChat.view.sessionId === null)
+        ? h('button', {
+          type: 'button',
+          className: 'bt-soft',
+          onClick: () => {
+            resetAutoLoad()
+            void roomChat.load(roomChat.view.refreshFailed ? undefined : (roomChat.view.cursor ?? undefined), scrollerRef.current)
+          },
+        }, t('Couldn’t load earlier messages · Retry'))
+        : roomMatches && roomChat.view.cursor
+          ? h('button', {
+            type: 'button',
+            className: 'bt-soft',
+            onClick: () => {
+              resetAutoLoad()
+              void roomChat.load(roomChat.view.cursor, scrollerRef.current)
+            },
+          }, t('Load earlier'))
+          : null)
     : (dmChat.paging ? h(Shimmer, null, t('Loading earlier messages…'))
-      : dmChat.pageFailed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => dmChat.loadEarlier(scrollerRef.current) }, t('Couldn’t load earlier messages · Retry'))
-        : dmChat.hasMore ? h('button', { type: 'button', className: 'bt-soft', onClick: () => dmChat.loadEarlier(scrollerRef.current) }, t('Load earlier')) : null)
+      : dmChat.pageFailed
+        ? h('button', {
+          type: 'button',
+          className: 'bt-soft',
+          onClick: () => {
+            resetAutoLoad()
+            void dmChat.loadEarlier(scrollerRef.current)
+          },
+        }, t('Couldn’t load earlier messages · Retry'))
+        : dmChat.hasMore
+          ? h('button', {
+            type: 'button',
+            className: 'bt-soft',
+            onClick: () => {
+              resetAutoLoad()
+              void dmChat.loadEarlier(scrollerRef.current)
+            },
+          }, t('Load earlier'))
+          : null)
 
   const sessionNotice = !isRoom && (dmChat.terminalError || dmChat.failed)
     ? h('div', { className: 'dsb-session-error', role: 'alert' },
@@ -1143,19 +1425,6 @@ export const Transcript = memo(function Transcript({
     && !hasAgentMessages
   const heroCwd = dmChat.log?.header?.cwd || roster.workspace || ''
 
-  const [roomTailWindow, setRoomTailWindow] = useState({ roomId: null, count: ROOM_TAIL_MOUNT_SIZE })
-  const roomTotal = isRoom ? roomChat.view.items.length : 0
-  const rawRoomMounted = roomTailWindow.roomId === room?.id ? roomTailWindow.count : ROOM_TAIL_MOUNT_SIZE
-  const forceRoomFull = Boolean(messageJump) || !following
-  const roomHydrated = forceRoomFull || rawRoomMounted === Infinity || (roomTotal > 0 && roomTotal <= ROOM_TAIL_MOUNT_THRESHOLD)
-  const roomMounted = roomHydrated ? Infinity : rawRoomMounted
-  const deferRoomHead = isRoom
-    && !roomHydrated
-    && roomTotal > ROOM_TAIL_MOUNT_THRESHOLD
-    && roomMounted < roomTotal
-    && typeof requestAnimationFrame === 'function'
-    && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
-  if (isRoom) deferHeadRef.current = deferRoomHead
   useLayoutEffect(() => {
     if (isRoom) syncScrollAfterHydration()
   }, [isRoom, roomMounted, deferRoomHead, syncScrollAfterHydration])
@@ -1242,6 +1511,7 @@ export const Transcript = memo(function Transcript({
               waiting: Boolean(roster.questions?.[viewedSessionId]),
               feed,
               readOnly: readOnly || subagentReadOnly,
+              historyEditBlocked: historyEditBlocked || Boolean(viewingSubagent),
               onOpenSubagent: onOpenSubagent,
               onUseImage: ['side', 'subagent'].includes(dmChat.log.header?.origin) ? undefined : onUseImage,
               useUi: hooks.useUi,

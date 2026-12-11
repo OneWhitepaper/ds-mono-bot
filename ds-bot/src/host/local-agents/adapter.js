@@ -17,7 +17,7 @@ import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
 import { httpStatusOfError, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
-import { engineOf, cliMode, localTeamCall, signInFor, sortEfforts } from './engines.js'
+import { engineOf, cliMode, isProfileRoute, localTeamCall, signInFor, sortEfforts } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp } from './mcp.js'
 
@@ -109,7 +109,7 @@ const LOCAL_BRIDGE_RULES = [
   '',
   '## Working inside MoMo bot',
   '- The tools of the user\'s team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.',
-  '- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user\'s team, and the user can neither see nor manage what they create.',
+  '- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user\'s team, and the user can neither see nor manage what they create.',
 ].join('\n')
 const withBridgeRules = text => (typeof text !== 'string' || text === '' ? text : `${text}${LOCAL_BRIDGE_RULES}`)
 
@@ -215,7 +215,9 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   specOf(route) {
-    return engineOf(route, this.deps.customAgents?.() ?? [], this.deps.profiles?.() ?? [], { home: this.deps.home ?? this.deps.rt?.home })
+    const spec = engineOf(route, this.deps.customAgents?.() ?? [], this.deps.profiles?.() ?? [], { home: this.deps.home ?? this.deps.rt?.home })
+    const executablePath = spec && this.deps.executableOverride?.(spec.baseRoute ?? route)
+    return executablePath === undefined ? spec : { ...spec, executablePath }
   }
 
   providerInfo(route) {
@@ -378,6 +380,9 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   async askModels(route, epoch = this.modelEpochOf(route), workspace, target, { publishWorkspaceModels } = {}) {
+    const closing = this.closingRoutes.get(route)
+    if (closing !== undefined) await closing.catch(() => {})
+    if (epoch !== this.modelEpochOf(route)) return []
     const engine = this.engine(route)
     const token = { route, engine, epoch }
     const cwd = workspace ?? this.deps.probeCwd()
@@ -486,6 +491,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (prev !== undefined) await prev.catch(() => {})
       this.dropModelCache(route)
       this.dropWindows(route)
+      this.forkUnsupportedRoutes.delete(route)
       const matching = [...this.live.values()].filter(live => live.route === route)
       for (const live of matching) {
         const active = !live.started || live.state !== 'idle' || live.waiters.length > 0 || live.pending.size > 0 || live.queue.length > 0
@@ -614,6 +620,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
     if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
     const record = this.deps.record(sessionId)
+    // Legacy records without a route may resume on the default CLI. A named profile
+    // needs a matching route before it can use an account's CLI thread and cursor.
+    const sameRouteRecord = record != null
+      && (record.route === route || (record.route === undefined && !isProfileRoute(route)))
+      ? record
+      : undefined
     const secrets = resolveSecrets()
     const effectivePreset = resolvePreset()
     // Codex warm-resumes a loaded thread with its old MCP address (#2110), and all
@@ -634,12 +646,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live = {
       sessionId, route, spec, engine, secrets, dead: false,
-      record,
-      cliSessionId: record?.cliSessionId,
-      handed: record?.handedId,
-      promptHash: record?.promptHash,
-      defaultEffort: record?.model === options.model ? record?.defaultEffort : undefined,
-      effort: record?.effort,
+      record: sameRouteRecord,
+      cliSessionId: sameRouteRecord?.cliSessionId,
+      handed: sameRouteRecord?.handedId,
+      promptHash: sameRouteRecord?.promptHash,
+      defaultEffort: sameRouteRecord?.model === options.model ? sameRouteRecord?.defaultEffort : undefined,
+      effort: sameRouteRecord?.effort,
       engineSession: undefined,
       mcp: undefined,
       events: [],
@@ -663,13 +675,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       cwd: record?.cwd,
       model: options.model,
       preset: effectivePreset,
-      forkFrom: record?.forkFrom === true,
-      forkFallbackContext: typeof record?.forkFallbackContext === 'string' && record.forkFallbackContext !== '' ? record.forkFallbackContext : undefined,
+      forkFrom: sameRouteRecord?.forkFrom === true,
+      forkFallbackContext: typeof sameRouteRecord?.forkFallbackContext === 'string' && sameRouteRecord.forkFallbackContext !== '' ? sameRouteRecord.forkFallbackContext : undefined,
       // What the CLI reported of its own context ({used, size, stale}) and how often
       // it condensed in this Session; the parts module decides with them.
-      context: record?.context,
+      context: sameRouteRecord?.context,
       contextDirty: false,
-      compactions: record?.compactions ?? 0,
+      compactions: sameRouteRecord?.compactions ?? 0,
       // Output of a request MoMo bot made for itself may trail its end (Devin's
       // "Context compacted"); until the next prompt, text, thoughts and activity drop.
       mute: false,
@@ -2714,7 +2726,13 @@ function toLlmError(error, live) {
   // written turn/end never reads as a blocking LOCAL_AGENT_ERROR (#2555).
   const normalized = code === 'LOCAL_AGENT_ERROR'
     ? normalizeFailureCode({ code, message: text, ...(status === undefined ? {} : { status }), error: error?.data?.error ?? error?.error }) : code
-  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
+  let hint = ''
+  if (normalized === 'LOCAL_AGENT_SIGNIN') {
+    const accountLoginRequired = /not (?:signed|logged) in|login required|\bOAuth\b.{0,50}\bexpired\b/iu.test(text)
+      || (live?.spec?.id === 'antigravity' && /\bauthentication required\b/iu.test(text))
+    const command = accountLoginRequired ? signInFor(live?.spec, live?.engine?.bin, { exact: live?.spec?.executablePath !== undefined }) : undefined
+    hint = command ? ` Sign in with: ${command}.` : ' Check the account or API configuration in the CLI.'
+  }
   const rpcCode = normalized === 'LOCAL_AGENT_ERROR' && typeof error?.code === 'number' ? ` (JSON-RPC ${error.code})` : ''
   return new LlmError(`${text}${rpcCode}${hint}`, normalized, status === undefined ? {} : { status })
 }

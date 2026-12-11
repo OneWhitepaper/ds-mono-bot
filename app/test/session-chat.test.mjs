@@ -147,7 +147,7 @@ const effect = (make, deps) => {
 }
 const field = {
   style: {}, scrollHeight: 400, scrollTop: 0, clientHeight: 400, selectionStart: 0, selectionEnd: 0,
-  focus() {}, closest: () => null, contains: () => false,
+  focus() {}, closest: () => null, contains: () => false, querySelector: () => null,
   addEventListener() {}, removeEventListener() {}, abort() {},
 }
 class TestComponent {
@@ -1173,6 +1173,99 @@ test('message jump pages the active DM until it mounts the hit, exhausts history
   }
 })
 
+test('an exact DM source jump lets a stale transcript catch up and falls back to the source trace', async () => {
+  fetchCtrl.reset()
+  const previousCall = sandbox.__testCall
+  const previousTimeout = sandbox.setTimeout
+  const bot = { id: 'b1', name: 'Chief', parts: [] }
+  const roster = { ready: true, prefs: {}, bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, questions: {}, exchangeTurns: {} }
+  const target = { sessionId: 'b1', seq: 11, messageId: 'event:11' }
+  const uiState = { messageJump: target }
+  const highlighted = []
+  const notices = []
+  const traces = []
+  const pageCalls = []
+  let expire
+  sandbox.setTimeout = (fn, ms, ...args) => {
+    if (ms === 3000) {
+      expire = fn
+      return undefined
+    }
+    return previousTimeout(fn, ms, ...args)
+  }
+  sandbox.__testCall = async name => {
+    if (name === 'session-page') pageCalls.push(name)
+    return { records: [], hasMore: false }
+  }
+  const team = {
+    actions: {
+      canReferenceChat: () => false,
+      speech: () => undefined,
+      notice: message => notices.push(message),
+      openSessionTrace: (id, { seq }) => traces.push([id, seq]),
+      finishMessageJump: () => { uiState.messageJump = null },
+    },
+    hooks: {
+      useRoster: select => select(roster),
+      useUi: select => select(uiState),
+      useCards: select => select({}),
+      useTurnClock: select => select({}),
+      useSessionStatus: select => select(new Map()),
+    },
+  }
+  const inst = mount(Chat, { sessionId: 'b1', team })
+  field.querySelectorAll = selector => {
+    const attr = selector.slice(1, -1)
+    return all(inst.tree, node => node.props?.[attr] !== undefined).map(({ props }) => ({
+      getAttribute: name => props[name],
+      scrollIntoView() {},
+      classList: { add: () => highlighted.push(props['data-bt-message-id']), remove() {} },
+    }))
+  }
+  try {
+    inst.render()
+    await tick()
+    const stream = fetchCtrl.latest()
+    stream.push('frame', { type: 'snapshot', header: { id: 'b1' }, cursor: 10, hasMore: true, records: [
+      { type: 'event', event: { seq: 10, type: 'turn/start', time: 10, data: { turn: 2 } } },
+    ] })
+    await tick()
+    inst.render()
+    assert.equal(uiState.messageJump, target)
+    assert.deepEqual(pageCalls, [])
+    assert.deepEqual(notices, [])
+    assert.deepEqual(traces, [])
+
+    stream.push('frame', { type: 'event', event: { seq: 11, type: 'assistant/message', time: 11, data: {
+      turn: 2, message: { content: [{ type: 'text', text: 'The newly available result' }] },
+    } } })
+    await tick()
+    inst.render()
+    await tick()
+    await tick()
+    assert.equal(uiState.messageJump, null)
+    assert.deepEqual(highlighted, ['event:11'])
+    assert.deepEqual(notices, [])
+    assert.deepEqual(traces, [])
+
+    uiState.messageJump = { sessionId: 'b1', seq: 12, messageId: 'event:12' }
+    expire = undefined
+    inst.render()
+    assert.equal(typeof expire, 'function')
+    expire()
+    inst.render()
+    assert.equal(uiState.messageJump, null)
+    assert.deepEqual(notices, [])
+    assert.deepEqual(traces, [['b1', 12]])
+    assert.deepEqual(pageCalls, [])
+  } finally {
+    inst.unmount()
+    sandbox.__testCall = previousCall
+    sandbox.setTimeout = previousTimeout
+    delete field.querySelectorAll
+  }
+})
+
 test('a synthetic DM jump pages past a mounted duplicate to the intended reply', async () => {
   const previousCall = sandbox.__testCall
   const bot = { id: 'b1', name: 'Chief', parts: [] }
@@ -1240,6 +1333,48 @@ test('a synthetic DM jump pages past a mounted duplicate to the intended reply',
       sandbox.__testCall = previousCall
       delete field.querySelectorAll
     }
+  }
+})
+
+test('a DM with a filtered tail automatically crosses an exhausted part into earlier history', async () => {
+  fetchCtrl.reset()
+  const originalCall = sandbox.__testCall
+  const pages = []
+  const hiddenEvent = seq => ({ type: 'event', event: { type: 'step/end', seq, time: seq, data: {} } })
+  sandbox.__testCall = async (endpoint, { beforeSeq }) => {
+    assert.equal(endpoint, 'session-page')
+    pages.push(beforeSeq)
+    return beforeSeq === 10 ? { records: [hiddenEvent(8), hiddenEvent(9)], hasMore: true } : { records: [], hasMore: false }
+  }
+  const bot = { id: 'b1', name: 'Chief', sessionId: 'b1', parts: ['old-part'] }
+  const roster = { ready: true, prefs: {}, bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, questions: {}, exchangeTurns: {} }
+  const team = {
+    actions: { earlier: async () => ({ items: [], cursor: null }), canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: select => select(roster),
+      useUi: select => select({}),
+      useCards: select => select({}),
+      useTurnClock: select => select({}),
+      useSessionStatus: select => select(new Map()),
+    },
+  }
+  const inst = mount(Chat, { sessionId: 'b1', team })
+  try {
+    inst.render()
+    await tick()
+    fetchCtrl.latest().push('frame', {
+      type: 'snapshot', header: { id: 'b1' }, cursor: 10, hasMore: true, records: [hiddenEvent(10)],
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await tick()
+      inst.render()
+    }
+    assert.deepEqual(pages, [10, 8])
+    assert.equal(all(inst.render(), node => node.type === 'earlier-parts').length, 1)
+  } finally {
+    inst.unmount()
+    sandbox.__testCall = originalCall
+    fetchCtrl.reset()
   }
 })
 
@@ -1928,6 +2063,59 @@ function agentReplyLog(events, sessionId = 'agent-native-reply') {
 
 const agentReplyRoster = { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: { thinking: true } }
 
+test('file sources follow successful tool results onto the completed assistant answer', () => {
+  const text = value => [{ type: 'text', text: value }]
+  const assistant = (turn, step, value) => ({
+    type: 'assistant/message', data: { turn, step, message: { content: text(value) } },
+  })
+  const call = (id, name, args) => ({ type: 'tool/call', data: { turn: 1, step: 1, callId: id, name, arguments: args } })
+  const result = (id, value, meta, isError = false) => ({
+    type: 'tool/result',
+    data: { turn: 1, step: 1, meta, message: { toolCallId: id, content: text(value), isError } },
+  })
+  const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  const library = { kind: 'momo-library-source', folderName: 'MD documents', path: 'guide.md' }
+  const log = agentReplyLog([
+    { type: 'turn/start', data: { turn: 1 } },
+    assistant(1, 1, 'I will open the sources.'),
+    call('work', 'list_directory', { path: '/repo/outputs' }),
+    result('work', 'report.md', { path: '/repo/outputs' }),
+    call('legacy', 'read_shared_library', { path: 'guide.md' }),
+    result('legacy', JSON.stringify({ folderId: 'library-a', folderName: 'MD documents', path: 'guide.md', text: 'Guide' })),
+    { type: 'tool/ptc-dispatch', data: { name: 'read_shared_library', subCallId: 'repeat', isError: false, content: text('Guide'), meta: library } },
+    call('denied', 'read_shared_library', { path: 'private.txt' }),
+    result('denied', 'Denied', { ...library, path: 'private.txt' }, true),
+    call('other', 'read', { path: '/outside/other.md' }),
+    result('other', 'Other', { path: '/outside/other.md' }),
+    call('shell', 'bash', { command: 'cat outputs/report.md' }),
+    result('shell', JSON.stringify({ folderId: 'library-a', folderName: 'MD documents', path: 'spoof.md', text: 'Spoof' }), library),
+    assistant(1, 2, 'Here is the answer.'),
+    end(1),
+    { type: 'turn/start', data: { turn: 2 } },
+    assistant(2, 1, 'A new answer.'),
+    end(2),
+  ])
+  const expected = [
+    { kind: 'workspace', path: 'outputs' },
+    { kind: 'library', folderName: 'MD documents', path: 'guide.md' },
+  ]
+  for (const agentCommands of [false, true]) {
+    const rows = buildSessionRows(log, { agentCommands }).filter(row => row.kind === 'assistant')
+    assert.deepEqual(plain(rows.map(row => row.fileSources ?? null)), [null, expected, null])
+  }
+  const view = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true,
+    roster: agentReplyRoster, actions: {},
+  })
+  try {
+    const replies = all(view.render(), node => hasClass(node, 'dsb-dsh-asst'))
+    const sources = all(replies[1], node => Boolean(node.props?.['data-file-source']))
+    assert.deepEqual(sources.map(textOf), ['Working folder / outputs', 'Reference library / MD documents / guide.md'])
+    assert.equal(all(replies[0], node => hasClass(node, 'bt-file-sources')).length, 0)
+    assert.equal(all(replies[2], node => hasClass(node, 'bt-file-sources')).length, 0)
+  } finally { view.unmount() }
+})
+
 test('Agent folds completed work and its commentary while keeping the answer and turn-tail controls visible', () => {
   const log = agentReplyLog([
     { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect the folder and summarize.' }] } },
@@ -1999,15 +2187,19 @@ test('Agent shows reply actions only once the turn ends and only below the final
     message(2, 2, 'second-progress', moreProgress),
   ]
   let log = agentReplyLog(events)
+  const forks = []
   const props = {
     log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, running: true,
     roster: { ...agentReplyRoster, prefs: { deepseekServices: { tts: 'deepseek' } } },
-    actions: { synthesizeSpeech: () => assert.fail('showing reply actions should not start playback') },
+    actions: {
+      synthesizeSpeech: () => assert.fail('showing reply actions should not start playback'),
+      forkSession: async (...args) => { forks.push(args) },
+    },
   }
   const instance = mount(SessionTranscript, props)
   const controls = (tree) => plain(all(tree, node => hasClass(node, 'dsb-dsh-asst')).map(reply => [
     textOf(all(reply, node => hasClass(node, 'dsb-dsh-asst-body'))[0]),
-    all(all(reply, node => hasClass(node, 'dsb-dsh-asst-actions')), node => node.type === 'button')
+    all(all(reply, node => hasClass(node, 'dsb-dsh-asst-actions')), node => node.type === 'button' && node.props.role !== 'menuitem')
       .map(node => node.props['aria-label']),
   ]))
   const append = (event) => {
@@ -2015,12 +2207,29 @@ test('Agent shows reply actions only once the turn ends and only below the final
     assert.equal(result.reopen, false)
     log = result.log
   }
-  const earlier = [earlierReply, ['Copy', 'Read aloud', 'Good response', 'Poor response']]
+  const forkReplyAt = async (reply) => {
+    const more = all(reply, node => node.props?.['aria-label'] === 'Message actions')[0]
+    assert.ok(more)
+    more.props.ref.current = {
+      focus() {},
+      getBoundingClientRect: () => ({ left: 300, right: 328, top: 100, bottom: 128, width: 28 }),
+    }
+    more.props.onClick()
+    instance.render()
+    const menus = all(instance.render(), node => node.props?.role === 'menu' && node.props['data-leaving'] === undefined)
+    const item = all(menus, node => node.props?.role === 'menuitem' && textOf(node) === 'Branch into a new conversation')[0]
+    assert.ok(item)
+    await item.props.onClick()
+  }
+  const earlier = [earlierReply, ['Copy', 'Read aloud', 'Good response', 'Poor response', 'Message actions']]
   try {
     instance.render()
     await tick()
     assert.deepEqual(controls(instance.render()), [earlier, [progress, []], [moreProgress, []]],
       'durable progress steps remain available without their own actions while the turn runs')
+    const earlierAnswer = all(instance.render(), node => hasClass(node, 'dsb-dsh-asst'))[0]
+    await forkReplyAt(earlierAnswer)
+    assert.deepEqual(plain(forks), [['agent-native-reply', { atSeq: 3, settledAtReply: true }]])
 
     append(message(2, 3, 'final-answer', finalAnswer))
     assert.deepEqual(controls(instance.render({ ...props, log })), [earlier, [progress, []], [moreProgress, []], [finalAnswer, []]],
@@ -2028,12 +2237,210 @@ test('Agent shows reply actions only once the turn ends and only below the final
 
     append({ type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
     assert.deepEqual(controls(instance.render({ ...props, log })), [
-      earlier, [progress, []], [moreProgress, []], [finalAnswer, ['Copy', 'Read aloud', 'Remove positive feedback', 'Poor response']],
+      earlier, [progress, []], [moreProgress, []], [finalAnswer, ['Copy', 'Read aloud', 'Remove positive feedback', 'Poor response', 'Message actions']],
     ], 'the durable end enables only the final answer controls, with feedback from its own message ID')
+    await forkReplyAt(all(instance.render(), node => hasClass(node, 'dsb-dsh-asst')).at(-1))
+    assert.deepEqual(plain(forks.at(-1)), ['agent-native-reply', { atSeq: log.cursor, settledAtReply: true }])
   } finally {
     instance.unmount()
     sandbox.__testCall = previousCall
   }
+})
+
+test('sent Agent messages retain Copy without exposing a historical edit via fork or prompt', () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Original prompt' }] } },
+  ])
+  const instance = mount(SessionTranscript, {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true, roster: agentReplyRoster,
+    actions: {
+      forkSession: () => assert.fail('a sent user message must not create another chat'),
+      send: () => assert.fail('a sent user message must not append a replacement prompt'),
+    },
+  })
+  try {
+    const userActions = all(instance.render(), node => hasClass(node, 'dsb-dsh-user-actions'))[0]
+    assert.ok(userActions)
+    const buttons = all(userActions, node => node.type === 'button')
+    assert.deepEqual(plain(buttons.map(button => button.props['aria-label'])), ['Copy'])
+    assert.equal(all(userActions, node => node.type === 'textarea').length, 0)
+  } finally {
+    instance.unmount()
+  }
+})
+
+test('Agent resends a sent prompt from its original bubble and retries an uncertain edit once', async () => {
+  const log = agentReplyLog([
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [
+      { type: 'text', text: 'Original prompt' },
+      { type: 'file', attachment: { attachmentId: 'file-1', name: 'requirements.md' } },
+    ] } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ])
+  const edits = []
+  let rejectEdit
+  let acceptEdit
+  const previousCrypto = sandbox.crypto
+  let uuids = 0
+  let selection
+  field.value = 'Original prompt'
+  field.setSelectionRange = (start, end) => { selection = [start, end] }
+  sandbox.crypto = { randomUUID: () => `request-${++uuids}` }
+  const props = {
+    log, sessionId: 'agent-native-reply', classic: true, agentCommands: true,
+    roster: { ...agentReplyRoster, prefs: { enterToSend: false } },
+    actions: {
+      editAgentMessage: (...args) => {
+        edits.push(args)
+        return new Promise((resolve, reject) => { acceptEdit = resolve; rejectEdit = reject })
+      },
+      forkSession: () => assert.fail('editing must keep the current chat'),
+      send: () => assert.fail('editing must not append an ordinary prompt'),
+    },
+  }
+  const instance = mount(SessionTranscript, props)
+  const prompt = (tree = instance.render()) => all(tree, node => hasClass(node, 'dsb-dsh-user'))[0]
+  const editor = (row = prompt()) => all(row, node => node.type === 'form' && hasClass(node, 'dsb-agent-message-editor'))[0]
+  const textarea = (row = prompt()) => all(row, node => node.type === 'textarea')[0]
+  const button = (label, row = prompt()) => all(row, node => node.type === 'button' && textOf(node) === label)[0]
+  const event = (fields = {}) => ({ ...fields, preventDefault() {}, stopPropagation() {} })
+  let focusRestored = false
+  const open = () => {
+    const more = all(prompt(), node => node.props?.['aria-label'] === 'Message actions')[0]
+    assert.ok(more)
+    more.props.ref({
+      focus() { focusRestored = true },
+      getBoundingClientRect: () => ({ left: 300, right: 328, top: 100, bottom: 128, width: 28 }),
+    })
+    more.props.onClick()
+    instance.render()
+    const item = button('Edit message')
+    assert.ok(item && item.props.role === 'menuitem')
+    item.props.onClick()
+  }
+  try {
+    open()
+    const row = prompt()
+    assert.equal(row.props['data-bt-message-session'], props.sessionId)
+    assert.ok(hasClass(editor(row), 'dsb-dsh-user-bubble'))
+    assert.equal(textarea(row).props.value, 'Original prompt')
+    assert.deepEqual(selection, [15, 15])
+    assert.match(textOf(row), /requirements\.md/)
+    assert.equal(button('Send', row).props.disabled, false)
+    button('Cancel', row).props.onClick()
+    assert.equal(editor(), undefined)
+    assert.match(textOf(prompt()), /Original prompt/)
+    await tick()
+    assert.equal(focusRestored, true)
+    assert.deepEqual(edits, [])
+
+    open()
+    editor().props.onSubmit(event())
+    assert.deepEqual(plain(edits), [[props.sessionId, { seq: 2, text: 'Original prompt', requestId: 'request-1' }]])
+    acceptEdit()
+    await tick()
+
+    open()
+    textarea().props.onChange({ target: { value: '   ' } })
+    assert.equal(button('Send').props.disabled, true)
+    editor().props.onSubmit(event())
+    textarea().props.onChange({ target: { value: 'Revised prompt' } })
+    textarea().props.onKeyDown(event({ key: 'Enter' }))
+    textarea().props.onKeyDown(event({ key: 'Enter', ctrlKey: true, nativeEvent: { isComposing: true } }))
+    assert.equal(edits.length, 1)
+    const blocked = prompt(instance.render({ ...props, historyEditBlocked: true }))
+    assert.equal(button('Send', blocked).props.disabled, true)
+    editor(blocked).props.onSubmit(event())
+    assert.equal(edits.length, 1)
+    instance.render(props)
+
+    const form = editor()
+    form.props.onSubmit(event())
+    form.props.onSubmit(event())
+    assert.equal(edits.length, 2)
+    assert.deepEqual(plain(edits[1]), [props.sessionId, { seq: 2, text: 'Revised prompt', requestId: 'request-2' }])
+    assert.equal(textarea().props.readOnly, true)
+    assert.equal(button('Cancel').props.disabled, true)
+    rejectEdit(new Error('Unable to confirm the edit'))
+    await tick()
+    assert.equal(textarea().props.value, 'Revised prompt')
+    assert.match(textOf(all(prompt(), node => node.props?.role === 'alert')), /Unable to confirm the edit/)
+
+    textarea().props.onKeyDown(event({ key: 'Enter', ctrlKey: true }))
+    assert.equal(edits.length, 3)
+    assert.deepEqual(edits[1], edits[2])
+    acceptEdit()
+    await tick()
+    assert.equal(editor(), undefined)
+  } finally {
+    instance.unmount()
+    sandbox.crypto = previousCrypto
+    delete field.value
+    delete field.setSelectionRange
+  }
+})
+
+test('Agent does not offer historical editing for open turns or other clients’ prompts', () => {
+  const prompt = source => ({ type: 'user/message', data: { turn: 1, source, content: [{ type: 'text', text: 'Prompt' }] } })
+  const start = { type: 'turn/start', data: { turn: 1 } }
+  const finish = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+  const owner = prompt({ kind: 'user' })
+  const props = {
+    sessionId: 'agent-native-reply', classic: true, agentCommands: true, roster: agentReplyRoster,
+    actions: { editAgentMessage: () => assert.fail('rendering an edit control must not replay a turn') },
+  }
+  const instance = mount(SessionTranscript, props)
+  const countEditControls = options => all(instance.render({ ...props, ...options }), node => node.props?.['aria-label'] === 'Message actions').length
+  try {
+    assert.equal(countEditControls({ log: agentReplyLog([start, owner, finish]) }), 1)
+    assert.equal(countEditControls({ log: agentReplyLog([start, owner]) }), 0)
+    assert.equal(countEditControls({ log: agentReplyLog([start, owner, finish]), running: true }), 0)
+    assert.equal(countEditControls({ log: agentReplyLog([start, owner, finish]), readOnly: true }), 0)
+    assert.equal(countEditControls({ log: agentReplyLog([start, prompt({ kind: 'user', principal: { kind: 'api' } }), finish]) }), 0)
+    assert.equal(countEditControls({ log: agentReplyLog([start, prompt({ kind: 'user', rpcId: 'momo-library:reference' }), finish]) }), 0)
+  } finally { instance.unmount() }
+})
+
+test('Agent header opens saved versions in the same conversation', () => {
+  const sessionId = 'logical-chat'
+  const currentId = 'latest-version'
+  const entries = [sessionId, 'middle-version', currentId].map(executionId => ({ executionId }))
+  const agent = { id: 'agent', conversationVersions: { [sessionId]: { executionId: currentId, versions: entries } } }
+  const opened = []
+  const props = {
+    sessionId, executionId: currentId, agent,
+    useSessions: selector => selector({ byId: { [sessionId]: { title: 'Chat', blank: false } } }),
+    actions: { openAgentSession: (...args) => { opened.push(args) } },
+  }
+  const instance = mount(ClassicHeader, props)
+  const triggers = tree => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Version history')
+  const openMenu = options => {
+    const [trigger] = triggers(instance.render(options))
+    assert.ok(trigger)
+    trigger.props.ref.current = {
+      focus() {},
+      getBoundingClientRect: () => ({ left: 300, right: 400, top: 100, bottom: 128, width: 100 }),
+    }
+    trigger.props.onClick()
+    instance.render()
+    return all(instance.render(), node => node.props?.role === 'menuitemradio')
+  }
+  try {
+    assert.equal(triggers(instance.render({ ...props, agent: { id: 'agent' } })).length, 0)
+    const versions = openMenu(props)
+    assert.deepEqual(versions.map(textOf), ['Version 3 (current)', 'Version 2', 'Version 1'])
+    assert.deepEqual(versions.map(node => node.props['aria-checked']), [true, false, false])
+    versions[2].props.onClick()
+    instance.render()
+    assert.deepEqual(plain(opened), [[sessionId, { executionId: sessionId }]])
+
+    const oldView = openMenu({ ...props, executionId: sessionId, readOnly: true })
+    assert.deepEqual(oldView.map(node => node.props['aria-checked']), [false, false, true])
+    oldView[0].props.onClick()
+    assert.deepEqual(plain(opened.at(-1)), [sessionId])
+  } finally { instance.unmount() }
 })
 
 test('Agent leaves partial and progress replies without actions when a turn closes without an answer', async t => {
@@ -2077,15 +2484,21 @@ test('Agent retains reply actions for a completed answer when a history page omi
       { type: 'event', event: { type: 'turn/end', seq: 43, data: { turn: 7, reason: { kind: 'completed' } } } },
     ],
   })
-  const instance = mount(SessionTranscript, {
+  const props = {
     log, sessionId: 'agent-native-reply', classic: true, agentCommands: true,
-    roster: agentReplyRoster, actions: {},
-  })
+    roster: agentReplyRoster, actions: { forkSession: () => assert.fail('rendering the menu must not start a fork') },
+  }
+  const instance = mount(SessionTranscript, props)
+  const countMenus = tree => all(tree, node => node.props?.['aria-label'] === 'Message actions').length
   try {
     const tree = instance.render()
     const reply = all(tree, node => hasClass(node, 'dsb-dsh-asst'))[0]
     assert.match(textOf(reply), /The saved answer\./)
     assert.equal(all(reply, node => node.props?.['aria-label'] === 'Copy').length, 1)
+    assert.equal(countMenus(reply), 1)
+    assert.equal(countMenus(instance.render({ ...props, readOnly: true })), 0)
+    assert.equal(countMenus(instance.render({ ...props, parent: 'parent-session' })), 0)
+    assert.equal(countMenus(instance.render({ ...props, log: { ...log, header: { ...log.header, origin: 'side' } } })), 0)
   } finally { instance.unmount() }
 })
 

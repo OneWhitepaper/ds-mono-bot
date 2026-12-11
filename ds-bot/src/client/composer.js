@@ -23,6 +23,8 @@ import { openCapture, preparationStep, speechCatalog, transcribeWave } from './s
 // empty (the send button is disabled then).
 
 export const speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition
+// Electron exposes the browser API but ships without the browser's speech service.
+const desktopShell = () => Boolean(window.dsBotApp || window.dshDesktop)
 const keepComposerFocus = event => event.preventDefault()
 const WORD_EDGE = /[\p{L}\p{N}]/u
 const NON_SPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
@@ -74,7 +76,10 @@ export function useDictation(onText) {
     }
     engine.onerror = (event) => {
       if (event.error === 'aborted' || event.error === 'no-speech') return
-      setNote(event.error === 'not-allowed' || event.error === 'service-not-allowed' ? t('Microphone access is blocked') : t("Couldn't hear that"))
+      const blocked = event.error === 'not-allowed' || event.error === 'service-not-allowed'
+      const unavailable = event.error === 'network' || event.error === 'language-not-supported'
+      setNote(blocked ? t('Microphone access is blocked')
+        : unavailable ? t('Dictation is not available in this browser') : t("Couldn't hear that"))
       onError?.(event.error)
     }
     engine.onend = () => { setListening(false); recognition.current = null; onEnd?.() }
@@ -238,7 +243,8 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
       .then(async (wave) => {
         if (!wave || ctl.signal.aborted || !mounted.current) return
         const text = await transcribeWave(speech, cat, wave, ctl.signal)
-        if (text && inputActions && !ctl.signal.aborted && mounted.current) {
+        if (ctl.signal.aborted || !mounted.current) return
+        if (text && inputActions) {
           const at = inputActions.captureInsertion()
           const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
           const value = typeof area?.value === 'string' ? area.value : ''
@@ -246,7 +252,8 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
           const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
           inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
         }
-        if (limitReached && mounted.current) setHostNote(t('That was too long to recognize'))
+        if (limitReached) setHostNote(t('That was too long to recognize'))
+        else if (!text) setHostNote(t("Couldn't hear that"))
       })
       .catch((error) => {
         if (ctl.signal.aborted || !mounted.current) return
@@ -266,7 +273,8 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     if (hostListening && hostCapture.current) { finishHostDictation(false); return }
     const speech = actions.speech?.()
     if (!speech) {
-      if (!dictationOnly) dictation.start()
+      if (desktopShell()) setMissingModel(true)
+      else if (!dictationOnly) dictation.start()
       return
     }
     const gen = ++hostGen.current
@@ -275,7 +283,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
       .then(async ({ catalog, usable }) => {
         if (!mounted.current || hostGen.current !== gen) return
         if (!usable) {
-          if (!dictationOnly && speechApi()) {
+          if (!dictationOnly && !desktopShell() && speechApi()) {
             dictation.start()
             return
           }
@@ -472,7 +480,7 @@ export function menuIcons(roster) {
 // menu, whose plan, permission, model and compact rows reach past what MoMo bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, actions }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, actions, openLibrary, libraryLabel }) {
   const roster = useRoster(value => value)
   const bgInfo = useWork?.(work => work.canBackground?.[sessionId])
   const enterToSend = sendsOnEnter(roster.prefs)
@@ -585,6 +593,8 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
       style: place ?? {}, 'data-leaving': leaving || undefined,
     },
     shown.files ? h('button', { type: 'button', role: 'menuitem', onClick: attach }, h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, t('Add files'))) : null,
+    openLibrary ? h('button', { type: 'button', role: 'menuitem', onClick: () => { setOpen(null); openLibrary() } },
+      h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, libraryLabel)) : null,
     canReference ? h('button', { type: 'button', role: 'menuitem', onMouseDown: keepComposerFocus, onClick: reference }, h(ChatsIcon), h('span', { className: 'bt-menu-label' }, t('Reference a chat'))) : null,
     canSetGoal(room, roster) ? h('button', { type: 'button', role: 'menuitem', onClick: goal }, h(GoalIcon), h('span', { className: 'bt-menu-label' }, t('Set a goal'))) : null,
     bgInfo && typeof actions.moveToBackground === 'function' ? h('button', { type: 'button', role: 'menuitem', onMouseDown: keepComposerFocus, onClick: moveToBackground }, h(MoveIcon), h('span', { className: 'bt-menu-label' }, t('Move current work to background'))) : null,

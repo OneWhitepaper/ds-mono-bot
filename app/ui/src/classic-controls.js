@@ -412,9 +412,9 @@ export function ClassicGoalDock({ sessionId, goal, disabled = false, actions, on
 
 function contextUsage(pressure, breakdown) {
   const contextWindow = Number.isFinite(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
-  const rawUsed = Number.isFinite(pressure?.pressureTokens)
-    ? pressure.pressureTokens
-    : (Number.isFinite(pressure?.projectedTokens) ? pressure.projectedTokens : null)
+  const rawUsed = Number.isFinite(pressure?.projectedTokens)
+    ? pressure.projectedTokens
+    : (Number.isFinite(pressure?.pressureTokens) ? pressure.pressureTokens : null)
   const breakdownSum = breakdown
     ? (breakdown.systemTokens ?? 0) + (breakdown.toolsTokens ?? 0) + (breakdown.messageTokens ?? 0)
     : null

@@ -23,7 +23,6 @@ const realReactDom = require('react-dom')
 const DESKTOP_ACTION_ALLOWLIST = {
   accountT: 'DeepSeek sign-in translations supplied only by the Harness account plugin.',
   canSignIn: 'Only the Harness plugin offers DeepSeek sign-in; the desktop opens MoMo account settings.',
-  openAgentPage: 'App wraps ClassicSidebar actions with local page state for the Agent scheduled-task page.',
   openAgentWorkspace: 'App wraps ClassicSidebar actions with the project workspace dialog state.',
   openHarnessOnboarding: 'Plugin-only DSH SettingsShell onboarding dialog; desktop handles API keys via inline ModelKeyCard and Settings → Models (openModels).',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; desktop passes renderUserText directly as a component prop.',
@@ -35,6 +34,9 @@ const PLUGIN_ACTION_ALLOWLIST = {
   createClassicSession: 'Desktop-only Classic Agent session creator used by CommandPalette in the standalone window.',
   getMoMoAccountStatus: 'The account menu reads MoMo status only in the standalone desktop window.',
   hasPluginMic: 'Desktop-only composer capability check; plugin mode inspects ctx.get("remote.speech") via actions.speech.',
+  listAgentSessionApps: 'The Agent session menu derives the installed applications from the MoMo desktop bridge when available.',
+  markAgentSessionUnread: 'MoMo Desktop manages the read state of its MoMo Agent list. The Harness frontend manages native session read state.',
+  openAgentSessionInApp: 'The MoMo desktop bridge validates the target session and launches the selected installed application.',
   openFile: 'Desktop-only right-panel preview opener; plugin mode receives openFile from DSH slot props.',
   openMoMoAccount: 'Opens the desktop cloud account. The standalone Harness plugin offers its own DeepSeek account flow.',
   refreshMoMoModelSetup: 'Only the desktop cloud account can sync MoMo model routes.',
@@ -42,6 +44,7 @@ const PLUGIN_ACTION_ALLOWLIST = {
   openSessionTrace: 'Optional MoMo Desktop trajectory panel opener; shared menus check its presence. DSH Web does not mount MoMo’s SessionTrace frontend, so the standalone plugin omits both the action and entry.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; neither host puts it on actions.',
   revealFolder: 'Desktop-only right-panel file-tree reveal; plugin mode uses DSH’s sidebarRight.',
+  setAgentSessionPinned: 'MoMo Desktop owns the pinned row ordering in its MoMo Agent list. The Harness frontend manages native session pinning.',
 }
 
 const DSH_SLOT_HOOK_REASONS = {

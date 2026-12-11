@@ -63,7 +63,7 @@ const win = {
 }
 
 const module = { exports: {} }
-runInNewContext(outputFiles[0].text, {
+const browserEnvironment = {
   module,
   exports: module.exports,
   window: win,
@@ -76,8 +76,11 @@ runInNewContext(outputFiles[0].text, {
   requestAnimationFrame: () => 1,
   cancelAnimationFrame: () => {},
   AbortController,
+  Blob,
+  btoa,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
-})
+}
+runInNewContext(outputFiles[0].text, browserEnvironment)
 const { ComposerVoice } = module.exports
 
 function mount(props) {
@@ -230,5 +233,115 @@ test('ComposerVoice renders inline recording bar with waveform, timer, Cancel/St
   } finally {
     inst.unmount()
     delete win.webkitSpeechRecognition
+  }
+})
+
+function dictationComposer(speech, insertText = () => {}) {
+  return mount({
+    sessionId: 'b1',
+    actions: { hasPluginMic: () => false, speech: () => speech, openVoice() {}, openSettings() {} },
+    inputActions: { captureInsertion: () => ({ start: 0, end: 0 }), insertText },
+    useRoster: s => s({ byId: { b1: { id: 'b1', name: 'Chief' } }, roomsById: {} }),
+    useUi: s => s({}),
+  })
+}
+
+for (const [shell, speech] of [
+  ['dsBotApp', undefined],
+  ['dshDesktop', { catalog: async () => ({
+    ok: true,
+    value: {
+      providers: [{ id: 'sensevoice-local', preparation: { phase: 'unprepared' } }],
+      selection: { providerId: 'sensevoice-local' },
+    },
+  }) }],
+]) {
+  test(`ComposerVoice offers voice setup when ${shell} has no usable host speech provider`, async () => {
+    let browserRecognizers = 0
+    win[shell] = {}
+    win.webkitSpeechRecognition = class {
+      constructor() { browserRecognizers += 1 }
+      start() {}
+      abort() {}
+    }
+    const inst = dictationComposer(speech)
+    try {
+      all(inst.render(), n => n.props?.className === 'bt-mic')[0].props.onClick()
+      await tick()
+      assert.equal(browserRecognizers, 0)
+      assert.equal(all(inst.render(), n => n.props?.className === 'bt-mic-note bt-mic-note-action').length, 1)
+    } finally {
+      inst.unmount()
+      delete win[shell]
+      delete win.webkitSpeechRecognition
+    }
+  })
+}
+
+test('ComposerVoice distinguishes an unavailable browser recognizer from an empty recording', () => {
+  let recognizer
+  win.webkitSpeechRecognition = class {
+    start() { recognizer = this }
+    abort() {}
+  }
+  const inst = dictationComposer(undefined)
+  try {
+    all(inst.render(), n => n.props?.className === 'bt-mic')[0].props.onClick()
+    recognizer.onerror({ error: 'network' })
+    const note = all(inst.render(), n => n.props?.className === 'bt-mic-note')[0]
+    assert.equal(note.children[0], 'Dictation is not available in this browser')
+  } finally {
+    inst.unmount()
+    delete win.webkitSpeechRecognition
+  }
+})
+
+test('ComposerVoice displays feedback when the host accepts the recording but returns no text', async () => {
+  const inserted = []
+  let transcriptions = 0
+  const inst = dictationComposer({
+    catalog: async () => ({
+      ok: true,
+      value: { providers: [{ id: 'local' }], selection: { providerId: 'local' }, maxAudioBytes: 1024 },
+    }),
+    transcribe: async () => {
+      transcriptions += 1
+      return { ok: true, value: { text: ' ' } }
+    },
+  }, text => inserted.push(text))
+  browserEnvironment.navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [] }) }
+  browserEnvironment.MediaRecorder = class {
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      this.ondataavailable?.({ data: new Blob(['recording']) })
+      this.onstop?.()
+    }
+  }
+  browserEnvironment.AudioContext = class {
+    createAnalyser() { return {} }
+    createMediaStreamSource() { return { connect() {} } }
+    async decodeAudioData() { return { duration: 0.01 } }
+    async close() {}
+  }
+  browserEnvironment.OfflineAudioContext = class {
+    createBufferSource() { return { connect() {}, start() {} } }
+    async startRendering() { return { getChannelData: () => new Float32Array(160) } }
+  }
+  try {
+    all(inst.render(), n => n.props?.className === 'bt-mic')[0].props.onClick()
+    await tick()
+    all(inst.render(), n => n.props?.className === 'bt-rec-done')[0].props.onClick()
+    await tick()
+    const note = all(inst.render(), n => n.props?.className === 'bt-mic-note')[0]
+    assert.equal(transcriptions, 1)
+    assert.deepEqual(inserted, [])
+    assert.equal(note?.children[0], "Couldn't hear that")
+  } finally {
+    inst.unmount()
+    delete browserEnvironment.navigator.mediaDevices
+    delete browserEnvironment.MediaRecorder
+    delete browserEnvironment.AudioContext
+    delete browserEnvironment.OfflineAudioContext
   }
 })

@@ -536,8 +536,6 @@ export const INBOX_CSS = `
 .bt-ib-trigger{position:relative}
 .bt-ib-trigger[data-has]{color:var(--bt-ink)}
 .bt-ib-trigger[aria-current=page]{background:var(--bt-active);color:var(--bt-ink)}
-.bt-row.bt-ib-nav{flex:none;min-height:36px;padding:6px 10px;font-size:14px;line-height:20px}
-.bt-ib-nav>svg{flex:none;color:var(--bt-ink-2)}
 .bt-ib-badge{position:absolute;top:-1px;right:-2px;min-width:15px;height:15px;padding:0 4px;box-sizing:border-box;border-radius:999px;corner-shape:round;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:10px;line-height:15px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 1.5px var(--bt-sidebar);pointer-events:none}
 .bt-ib-nav>.bt-ib-badge{position:static;flex:none;margin-inline-start:auto;box-shadow:none}
 .bt-ib-trigger[data-rail] .bt-ib-badge{top:-3px;right:-3px;min-width:16px;height:16px;line-height:16px}

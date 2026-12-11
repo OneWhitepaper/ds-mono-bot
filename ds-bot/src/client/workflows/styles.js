@@ -10,8 +10,21 @@ ${WORKFLOW_CAPTURE_THEME_CSS}
 .bt-workflow-card p,.bt-workflow-steps p{margin:0}
 .bt-workflow-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .bt-workflow-actions>.bt-input{flex:1 1 160px;min-width:0}
-.bt-workflow-row{width:100%;text-align:start;font:inherit;cursor:pointer;border:0;background:transparent;color:var(--bt-ink)}
-.bt-workflow-row[aria-expanded=true]{background:var(--bt-hover)}
+.bt-workflow-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:12px;margin:0;padding:0;list-style:none}
+.bt-q.bt-workflow-tile{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:10px;width:100%;min-width:0;max-width:none;margin:0;padding:12px;border-radius:16px;background:var(--bt-hover)}
+.bt-q.bt-workflow-tile[data-selected]{box-shadow:inset 0 0 0 1px var(--bt-line-2)}
+.bt-workflow-tile-icons{display:flex;flex-direction:column;gap:4px;color:var(--bt-ink-2)}
+.bt-workflow-tile-icons>span{display:grid;place-items:center;width:32px;height:25px;border-radius:8px;background:var(--bt-card);box-shadow:0 1px 3px var(--bt-line)}
+.bt-workflow-tile-icons svg,.bt-workflow-tile-run svg{width:15px;height:15px;flex:none}
+.bt-workflow-tile-main{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0}
+.bt-workflow-tile-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;max-width:100%;margin:0;padding:0;border:0;border-radius:4px;background:none;color:var(--bt-ink);text-align:start;font:inherit;font-size:14px;font-weight:600;line-height:1.4;cursor:pointer}
+.bt-workflow-tile-title:hover{text-decoration:underline;text-underline-offset:3px}
+.bt-workflow-tile-title:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-workflow-tile-meta{margin:0;color:var(--bt-ink-2);font-size:12px;line-height:1.4}
+.bt-workflow-tile-run{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--bt-line-2)}
+.bt-round.bt-workflow-tile-more{width:28px;height:28px}
+.bt-workflow-tile-more svg{width:16px;height:16px}
+.bt-menu.bt-workflow-tile-menu{z-index:85}
 .bt-workflow-editor,.bt-workflow-response{display:flex;flex-direction:column;gap:12px;min-width:0}
 .bt-workflow-editor label,.bt-workflow-response>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;color:var(--bt-ink-2)}
 .bt-workflow-editor .bt-input,.bt-workflow-response .bt-input{box-sizing:border-box;width:100%;min-width:0}

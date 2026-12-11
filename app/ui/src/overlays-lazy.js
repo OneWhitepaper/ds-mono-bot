@@ -76,6 +76,11 @@ const LazyExchangeDialog = lazyOverlay(
   'ExchangeDialog',
   /\/exchange(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
+const LazyGroupActivityDialog = lazyOverlay(
+  () => import('../../../ds-bot/src/client/group-activity.js'),
+  'GroupActivityDialog',
+  /\/group-activity(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 const LazyVoiceMode = lazyOverlay(
   () => import('../../../ds-bot/src/client/voice.js'),
   'VoiceMode',
@@ -107,9 +112,12 @@ const LazyOpeningCover = lazyOverlay(
   /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, renderInbox, dsh, actions, workspace }) {
+export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, inboxPage, dsh, actions, workspace, currentSessionId }) {
   const roster = useRoster(value => value)
   const ui = useUi(value => value)
+  const groupActivity = ui.groupActivity
+  const activityRoom = roster.roomsById[groupActivity?.roomId]
+  const activityBot = roster.byId[groupActivity?.botId]
   useRegistry(value => value)
   const useReadFrame = useFrame ?? useDefaultFrame
   const useReadSidebarPref = useSidebarPref ?? useDefaultSidebarPref
@@ -139,7 +147,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   // Keep cold start minimal, then warm high-frequency overlays both on pointer/focus intent
   // (80-200ms ahead of click) and in staggered idle slices after the first chat is ready so
   // first-click opens synchronously without hitting React 19's 300ms Suspense reveal throttle.
-  const lazyInbox = renderInbox ?? LazyInboxPane
   const workspacePreloadRef = useRef(workspace?.preload)
   workspacePreloadRef.current = workspace?.preload
   useEffect(() => {
@@ -152,7 +159,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     }
     const coreReady = () => (
       LazyBotPanel.isLoaded?.() === true
-      && lazyInbox.isLoaded?.() === true
+      && LazyInboxPane.isLoaded?.() === true
       && LazyCommandPalette.isLoaded?.() === true
       && LazyNewChat.isLoaded?.() === true
       && LazyContextMenu.isLoaded?.() === true
@@ -181,13 +188,13 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
         LazyMemoryDialog.preload?.()
         workspacePreloadRef.current?.()
       } else if (target.closest('.bt-ib-trigger')) {
-        lazyInbox.preload?.()
+        LazyInboxPane.preload?.()
       } else if (target.closest('.bt-account, .bt-account-menu, .dsb-settings')) {
         preloadSettingsDialog()
       } else if (target.closest('.bt-side-top button, .bt-leftcol-foot-rail button')) {
         LazyCommandPalette.preload?.()
         LazyNewChat.preload?.()
-        lazyInbox.preload?.()
+        LazyInboxPane.preload?.()
       } else if (target.closest('.bt-head-search')) {
         LazyGroupSearch.preload?.()
       } else if (target.closest('.bt-update-btn')) {
@@ -207,7 +214,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     if (!rosterReady) return undefined
     const cancel1 = scheduleIdlePreload(() => {
       LazyBotPanel.preload?.()
-      lazyInbox.preload?.()
+      LazyInboxPane.preload?.()
     }, 150, 500)
     const cancel2 = scheduleIdlePreload(() => {
       LazyCommandPalette.preload?.()
@@ -228,15 +235,16 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   }, [rosterReady])
 
   const open = ui.details ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null
-  const dockedInbox = ui.inboxDocked === true && typeof renderInbox === 'function'
   const inboxVisible = ui.inbox === true && !ui.newChat
-  const [inbox, inboxLeaving] = useLinger(dockedInbox && inboxVisible ? 'inbox' : null, PANEL_LINGER_MS)
+  // Agent uses a grid column. The narrow Bot drawer floats over the chat.
+  const occupied = frameSnap.conversationWidth ?? (frameSnap.collapsedWidth > 0 ? 0 : null)
   const layout = frameLayout({
-    viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
-    pref, drawer: ui.leftDrawer === true,
+    viewport: frameSnap.viewport - (occupied ?? 0), sidebarWidth: frameSnap.sidebarWidth,
+    pref: occupied === null ? pref : 'hidden', drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true, minWidth: workspace?.layout?.minWidth, minChatWidth: workspace?.layout?.minChatWidth } : null,
   })
-  const shown = open !== null && (workspaceFlow || layout.panel !== 'folded') && !(dockedInbox && inboxVisible) ? open : null
+  const paneLeft = (frameSnap.leadingWidth ?? 0) + (occupied ?? layout.column)
+  const shown = open !== null && (workspaceFlow || layout.panel !== 'folded') && !inboxVisible ? open : null
   const [kept, setKept] = useState(shown)
   useEffect(() => {
     if (shown) { setKept(shown); return undefined }
@@ -293,7 +301,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && typeof actions.claimReleaseNotes === 'function'
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
     && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
-    && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
+    && !ui.groupActivity && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
 
   const canAutoRelease = roster.ready === true
@@ -310,6 +318,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !ui.palette
     && !ui.groupSearch
     && !ui.exchange
+    && !ui.groupActivity
     && !ui.voice
     && !ui.shortcuts
     && !opening
@@ -380,7 +389,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, covered: ui.chatCovered === true || coversConversation(ui), actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
-      createPortal(wrap(h(LazyOpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening })), document.body)) : null,
+      createPortal(wrap(h(LazyOpeningCover, { model: opening, column: paneLeft, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening })), document.body)) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,
@@ -389,15 +398,13 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
-    }, createPortal(wrap(h(LazyNewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions })), document.body)) : null,
-    (dockedInbox ? inbox : inboxVisible) && !ui.newChat ? h(OverlayBoundary, {
-      name: 'inbox', reset: 'inbox', active: inboxVisible, notify: inboxVisible,
-      onDismiss: () => actions.closeInbox?.(), actions,
-    }, createPortal((dockedInbox ? renderInbox : props => wrap(h(LazyInboxPane, props)))({
-      paneLeft: layout.column, viewport: frameSnap.viewport, leaving: inboxLeaving,
-      modal: !ui.settings && !settings, roster, actions, useSessions, useWork, useComputer,
+    }, createPortal(wrap(h(LazyNewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft, roster, actions })), document.body)) : null,
+    inboxVisible && inboxPage ? h(OverlayBoundary, {
+      name: 'inbox', reset: 'inbox', onDismiss: () => actions.closeInbox?.(), actions,
+    }, createPortal(wrap(h(LazyInboxPane, {
+      embedded: true, overlay: true, roster, actions, useSessions, useWork, useComputer,
       useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages,
-    }), document.body)) : null,
+    })), inboxPage)) : null,
     ui.palette ? h(OverlayBoundary, {
       name: 'palette', reset: paletteToken,
       onDismiss: () => actions.closePalette?.(paletteToken), actions,
@@ -414,7 +421,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       onDismiss: () => actions.closeConversationSearch(), actions,
     }, createPortal(wrap(h(LazyConversationSearch, {
       key: ui.conversationSearch.token,
-      actions, roster, initialFilters: ui.conversationSearch, onClose: actions.closeConversationSearch,
+      actions, roster, includeAgents: true, initialFilters: ui.conversationSearch, onClose: actions.closeConversationSearch,
       onOpenHit: hit => actions.openConversationHit?.(hit),
     })), document.body)) : null,
     ui.conversationMemory ? h(OverlayBoundary, {
@@ -434,11 +441,14 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.exchange ? h(OverlayBoundary, {
       name: 'exchange', reset: Array.isArray(ui.exchange) ? ui.exchange.join(':') : String(ui.exchange),
       onDismiss: () => (actions.closeExchange ?? actions.closeOverlay)?.(), actions,
-    }, createPortal(wrap(h(LazyExchangeDialog, { pair: ui.exchange, paneLeft: layout.column, roster, actions, useWork })), document.body)) : null,
+    }, createPortal(wrap(h(LazyExchangeDialog, { pair: ui.exchange, paneLeft, roster, actions, useWork })), document.body)) : null,
+    activityBot && activityRoom?.members.includes(activityBot.id) ? h(OverlayBoundary, {
+      name: 'group-activity', reset: groupActivity, onDismiss: actions.closeGroupActivity, actions,
+    }, createPortal(wrap(h(LazyGroupActivityDialog, { key: JSON.stringify(groupActivity), selection: groupActivity, room: activityRoom, bot: activityBot, actions, useWork, useComputer, readOnly: Boolean(roster.readOnly) })), document.body)) : null,
     ui.voice ? h(OverlayBoundary, {
       name: 'voice', reset: ui.voice,
       onDismiss: () => actions.closeVoice?.(), actions,
-    }, createPortal(wrap(h(LazyVoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus })), document.body)) : null,
+    }, createPortal(wrap(h(LazyVoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft, roster, actions, useSessions, useSessionStatus })), document.body)) : null,
     menu ? h(OverlayBoundary, {
       name: 'menu', active: !menuLeaving, notify: !menuLeaving,
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
@@ -448,7 +458,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
       reset: `${settings.page}:${settings.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving }), document.body)) : null,
+    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving, currentSessionId: currentSessionId === undefined ? current : currentSessionId }), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

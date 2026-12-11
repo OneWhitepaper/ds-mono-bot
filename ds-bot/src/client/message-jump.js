@@ -10,6 +10,7 @@ export const messageJumpTarget = (sessionId, target) => (Number.isInteger(target
     ...(target.sourceSessionId && target.sourceSessionId !== sessionId ? { viewSessionId: sessionId } : {}),
     ...(Array.isArray(target?.sessionIds) && target.sessionIds.length > 0 ? { sessionIds: target.sessionIds } : {}),
     ...(Number.isInteger(target?.turn) ? { turn: target.turn } : {}),
+    ...(Number.isSafeInteger(target?.seq) ? { seq: target.seq } : {}),
     snippet: target.snippet,
     synthetic: target.synthetic === true,
     role: target.role,

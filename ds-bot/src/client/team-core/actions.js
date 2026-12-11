@@ -428,6 +428,7 @@ export function teamActions({ call, after, partFor, openSession, roster, ui, liv
           newChatSection: null,
           exchange: null,
           inbox: false,
+          groupActivity: null,
           details: keepPanel ? state.details : null,
           ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }
@@ -506,6 +507,9 @@ export function teamActions({ call, after, partFor, openSession, roster, ui, liv
       ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
       ...(options.images?.length ? { images: options.images } : {}),
       ...(options.files?.length ? { files: options.files } : {}),
+      ...(options.libraryReferences?.length ? { libraryReferences: options.libraryReferences } : {}),
+      ...(options.requestId ? { requestId: options.requestId } : {}),
+      ...(options.expectedExecutionId ? { expectedExecutionId: options.expectedExecutionId } : {}),
     })),
     stageImage: (mediaType, data, name, signal) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }, signal),
     stageFile: (name, data, mediaType, signal) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }, signal),

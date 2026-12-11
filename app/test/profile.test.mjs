@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { composeEntries } from '@deepseek-ai/dsh-app-boot'
+import SessionStatusService from '@deepseek-ai/dsh-client-ui-session-status'
 import { BUNDLES, DEFAULT_BUNDLES, claimBundles, loadAppProfile } from '../src/profile.mjs'
 
 // Packages of DSH's own Web front end and its browser runtime, which the desktop app must never load.
@@ -12,6 +13,7 @@ import { BUNDLES, DEFAULT_BUNDLES, claimBundles, loadAppProfile } from '../src/p
 // Note: @deepseek-ai/dsh-experimental-voice-input-bundle carries a no-op stub `ui-voice-input` (empty `apply()`)
 // alongside the host SenseVoice/ASR service; no browser surface is served.
 const DSH_WEB_FRONT_END = /^@deepseek-ai\/dsh-(client-ui-|web-app|web-frontend|client-modules|host-frontend-static|cordis-client-runner|client-hmr|host-directory-picker-auto)/u
+const sessionReadingHost = entry => entry.id === 'ui-session-status' && entry.name === '@deepseek-ai/dsh-client-ui-session-status'
 
 // Every row of an entry list, with the rows inside groups and agent presets.
 function rows(entries) {
@@ -43,8 +45,13 @@ describe('the app profile', () => {
       'session-stats', 'session-turn-outline', 'agent-preset-registry',
       'preset-standard', 'preset-ptc', 'preset-minimal', 'preset-cordis', 'bot',
     ]) assert.ok(on.has(id), `${id} is mounted`)
+    assert.equal(entries.filter(entry => entry.disabled !== true && sessionReadingHost(entry)).length, 1)
+    assert.equal(typeof SessionStatusService.prototype.mark, 'function')
+    assert.equal(typeof SessionStatusService.prototype.follow, 'function')
+    // The package's Node entry is the reading service. Its `/client` entry cannot load
+    // without the separately mounted browser module runtime, which stays forbidden here.
     const leaked = rows(entries)
-      .filter((entry) => entry.disabled !== true && DSH_WEB_FRONT_END.test(entry.name ?? ''))
+      .filter((entry) => entry.disabled !== true && DSH_WEB_FRONT_END.test(entry.name ?? '') && !sessionReadingHost(entry))
       .map((entry) => `${entry.id}:${entry.name}`)
     assert.deepEqual(leaked, [], 'no DSH Web front-end rows are mounted in the desktop app profile')
   })

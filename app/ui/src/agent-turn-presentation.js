@@ -1,5 +1,6 @@
 const knownTurn = value => Number.isSafeInteger(value) && value >= 0
 const hasItems = value => Array.isArray(value) && value.length > 0
+const isForkClosure = fact => fact?.reason?.kind === 'forked'
 const ACTION_TOOLS = new Set([
   'present', 'ask_user', 'ask_user_question', 'request_user_input', 'exit_plan_mode',
   'show_view', 'request_secret', 'request_connector', 'mail_send', 'propose_action',
@@ -149,10 +150,17 @@ function processEvidence(row) {
 }
 
 function orderedAgentRows(rows, facts, { visible: systemUpdates, rawSystemSeqs }) {
+  const turnsWithActivity = new Set(rows.filter(row => knownTurn(row?.turn)
+    && (row.kind === 'user' || row.kind === 'answer' || processEvidence(row))).map(row => row.turn))
   const ordered = []
   const started = new Set()
   for (const row of rows) {
-    if (!row || typeof row !== 'object' || (systemPromptRow(row, rawSystemSeqs) && !systemUpdates.has(row.seq))) continue
+    if (!row || typeof row !== 'object') continue
+    if (systemPromptRow(row, rawSystemSeqs)) {
+      const fact = facts.get(row.turn)
+      // An edit can inherit the prompt preparation of a turn that never ran in this version.
+      if (!systemUpdates.has(row.seq) || (isForkClosure(fact) && fact.hasStart && !turnsWithActivity.has(row.turn))) continue
+    }
     if (row.kind === 'user' && knownTurn(row.turn) && facts.get(row.turn)?.hasStart && !started.has(row.turn)) {
       let at = ordered.length
       while (at > 0 && ordered[at - 1].kind === 'context' && !systemPromptRow(ordered[at - 1], rawSystemSeqs) && ordered[at - 1].turn === row.turn) at -= 1
@@ -230,7 +238,9 @@ export function buildAgentTurnSections({ committed = [], live = [], events = [],
     if (!row || typeof row !== 'object') continue
     const turn = row.turn
     const systemPrompt = systemPromptRow(row, systemUpdates.rawSystemSeqs)
-    if (!knownTurn(turn) || row.kind === 'user' || row.kind === 'answer' || systemPrompt) {
+    // Preserve turn-tail extensions without giving a synthetic closure an empty process wrapper.
+    const detachedForkTail = row.kind === 'turn-tail' && current?.turn !== turn && isForkClosure(facts.get(turn))
+    if (!knownTurn(turn) || row.kind === 'user' || row.kind === 'answer' || systemPrompt || detachedForkTail) {
       if (!systemPrompt && knownTurn(turn) && hasActivity.has(turn)) interleaved.add(turn)
       for (const item of rowItems(row, customAssistant)) sections.push({ kind: 'row', ...item, process: false })
       current = undefined
@@ -259,7 +269,7 @@ export function buildAgentTurnSections({ committed = [], live = [], events = [],
     for (const [index, section] of segments.entries()) {
       markProgressReplies(section.items)
       section.status = status
-      section.showHeader = index === 0
+      section.showHeader = index === 0 && !isForkClosure(fact)
       section.hasStart = fact?.hasStart === true
       section.hasEnd = fact?.hasEnd === true
       section.startTime = fact?.startTime

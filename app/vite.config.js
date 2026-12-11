@@ -98,7 +98,6 @@ const EAGER_CSS_SPECS = [
   ['settings-shell.js', ['SETTINGS_SHELL_CSS']],
   ['sidebar.js', ['SIDEBAR_CSS', 'RETURN_CSS']],
   ['inbox.js', ['INBOX_CSS']],
-  ['../../../app/ui/src/inbox-panel.js', ['INBOX_PANEL_CSS']],
   ['agent-work.js', ['AGENT_WORK_CSS']],
   ['styles.js', ['CONVERSATION_CSS']],
   ['paste-card.js', ['PASTE_CSS']],
@@ -132,6 +131,7 @@ const EAGER_CSS_SPECS = [
   ['feedback.js', ['FEEDBACK_CSS']],
   ['privacy-page.js', ['PRIVACY_CSS']],
   ['member-status.js', ['MEMBER_CSS']],
+  ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
 ]
 
 const VIRTUAL_EAGER_CSS_ID = 'virtual:ds-bot-eager.css'

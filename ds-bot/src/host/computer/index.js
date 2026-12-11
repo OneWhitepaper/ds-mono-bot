@@ -1042,6 +1042,7 @@ export function install(rt) {
     const onAbort = () => { entry.resolve('deny') }
     const entry = {
       id, botId, sessionId, appName: app.name, at: Date.now(),
+      activityTurn: rt.live?.get(sessionId)?.turn,
       ...(roomId !== undefined ? { roomId } : {}),
       ...(app.icon !== undefined ? { icon: app.icon } : {}),
       ...(callId !== undefined ? { callId } : {}),
@@ -1977,11 +1978,16 @@ export function install(rt) {
   rt.waitsForApproval = (sessionId) => baseWaits?.(sessionId) === true
     || [...pendingAsks.values()].some(ask => ask.sessionId === sessionId)
   const baseCancel = rt.cancelApprovals
-  rt.cancelApprovals = (sessionId) => {
-    baseCancel?.(sessionId)
+  rt.cancelApprovals = (sessionId, turn) => {
+    const cancelled = baseCancel?.(sessionId, turn) === true
+    let denied = false
     for (const ask of [...pendingAsks.values()]) {
-      if (ask.sessionId === sessionId) ask.resolve('deny')
+      if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
+        ask.resolve('deny')
+        denied = true
+      }
     }
+    return cancelled || denied
   }
 
   rt.isComputerBusy = (botId, sessionId) => {

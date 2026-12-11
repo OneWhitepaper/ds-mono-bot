@@ -60,6 +60,9 @@ export const TEAM_ENDPOINTS = new Set([
 
 // Exact endpoints that belong to the computer even though their names carry no prefix.
 export const COMPUTER_ONLY_ENDPOINTS = new Set([
+  'agent-message-edit',
+  'agent-session-pin',
+  'agent-session-unread',
   // Opens the native folder chooser on the computer.
   'folder-pick',
   // Opens the computer's external browser for the ChatGPT sign-in flow.
@@ -75,7 +78,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'release-notes-claim',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
+  'local-agent-executable-set',
   'local-agent-quota',
+  'local-agent-test',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

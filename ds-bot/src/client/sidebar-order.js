@@ -16,3 +16,10 @@ export function orderedTeamEntries(roster, updatedAtOf) {
     return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0)
   })
 }
+
+export function groupBotSidebarEntries(entries) {
+  return ['room', 'bot'].map(kind => ({
+    kind,
+    entries: entries.filter(entry => entry.kind === kind),
+  }))
+}

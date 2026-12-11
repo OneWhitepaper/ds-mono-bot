@@ -1740,7 +1740,28 @@ export function install(rt) {
   const checkPairLoop = () => ({ ok: true })
   const noteWorkCompleted = () => {}
   const resetPairLoop = () => {}
-  const resetBotLoops = () => {}
+  // A direct user message can reopen only the foreground that received it.
+  // Keep ambiguous deliveries held under their original key for manual verification.
+  function resumeForegroundOnUserMessage(botId, sessionId) {
+    if (!writes()) return
+    try {
+      const db = existingCoordDb()
+      if (!db || db.isClosed?.() || db.readonly === true) return
+      const address = rt.logicalAddressOf(sessionId)
+      if (!address || rt.resolveLogicalSession(address) !== sessionId) return
+      const res = db.transaction(() => {
+        const work = db.getForegroundWork(botId, address)
+        if (work?.status !== 'paused' || work.pauseReason === 'session_log_corrupt') return undefined
+        if (work.activeDeliveryKey && work.lastDeliveredSeq > work.lastConsumedSeq) return undefined
+        return db.resumeWork(work.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
+      })
+      if (res?.resumed && res.queuedWorkIds.length > 0 && rt.live?.get(sessionId)?.turn === undefined) {
+        void rt.kickScheduler?.({ workId: res.work.workId }).catch(() => {})
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: releasing held foreground work for %s on user message failed: %s', botId, error?.message ?? error)
+    }
+  }
   const markWorkWorked = () => {}
   const taken = () => {}
   const lateWork = () => {}
@@ -2295,7 +2316,7 @@ export function install(rt) {
     noteWorkCompleted,
     checkPairLoop,
     resetPairLoop,
-    resetBotLoops,
+    resumeForegroundOnUserMessage,
     keepResultFile: keepResult,
     waitForResultPrunes,
     readResultFile,

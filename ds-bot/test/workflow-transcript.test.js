@@ -75,6 +75,28 @@ test('workflow targets omit old parts, side sessions, tasks, groups and archived
   assert.deepEqual((await listWorkflowTargets(rt)).map(item => item.sessionId), ['agent-now'])
 })
 
+test('the active Agent edit keeps the workflow scope but old executions are ineligible', async () => {
+  const { rt, agents } = runtime()
+  const original = await resolveWorkflowContext(rt, 'agent-now')
+  const id = 'agent-revision'
+  agents.set(id, { ...original.agent, id, session: { id, header: { id, cwd: original.cwd } } })
+  rt.agentExecutionOwner = sessionId => ['agent-now', id].includes(sessionId) ? 'agent-now' : undefined
+  rt.isPendingAgentEditExecution = sessionId => sessionId === id
+  await assert.rejects(resolveWorkflowContext(rt, id), { code: 'workflow/ineligible-session' })
+  await assert.rejects(resolveWorkflowContext(rt, id, { modelAgent: { ...agents.get(id) } }), { code: 'workflow/ineligible-session' })
+  assert.equal((await resolveWorkflowContext(rt, id, { modelAgent: agents.get(id) })).scopeKey, original.scopeKey)
+  rt.isPendingAgentEditExecution = () => false
+  rt.activeAgentExecution = sessionId => sessionId === 'agent-now' ? id : sessionId
+  const edited = await resolveWorkflowContext(rt, id, { write: true })
+  assert.equal(edited.logicalAddress, original.logicalAddress)
+  assert.equal(edited.scopeKey, original.scopeKey)
+  assert.equal(edited.sessionId, id)
+  await assert.rejects(resolveWorkflowContext(rt, 'agent-now'), { code: 'workflow/ineligible-session' })
+  assert.deepEqual((await listWorkflowTargets(rt)).filter(item => item.kind === 'agent').map(item => item.sessionId), [id])
+  rt.ctx.workspaceRegistry.archivedSessionIds = ['agent-now']
+  await assert.rejects(resolveWorkflowContext(rt, id, { write: true }), { code: 'workflow/ineligible-session' })
+})
+
 test('workflow context rejects read-only writes, subagent headers and changed ownership during resolution', async () => {
   const { rt, agents } = runtime()
   rt.readOnly = () => 'Another host owns this team'
@@ -289,7 +311,7 @@ test('source-bound shell actions become neutral manual steps without storing the
 })
 
 test('credential and administration calls are refused before their input or result can leave capture', async () => {
-  for (const name of ['request_secret', 'secret_store', 'api_token_create', 'create_bot', 'update_bot', 'update_group', 'capability_install', 'schedule_create']) {
+  for (const name of ['request_secret', 'secret_store', 'api_token_create', 'create_bot', 'update_bot', 'update_group', 'capability_install', 'schedule_create', 'group_schedule_create']) {
     const { rt } = runtime([start(1), user(2), call(3, 'unsafe', name, { data: 'sensitive credential or administration detail' }), result(4, 'unsafe', 'private result'), end(5)])
     await assert.rejects(captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main')), failure => failure.code === 'workflow/unsafe-tool' && !failure.message.includes('sensitive') && !failure.message.includes('private result'))
   }

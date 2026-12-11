@@ -68,6 +68,7 @@ function makeHarness({ readOnly = undefined, services = {}, workspaceRegistry, s
   const rt = {
     ctx,
     state,
+    teamTools: [],
     config: { version: '0.4.0' },
     readOnly: () => readOnly,
     refresh: async () => {},
@@ -431,6 +432,43 @@ test('engine-classic-sessions exposes the actual session cwd without inventing a
       workspaceId: 'ws-project', workspaceName: 'Project',
     },
   ])
+})
+
+test('engine-classic-sessions exposes only owned active Harness pins and reading records', async () => {
+  let baselineClosed = false
+  const { rt } = makeHarness({
+    agents: { a1: { id: 'a1', sessions: ['owned', 'archived'] } },
+    workspaceRegistry: {
+      list: () => [],
+      pinnedSessionIds: ['external', 'owned', 'archived'],
+      archivedSessionIds: ['archived'],
+      pinSession: async () => {},
+      unpinSession: async () => {},
+    },
+    services: { sessionStatus: {
+      mark: async () => {},
+      async *follow(signal) {
+        try {
+          yield { type: 'baseline', items: [
+            { sessionId: 'external', manualUnread: true, completedTurn: 0, readTurn: 0 },
+            { sessionId: 'owned', manualUnread: false, completedTurn: 3, readTurn: 2 },
+            { sessionId: 'archived', manualUnread: true, completedTurn: 0, readTurn: 0 },
+          ] }
+        } finally {
+          baselineClosed = true
+          assert.equal(signal.aborted, true)
+        }
+      },
+    } },
+  })
+  const result = await rt.channelCall('engine-classic-sessions', {})
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.value.pinnedSessionIds, ['owned'])
+  assert.deepEqual(result.value.unreadSessionIds, ['owned'])
+  assert.deepEqual(result.value.sessionReadStates, [{ sessionId: 'owned', manualUnread: false, completedTurn: 3, readTurn: 2 }])
+  assert.equal(result.value.sessionPinAvailable, true)
+  assert.equal(result.value.sessionUnreadAvailable, true)
+  assert.equal(baselineClosed, true)
 })
 
 test('classic workspace registration accepts only existing directories outside Harness data', async (t) => {

@@ -10,6 +10,7 @@ import { contentText, isHiddenTurn, reminderPrompts, stripToolCallTags } from '.
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
 import { isWorkflowMutationTool } from '../../../ds-bot/src/client/workflows/activity-model.js'
+import { fileSourcesFromReference, fileSourcesFromToolResult, mergeFileSources } from '../../../ds-bot/src/shared/file-sources.js'
 import { generatedImageRef, isImageTool } from '../../../ds-bot/src/shared/generated-image.js'
 
 const ACTIVITY_PREFIX = '▸ '
@@ -494,16 +495,16 @@ function committedRosterVersion(roster, sessionId, classic = false) {
   return `${sid}\u0001${classic ? '1' : '0'}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${apiTokensKey(roster?.api?.tokens)}`
 }
 
-function committedRowsOf(events, roster, sessionId, classic = false, agentCommands = false) {
+function committedRowsOf(events, roster, sessionId, classic, agentCommands, cwd) {
   let byVersion = committedRowsCache.get(events)
   if (byVersion === undefined) {
     byVersion = new Map()
     committedRowsCache.set(events, byVersion)
   }
-  const version = `${committedRosterVersion(roster, sessionId, classic)}:${agentCommands}`
+  const version = `${committedRosterVersion(roster, sessionId, classic)}:${agentCommands}:${cwd ?? ''}`
   const cached = byVersion.get(version)
   if (cached !== undefined) return cached
-  const entry = buildCommittedRows(events, roster, sessionId, classic, agentCommands)
+  const entry = buildCommittedRows(events, roster, sessionId, classic, agentCommands, cwd)
   byVersion.set(version, entry)
   if (byVersion.size > 8) {
     const oldest = byVersion.keys().next().value
@@ -541,7 +542,7 @@ function imageGalleryBoundaryEvent(item) {
   }
 }
 
-function buildCommittedRows(events, roster, sessionId, classic = false, agentCommands = false) {
+function buildCommittedRows(events, roster, sessionId, classic, agentCommands, cwd) {
   // transcriptOf reads the events alone; the rest of the log plays no part here.
   const items = transcriptOf({ events })
   const rows = []
@@ -552,16 +553,25 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
   const turnStarts = new Map()
   const turnToolCalls = new Map()
   const turnReasoningTotals = new Map()
-  const closingReplies = agentCommands ? new Map() : undefined
+  const closingReplies = new Map()
+  const turnFileSources = new Map()
   const turnAssistantSteps = new Map()
   const userRowsBySeq = new Map()
   let lastUserRow = null
+  let pendingFileSources = []
   const startsAtZero = events[0]?.seq === 0
   let minSeenTurn
   let currentTurn
   let currentStep
+  let currentCwd = cwd
   let imageGalleryBoundary
   const hidden = turn => hiddenTurn(roster, sessionId, turn)
+  const noteFileSources = (turn, sources) => {
+    if (sources.length === 0 || hidden(turn)) return
+    if (Number.isSafeInteger(turn) && turn >= 0) {
+      turnFileSources.set(turn, mergeFileSources(turnFileSources.get(turn), sources))
+    }
+  }
 
   const findCall = (callId, turn, name, rootCallId) => callsByKey.get(isImageTool(name) ? generatedImageKey(turn, callId, rootCallId) : toolKey(callId))
 
@@ -695,7 +705,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
     // both images. Keep the actual dispatch boundary on the image rows instead.
     if (imageGalleryBoundaryEvent(item)) imageGalleryBoundary = item.seq
     // A committed assistant message can still be followed by work in the same turn.
-    if (closingReplies?.size && REPLY_CONTINUATIONS.has(item.type)) closingReplies.delete(item.data?.turn ?? currentTurn)
+    if (closingReplies.size && REPLY_CONTINUATIONS.has(item.type)) closingReplies.delete(item.data?.turn ?? currentTurn)
     if (agentCommands && item.type === 'command/run') {
       const { commandId, name } = item.data ?? {}
       if ((name === 'goal' || name === 'plan') && typeof commandId === 'string') commandsById.set(commandId, name)
@@ -724,9 +734,16 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       continue
     }
 
+    if (item.type === 'working-directory/change') {
+      currentCwd = item.data?.cwd
+      continue
+    }
+
     if (item.type === 'turn/start') {
       if (Number.isInteger(item.data?.turn)) {
         currentTurn = item.data.turn
+        noteFileSources(currentTurn, pendingFileSources)
+        pendingFileSources = []
         if (minSeenTurn === undefined || currentTurn < minSeenTurn) minSeenTurn = currentTurn
         if (!turnStarts.has(currentTurn)) {
           turnStarts.set(currentTurn, Number.isFinite(item.time) ? { seq: item.seq, time: item.time } : { seq: item.seq })
@@ -752,9 +769,18 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
 
     if (item.type === 'turn/end') {
       const turn = item.data?.turn ?? currentTurn
-      const reply = closingReplies?.get(turn)
-      if (reply && REPLY_ENDS.has(item.data?.reason?.kind)) reply.isClosingReply = true
-      closingReplies?.delete(turn)
+      const reply = closingReplies.get(turn)
+      if (reply && REPLY_ENDS.has(item.data?.reason?.kind)) {
+        if (agentCommands) {
+          reply.isClosingReply = true
+          if (Number.isSafeInteger(item.seq) && item.seq > reply.seq) reply.forkAtSeq = item.seq
+        }
+        const sources = turnFileSources.get(turn)
+        if (sources?.length) reply.fileSources = sources
+      }
+      closingReplies.delete(turn)
+      turnFileSources.delete(turn)
+      pendingFileSources = []
       settleOpenCalls({ turn, step: undefined, time: item.time, dropPreparing: true })
       settleOpenRetries({ turn, step: undefined, nextState: 'cancelled' })
       const reason = item.data?.reason
@@ -953,6 +979,10 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
     if (item.type === 'user/message') {
       const turn = item.data?.turn ?? currentTurn
       const source = item.data?.source
+      if (source?.kind === 'user') pendingFileSources = []
+      const fileSources = fileSourcesFromReference(source)
+      if (turn === undefined && fileSources.length) pendingFileSources = mergeFileSources(pendingFileSources, fileSources)
+      else noteFileSources(turn, fileSources)
       // Attach session-reference labels and skill-invocation names to the immediately preceding
       // human user message (matching DSH's `ReferenceLabelProjector` and `SkillNameProjector`).
       const recallLabels = extractReferenceLabels(source)
@@ -979,7 +1009,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       }
       const row = classifyUserMessage(item, { turn, roster, sessionId, classic, agentCommands })
       if (row !== null) {
-        if (row.kind === 'user' || row.kind === 'answer') closingReplies?.delete(row.turn)
+        if (row.kind === 'user' || row.kind === 'answer') closingReplies.delete(row.turn)
         if (row.kind === 'user') {
           userRowsBySeq.set(item.seq, row)
           lastUserRow = row
@@ -994,7 +1024,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const step = item.data?.step ?? currentStep
       if (Number.isInteger(turn) && (minSeenTurn === undefined || turn < minSeenTurn)) minSeenTurn = turn
       if (hidden(turn)) continue
-      closingReplies?.delete(turn)
+      closingReplies.delete(turn)
       settleOpenRetries({ turn, step, nextState: 'started' })
       const content = Array.isArray(item.data?.message?.content) ? item.data.message.content : []
       const { reasoning, activity } = splitReasoning(content)
@@ -1047,7 +1077,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
           })
         }
         rows.push(row)
-        if (closingReplies && Number.isSafeInteger(turn) && turn >= 0 && (texts.length > 0 || images.length > 0)
+        if (Number.isSafeInteger(turn) && turn >= 0 && (texts.length > 0 || images.length > 0)
           && item.data?.interrupted !== true && !content.some(block => block?.type === 'tool-call')) closingReplies.set(turn, row)
       }
       // Keep tool-call blocks committed on assistant/message in `preparing` until `tool/call`
@@ -1121,6 +1151,15 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const content = Array.isArray(message.content) ? message.content : []
       const isError = message.isError === true
       const error = message.error ?? item.data?.error
+      const call = existing?.turn === turn ? existing?.block : undefined
+      noteFileSources(turn, fileSourcesFromToolResult({
+        name: call?.name || item.data?.name,
+        arguments: call?.argsRaw || item.data?.arguments,
+        content,
+        isError: message.isError,
+        error,
+        meta,
+      }, currentCwd))
       if (existing !== undefined) {
         existing.update(toResultBlock(existing.block, { seq: item.seq, time: item.time, turn, step, content, isError, meta, error }))
       } else {
@@ -1200,6 +1239,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false, agentCom
       const isError = data.isError === true
       const meta = data.meta
       const error = data.error
+      noteFileSources(effectiveTurn, fileSourcesFromToolResult({
+        name, arguments: argsRaw, content, isError: data.isError, error, meta,
+      }, currentCwd))
       if (existing !== undefined) {
         existing.update(toResultBlock(existing.block, {
           seq: item.seq,
@@ -1386,7 +1428,7 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
  */
 export function buildSessionRowParts(log, { roster, sessionId, classic = false, agentCommands = false } = {}) {
   const events = Array.isArray(log?.events) ? log.events : []
-  const committed = committedRowsOf(events, roster, sessionId, classic, agentCommands)
+  const committed = committedRowsOf(events, roster, sessionId, classic, agentCommands, log?.header?.cwd)
   const { rows: live, suppressedCommittedKeys } = writingRows(log, committed, roster, sessionId, classic || agentCommands)
   if (suppressedCommittedKeys === null) {
     return { committed: committed.rows, live }

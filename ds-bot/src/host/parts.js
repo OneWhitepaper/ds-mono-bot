@@ -31,6 +31,7 @@ import { assembleLlmStream } from './models.js'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
 import { markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
+import { mergeFileSources } from '../shared/file-sources.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, textOf } from './text.js'
@@ -4978,15 +4979,18 @@ export function install(rt) {
     const current = folders.get(agent.session)
     if (current === undefined) return next()
     await rt.load()
-    // A group's own Session keeps its configured group folder (`room.workDir`) when
+    // A group's own Session works in its configured group folder (`room.workDir`) when
     // present and falls back to the team workspace only when no group folder is set
-    // or the group folder is missing on disk (#710).
+    // or the group folder is missing on disk (#710). A folder set after the Session
+    // started moves it there too: the group Session's cwd is the root the right
+    // column's file tree and terminal read, so leaving it in the team workspace shows
+    // the wrong folder (#2150).
     const room = rt.roomOf(agent.id)
     if (room !== undefined) {
       const wanted = rt.workDirOf({ roomId: room.id })
       if (wanted !== undefined) {
         if (await rt.isFolder(wanted)) {
-          if (current === wanted || await rt.isFolder(current)) return next()
+          if (current === wanted) return next()
           await folders.set(agent, wanted, context.signal)
             .catch(error => rt.warn('ds-bot: the group chat works in %s and could not change to %s: %s', current, wanted, error))
           return next()
@@ -5405,7 +5409,7 @@ export function install(rt) {
     clearToolHistoryRecovery(agent.id, { turn: end.data?.turn, respectHandoffTurn: true })
   }
 
-  function wakeFailedTurnInbox(agent, end) {
+  function wakeTurnInbox(agent, end) {
     if (agent.status !== 'idle' || lastTurnEnd(agent) !== end || readOnly() || ctx.fiber?.uid === null) return
     // Normalize the stored code before blocking: a local agent's capacity overload can
     // still reach the event as a raw LOCAL_AGENT_ERROR (older session history, a route
@@ -5421,7 +5425,7 @@ export function install(rt) {
     const target = nextTurn.length > 0 ? 'next-turn' : 'next-step'
     const tail = target === 'next-turn' ? nextTurn.at(-1)
       : nextStep.some(message => inboxTargetOf(message) === 'next-turn' || message.source?.kind === 'subagent-settled') ? nextStep.at(-1) : undefined
-    // DSH preserves pending input on error but stops its driver. Reinsert one message
+    // DSH stops its driver on error or pre-step rejection. Reinsert one pending message
     // at the same position with wake enabled rather than duplicating or reordering it.
     if (tail !== undefined && removeMessageForMove(agent, tail)) agent.send(tail, target, true)
   }
@@ -5460,10 +5464,11 @@ export function install(rt) {
       releaseRescued(agent)
       const end = lastTurnEnd(agent)
       releaseToolHistoryRecovery(agent, end)
-      if (end?.data?.reason?.kind === 'error') {
+      const reason = end?.data?.reason?.kind
+      if (reason === 'error' || (reason === 'blocked' && rt.agentTeam?.consumeStaleWake?.(agent, end.data.turn))) {
         // Let the old driver finish and replay any wake already latched on it.
-        void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
-          .catch(error => rt.warn('ds-bot: waking queued input in %s after a failed turn failed: %s', agent.id, error))
+        void Promise.resolve().then(() => wakeTurnInbox(agent, end))
+          .catch(error => rt.warn('ds-bot: could not wake queued input in %s: %s', agent.id, error))
       } else {
         void followPreset(agent).then(() => {
           if (agent.status === 'idle') return checkContext(agent)
@@ -5646,7 +5651,7 @@ export function install(rt) {
           ? (preview === undefined ? null : rt.groupRelayReplies(partId, preview)) ?? parseReplies(text).replies
           : room === undefined ? [] : rt.groupRows(room.id, range.from, range.to, range.anchor)
         const callId = typeof message?.toolCallId === 'string' && message.toolCallId !== '' ? message.toolCallId : undefined
-        for (const { reply, index, texts, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } of stackReplies(replies)) {
+        for (const { reply, index, texts, roomSeqs, files, time, duration, claims, changes, fileSources, mentionRefsByText, mentionTimesByText } of stackReplies(replies)) {
           // Reply rows take the reply's own time, and no seq: several rows share
           // the result event's seq, which the chat keys a post's anchor by.
           const item = { time: time ?? reply.time ?? event.time }
@@ -5665,6 +5670,7 @@ export function install(rt) {
               ...(files.length > 0 ? { presented: files.map(fileMetadata) } : {}),
               ...(claims === undefined ? {} : { claims }),
               ...(changes === undefined ? {} : { changes }),
+              ...(fileSources?.length > 0 ? { fileSources } : {}),
               ...(messageId !== undefined ? { messageId } : {}),
               ...(messageIds !== undefined ? { messageIds } : {}),
               ...(callId !== undefined ? { callId, relayIndex: index } : {}),
@@ -5711,6 +5717,7 @@ export function install(rt) {
         const content = Array.isArray(event.data.content) ? event.data.content : []
         const file = source.length === undefined ? undefined : content.find(block => block?.type === 'file')?.attachment
         const presented = presentedFiles(source.presented).map(fileMetadata)
+        const fileSources = mergeFileSources(source.fileSources)
         const mentionRefs = rt.sessionMentionRefs?.(partId, event.seq)
         stamp(event, {
           kind: 'post',
@@ -5719,6 +5726,7 @@ export function install(rt) {
           ...(typeof source.exchangeId === 'string' && source.exchangeId !== '' ? { messageId: `post:${source.exchangeId}` } : {}),
           ...(source.claims === undefined ? {} : { claims: source.claims }),
           ...(source.changes === undefined ? {} : { changes: source.changes }),
+          ...(fileSources.length > 0 ? { fileSources } : {}),
           text: safeText(textOf(content).replace(/^\[Group post from (?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/, '')),
           ...(mentionRefs === undefined ? {} : { mentionRefs }),
           ...(file ? { file, length: source.length, ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }) } : {}),

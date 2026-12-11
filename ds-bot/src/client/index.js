@@ -41,7 +41,7 @@ import { ComposerPlus, ComposerVoice, DraftKeeper, menuIcons } from './composer.
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwDock, BtwTurnTail } from './btw.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
-import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
+import { VOICE_BUNDLE, closingReplyText, createSpeechClient, requestPreparation } from './speech.js'
 import { QuestionCard, QuestionDock } from './questions.js'
 import { AnsweredReply, WidgetDock, WIDGET_CSS } from './widget-cell.js'
 import { CHANGES_CSS } from './changes-card.js'
@@ -95,6 +95,7 @@ import { MEMBER_CSS, MemberDock } from './member-status.js'
 import { TASK_CSS } from './task-board.js'
 import { TASKS_CSS } from './bot-tasks.js'
 import { DELEGATIONS_CSS } from './group-delegations.js'
+import { GROUP_ACTIVITY_CSS } from './group-activity.js'
 import { IM_CSS } from './im-page.js'
 import { GOAL_CSS } from './goal.js'
 import { BotMention, USER_MESSAGE_CSS, UserMessageCell, canDrawUserMessages, installUserBubble } from './user-message.js'
@@ -660,6 +661,11 @@ export function apply(ctx) {
     ...nav.actions,
     ...updateCtrl.actions,
     ...browserCtrl.actions,
+    openGroupActivity: (roomId, botId, since, switching) => {
+      if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return
+      ui.set(state => ({ ...state, groupActivity: { roomId, botId, since, switching } }))
+    },
+    closeGroupActivity: () => ui.set(state => (state.groupActivity ? { ...state, groupActivity: null } : state)),
     // The files a group row names open DSH's own review tab for that turn. The tab reads
     // the changes of the Session the shell shows, so that Session is opened first; the same
     // call then retries until its right column is mounted. This jump is the one place a
@@ -684,8 +690,8 @@ export function apply(ctx) {
       nav.bumpNavSeq()
       const target = partFor(id)
       const fromInbox = ui.getSnapshot().inbox === true
-      ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.inbox || state.inboxTarget
-        ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? target : null }
+      ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget
+        ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null }
         : state))
       setPlain(false)
       show(target)
@@ -714,7 +720,7 @@ export function apply(ctx) {
       cancelMessageJump?.()
       cancelMessageJump = null
       const fromInbox = ui.getSnapshot().inbox === true
-      ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
+      ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
       setPlain(true)
       show(sessionId)
     },
@@ -816,6 +822,7 @@ export function apply(ctx) {
       // shell's own view gets it back (below DSH_NARROW the shell decides itself).
       if (mode === 'agent' && window.innerWidth >= DSH_NARROW && frame.getSnapshot().collapsed) ctx.layout.toggleSidebar()
       if (mode !== 'bot') return
+      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null)
       ensureBotHome()
     },
   }
@@ -828,8 +835,8 @@ export function apply(ctx) {
   // MoMo bot's own Plugins panel works consistently in both the desktop app and plugin mode.
   actions.hasPlugins = () => true
   actions.openPlugins = (focus = null) => actions.openSettings('plugins', focus)
-  // The Voice Input plugin's speech Remote; absent while that plugin is off.
-  actions.speech = () => ctx.get('remote.speech') ?? undefined
+  const speechClient = createSpeechClient(call)
+  actions.speech = () => ctx.get('remote.speech') == null ? undefined : speechClient
   // One of DSH's onboarding editors, such as the DeepSeek API key form, opened by id
   // through the settings shell's coordinator.
   actions.openHarnessOnboarding = id => settingsShell?.openOnboarding(id)
@@ -840,7 +847,7 @@ export function apply(ctx) {
   actions.voiceSetup = (providerId) => {
     const navigation = ctx.get('pluginNavigation')
     if (navigation !== undefined) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) }
-    const speech = ctx.get('remote.speech')
+    const speech = actions.speech()
     return speech === undefined || providerId === undefined ? null : { prepare: () => requestPreparation(speech, providerId) }
   }
   // The full text the voice chat reads aloud: the turn's closing Assistant
@@ -1211,6 +1218,7 @@ export function apply(ctx) {
     [TASK_CSS, 'tasks'],
     [TASKS_CSS, 'bot-tasks'],
     [DELEGATIONS_CSS, 'delegations'],
+    [GROUP_ACTIVITY_CSS, 'group-activity'],
     [PASTE_CSS + DSH_PASTE_CSS, 'paste'],
     [OPENING_CSS, 'opening'],
     [IM_CSS, 'im'],

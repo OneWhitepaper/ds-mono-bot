@@ -300,17 +300,17 @@ export function createImageGeneration(rt, { fetch, enabled = true, isClaimedRequ
     async eligible(agent, signal) {
       if (!active() || rt.readOnly?.() !== undefined || !agent?.session?.id) return false
       try {
-        const context = await resolveWorkflowContext(rt, agent.session.id, { signal })
+        const context = await resolveWorkflowContext(rt, agent.session.id, { signal, modelAgent: agent })
         return context.agent === agent && context.executionKind === 'dsh'
       } catch { return false }
     },
-    async prepareReferences(sessionId, blocks, requestId, signal) {
+    async prepareReferences(sessionId, blocks, requestId, signal, modelAgent) {
       const photos = blocks.filter(block => block.type === 'image')
       if (!photos.length || !active()) return blocks
       const content = blocks.map((block, index) => block.type === 'image' ? { ...block, attachment: { attachmentId: String(index) } } : block)
       if (directImageRequest({ source: { kind: 'user', rpcId: requestId }, content })?.tool !== IMAGE_EDIT_TOOL) return blocks
       let target
-      try { target = await resolveWorkflowContext(rt, sessionId, { signal, write: true }) }
+      try { target = await resolveWorkflowContext(rt, sessionId, { signal, write: true, modelAgent }) }
       catch { signal?.throwIfAborted(); return blocks }
       if (target.executionKind !== 'dsh') return blocks
       if (inPlanMode(rt.ctx, target.agent)) throw planningFailure()
@@ -346,7 +346,7 @@ export function createImageGeneration(rt, { fetch, enabled = true, isClaimedRequ
       const provider = agent?.session?.requestHeader?.()?.config?.provider ?? agent?.model?.current?.()?.provider
       if (agent?.session?.id !== sessionId || rt.isLocalAgentSession?.(sessionId) || provider?.startsWith('local-') || ['side', 'subagent'].includes(agent.session.header?.origin)) return messages
       signal?.throwIfAborted()
-      try { foregroundSessionOwner(rt, sessionId) } catch { return messages }
+      try { foregroundSessionOwner(rt, sessionId, { modelAgent: agent }) } catch { return messages }
       let previews
       let descriptions
       if (vision && intent.editTargets?.some(target => target.referenceIndex === undefined)) {
@@ -441,7 +441,7 @@ export function createImageGeneration(rt, { fetch, enabled = true, isClaimedRequ
         if (!await this.eligible(agent, signal)) throw unavailable()
         if (inPlanMode(rt.ctx, agent)) throw planningFailure()
         const session = agent.session
-        const owner = foregroundSessionOwner(rt, session.id)
+        const owner = foregroundSessionOwner(rt, session.id, { modelAgent: agent })
         const observed = session.seq
         const request = await currentImageRequest(session)
         signal?.throwIfAborted()
@@ -486,7 +486,7 @@ export function createImageGeneration(rt, { fetch, enabled = true, isClaimedRequ
         signal?.throwIfAborted()
         writable()
         try {
-          const current = foregroundSessionOwner(rt, session.id)
+          const current = foregroundSessionOwner(rt, session.id, { modelAgent: agent })
           if (current.ownerKey !== owner.ownerKey || current.logicalAddress !== owner.logicalAddress || current.private !== owner.private
             || agent.session !== session || rt.ctx.get?.('agents')?.get?.(session.id) !== agent || rt.isLocalAgentSession?.(session.id)) throw unavailable()
         } catch { throw unavailable() }
@@ -603,7 +603,7 @@ export function install(rt, { env = process.env, fetch } = {}) {
     if (!session?.id || ['side', 'subagent'].includes(session.header?.origin) || rt.readOnly?.() !== undefined || rt.isLocalAgentSession?.(session.id)) return undefined
     const provider = session.requestHeader?.()?.config?.provider ?? agent.model?.current?.()?.provider
     if (provider?.startsWith('local-')) return undefined
-    try { return foregroundSessionOwner(rt, session.id) } catch { return undefined }
+    try { return foregroundSessionOwner(rt, session.id, { modelAgent: agent }) } catch { return undefined }
   }
   const offPrompt = ctx.systemPrompt?.section({
     name: 'momo-image-capability', order: 10320, interpolate: false,

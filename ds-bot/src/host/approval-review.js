@@ -1,3 +1,4 @@
+import { LIBRARY_REFERENCE_SOURCE } from './context-messages.js'
 import { createHash } from 'node:crypto'
 import { isAbsolute, sep } from 'node:path'
 import { BlockAssembler, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -167,7 +168,7 @@ async function sessionContext(rt, sessionId, signal) {
     const data = event.data
     if (event.type === 'user/message') {
       const kind = data?.source?.kind
-      const source = kind === 'user' || kind === REPLY_KIND ? 'user' : kind === REFERENCE_KIND ? 'reference' : kind === 'schedule' ? 'schedule' : 'context'
+      const source = kind === 'user' || kind === REPLY_KIND ? 'user' : (kind === REFERENCE_KIND || kind === LIBRARY_REFERENCE_SOURCE) ? 'reference' : kind === 'schedule' ? 'schedule' : 'context'
       if (['user', 'reference'].includes(source) && (!Array.isArray(data?.content)
         || data.content.some(block => block?.type !== 'text' || typeof block.text !== 'string'))) {
         throw reviewError('evidence-incomplete', 'Non-text user evidence needs manual review')

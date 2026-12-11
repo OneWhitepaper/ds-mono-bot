@@ -1,3 +1,4 @@
+import { LIBRARY_TOOL_NAMES } from '../library.js'
 // Local agents: ordinary Bots whose model route is a local agent CLI (Devin
 // CLI, Claude Code, Codex, ACP agents). install() scans for the CLIs, registers
 // one DSH LLM adapter for the routes it found, keeps the custom agents and the
@@ -15,6 +16,7 @@ import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
+import { testLocalAgentConnection } from './connection.js'
 import {
   ENGINES,
   customRoute,
@@ -33,7 +35,7 @@ import {
   validateProfile,
   validateProfileDirUnique,
 } from './engines.js'
-import { findEngineExecutable, findExecutable, probeEnv, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
+import { findAgentExecutable, findEngineExecutable, findEngineExecutables, findExecutable, probeAuth, probeEnv, probeVersion, refreshSearchDirs, validateExecutablePath } from './discover.js'
 import { QuotaProbes, unsupportedQuota } from './quota.js'
 
 const SIGNED_IN_TTL_MS = 60_000
@@ -113,11 +115,15 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngine = (kind, route, spec) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
-  : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable })
-    : new ClaudeEngine(route, spec, { findExecutable }))
+const findFor = spec => spec.custom ? findExecutable : findAgentExecutable
+const spawnEngine = (kind, route, spec) => {
+  const options = { findExecutable: findFor(spec) }
+  return kind === 'acp' ? new AcpEngine(route, spec, options)
+    : kind === 'codex' ? new CodexEngine(route, spec, options)
+      : new ClaudeEngine(route, spec, options)
+}
 
-export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersion: checkVersion = probeVersion, now = Date.now } = {}) {
+export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion: checkVersion = probeVersion, now = Date.now } = {}) {
   const { ctx, state } = rt
   const ownOf = (object, key) => (typeof rt.own === 'function'
     ? rt.own(object, key)
@@ -141,6 +147,18 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
 
   const customAgents = () => store().custom
   const profiles = () => store().profiles
+  const pendingOverrides = new Map()
+  const executableOverrides = () => {
+    const live = store()
+    if (!live.executables || typeof live.executables !== 'object' || Array.isArray(live.executables)) live.executables = {}
+    return live.executables
+  }
+  const executableOverride = (route) => {
+    if (!Object.hasOwn(ENGINES, route)) return undefined
+    if (pendingOverrides.has(route)) return pendingOverrides.get(route)
+    const path = ownOf(executableOverrides(), route)
+    return typeof path === 'string' && path !== '' ? path : undefined
+  }
   const customRouteId = () => store().custom.map(agent => customRoute(agent.id))
   const profileRouteId = () => store().profiles
     .filter(profile => ENGINES[profile?.baseRoute] !== undefined && supportsProfiles(profile.baseRoute) && isValidProfileId(profile?.id))
@@ -149,6 +167,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
 
   // Only CLIs found on this machine get a route; the scan result feeds the page.
   const found = new Map()
+  const candidates = new Map() // built-in route -> path -> version probe
   const quotaProbes = new QuotaProbes(now)
   // Isolated probe state per profile route (`route -> { signedIn, signedInAt, signInProbe, signInEpoch, signInAbort }`).
   const profileProbes = new Map()
@@ -166,23 +185,48 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
   }
   async function scan(options) {
     await refreshSearchDirs(options)
+    return scanInstalled()
+  }
+  async function scanInstalled() {
     if (disposed) return []
+    const closing = []
     for (const route of Object.keys(ENGINES)) {
       const spec = ENGINES[route]
-      const path = findEngineExecutable(spec, findExecutable)
+      const detectedPaths = findEngineExecutables(spec)
+      const override = executableOverride(route)
+      const path = override === undefined ? detectedPaths[0] : validateExecutablePath(override)
+      const paths = path === undefined ? detectedPaths : [...new Set([path, ...detectedPaths])]
+      const previousCandidates = candidates.get(route)
+      const nextCandidates = new Map(paths.map(path => [path, previousCandidates?.get(path) ?? { route, path }]))
+      for (const [path, candidate] of previousCandidates ?? []) {
+        if (!nextCandidates.has(path)) candidate.versionAbort?.abort()
+      }
+      candidates.set(route, nextCandidates)
       const prev = found.get(route)
       if (prev?.path === path) continue
       quotaProbes.invalidate(route)
-      prev?.versionAbort?.abort()
       prev?.signInAbort?.abort()
+      clearEngineProfileProbes(route)
+      for (const changed of [route, ...profileRouteId().filter(profile => splitProfileRoute(profile)?.baseRoute === route)]) {
+        if (prev !== undefined || adapter.engines.has(changed)) {
+          dropPersistedWindows(changed)
+          closing.push(adapter.closeRoute(changed, 'the local agent executable changed'))
+        }
+      }
       if (path === undefined) {
         found.delete(route)
-        clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path) })
+        const candidate = nextCandidates.get(path)
+        found.set(route, {
+          route, name: spec.name, path, candidate,
+          get version() { return candidate.version },
+          get supportsFork() { return candidate.supportsFork },
+        })
       }
     }
+    if (closing.length > 0) rt.contextRuntime?.clearWindowCache?.()
     applyRoutes()
+    await Promise.all(closing)
     return [...found.values()]
   }
   async function probeEntryVersion(entry, { force = false } = {}) {
@@ -200,7 +244,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         .then(() => checkVersion(entry.path, spec.version ?? ['--version'], probeEnv(spec.env ?? {}), { signal: controller.signal }))
         .catch(() => undefined)
         .then((result) => {
-          if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || found.get(entry.route) !== entry) return
+          if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || candidates.get(entry.route)?.get(entry.path) !== entry) return
           if (result?.version !== undefined) {
             entry.version = result.version
             entry.supportsFork = versionSupportsFork(spec.kind, result.version)
@@ -226,7 +270,13 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     }
   }
   async function probeVersions({ force = false } = {}) {
-    await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force })))
+    await Promise.all([...candidates.values()].flatMap(entries => [...entries.values()].map(entry => probeEntryVersion(entry, { force }))))
+  }
+  function setAuthState(entry, result) {
+    const signedIn = typeof result === 'boolean' ? result : result?.signedIn
+    entry.signedIn = typeof signedIn === 'boolean' ? signedIn : null
+    entry.authMethod = signedIn === true && ['account', 'api'].includes(result?.authMethod) ? result.authMethod : null
+    entry.signedInAt = now()
   }
   async function probeProfileSignIn(profile, { force = false } = {}) {
     if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return
@@ -244,7 +294,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     }
     const check = signedInFor(spec, baseFound.path)
     if (check === undefined) {
-      entry.signedIn = null
+      setAuthState(entry, null)
       return
     }
     if (!force) {
@@ -262,8 +312,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
-          entry.signedIn = result
-          entry.signedInAt = now()
+          setAuthState(entry, result)
         })
         .finally(() => {
           if (entry.signInProbe === probe) {
@@ -284,7 +333,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       ...[...found.values()].map(async (entry) => {
         const check = signedInFor(ENGINES[entry.route], entry.path)
         if (check === undefined) {
-          entry.signedIn = null
+          setAuthState(entry, null)
           return
         }
         if (!force) {
@@ -302,8 +351,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
-              entry.signedIn = result
-              entry.signedInAt = now()
+              setAuthState(entry, result)
             })
             .finally(() => {
               if (entry.signInProbe === probe) {
@@ -323,7 +371,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
   async function freshList({ forceSignIn = false, forceVersion = forceSignIn } = {}) {
     await Promise.all([probeVersions({ force: forceVersion }), probeSignIns({ force: forceSignIn })])
-    return { available: supported(), detected: detected(), profiles: profilesView(), custom: customView() }
+    const builtIns = Object.entries(ENGINES).map(([route, spec]) => ({ route, name: spec.name }))
+    return { available: supported(), builtIns, detected: detected(), profiles: profilesView(), custom: customView() }
   }
 
   let localApprovalRegistry
@@ -332,6 +381,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     home: rt.home,
     customAgents,
     profiles,
+    executableOverride,
     findExecutable,
     spawnEngine,
     prepareSecretEnvForSession: (sessionId, signal) => rt.prepareSecretEnvForSession?.(sessionId, signal),
@@ -403,7 +453,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
-      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS])
+      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS, ...LIBRARY_TOOL_NAMES])
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) return live.filter(tool => names.has(tool.name))
@@ -464,8 +514,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
   // missing one fails at prompt time with a typed error.
   try { applyRoutes() } catch (error) { rt.warn?.('ds-bot: initial local agent registration failed: %s', error) }
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
-  // Custom agents arrive with the state load; their routes register then too.
-  void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
+  // The state load can replace the custom routes and the paths selected for built-ins.
+  void rt.load?.().then(() => { if (!disposed) return scan() }).catch(() => {})
   const prevSecretsChanged = rt.secretsChanged
   rt.secretsChanged = () => {
     prevSecretsChanged?.()
@@ -480,10 +530,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
   ctx.effect(() => async () => {
     disposed = true
     offAdopted?.()
-    for (const entry of found.values()) {
-      entry.versionAbort?.abort()
-      entry.signInAbort?.abort()
-    }
+    for (const entries of candidates.values()) for (const entry of entries.values()) entry.versionAbort?.abort()
+    for (const entry of found.values()) entry.signInAbort?.abort()
     for (const entry of profileProbes.values()) {
       entry.signInAbort?.abort()
     }
@@ -629,11 +677,22 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
   // ---------------------------------------------------------------------------
   // The Settings page's endpoints.
 
-  const detected = () => [...found.values()].filter(entry => registeredRoutes.has(entry.route)).map(entry => ({
-    route: entry.route, name: entry.name, path: entry.path, version: entry.version ?? null, signIn: entry.signIn,
-    signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
-    supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
-  }))
+  const detected = () => Object.entries(ENGINES).flatMap(([route, spec]) => {
+    const entry = found.get(route)
+    const override = executableOverride(route)
+    const available = entry !== undefined && registeredRoutes.has(route)
+    if (!available && override === undefined) return []
+    return [{
+      route, name: spec.name, path: entry?.path ?? null, version: entry?.version ?? null, available,
+      executableOverride: override ?? null,
+      executables: [...(candidates.get(route)?.values() ?? [])].map(candidate => ({ path: candidate.path, version: candidate.version ?? null })),
+      signIn: available ? signInFor(spec, entry.path, { exact: true }) : undefined,
+      signedIn: available ? entry.signedIn ?? null : null,
+      authMethod: available ? entry.authMethod ?? null : null,
+      supportsProfiles: available && supportsProfiles(route),
+      supportsQuota: available && supportsQuota(spec.quota, entry.version),
+    }]
+  })
   const profileViewOf = (profile) => {
     const route = profileRoute(profile.baseRoute, profile.id)
     const baseFound = found.get(profile.baseRoute)
@@ -651,8 +710,9 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       available: Boolean(baseFound && registeredRoutes.has(route)),
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path),
+      signIn: baseFound && signInFor(spec, baseFound.path, { exact: true }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
+      authMethod: baseFound ? (pState?.authMethod ?? null) : null,
     }
   }
   const profilesView = () => store().profiles
@@ -708,8 +768,59 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     if (!registeredRoutes.has(route) || !adapter.specOf(route)?.modelScopedThoughtLevels) return undefined
     return adapter.modelsInWorkspace(route, model, cwd ?? rt.teamFolder?.() ?? tmpdir(), options)
   }
+  const resolveLocalAgent = route => {
+    const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
+    if (spec !== undefined) return { spec, executable: findEngineExecutable(spec, findFor(spec)) }
+  }
+  const connectionTests = new Set()
+  async function testConnection(route, signal) {
+    if (typeof route !== 'string' || route === '') throw invalid('Choose a local Agent')
+    if (connectionTests.has(route)) return { status: 'busy' }
+    connectionTests.add(route)
+    try {
+      await scan()
+      const resolved = resolveLocalAgent(route)
+      if (!resolved?.executable) return { status: 'launch' }
+      return await testLocalAgentConnection({ route, ...resolved, signal })
+    } finally {
+      connectionTests.delete(route)
+    }
+  }
 
-  async function localAgentsEndpoint(endpoint, body) {
+  let executableWrite = Promise.resolve()
+  function setExecutable(body) {
+    const update = executableWrite.then(async () => {
+      const { route, path: value } = body ?? {}
+      if (typeof route !== 'string' || !Object.hasOwn(ENGINES, route)) throw invalid('Unknown built-in local agent')
+      const path = value === null ? undefined : validateExecutablePath(value)
+      if (value !== null && path === undefined) throw invalid('Enter the absolute path to an executable file')
+      await refreshSearchDirs()
+      const overrides = executableOverrides()
+      const previous = executableOverride(route)
+      if (path !== previous) {
+        // The old executable stays active until the preference has been saved.
+        pendingOverrides.set(route, previous)
+        if (path === undefined) delete overrides[route]
+        else overrides[route] = path
+        try {
+          await rt.save()
+        } catch (error) {
+          if (previous === undefined) delete overrides[route]
+          else overrides[route] = previous
+          throw error
+        } finally {
+          pendingOverrides.delete(route)
+        }
+      }
+      await scanInstalled()
+      await rt.catalog?.({ fresh: true })
+      return freshList()
+    })
+    executableWrite = update.catch(() => {})
+    return update
+  }
+
+  async function localAgentsEndpoint(endpoint, body, signal) {
     switch (endpoint) {
       case 'local-agents': {
         await scan()
@@ -721,6 +832,10 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         await rt.catalog?.({ fresh: true })
         return freshList({ forceSignIn: true, forceVersion: true })
       }
+      case 'local-agent-executable-set':
+        return setExecutable(body)
+      case 'local-agent-test':
+        return testConnection(body.route, signal)
       case 'local-agent-models': {
         const route = String(body.route ?? '')
         const models = registeredRoutes.has(route) && adapter.specOf(route)?.kind === 'claude'
@@ -958,36 +1073,34 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     return removed
   }
 
-  const localAgentSupportsFork = (route) => {
-    if (typeof route !== 'string' || route === '') return false
-    if (adapter.isForkUnsupported(route)) return false
-    return found.get(route)?.supportsFork === true
+  const forkEntryOf = (route) => {
+    if (typeof route !== 'string' || route === '' || adapter.isForkUnsupported(route)) return undefined
+    const profile = splitProfileRoute(route)
+    if (profile !== null && adapter.specOf(route) === undefined) return undefined
+    return found.get(profile?.baseRoute ?? route)
   }
+  const localAgentSupportsFork = route => forkEntryOf(route)?.supportsFork === true
 
   // On-demand version probe for one route when starting a fork-eligible task,
   // reusing the cached/in-flight probe so native forks work immediately after restart
   // without waiting for Settings -> Local agents to be opened.
   async function ensureLocalAgentForkCapability(route) {
-    if (typeof route !== 'string' || route === '' || adapter.isForkUnsupported(route)) return false
     await initialScan.catch(() => {})
-    const entry = found.get(route)
+    const entry = forkEntryOf(route)
     if (entry === undefined) return false
     if (entry.supportsFork !== undefined) return entry.supportsFork === true
-    await probeEntryVersion(entry).catch(() => {})
-    return !adapter.isForkUnsupported(route) && entry.supportsFork === true
+    await probeEntryVersion(entry.candidate).catch(() => {})
+    return localAgentSupportsFork(route)
   }
 
   Object.assign(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
     localAgentCapability,
-    localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
+    localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels, resolveLocalAgent,
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
-    isLocalAgentInstalled(route) {
-      const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
-      return spec !== undefined && findEngineExecutable(spec, findExecutable) !== undefined
-    },
+    isLocalAgentInstalled: route => resolveLocalAgent(route)?.executable !== undefined,
     localAgentSupportsFork,
     ensureLocalAgentForkCapability,
     forkLocalAgentSession: (fromSessionId, toSessionId, options) => adapter.forkSession(fromSessionId, toSessionId, options),

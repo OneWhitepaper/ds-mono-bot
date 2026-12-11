@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -1144,6 +1145,104 @@ test('removing and recreating a profile with the same name allocates a fresh rou
     }),
     err => errorCode(err) === 'bot/invalid' && /previously removed|referenced by a Bot/i.test(err.message),
   )
+})
+
+test('named Codex profiles resume only CLI sessions recorded for their own route', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-profile-resume-'))
+  const trace = join(root, 'requests')
+  const fixture = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))
+  const records = {
+    switched: { route: 'local-codex-cli@personal', cliSessionId: 'other-profile-thread', handedId: 'earlier', cwd: root },
+    matching: { route: 'local-codex-cli@work', cliSessionId: 'work-thread', handedId: 'earlier', cwd: root },
+    legacy: { cliSessionId: 'unidentified-thread', handedId: 'earlier', cwd: root },
+  }
+  const adapter = new LocalAgentAdapter({
+    home: root,
+    customAgents: () => [],
+    profiles: () => [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }],
+    findExecutable: path => path,
+    spawnEngine: (_kind, route, spec) => new CodexEngine(route, {
+      ...spec, command: process.execPath, args: [fixture, '--record', trace],
+    }, { findExecutable: path => path }),
+    record: id => records[id],
+    saveRecord: (id, record) => { records[id] = record },
+    presetFor: () => 'workspace-write',
+    switchOnResumeLost: () => true,
+    cwdFor: async () => join(root, 'other-folder'),
+    toolsFor: () => [],
+  })
+  t.after(async () => {
+    await adapter.dispose()
+    rmSync(root, { recursive: true, force: true })
+  })
+  for (const sessionId of Object.keys(records)) {
+    const reply = await collect(adapter.stream({
+      sessionId,
+      provider: 'local-codex-cli@work',
+      model: 'default',
+      messages: [userMsg('earlier', 'Earlier request'), userMsg('latest', 'Current request')],
+      tools: [],
+    }))
+    assert.equal(reply.finish?.kind, 'stop')
+  }
+  const requests = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(entry => entry.method === 'thread/start' || entry.method === 'thread/resume')
+  assert.deepEqual(requests.map(({ method, params }) => [method, params.threadId, params.cwd]), [
+    ['thread/start', undefined, root],
+    ['thread/resume', 'work-thread', root],
+    ['thread/start', undefined, root],
+  ])
+})
+
+test('named Codex profiles use the installed CLI version for fork support', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-profile-fork-'))
+  const fixture = new URL('./fixtures/fake-codex.mjs', import.meta.url).href
+  const executable = makeNodeScript(root, 'fake-codex.mjs', `await import(${JSON.stringify(fixture)})`)
+  const workRoute = 'local-codex-cli@work'
+  const owner = new Context()
+  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
+  const rt = {
+    ctx,
+    home: root,
+    state: {
+      bots: {},
+      localAgents: {
+        executables: { 'local-codex-cli': executable },
+        profiles: [
+          { id: 'work', baseRoute: 'local-codex-cli', name: 'Work' },
+          { id: 'personal', baseRoute: 'local-codex-cli', name: 'Personal' },
+        ],
+        sessions: { source: { route: workRoute, cliSessionId: 'source-thread', cwd: root } },
+      },
+    },
+    save: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    groupOwners: new Map(),
+  }
+  t.after(async () => {
+    try {
+      await ctx.dispose()
+      await owner.fiber.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+  installLocalAgents(rt, { probeVersion: async () => ({ version: 'codex 1.0.0' }) })
+
+  assert.equal(await rt.ensureLocalAgentForkCapability(workRoute), true)
+  assert.equal(rt.localAgentSupportsFork(workRoute), true)
+  assert.equal(await rt.ensureLocalAgentForkCapability('local-codex-cli@missing'), false)
+  assert.equal(rt.localAgentSupportsFork('local-codex-cli@missing'), false)
+
+  // This fake app-server does not implement thread/fork. A refusal belongs to the
+  // profile that attempted the fork; other profiles still use the version capability.
+  assert.equal(await rt.forkLocalAgentSession('source', 'task', { cwd: root }), undefined)
+  assert.equal(rt.state.localAgents.sessions.task, undefined)
+  assert.equal(await rt.ensureLocalAgentForkCapability(workRoute), false)
+  assert.equal(rt.localAgentSupportsFork(workRoute), false)
+  assert.equal(rt.localAgentSupportsFork('local-codex-cli@personal'), true)
 })
 
 test('liveFor re-resolves Codex profile after async secret preparation so retired CODEX_HOME is never spawned', async () => {

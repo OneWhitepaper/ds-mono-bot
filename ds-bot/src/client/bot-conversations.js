@@ -15,8 +15,9 @@ async function setConversationArchived(actions, bot, conversation, archived) {
   if (archived) actions.openSession(bot.id)
 }
 
-function ConversationRow({ bot, conversation, actions, roster, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork, archived, readOnly }) {
+function ConversationRow({ bot, conversation, actions, roster, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork, archived, readOnly, showChatSelection }) {
   const active = (useSessionRetainInfo ?? NOTHING_RETAINED)(conversation.sessionId, info => (info?.retainedBy?.mainView ?? 0) > 0)
+  const selected = showChatSelection && active
   const running = (useSessionStatus ?? NOTHING_RETAINED)(map => map.get(conversation.sessionId)?.running === true)
   const completed = (useBotCompletions ?? NOTHING_RETAINED)(map => map[conversation.sessionId] === true)
   const approval = (useWork ?? NOTHING_RETAINED)(work => (work.approvals ?? []).some(entry => entry.sessionId === conversation.sessionId && entry.answerable !== false))
@@ -28,9 +29,9 @@ function ConversationRow({ bot, conversation, actions, roster, useSessionRetainI
     event.stopPropagation()
     actions.openMenu({ kind: 'conversation', id: conversation.id, botId: bot.id, x: event.clientX, y: event.clientY })
   }
-  return h('div', { className: 'bt-bot-conversation', 'data-active': active || undefined, 'data-archived': archived || undefined },
+  return h('div', { className: 'bt-bot-conversation', 'data-active': selected || undefined, 'data-archived': archived || undefined },
     h('button', {
-      type: 'button', className: 'bt-bot-conversation-open', 'aria-current': active ? 'page' : undefined,
+      type: 'button', className: 'bt-bot-conversation-open', 'aria-current': selected ? 'page' : undefined,
       title: conversation.workDir || titleOf(conversation, bot), onClick: () => actions.openConversation(bot.id, conversation.id), onContextMenu: openMenu,
     },
     conversation.pinned ? h(PinIcon) : h('span', { className: 'bt-conversation-dot', 'data-running': running || undefined }),
@@ -49,7 +50,7 @@ function ConversationRow({ bot, conversation, actions, roster, useSessionRetainI
       }, h(ArchiveIcon)) : null))
 }
 
-export function BotConversations({ bot, actions, roster, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork, readOnly = false, expanded: expandedProp, onExpandedChange, showHeading = true }) {
+export function BotConversations({ bot, actions, roster, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork, readOnly = false, expanded: expandedProp, onExpandedChange, showHeading = true, showChatSelection = true }) {
   const [localExpanded, setLocalExpanded] = useState(true)
   const expanded = expandedProp ?? localExpanded
   const [archived, setArchived] = useState(false)
@@ -69,7 +70,7 @@ export function BotConversations({ bot, actions, roster, useSessionRetainInfo, u
         t('Conversations')),
       !readOnly ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('New conversation with {name}', { name: bot.name }), title: t('New conversation'), onClick: () => actions.newBotConversation(bot.id) }, h(PlusIcon)) : null) : null,
     expanded ? h('div', { className: 'bt-bot-conversations-list' },
-      visible.map(conversation => h(ConversationRow, { key: conversation.id, bot, conversation, actions, roster, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork, archived, readOnly: readOnly || Boolean(roster?.readOnly) })),
+      visible.map(conversation => h(ConversationRow, { key: conversation.id, bot, conversation, actions, roster, useSessionRetainInfo, useSessionStatus, useBotCompletions, useWork, archived, readOnly: readOnly || Boolean(roster?.readOnly), showChatSelection })),
       oldCount > 0 || archived ? h('button', { type: 'button', className: 'bt-bot-conversations-archived', onClick: () => setArchived(!archived) },
         h(ArchiveIcon), archived ? t('Back to conversations') : t('Archived conversations · {count}', { count: oldCount })) : null) : null)
 }

@@ -36,6 +36,12 @@ async function fixture(t) {
     botOf: id => state.bots[id], findBot: name => Object.values(state.bots).find(bot => bot.id === name || bot.name === name),
     selfOf: id => taskOwners.get(id)?.botId, sessionFolder: session => session.header.cwd,
     resolveAgent: async id => agents.get(id), nextWorkReference: () => 'W' + (++sequence),
+    taskBySession: id => {
+      const owner = taskOwners.get(id)
+      const bot = state.bots[owner?.botId]
+      const task = bot?.tasks?.find(item => item.id === owner.taskId)
+      return task ? { bot, task } : undefined
+    },
     queryDeliveryStatus: async (_sessionId, query) => delivery.get(query.idempotencyKey) ?? { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] },
     kickScheduler: async value => { kicks.push(value) },
     spawnAgentHandoffTask: async (target, info) => {
@@ -84,6 +90,55 @@ test('Agent discovery is public and an actual session request creates only a rea
   assert.equal(f.state.bots.owner, undefined)
   assert.equal((await f.api('list', { sessionId: 'agent-two' })).items.length, 0)
   await assert.rejects(f.api('read', { sessionId: 'agent-two', id: view.id }), /not available/)
+})
+
+test('edited Agent execution delegates independently while the old requester becomes read-only', async t => {
+  const f = await fixture(t)
+  const args = { to: 'Writer', goal: 'Work on this exact conversation version', request_id: 'edit-work' }
+  await f.service.modelAction('delegate', args, f.exec('agent-one'))
+  const [old] = (await f.api('list')).items
+
+  f.agents.set('agent-revised', {
+    id: 'agent-revised', session: { id: 'agent-revised', header: { id: 'agent-revised', origin: 'user', cwd: f.home } },
+    status: 'idle',
+  })
+  f.rt.agentExecutionOwner = id => id === 'agent-revised' ? 'agent-one' : id
+  f.rt.activeAgentExecution = id => id === 'agent-one' ? 'agent-revised' : id
+
+  await f.service.modelAction('delegate', args, f.exec('agent-revised'))
+  const [fresh] = (await f.api('list', { sessionId: 'agent-revised' })).items
+  assert.equal(fresh.requester.sessionId, 'agent-revised')
+  assert.notEqual(fresh.id, old.id)
+  assert.equal(f.spawned.at(-1).info.requester.sessionId, 'agent-revised')
+  assert.equal(f.service.views().find(item => item.id === old.id).canCancel, false)
+  await assert.rejects(f.api('cancel', { id: old.id, revision: old.revision }), { code: 'bot/requester-unavailable' })
+  await assert.rejects(f.service.modelAction('cancel', { id: old.id }, f.exec('agent-revised')), { code: 'bot/not-found' })
+})
+
+test('the pending edit can delegate from its live model turn before desktop writes are allowed', async t => {
+  const f = await fixture(t)
+  const revised = {
+    id: 'agent-revised', session: { id: 'agent-revised', header: { id: 'agent-revised', origin: 'user', cwd: f.home } },
+    status: 'running',
+  }
+  f.agents.set(revised.id, revised)
+  f.rt.agentExecutionOwner = id => id === revised.id ? 'agent-one' : id
+  f.rt.activeAgentExecution = id => id
+  f.rt.isPendingAgentEditExecution = id => id === revised.id
+
+  await assert.rejects(f.api('list', { sessionId: revised.id }), { code: 'bot/requester-unavailable' })
+  await assert.rejects(f.service.modelAction('list', {}, { ...f.exec(revised.id), agent: { ...revised } }), { code: 'bot/requester-unavailable' })
+  const result = await f.service.modelAction('delegate', { to: 'Writer', goal: 'Run this edit exactly once' }, f.exec(revised.id))
+  assert.match(result, /Delegated work #W1/)
+  const [work] = f.service.views()
+  assert.equal(work.requester.sessionId, revised.id)
+  assert.equal(work.canCancel, false)
+  await f.service.reconcile()
+  assert.equal(f.db.getWork(work.id).sessionId, work.workerSessionId)
+  await assert.rejects(f.api('cancel', { sessionId: revised.id, id: work.id, revision: work.revision }), { code: 'bot/requester-unavailable' })
+  f.rt.activeAgentExecution = id => id === 'agent-one' ? revised.id : id
+  f.rt.isPendingAgentEditExecution = () => false
+  assert.equal((await f.api('list', { sessionId: revised.id })).items[0].canCancel, true)
 })
 
 test('ordinary chat guards and passive inbox classification do not create a missing ledger', async t => {
@@ -407,6 +462,64 @@ test('physical source deletion and a changed local requester route never redirec
     assert.equal(f.delivered.length, 0)
     await assert.rejects(f.service.guardWorker(f.agents.get(initial.workerSessionId)), /no longer active/)
   }
+})
+
+test('completed Agent descendants in a Bot chat never gate its ordinary turns or change receipts', async t => {
+  const f = await fixture(t)
+  await f.service.modelAction('delegate', { to: 'Writer', goal: 'Delegate through the team' }, f.exec('agent-one'))
+  const [root] = (await f.api('list')).items
+  const chat = { session: { id: 'peer-chat' } }
+  for (const workId of ['earlier-child', 'latest-child']) {
+    f.db.createWork({ workId, botId: 'peer', kind: 'task', sessionId: chat.session.id, parentWorkId: root.id, status: 'done' })
+  }
+
+  await f.service.guardWorker(chat)
+  assert.equal(f.db.getWork(root.id).status, 'queued')
+  assert.deepEqual(f.db.getWork(root.id).apiMeta.agentReceipt, { status: 'pending' })
+
+  f.db.settleWork({ workId: root.id, outcome: 'done', force: true })
+  await f.service.reconcile()
+  const receipt = f.db.getWork(root.id).apiMeta.agentReceipt
+  assert.equal(receipt.status, 'delivered')
+  await f.service.guardWorker(chat)
+  assert.deepEqual(f.db.getWork(root.id).apiMeta.agentReceipt, receipt)
+})
+
+test('the current Agent delegation is guarded across steps, without borrowing a historical assignment', async t => {
+  const f = await fixture(t)
+  await f.service.modelAction('delegate', { to: 'Writer', goal: 'Delegate through the team' }, f.exec('agent-one'))
+  const [root] = (await f.api('list')).items
+  const chat = { session: { id: 'peer-chat' } }
+  const workId = 'current-child'
+  f.db.createWork({ workId, botId: 'peer', kind: 'task', sessionId: chat.session.id, parentWorkId: root.id, status: 'queued' })
+  const source = { kind: SOURCE_KIND, coordWorkId: workId }
+  const current = { source }
+  f.db.createWork({ workId: 'historical-child', botId: 'peer', kind: 'task', sessionId: chat.session.id, parentWorkId: root.id, status: 'done' })
+
+  const messages = [current]
+  assert.equal(await f.service.guardWorkerStep({ agent: chat, turn: 5, step: 1, messages }), undefined)
+  assert.deepEqual(messages, [current])
+  const successor = { session: { id: 'peer-chat-next-part' } }
+  const moved = [current]
+  f.rt.resolveLogicalSession = address => address === f.db.getWork(workId).logicalAddress ? successor.session.id : undefined
+  assert.equal(await f.service.guardWorkerStep({ agent: successor, turn: 1, step: 1, messages: moved }), undefined)
+  assert.deepEqual(moved, [current])
+  f.rt.live.set(chat.session.id, { turn: 5, info: source })
+  await f.service.guardWorker(chat)
+
+  f.db.stopWork(workId)
+  await assert.rejects(f.service.guardWorker(chat), /no longer active/)
+  await assert.rejects(f.service.guardWorkerStep({ agent: chat, turn: 5, step: 2, messages: [] }), /no longer active/)
+  assert.equal(f.db.getWork(root.id).status, 'queued')
+  f.rt.live.set(chat.session.id, { turn: 6, joined: [{ info: source }], later: [{ info: source }] })
+  await f.service.guardWorker(chat)
+  assert.equal(await f.service.guardWorkerStep({ agent: chat, turn: 6, step: 2, messages: [] }), undefined)
+
+  assert.deepEqual(await f.service.guardWorkerStep({ agent: chat, turn: 7, step: 1, messages }), { kind: 'reject' })
+  assert.deepEqual(messages, [])
+  assert.equal(f.service.consumeStaleWake(chat, 6), false)
+  assert.equal(f.service.consumeStaleWake(chat, 7), true)
+  assert.equal(f.service.consumeStaleWake(chat, 7), false)
 })
 
 test('source retirement stops only the matching delegation tree and rejects forged callers', async t => {

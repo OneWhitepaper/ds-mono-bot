@@ -388,6 +388,27 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   cursor:default;
 }
 
+.dsb-dsh-user-stack[data-editing]{width:min(640px,100%)}
+.dsb-dsh-user-actions[data-editing]{visibility:hidden}
+.dsb-dsh-user-bubble.dsb-agent-message-editor{
+  display:grid;gap:8px;width:100%;content-visibility:visible;white-space:normal;
+}
+.dsb-agent-message-editor textarea{
+  display:block;width:100%;min-height:2lh;max-height:min(10lh,38vh);field-sizing:content;
+  box-sizing:border-box;border:0;padding:0;background:transparent;color:inherit;
+  font:inherit;resize:none;overflow-y:auto;outline:none;
+}
+.dsb-agent-message-editor:focus-within{outline:1px solid var(--bt-line-2)}
+.dsb-agent-message-edit-actions{display:flex;justify-content:flex-end;gap:8px}
+.dsb-agent-message-edit-actions .bt-soft{
+  background:color-mix(in srgb,var(--bt-user-ink) 13%,transparent);color:var(--bt-user-ink);
+}
+.dsb-agent-message-edit-actions .bt-soft:hover:not(:disabled){background:color-mix(in srgb,var(--bt-user-ink) 22%,transparent)}
+.dsb-agent-message-edit-actions .bt-send{background:var(--bt-user-ink);color:var(--bt-user)}
+.dsb-agent-message-edit-actions .bt-send:hover:not(:disabled){background:color-mix(in srgb,var(--bt-user-ink) 89%,var(--bt-user))}
+.dsb-agent-message-edit-actions button:focus-visible{outline:2px solid var(--bt-user-ink);outline-offset:2px}
+.dsb-agent-message-edit-error{margin:0;color:color-mix(in srgb,var(--bt-danger) 65%,var(--bt-user-ink));font-size:12px;overflow-wrap:anywhere}
+
 /* ---------- Code block header bar, thin scrollbars & theme-variable syntax highlighting ---------- */
 .md_markdown .md-code pre,
 .dsb-pv-code-wrap,

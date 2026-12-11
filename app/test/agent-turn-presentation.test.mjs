@@ -298,6 +298,63 @@ test('only a real completed end permits default folding; stopping or losing runn
   assert.equal(buildAgentTurnSections({ committed: [row], events, running: true })[0].status, 'running')
 })
 
+test('repeated edits leave no process section for a seed-only turn and preserve real turn outcomes', () => {
+  const initial = systemEvent(1, 'Initial prompt.', { turn: 1 })
+  const editSetup = systemEvent(7, 'Edit seed prompt update.', { sections: planSections, turn: 2 })
+  const ends = [5, 9, 12, 16, 20, 24].map((seq, index) => (
+    event('turn/end', seq, index + 1, seq * 1_000, ['completed', 'forked', 'forked', 'completed', 'error', 'aborted'][index])
+  ))
+  const events = Object.freeze([
+    event('turn/start', 0, 1, 0), initial, ends[0],
+    event('turn/start', 6, 2, 6_000), editSetup, ends[1],
+    event('turn/start', 10, 3, 10_000), ends[2],
+    event('turn/start', 13, 4, 13_000), ends[3],
+    event('turn/start', 17, 5, 17_000), ends[4],
+    event('turn/start', 21, 6, 21_000), ends[5],
+  ].map(Object.freeze))
+  const tail = end => ({ kind: 'turn-tail', key: `tail:${end.seq}`, turn: end.data.turn, turnInfo: { end } })
+  const retainedReply = assistant('assistant:4', 1, 1, 'Retained answer.')
+  const revisedUser = { kind: 'user', key: 'user:14', turn: 4, texts: ['Revised request.'] }
+  const revisedReply = assistant('assistant:15', 4, 1, 'New answer.')
+  const committed = [
+    systemRow(initial), retainedReply, tail(ends[0]), systemRow(editSetup), tail(ends[1]), tail(ends[2]),
+    revisedUser, revisedReply, tail(ends[3]),
+    { kind: 'turn-error', key: 'turn-error:20', turn: 5 }, tail(ends[4]),
+    { kind: 'turn-status', key: 'turn-status:24', turn: 6 }, tail(ends[5]),
+  ]
+  const sections = buildAgentTurnSections({ committed, events })
+  assert.deepEqual(sections.filter(section => section.kind === 'turn' && section.showHeader)
+    .map(section => [section.turn, section.status]), [[1, 'completed'], [4, 'completed'], [5, 'failed'], [6, 'stopped']])
+  assert.deepEqual(sections.filter(section => section.kind === 'row').map(section => section.key),
+    ['tail:9', 'tail:12', 'user:14'], 'tail extensions stay mounted, while the seed-only prompt has no chat row')
+  assert.deepEqual(flatten(sections).filter(item => item.row.kind === 'assistant').map(item => item.row), [retainedReply, revisedReply])
+  assert.equal(events[4], editSetup, 'the event remains accessible to diagnostics')
+})
+
+test('a fork within real turn activity preserves its prompt update and work log', () => {
+  const initial = systemEvent(1, 'Initial prompt.')
+  const update = systemEvent(8, 'Plan changed.', { sections: planSections })
+  const tool = { kind: 'tool', key: 'call:inspect', turn: 1 }
+  const end = event('turn/end', 20, 1, 20_000, 'forked')
+  const tail = { kind: 'turn-tail', key: 'tail:20', turn: 1, turnInfo: { end } }
+  const sections = buildAgentTurnSections({
+    committed: [systemRow(initial), tool, systemRow(update), tail],
+    events: [facts()[0], initial, update, end],
+  })
+  assert.deepEqual(flatten(sections).map(item => item.key), [tool.key, 'context:8', tail.key])
+  assert.equal(sections[0].alwaysOpen, true)
+  assert.ok(sections.filter(section => section.kind === 'turn').every(section => !section.showHeader))
+})
+
+test('a paginated fork tail does not hide a prompt update without the beginning of the turn', () => {
+  const baseline = systemEvent(2, 'Prior prompt.', { turn: 0 })
+  const update = systemEvent(8, 'Plan changed.', { sections: planSections })
+  const end = event('turn/end', 20, 1, 20_000, 'forked')
+  const tail = { kind: 'turn-tail', key: 'tail:20', turn: 1, turnInfo: { end } }
+  const sections = buildAgentTurnSections({ committed: [systemRow(update), tail], events: [baseline, update] })
+  assert.deepEqual(sections.map(section => [section.kind, section.key]), [['row', 'context:8'], ['row', tail.key]])
+})
+
 test('unknown contexts and historical gaps never inherit an adjacent turn', () => {
   const prelude = { kind: 'context', key: 'context:0' }
   const first = { kind: 'tool', key: 'call:first', turn: 1 }

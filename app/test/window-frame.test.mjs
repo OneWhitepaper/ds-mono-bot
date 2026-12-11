@@ -72,12 +72,18 @@ test('the Settings scrim dims without backdrop blur over macOS window material (
   assert.doesNotMatch(rule[1], /\b(?:background|opacity|animation)\b/u)
 })
 
-test('the frameless sidebar drag strip reserves space outside its bounds for the toggle', () => {
+test('the frameless tool strip and conversation list keep a drag band above their controls', () => {
   const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
-  const rule = /html\[data-windows-titlebar\] body \.bt-leftcol:not\(\[data-left=rail\]\) \.bt-side-top\{([^}]*)\}/u.exec(css)
-  assert.ok(rule)
-  assert.match(rule[1], /(?:^|;)margin-left:calc\(var\(--bt-caption-start,0px\) \+ 34px\)(?:;|$)/u)
-  assert.match(rule[1], /(?:^|;)padding-left:0(?:;|$)/u)
+  const strip = /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) :is\(\.dsb-navigation-rail,\.bt-leftcol:not\(\[data-leaving\]\)\)::before\{([^}]*)\}/u.exec(css)
+  assert.ok(strip)
+  assert.match(strip[1], /(?:^|;)inset:0 0 auto;/u)
+  assert.match(strip[1], /(?:^|;)height:var\(--dsb-band\);/u)
+  assert.match(strip[1], /(?:^|;)-webkit-app-region:drag;/u)
+  assert.match(strip[1], /(?:^|;)app-region:drag(?:;|$)/u)
+  assert.match(css, /\.dsb-navigation-rail\{[^}]*padding:calc\(var\(--dsb-band\) \+ 6px\)/u)
+  assert.match(css, /html\[data-windows-titlebar\] body \.bt-leftcol:not\(\[data-left=rail\]\)\{padding-top:var\(--dsb-band\)\}/u)
+  assert.match(css, /\.bt-leftcol:not\(\[data-left=rail\]\) \.bt-side-top\{[^}]*-webkit-app-region:no-drag;/u)
+  assert.match(css, /html\[data-dsb-desktop\] \.bt-title-toggle\{z-index:37;-webkit-app-region:no-drag;app-region:no-drag\}/u)
 })
 
 test('modal cards, pickers and app-shell dialogs keep a top drag strip in frameless windows', () => {

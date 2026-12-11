@@ -3496,7 +3496,17 @@ function AddPluginControls({ disabled, expanded, onOpen, onChooseLocal, onCreate
     onCreate ? item('Create your plugin', PlusIcon, onCreate) : null) : null)
 }
 
-export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump = 0, navigationKey, surfaceMode: requestedSurfaceMode = 'bot', standalone = false, shared = false, headerActionsTarget, renderBotPlugins, onStartPresetCreator, runtime = pluginRuntime }) {
+export function PluginCenterPlugins({ active = true, shortcutsTarget, onOpenPlugins, ...props }) {
+  return h(PluginsSettingsPage, { ...props, shared: true, center: { active, shortcutsTarget, onOpenPlugins } })
+}
+
+function PluginCenterStatus({ label, checked = false }) {
+  return checked
+    ? h('span', { className: 'dsb-plugin-center-status', role: 'img', 'aria-label': label, title: label }, h(CheckIcon))
+    : h('span', { className: 'dsb-plugin-center-status' }, label)
+}
+
+export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump = 0, navigationKey, surfaceMode: requestedSurfaceMode = 'bot', standalone = false, shared = false, headerActionsTarget, renderBotPlugins, onStartPresetCreator, runtime = pluginRuntime, center = null }) {
   const agent = shared || requestedSurfaceMode === 'agent'
   const surfaceMode = agent ? 'agent' : 'bot'
   const uiPlugins = usePlugins(runtime)
@@ -3520,6 +3530,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const [query, setQuery] = useState('')
   const [detailId, setDetailId] = useState(detailTarget)
   const tabsId = useId()
+  const [discoverToolbar, setDiscoverToolbar] = useState(null)
   const pageRef = useRef(null)
   const backRef = useRef(null)
   const detailTrigger = useRef('')
@@ -3533,6 +3544,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const [notice, setNotice] = useState('')
   const activeLang = language()
   const mounted = useRef(true)
+  const centerActive = center?.active ?? true
+  const scrollSelector = center ? '.dsb-plugin-center-scroll' : '.bt-settings-scroll'
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -3558,9 +3571,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   }, [requestedBundle, loading, data, view, detailId, query, jump, navigationKey])
 
   useEffect(() => {
-    if (!shared || view !== 'installed' || !focusDetail.current) return
+    if (!shared || !centerActive || view !== 'installed' || !focusDetail.current) return
     focusDetail.current = false
-    const scroller = pageRef.current?.closest?.('.bt-settings-scroll')
+    const scroller = pageRef.current?.closest?.(scrollSelector)
     if (detailId) {
       if (scroller) scroller.scrollTop = 0
       else pageRef.current?.scrollIntoView?.({ block: 'start' })
@@ -3573,7 +3586,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       target?.focus?.({ preventScroll: Boolean(scroller) })
       detailTrigger.current = ''
     }
-  }, [detailId, shared, view])
+  }, [centerActive, detailId, scrollSelector, shared, view])
 
   useEffect(() => {
     if (!shared && installOpen && !detailId && view === 'installed') installInput.current?.focus({ preventScroll: true })
@@ -3742,7 +3755,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
 
   const openDetail = (id) => {
     detailTrigger.current = id
-    listScrollTop.current = pageRef.current?.closest?.('.bt-settings-scroll')?.scrollTop ?? 0
+    listScrollTop.current = pageRef.current?.closest?.(scrollSelector)?.scrollTop ?? 0
     focusDetail.current = true
     setArmedRemove('')
     setArmedExempt('')
@@ -3948,7 +3961,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   }
 
   const pageProps = {
-    className: 'dsb-engine-page', 'data-engine-section': 'plugins', ref: pageRef,
+    className: center ? 'dsb-engine-page dsb-plugin-center-plugins' : 'dsb-engine-page',
+    'data-engine-section': 'plugins', ref: pageRef,
     'data-plugin-redesign': shared ? '' : undefined,
     'data-plugins-view': shared ? view : undefined,
   }
@@ -3960,8 +3974,19 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       ? h(AddPluginControls, { disabled: Boolean(busyKey), expanded: installOpen, onOpen: openInstall,
         onChooseLocal: canChooseLocal ? chooseLocal : undefined, onCreate: onStartPresetCreator,
       }) : null)
-  const heading = standalone ? h('header', { className: 'dsb-agent-page-title' },
-    h('div', null, h('h1', null, t('Plugins')), h('p', null, t('Install, enable, and configure plugins.'))), actions) : null
+  const centerSearch = center && view === 'installed' && !detailId
+    ? h(SearchInput, { value: query, onChange: setQuery, placeholder: t('Find plugins'), className: 'dsb-plugin-center-search' })
+    : null
+  const heading = center
+    ? !detailId && h('header', { className: 'dsb-plugin-center-heading' },
+      h('div', null, h('h1', null, t('Plugins')),
+        h('p', null, t('Manage plugins shared by MoMo agent and MoMo bot.'))),
+      h('div', { className: 'dsb-plugin-center-tools' },
+        centerSearch,
+        view === 'discover' ? h('div', { ref: setDiscoverToolbar, className: 'dsb-plugin-center-discover-tools' }) : null,
+        view === 'bot' ? null : actions))
+    : standalone ? h('header', { className: 'dsb-agent-page-title' },
+      h('div', null, h('h1', null, t('Plugins')), h('p', null, t('Install, enable, and configure plugins.'))), actions) : null
   const tabItems = [['installed', 'Installed'], ['discover', 'Discover'], ...(shared && renderBotPlugins ? [['bot', 'Bot extensions']] : [])]
   const selectTab = (id) => {
     if (id !== view) { setArmedRemove(''); setArmedExempt(''); closeInstall() }
@@ -3990,12 +4015,33 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       } : undefined,
     }, t(label)))) : null
   const pagePanel = (...children) => shared
-    ? h('div', { className: 'dsb-plugin-panel', id: `${tabsId}-panel`, role: 'tabpanel', 'aria-labelledby': `${tabsId}-${view}` }, ...children)
+    ? h('div', { className: 'dsb-plugin-panel', ...(center && detailId ? {} : {
+      id: `${tabsId}-panel`, role: 'tabpanel', 'aria-labelledby': `${tabsId}-${view}`,
+    }) }, ...children)
     : h(Fragment, null, ...children)
   const sharedActions = shared && view !== 'bot' ? actions : null
-  const navigation = shared ? h('div', { className: 'dsb-plugin-toolbar' },
+  const shortcuts = center?.shortcutsTarget && installedBundles.length > 0 ? createPortal(
+    h(Fragment, null,
+      h('h3', { className: 'dsb-plugin-center-shortcut-heading' }, t('Installed')),
+      h('nav', { 'aria-label': t('Installed plugins') }, installedBundles.map((bundle) => {
+        const { title } = bundleDisplayMeta(bundle, activeLang)
+        const id = `bundle:${bundle.name}`
+        const core = isCoreDsBotEntry(bundle)
+        return h('button', {
+          key: id, type: 'button', className: 'dsb-plugin-center-shortcut',
+          'aria-current': centerActive && detailId === id ? 'page' : undefined,
+          onClick: () => {
+            if (view !== 'installed') { setView('installed'); closeInstall() }
+            center.onOpenPlugins?.()
+            openDetail(id)
+          },
+        }, h(PluginIconBox, { src: core ? null : bundle.meta?.icon, fallback: core ? h(BotMark, { look: MAIN_LOOK, size: 17, live: false }) : null }),
+        h('span', { title }, title))
+      }))), center.shortcutsTarget) : null
+  const navigation = center && detailId ? shortcuts : shared ? h('div', { className: 'dsb-plugin-toolbar' },
+    shortcuts,
     headerActionsTarget && sharedActions ? createPortal(sharedActions, headerActionsTarget) : null,
-    h('div', { className: 'dsb-plugin-head-row' },
+    center ? null : h('div', { className: 'dsb-plugin-head-row' },
       h('p', { className: 'bt-note dsb-plugin-intro' }, t('Plugin installations are shared by MoMo bot and MoMo agent. Available tools depend on the plugin and session.')),
       headerActionsTarget ? null : sharedActions),
     h('div', { className: 'dsb-plugin-tab-row' }, tabs,
@@ -4005,7 +4051,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
         disabled: Boolean(busyKey), onClick: () => { void openConfigFile() },
       }, h(FileIcon), h('span', null, t('Open config file'))) : null)) : tabs
   if (shared && view === 'bot') {
-    return h('div', pageProps, navigation, pagePanel(
+    return h('div', pageProps, center ? heading : null, navigation, pagePanel(
       h(StatusAlert, { error, notice }),
       h('p', { className: 'bt-note' }, t('Browser backends and per-Bot switches apply to the Bot team.')),
       renderBotPlugins?.({ initialFilter: subTarget === 'bot-browser' ? 'browser' : null })))
@@ -4017,6 +4063,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       h(PluginDiscover, { readOnly, refresh: marketRefresh, localize: value => resolveLocalizedMetaText(value, activeLang),
         canEnable: market && !market.enabled && !market.readOnlyReason && market.availability !== 'missing',
         enable: () => toggleBundle(market, true), onInstalled: () => { void load() },
+        center: Boolean(center), toolbarTarget: discoverToolbar,
       })))
   }
 
@@ -4088,7 +4135,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
         h('div', { className: 'dsb-plug-detail-head' },
           packageDetail ? bundleIcon(packageDetail) : h(PluginIconBox, { fallback: h(detailIcon) }),
           h('div', { className: 'dsb-plugin-detail-copy' },
-            h('h3', { className: 'dsb-plug-detail-title' }, detailTitle),
+            h(center ? 'h1' : 'h3', { className: 'dsb-plug-detail-title' }, detailTitle),
             shared && detailDescription ? h('p', { className: 'bt-note dsb-plugin-detail-description' }, detailDescription) : null))),
       h(StatusAlert, { error, notice }),
       shared && detailId === 'subagent' ? h('p', { className: 'bt-note' }, t('Applies to MoMo agent sessions.')) : null,
@@ -4135,17 +4182,19 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const dshWebOnly = !core && bundle.clientSurface === 'dsh-web-only' && !(shared && bundle.name === MARKET_BUNDLE)
     const hasDesktopUi = !core && (bundle.clientSurface === 'ds-bot' || bundle.clientSurface === 'both')
     const errorText = bundleErrorDetail(bundle)
+    const compact = center && !detail
+    const compactStatus = incompatible ? t('Incompatible') : bundle.error ? t('Failed to load') : bundle.enabled ? t('Enabled') : t('Disabled')
     const copy = h('span', { className: 'dsb-plug-copy' },
       h('span', { className: 'dsb-plug-title-row' },
-        h('span', { className: 'dsb-plug-name' }, detail ? t('Enabled') : title),
-        shared && AGENT_ONLY_BUNDLES.has(bundle.name) ? h('span', { className: 'dsb-preset-badge' }, t('MoMo agent')) : null,
-        bundle.version ? h('span', { className: 'dsb-plug-ver' }, `v${bundle.version}`) : null,
-        experimental && !core && showExperimentalBadge ? h('span', { className: 'dsb-preset-badge' }, t('Experimental')) : null,
-        hasDesktopUi ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'active' }, t('Desktop UI')) : null,
-        dshWebOnly ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'warn' }, t('DSH Web UI only')) : null,
-        incompatible ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Incompatible')) : null,
-        !incompatible && bundle.error ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Failed to load')) : null),
-      description && !detail ? h('span', { className: 'dsb-plug-desc' }, description) : null,
+        h('span', { className: 'dsb-plug-name', title: compact ? title : undefined }, detail ? t('Enabled') : title),
+        shared && !compact && AGENT_ONLY_BUNDLES.has(bundle.name) ? h('span', { className: 'dsb-preset-badge' }, t('MoMo agent')) : null,
+        !compact && bundle.version ? h('span', { className: 'dsb-plug-ver' }, `v${bundle.version}`) : null,
+        !compact && experimental && !core && showExperimentalBadge ? h('span', { className: 'dsb-preset-badge' }, t('Experimental')) : null,
+        !compact && hasDesktopUi ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'active' }, t('Desktop UI')) : null,
+        !compact && dshWebOnly ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'warn' }, t('DSH Web UI only')) : null,
+        !compact && incompatible ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Incompatible')) : null,
+        !compact && !incompatible && bundle.error ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Failed to load')) : null),
+      description && !detail ? h('span', { className: 'dsb-plug-desc', title: compact ? description : undefined }, description) : null,
       dshWebOnly && (!shared || detail) ? h('span', { className: 'dsb-plug-note', 'data-tone': 'warn' }, t('Host tools still run; DSH Web UI and skins are not loaded in Desktop.')) : null,
       errorText && (!shared || detail) ? h('span', { className: 'dsb-plug-note', 'data-tone': 'error', role: 'alert' }, errorText) : null)
     const showManagement = !shared || detail
@@ -4154,9 +4203,11 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       'data-plugin-jump': requestedBundle === bundle.name ? '' : undefined, tabIndex: requestedBundle === bundle.name ? -1 : undefined },
       shared && !detail ? h('button', { type: 'button', className: 'dsb-plugin-bundle-main', 'data-plugin-detail-trigger': packageId,
         onClick: () => openDetail(packageId),
-      }, bundleIcon(bundle), copy, h('span', { className: 'dsb-plug-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
+      }, bundleIcon(bundle), copy, compact
+        ? h(PluginCenterStatus, { label: compactStatus, checked: !bundle.error && bundle.enabled })
+        : h('span', { className: 'dsb-plug-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
         : h(Fragment, null, detail ? null : bundleIcon(bundle), copy),
-      h('div', { className: 'bt-set-control' },
+      compact ? null : h('div', { className: 'bt-set-control' },
         core
           ? h('span', { className: 'dsb-preset-badge', 'data-core-plugin': '' }, t('Core'))
           : h('div', { className: 'dsb-engine-inline' },
@@ -4233,6 +4284,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const visibleOptional = shownOptional.filter(matchesBundle)
   const hasMoreToggle = primaryOptional.length > 0 && moreOptional.length > 0
   const groupClass = shared ? 'dsb-plugin-group' : ''
+  const gridClass = center ? `${groupClass} dsb-plugin-center-grid` : groupClass
 
   const uiPluginStatusLabel = (status) => {
     if (status === 'active') return t('Active')
@@ -4388,8 +4440,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const matchesConfig = item => matches(item.title, item.description, item.id)
   const primaryItems = [...primaryConfig.map(displayConfig), ...(shared ? [runtimeItem] : [])].filter(matchesConfig)
   const otherConfig = agent ? configItems.filter(item => !builtInIds.includes(item.id)).map(displayConfig).filter(matchesConfig) : []
-  const configurationSection = (title, items) => items.length > 0 ? h(EngineSection, { title, className: groupClass },
-    items.map(item => h('button', {
+  const configurationRows = items => items.map(item => h('button', {
       key: item.id,
       type: 'button',
       className: 'dsb-plug-row',
@@ -4401,9 +4452,11 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     h('div', { className: 'dsb-plug-copy' },
       h('div', { className: 'dsb-plug-title-row' },
         h('span', { className: 'dsb-plug-name' }, item.title)),
-      item.description ? h('span', { className: 'dsb-plug-desc' }, item.description) : null,
-      shared && item.id === 'subagent' ? h('span', { className: 'dsb-plug-desc' }, t('Applies to MoMo agent sessions.')) : null),
-    h('span', { className: 'dsb-plug-chev', 'aria-hidden': true }, h(ChevronRightIcon))))) : null
+      item.description ? h('span', { className: 'dsb-plug-desc', title: center ? item.description : undefined }, item.description) : null,
+      shared && !center && item.id === 'subagent' ? h('span', { className: 'dsb-plug-desc' }, t('Applies to MoMo agent sessions.')) : null),
+    center ? null : h('span', { className: 'dsb-plug-chev', 'aria-hidden': true }, h(ChevronRightIcon))))
+  const configurationSection = (title, items) => items.length > 0
+    ? h(EngineSection, { title, className: gridClass }, configurationRows(items)) : null
   const builtInSection = configurationSection(t('Built-in plugin settings'), primaryItems)
   const moreButton = hasMoreToggle && !search ? h('button', {
     type: 'button',
@@ -4412,7 +4465,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     onClick: () => setShowMoreOptional(open => !open),
   }, showMoreOptional ? t('Show fewer') : t('More'), showMoreOptional ? h(ChevronUpIcon) : h(ChevronDownIcon)) : null
   const experimentalSection = visibleOptional.length > 0 ? h(EngineSection, {
-    title: t('Experimental plugins'), className: groupClass, action: agent ? moreButton : null,
+    title: t('Experimental plugins'), className: gridClass, action: agent ? moreButton : null,
   }, visibleOptional.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: agent && !shared })), agent ? null : moreButton) : null
 
   const updates = h(PluginUpdates, { bundles: data?.bundles ?? [], readOnly, disabled: Boolean(busyKey), refresh: marketRefresh,
@@ -4427,11 +4480,12 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const noResults = search && ![builtInSection, installedSection, experimentalSection, otherBuiltInSection].some(Boolean)
       && !showWindowPluginsSection && visibleCustomPlugins.length === 0
     return h('div', pageProps, heading, navigation, pagePanel(
-      h(SearchInput, { value: query, onChange: setQuery, placeholder: t('Find plugins'), className: 'dsb-plugin-search' }),
+      center ? null : h(SearchInput, { value: query, onChange: setQuery, placeholder: t('Find plugins'), className: 'dsb-plugin-search' }),
       installOpen ? null : h(StatusAlert, { error, notice }),
-      builtInSection,
+      center ? (visibleInstalled.length > 0 || primaryItems.length > 0 ? h(EngineSection, { className: gridClass },
+        visibleInstalled.map(bundle => renderBundleRow(bundle)), configurationRows(primaryItems)) : null) : builtInSection,
       experimentalSection,
-      installedSection,
+      center ? null : installedSection,
       otherBuiltInSection,
       runtimeSection,
       h('div', { hidden: Boolean(search), style: search ? undefined : { display: 'contents' } }, updates),

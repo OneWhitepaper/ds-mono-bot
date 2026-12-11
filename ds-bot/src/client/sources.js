@@ -77,6 +77,18 @@ const SHARED_ROSTER_FIELDS = [
 // (running, unread, turns) is read from the current part, team state from the Bot id.
 // When `prev` is supplied, structurally identical collections and entities keep their
 // prior object identities so narrow React selectors skip redundant re-renders.
+export function agentConversationId(roster, executionId) {
+  const agent = roster.agentsById?.[roster.agentOf?.[executionId]]
+  if (!agent || agent.sessions?.includes(executionId)) return executionId
+  return Object.keys(agent.conversationVersions ?? {}).find(id =>
+    agent.conversationVersions[id].versions?.some(version => version.executionId === executionId)) ?? executionId
+}
+
+export function activeAgentExecution(roster, conversationId) {
+  const agent = roster.agentsById?.[roster.agentOf?.[conversationId]]
+  return agent?.conversationVersions?.[conversationId]?.executionId ?? conversationId
+}
+
 export function indexRoster(value, prev = null) {
   const bots = shareByIdList(value.bots ?? [], prev?.bots, prev?.byId)
   const botsUnchanged = prev !== null && bots === prev.bots && prev.byId !== undefined
@@ -135,7 +147,12 @@ export function indexRoster(value, prev = null) {
     agentOf = {}
     for (const agent of agents) {
       agentsById[agent.id] = agent
-      for (const sessionId of agent.sessions ?? []) agentOf[sessionId] = agent.id
+      for (const sessionId of agent.sessions ?? []) {
+        agentOf[sessionId] = agent.id
+        for (const version of agent.conversationVersions?.[sessionId]?.versions ?? []) {
+          agentOf[version.executionId] = agent.id
+        }
+      }
     }
   }
 

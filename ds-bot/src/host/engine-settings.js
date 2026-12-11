@@ -9,6 +9,7 @@ import { gitMarketIndexSource, isGitMarketIndexSourceAddress } from '@deepseek-a
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
 import { openOsPath } from './workspace-panel.js'
 import { installRuntimeOptions } from './runtime-options.js'
+import { agentSessionMenuState } from './agents.js'
 
 const MAX_OPS = 64
 const MAX_PATH_DEPTH = 16
@@ -314,6 +315,9 @@ export function install(rt) {
   const offSaved = rt.onSaved?.(dropPassiveCache)
   const offReleased = rt.onSessionReleased?.(dropPassiveCache)
   const offUnarchiving = rt.onSessionUnarchiving?.(dropPassiveCache)
+  const offTitle = ctx.on?.('session/event', (_session, event) => {
+    if (event.type === 'session/title') dropPassiveCache()
+  })
   const safeEffect = (fn, label) => {
     try {
       if (typeof ctx.effect === 'function') ctx.effect(fn, label)
@@ -323,9 +327,8 @@ export function install(rt) {
     offSaved?.()
     offReleased?.()
     offUnarchiving?.()
-    passiveEpoch += 1
-    passiveCache = undefined
-    passiveInFlight = undefined
+    offTitle?.()
+    dropPassiveCache()
   }, 'ds-bot: engine-settings passive session cache')
 
   async function fetchPassiveSessionMap() {
@@ -408,6 +411,8 @@ export function install(rt) {
       )
     })
   }
+
+  rt.readClassicSessionMetadata = fetchPassiveSessionMap
 
   function classicWorkspaces() {
     const bySession = new Map()
@@ -1651,22 +1656,26 @@ export function install(rt) {
         await rt.load()
         const agentIds = classicSessionIds()
         const { bySession, workspaces } = classicWorkspaces()
-        if (agentIds.size === 0) return { sessions: [], workspaces }
-        const byId = await passiveSessionMap(signal)
+        const [byId, menuState] = await Promise.all([
+          agentIds.size === 0 ? new Map() : passiveSessionMap(signal),
+          agentSessionMenuState(rt, signal),
+        ])
         const sessions = [...agentIds].map((id) => {
           const meta = byId.get(id)
+          const executionId = rt.activeAgentExecution?.(id) ?? id
+          const active = byId.get(executionId) ?? meta
           return {
             id,
             title: meta?.title ?? '',
-            updatedAt: meta?.updatedAt ?? 0,
-            running: meta?.running === true,
-            blank: meta?.blank === true,
-            ...(typeof meta?.cwd === 'string' ? { cwd: meta.cwd } : {}),
+            updatedAt: Math.max(meta?.updatedAt ?? 0, active?.updatedAt ?? 0),
+            running: active?.running === true,
+            blank: active?.blank === true,
+            ...(typeof active?.cwd === 'string' ? { cwd: active.cwd } : {}),
             ...(bySession.has(id) ? { workspaceId: bySession.get(id).id,
               ...(bySession.get(id).name ? { workspaceName: bySession.get(id).name } : {}) } : {}),
           }
         })
-        return { sessions, workspaces }
+        return { sessions, workspaces, ...menuState }
       }
       case 'inactive-sessions-set': {
         writeCheck()

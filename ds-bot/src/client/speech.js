@@ -1,9 +1,23 @@
 // The recognizer of DSH's Voice Input plugin (local SenseVoice, or a cloud
-// provider such as deepseek-asr). Its `speech` Remote exists only while that
-// plugin is on; the browser's own speech service stays the fallback. The
+// provider such as deepseek-asr). While the plugin is off, the browser's own
+// speech service stays the fallback. The
 // plugin takes one complete 16 kHz mono PCM16 WAV per request.
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 const USABLE = new Set(['ready', 'standby', 'waking'])
+
+export function createSpeechClient(call) {
+  const request = (endpoint, payload, signal) => call(endpoint, payload, signal).then(
+    value => ({ ok: true, value }),
+    error => ({ ok: false, error: { code: error?.code ?? 'speech/error', message: error?.message ?? String(error) } }),
+  )
+  return {
+    catalog: () => request('speech-catalog', {}),
+    configure: patch => request('speech-configure', patch ?? {}),
+    prepare: (providerId, options) => request('speech-prepare', { providerId, ...(options === undefined ? {} : { options }) }),
+    cancelPreparation: providerId => request('speech-cancel', { providerId }),
+    transcribe: (input, signal) => request('speech-transcribe', input ?? {}, signal),
+  }
+}
 
 export async function speechCatalog(speech, { localOnly = false, providerId } = {}) {
   const result = await speech.catalog()

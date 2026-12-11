@@ -22,6 +22,7 @@ import { appendFileSync, existsSync } from 'node:fs'
 import { JsonRpcPeer, wireProcess } from '../../src/host/local-agents/jsonrpc.js'
 const exitAfterTurn = process.argv.includes('--exit-after-turn')
 const textOnly = process.argv.includes('--text-only')
+const echoPrompt = process.argv.includes('--echo-prompt')
 const holdCompact = process.argv.includes('--hold-compact')
 const failResume = process.argv.includes('--fail-resume')
 const failStart = process.argv.includes('--fail-start')
@@ -152,7 +153,7 @@ function runTurn(thread, turnId, text, effort, images = []) {
     )
     return
   }
-  const callMatch = text.match(/call-team-tool (\S+)/)
+  const callMatch = text.match(/call-team-tool (\S+)(?: (\{[^\r\n]*\}))?/)
   if (callMatch !== null) {
     const toolName = callMatch[1]
     const finish = out => {
@@ -161,7 +162,7 @@ function runTurn(thread, turnId, text, effort, images = []) {
       notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
     }
     void Promise.resolve(thread.cachedTools ?? []).then(async (names) => {
-      const result = await callMcpTool(thread.params, toolName, {})
+      const result = await callMcpTool(thread.params, toolName, callMatch[2] ? JSON.parse(callMatch[2]) : {})
       finish(`called:${toolName}:${result}; tools:${names.join(', ')}`)
     }).catch(() => finish('MCP transport error'))
     return
@@ -339,7 +340,7 @@ function runTurn(thread, turnId, text, effort, images = []) {
     notice('item/completed', { threadId: thread.id, turnId, item: { id: 'i1', type: 'commandExecution', exitCode: 0 } })
   }
   const suffix = images.length > 0 ? ` images=${JSON.stringify(images)}` : ''
-  notice('item/completed', { threadId: thread.id, turnId, item: { id: 'i2', type: 'agentMessage', text: `ok: ${text.slice(0, 60)} effort=${effort ?? 'none'}${suffix}` } })
+  notice('item/completed', { threadId: thread.id, turnId, item: { id: 'i2', type: 'agentMessage', text: `ok: ${echoPrompt ? text : text.slice(0, 60)} effort=${effort ?? 'none'}${suffix}` } })
   thread.used = (thread.used ?? 25_000) + 800 + Number(text.match(/grow:(\d+)/)?.[1] ?? 0)
   usage(thread, turnId, { totalTokens: thread.used, inputTokens: thread.used - 6, cachedInputTokens: 12_288, cacheWriteInputTokens: 0, outputTokens: 6, reasoningOutputTokens: 0 })
   thread.turn = undefined

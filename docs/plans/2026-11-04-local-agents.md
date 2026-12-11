@@ -83,9 +83,23 @@ and model changes all work the same way.
 - Steering while a CLI turn runs is passed to the CLI when it supports it, else
   it goes out as the next prompt in the same step.
 - An abort cancels the CLI turn and any suspended calls.
-- Settings → Local agents lists the detected agents (name, path, version, and
-  sign-in state where it is cheap to check), a Refresh action, a Sign in action
-  per agent, and the custom agents with add, edit, and remove. A custom agent
+- Settings → Local agents lists the detected agents with their selected path,
+  version, and authentication status. On macOS and Linux, automatic selection
+  prefers the user's interactive login shell PATH, then tries a noninteractive
+  login shell if that probe fails. Child CLI dependencies use the same PATH
+  order. Users can pick a detected copy or set an absolute path. The saved
+  path applies to discovery, sign-in, model lists and runs, including the
+  engine's account profiles. A missing saved executable
+  stays visible so the user can repair or clear the choice.
+- The CLI keeps its official account sign-in flow, API credentials and native
+  configuration. Where available, show whether account sign-in or API
+  configuration was detected. A CLI can be chosen while its status is unknown.
+  Test connection runs a short request through the selected executable in a
+  temporary folder, using the CLI's default model and user or profile
+  configuration. Project-specific settings apply only to the actual Bot run.
+  It reports startup, authentication and request failures separately and
+  creates no Bot or MoMo conversation.
+- The custom agents can be added, edited and removed. A custom agent
   has a name, a command, and arguments; the command must be a bare name, an
   absolute path, or `~/…`, and no shell is used.
 - Each built-in engine uses its own product logo, with a glyph fallback, shown
@@ -154,7 +168,8 @@ handling, so they do not mix in one model list.
   new field is stored, and routing stays on the existing LLM adapter.
 - The Create Bot form starts with a choice at its top: "DS Bot model" or
   "Local agent". Local agent lists the CLIs found on this machine as cards with logo, name, and
-  sign-in state (signed in, not signed in, unknown).
+  version and authentication status. The selected CLI can be tested before
+  creating the Bot.
 - After creation, only the user changes the run mode, only in the Bot's
   settings, and only after a confirmation. No tool changes it; `update_bot`
   refuses.
@@ -162,7 +177,7 @@ handling, so they do not mix in one model list.
   conversations start a new part, and that earlier messages, memory, and
   instructions stay. Moving onto a local agent it also says, when they apply,
   that the Bot's shared MCP servers and skills do not reach the CLI, that a
-  CLI that is not signed in fails its turns, and that a private Bot's privacy
+  CLI whose account sign-in is missing can be tested first, and that a private Bot's privacy
   rules do not cover the CLI's own tools.
 - A private Bot may move onto a local agent: the confirmation warns, it does
   not block (decided 2026-11-07).
@@ -205,7 +220,7 @@ handling, so they do not mix in one model list.
 ## Out of scope
 
 - Running an agent that has no ACP or equivalent stdio protocol.
-- Provider API keys for these routes: local agents use their own sign-in.
+- Reusing the desktop's model-provider API keys for local agent routes.
 - Editing the CLI's own configuration files.
 
 ## Known limits
@@ -222,9 +237,10 @@ handling, so they do not mix in one model list.
 - A CLI that reports no context usage (some ACP agents, custom agents) keeps
   its context to itself: DS Bot moves it on only for an overflow, a new
   session, a work-folder change, or a run-mode change.
-- The sign-in state comes from each CLI's own status command or credential
-  file. A CLI that has neither, or whose check does not answer in time, shows
-  unknown; unknown does not stop the user from picking it.
+- Authentication checks depend on each CLI's status command or native
+  configuration and credential metadata. A test request verifies actual
+  connectivity. Credentials exported only in a terminal environment may be
+  unavailable when MoMo starts the CLI.
 
 ## Changes
 

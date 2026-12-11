@@ -23,8 +23,12 @@ export function workflowDirectoryKey(path) {
 
 // Resolves only current containers from the host roster. A Bot id or an old part
 // must not redirect a request into whichever conversation happens to be current.
-export function foregroundSessionOwner(rt, sessionId) {
+export function foregroundSessionOwner(rt, sessionId, { modelAgent } = {}) {
   if (rt.taskOwners?.has(sessionId) || rt.groupOwners?.has(sessionId) || rt.pastOwners?.has(sessionId)) throw ineligible()
+  const agentSessionId = rt.agentExecutionOwner?.(sessionId) ?? sessionId
+  const activeExecution = rt.activeAgentExecution?.(agentSessionId) ?? agentSessionId
+  const isEditedModelTurn = modelAgent?.session?.id === sessionId && rt.isPendingAgentEditExecution?.(sessionId)
+    && rt.ctx?.get?.('agents')?.get?.(sessionId) === modelAgent
   const owners = []
   for (const room of Object.values(rt.state?.rooms ?? {})) {
     if (room.id === sessionId || room.sessionId === sessionId || Object.values(room.sessions ?? {}).includes(sessionId)) throw ineligible()
@@ -39,12 +43,14 @@ export function foregroundSessionOwner(rt, sessionId) {
     }
   }
   for (const agent of Object.values(rt.state?.agents ?? {})) {
-    if ((agent.retiredSessions ?? []).includes(sessionId) || (agent.sideSessions ?? []).some(side => side.id === sessionId) || (agent.retiredSideSessions ?? []).some(side => side.id === sessionId)) throw ineligible()
-    if (agent.sessions?.includes(sessionId)) owners.push({ kind: 'agent', agentId: agent.id, ownerKey: `agent:${agent.id}`, logicalAddress: `agent:${agent.id}:${sessionId}`, private: false, name: agent.name })
+    if ((agent.retiredSessions ?? []).includes(agentSessionId) || (agent.sideSessions ?? []).some(side => side.id === sessionId) || (agent.retiredSideSessions ?? []).some(side => side.id === sessionId)) throw ineligible()
+    if ((activeExecution === sessionId || isEditedModelTurn) && agent.sessions?.includes(agentSessionId)) {
+      owners.push({ kind: 'agent', agentId: agent.id, ownerKey: `agent:${agent.id}`, logicalAddress: `agent:${agent.id}:${agentSessionId}`, private: false, name: agent.name })
+    }
   }
   if (owners.length !== 1) throw ineligible()
   const archived = rt.ctx?.workspaceRegistry?.archivedSessionIds
-  if (archived?.includes?.(sessionId) || archived?.has?.(sessionId)) throw ineligible()
+  if ([sessionId, agentSessionId].some(id => archived?.includes?.(id) || archived?.has?.(id))) throw ineligible()
   return owners[0]
 }
 
@@ -71,17 +77,18 @@ async function sessionInfo(rt, sessionId, signal, write) {
   } finally { observed?.[Symbol.dispose]?.() }
 }
 
-export async function resolveWorkflowContext(rt, sessionId, { signal, write = false } = {}) {
+export async function resolveWorkflowContext(rt, sessionId, { signal, write = false, modelAgent } = {}) {
   signal ??= AbortSignal.timeout(15_000)
   signal?.throwIfAborted()
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) throw ineligible()
   await rt.load?.()
   writeCheck(rt, write)
-  const owner = foregroundSessionOwner(rt, sessionId)
+  const ownerOf = () => foregroundSessionOwner(rt, sessionId, { modelAgent })
+  const owner = ownerOf()
   const { agent, header, cwd } = await sessionInfo(rt, sessionId, signal, write)
   signal?.throwIfAborted()
   writeCheck(rt, write)
-  if (JSON.stringify(foregroundSessionOwner(rt, sessionId)) !== JSON.stringify(owner)) throw ineligible()
+  if (JSON.stringify(ownerOf()) !== JSON.stringify(owner)) throw ineligible()
   if (!header || (header.id !== undefined && header.id !== sessionId) || ['subagent', 'side'].includes(header.origin)) throw ineligible()
   const directoryKey = workflowDirectoryKey(typeof rt.real === 'function' ? await rt.real(cwd) : cwd)
   const provider = agent?.session?.requestHeader?.()?.config?.provider ?? agent?.model?.current?.()?.provider
@@ -93,7 +100,7 @@ export async function resolveWorkflowContext(rt, sessionId, { signal, write = fa
   const scopeKey = createHash('sha256').update(JSON.stringify([owner.ownerKey, owner.logicalAddress, directoryKey, owner.private])).digest('hex')
   signal?.throwIfAborted()
   writeCheck(rt, write)
-  if (JSON.stringify(foregroundSessionOwner(rt, sessionId)) !== JSON.stringify(owner)) throw ineligible()
+  if (JSON.stringify(ownerOf()) !== JSON.stringify(owner)) throw ineligible()
   if (agent?.session && (rt.sessionFolder?.(agent.session) ?? agent.session.header?.cwd) !== cwd) throw failure('stale-context', 'The session working directory changed during verification.')
   return { sessionId, ...owner, cwd, directoryKey, scopeKey, agent, busy, executionKind: local ? 'local_cli' : 'dsh', captureSupported: !local }
 }
@@ -103,7 +110,7 @@ export async function listWorkflowTargets(rt, { signal, write = false } = {}) {
   writeCheck(rt, write)
   const ids = [
     ...Object.values(rt.state?.bots ?? {}).flatMap(bot => [currentSession(bot), ...(bot.conversations ?? []).filter(conversation => !conversation.archived).map(conversation => conversation.sessionId)]),
-    ...Object.values(rt.state?.agents ?? {}).flatMap(agent => agent.sessions ?? []),
+    ...Object.values(rt.state?.agents ?? {}).flatMap(agent => (agent.sessions ?? []).map(id => rt.activeAgentExecution?.(id) ?? id)),
   ]
   const targets = []
   for (const id of new Set(ids)) {

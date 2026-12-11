@@ -119,6 +119,10 @@ export function partIndexOf(bot, sessionId, cursor) {
   return partChain(bot).indexOf(sessionId) - 1
 }
 
+export const partPageKey = cursor => (Number.isInteger(cursor?.part)
+  ? `${cursor.part}:${cursor.beforeSeq ?? 'start'}`
+  : null)
+
 function rowTurn(item) {
   return typeof item?.turn === 'number' && Number.isInteger(item.turn) ? item.turn : undefined
 }

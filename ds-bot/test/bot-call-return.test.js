@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { afterRound } from './relay-rows.js'
 import { fakeContext } from './fake-ctx.js'
-import { isAckLikeText, isSilentTurnText, isWorkTool, SOURCE_KIND } from '../src/host/constants.js'
+import { isAckLikeText, isSilentTurnText, isWorkTool, REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND } from '../src/host/context-messages.js'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { isRelayContext, stripHeader } from '../src/client/text.js'
@@ -1289,4 +1289,66 @@ test('STEER_CUT during a private reply turn preserves userInput, ordinary user t
   const fromReflessLate = await tool('delegate_work', { to: 'Writer', goal: 'Act on late subagent output' }, 'a')
   assert.match(fromReflessLate, /^Delegated work #W4/)
   emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+})
+
+test('a new user message resumes its paused Bot chat and delivers only unread results after the turn', async (t) => {
+  const { rt, agentOf, emit, tool, stop } = await start()
+  t.after(stop)
+
+  await tool('delegate_work', { to: 'Writer', goal: 'Interrupted child task' }, 'a')
+  const db = rt.coordDb
+  const child = db.listWorks({ botId: 'b' }).find(work => work.workRef === 'W1')
+  const foreground = db.getForegroundWork('a')
+  db.pauseWork(child.workId, { status: 'needs_verification', reason: 'interrupted_tools' })
+  db.pauseWork(foreground.workId, { reason: 'no_progress' })
+  const append = (dedupKey, renderedText) => db.receiveMessage({
+    workId: foreground.workId, kind: 'result', dedupKey, bodyPreview: renderedText,
+    payload: { renderedText, source: { kind: 'bot', role: 'reply' } }, priority: 'foreground', wake: true,
+  })
+  const consumed = append('consumed-before-resume', 'OLD_CONSUMED_RESULT')
+  db.ackInbox(foreground.workId, consumed.message.seq)
+  append('fresh-while-paused', 'FRESH_POST_PAUSE_RESULT')
+
+  const calls = agentOf('a').calls
+  const before = calls.length
+  emit('a', 'turn/start', { turn: 2 })
+  emit('a', 'user/message', { content: textBlock('Continue after this'), source: { kind: 'user' } })
+  assert.equal(db.getWork(foreground.workId).status, 'queued')
+  assert.equal(db.getWork(child.workId).status, 'needs_verification')
+  await delay(25)
+  assert.equal(calls.length, before, 'queued result waits for the direct turn to end')
+  emit('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  const sent = () => JSON.stringify(calls.slice(before))
+  await settled(() => sent().includes('FRESH_POST_PAUSE_RESULT'))
+  assert.doesNotMatch(sent(), /OLD_CONSUMED_RESULT/)
+})
+
+test('foreground recovery leaves verification and other conversations paused', async (t) => {
+  const seed = team()
+  seed.bots.a.conversations = [{ id: 'other', title: 'Other', sessionId: 'a-other', createdAt: 4 }]
+  const { rt, emit, stop } = await start(seed)
+  t.after(stop)
+  const db = rt.coordDb
+  const foreground = db.ensureForegroundWork({ botId: 'a', sessionId: 'a' }).work
+  const sameBot = db.ensureForegroundWork({ botId: 'a', sessionId: 'a-other', logicalAddress: 'conversation:a:other' }).work
+  const other = db.ensureForegroundWork({ botId: 'b', sessionId: 'b' }).work
+  db.pauseWork(foreground.workId, { reason: 'no_progress' })
+  db.pauseWork(sameBot.workId, { reason: 'no_progress' })
+  db.pauseWork(other.workId, { status: 'needs_verification', reason: 'delivery_status_unreadable' })
+  const message = (session, kind, turn = 1) => {
+    emit(session, 'turn/start', { turn })
+    emit(session, 'user/message', { content: textBlock('Continue'), source: { kind } })
+    emit(session, 'turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  message('a', REPLY_KIND)
+  assert.equal(db.getWork(foreground.workId).status, 'paused')
+  message('a-other', 'user')
+  assert.notEqual(db.getWork(sameBot.workId).status, 'paused')
+  message('b', 'user')
+  assert.equal(db.getWork(other.workId).status, 'needs_verification')
+  assert.equal(db.getWork(foreground.workId).status, 'paused')
+  db.pauseWork(other.workId, { status: 'needs_verification', reason: 'session_log_corrupt' })
+  message('b', 'user', 2)
+  assert.equal(db.getWork(other.workId).pauseReason, 'session_log_corrupt')
 })

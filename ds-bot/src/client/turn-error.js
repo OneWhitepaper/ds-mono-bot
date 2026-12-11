@@ -83,11 +83,12 @@ export function failureText(code, { name, provider, status }) {
     case 'UNSUPPORTED_REASONING_EFFORT': return t('This model does not support the chosen thinking level.')
     case 'EMPTY_RESPONSE': return t('The model returned an empty reply. Try again.')
     case 'STREAM_CLOSED': return t('The connection closed before the model finished. Try again.')
+    case 'INVALID_TOOL_ARGUMENTS':
     case 'MALFORMED_RESPONSE': return t('The model returned an unreadable reply. Try again.')
     case 'INVALID_CONFIG': return t('The model configuration is invalid. Check model settings or pick another model.')
     case 'CLIENT_UPGRADE_REQUIRED': return t('MoMo bot needs to be updated to use this model service.')
     case 'LOCAL_AGENT_MISSING': return t('The local agent is not available. Check its installation or pick another model.')
-    case 'LOCAL_AGENT_SIGNIN': return t('The local agent needs a sign-in before it can run.')
+    case 'LOCAL_AGENT_SIGNIN': return t('Check the local CLI’s account sign-in or API configuration.')
     case 'LOCAL_AGENT_QUOTA': return t('The local agent is out of quota.')
     case 'LOCAL_AGENT_BUSY': return t('The local agent is busy right now. Wait a moment, then try again.')
     case 'LOCAL_AGENT_EXIT': return t('The local agent closed unexpectedly. Try again.')

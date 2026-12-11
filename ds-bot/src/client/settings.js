@@ -568,7 +568,7 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
-export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh, navigationKey }) {
+export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh, navigationKey, currentSessionId }) {
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [paletteFailures, setPaletteFailures] = useState(0)
@@ -1072,7 +1072,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       case 'computer': return h(ComputerPage, { roster, actions, run, Section: SetSection, Row: SetRow, Switch })
       case 'browser': return h(BrowserPage, { roster, actions, run, Section: SetSection, Row: SetRow })
       case 'web-search': return hasWebSearch ? dsh.renderSlot('settings.section', { close }, { only: 'web-search' }) : null
-      case 'capabilities': return h(CapabilityCenter, { roster, actions, run, sessionId: id ?? null })
+      case 'capabilities': return h(CapabilityCenter, { roster, actions, run, sessionId: id ?? null, currentSessionId })
       case 'secrets': return h(SecretsPage, { roster, actions, run, Section: SetSection })
       case 'privacy': return h(PrivacyPage, { actions, run, Section: SetSection, Row: SetRow, readOnly: Boolean(roster?.readOnly) })
       case 'feedback': return h(FeedbackPage, { actions, run, Section: SetSection, Row: SetRow })

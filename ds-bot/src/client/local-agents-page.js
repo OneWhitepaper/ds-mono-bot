@@ -3,7 +3,7 @@
 // on one of these when the user chooses it: on the Create Bot form, or later
 // under Runs on in the Bot's settings.
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
-import { AgentLogo, shortVersion } from './agent-cards.js'
+import { AgentConnectionTest, AgentLogo, agentAuthLabel, shortVersion } from './agent-cards.js'
 import { PlusIcon, TrashIcon } from './icons.js'
 import { call } from './api.js'
 import { dateLocale, t } from './i18n.js'
@@ -85,6 +85,61 @@ function ProfileForm({ initial, detected, submit, close }) {
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: !canSave, onClick: save }, saving ? t('Saving…') : t('Save'))))
 }
 
+function ExecutableForm({ agent, outsidePath = [], close, submit }) {
+  const candidates = agent?.executables ?? []
+  const override = agent?.executableOverride ?? ''
+  const [route, setRoute] = useState(agent?.route ?? outsidePath[0]?.route ?? '')
+  const [choice, setChoice] = useState(!agent || (override && !candidates.some(entry => entry.path === override)) ? 'manual' : override)
+  const [manual, setManual] = useState(override)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const path = choice === 'manual' ? manual.trim() : choice
+  const save = async () => {
+    if (saving || route === '' || (choice === 'manual' && path === '')) return
+    setSaving(true)
+    setError('')
+    try {
+      await submit({ route, path: path || null })
+      close()
+    } catch (failure) {
+      setError(failure.message)
+      setSaving(false)
+    }
+  }
+  return h('div', { className: 'bt-set-form' },
+    agent ? h('div', { className: 'bt-set-field' },
+      h('span', null, t('CLI executable')),
+      h(SelectMenu, {
+        'aria-label': t('CLI executable'), value: choice, onChange: setChoice, disabled: saving,
+        options: [
+          { value: '', label: t('Automatic') },
+          ...candidates.map(entry => ({
+            value: entry.path,
+            label: entry.version ? `${shortVersion(entry.version)} · ${entry.path}` : entry.path,
+          })),
+          { value: 'manual', label: t('Enter a path') },
+        ],
+      })) : h('div', { className: 'bt-set-field' },
+      h('span', null, t('Agent')),
+      h(SelectMenu, {
+        'aria-label': t('Agent'), value: route, onChange: setRoute, disabled: saving,
+        options: outsidePath.map(entry => ({ value: entry.route, label: entry.name })),
+      })),
+    choice === 'manual' ? h('label', { className: 'bt-set-field' },
+      h('span', null, t('Executable path')),
+      h('input', {
+        className: 'bt-input bt-la-code-input', value: manual, disabled: saving, spellCheck: false,
+        onChange: event => setManual(event.target.value),
+      })) : null,
+    error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
+    h('div', { className: 'bt-set-actions bt-set-form-foot' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
+      h('button', {
+        type: 'button', className: 'bt-send bt-soft-sm',
+        disabled: saving || route === '' || (choice === 'manual' && path === ''), onClick: () => void save(),
+      }, saving ? t('Saving…') : t('Save'))))
+}
+
 function useCopySignIn(command) {
   const [note, setNote] = useState(null)
   const copy = () => {
@@ -106,27 +161,31 @@ function useCopySignIn(command) {
   return { copy, message }
 }
 
-// A detected agent's row: logo, name + version, path, and sign-in state. An agent
-// that is already signed in or has no sign-in command of its own shows no Sign in
-// button; when clicked, the copy result is always visible (#1083).
-export function AgentSignInRow({ agent, quotaAction }) {
+// API users can still switch to official account sign-in. Keep the full command
+// visible after clicking, even if clipboard access fails (#1083).
+export function AgentSignInRow({ agent, quotaAction, onConfigure, readOnly = false }) {
   const { copy, message } = useCopySignIn(agent.signIn)
   const version = shortVersion(agent.version)
-  const canSignIn = Boolean(agent.signIn) && agent.signedIn !== true
-  const status = agent.signedIn === true ? t('Signed in') : agent.signedIn === false ? t('Not signed in') : null
+  const available = agent.available !== false
+  const canSignIn = available && Boolean(agent.signIn) && (agent.signedIn !== true || agent.authMethod === 'api')
+  const status = !available || agent.signedIn != null || agent.authMethod || agent.signIn ? agentAuthLabel(agent) : null
+  const path = agent.path ?? agent.executableOverride
   return h('div', { className: 'bt-set-row bt-la-row' },
     h(AgentLogo, { route: agent.route, name: agent.name, size: 32, className: 'bt-cli-logo bt-la-logo' }),
     h('div', { className: 'bt-set-copy bt-la-copy' },
       h('span', { className: 'bt-la-head' },
         h('span', { className: 'bt-la-name' }, agent.name),
         version ? h('span', { className: 'bt-la-ver' }, version) : null),
-      agent.path ? h('span', { className: 'bt-la-path' }, agent.path) : null,
+      path ? h('span', { className: 'bt-la-path', title: path }, path) : null,
       message),
-    status !== null || canSignIn || quotaAction ? h('div', { className: 'bt-set-control bt-la-actions' },
-      status !== null ? h('span', { className: 'bt-la-state', 'data-state': String(agent.signedIn) },
+    h('div', { className: 'bt-set-control bt-la-actions' },
+      status !== null ? h('span', { className: 'bt-la-state', 'data-state': String(available && agent.signedIn === true) },
         h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), status) : null,
-      canSignIn ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Copies the sign-in command'), onClick: copy }, t('Sign in')) : null,
-      quotaAction) : null)
+      onConfigure ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onConfigure }, t('Choose CLI')) : null,
+      available && !readOnly ? h(AgentConnectionTest, { key: path, route: agent.route }) : null,
+      canSignIn ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Copies the sign-in command'), onClick: copy },
+        agent.authMethod === 'api' ? t('Account sign-in command') : t('Sign in')) : null,
+      available ? quotaAction : null))
 }
 
 function QuotaPanel({ result, loading, refresh, id }) {
@@ -161,7 +220,7 @@ function QuotaPanel({ result, loading, refresh, id }) {
       : null)
 }
 
-function AgentQuotaRow({ agent }) {
+function AgentQuotaRow({ agent, ...props }) {
   const id = useId()
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -181,7 +240,7 @@ function AgentQuotaRow({ agent }) {
     }
   }
   return h('div', null,
-    h(AgentSignInRow, { agent, quotaAction: h('button', {
+    h(AgentSignInRow, { ...props, agent, quotaAction: h('button', {
       type: 'button', className: 'bt-soft bt-soft-sm', disabled: loading,
       'aria-controls': id, 'aria-expanded': open,
       onClick: () => { if (open) setResult(null); else void check() },
@@ -192,10 +251,7 @@ function AgentQuotaRow({ agent }) {
 function ProfileRow({ profile, armed, disabled = false, onEdit, onRemove, onBlurRemove }) {
   const { copy, message } = useCopySignIn(profile.signIn)
   const version = shortVersion(profile.version)
-  const canSignIn = profile.available !== false && Boolean(profile.signIn) && profile.signedIn !== true
-  const status = profile.available === false ? t('Not installed')
-    : profile.signedIn === true ? t('Signed in')
-      : profile.signedIn === false ? t('Not signed in') : null
+  const canSignIn = profile.available !== false && Boolean(profile.signIn) && (profile.signedIn !== true || profile.authMethod === 'api')
   return h('div', { className: 'bt-set-row bt-la-row' },
     h(AgentLogo, { route: profile.route, name: profile.displayName ?? profile.name, size: 32, className: 'bt-cli-logo bt-la-logo' }),
     h('div', { className: 'bt-set-copy bt-la-copy' },
@@ -205,9 +261,13 @@ function ProfileRow({ profile, armed, disabled = false, onEdit, onRemove, onBlur
       profile.configDir ? h('span', { className: 'bt-la-path' }, profile.configDir) : null,
       message),
     h('div', { className: 'bt-set-control bt-la-actions' },
-      status !== null ? h('span', { className: 'bt-la-state', 'data-state': String(profile.available === false ? false : profile.signedIn) },
-        h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), status) : null,
-      canSignIn ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Copies the sign-in command'), onClick: copy }, t('Sign in')) : null,
+      h('span', { className: 'bt-la-state', 'data-state': String(profile.available !== false && profile.signedIn === true) },
+        h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), agentAuthLabel(profile)),
+      profile.available !== false && !disabled ? h(AgentConnectionTest, {
+        key: `${profile.path ?? ''}:${profile.configDir ?? ''}`, route: profile.route,
+      }) : null,
+      canSignIn ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Copies the sign-in command'), onClick: copy },
+        profile.authMethod === 'api' ? t('Account sign-in command') : t('Sign in')) : null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onEdit }, t('Edit')),
       h('button', {
         type: 'button',
@@ -245,16 +305,37 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   }
   if (view.available === false) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot register local agent routes.'))
   const profiles = view.profiles ?? []
-  const profileCapable = view.detected.filter(agent => agent.supportsProfiles === true)
+  const profileCapable = view.detected.filter(agent => agent.available !== false && agent.supportsProfiles === true)
   const canAddProfile = profileCapable.length > 0
+  const detectedRoutes = new Set(view.detected.map(agent => agent.route))
+  const outsidePath = (view.builtIns ?? []).filter(agent => !detectedRoutes.has(agent.route))
+  const saveExecutable = payload => call('local-agent-executable-set', payload).then(setView)
   return [
     h('section', { key: 'found', className: 'bt-set-section', 'data-tour': 'la-detected' },
       h('div', { className: 'bt-la-sec-head' },
         h('h3', null, t('Detected agents')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: refresh }, t('Refresh'))),
+        h('div', { className: 'bt-set-control bt-la-actions' },
+          !readOnly && outsidePath.length > 0 && editing !== 'executable:new' ? h('button', {
+            type: 'button', className: 'bt-soft bt-soft-sm',
+            onClick: () => { setArmedRemove(null); setEditing('executable:new') },
+          }, t('Specify CLI path')) : null,
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: refresh }, t('Refresh')))),
       h('div', { className: 'bt-set-card' },
         view.detected.length === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No agent CLIs found'))) : null,
-        view.detected.map(agent => h(agent.supportsQuota === true ? AgentQuotaRow : AgentSignInRow, { key: agent.route, agent })))),
+        view.detected.map(agent => {
+          const key = `executable:${agent.route}`
+          return editing === key && !readOnly
+            ? h(ExecutableForm, {
+              key, agent, close: () => setEditing(null),
+              submit: saveExecutable,
+            })
+            : h(agent.supportsQuota === true ? AgentQuotaRow : AgentSignInRow, {
+              key, agent, readOnly, onConfigure: readOnly ? undefined : () => { setArmedRemove(null); setEditing(key) },
+            })
+        }),
+        editing === 'executable:new' && !readOnly ? h(ExecutableForm, {
+          key: 'executable:new', outsidePath, close: () => setEditing(null), submit: saveExecutable,
+        }) : null)),
     canAddProfile || profiles.length > 0 ? h('section', { key: 'profiles', className: 'bt-set-section' },
       h('div', { className: 'bt-la-sec-head' },
         h('h3', null, t('Profiles')),
@@ -312,6 +393,9 @@ export function LocalAgentsPage({ run, readOnly = false }) {
               h('span', { className: 'bt-la-head' }, h('span', { className: 'bt-la-name' }, agent.name)),
               h('span', { className: 'bt-la-path' }, [agent.command, ...(agent.args ?? [])].join(' '))),
             h('div', { className: 'bt-set-control bt-la-actions' },
+              agent.available !== false && !readOnly ? h(AgentConnectionTest, {
+                key: `${agent.command}:${JSON.stringify(agent.args)}`, route: agent.route,
+              }) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) { setArmedRemove(null); setEditing(agent.id) } } }, t('Edit')),
               h('button', {
                 type: 'button',

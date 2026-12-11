@@ -20,7 +20,7 @@ The repository owner requested a complete MoMo bot brand conversion on November 
 - Use the provided artwork for the app, installer, start window and desktop interface. Derive a small monochrome cat for the macOS menu bar. Keep the original artwork in `app/scripts/assets/` so every variant can be rebuilt.
 - The desktop default theme remains named MoMo. Give light mode a warm white canvas and a lavender sidebar; give dark mode plum surfaces and a lighter violet accent. Use the same theme tokens in MoMo bot, MoMo agent, the appearance picker, and the startup window. Other themes, accents, backgrounds, and motion preferences keep their existing controls.
 - In an empty MoMo agent session, let the cat mark welcome the user above the workspace control. The mark gives a brief wave on hover when motion is enabled. Standard Bot conversations and custom Bot avatars retain their own presentation.
-- At the owner's request, MoMo bot's sidebar footer shows the settings gear beside an always-visible cat pill labeled **Back to MoMo agent**, matching MoMo agent's existing **Back to MoMo bot** pill. Both pills omit switch arrows. Move the standalone Plugins shortcut into the gear menu; keep its existing plugin-management destination.
+- The desktop keeps navigation in a fixed icon strip beside the independently collapsible conversation list. MoMo agent offers Conversations, Scheduled tasks, and Library. MoMo bot offers Conversations, Inbox, and Library. Both modes put the settings gear at the bottom of the strip and keep the cat pill for switching modes in the conversation footer. The gear menu includes Plugins.
 
 ## Animated MoMo cat Bot character
 

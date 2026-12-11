@@ -12,7 +12,7 @@
 // The local-agent layer (`src/host/local-agents/discover.js`, read-only reference)
 // solves the same problem for agent CLIs with a login-shell probe plus a list of
 // well-known install folders. This module is the plugin-system twin: deliberately
-// self-contained because the plugin env contract (closed allowlist, nullification
+// separate because the plugin env contract (closed allowlist, nullification
 // overlay, verbatim declared env) differs from the agent env contract, and because
 // the agent list carries CLI-specific folders a plugin subprocess has no business
 // searching. What plugins need is exactly the user's own PATH, reconstructed:
@@ -36,33 +36,15 @@
 // `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`) into whatever the user's login shell executes.
 import { existsSync, readdirSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { basename, delimiter, dirname, join, posix, win32 } from 'node:path'
+import { delimiter, dirname, join, posix, win32 } from 'node:path'
 import { runProbeCommand } from '../local-agents/discover.js'
+import { loginPathCommand, parseLoginPathOutput, resolveLoginShell } from '../shell-path.js'
 import { sanitizePluginEnv } from './env.js'
+
+export { extractLoginPathSlice, LOGIN_PATH_END, LOGIN_PATH_START, parseLoginPathOutput } from '../shell-path.js'
 
 const LOGIN_PROBE_TIMEOUT_MS = 5_000
 const MAX_EXTRA_DIRS = 128
-
-// Unique sentinels bracketing the PATH output: login shells may echo profile noise,
-// greetings, or command echoes onto stdout (broken `echo` in ~/.zshrc, fish greeting,
-// keychain output). Only the slice between the LAST start marker and its matching
-// end marker is trusted; everything else is discarded.
-export const LOGIN_PATH_START = '__DSB_PATH_START__'
-export const LOGIN_PATH_END = '__DSB_PATH_END__'
-
-// The probe command intentionally never interpolates `$PATH` in POSIX shells:
-// fish expands list variables element-wise without separators (`printf %s "$PATH"`
-// concatenates entries into garbage), so a uniform external-printer approach keeps
-// every shell honest. fish gets its own `(string join : -- $PATH)` form because
-// `/usr/bin/printenv` does not understand fish syntax and POSIX shells lack
-// fish's `string` builtin. The trailing `echo` guarantees a newline before the end
-// marker even when the printer omits one (GNU coreutils `printenv PATH` behavior).
-function loginPathCommand(shell) {
-  if (typeof shell === 'string' && basename(shell) === 'fish') {
-    return `echo ${LOGIN_PATH_START}; string join : -- $PATH; echo; echo ${LOGIN_PATH_END}`
-  }
-  return `echo ${LOGIN_PATH_START}; /usr/bin/printenv PATH; echo; echo ${LOGIN_PATH_END}`
-}
 
 // Well-known install folders checked with existsSync, mirroring the user-facing
 // subset of the local-agent search list (agent-CLI-specific folders deliberately excluded).
@@ -173,39 +155,6 @@ function dirsContainNode(dirs, { platform, exists }) {
   return dirs.some(dir => exists(join(dir, nodeName)))
 }
 
-// Extract the trusted PATH slice out of raw probe stdout: the content between the
-// LAST start sentinel and the first end sentinel that follows it. Profile noise
-// before the last start marker (including any spurious earlier marker a profile
-// happens to echo) is discarded; output without the bracket pair yields null and
-// contributes no directories at all — a partial parse of noisy output is worse
-// than none because garbage lines can concatenate into phantom directories.
-export function extractLoginPathSlice(raw) {
-  const text = String(raw ?? '')
-  const start = text.lastIndexOf(LOGIN_PATH_START)
-  if (start === -1) return null
-  const rest = text.slice(start + LOGIN_PATH_START.length)
-  const end = rest.indexOf(LOGIN_PATH_END)
-  if (end === -1) return null
-  return rest.slice(0, end)
-}
-
-// Login-shell probe output, split into clean directory entries. Input must be the
-// sentinel-bracketed raw stdout of the probe command; entries containing control
-// characters (`\r`, `\n`, `\0`) are rejected because a real directory never carries
-// them and their presence means noise leaked inside the bracket. Exported for tests;
-// the split is delimiter-aware because POSIX shells speak `:`.
-export function parseLoginPathOutput(text, { delim = delimiter, max = MAX_EXTRA_DIRS } = {}) {
-  const slice = extractLoginPathSlice(text)
-  if (slice === null) return []
-  const outputLine = slice.replace(/^[\r\n]+|[\r\n]+$/g, '')
-  return [...new Set(
-    outputLine
-      .split(delim)
-      .filter(entry => (entry.startsWith('/') || /^[A-Za-z]:[\\/]/.test(entry))
-        && !entry.includes('\r') && !entry.includes('\n') && !entry.includes('\0')),
-  )].slice(0, max)
-}
-
 // The environment every probe child spawned from this module runs with: the plugin
 // env contract's allowlist applied to the parent process env. This never inherits
 // `discover.js`'s agent-CLI environment — its PATH would inject agent search dirs
@@ -231,15 +180,6 @@ function comspecOf(env) {
     if (key && typeof source[key] === 'string' && source[key].trim() !== '') return source[key].trim()
   }
   return 'cmd.exe'
-}
-
-function resolveLoginShell(env = process.env, { getUserInfo = userInfo } = {}) {
-  if (typeof env?.SHELL === 'string' && env.SHELL.trim() !== '') return env.SHELL.trim()
-  try {
-    const accountShell = getUserInfo()?.shell
-    if (typeof accountShell === 'string' && accountShell.trim() !== '') return accountShell.trim()
-  } catch { /* container UID or environment without a passwd entry */ }
-  return '/bin/sh'
 }
 
 async function defaultProbe(file, args, { env, platform = process.platform, spawnCommand } = {}) {

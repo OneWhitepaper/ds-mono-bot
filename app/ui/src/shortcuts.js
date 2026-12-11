@@ -1,6 +1,5 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { inboxCoversChat } from '../../../ds-bot/src/client/inbox-state.js'
 import { CloseIcon } from '../../../ds-bot/src/client/icons.js'
 import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
@@ -46,7 +45,7 @@ export function getLiveShortcutContext() {
 
 /**
  * Resolves the topmost active modal kind following actual z-index stacking
- * (75 shortcuts > 70 palette/groupSearch > 66 releaseNotes > 61 memory > 60 settings > dialogs > inbox).
+ * (75 shortcuts > 70 palette/groupSearch > 66 releaseNotes > 61 memory > 60 settings > dialogs).
  */
 export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined' ? null : document) {
   if (!uiSnap) return null
@@ -56,9 +55,8 @@ export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined'
   if (uiSnap.releaseNotes) return 'dialog'
   if (uiSnap.memory) return 'memory'
   if (uiSnap.settings) return 'settings'
-  if (uiSnap.newChat || uiSnap.exchange || uiSnap.voice || uiSnap.signIn
+  if (uiSnap.newChat || uiSnap.exchange || uiSnap.groupActivity || uiSnap.voice || uiSnap.signIn
     || uiSnap.conversationEditor || uiSnap.conversationSearch || uiSnap.conversationMemory) return 'dialog'
-  if (inboxCoversChat(uiSnap)) return 'inbox'
   if (doc && typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"]')) return 'dialog'
   return null
 }

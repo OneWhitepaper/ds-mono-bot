@@ -4,11 +4,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
+import { LIBRARY_REFERENCE_SOURCE } from './context-messages.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { addressedSession, fallbackReturnAddress, returnAddress, threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { fileSourcesFromReference, fileSourcesFromToolResult, mergeFileSources } from '../shared/file-sources.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -142,12 +144,20 @@ export function answerSender(rt, id, source, text, long, options = {}) {
 
 // A group's own Session never reaches a model, so the snapshot DSH prepared there
 // rides with the user's queued message to the members who answer it.
-export function attachReference(queued, source, text) {
-  const post = queued?.findLast(item => item.botId === undefined && item.kickoff !== true)
+export function attachReference(queued, source, text, sessionId) {
+  const library = source?.kind === LIBRARY_REFERENCE_SOURCE
+  const post = queued?.findLast(item => item.botId === undefined && item.kickoff !== true
+    && (!library || item.userRequestId === source.requestId))
   if (post === undefined || text === '') return
   const labels = (Array.isArray(source?.references) ? source.references : [])
     .map(reference => reference?.label).filter(label => typeof label === 'string' && label !== '')
-  post.references = [...(post.references ?? []), { labels, text }]
+  const libraryImage = library && (source.libraryRoomImages === true || source.libraryRoomReferences === true)
+    ? { sessionId, requestId: source.requestId, ...(source.libraryRoomReferences === true && { includeText: true }) } : undefined
+  post.references = [...(post.references ?? []), {
+    labels, text,
+    ...(library ? { library: true } : {}),
+    ...(libraryImage ? { libraryImage } : {}),
+  }]
 }
 
 // A tool call some models write into their text instead of making it (the XML-like
@@ -313,9 +323,11 @@ export function install(rt) {
   const queueRoomMessage = (roomId, item) => roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), item])
   // Member turns of a group round the user stopped: what they end with stays out of the group.
   const stoppedRoomTurns = new Set()
-  // Running DSH subagents spawned by each Bot Session: parentSessionId -> Map<childId, {childId, label?, since}>.
-  /** @type {Map<string, Map<string, {childId:string, label?:string, since:number}>>} */
+  // Running DSH subagents spawned by each Bot Session: parentSessionId -> Map<childId, info>.
+  /** @type {Map<string, Map<string, {childId:string, label?:string, since:number, parentTurn?:number, workId?:string}>>} */
   const subagentsByParent = new Map()
+  const stoppedRoomBackgroundTurns = new Map()
+  const roomJobTurns = new Map()
   /** @type {Map<string, string>} childId -> parentSessionId */
   const subagentParent = new Map()
   // Subagent child IDs and parent Sessions whose subagents were stopped by the user;
@@ -374,6 +386,7 @@ export function install(rt) {
       childId,
       label: redact(label) || existing?.label || subagentLabelFromCall(parentEntry, redact),
       since: existing?.since ?? since,
+      parentTurn: existing?.parentTurn ?? parentEntry?.turn,
       ...(typeof workId === 'string' && workId !== '' ? { workId } : {}),
     })
     if (rt.groupOwners.has(parentId)) {
@@ -421,6 +434,49 @@ export function install(rt) {
   }
 
   const hasSubagents = id => (subagentsByParent.get(id)?.size ?? 0) > 0
+  rt.activeRoomSubagentTurn = (id, { since, turn, afterSince } = {}) => {
+    for (const sub of subagentsByParent.get(id)?.values() ?? []) {
+      if (sub.parentTurn === undefined) continue
+      if (turn !== undefined) {
+        if (sub.parentTurn === turn) return sub.parentTurn
+        continue
+      }
+      if (sub.since === since) return sub.parentTurn
+      if (afterSince === true && Number.isFinite(since) && sub.since >= since) return sub.parentTurn
+    }
+    return undefined
+  }
+  rt.liveRoomActivityJobTurn = (id, { except } = {}) => {
+    const jobTurns = roomJobTurns.get(id)
+    if (jobTurns === undefined) return undefined
+    const running = new Set((rt.runningJobs?.(id) ?? []).map(job => job.id))
+    let found
+    for (const [jobId, jobTurn] of jobTurns) {
+      if (!running.has(jobId) || jobTurn === except) continue
+      found = jobTurn
+    }
+    return found
+  }
+  const noteStoppedRoomBackground = (id, turn) => {
+    const key = `${id}:${turn}`
+    stoppedRoomBackgroundTurns.delete(key)
+    stoppedRoomBackgroundTurns.set(key, Date.now())
+    if (stoppedRoomBackgroundTurns.size > STOPPED_KEPT) {
+      stoppedRoomBackgroundTurns.delete(stoppedRoomBackgroundTurns.keys().next().value)
+    }
+  }
+  rt.stoppedRoomBackgroundAt = (id, turn) => stoppedRoomBackgroundTurns.get(`${id}:${turn}`)
+  const roomActivityJobIds = (id, turn) => {
+    const jobTurns = roomJobTurns.get(id)
+    return jobTurns === undefined ? [] : (rt.runningJobs?.(id) ?? [])
+      .filter(job => jobTurns.get(job.id) === turn).map(job => job.id)
+  }
+  rt.hasRoomActivityJobs = (id, turn) => roomActivityJobIds(id, turn).length > 0
+  rt.canStopRoomActivity = (id, turn) => {
+    const liveTurn = live.get(id)?.turn
+    return liveTurn === turn || (liveTurn === undefined
+      && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
+  }
 
   const subagentsForWork = (sessionId, workId) => {
     if (typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return []
@@ -497,7 +553,7 @@ export function install(rt) {
       if (ids !== undefined && ids.size > 0) return false
       return stoppedToolJobSessions.has(sessionId)
     }
-    return (ids !== undefined && ids.size > 0) || stoppedToolJobSessions.has(sessionId)
+    return stoppedToolJobSessions.has(sessionId)
   }
 
   const suppressToolJobs = (sessionId) => {
@@ -518,26 +574,27 @@ export function install(rt) {
     void (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).then(agent => agent?.cancel?.(reason, { keepInbox: true })).catch(() => {})
   }
 
-  function clearQueuedToolJobNotices(sessionId) {
+  function clearQueuedToolJobNotices(sessionId, jobIds, agent = liveAgentInMemory(sessionId)) {
     if (typeof sessionId !== 'string' || sessionId === '') return 0
-    const agent = liveAgentInMemory(sessionId)
     if (agent === undefined) return 0
     let removed = 0
     for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
-      if (message?.source?.kind === 'tool-jobs') {
+      if (message?.source?.kind === 'tool-jobs'
+        && (jobIds === undefined || jobIds.has(extractToolJobId(message.source, message.content)))) {
         if (agent.inbox.remove(message.id)) removed += 1
       }
     }
     return removed
   }
 
-  async function stopSessionJobs(sessionId, reason = 'stopped') {
+  async function stopSessionJobs(sessionId, reason = 'stopped', { jobIds, agent } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return false
     const jobs = serviceOf(ctx, 'jobs')
-    const active = rt.runningJobs?.(sessionId) ?? []
+    const active = (rt.runningJobs?.(sessionId) ?? []).filter(job => jobIds === undefined || jobIds.has(job.id))
     let killedAny = false
+    if (jobIds !== undefined) for (const jobId of jobIds) rememberStoppedJobId(sessionId, jobId)
     for (const job of active) {
-      rememberStoppedJobId(sessionId, job.id)
+      if (jobIds === undefined) rememberStoppedJobId(sessionId, job.id)
       try {
         const res = await jobs?.kill?.(job.id, sessionId, reason)
         if (res !== 'already-finished') killedAny = true
@@ -547,8 +604,8 @@ export function install(rt) {
         }
       }
     }
-    const cleared = clearQueuedToolJobNotices(sessionId)
-    if (active.length > 0 || cleared > 0) suppressToolJobs(sessionId)
+    const cleared = clearQueuedToolJobNotices(sessionId, jobIds, agent)
+    if (jobIds === undefined && (active.length > 0 || cleared > 0)) suppressToolJobs(sessionId)
     return killedAny || active.length > 0 || cleared > 0
   }
 
@@ -622,6 +679,12 @@ export function install(rt) {
       childIds = descendantSubagentIds(sessionId)
     }
     if (childIds.length === 0) return false
+    if (rt.groupOwners.has(sessionId) && map !== undefined) {
+      for (const childId of childIds) {
+        const turn = map.get(childId)?.parentTurn
+        if (turn !== undefined) noteStoppedRoomBackground(sessionId, turn)
+      }
+    }
     if (scoped) {
       if (map !== undefined) {
         for (const childId of childIds) map.delete(childId)
@@ -655,6 +718,32 @@ export function install(rt) {
         : (message?.source?.kind === 'subagent-settled' || stoppedSubagents.has(senderId))
       if (shouldRemove) parent.inbox.remove(message.id)
     }
+    return true
+  }
+
+  rt.stopRoomActivity = async ({ sessionId, turn, roomId, botId }, verify) => {
+    const agent = live.get(sessionId)?.turn === turn
+      ? await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId) : undefined
+    verify()
+    const parentRunning = live.get(sessionId)?.turn === turn
+    if (parentRunning && !agent?.cancel) return false
+    const children = [...(subagentsByParent.get(sessionId)?.values() ?? [])]
+      .filter(child => child.parentTurn === turn)
+      .map(child => child.childId)
+    const jobIds = new Set(roomActivityJobIds(sessionId, turn))
+    if (jobIds.size > 0 || children.length > 0) noteStoppedRoomBackground(sessionId, turn)
+    const cancelledApprovals = rt.cancelApprovals?.(sessionId, turn) === true
+    const closedSecrets = roomId && botId
+      ? rt.cancelStoppedGroupSecretRequests?.(roomId, botId, { includeDirect: true, sessionId, turn }) === true
+      : false
+    if (parentRunning) agent.cancel({ kind: 'user' }, { keepInbox: true })
+    const [stoppedJobs, stoppedChildren] = await Promise.all([
+      jobIds.size > 0 && stopSessionJobs(sessionId, 'stopped in group', { jobIds, agent }),
+      children.length > 0 && stopSubagents(sessionId, { childIds: children }),
+    ])
+    if (closedSecrets) await rt.save?.()
+    const stopped = Boolean(parentRunning || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets)
+    if (!stopped) throw Object.assign(new Error('This group activity is no longer active'), { code: 'bot/stale' })
     return true
   }
 
@@ -1121,7 +1210,10 @@ export function install(rt) {
 
   const claimTrigger = (sessionId, entry, info) => {
     entry.info = info
-    if (rt.groupOwners.has(sessionId)) return
+    if (rt.groupOwners.has(sessionId)) {
+      if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+      return
+    }
     const work = rt.workOf?.(info)
     const internalWork = !answersUser(info) && rt.ownsWork?.(rt.selfOf(sessionId), work)
       && rt.workAsker(work)?.senderSessionId !== undefined
@@ -1736,8 +1828,33 @@ export function install(rt) {
     }
     const entry = liveOf(id)
     if (rt.groupOwners.has(id) && ROOM_PROGRESS_EVENTS.has(event.type)) rt.touchRoomTurn?.(id)
+    if (rt.library && rt.groupOwners.has(id) && entry.turn !== undefined) {
+      const data = event.data
+      let sources
+      if (event.type === 'user/message') sources = fileSourcesFromReference(data?.source)
+      else if (event.type === 'tool/ptc-dispatch') sources = fileSourcesFromToolResult(data, rt.sessionFolder?.(session))
+      else if (event.type === 'tool/result' && event.surfaceOp !== 'replace' && event.surfaceOp?.op !== 'replace') {
+        const message = data?.message
+        const call = entry.calls?.get(message?.toolCallId ?? message?.source?.callId ?? data?.callId)
+        if (call) sources = fileSourcesFromToolResult({
+          ...data, name: call.name, arguments: call.args, content: message?.content,
+          isError: message?.isError ?? data?.isError,
+        }, rt.sessionFolder?.(session))
+      }
+      if (sources?.length) entry.fileSources = mergeFileSources(entry.fileSources, sources)
+    }
     if (event.type === 'turn/end') lastRoomStreamTouch.delete(id)
     switch (event.type) {
+      case 'job/registered': {
+        const { owner, jobId, toolCall } = event.data ?? {}
+        if (owner !== id || !rt.groupOwners.has(id) || entry.turn === undefined || typeof jobId !== 'string'
+          || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) break
+        let jobTurns = roomJobTurns.get(id)
+        if (jobTurns === undefined) roomJobTurns.set(id, jobTurns = new Map())
+        jobTurns.set(jobId, entry.turn)
+        if (jobTurns.size > STOPPED_KEPT) jobTurns.delete(jobTurns.keys().next().value)
+        break
+      }
       case 'subagent/catalog': {
         const childId = event.data?.childId
         const label = typeof event.data?.label === 'string' ? event.data.label.trim() : undefined
@@ -1904,6 +2021,7 @@ export function install(rt) {
         recordTurn(id, event.data?.turn)
         entry.since = event.time ?? Date.now()
         entry.texts = []
+        entry.fileSources = undefined
         entry.shown = 0
         entry.local = false
         entry.localProgress = undefined
@@ -2081,6 +2199,7 @@ export function install(rt) {
             ...(source.fromTaskId ? { fromTaskId: source.fromTaskId } : {}),
             ...(source.claims === undefined ? {} : { claims: source.claims }),
             ...(source.changes === undefined ? {} : { changes: source.changes }),
+            ...(source.fileSources === undefined ? {} : { fileSources: source.fileSources }),
             ...(source.duration === undefined ? {} : { duration: source.duration }),
             ...(source.member ? { member: true } : {}),
             ...(source.mentions ? { mentions: source.mentions } : {}),
@@ -2169,8 +2288,8 @@ export function install(rt) {
           }
         } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
           queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)) })
-        } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {
-          attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content))
+        } else if ((source?.kind === REFERENCE_KIND || source?.kind === LIBRARY_REFERENCE_SOURCE) && rt.roomOf(id)) {
+          attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content), id)
         } else if (source?.kind === 'subagent-settled') {
           const run = rt.subWorkRun?.(source.senderSessionId, new Set())
           if (run !== undefined) {
@@ -2198,6 +2317,7 @@ export function install(rt) {
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
             queueRoomMessage(rt.roomOf(id).id, {
               text: textOf(event.data.content),
+              ...(typeof source.rpcId === 'string' ? { userRequestId: source.rpcId } : {}),
               ...(images.length > 0 ? { images } : {}),
               ...(files.length > 0 ? { files } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),
@@ -2212,7 +2332,7 @@ export function install(rt) {
           if (own !== undefined && !rt.taskOwners?.has(id)) {
             entry.userInput = true
             rt.userWrote(own)
-            rt.resetBotLoops?.(own)
+            if (source.kind === 'user' && source.handoff !== true) rt.resumeForegroundOnUserMessage?.(own, id)
           }
           let dropped = false
           const question = state.questions[id]
@@ -2316,7 +2436,7 @@ export function install(rt) {
         const texts = entry.texts.slice(entry.shown)
         const wroteText = entry.texts.length > 0
         const shown = entry.shown > 0 || (info?.retried === true && promisedOpenings.delete(info.exchangeId))
-        const { lastText, lastTextBlock, lastRoomParts, lastCalled } = entry
+        const { lastText, lastTextBlock, lastRoomParts, lastCalled, fileSources } = entry
         const localRoom = entry.local === true && speaksInGroup(id, info)
         const usage = entry.usage
         const toolCount = entry.toolCount ?? 0
@@ -2333,6 +2453,7 @@ export function install(rt) {
         const turn = Number.isInteger(event.data?.turn) ? event.data.turn : entry.turn
         const since = entry.since
         entry.turn = undefined
+        entry.fileSources = undefined
         entry.info = undefined
         entry.texts = []
         entry.shown = 0
@@ -2650,6 +2771,7 @@ export function install(rt) {
               // to a slow out-of-round post that would race the reply.
               const split = abortedTurn ? undefined : groupReply()
               if (!abortedTurn) postHeldSteps(split.steps)
+              if (!abortedTurn) waiter.setFileSources?.(fileSources)
               roomWaiters.delete(info.exchangeId)
               waiter.resolve(abortedTurn ? null : state.questions[id] !== undefined || state.views[id] !== undefined ? { answer: true, text: split.reply } : split.reply)
             }
@@ -2659,7 +2781,7 @@ export function install(rt) {
             if (failure !== undefined) void rt.lateRoomFailure?.(id, info, failure)
             else {
               const split = groupReply()
-              void Promise.resolve(rt.lateRoomReply?.(id, info, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
+              void Promise.resolve(rt.lateRoomReply?.(id, info, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps, fileSources }))
                 .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
             }
           } else {
@@ -2672,7 +2794,7 @@ export function install(rt) {
           if (failure !== undefined) { if (!inRound) void rt.lateRoomFailure?.(id, info ?? {}, failure) }
           else if (reason?.kind !== 'aborted') {
             const split = groupReply()
-            void Promise.resolve(rt.lateRoomReply?.(id, info ?? {}, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
+            void Promise.resolve(rt.lateRoomReply?.(id, info ?? {}, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps, fileSources }))
               .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
           }
           else {
@@ -2889,6 +3011,7 @@ export function install(rt) {
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
+    roomJobTurns.delete(sessionId)
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     clearRunawayGuard(sessionId)
   }

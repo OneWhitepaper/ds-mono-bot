@@ -1,9 +1,13 @@
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { gitMarketIndexSource, isGitMarketIndexSourceAddress } from '@deepseek-ai/dsh-plugin-market-index/source'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { PlusIcon, PuzzleIcon } from '../../../ds-bot/src/client/icons.js'
+import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
+import { SearchInput } from '../../../ds-bot/src/client/ui/controls.js'
+import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
 const readIndexes = () => call('engine-plugin-market-list')
 const button = (label, props = {}, Icon) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', ...props }, Icon ? h(Icon) : null, t(label))
@@ -48,7 +52,7 @@ function MarketPlugin({ plugin, url, readOnly, busy, run, localize }) {
 }
 
 // The file format and install routing belong to Harness. The renderer handles only display and user selections.
-export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable, onInstalled }) {
+export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable, onInstalled, center = false, toolbarTarget }) {
   const [source, setSource] = useState(null)
   const [url, setUrl] = useState('')
   const [address, setAddress] = useState('')
@@ -67,6 +71,7 @@ export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable,
   const [reload, setReload] = useState(0)
   const [armedIndex, setArmedIndex] = useState('')
   const [pendingBuilds, setPendingBuilds] = useState(null)
+  const [addOpen, setAddOpen] = useState(false)
 
   useEffect(() => {
     let ignore = false
@@ -77,6 +82,12 @@ export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable,
   const gitSource = isGitMarketIndexSourceAddress(address)
   const indexUrl = indexes.some(index => index.url === url) ? url : indexes[0]?.url ?? ''
   const pagination = more?.url === indexUrl && more.terms === terms && more.refresh === refresh && more.reload === reload ? more : null
+
+  useEffect(() => {
+    if (!center) return undefined
+    const timer = setTimeout(() => { setTerms(query.trim()); setMore(null) }, 250)
+    return () => clearTimeout(timer)
+  }, [center, query])
 
   useEffect(() => {
     if (!source?.available || !indexUrl) { setEntries([]); setPage(null); setSearching(false); setSearchError(''); return undefined }
@@ -107,6 +118,7 @@ export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable,
       if (added) {
         setAddress(''); setIndexPath(''); setGitRef('')
         setUrl(result.indexes.at(-1)?.url ?? '')
+        setAddOpen(false)
       }
     } catch (failure) {
       setError(message(failure))
@@ -142,8 +154,24 @@ export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable,
     finally { setWorking(false) }
   }
 
+  const addForm = readOnly ? null : h('form', { className: 'dsb-market-source-form', onSubmit: addIndex },
+    sourceField('Plugin index URL', 'https://example.com/index.json', address, setAddress, working),
+    gitSource ? h('div', { className: 'dsb-market-source-options' },
+      sourceField('Index file in the repository (optional)', 'index.json', indexPath, setIndexPath, working),
+      sourceField('Git branch or commit (optional)', t('Repository default branch'), gitRef, setGitRef, working)) : null,
+    h('div', null, button('Add index', { type: 'submit', disabled: working || !address.trim() }, PlusIcon)))
+  const toolbar = center && toolbarTarget && source?.available ? createPortal(h(Fragment, null,
+    indexUrl ? h(SearchInput, { value: query, onChange: value => setQuery(value.slice(0, 240)), placeholder: t('Search plugins'), className: 'dsb-plugin-center-search' }) : null,
+    !readOnly ? button('Add index', { className: 'bt-soft bt-soft-sm bt-with-icon dsb-plugin-center-add-index', disabled: working,
+      onClick: () => { setError(''); setAddOpen(true) } }, PlusIcon) : null), toolbarTarget) : null
+  const addDialog = center && addOpen ? h(Dialog, {
+    title: t('Add index'), label: t('Add index'), size: 'sm', portal: true, focusTrap: true,
+    escapePriority: ESCAPE_PRIORITY.MODAL_CHILD, closeOnBackdrop: !working, onClose: () => { if (!working) setAddOpen(false) },
+  }, error ? h('p', { className: 'dsb-engine-error', role: 'alert' }, error) : null, addForm) : null
   return h('div', { className: 'dsb-plugin-discover', 'data-plugin-discover': '' },
-    error ? h('p', { className: 'dsb-engine-error', role: 'alert' }, error) : null,
+    toolbar,
+    addDialog,
+    error && !addOpen ? h('p', { className: 'dsb-engine-error', role: 'alert' }, error) : null,
     notice ? h('p', { className: 'dsb-engine-notice', role: 'status' }, notice) : null,
     pendingBuilds && pendingBuilds.request.url === indexUrl && !readOnly ? h('section', { className: 'dsb-market-section' },
       h('p', { role: 'status' }, t('Installing {name} requires these packages to run install scripts: {packages}.', {
@@ -162,13 +190,8 @@ export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable,
         } }) : null)
         : h('section', { className: 'dsb-market-section' },
           h('h2', null, t('Custom plugin indexes')),
-          h('p', null, t('Add a JSON index URL or a Git repository to browse its plugins.')),
-          readOnly ? null : h('form', { className: 'dsb-market-source-form', onSubmit: addIndex },
-            sourceField('Plugin index URL', 'https://example.com/index.json', address, setAddress, working),
-            gitSource ? h('div', { className: 'dsb-market-source-options' },
-              sourceField('Index file in the repository (optional)', 'index.json', indexPath, setIndexPath, working),
-              sourceField('Git branch or commit (optional)', t('Repository default branch'), gitRef, setGitRef, working)) : null,
-            h('div', null, button('Add index', { type: 'submit', disabled: working || !address.trim() }, PlusIcon))),
+          center ? null : h('p', null, t('Add a JSON index URL or a Git repository to browse its plugins.')),
+          center ? null : addForm,
           indexes.length === 0 ? h('p', { className: 'dsb-engine-empty' }, t('No plugin indexes have been added.'))
             : h('div', { className: 'dsb-market-controls' },
               h(SelectMenu, { 'aria-label': t('Plugin index'), value: indexUrl, disabled: working,
@@ -179,7 +202,7 @@ export function PluginDiscover({ readOnly, refresh, localize, canEnable, enable,
                 button('Confirm removal', { disabled: working, onClick: () => void save(indexes.map(index => index.url).filter(value => value !== armedIndex)) }),
                 button('Cancel', { onClick: () => setArmedIndex('') }))
                 : button('Remove index', { disabled: working, onClick: () => setArmedIndex(indexUrl) })) : null,
-              h('form', { className: 'dsb-market-search-form', onSubmit: event => { event.preventDefault(); setTerms(query.trim()); setMore(null) } },
+              center ? null : h('form', { className: 'dsb-market-search-form', onSubmit: event => { event.preventDefault(); setTerms(query.trim()); setMore(null) } },
                 h('input', { type: 'search', className: 'bt-input', value: query, maxLength: 240, 'aria-label': t('Search plugins'),
                   placeholder: t('Search plugins'), onChange: event => setQuery(event.target.value) }), button('Search', { type: 'submit' }))),
           searchError ? h('p', { className: 'dsb-engine-error', role: 'alert' }, searchError) : null,

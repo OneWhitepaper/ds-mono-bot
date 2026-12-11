@@ -13,11 +13,13 @@
 //        Server-Sent Events: `frame` (one follow frame), `error` ({ code, message }), `end`
 //   POST api/bot `session-page` { sessionId, parent?, mode?, beforeSeq?, throughSeq?, maxMessages? }
 // Reading never wakes a Session: the follow is passive.
+import { randomUUID } from 'node:crypto'
 import { errorCode } from './channel.js'
 import { redactDeep, streamVaultText } from './secrets.js'
 import { CLASSIC_STATS_KEYS, classicStatsValue, requireClassicSession } from './classic-session.js'
-import { ROUTE, VAULT_SHELL_TOOL } from './constants.js'
+import { HANDOFF_ACK, ROUTE, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { serviceOf } from './services.js'
+import { stripReasoning } from './text.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
@@ -25,6 +27,108 @@ const KEEPALIVE_MS = 20_000
 const MAX_QUEUED = 512
 const SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown'])
 const SESSION_ID = /^[\w-]{1,128}$/
+const ACTIVITY_ROWS = 24
+const ACTIVITY_HANDLES = 1000
+const preview = value => typeof value === 'string' ? value.trim().slice(0, 1200) : ''
+
+function assistantPreview(content, redact) {
+  if (typeof content === 'string') return preview(redact(stripReasoning(content)))
+  if (!Array.isArray(content)) return ''
+  const blocks = content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text)
+  const separated = stripReasoning(blocks.join('\n'))
+  if (blocks.length > 1) {
+    // A block boundary can also fall inside a reasoning tag or a vault value.
+    const joined = stripReasoning(blocks.join(''))
+    const masked = redact(joined)
+    if (masked !== joined || joined.replace(/\s/g, '') !== separated.replace(/\s/g, '')) return preview(masked)
+  }
+  return preview(redact(separated))
+}
+
+const eventTurn = event => Number.isSafeInteger(event?.data?.turn) ? event.data.turn : undefined
+const isGroupActivitySource = (source, roomId) => source?.kind === SOURCE_KIND && source.role === 'room' && source.roomId === roomId
+const isPrivateActivitySource = (source, roomId) => {
+  const privateRelay = info => info?.kind === SOURCE_KIND
+    && (info.role === 'request' || (info.role === 'room' && info.roomId !== roomId))
+  return privateRelay(source) || (Array.isArray(source?.joined) && source.joined.some(item => privateRelay(item?.info)))
+}
+
+function activityInputs(events, turn, roomId) {
+  const firstPosition = events.find(event => eventTurn(event) !== undefined)
+  let currentTurn = firstPosition?.type === 'turn/start' ? undefined : eventTurn(firstPosition)
+  let inGroup = false
+  for (const event of events) {
+    // DSH records user messages between positioned events with no turn of their own.
+    const position = eventTurn(event)
+    if (position !== undefined) currentTurn = event.type === 'turn/end' ? undefined : position
+    if (currentTurn !== turn || event.type !== 'user/message') continue
+    const source = event.data?.source
+    if (isPrivateActivitySource(source, roomId)) return 'private'
+    inGroup ||= isGroupActivitySource(source, roomId)
+  }
+  return inGroup ? 'group' : undefined
+}
+
+function activityTurnEvents(events, turn) {
+  const roots = new Map()
+  const selected = []
+  let step
+  for (const event of events) {
+    const { type, data } = event
+    if (type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch') {
+      // PTC dispatches have no turn or step. Their native root call owns both.
+      const root = roots.get(data?.rootCallId)
+      if (root !== undefined && typeof data.subCallId === 'string') {
+        selected.push({ ...event, data: { ...data, step: root.step } })
+      }
+      continue
+    }
+    if (type === 'tool/call' && eventTurn(event) !== turn) roots.delete(data?.callId)
+    if (eventTurn(event) !== turn) continue
+    if (type === 'step/start') step = data.step
+    if (type === 'tool/call' && typeof data.callId === 'string') roots.set(data.callId, { step: data.step ?? step })
+    selected.push(event)
+  }
+  return selected
+}
+
+function activityTrace(events, redact) {
+  const rows = []
+  const calls = new Map()
+  let startedAt
+  let finishedAt
+  let reason
+  let step
+  let recentError
+  for (const { type, data, time, seq } of events) {
+    if (type === 'turn/start') startedAt = time
+    else if (type === 'turn/end') {
+      finishedAt = time
+      reason = data.reason?.kind
+      if (data.reason?.error || data.reason?.message) recentError ||= 'The turn ended with an error.'
+    } else if (type === 'step/start') step = data.step
+    else if (type === 'tool/call' || type === 'tool/ptc-dispatch-start') {
+      const row = { seq, kind: 'tool', name: preview(data.name ?? data.toolName), step: data.step ?? step, status: 'running' }
+      rows.push(row)
+      calls.set(data.subCallId ?? data.callId, row)
+    } else if (type === 'tool/result' || type === 'tool/ptc-dispatch') {
+      const message = data.message ?? data.result ?? data
+      const id = data.subCallId ?? message.toolCallId ?? message.source?.callId ?? data.callId
+      const row = calls.get(id) ?? { seq, kind: 'tool', name: preview(data.name ?? data.toolName), step: data.step ?? step }
+      if (!calls.has(id)) rows.push(row)
+      const error = message.error ?? data.error
+      row.status = message.isError || data.isError || data.ok === false || error != null ? 'failed' : 'done'
+      if (row.status === 'failed') recentError = 'A tool call failed.'
+    } else if (type === 'assistant/message') {
+      const text = assistantPreview(data.message?.content, redact)
+      if (text) rows.push({ seq, kind: 'output', text, step: data.step ?? step })
+    }
+  }
+  if (finishedAt !== undefined) {
+    for (const row of calls.values()) if (row.status === 'running') row.status = 'ended'
+  }
+  return { startedAt, finishedAt, reason, step, recentError, rows: rows.slice(-ACTIVITY_ROWS), truncated: rows.length > ACTIVITY_ROWS }
+}
 
 function followClassicStats(rt, sessionId, write) {
   const pending = new Map()
@@ -102,6 +206,17 @@ export function install(rt) {
   /** @type {Set<() => void>} */
   const open = new Set()
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
+  const hiddenRoomMember = id => {
+    if (rt.groupOwners.has(id)) return true
+    const owner = rt.pastOwners.get(id)
+    return owner?.roomId !== undefined && owner.botId !== undefined
+      && rt.roomOf(owner.roomId)?.segments?.[owner.botId]?.some(part => part.sessionId === id)
+  }
+  const requireGenericRead = address => {
+    if (hiddenRoomMember(ownerSession(address)) || hiddenRoomMember(address.childSessionId)) {
+      throw Object.assign(new Error('Use the group activity view for member work'), { code: 'bot/refused' })
+    }
+  }
   const groupAddress = address => {
     const id = ownerSession(address)
     return rt.groupOwners.has(id) || rt.roomOwners.has(id)
@@ -333,14 +448,219 @@ export function install(rt) {
     }
   }
 
+  const activityHandles = new Map()
+  const privateActivityTurns = new Set()
+  const activityKey = (sessionId, turn) => `${sessionId}:${turn}`
+  const markPrivateActivity = (sessionId, turn) => {
+    privateActivityTurns.add(activityKey(sessionId, turn))
+    if (privateActivityTurns.size > ACTIVITY_HANDLES) privateActivityTurns.delete(privateActivityTurns.values().next().value)
+    for (const [id, selection] of activityHandles) {
+      if (selection.sessionId === sessionId && selection.turn === turn) activityHandles.delete(id)
+    }
+  }
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'user/message') return
+    const sessionId = session.id
+    const owner = rt.groupOwners.get(sessionId)
+    const turn = eventTurn(event) ?? rt.live.get(sessionId)?.turn
+    if (owner !== undefined && Number.isSafeInteger(turn) && isPrivateActivitySource(event.data?.source, owner.roomId)) {
+      markPrivateActivity(sessionId, turn)
+    }
+  })
+  const activityMember = (roomId, botId) => {
+    const room = rt.roomOf(roomId)
+    const bot = rt.botOf(botId)
+    if (rt.deletingRooms?.has(roomId) || !room?.members.includes(botId)
+      || bot === undefined || bot.private === true || bot.privacy === true) throw missing('Group member not found')
+    return room
+  }
+  const activityMemberSession = (roomId, botId, sessionId) => {
+    const room = activityMember(roomId, botId)
+    const owner = rt.groupOwners.get(sessionId)
+    if (room.sessions?.[botId] !== sessionId || owner?.roomId !== roomId || owner.botId !== botId) {
+      throw missing('Group member session not found')
+    }
+    return room
+  }
+  const privateLiveActivity = (roomId, sessionId, turn) => {
+    if (privateActivityTurns.has(activityKey(sessionId, turn))) return true
+    const live = rt.live.get(sessionId)
+    return live?.turn === turn && (isPrivateActivitySource(live.info, roomId)
+      || live.joined?.some(item => isPrivateActivitySource(item?.info, roomId)))
+  }
+  const resolveActivity = ({ roomId, botId, handle }) => {
+    const selection = activityHandles.get(handle)
+    if (selection === undefined || selection.roomId !== roomId || selection.botId !== botId
+      || privateLiveActivity(roomId, selection.sessionId, selection.turn)) throw missing('The group activity is no longer available')
+    activityMemberSession(roomId, botId, selection.sessionId)
+    return selection
+  }
+  const requireLiveActivity = body => {
+    const selection = resolveActivity(body)
+    if (!rt.canStopRoomActivity(selection.sessionId, selection.turn)) throw stale('This group activity is no longer active')
+    return selection
+  }
+  const backgroundOnTurn = (sessionId, turn) => (
+    rt.activeRoomSubagentTurn?.(sessionId, { turn }) === turn || rt.hasRoomActivityJobs?.(sessionId, turn)
+  )
+  const isHandoffAckTurn = (records, turn) => {
+    const texts = records.filter(event => event.type === 'assistant/message' && event.data?.turn === turn)
+      .flatMap(event => event.data?.message?.content ?? []).filter(block => block?.type === 'text').map(block => block.text)
+    return texts.length > 0 && texts.every(text => text === HANDOFF_ACK)
+  }
+  // Clicks made during a part switch carry the switch time; the turn the Bot resumes with starts after it.
+  const switchClicks = new Set()
+  const clickedActivityTurn = ({ pinnedTurn, since, switching, live, records, sessionId }) => {
+    if (Number.isSafeInteger(pinnedTurn)) return pinnedTurn
+    const lastStart = records.findLast(event => event.type === 'turn/start')
+    const owner = rt.groupOwners.get(sessionId)
+    const switchKey = `${owner?.roomId}\0${owner?.botId}\0${since}`
+    if (Number.isFinite(since) && [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === owner?.roomId && job.botId === owner?.botId && job.since === since)) {
+      switchClicks.delete(switchKey)
+      switchClicks.add(switchKey)
+      if (switchClicks.size > ACTIVITY_HANDLES) switchClicks.delete(switchClicks.values().next().value)
+      return undefined
+    }
+    if (Number.isFinite(since) && (switching === true || switchClicks.has(switchKey))) {
+      const after = records.filter(event => event.type === 'turn/start' && eventTurn(event) !== undefined && event.time >= since).map(eventTurn)
+      const resumed = after.find(turn => !isHandoffAckTurn(records, turn))
+        ?? (live?.turn !== undefined && live.since >= since && !after.includes(live.turn) ? live.turn : undefined)
+      if (resumed === undefined && after.length > 0 && live?.turn === undefined) {
+        throw missing('The Bot had no group work to resume after switching')
+      }
+      return resumed
+    }
+    const liveIsNew = Number.isFinite(since) && live?.turn !== undefined && Number.isFinite(live.since) && live.since > since
+    const exactSub = rt.activeRoomSubagentTurn?.(sessionId, { since })
+    const laterSub = rt.activeRoomSubagentTurn?.(sessionId, { since, afterSince: true })
+    const laterSubTurn = laterSub !== undefined && (!liveIsNew || laterSub !== live.turn) ? laterSub : undefined
+    const jobTurn = rt.liveRoomActivityJobTurn?.(sessionId, { except: liveIsNew ? live.turn : undefined })
+    const startAtSince = Number.isFinite(since)
+      ? records.findLast(event => event.type === 'turn/start' && eventTurn(event) !== undefined && event.time === since)
+      : undefined
+    if (Number.isSafeInteger(exactSub)) return exactSub
+    const started = eventTurn(startAtSince)
+    if (started !== undefined) return started
+    if (live?.turn !== undefined && !liveIsNew && live.since === since) return live.turn
+    if (laterSubTurn !== undefined) return laterSubTurn
+    if (Number.isSafeInteger(jobTurn)) return jobTurn
+    if (live?.turn !== undefined && !liveIsNew) return live.turn
+    if (!Number.isFinite(since)) return eventTurn(lastStart)
+    // Work that ended before the first poll still belongs to the turn that was running at `since`.
+    return eventTurn(records.findLast(event => event.type === 'turn/start' && eventTurn(event) !== undefined && event.time <= since))
+  }
+  const dropIdleActivityHandles = keep => {
+    for (const [id, selection] of activityHandles) {
+      if (activityHandles.size <= ACTIVITY_HANDLES) return
+      if (id === keep) continue
+      if (rt.live.get(selection.sessionId)?.turn === selection.turn) continue
+      if (backgroundOnTurn(selection.sessionId, selection.turn)) continue
+      activityHandles.delete(id)
+    }
+  }
+
+  async function groupActivity({ roomId, botId, handle, since, switching }, signal) {
+    if (!SESSION_ID.test(roomId ?? '') || !SESSION_ID.test(botId ?? '')) throw invalid('A group and member are needed')
+    await rt.load()
+    const sessionId = activityMember(roomId, botId).sessions?.[botId]
+    const pinnedTurn = handle === undefined ? undefined : resolveActivity({ roomId, botId, handle }).turn
+    if (sessionId === undefined) return { status: 'starting', rows: [] }
+    activityMemberSession(roomId, botId, sessionId)
+    const address = { kind: 'session', sessionId }
+    await rt.loadSecrets()
+    const deadline = AbortSignal.timeout(10_000)
+    const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
+    const read = async (params) => {
+      activityMemberSession(roomId, botId, sessionId)
+      const page = await controller().events({ address, maxMessages: 30, ...params }, readSignal).catch(error => {
+        const code = windowError(error).code
+        if (code === 'bot/not-found') throw missing('The group activity is no longer available')
+        throw Object.assign(new Error('Could not read group activity'), { code })
+      })
+      if (rt.readOnly() !== undefined) await rt.refresh()
+      activityMemberSession(roomId, botId, sessionId)
+      return page
+    }
+    const page = await read({})
+    const records = (page.records ?? []).map(record => record.event).filter(Boolean)
+    const lastStart = records.findLast(event => event.type === 'turn/start')
+    const turn = clickedActivityTurn({ pinnedTurn, since, switching, live: rt.live.get(sessionId), records, sessionId })
+    if (!Number.isSafeInteger(turn)) return { status: 'starting', rows: [] }
+    let older = page
+    for (let i = 0; i < 2 && older.hasMore && !records.some(event => event.type === 'turn/start' && eventTurn(event) === turn); i += 1) {
+      const beforeSeq = records[0]?.seq
+      if (!Number.isSafeInteger(beforeSeq)) break
+      older = await read({ beforeSeq })
+      const earlier = (older.records ?? []).map(record => record.event).filter(event => event?.seq < beforeSeq)
+      if (!earlier.length) break
+      records.unshift(...earlier)
+    }
+    const room = activityMemberSession(roomId, botId, sessionId)
+    const live = rt.live.get(sessionId)
+    const liveTurn = live?.turn === turn
+    const inputs = activityInputs(records, turn, roomId)
+    if (inputs === 'private') markPrivateActivity(sessionId, turn)
+    if (privateLiveActivity(roomId, sessionId, turn)) throw missing('The group activity is no longer available')
+    const context = rt.groupActivityContext?.(room, sessionId, turn)
+    const admitted = inputs === 'group' || context !== undefined || (liveTurn && isGroupActivitySource(live.info, roomId))
+    if (!admitted && pinnedTurn === undefined) {
+      if (liveTurn) return { status: 'starting', rows: [] }
+      throw missing('Group work details are no longer available')
+    }
+    const redact = value => rt.redactGroupVault(sessionId, value)
+    const relevant = activityTurnEvents(records, turn)
+    const backgroundRunning = backgroundOnTurn(sessionId, turn)
+    if (relevant.length === 0 && !liveTurn && !backgroundRunning && pinnedTurn === undefined) {
+      throw missing('Group work details are no longer available')
+    }
+    const trace = activityTrace(relevant.map(event => projectEvent(address, event)), redact)
+    const { trigger, goal, workStatus } = context ?? {}
+    const current = (live?.turn ?? rt.latestTurnOf?.(sessionId) ?? lastStart?.data?.turn) === turn
+    const approvalIds = liveTurn ? rt.groupTurnApprovalIds?.(sessionId, turn) ?? [] : []
+    const backgroundStoppedAt = rt.stoppedRoomBackgroundAt?.(sessionId, turn)
+    const status = approvalIds.length > 0 ? 'approval'
+      : workStatus === 'paused' || workStatus === 'needs_verification' ? 'blocked'
+        : current && (rt.state.questions[sessionId] || rt.state.views[sessionId]) ? 'input'
+          : liveTurn || backgroundRunning ? 'running'
+            : backgroundStoppedAt !== undefined ? 'stopped'
+              : workStatus === 'waiting' ? 'waiting'
+                : trace.reason === 'completed' ? 'done' : trace.reason === 'aborted' ? 'stopped'
+                  : trace.reason || workStatus === 'failed' ? 'failed' : 'ended'
+    handle ??= randomUUID()
+    activityHandles.delete(handle)
+    activityHandles.set(handle, { roomId, botId, sessionId, turn })
+    if (activityHandles.size > ACTIVITY_HANDLES) dropIdleActivityHandles(handle)
+    if (activityHandles.size > ACTIVITY_HANDLES) activityHandles.delete(activityHandles.keys().next().value)
+    return {
+      ...trace, status, handle, approvalIds, canStop: rt.canStopRoomActivity?.(sessionId, turn) === true,
+      finishedAt: backgroundRunning ? undefined
+        : backgroundStoppedAt === undefined ? trace.finishedAt : Math.max(backgroundStoppedAt, trace.finishedAt ?? 0),
+      startedAt: trace.startedAt ?? (liveTurn ? live.since : undefined),
+      trigger: preview(trigger), goal: preview(redact(goal)),
+      truncated: trace.truncated || relevant.length === 0 || (trace.startedAt === undefined && older.hasMore === true),
+    }
+  }
+
   rt.sessionEndpoint = async (name, body, signal) => {
+    if (name === 'group-activity-stop' || name === 'group-activity-answer') {
+      await rt.load()
+      const selection = requireLiveActivity(body)
+      if (name === 'group-activity-stop') return rt.stopRoomActivity(selection, () => requireLiveActivity(body))
+      if (!rt.groupTurnApprovalIds(selection.sessionId, selection.turn).includes(body.id)) throw stale('This group approval is no longer open')
+      if (body.choice !== 'allow' && body.choice !== 'reject') throw invalid('Choose allow or reject')
+      await rt.answerApproval(body.id, body.choice)
+      return true
+    }
     if (name !== 'page') throw missing(`Unknown endpoint session-${name}`)
+    if (body.groupActivity !== undefined) return groupActivity(body.groupActivity ?? {}, signal)
+    await rt.load()
     const request = {
       address: addressOf(body),
       ...(whole(body.beforeSeq, 'beforeSeq') === undefined ? {} : { beforeSeq: whole(body.beforeSeq, 'beforeSeq') }),
       ...(whole(body.throughSeq, 'throughSeq', -1) === undefined ? {} : { throughSeq: whole(body.throughSeq, 'throughSeq', -1) }),
       ...(whole(body.maxMessages, 'maxMessages', 1) === undefined ? {} : { maxMessages: whole(body.maxMessages, 'maxMessages', 1) }),
     }
+    requireGenericRead(request.address)
     if (groupAddress(request.address)) await rt.loadSecrets()
     // `events` is DSH's name for the page read (`page` stays for its own web client).
     const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch((error) => { throw windowError(error) })
@@ -360,13 +680,14 @@ export function install(rt) {
         const max = whole(query.get('max'), 'max', 1)
         const after = whole(query.get('after'), 'after', 0)
         const address = addressOf({ sessionId: query.get('id'), parent: query.get('parent'), mode: query.get('mode') })
+        requireGenericRead(address)
         if (groupAddress(address)) await rt.loadSecrets()
         follow = {
           request: { address, assistantStream: true, ...(max === undefined ? {} : { maxMessages: max }) },
           after,
         }
       } catch (error) {
-        return Response.json({ ok: false, error: { code: error.code ?? 'bot/invalid', message: error.message, details: {} } }, { status: 400 })
+        return Response.json({ ok: false, error: { code: error.code ?? 'bot/invalid', message: error.message, details: {} } }, { status: error.code === 'bot/refused' ? 403 : 400 })
       }
       if (stats) {
         const { address } = follow.request

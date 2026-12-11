@@ -116,6 +116,20 @@ test('local agent quota is readable in a read-only computer window', async t => 
   assert.equal(quota.value.status, 'unsupported')
 })
 
+test('local agent executable settings and connection testing require the local UI', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-local-agent-settings-'))
+  const { ctx, rt, call } = open(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  rt.localAgentsEndpoint = async (endpoint, payload) => ({ endpoint, payload })
+
+  for (const endpoint of ['local-agent-executable-set', 'local-agent-test']) {
+    const payload = { route: 'local-codex' }
+    const refused = await rt.channelCall(endpoint, payload)
+    assert.equal(refused.error.code, 'bot/refused')
+    assert.deepEqual(await call(endpoint, payload), { ok: true, value: { endpoint, payload } })
+  }
+})
+
 test('a browser pairs with its own code and is listed by authenticated kind', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-browser-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
@@ -260,9 +274,11 @@ test('the host enforces a default-deny browser allowlist across every channel ro
   assert.deepEqual(remoteAccessError({ deviceId: 'x', kind: 'browser' }, 'api-token-create'), { code: 'bot/refused', message: 'External API settings and tokens are managed on the computer', details: {} })
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'connector-add'), undefined)
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'session-page').code, 'bot/refused')
-  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'local-agent-quota').code, 'bot/refused')
-  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, 'local-agent-quota').code, 'bot/refused')
-  assert.equal(COMPUTER_ONLY_ENDPOINTS.has('local-agent-quota'), true)
+  for (const endpoint of ['local-agent-executable-set', 'local-agent-quota', 'local-agent-test']) {
+    assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, endpoint).code, 'bot/refused')
+    assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, endpoint).code, 'bot/refused')
+    assert.equal(COMPUTER_ONLY_ENDPOINTS.has(endpoint), true)
+  }
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'folder-pick').message, 'Folders are chosen in a window on the computer')
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'computer-open-settings').code, 'bot/refused')
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'computer-shot').code, 'bot/refused')

@@ -546,6 +546,36 @@ test('group chat adapts room-chat bot/event items to post/relay and preserves ea
   }
 })
 
+test('group chat fills an underfilled scrolling viewport and deduplicates overlapping pages', async () => {
+  const cursors = []
+  const latest = { id: '5', sessionId: 'part', kind: 'user', text: 'Latest', time: 500 }
+  const earlier = { id: '4', sessionId: 'part', kind: 'user', text: 'Earlier', time: 400 }
+  const room = mountRoom(async (name, body) => {
+    assert.equal(name, 'room-chat')
+    cursors.push(body.cursor ?? null)
+    return body.cursor
+      ? { items: [earlier, latest], cursor: { part: 0, beforeSeq: 4 } }
+      : { items: [latest], cursor: { part: 0, beforeSeq: 5 } }
+  })
+  try {
+    const scroll = all(room.rowsOf().tree, node => node.props?.className === 'dsb-scroll')[0]
+    scroll.props.ref.current = {
+      clientHeight: 500, scrollHeight: 300, scrollTop: 0,
+      addEventListener() {}, removeEventListener() {},
+    }
+    await tick()
+    room.rowsOf()
+    assert.deepEqual(plain(cursors), [null, { part: 0, beforeSeq: 5 }])
+
+    scroll.props.ref.current.scrollHeight = 900
+    await tick()
+    assert.deepEqual(plain(room.rowsOf().main.map(item => item.id)), ['4', '5'])
+    assert.equal(cursors.length, 2, 'stop filling when there is room to scroll')
+  } finally {
+    room.unmount()
+  }
+})
+
 test('group chat cancels queued reload when unmounted during an in-flight request', async () => {
   let calls = 0
   let resolveFirst
@@ -1319,6 +1349,26 @@ function useReferenceButton(tree) {
   return all(tree, node => node.type === 'button' && node.props.children?.includes('Use as reference'))[0]
 }
 
+test('Agent transcript reports completed turns only after the matching session is loaded', async () => {
+  const observed = []
+  const { view } = mountClassicChat({ actions: { noteAgentSessionView: (...args) => observed.push(args) } })
+  try {
+    view.render()
+    assert.deepEqual(observed, [['agent-s1', null]])
+    showGeneratedImage('agent-s1')
+    await tick()
+    view.render()
+    assert.deepEqual(observed.at(-1), ['agent-s1', 1])
+    sse.get('agent-s1')?.push('frame', { type: 'event', event: { type: 'turn/start', data: { turn: 2 }, time: 120, seq: 6 } })
+    await tick()
+    view.render()
+    assert.equal(observed.length, 2)
+  } finally {
+    view.unmount()
+  }
+  assert.deepEqual(observed.at(-1), ['agent-s1', null])
+})
+
 for (const classic of [false, true]) {
   test(`a ${classic ? 'Classic Agent' : 'Bot'} image card puts the image in the current draft without sending`, async () => {
     const uploads = []
@@ -1796,13 +1846,15 @@ test('explicit continuation follows a nested child in its own editable composer 
   }
 })
 
-test('adaptRoomItem preserves presented files on group Bot messages for ChatRows', () => {
+test('adaptRoomItem preserves presented files and file sources on group Bot messages for ChatRows', () => {
   const { adaptRoomItem } = module.exports
   const file = { name: 'report.pdf', path: '/work/report.pdf', description: 'Final', sessionId: 'm1', seq: 5, index: 0 }
-  const adapted = adaptRoomItem({ id: 'r1:0', kind: 'bot', botId: 'b1', name: 'Writer', text: 'Ready.', time: 100, files: [file], messageId: 'line:1' })
+  const fileSources = [{ kind: 'library', folderName: 'Project guide', path: 'brief.md' }]
+  const adapted = adaptRoomItem({ id: 'r1:0', kind: 'bot', botId: 'b1', name: 'Writer', text: 'Ready.', time: 100, files: [file], fileSources, messageId: 'line:1' })
   assert.equal(adapted.messageId, 'line:1')
   assert.equal(adapted.kind, 'post')
   assert.deepEqual(adapted.presented, [file])
+  assert.deepEqual(adapted.fileSources, fileSources)
 })
 
 test('composer stays editable when bot.waiting has a model, focuses on card click, and respects IME composition end', async () => {

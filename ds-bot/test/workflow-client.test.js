@@ -356,6 +356,29 @@ test('library runs use the chosen conversation and edited named inputs, then can
   } finally { await ui.close() }
 })
 
+test('the desktop workflow card shows the step count and opens named inputs directly from Run', async () => {
+  const run = { id: 'run-1', workflowId: item.id, sessionId: 'session-a', status: 'done', steps: [] }
+  const ui = await mount('WorkflowLibrary', { sessionId: 'session-a', roster, renderHeader: () => null }, endpoint => {
+    if (endpoint === 'workflow-list') return { items: [item] }
+    if (endpoint === 'workflow-read') return { ...item, history: [] }
+    if (endpoint === 'workflow-run') return run
+    throw new Error(endpoint)
+  })
+  try {
+    const title = ui.button('Report')
+    assert.match(title.closest('li').textContent, /1 step/)
+    await ui.click('Run')
+    assert.equal(title.getAttribute('aria-expanded'), 'true')
+    assert.equal(ui.document.activeElement.getAttribute('aria-label'), 'Report text')
+    assert.equal(ui.calls.some(call => call.endpoint === 'workflow-run'), false)
+    await ui.input('Report text', 'desktop report')
+    await ui.click('Run workflow')
+    assert.deepEqual(ui.calls.find(call => call.endpoint === 'workflow-run').payload, {
+      sessionId: 'session-a', id: item.id, revision: item.revision, inputs: { text: 'desktop report' },
+    })
+  } finally { await ui.close() }
+})
+
 test('a completed script refreshes a busy library until the owner is idle without manual refresh', async () => {
   const clock = activityClock()
   const task = { id: 'availability-run', sessionId: 'session-a', workflowId: item.id, kind: 'script', status: 'running', steps: [] }
@@ -989,6 +1012,22 @@ test('idle conversations keep paused workflows available in the actual activity 
   const ui = await mount('WorkflowActivityDock', { sessionId: 'session-a', actions, useRoster: pick => pick(roster) }, () => ({ runs: [run], changes: [] }))
   try { assert.match(ui.text(), /Verify task/); assert.equal(ui.document.querySelectorAll('[data-workflow-chat-card=run]').length, 1) }
   finally { await ui.close() }
+})
+
+test('historical Agent versions do not fetch workflow activity', async () => {
+  const revised = indexRoster({ agents: [{ id: 'agent', sessions: ['original'], conversationVersions: {
+    original: { executionId: 'current', versions: [{ executionId: 'original' }, { executionId: 'intermediate' }, { executionId: 'current' }] },
+  } }] })
+  const actions = { turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} }
+  const ui = await mount([{ name: 'WorkflowActivityDock' }, { name: 'WorkflowTurnTail', props: { turn: completedTurn() } }], {
+    sessionId: 'current', actions, useRoster: pick => pick(revised),
+  }, () => ({ runs: [], changes: [] }))
+  try {
+    assert.deepEqual(ui.calls.map(call => [call.endpoint, call.payload.sessionId]), [['workflow-runs', 'current']])
+    await ui.render({ sessionId: 'original' })
+    await ui.render({ sessionId: 'intermediate' })
+    assert.equal(ui.calls.length, 1)
+  } finally { await ui.close() }
 })
 
 test('multiple workflow tails share one session read and place each terminal run once', async () => {

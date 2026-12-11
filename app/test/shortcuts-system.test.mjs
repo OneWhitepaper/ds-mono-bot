@@ -588,6 +588,7 @@ test('resolveActiveModal ranks releaseNotes above settings so shortcuts do not l
   const uiSnap = { settings: { page: 'about' }, releaseNotes: { mode: 'manual', current: '0.3.10' } }
   assert.equal(resolveActiveModal(uiSnap, null), 'dialog')
   assert.equal(resolveActiveModal({ settings: { page: 'about' }, releaseNotes: null }, null), 'settings')
+  assert.equal(resolveActiveModal({ groupActivity: { roomId: 'room', botId: 'bot' } }, null), 'dialog')
 
   // Cmd+, (settings toggle) must be blocked when releaseNotes is open over Settings.
   const hit = matchGlobalShortcut(
@@ -597,7 +598,7 @@ test('resolveActiveModal ranks releaseNotes above settings so shortcuts do not l
   assert.equal(hit, null)
 })
 
-test('docked Inbox permits chat navigation shortcuts while covered Inbox remains modal', () => {
+test('the Inbox page permits chat navigation shortcuts and respects dialogs above it', () => {
   const { exports } = loadUi()
   const { resolveActiveModal, matchGlobalShortcut } = exports
   const event = { metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: 'BracketRight', key: ']', defaultPrevented: false, isComposing: false }
@@ -605,14 +606,12 @@ test('docked Inbox permits chat navigation shortcuts while covered Inbox remains
     modal: resolveActiveModal(ui, null),
     capabilities: { surface: true, browser: true, inbox: true },
   })
-  const docked = { inbox: true, inboxDocked: true, inboxOverlay: false }
-  assert.equal(resolveActiveModal(docked, null), null)
-  assert.equal(match(docked), 'next-chat')
-  assert.equal(resolveActiveModal({ ...docked, inboxOverlay: true }, null), 'inbox')
-  assert.equal(match({ ...docked, inboxOverlay: true }), null)
-  assert.equal(match({ inbox: true }), null)
-  assert.equal(resolveActiveModal({ ...docked, settings: { page: 'general' } }, null), 'settings')
-  assert.equal(resolveActiveModal({ ...docked, newChat: 'bot' }, null), 'dialog')
+  const inbox = { inbox: true }
+  assert.equal(resolveActiveModal(inbox, null), null)
+  assert.equal(match(inbox), 'next-chat')
+  assert.equal(resolveActiveModal({ ...inbox, settings: { page: 'general' } }, null), 'settings')
+  assert.equal(resolveActiveModal({ ...inbox, newChat: 'bot' }, null), 'dialog')
+  assert.equal(match({ ...inbox, newChat: 'bot' }), null)
 })
 
 test('useCloseLayer closes Lightbox -> Child Modal -> Shortcuts -> Palette -> Settings in priority order and ignores Escape-only menus', () => {

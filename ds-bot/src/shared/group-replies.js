@@ -4,6 +4,8 @@
 // ledger (relayRange); one from before the ledger holds the round's `replies`
 // itself, in the order the live view draws them.
 
+import { mergeFileSources } from './file-sources.js'
+
 // A logged tool/result can open with a session handle ("§38§ ") before the JSON
 // payload `group_relay` wrote.
 const HANDLE_PREFIX = /^\s*§\d+§\s*/
@@ -105,6 +107,7 @@ export function stackReplies(replies) {
     const texts = reply.kind === undefined && typeof reply.text === 'string' && reply.text !== '' ? [reply.text] : []
     const refs = texts.length > 0 && reply.mentionRefs !== undefined ? [reply.mentionRefs] : undefined
     const files = reply.kind === undefined ? presentedFiles(reply.presented) : []
+    const fileSources = reply.kind === undefined && Array.isArray(reply.fileSources) ? mergeFileSources(reply.fileSources) : []
     if (reply.kind === undefined && last?.reply.kind === undefined && last?.reply.botId === reply.botId
       && last.claims === undefined && (last.changes === undefined
         || (reply.changes?.sessionId === last.changes.sessionId && reply.changes?.turn === last.changes.turn))) {
@@ -117,6 +120,7 @@ export function stackReplies(replies) {
       if (files.length > 0) {
         last.files = [...last.files.filter(file => !files.some(again => again.path === file.path)), ...files]
       }
+      if (fileSources.length > 0) last.fileSources = mergeFileSources(last.fileSources, fileSources)
       last.time = reply.time
       last.duration = reply.duration
       if (reply.claims !== undefined) last.claims = reply.claims
@@ -131,6 +135,7 @@ export function stackReplies(replies) {
         mentionTimesByText: texts.map(() => reply.time),
         ...(refs === undefined ? {} : { mentionRefsByText: refs }),
         files,
+        ...(fileSources.length > 0 ? { fileSources } : {}),
         time: reply.time, duration: reply.duration,
         ...(reply.claims === undefined ? {} : { claims: reply.claims }),
         ...(reply.changes === undefined ? {} : { changes: reply.changes }),

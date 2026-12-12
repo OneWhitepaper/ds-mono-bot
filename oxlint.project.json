@@ -1,0 +1,15 @@
+{
+  "plugins": ["react"],
+  "env": { "browser": true, "node": true, "es2024": true },
+  "ignorePatterns": ["ds-bot/client.js", "ds-bot/office.js", "ds-bot/link.js"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-dupe-keys": "error",
+    "no-dupe-class-members": "error",
+    "no-redeclare": "error",
+    "no-var": "error",
+    "no-undef": "error",
+    "no-unused-vars": ["error", { "ignoreRestSiblings": true }],
+    "react/rules-of-hooks": "error"
+  }
+}

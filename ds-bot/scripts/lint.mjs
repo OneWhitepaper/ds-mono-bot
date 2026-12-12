@@ -2,7 +2,7 @@
 // deepseek-harness checkout installs, so ds-bot needs no copy of its own. The places are
 // DSH_HARNESS, else dev/harness, else a checkout beside this checkout, else beside the main
 // worktree (a git worktree has no deepseek-harness of its own).
-// Usage: npm run lint [-- <oxlint options>]
+// Usage: npm run lint [-- <oxlint options>] or npm run lint:project
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -20,6 +20,11 @@ if (!bin) {
   console.error('lint: no oxlint found; run npm run harness, or set DSH_HARNESS to a deepseek-harness checkout')
   process.exit(2)
 }
-const result = spawnSync(process.execPath, [bin, '-c', '.oxlintrc.json', ...process.argv.slice(2), 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'src', 'dev', 'scripts', 'test'], { cwd: plugin, stdio: 'inherit' })
+const project = process.argv[2] === '--project'
+const cwd = project ? dirname(plugin) : plugin
+const config = project ? 'oxlint.project.json' : '.oxlintrc.json'
+const paths = project ? ['.'] : ['plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'src', 'dev', 'scripts', 'test']
+const options = process.argv.slice(project ? 3 : 2)
+const result = spawnSync(process.execPath, [bin, '-c', config, ...options, ...paths], { cwd, stdio: 'inherit' })
 if (result.error) console.error(`lint: ${result.error.message}`)
 process.exit(result.status ?? 1)

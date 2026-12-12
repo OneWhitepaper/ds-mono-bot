@@ -126,7 +126,7 @@ export async function handleRequest(request, env, nowMs = Date.now()) {
   }
 
   const contentType = request.headers.get('content-type') ?? ''
-  if (!contentType.toLowerCase().includes('application/json')) {
+  if (contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
     return new Response(JSON.stringify({ error: 'content-type must be application/json' }), { status: 415, headers: JSON_HEADERS })
   }
 
@@ -156,8 +156,12 @@ export async function handleRequest(request, env, nowMs = Date.now()) {
   }
 
   const nowIso = new Date(nowMs).toISOString()
-  if (result.value.type === 'daily') await storeDaily(env.DB, result.value, nowIso)
-  else await storeError(env.DB, result.value, nowIso)
+  try {
+    if (result.value.type === 'daily') await storeDaily(env.DB, result.value, nowIso)
+    else await storeError(env.DB, result.value, nowIso)
+  } catch {
+    return new Response(JSON.stringify({ error: 'storage unavailable' }), { status: 503, headers: JSON_HEADERS })
+  }
 
   return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
 }

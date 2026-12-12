@@ -152,6 +152,20 @@ test('handleRequest enforces size cap, content-type, method, and healthz', async
   assert.equal(crossOrigin.status, 403)
 })
 
+test('collection checks the media type and reports failed writes as unavailable', async () => {
+  const post = (type, DB) => handleRequest(new Request('https://telemetry.dsbot.app/v1/collect', {
+    method: 'POST', headers: { 'content-type': type }, body: JSON.stringify(makeDaily()),
+  }), { DB }, NOW)
+  const db = mockDb()
+  assert.equal((await post('application/jsonp', db)).status, 415)
+  assert.equal((await post('text/plain; note=application/json', db)).status, 415)
+  assert.equal(db.calls.length, 0)
+  assert.equal((await post('Application/JSON; charset=utf-8', db)).status, 204)
+  const failed = await post('application/json', { prepare() { throw new Error('temporary DB failure') } })
+  assert.equal(failed.status, 503)
+  assert.deepEqual(await failed.json(), { error: 'storage unavailable' })
+})
+
 test('rejected invalid payloads do not exhaust the write rate limit', async () => {
   const db = mockDb()
   const windowNow = NOW + 120_000

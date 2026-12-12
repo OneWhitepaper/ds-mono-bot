@@ -855,6 +855,7 @@ test('W6 PR B review guard: large diffs stay lazy and cancellable, and tool card
         meta: { operation: 'update', diffs: [{ path: '/repo/huge-hl.js', oldText: bigOld, newText: bigNew }] },
       }),
     })
+    assert.match(textOf(bigDiffView.render()), /huge-hl\.js/)
     // Directly verify synchronous small-or-expanded highlight fallback via computeLineDiff + visible rows
     assert.ok(computeLineDiff(bigOld, bigNew).added === 1)
   } finally {

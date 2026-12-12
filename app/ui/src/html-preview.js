@@ -63,7 +63,7 @@ function plainTextPreview(text) {
   }
 }
 
-function cleanInlineStyle(element, view) {
+function cleanInlineStyle(element) {
   const original = element.getAttribute('style')
   if (original === null) return false
   if (!themeCssLoadsRemoteFiles(original, previewCssUrl)) return false
@@ -112,7 +112,7 @@ function stripUrls(element) {
       continue
     }
     if (name === 'style') {
-      blocked = cleanInlineStyle(element, element.ownerDocument?.defaultView ?? globalThis) || blocked
+      blocked = cleanInlineStyle(element) || blocked
       continue
     }
     if (SVG_URL_ATTRIBUTES.has(name)) {

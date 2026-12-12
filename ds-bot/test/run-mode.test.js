@@ -62,7 +62,7 @@ function fakeLlm() {
   const routes = new Map()
   return {
     calls: 0,
-    async *stream() {
+    stream() {
       this.calls += 1
       throw new Error('a switch of run mode makes no model call')
     },

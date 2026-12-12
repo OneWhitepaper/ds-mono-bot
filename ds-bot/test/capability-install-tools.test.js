@@ -33,7 +33,7 @@ function fixture() {
   }
   for (const id of ['bot-chat', 'bot-project', 'bot-cli', 'agent-chat', 'task', 'past', 'room', 'foreign', 'child']) {
     const tools = new Map()
-    agents.set(id, { id, session: { id, header: { ...(id === 'child' ? { origin: 'subagent' } : {}) } }, ctx: {
+    agents.set(id, { id, session: { id, header: id === 'child' ? { origin: 'subagent' } : {} }, ctx: {
       tools: { register: def => { tools.set(def.name, def); return () => tools.delete(def.name) } },
       effect: () => {},
     }, tools })

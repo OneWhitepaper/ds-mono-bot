@@ -42,7 +42,7 @@ const themeSource = readFileSync(join(packageDir('dsh-client-ui-theme'), 'lib', 
 // Evaluate only their plain literal, never the package bundle.
 const tokenSheet = (name) => {
   const sheetName = name.replace(/_css_default$/, '').replaceAll('_', '-')
-  const stringLiteral = '(\`(?:[^\`\\\\]|\\\\.)*\`|"(?:[^"\\\\]|\\\\.)*")'
+  const stringLiteral = '(`(?:[^`\\\\]|\\\\.)*`|"(?:[^"\\\\]|\\\\.)*")'
   const literal = themeSource.match(new RegExp(`var ${name}\\s*=\\s*${stringLiteral}`))?.[1]
     ?? themeSource.match(new RegExp(`"src/styles/${sheetName}\\.css":\\{text:context=>${stringLiteral}`))?.[1]
   assert.ok(literal, `DSH theme sheet ${name}`)

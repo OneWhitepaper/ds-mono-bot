@@ -120,7 +120,7 @@ async function bootHarness({ enabled = true, externalProvider = false, delayedTo
     state,
     load: async () => {},
     save: async () => {
-      for (const listener of [...savedListeners]) await listener()
+      for (const listener of Array.from(savedListeners)) await listener()
     },
     onSaved: (listener) => {
       savedListeners.add(listener)

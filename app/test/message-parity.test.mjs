@@ -135,7 +135,6 @@ runInNewContext(outputFiles[0].text, sandbox)
 
 const {
   MarkdownText,
-  markdownUrlTransform,
   projectUserText,
   FileTypeIcon,
   JsonBlock,

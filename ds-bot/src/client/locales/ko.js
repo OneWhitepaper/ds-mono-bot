@@ -754,7 +754,7 @@ export const KO = {
   'Edit message': '메시지 편집',
   'Earlier conversation version': '이전 대화 버전',
   'Return to current version': '현재 버전으로 돌아가기',
-  'Version history': '버전 기록',
+  'View edit history': '편집 기록 보기',
   'Version {version} (current)': '버전 {version} (현재)',
   'Edit queued message': '대기 중인 메시지 편집',
   'Contains non-text content, so editing is not supported yet': '텍스트가 아닌 콘텐츠가 포함되어 있어 아직 편집할 수 없습니다',

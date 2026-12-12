@@ -101,6 +101,7 @@ const entryCode = `
   export { buildSessionTrace } from './ui/src/session-trace-model.js'
   export { Chat } from './ui/src/chat.js'
   export { ClassicSidebar, ClassicHeader } from './ui/src/classic-sidebar.js'
+  export { ContextMenu } from '../ds-bot/src/client/context-menu.js'
   export { AgentSummaryDock } from './ui/src/agent-summary.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -270,7 +271,8 @@ const {
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT, CHAT_NODE_SLOT,
   buildSessionRows, makeToolArgs, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, useSessionFollow, buildSessionTrace, Chat, ClassicSidebar, ClassicHeader, AgentSummaryDock, createTeam,
+  SessionTranscript, advanceReplyWatermark, useSessionFollow, buildSessionTrace, Chat, ClassicSidebar, ClassicHeader, ContextMenu,
+  AgentSummaryDock, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -726,7 +728,7 @@ test('openSessionFollow handles split CRLF frames, reader cancel on end, backoff
 })
 
 
-for (const [field, value] of [['sessionId', 'b2'], ['parent', 'other-parent'], ['mode', 'side'], ['enabled', false]]) {
+for (const [field, value] of [['sessionId', 'b2'], ['parent', 'other-parent'], ['mode', 'side'], ['enabled', false], ['feed', { on: () => () => {} }]]) {
   test(`useSessionFollow hides the previous transcript in the first render after ${field} changes`, () => {
     let view
     let deliver
@@ -751,10 +753,16 @@ for (const [field, value] of [['sessionId', 'b2'], ['parent', 'other-parent'], [
       })
       inst.render()
       assert.equal(view.log.events.length, 1)
-      inst.render({ ...props, [field]: value })
+      const previousStream = deliver
+      const next = { ...props, [field]: value }
+      inst.render(next)
       assert.equal(view.log.events.length, 0, 'the new conversation must never receive the previous conversation facts')
       assert.equal(view.loading, field !== 'enabled')
       assert.deepEqual(plain(view.thinkingAt), {})
+      if (next.enabled) assert.notEqual(deliver, previousStream, 'the new source needs its own stream')
+      previousStream('frame', { type: 'snapshot', header: { id: 'b1' }, cursor: 2, records: [] })
+      inst.render(next)
+      assert.equal(view.log.header, null, 'late events cannot replace the new view')
     } finally {
       inst.unmount()
     }
@@ -2403,44 +2411,66 @@ test('Agent does not offer historical editing for open turns or other clients’
   } finally { instance.unmount() }
 })
 
-test('Agent header opens saved versions in the same conversation', () => {
+test('Agent header edit history opens saved versions in the same conversation', () => {
   const sessionId = 'logical-chat'
   const currentId = 'latest-version'
   const entries = [sessionId, 'middle-version', currentId].map(executionId => ({ executionId }))
   const agent = { id: 'agent', conversationVersions: { [sessionId]: { executionId: currentId, versions: entries } } }
   const opened = []
+  let menu
+  const actions = {
+    openAgentSession: (...args) => opened.push(args),
+    openMenu: next => { menu = next },
+    closeMenu: () => { menu = null },
+  }
   const props = {
     sessionId, executionId: currentId, agent,
     useSessions: selector => selector({ byId: { [sessionId]: { title: 'Chat', blank: false } } }),
-    actions: { openAgentSession: (...args) => { opened.push(args) } },
+    actions,
   }
   const instance = mount(ClassicHeader, props)
-  const triggers = tree => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Version history')
-  const openMenu = options => {
-    const [trigger] = triggers(instance.render(options))
+  const openHistory = options => {
+    const [trigger] = all(instance.render(options), node => node.type === 'button' && node.props?.['aria-label'] === 'Session actions')
     assert.ok(trigger)
-    trigger.props.ref.current = {
-      focus() {},
-      getBoundingClientRect: () => ({ left: 300, right: 400, top: 100, bottom: 128, width: 100 }),
+    trigger.props.onClick({ stopPropagation() {}, clientX: 300, clientY: 128, detail: 1 })
+
+    const menuInstance = mount(ContextMenu, { menu, roster: { agentsById: { [agent.id]: agent } }, actions, useSessions: props.useSessions })
+    try {
+      const [history] = all(menuInstance.render(), node => node.props?.role === 'menuitem' && textOf(node) === 'View edit history')
+      assert.ok(history)
+      history.props.onClick()
+      assert.equal(menu, null)
+    } finally {
+      menuInstance.unmount()
     }
-    trigger.props.onClick()
-    instance.render()
-    return all(instance.render(), node => node.props?.role === 'menuitemradio')
+
+    const [dialog] = all(instance.render(), node => node.props?.role === 'dialog' && node.props['aria-label'] === 'View edit history')
+    assert.ok(dialog)
+    return all(dialog, node => node.type === 'button' && hasClass(node, 'dsb-agent-edit-history-row'))
   }
+  Object.assign(field, {
+    offsetHeight: 160,
+    offsetWidth: 200,
+    getBoundingClientRect: () => ({ left: 300, top: 128, width: 200, height: 160 }),
+  })
   try {
-    assert.equal(triggers(instance.render({ ...props, agent: { id: 'agent' } })).length, 0)
-    const versions = openMenu(props)
+    const versions = openHistory(props)
     assert.deepEqual(versions.map(textOf), ['Version 3 (current)', 'Version 2', 'Version 1'])
-    assert.deepEqual(versions.map(node => node.props['aria-checked']), [true, false, false])
+    assert.deepEqual(versions.map(node => node.props['aria-current']), ['true', undefined, undefined])
     versions[2].props.onClick()
     instance.render()
     assert.deepEqual(plain(opened), [[sessionId, { executionId: sessionId }]])
 
-    const oldView = openMenu({ ...props, executionId: sessionId, readOnly: true })
-    assert.deepEqual(oldView.map(node => node.props['aria-checked']), [false, false, true])
+    const oldView = openHistory({ ...props, executionId: sessionId, readOnly: true })
+    assert.deepEqual(oldView.map(node => node.props['aria-current']), [undefined, undefined, 'true'])
     oldView[0].props.onClick()
-    assert.deepEqual(plain(opened.at(-1)), [sessionId])
-  } finally { instance.unmount() }
+    assert.deepEqual(plain(opened), [[sessionId, { executionId: sessionId }], [sessionId]])
+  } finally {
+    instance.unmount()
+    delete field.getBoundingClientRect
+    delete field.offsetHeight
+    delete field.offsetWidth
+  }
 })
 
 test('Agent leaves partial and progress replies without actions when a turn closes without an answer', async t => {

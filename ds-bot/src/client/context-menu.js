@@ -4,7 +4,7 @@ import { isMuted, toggleMuted } from './notifications.js'
 import { inkFill } from './inks.js'
 import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
-import { ArchiveIcon, ChevronRightIcon, GearIcon, OpenExternalIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SearchIcon, SignOutIcon, TerminalIcon } from './icons.js'
+import { ArchiveIcon, ChevronRightIcon, ClockIcon, GearIcon, OpenExternalIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SearchIcon, SignOutIcon, TerminalIcon } from './icons.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -365,8 +365,12 @@ function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, m
     setAppsOpen(true)
   }
 
+  const menuProps = { menuRef, label: t('Session actions'), place, leaving, className: 'bt-session-menu' }
+  const historyItem = menu.onOpenEditHistory ? item('edit-history', ClockIcon, t('View edit history'), menu.onOpenEditHistory) : null
+  if (menu.historyOnly) return h(PopoverMenu, menuProps, historyItem)
+
   return h(Fragment, null,
-    h(PopoverMenu, { menuRef, label: t('Session actions'), place, leaving, className: 'bt-session-menu' },
+    h(PopoverMenu, menuProps,
       !readOnly ? [
         item('rename', PencilIcon, t('Rename'), () => actions.beginAgentRename(menu.id)),
         sessions?.sessionPinAvailable && actions.setAgentSessionPinned
@@ -376,8 +380,9 @@ function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, m
         separator('manage'),
         actions.forkSession ? item('fork', DuplicateIcon, t('Fork session'), () => actions.forkSession(menu.id)) : null,
       ] : null,
+      historyItem,
       actions.openSessionTrace ? item('trace', SearchIcon, t('Trajectory'), () => actions.openSessionTrace(menu.id)) : null,
-      !readOnly || actions.openSessionTrace ? separator('inspect') : null,
+      !readOnly || historyItem || actions.openSessionTrace ? separator('inspect') : null,
       item('copy', CopyIcon, t('Copy Session ID'), async () => {
         if (!await writeClipboard(menu.id)) throw new Error(t('Could not copy Session ID'))
       }),

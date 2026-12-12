@@ -1,15 +1,15 @@
 // MoMo agent sidebar, session header, and blank-session hero for the desktop
 // app's own interface (docs/plans/2026-11-21-own-frontend.md): a plain session list
 // (create, rename, archive) sharing the exact same conversation view and workspace right panel.
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MoMoMark } from '../../../ds-bot/src/client/brand.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, ChevronRightIcon, ClockIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
-import { SPRING_POP } from '../../../ds-bot/src/client/motion.js'
+import { CheckIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
+import { SPRING_POP, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { visibleClassicSessions } from '../../../ds-bot/src/client/shortcuts-model.js'
-import { relativeShort } from '../../../ds-bot/src/client/text.js'
-import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
+import { clockLabel, relativeShort } from '../../../ds-bot/src/client/text.js'
+import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { summaryText } from './agent-summary-copy.js'
 import { isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
@@ -297,43 +297,75 @@ export function ClassicBackgroundJobs({ sessionId, feed, readOnly, state, initia
     })))
 }
 
-function ConversationVersionMenu({ sessionId, executionId, history, onOpenSession }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240)
-  const label = t('Version history')
-  useLayoutEffect(() => {
-    if (isOpen) menu.current?.querySelector('[aria-checked="true"]')?.focus()
-  }, [isOpen, menu])
+const EDIT_HISTORY_PAGE_SIZE = 8
 
-  return h(Fragment, null,
-    h('button', {
-      ref: button,
-      type: 'button',
-      className: 'dsb-classic-bar-pill',
-      'aria-label': label,
-      'aria-haspopup': 'menu',
-      'aria-expanded': isOpen,
-      title: label,
-      onClick: () => { (isOpen ? close : open)() },
-    }, h(ClockIcon), label),
-    h(PopoverMenu, { menuRef: menu, place: shownPlace, leaving, label }, history.versions.map((version, index) => {
+function ConversationEditHistoryRow({ sessionId, agentId, version, seq, label, selected, leaving, buttonRef, onChoose, readConversation }) {
+  const [prompt, setPrompt] = useState(null)
+  useEffect(() => {
+    if (typeof readConversation !== 'function' || !Number.isInteger(seq) || seq < 0) return
+    let cancelled = false
+    void Promise.resolve().then(() => readConversation({
+      includeAgents: true, agentId, conversationId: sessionId, sessionId: version, seq,
+    })).then(result => {
+      if (cancelled) return
+      const message = result?.messages?.find(item => item.seq === seq && item.who === 'user')
+      if (message) setPrompt(message)
+    }).catch(() => { /* Version selection remains available without a preview. */ })
+    return () => { cancelled = true }
+  }, [readConversation, agentId, sessionId, version, seq])
+
+  const preview = prompt?.text?.trim().replace(/\s+/g, ' ').slice(0, 240)
+  const date = prompt?.time > 0 ? new Date(prompt.time) : null
+  return h('li', null, h('button', {
+    ref: buttonRef,
+    type: 'button',
+    className: 'bt-soft dsb-agent-edit-history-row',
+    'aria-current': selected ? 'true' : undefined,
+    disabled: leaving,
+    onClick: onChoose,
+  }, h('span', { className: 'dsb-agent-edit-history-label' },
+    preview ? h('span', { className: 'dsb-agent-edit-history-preview' }, preview) : null,
+    h('span', { className: preview ? 'dsb-agent-edit-history-meta' : undefined },
+      label,
+      date && Number.isFinite(date.getTime()) ? h('time', { dateTime: date.toISOString() }, clockLabel(date.getTime())) : null)),
+  selected ? h(CheckIcon) : h(ChevronRightIcon)))
+}
+
+function ConversationEditHistory({ sessionId, executionId, agentId, history, leaving, onClose, onOpenSession, readConversation }) {
+  const [limit, setLimit] = useState(EDIT_HISTORY_PAGE_SIZE)
+  const firstNewRow = useRef(null)
+  useLayoutEffect(() => {
+    if (limit > EDIT_HISTORY_PAGE_SIZE) firstNewRow.current?.focus()
+  }, [limit])
+
+  const title = t('View edit history')
+  return h(Dialog, { title, label: title, size: 'sm', leaving, onClose, focusTrap: true, portal: true },
+    h('ul', { className: 'dsb-agent-edit-history' }, history.versions.slice(-limit).reverse().map((version, offset) => {
+      const index = history.versions.length - offset - 1
+      const next = history.versions[index + 1]
       const current = version.executionId === history.executionId
       const selected = version.executionId === executionId
-      return h('button', {
+      return h(ConversationEditHistoryRow, {
         key: version.executionId,
-        type: 'button',
-        role: 'menuitemradio',
-        'aria-checked': selected,
-        onClick: () => {
-          if (leaving) return
-          close()
-          button.current?.focus({ preventScroll: true })
+        sessionId, agentId, readConversation, leaving, selected,
+        version: version.executionId,
+        seq: next?.parentExecutionId === version.executionId ? next.beforeSeq : undefined,
+        label: t(current ? 'Version {version} (current)' : 'Version {version}', { version: index + 1 }),
+        buttonRef: offset === limit - EDIT_HISTORY_PAGE_SIZE ? firstNewRow : undefined,
+        onChoose: () => {
+          onClose()
           if (selected) return
           if (current) onOpenSession(sessionId)
           else onOpenSession(sessionId, { executionId: version.executionId })
         },
-      }, h('span', { className: 'bt-menu-label' }, t(current ? 'Version {version} (current)' : 'Version {version}', { version: index + 1 })),
-      selected ? h('span', { className: 'bt-menu-check', 'aria-hidden': true }, h(CheckIcon)) : null)
-    }).reverse()))
+      })
+    }), limit < history.versions.length ? h('li', { className: 'dsb-agent-edit-history-more' },
+      h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm',
+        disabled: leaving,
+        onClick: () => setLimit(limit + EDIT_HISTORY_PAGE_SIZE),
+      }, t('Load more'))) : null))
 }
 
 export function ClassicHeader({
@@ -369,7 +401,7 @@ export function ClassicHeader({
   const moreRef = useRef(null)
   const inputRef = useRef(null)
   const settledRef = useRef(false)
-  const inlineRename = Boolean(agent) && renaming && !sidebarWide
+  const inlineRename = !readOnly && Boolean(agent) && renaming && !sidebarWide
 
   useLayoutEffect(() => {
     if (!inlineRename) { settledRef.current = false; return }
@@ -380,14 +412,26 @@ export function ClassicHeader({
 
   const named = !blank && title.trim() !== ''
   const label = named ? title : t('New session')
-  const showActions = !readOnly && Boolean(agent) && hasRow && !blank
   const canToggleRightPanel = typeof actions?.toggleRightPanel === 'function' || typeof actions?.openFiles === 'function'
   const canToggleBrowser = browserEnabled && (typeof actions?.toggleBrowser === 'function' || typeof actions?.openBrowser === 'function')
   const history = agent?.conversationVersions?.[sessionId]
+  const canViewHistory = history?.versions?.length > 1 && typeof actions?.openAgentSession === 'function'
+  const historyOnly = readOnly && canViewHistory && executionId !== history.executionId
+  const showActions = (!readOnly || historyOnly) && Boolean(agent) && hasRow && !blank
+  const [editHistoryOpen, setEditHistoryOpen] = useState(false)
+  const [shownEditHistory, historyLeaving] = useLinger(editHistoryOpen && canViewHistory ? history : null, 160)
+  const editHistoryVisible = Boolean(shownEditHistory)
+  const editHistoryWasVisible = useRef(false)
+  useEffect(() => {
+    const trigger = moreRef.current
+    const doc = trigger?.ownerDocument
+    if (!editHistoryVisible && editHistoryWasVisible.current && doc?.activeElement === doc?.body) {
+      trigger?.focus({ preventScroll: true })
+    }
+    editHistoryWasVisible.current = editHistoryVisible
+  }, [editHistoryVisible])
 
   const toolbar = h('div', { className: 'dsb-classic-bar-tools' },
-    !inlineRename && history?.versions?.length > 1 && typeof actions?.openAgentSession === 'function'
-      ? h(ConversationVersionMenu, { sessionId, executionId, history, onOpenSession: actions.openAgentSession }) : null,
     inlineRename ? null : controls,
     !inlineRename && controls && (canToggleBrowser || canToggleRightPanel)
       ? h('span', { className: 'dsb-classic-tools-divider', 'aria-hidden': true }) : null,
@@ -459,7 +503,14 @@ export function ClassicHeader({
     const rect = moreRef.current?.getBoundingClientRect?.()
     const x = rect ? Math.round(rect.left) : event.clientX
     const y = rect ? Math.round(rect.bottom + 6) : event.clientY
-    actions.openMenu?.({ kind: 'agent-session', id: sessionId, agentId: agent.id, x, y, trigger: moreRef.current, focusFirst: event.detail === 0 })
+    actions.openMenu?.({
+      kind: 'agent-session', id: sessionId, agentId: agent.id, x, y, trigger: moreRef.current, focusFirst: event.detail === 0,
+      historyOnly,
+      onOpenEditHistory: canViewHistory ? () => {
+        moreRef.current?.focus({ preventScroll: true })
+        setEditHistoryOpen(true)
+      } : undefined,
+    })
   }
 
   if (blank) {
@@ -482,7 +533,12 @@ export function ClassicHeader({
       title: t('Session actions'),
       onClick: openActionsMenu,
     }, h(DotsIcon)) : null),
-  toolbar)
+  toolbar,
+  shownEditHistory ? h(ConversationEditHistory, {
+    sessionId, executionId, agentId: agent.id, history: shownEditHistory, leaving: historyLeaving,
+    readConversation: actions.readConversation,
+    onClose: () => setEditHistoryOpen(false), onOpenSession: actions.openAgentSession,
+  }) : null)
 }
 
 export function AgentEmptyHero({ cwd, sessionId = null, actions, readOnly = false, noSession = false }) {

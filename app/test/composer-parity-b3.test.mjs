@@ -70,11 +70,6 @@ const { outputFiles } = await build({
         `,
         loader: 'js',
       }))
-      bundler.onResolve({ filter: /\/session-follow\.js$/ }, () => ({ path: 'session-follow.js', namespace: 'b3-follow' }))
-      bundler.onLoad({ filter: /.*/, namespace: 'b3-follow' }, () => ({
-        contents: `export function useSessionFollow() { return { log: { events: [], items: [] }, live: false, loading: false, earlier: false, loadEarlier() {} } }`,
-        loader: 'js',
-      }))
     },
   }],
 })

@@ -754,7 +754,7 @@ export const DE = {
   'Edit message': 'Nachricht bearbeiten',
   'Earlier conversation version': 'Frühere Chatversion',
   'Return to current version': 'Zur aktuellen Version',
-  'Version history': 'Versionsverlauf',
+  'View edit history': 'Bearbeitungsverlauf anzeigen',
   'Version {version} (current)': 'Version {version} (aktuell)',
   'Edit queued message': 'Eingereihte Nachricht bearbeiten',
   'Contains non-text content, so editing is not supported yet': 'Enthält Nicht-Text-Inhalte und kann noch nicht bearbeitet werden',

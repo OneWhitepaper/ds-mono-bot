@@ -745,7 +745,7 @@ export const FR = {
   "Edit message": "Modifier le message",
   "Earlier conversation version": "Version précédente de la conversation",
   "Return to current version": "Revenir à la version actuelle",
-  "Version history": "Historique des versions",
+  "View edit history": "Voir l’historique des modifications",
   "Version {version} (current)": "Version {version} (actuelle)",
   "Edit queued message": "Modifier le message en file d’attente",
   "Contains non-text content, so editing is not supported yet": "Contient des éléments non textuels, la modification n’est pas encore prise en charge",

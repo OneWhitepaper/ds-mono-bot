@@ -745,7 +745,7 @@ export const JA = {
   "Edit message": "メッセージを編集",
   "Earlier conversation version": "会話の以前のバージョン",
   "Return to current version": "現在のバージョンに戻る",
-  "Version history": "バージョン履歴",
+  "View edit history": "編集履歴を表示",
   "Version {version} (current)": "バージョン {version}（現在）",
   "Edit queued message": "待機中のメッセージを編集",
   "Contains non-text content, so editing is not supported yet": "テキスト以外のコンテンツが含まれているため、編集にはまだ対応していません",

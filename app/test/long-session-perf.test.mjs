@@ -30,10 +30,10 @@ after(() => { rmSync(dir, { recursive: true, force: true }) })
 const entryCode = `
   export { createElement, act, useState } from 'react'
   export { createRoot } from 'react-dom/client'
-  export { flushSync } from 'react-dom'
   export { computeImageCacheBudgetBytes, createImageCache, buildImageUrl } from './ui/src/image-cache.js'
   export { ImageLightbox } from './ui/src/image-lightbox.js'
   export { useNarrowViewport } from './ui/src/app.js'
+  export { useDesktopFrame } from './ui/src/desktop-frame.js'
   export { mergeIncrementalItems, mergeLatestPage, adaptRoomItems } from './ui/src/chat.js'
   export { ChatRows } from '../ds-bot/src/client/cells.js'
   export { installLocale } from '../ds-bot/src/client/i18n.js'
@@ -73,12 +73,12 @@ const {
   createElement: h,
   act,
   createRoot,
-  flushSync,
   computeImageCacheBudgetBytes,
   createImageCache,
   buildImageUrl,
   ImageLightbox,
   useNarrowViewport,
+  useDesktopFrame,
   mergeIncrementalItems,
   mergeLatestPage,
   adaptRoomItems,
@@ -429,6 +429,24 @@ test('Step 7: ChatRows memoized rows re-render with updated copy when active loc
   } finally {
     view.unmount()
     dispose()
+  }
+})
+
+test('frame subscribers can change the selected field without waiting for a resize', () => {
+  function Probe({ field, drawerOpen }) {
+    const useFrame = useDesktopFrame({ isNarrow: true, sidebarWidth: 240, drawerOpen, agent: true, classicHidden: false })
+    const width = useFrame(frame => frame[field])
+    return h('div', null, String(width))
+  }
+  const view = mount(h(Probe, { field: 'conversationWidth', drawerOpen: true }))
+  try {
+    assert.equal(view.host.textContent, '0')
+    view.update(h(Probe, { field: 'collapsedWidth', drawerOpen: true }))
+    assert.equal(view.host.textContent, '88')
+    view.update(h(Probe, { field: 'collapsedWidth', drawerOpen: false }))
+    assert.equal(view.host.textContent, '0')
+  } finally {
+    view.unmount()
   }
 })
 

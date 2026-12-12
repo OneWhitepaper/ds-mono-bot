@@ -52,12 +52,14 @@ export function readPage(limits) {
     stash.push(text)
     return `\n\n\u0001${stash.length - 1}${end}\n\n`
   }
+  // oxlint-disable-next-line no-control-regex -- Match only the private block markers emitted by keep.
   const expand = text => text.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]))
   const flow = text => text
     .split('\n')
     .map(line => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, ' ').trim().replace(/^· /, ''))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
+    // oxlint-disable-next-line no-control-regex -- Join adjacent preformatted block markers.
     .replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, '\u0003\n')
     .trim()
   const block = text => expand(flow(text))
@@ -216,6 +218,7 @@ export function readPage(limits) {
     stats.nodes += 1
     if (node.nodeType === 3) {
       if (!ctx.shown) return ''
+      // oxlint-disable-next-line no-control-regex -- Strip C0 controls except tab, LF and CR before tokenizing.
       const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
       const text = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, ' ')
       chars += text.length

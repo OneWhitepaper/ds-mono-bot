@@ -613,7 +613,7 @@ export const ZH = {
   'Edit message': '编辑消息',
   'Earlier conversation version': '会话历史版本',
   'Return to current version': '返回当前版本',
-  'Version history': '版本记录',
+  'View edit history': '查看编辑历史',
   'Version {version} (current)': '版本 {version}（当前）',
   'Edit queued message': '编辑排队消息',
   'Contains non-text content, so editing is not supported yet': '包含非文本内容，暂不支持编辑',

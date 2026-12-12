@@ -12,7 +12,7 @@ export function createSource(initial) {
       const resolved = typeof next === 'function' ? next(value) : next
       if (resolved === value) return
       value = resolved
-      for (const listener of [...listeners]) listener()
+      for (const listener of Array.from(listeners)) listener()
     },
   }
 }
@@ -53,7 +53,7 @@ function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return []
   if (!Array.isArray(prevList) || !prevById) return nextList
   let allSame = nextList.length === prevList.length
-  const out = new Array(nextList.length)
+  const out = []
   for (let i = 0; i < nextList.length; i += 1) {
     const item = nextList[i]
     const prev = item?.id !== undefined ? prevById[item.id] : undefined

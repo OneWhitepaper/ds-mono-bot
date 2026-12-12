@@ -6219,7 +6219,7 @@ var init_zh = __esm({
       "Edit message": "编辑消息",
       "Earlier conversation version": "会话历史版本",
       "Return to current version": "返回当前版本",
-      "Version history": "版本记录",
+      "View edit history": "查看编辑历史",
       "Version {version} (current)": "版本 {version}（当前）",
       "Edit queued message": "编辑排队消息",
       "Contains non-text content, so editing is not supported yet": "包含非文本内容，暂不支持编辑",
@@ -10235,7 +10235,7 @@ var init_ja = __esm({
       "Edit message": "メッセージを編集",
       "Earlier conversation version": "会話の以前のバージョン",
       "Return to current version": "現在のバージョンに戻る",
-      "Version history": "バージョン履歴",
+      "View edit history": "編集履歴を表示",
       "Version {version} (current)": "バージョン {version}（現在）",
       "Edit queued message": "待機中のメッセージを編集",
       "Contains non-text content, so editing is not supported yet": "テキスト以外のコンテンツが含まれているため、編集にはまだ対応していません",
@@ -14552,7 +14552,7 @@ var init_ko = __esm({
       "Edit message": "메시지 편집",
       "Earlier conversation version": "이전 대화 버전",
       "Return to current version": "현재 버전으로 돌아가기",
-      "Version history": "버전 기록",
+      "View edit history": "편집 기록 보기",
       "Version {version} (current)": "버전 {version} (현재)",
       "Edit queued message": "대기 중인 메시지 편집",
       "Contains non-text content, so editing is not supported yet": "텍스트가 아닌 콘텐츠가 포함되어 있어 아직 편집할 수 없습니다",
@@ -18907,7 +18907,7 @@ var init_es = __esm({
       "Edit message": "Editar mensaje",
       "Earlier conversation version": "Versión anterior de la conversación",
       "Return to current version": "Volver a la versión actual",
-      "Version history": "Historial de versiones",
+      "View edit history": "Ver historial de edición",
       "Version {version} (current)": "Versión {version} (actual)",
       "Edit queued message": "Editar mensaje en cola",
       "Contains non-text content, so editing is not supported yet": "Contiene contenido que no es texto, por lo que aún no se puede editar",
@@ -23255,7 +23255,7 @@ var init_fr = __esm({
       "Edit message": "Modifier le message",
       "Earlier conversation version": "Version précédente de la conversation",
       "Return to current version": "Revenir à la version actuelle",
-      "Version history": "Historique des versions",
+      "View edit history": "Voir l’historique des modifications",
       "Version {version} (current)": "Version {version} (actuelle)",
       "Edit queued message": "Modifier le message en file d’attente",
       "Contains non-text content, so editing is not supported yet": "Contient des éléments non textuels, la modification n’est pas encore prise en charge",
@@ -27572,7 +27572,7 @@ var init_de = __esm({
       "Edit message": "Nachricht bearbeiten",
       "Earlier conversation version": "Frühere Chatversion",
       "Return to current version": "Zur aktuellen Version",
-      "Version history": "Versionsverlauf",
+      "View edit history": "Bearbeitungsverlauf anzeigen",
       "Version {version} (current)": "Version {version} (aktuell)",
       "Edit queued message": "Eingereihte Nachricht bearbeiten",
       "Contains non-text content, so editing is not supported yet": "Enthält Nicht-Text-Inhalte und kann noch nicht bearbeitet werden",
@@ -34045,7 +34045,7 @@ function createSource(initial) {
       const resolved = typeof next === "function" ? next(value) : next;
       if (resolved === value) return;
       value = resolved;
-      for (const listener of [...listeners5]) listener();
+      for (const listener of Array.from(listeners5)) listener();
     }
   };
 }
@@ -34080,7 +34080,7 @@ function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return [];
   if (!Array.isArray(prevList) || !prevById) return nextList;
   let allSame = nextList.length === prevList.length;
-  const out = new Array(nextList.length);
+  const out = [];
   for (let i = 0; i < nextList.length; i += 1) {
     const item = nextList[i];
     const prev = item?.id !== void 0 ? prevById[item.id] : void 0;
@@ -36431,7 +36431,7 @@ function createTeamStore({
     inbox: false,
     chatCovered: false,
     messageJump: null,
-    ...extraUi ?? {}
+    ...extraUi
   });
   let sidebarSaved = readSidebar(storage);
   const sidebarPref = createSource(sidebarSaved.pref);
@@ -36442,7 +36442,7 @@ function createTeamStore({
     collapsedWidth: 0,
     collapsed: false
   });
-  const surface = createSource({ mode: readMode(), ...surfaceExtra ?? {} });
+  const surface = createSource({ mode: readMode(), ...surfaceExtra });
   const activity = createSource({});
   const work = createSource(NO_WORK);
   const computer = createSource({});
@@ -40989,7 +40989,7 @@ ${text2}`, seq });
           [sessionId]: {
             ...row,
             replyCount: row.replyCount ?? 0,
-            projectionValues: { ...row.projectionValues ?? {}, turnOutline: nextOutline }
+            projectionValues: { ...row.projectionValues, turnOutline: nextOutline }
           }
         }
       };
@@ -41144,15 +41144,15 @@ ${text2}`, seq });
       for (const id of keys2) if (keep(id)) next[id] = state[id];
       return next;
     });
-    for (const id of [...turnFactsBySession.keys()]) if (!keep(id)) turnFactsBySession.delete(id);
-    for (const id of [...closingRepliesBySession.keys()]) if (!keep(id)) closingRepliesBySession.delete(id);
-    for (const id of [...lastFeedMessageCursor.keys()]) if (!keep(id)) lastFeedMessageCursor.delete(id);
-    for (const id of [...confirmedUsersBySession.keys()]) if (!keep(id)) confirmedUsersBySession.delete(id);
-    for (const id of [...evictedConfirmedSeqBySession.keys()]) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
-    for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
-    for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
-    for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
-    for (const id of [...streamingReply]) {
+    for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
+    for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
+    for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
+    for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
+    for (const id of evictedConfirmedSeqBySession.keys()) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
+    for (const id of maxConfirmedUserSeqBySession.keys()) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
+    for (const id of lastFeedReplySeq.keys()) if (!keep(id)) lastFeedReplySeq.delete(id);
+    for (const id of lastGroupNoticeSeq.keys()) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of Array.from(streamingReply)) {
       if (!keep(id)) {
         streamingReply.delete(id);
         onNoteLive?.(id, "reply", null);
@@ -63190,7 +63190,7 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
   const canGenerate = !room2 && Boolean(globalThis.dsBotApp) && typeof actions.generateAvatar === "function" && typeof actions.imageGeneration === "function";
   const ref = (0, import_react49.useRef)(null);
   const fileRef = (0, import_react49.useRef)(null);
-  const savePhoto = (image2) => room2 ? actions.updateRoom(room2.id, { avatar: { image: image2 } }) : actions.updateBot(bot.id, { avatar: { ...bot.avatar ?? {}, image: image2 } });
+  const savePhoto = (image2) => room2 ? actions.updateRoom(room2.id, { avatar: { image: image2 } }) : actions.updateBot(bot.id, { avatar: { ...bot.avatar, image: image2 } });
   const reset = () => room2 ? actions.updateRoom(room2.id, { avatar: null }) : actions.updateBot(bot.id, { avatar: null, color: null });
   const upload = (file) => {
     if (file) void run2(avatarImage(file).then(savePhoto));
@@ -95740,7 +95740,7 @@ function snapshotStore(initial) {
     },
     set: (next) => {
       value = typeof next === "function" ? next(value) : next;
-      for (const listener of [...listeners5]) listener();
+      for (const listener of Array.from(listeners5)) listener();
     }
   };
 }
@@ -96666,7 +96666,7 @@ function lineDiff(before, after) {
   if (midA.length * midB.length > DIFF_CELLS) {
     rows6.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
   } else {
-    const keep = Array.from({ length: midA.length + 1 }, () => new Array(midB.length + 1).fill(0));
+    const keep = Array.from({ length: midA.length + 1 }, () => new Uint32Array(midB.length + 1));
     for (let i2 = midA.length - 1; i2 >= 0; i2--) {
       for (let j2 = midB.length - 1; j2 >= 0; j2--) {
         keep[i2][j2] = midA[i2] === midB[j2] ? keep[i2 + 1][j2 + 1] + 1 : Math.max(keep[i2 + 1][j2], keep[i2][j2 + 1]);
@@ -103292,12 +103292,15 @@ function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, m
     }
     setAppsOpen(true);
   };
+  const menuProps = { menuRef, label: t("Session actions"), place, leaving, className: "bt-session-menu" };
+  const historyItem = menu.onOpenEditHistory ? item("edit-history", ClockIcon, t("View edit history"), menu.onOpenEditHistory) : null;
+  if (menu.historyOnly) return (0, import_react143.createElement)(PopoverMenu, menuProps, historyItem);
   return (0, import_react143.createElement)(
     import_react143.Fragment,
     null,
     (0, import_react143.createElement)(
       PopoverMenu,
-      { menuRef, label: t("Session actions"), place, leaving, className: "bt-session-menu" },
+      menuProps,
       !readOnly ? [
         item("rename", PencilIcon, t("Rename"), () => actions.beginAgentRename(menu.id)),
         sessions?.sessionPinAvailable && actions.setAgentSessionPinned ? item("pin", PinIcon, t(session?.pinned ? "Unpin session" : "Pin session"), () => actions.setAgentSessionPinned(menu.id, !session?.pinned)) : null,
@@ -103305,8 +103308,9 @@ function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, m
         separator("manage"),
         actions.forkSession ? item("fork", DuplicateIcon, t("Fork session"), () => actions.forkSession(menu.id)) : null
       ] : null,
+      historyItem,
       actions.openSessionTrace ? item("trace", SearchIcon, t("Trajectory"), () => actions.openSessionTrace(menu.id)) : null,
-      !readOnly || actions.openSessionTrace ? separator("inspect") : null,
+      !readOnly || historyItem || actions.openSessionTrace ? separator("inspect") : null,
       item("copy", CopyIcon, t("Copy Session ID"), async () => {
         if (!await (0, import_dsh_client_ui_primitives.writeClipboard)(menu.id)) throw new Error(t("Could not copy Session ID"));
       }),
@@ -108005,7 +108009,7 @@ function watchInboxReads({ roster, sessions, statuses: statuses2, ui, actions, d
 // src/client/index.js
 var import_react154 = require("react");
 var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
-var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || /^Win/u.test(globalThis.navigator?.platform ?? "");
+var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || (globalThis.navigator?.platform ?? "").startsWith("Win");
 function apply(ctx) {
   ctx.effect(() => installTitle(document), "ds-bot: window title");
   ctx.effect(() => {

@@ -1315,6 +1315,67 @@ test('ClassicSidebar opens a session menu from each row; ClassicHeader stays qui
   assert.equal(findAll(turnsHeader, n => n.type === 'button' && String(n.props?.className ?? '').includes('dsb-classic-bar-more')).length, 1)
 })
 
+test('ClassicHeader offers edit history from Session actions only after a message edit', () => {
+  const { mod } = loadMod()
+  const sessionId = 'cs-1'
+  const sessions = { byId: { [sessionId]: { id: sessionId, title: 'Audit logs', blank: false } } }
+  const useSessions = select => select(sessions)
+  const agent = { id: 'a1', sessions: [sessionId] }
+  const editedAgent = {
+    ...agent,
+    conversationVersions: {
+      [sessionId]: {
+        executionId: 'edit-1',
+        versions: [
+          { executionId: sessionId },
+          { executionId: 'edit-1', parentExecutionId: sessionId, beforeSeq: 8 },
+        ],
+      },
+    },
+  }
+  const openHeaderMenu = ({ agent, readOnly, executionId }) => {
+    let menu
+    const header = renderTree(mod.ClassicHeader, {
+      sessionId, executionId, agent, useSessions, readOnly,
+      actions: { openAgentSession() {}, openMenu: value => { menu = value } },
+    })
+    const [trigger] = findAll(header, node => node.type === 'button' && node.props['aria-label'] === 'Session actions')
+    assert.ok(trigger, 'the session title offers Session actions')
+    trigger.props.onClick({ stopPropagation() {}, clientX: 50, clientY: 50 })
+    return menu
+  }
+  const clicks = []
+  const menuItems = (menu) => {
+    const tree = renderTree(mod.ContextMenu, {
+      menu,
+      roster: { agentsById: { a1: agent }, readOnly: false },
+      useSessions,
+      actions: { closeMenu: () => clicks.push('close'), forkSession() {}, openSessionTrace() {} },
+    })
+    return findAll(tree, node => node.type === 'button' && node.props.role === 'menuitem')
+  }
+  const labelOf = node => findAll(node, child => child.props?.className === 'bt-menu-label')[0]?.props.children[0]
+
+  const uneditedMenu = openHeaderMenu({ agent })
+  assert.equal(menuItems(uneditedMenu).some(item => labelOf(item) === 'View edit history'), false)
+
+  const editedMenu = openHeaderMenu({ agent: editedAgent, executionId: 'edit-1' })
+  assert.equal(typeof editedMenu.onOpenEditHistory, 'function')
+  const editedItems = menuItems({
+    ...editedMenu,
+    onOpenEditHistory: () => { clicks.push('history'); editedMenu.onOpenEditHistory() },
+  })
+  assert.ok(editedItems.some(item => labelOf(item) === 'Fork session'))
+  const historyItem = editedItems.find(item => labelOf(item) === 'View edit history')
+  assert.ok(historyItem)
+  historyItem.props.onClick()
+  assert.deepEqual(clicks, ['close', 'history'])
+
+  const historicalMenu = openHeaderMenu({ agent: editedAgent, readOnly: true, executionId: sessionId })
+  assert.equal(historicalMenu.historyOnly, true)
+  assert.deepEqual(menuItems(historicalMenu).map(labelOf), ['View edit history'])
+})
+
 test('createPluginRuntime service stack handles out-of-order disposal without resurrecting disposed providers', () => {
   const { mod } = loadMod()
   const runtime = mod.createPluginRuntime()

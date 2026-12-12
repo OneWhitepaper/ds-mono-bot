@@ -25,22 +25,17 @@ import { noHover } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
 import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { ReadAloudButton } from '../../../ds-bot/src/client/read-aloud-button.js'
-import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
-import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
-import { ActionCard } from '../../../ds-bot/src/client/ui/card.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { ViaTag, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { isReferenceRequest } from '../../../ds-bot/src/shared/file-sources.js'
 import { isUserPhoto } from '../../../ds-bot/src/shared/generated-image.js'
 import { AgentMessageEditor, EditMessageMenu } from './agent-message-editor.js'
-import { openSessionFollow } from './api.js'
-import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
 import { DeliveredImage } from './delivered-image.js'
@@ -78,74 +73,14 @@ import { GenericToolCard, ToolCallCard } from './tool-card.js'
 
 export { computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
-const PAGE_SIZE = 40
-const MAX_SESSION_LOG_CACHE = 8
-const MAX_CACHED_SESSION_EVENTS = 250
+export { sessionAttachmentCounts, sessionPromptIds, useSessionFollow } from './session-follow.js'
+
 const SEPARATOR_GAP_MS = 30 * 60 * 1000
 const EMPTY_OBJ = {}
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const NO_OBJECT_HOOK = selector => selector(EMPTY_OBJ)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_HELD_CARDS_HOOK = () => undefined
-
-// Scoped per `feed` instance so different sessions/tests never share cached logs,
-// while switching Bots or visiting Settings and returning paints instantaneously.
-const feedSessionLogCaches = new WeakMap()
-
-function getSessionLogCache(feed, fallbackRef) {
-  if (feed && typeof feed === 'object') {
-    let cache = feedSessionLogCaches.get(feed)
-    if (!cache) {
-      cache = new Map()
-      feedSessionLogCaches.set(feed, cache)
-    }
-    return cache
-  }
-  if (!fallbackRef || !(fallbackRef.current instanceof Map)) {
-    const map = new Map()
-    if (fallbackRef) fallbackRef.current = map
-    return map
-  }
-  return fallbackRef.current
-}
-
-function readCachedSessionLog(cache, key) {
-  if (!cache || !key || !cache.has(key)) return null
-  const entry = cache.get(key)
-  cache.delete(key)
-  cache.set(key, entry)
-  return entry
-}
-
-function writeCachedSessionLog(cache, key, entry) {
-  if (!cache || !key || !entry?.log?.header) return
-  if (entry.log.events.length > MAX_CACHED_SESSION_EVENTS) {
-    cache.delete(key)
-    return
-  }
-  if (cache.has(key)) cache.delete(key)
-  cache.set(key, entry)
-  if (cache.size > MAX_SESSION_LOG_CACHE) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
-  }
-}
-
-function snapshotMatchesCachedLog(cached, frame) {
-  if (!cached?.header?.id || !deepEqual(cached.header, frame?.header)) return false
-  if (cached.cursor !== frame.cursor) return false
-  if (cached.writing !== null || frame.assistantStream?.activeAttempt !== undefined) return false
-  if ((cached.streamRevision ?? null) !== (frame.assistantStream?.revision ?? null)) return false
-  if (!deepEqual(cached.projections ?? null, frame.projections ?? null)) return false
-  const records = Array.isArray(frame.records) ? frame.records : []
-  if (records.length === 0) return cached.events.length === 0
-  if (cached.events.length < records.length) return false
-  const tailStart = cached.events.length - records.length
-  if (cached.events[tailStart]?.seq !== records[0]?.event?.seq) return false
-  if (cached.events[cached.events.length - 1]?.seq !== records[records.length - 1]?.event?.seq) return false
-  if (tailStart === 0 && cached.hasMore !== Boolean(frame.hasMore)) return false
-  return true
-}
 
 const imageCache = previewImageCache
 const imageInflight = new Map()
@@ -179,606 +114,6 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
     .finally(() => { if (preview) imageInflight.delete(key) })
   if (preview) imageInflight.set(key, promise)
   return promise
-}
-
-export function sessionAttachmentCounts(attachments) {
-  let images = 0
-  let files = 0
-  for (const block of attachments) {
-    // Image edits admit the original bytes as a session file, even on text-only chat models.
-    if (isUserPhoto(block)) images += 1
-    else if (block?.type === 'file') files += 1
-  }
-  return { images, files }
-}
-
-export function sessionPromptIds(message) {
-  return [message?.source?.rpcId, message?.id, message?.message?.id].filter(id => typeof id === 'string' && id !== '')
-}
-
-function userSummaryOf(event) {
-  const { text, attachments } = contentParts(event?.data?.content)
-  return { text, ...sessionAttachmentCounts(attachments), promptIds: sessionPromptIds(event?.data) }
-}
-
-function collectUserEvents(events) {
-  const out = []
-  for (const event of Array.isArray(events) ? events : []) {
-    if (event?.type === 'user/message' && event.data?.source?.kind === 'user') out.push(event)
-  }
-  return out
-}
-
-// Recover reasoning start time from an activeAttempt's compact stream on reconnect,
-// falling back to `now` when live chunks arrive without a prior baseline timestamp.
-function reasoningStartFrom(log, existing, now) {
-  const writing = log.writing
-  if (!writing) return Object.keys(existing).length === 0 ? existing : {}
-  const attemptId = writing.attemptId ?? 'live'
-  if (attemptId in existing) return existing
-  for (const record of Array.isArray(writing.base) ? writing.base : []) {
-    if (record?.type === 'reasoning-chunks' && Number.isFinite(record.time0)) {
-      return { ...existing, [attemptId]: record.time0 }
-    }
-    if (record?.type === 'chunk' && record.chunk?.type === 'block-start' && record.chunk?.blockType === 'reasoning' && Number.isFinite(record.time)) {
-      return { ...existing, [attemptId]: record.time }
-    }
-  }
-  const blocks = writingBlocks(log)
-  if (blocks.some(block => block?.type === 'reasoning' && typeof block.text === 'string' && block.text.trim() !== '')) {
-    return { ...existing, [attemptId]: now }
-  }
-  return existing
-}
-
-/**
- * Follows one Bot's current Session via `api/bot/session` and pages older records
- * via `session-page`, keeping `SessionLog` in sync across reconnects and read-only updates.
- */
-export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readOnly, readOnlyUpdatedAt, onUserMessage, onTitle, onClassicStats, keep, openFollow = openSessionFollow }) {
-  const followKey = JSON.stringify([sessionId, parent, mode, enabled])
-  const localCacheRef = useRef(null)
-  const cacheKey = enabled && sessionId ? `${sessionId}\0${parent ?? ''}\0${mode ?? ''}` : ''
-  const initial = useMemo(() => {
-    const cached = cacheKey ? readCachedSessionLog(getSessionLogCache(feed, localCacheRef), cacheKey) : null
-    if (cached) {
-      return {
-        followKey,
-        log: cached.log,
-        thinkingAt: cached.thinkingAt,
-        loading: false,
-        paging: false,
-        failed: false,
-        pageFailed: false,
-        terminalError: null,
-        historyReloaded: false,
-        quietSeq: cached.quietSeq,
-        reloadEpoch: 0,
-      }
-    }
-    return {
-      followKey,
-      log: emptyLog(),
-      thinkingAt: {},
-      loading: enabled,
-      paging: false,
-      failed: false,
-      pageFailed: false,
-      terminalError: null,
-      historyReloaded: false,
-      quietSeq: -1,
-      reloadEpoch: 0,
-    }
-  }, [followKey])
-  const [state, setState] = useState(() => initial)
-  const logRef = useRef(state.log)
-  const thinkingAtRef = useRef(state.thinkingAt)
-  const quietSeqRef = useRef(state.quietSeq)
-  const followRef = useRef(null)
-  const flushFramesRef = useRef(null)
-  const reopenFollowRef = useRef(null)
-  const genRef = useRef(0)
-  const gapGenRef = useRef(0)
-  const pagingRef = useRef(false)
-  const openedRef = useRef(false)
-  const resyncRef = useRef(false)
-  const seenUserSeqsRef = useRef(new Set())
-  const readOnlyUpdatedAtRef = useRef(readOnlyUpdatedAt)
-  const onUserRef = useRef(onUserMessage)
-  onUserRef.current = onUserMessage
-  const onTitleRef = useRef(onTitle)
-  onTitleRef.current = onTitle
-  const openFollowRef = useRef(openFollow)
-  openFollowRef.current = openFollow
-  const feedRef = useRef(feed)
-  feedRef.current = feed
-
-  useEffect(() => {
-    const myGen = ++genRef.current
-    gapGenRef.current += 1
-    pagingRef.current = false
-    openedRef.current = false
-    resyncRef.current = false
-    readOnlyUpdatedAtRef.current = readOnlyUpdatedAt
-    const cache = getSessionLogCache(feedRef.current, localCacheRef)
-    const key = enabled && sessionId ? `${sessionId}\0${parent ?? ''}\0${mode ?? ''}` : ''
-    const cached = key ? readCachedSessionLog(cache, key) : null
-    const initialLog = cached ? cached.log : emptyLog()
-    const initialThinkingAt = cached ? cached.thinkingAt : {}
-    const initialQuietSeq = cached ? cached.quietSeq : -1
-    seenUserSeqsRef.current = new Set()
-    logRef.current = initialLog
-    thinkingAtRef.current = initialThinkingAt
-    quietSeqRef.current = initialQuietSeq
-    flushFramesRef.current = null
-    reopenFollowRef.current = null
-    setState(current => (
-      current.followKey === followKey
-      && current.log === initialLog
-      && current.thinkingAt === initialThinkingAt
-      && current.loading === (cached ? false : enabled)
-      && !current.paging
-      && !current.failed
-      && !current.pageFailed
-      && current.terminalError === null
-      && !current.historyReloaded
-      && current.quietSeq === initialQuietSeq
-      && current.reloadEpoch === 0
-        ? current
-        : {
-          followKey,
-          log: initialLog,
-          thinkingAt: initialThinkingAt,
-          loading: cached ? false : enabled,
-          paging: false,
-          failed: false,
-          pageFailed: false,
-          terminalError: null,
-          historyReloaded: false,
-          quietSeq: initialQuietSeq,
-          reloadEpoch: 0,
-        }
-    ))
-    if (!enabled || !sessionId) return undefined
-
-    const fillGap = async (myGapGen, prevLastSeq, openingFirstSeq, snapshotCursor, snapshotHasMore) => {
-      const isCurrent = () => genRef.current === myGen && gapGenRef.current === myGapGen
-      const fallbackToOpening = () => {
-        if (!isCurrent()) return
-        flushFramesRef.current?.()
-        const cur = logRef.current
-        const kept = cur.events.filter(ev => ev.seq >= openingFirstSeq)
-        const replaced = { ...cur, events: kept, hasMore: snapshotHasMore, revision: cur.revision + 1 }
-        logRef.current = replaced
-        setState(current => ({
-          ...current,
-          log: replaced,
-          historyReloaded: true,
-          pageFailed: false,
-          reloadEpoch: current.reloadEpoch + 1,
-          quietSeq: Number.isFinite(replaced.cursor) ? Math.max(0, replaced.cursor) : current.quietSeq,
-        }))
-      }
-      const pages = []
-      let beforeSeq = openingFirstSeq
-      let bridged = false
-      try {
-        for (;;) {
-          const page = await call('session-page', {
-            sessionId,
-            ...(parent ? { parent } : {}),
-            ...(mode ? { mode } : {}),
-            beforeSeq,
-            throughSeq: snapshotCursor,
-            maxMessages: PAGE_SIZE,
-          })
-          if (!isCurrent()) return
-          const events = (page?.records ?? []).map(record => record.event).filter(ev => Number.isSafeInteger(ev?.seq))
-          if (events.length === 0) break
-          pages.unshift(events)
-          const oldest = events[0].seq
-          if (oldest >= beforeSeq) break
-          if (oldest <= prevLastSeq + 1) {
-            bridged = true
-            break
-          }
-          if (!page?.hasMore) break
-          beforeSeq = oldest
-        }
-      } catch {
-        // Never leave a permanent silent hole in the middle of the transcript when gap paging fails.
-        fallbackToOpening()
-        return
-      }
-      if (!isCurrent()) return
-      if (bridged) {
-        flushFramesRef.current?.()
-        const cur = logRef.current
-        const gapEvents = pages.flat().filter(ev => ev.seq > prevLastSeq && ev.seq < openingFirstSeq)
-        for (const userEv of collectUserEvents(gapEvents)) {
-          if (seenUserSeqsRef.current.has(userEv.seq)) continue
-          seenUserSeqsRef.current.add(userEv.seq)
-          const summary = userSummaryOf(userEv)
-          onUserRef.current?.(summary.text, userEv.time, false, summary)
-        }
-        const head = cur.events.filter(ev => ev.seq <= prevLastSeq)
-        const tail = cur.events.filter(ev => ev.seq >= openingFirstSeq)
-        const spliced = { ...cur, events: [...head, ...gapEvents, ...tail], revision: cur.revision + 1 }
-        logRef.current = spliced
-        setState(current => ({ ...current, log: spliced, pageFailed: false, quietSeq: Math.max(current.quietSeq, openingFirstSeq - 1) }))
-      } else {
-        // The durable log genuinely no longer reaches the earlier prefix; fall back cleanly.
-        fallbackToOpening()
-      }
-    }
-
-    // Buffer high-frequency `assistant-stream` frames and commit state at most once per
-    // animation frame in the foreground. While hidden/minimized/occluded (when Chromium
-    // suspends rAF), a low-frequency fallback timer keeps buffering bounded and lossless,
-    // and returning to visible flushes immediately. Authoritative `snapshot` frames and
-    // any reopen/end clear stale buffered stream frames so old chunks can never drop a
-    // fresh snapshot or leak across reconnects.
-    const BACKGROUND_FLUSH_MS = 250
-    const pendingFrames = []
-    let rafId = null
-    let timerId = null
-    let microScheduled = false
-    const cancelScheduled = () => {
-      if (rafId !== null) {
-        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
-        rafId = null
-      }
-      if (timerId !== null) {
-        clearTimeout(timerId)
-        timerId = null
-      }
-      microScheduled = false
-    }
-    const clearPending = () => {
-      cancelScheduled()
-      pendingFrames.length = 0
-    }
-    const reopenFollow = () => {
-      clearPending()
-      followRef.current?.reopen()
-    }
-    reopenFollowRef.current = reopenFollow
-    const flushFrames = () => {
-      cancelScheduled()
-      if (genRef.current !== myGen || pendingFrames.length === 0) {
-        pendingFrames.length = 0
-        return
-      }
-      const rawBatch = pendingFrames.splice(0, pendingFrames.length)
-      // An authoritative snapshot carries the full cursor and active stream state, so drop
-      // any older buffered frames preceding the latest snapshot in the same batch.
-      let startIndex = 0
-      for (let i = rawBatch.length - 1; i >= 0; i -= 1) {
-        if (rawBatch[i]?.type === 'snapshot') { startIndex = i; break }
-      }
-      const batch = startIndex > 0 ? rawBatch.slice(startIndex) : rawBatch
-      let anySnapshot = false
-      let anyReloaded = false
-      let needReopen = false
-      for (const data of batch) {
-        const before = logRef.current
-        if (data?.type === 'snapshot') gapGenRef.current += 1
-        const resyncing = data?.type === 'snapshot' && resyncRef.current
-        let next
-        let reloaded = false
-        if (resyncing) {
-          resyncRef.current = false
-          const prev = logRef.current
-          const opening = Array.isArray(data.records) ? data.records.map(record => record.event) : []
-          const prevLastSeq = prev.events.length > 0 ? prev.events.at(-1).seq : undefined
-          const openingFirstSeq = opening.length > 0 ? opening[0].seq : undefined
-          const sameSession = prev.header?.id !== undefined && prev.header.id === data.header?.id
-          const rewound = Number.isSafeInteger(data.cursor) && data.cursor < prev.cursor
-          if (!sameSession || rewound) {
-            next = applyFrame(emptyLog(), data)
-            reloaded = true
-          } else if (opening.length === 0 || prevLastSeq === undefined || prevLastSeq >= openingFirstSeq - 1) {
-            next = applyFrame(prev, data)
-          } else {
-            // Preserve already-loaded earlier pages across a forward stale gap and page in only the gap.
-            const myGapGen = gapGenRef.current
-            const freshSnap = applyFrame(emptyLog(), data)
-            next = {
-              log: {
-                ...freshSnap.log,
-                events: [...prev.events, ...opening],
-                hasMore: prev.hasMore,
-                revision: prev.revision + 1,
-              },
-              reopen: false,
-            }
-            void fillGap(myGapGen, prevLastSeq, openingFirstSeq, data.cursor, data.hasMore === true)
-          }
-        } else if (data?.type === 'snapshot' && !openedRef.current && snapshotMatchesCachedLog(logRef.current, data)) {
-          next = { log: logRef.current, reopen: false }
-        } else {
-          next = applyFrame(logRef.current, data)
-        }
-        logRef.current = next.log
-        if (!next.reopen && next.log !== before) {
-          if (data?.type === 'snapshot') {
-            const projected = data.projections?.values?.title
-            const titleEvent = data.records?.map(record => record.event).findLast(event => event?.type === 'session/title')
-            const title = typeof projected === 'string' ? projected : projected?.title ?? titleEvent?.data?.title
-            if (typeof title === 'string' && title.trim()) {
-              // A projection covers titles whose event is outside the opening page.
-              onTitleRef.current?.({ sessionId, title, seq: data.projections?.asOfSeq ?? data.cursor })
-            }
-          } else if (data?.type === 'event' && data.event?.type === 'session/title') {
-            onTitleRef.current?.({ sessionId, title: data.event.data?.title, seq: data.event.seq })
-          }
-        }
-        // Notify new user messages so optimistic pending bubbles clear one-for-one without
-        // matching historical duplicates or dropping messages on a gap-reopen frame.
-        if (data?.type === 'snapshot') {
-          anySnapshot = true
-          const initial = !openedRef.current
-          openedRef.current = true
-          const users = collectUserEvents(data.records?.map(record => record.event))
-          for (const userEv of users) {
-            if (seenUserSeqsRef.current.has(userEv.seq)) continue
-            seenUserSeqsRef.current.add(userEv.seq)
-            const summary = userSummaryOf(userEv)
-            onUserRef.current?.(summary.text, userEv.time, initial, summary)
-          }
-        } else if (!next.reopen && data?.type === 'event' && data.event?.type === 'user/message' && data.event.data?.source?.kind === 'user') {
-          if (!seenUserSeqsRef.current.has(data.event.seq)) {
-            seenUserSeqsRef.current.add(data.event.seq)
-            const summary = userSummaryOf(data.event)
-            onUserRef.current?.(summary.text, data.event.time, false, summary)
-          }
-        }
-        if (reloaded) anyReloaded = true
-        if (next.reopen) {
-          needReopen = true
-          break
-        }
-      }
-      const committedLog = logRef.current
-      const now = Date.now()
-      const nextCursor = Number.isFinite(committedLog.cursor) ? committedLog.cursor : -1
-      setState((current) => {
-        const nextThinkingAt = reasoningStartFrom(committedLog, current.thinkingAt, now)
-        const nextHistoryReloaded = current.historyReloaded || anyReloaded
-        const nextReloadEpoch = anyReloaded ? current.reloadEpoch + 1 : current.reloadEpoch
-        const nextQuietSeq = anyReloaded
-          ? Math.max(0, nextCursor)
-          : (anySnapshot ? Math.max(current.quietSeq, nextCursor) : current.quietSeq)
-        thinkingAtRef.current = nextThinkingAt
-        quietSeqRef.current = nextQuietSeq
-        if (
-          current.log === committedLog
-          && current.thinkingAt === nextThinkingAt
-          && !current.loading
-          && !current.failed
-          && current.terminalError === null
-          && current.historyReloaded === nextHistoryReloaded
-          && current.reloadEpoch === nextReloadEpoch
-          && current.quietSeq === nextQuietSeq
-        ) return current
-        return {
-          ...current,
-          log: committedLog,
-          thinkingAt: nextThinkingAt,
-          loading: false,
-          failed: false,
-          terminalError: null,
-          historyReloaded: nextHistoryReloaded,
-          reloadEpoch: nextReloadEpoch,
-          quietSeq: nextQuietSeq,
-        }
-      })
-      if (needReopen) reopenFollow()
-    }
-    flushFramesRef.current = flushFrames
-    const scheduleFlush = () => {
-      if (rafId !== null || timerId !== null || microScheduled) return
-      const hidden = typeof document !== 'undefined' && document.hidden === true
-      if (hidden) {
-        timerId = setTimeout(() => {
-          timerId = null
-          flushFrames()
-        }, BACKGROUND_FLUSH_MS)
-        return
-      }
-      if (typeof requestAnimationFrame === 'function') {
-        rafId = requestAnimationFrame(() => {
-          rafId = null
-          flushFrames()
-        })
-        // Fallback timer for occluded windows (e.g. macOS) where rAF is suspended even
-        // while `document.hidden` remains false; cancelled on every foreground rAF tick.
-        timerId = setTimeout(() => {
-          timerId = null
-          flushFrames()
-        }, BACKGROUND_FLUSH_MS)
-      } else {
-        microScheduled = true
-        queueMicrotask(() => {
-          if (microScheduled) flushFrames()
-        })
-      }
-    }
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden && pendingFrames.length > 0) {
-        flushFrames()
-      }
-    }
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
-
-    const afterCursor = () => (resyncRef.current || !openedRef.current ? undefined : logRef.current.cursor)
-    const onFollowEvent = (event, data) => {
-      if (genRef.current !== myGen) return
-      if (event === 'frame') {
-        if (data?.type === 'snapshot') {
-          clearPending()
-          pendingFrames.push(data)
-          flushFrames()
-        } else if (data?.type === 'assistant-stream') {
-          pendingFrames.push(data)
-          scheduleFlush()
-        } else {
-          pendingFrames.push(data)
-          flushFrames()
-        }
-      } else if (event === 'classic-stats') {
-        if (!parent) onClassicStats?.(data)
-      } else if (event === 'end') {
-        clearPending()
-      } else if (event === 'error') {
-        if (data?.code === 'bot/stale' && !resyncRef.current) {
-          // The durable log no longer reaches this window's cursor. Reopen once without
-          // `after` and keep any already-loaded earlier pages by paging only the missing gap.
-          resyncRef.current = true
-          reopenFollow()
-          return
-        }
-        if (pendingFrames.length > 0) flushFrames()
-        const terminal = data?.code === 'bot/not-found'
-          || data?.code === 'bot/refused'
-          || data?.code === 'bot/invalid'
-          || data?.code === 'bot/stale'
-          || data?.code === 'bot/stream-overflow'
-        setState(current => ({
-          ...current,
-          loading: false,
-          failed: !terminal && !openedRef.current,
-          terminalError: terminal ? data : current.terminalError,
-        }))
-      } else if (event === 'lost') {
-        if (pendingFrames.length > 0) flushFrames()
-        setState(current => (openedRef.current ? current : { ...current, failed: true, loading: false }))
-      }
-    }
-    const prefetched = openFollowRef.current === openSessionFollow && !onClassicStats
-      ? claimPrefetchedSessionFollow(sessionId, { parent, mode, onEvent: onFollowEvent, after: afterCursor })
-      : null
-    const handle = prefetched
-      ? prefetched.handle
-      : openFollowRef.current({
-        sessionId,
-        ...(parent ? { parent } : {}),
-        ...(mode ? { mode } : {}),
-        max: PAGE_SIZE,
-        after: afterCursor,
-        ...(onClassicStats && !parent ? { stats: true } : {}),
-      }, onFollowEvent)
-    followRef.current = handle
-    if (prefetched && prefetched.queued.length > 0) {
-      for (const [ev, data] of prefetched.queued) onFollowEvent(ev, data)
-    }
-    return () => {
-      if (key && logRef.current?.header && logRef.current.writing === null) {
-        writeCachedSessionLog(cache, key, {
-          log: logRef.current,
-          thinkingAt: thinkingAtRef.current,
-          quietSeq: quietSeqRef.current,
-        })
-      }
-      if (genRef.current === myGen) genRef.current += 1
-      gapGenRef.current += 1
-      clearPending()
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-      }
-      if (flushFramesRef.current === flushFrames) flushFramesRef.current = null
-      if (reopenFollowRef.current === reopenFollow) reopenFollowRef.current = null
-      handle.close()
-      if (!parent) onClassicStats?.(null)
-      if (followRef.current === handle) followRef.current = null
-    }
-  }, [sessionId, parent, mode, enabled, onClassicStats])
-
-  // Read-only windows only receive the opening snapshot from DSH (host/session-follow.js):
-  // reopen when the team live feed reports a revision/unresumed reconnect, or when the
-  // catalog reports a newer updatedAt for this same segment written by another process.
-  useEffect(() => {
-    if (!enabled || !sessionId || !feed) return undefined
-    return feed.on((event, data) => {
-      if (readOnly && (event === 'revision' || (event === 'hello' && data?.resumed !== true))) reopenFollowRef.current?.()
-    })
-  }, [enabled, sessionId, parent, mode, feed, readOnly])
-
-  useEffect(() => {
-    const prev = readOnlyUpdatedAtRef.current
-    readOnlyUpdatedAtRef.current = readOnlyUpdatedAt
-    if (!enabled || !readOnly || !sessionId) return
-    if (Number.isFinite(readOnlyUpdatedAt) && Number.isFinite(prev) && readOnlyUpdatedAt > prev) {
-      reopenFollowRef.current?.()
-    }
-  }, [enabled, readOnly, sessionId, readOnlyUpdatedAt])
-
-  const loadEarlier = useCallback(async (scroller) => {
-    if (!enabled || !sessionId || pagingRef.current) return
-    const beforeSeq = pageBefore(logRef.current)
-    if (beforeSeq === undefined) return
-    const myGen = genRef.current
-    pagingRef.current = true
-    setState(current => ({ ...current, paging: true, pageFailed: false }))
-    try {
-      const page = await call('session-page', {
-        sessionId,
-        ...(parent ? { parent } : {}),
-        ...(mode ? { mode } : {}),
-        beforeSeq,
-        maxMessages: PAGE_SIZE,
-      })
-      if (genRef.current !== myGen) return
-      flushFramesRef.current?.()
-      const prev = logRef.current
-      const records = Array.isArray(page?.records) ? page.records : []
-      let next = addPage(prev, page)
-      if (next !== prev) {
-        for (const userEv of collectUserEvents(records.map(record => record.event))) {
-          seenUserSeqsRef.current.add(userEv.seq)
-        }
-        // Only anchor scroll when the page actually prepended onto the active log.
-        if (scroller && keep) keep.current = scroller.scrollHeight - scroller.scrollTop
-        logRef.current = next
-      } else if (pageBefore(prev) === beforeSeq && records.length === 0 && page?.hasMore === false) {
-        // Exhausted current segment with zero older records: clear `hasMore` so `Load earlier`
-        // does not stay stuck and `EarlierParts` can mount for previous parts.
-        next = { ...prev, hasMore: false, revision: prev.revision + 1 }
-        logRef.current = next
-      }
-      setState(current => ({ ...current, log: next, paging: false, pageFailed: next === prev && pageBefore(next) === beforeSeq }))
-    } catch {
-      if (genRef.current !== myGen) return
-      setState(current => ({ ...current, paging: false, pageFailed: true }))
-    } finally {
-      if (genRef.current === myGen) pagingRef.current = false
-    }
-  }, [enabled, sessionId, parent, mode, keep])
-
-  const retry = useCallback(() => {
-    setState(current => ({ ...current, loading: true, failed: false, terminalError: null }))
-    reopenFollowRef.current?.()
-  }, [])
-
-  // Effects reset the stream after render; old facts must never reach a new Session.
-  const view = state.followKey === followKey ? state : initial
-  return {
-    log: view.log,
-    loading: view.loading,
-    paging: view.paging,
-    failed: view.failed,
-    pageFailed: view.pageFailed,
-    terminalError: view.terminalError,
-    historyReloaded: view.historyReloaded,
-    quietSeq: view.quietSeq,
-    reloadEpoch: view.reloadEpoch,
-    hasMore: pageBefore(view.log) !== undefined,
-    thinkingAt: view.thinkingAt,
-    loadEarlier,
-    retry,
-  }
 }
 
 function CopyTextButton({ text, className = 'bt-tool' }) {
@@ -1537,7 +872,7 @@ function hasBotToolInTree(block) {
 // row itself renders, so a committed tool card renders once per roster or language change
 // and never per stream chunk. `lang` rides along because the cards carry translated copy.
 const SessionToolRow = memo(function SessionToolRow({
-  row, classic = false, cwd, sessionId, bot, roster, actions, registry, lang,
+  row, classic = false, cwd, sessionId, bot, roster, actions, registry,
   loadImage, feed, readOnly, compactTools, subagentCatalog, onOpenSubagent,
   useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
 }) {
@@ -1831,11 +1166,11 @@ function renderTranscriptRows({
   rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null,
   groupPart = 'full', compactContext = false, customAssistant = false, agentCommands = false, canChangeMessageHistory = false,
   canEditMessage, editingMessageSeq, onBeginMessageEdit, onEndMessageEdit,
-  sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, useWork, useHeldCards,
-  useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, thinkingAt, registry, lang,
+  sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock,
+  thinkingAt, registry, lang,
   resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
   resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
-  selfId, cwd, showThinking, flat,
+  selfId, cwd, showThinking,
   openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId = null,
   onSelectFeedback, onRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments, renderEarlierDeliverables,
   parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, onUseImage,
@@ -2245,7 +1580,6 @@ export function SessionTranscript({
   const selfId = bot?.id ?? sessionId
   const cwd = log?.header?.cwd
   const showThinking = thinkingShown(roster.prefs)
-  const flat = layoutOf(roster.prefs) === 'flat'
   const canLoadEarlierParts = typeof actions?.earlier === 'function'
   const hasPartStart = useMemo(() => rowParts.committed.some(row => row.kind === 'part-start'), [rowParts.committed])
   const openSessionFile = useMemo(() => (typeof actions?.openFile === 'function'
@@ -2430,7 +1764,7 @@ export function SessionTranscript({
       }
     }
     return null
-  }, [classic, visit?.seen, visit?.entered, rowParts.committed, rowParts.live, showThinking])
+  }, [classic, visit, rowParts.committed, rowParts.live, showThinking])
   useEffect(() => {
     if (classic || !sessionId || typeof actions?.noteTurnTime !== 'function') return
     for (const row of rowParts.committed) {
@@ -2462,69 +1796,56 @@ export function SessionTranscript({
     setMessageEdit(current => current?.sessionId === sessionId && current.seq === seq ? null : current)
   }, [sessionId])
   useEffect(() => { setMessageEdit(current => current?.sessionId === sessionId ? current : null) }, [sessionId])
-  const rowProps = {
+  const rowProps = useMemo(() => ({
     canEditMessage, editingMessageSeq, onBeginMessageEdit, onEndMessageEdit,
-    canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, useWork, useHeldCards,
-    useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, thinkingAt, registry, lang,
+    canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock,
+    registry, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
-    selfId, cwd, showThinking, flat,
+    selfId, cwd, showThinking,
     openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId,
     onSelectFeedback: handleSelectFeedback, onRetractFeedback: handleRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments, renderEarlierDeliverables,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, onUseImage, customAssistant, agentCommands, canChangeMessageHistory,
-  }
-
-  const classicSplit = useMemo(
-    () => (classic ? splitClassicTrailingOpenTurn(visibleCommitted, rowParts.live) : null),
-    [classic, visibleCommitted, rowParts.live],
-  )
-  const committedTargetRows = classic ? classicSplit.settled : visibleCommitted
-
-  // Committed and live rows must be siblings in one keyed list: a live tool call that
-  // commits keeps the same component instance instead of unmounting into another subtree.
-  // The committed elements are memoized without `thinkingAt`, so stream chunks and
-  // reasoning clocks never repaint finished history.
-  const committedElements = useMemo(() => (agentCommands
-    ? renderAgentTranscriptRows({ ...rowProps, thinkingAt: undefined, rows: rowParts.committed })
-    : classic
-    ? renderClassicGroupedRows({
-      ...rowProps,
-      thinkingAt: undefined,
-      rows: committedTargetRows,
-      initialSpeakers: sliceSpeakers,
-      initialPrevTime: slicePrevTime,
-    })
-    : renderTranscriptRows({
-      ...rowProps,
-      thinkingAt: undefined,
-      rows: committedTargetRows,
-      initialSpeakers: sliceSpeakers,
-      initialPrevTime: slicePrevTime,
-    })), [
-    agentCommands, customAssistant, rowParts.committed, committedTargetRows, sliceSpeakers, slicePrevTime, canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, earlierMentionBots, actions, toolActions, classic,
-    useUi, useRoster, useTurnClock, useWork, useHeldCards,
-    useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, registry, lang,
+  }), [
+    agentCommands, customAssistant, canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, earlierMentionBots, actions, toolActions, classic,
+    useUi, useRoster, useTurnClock, registry, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
-    selfId, cwd, showThinking, flat,
+    selfId, cwd, showThinking,
     openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId,
     handleSelectFeedback, handleRetractFeedback, renderEarlierUserText, renderEarlierUserAttachments, renderEarlierDeliverables,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent, onUseImage, canChangeMessageHistory,
     canEditMessage, editingMessageSeq, onBeginMessageEdit, onEndMessageEdit,
   ])
-  const liveElements = agentCommands
-    ? renderAgentTranscriptRows({ ...rowProps, rows: rowParts.live, initialSpeakers: committedSpeakers })
-    : classic
-    ? (classicSplit.trailing.length === 0 && rowParts.live.length === 0
-      ? []
-      : renderClassicGroupedRows({
-        ...rowProps,
-        rows: [...classicSplit.trailing, ...rowParts.live],
-        initialSpeakers: committedSpeakers,
-      }))
-    : (rowParts.live.length === 0
-      ? []
-      : renderTranscriptRows({ ...rowProps, rows: rowParts.live, initialSpeakers: committedSpeakers }))
+
+  const classicSplit = useMemo(
+    () => (classic && !agentCommands ? splitClassicTrailingOpenTurn(visibleCommitted, rowParts.live) : null),
+    [classic, agentCommands, visibleCommitted, rowParts.live],
+  )
+  const committedTargetRows = classicSplit?.settled ?? visibleCommitted
+
+  // Committed and live rows must be siblings in one keyed list: a live tool call that
+  // commits keeps the same component instance instead of unmounting into another subtree.
+  // The committed elements are memoized without `thinkingAt`, so stream chunks and
+  // reasoning clocks never repaint finished history.
+  const committedElements = useMemo(() => {
+    if (agentCommands) return renderAgentTranscriptRows({ ...rowProps, rows: rowParts.committed })
+    const renderRows = classic ? renderClassicGroupedRows : renderTranscriptRows
+    return renderRows({
+      ...rowProps,
+      rows: committedTargetRows,
+      initialSpeakers: sliceSpeakers,
+      initialPrevTime: slicePrevTime,
+    })
+  }, [agentCommands, classic, rowProps, rowParts.committed, committedTargetRows, sliceSpeakers, slicePrevTime])
+  const liveRows = classicSplit?.trailing.length ? [...classicSplit.trailing, ...rowParts.live] : rowParts.live
+  const renderLiveRows = agentCommands ? renderAgentTranscriptRows : classic ? renderClassicGroupedRows : renderTranscriptRows
+  const liveElements = liveRows.length === 0 ? [] : renderLiveRows({
+    ...rowProps,
+    thinkingAt,
+    rows: liveRows,
+    initialSpeakers: committedSpeakers,
+  })
   const agentSections = useMemo(() => agentCommands ? buildAgentTurnSections({
     committed: rowParts.committed, live: rowParts.live, events: log?.events, sessionId, running, customAssistant,
   }) : [], [agentCommands, rowParts, log?.events, sessionId, running, customAssistant])

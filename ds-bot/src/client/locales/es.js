@@ -754,7 +754,7 @@ export const ES = {
   'Edit message': 'Editar mensaje',
   'Earlier conversation version': 'Versión anterior de la conversación',
   'Return to current version': 'Volver a la versión actual',
-  'Version history': 'Historial de versiones',
+  'View edit history': 'Ver historial de edición',
   'Version {version} (current)': 'Versión {version} (actual)',
   'Edit queued message': 'Editar mensaje en cola',
   'Contains non-text content, so editing is not supported yet': 'Contiene contenido que no es texto, por lo que aún no se puede editar',

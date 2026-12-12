@@ -3,6 +3,7 @@ import { CapabilityCenter } from '../../../ds-bot/src/client/capability-center.j
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { PluginsPage } from '../../../ds-bot/src/client/plugins-page.js'
 import { SettingRow, SettingSection } from '../../../ds-bot/src/client/ui/controls.js'
+import { COMFYUI_PAGE, ComfyUIPage, useComfyPlugin } from './comfyui-page.js'
 import { PluginCenterPlugins } from './engine-settings.js'
 import { PluginCenterNav } from './plugin-center-nav.js'
 
@@ -10,14 +11,17 @@ const rosterSnapshot = snapshot => snapshot
 
 export function PluginCenterPage({
   kind, onSelect, compact, shortcutsTarget, useRoster, actions,
-  currentSessionId, surfaceMode, onStartPresetCreator,
+  currentSessionId, surfaceMode, onStartPresetCreator, onOpenComfySource,
 }) {
   const roster = useRoster(rosterSnapshot)
   const pluginPane = kind === 'plugins'
+  const comfyPane = kind === COMFYUI_PAGE
+  const comfy = useComfyPlugin(comfyPane)
   const scroll = useRef(null)
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0 }, [kind])
   const [pluginNavigation, setPluginNavigation] = useState(null)
   const openPlugins = useCallback(() => onSelect('plugins'), [onSelect])
+  const openComfy = useCallback(() => onSelect(COMFYUI_PAGE), [onSelect])
   const managePlugin = useCallback((id, owner) => {
     const target = owner === 'plugin' ? (id === 'browser' ? 'bot-browser' : 'bot') : 'installed'
     setPluginNavigation(previous => ({ target, key: (previous?.key ?? 0) + 1 }))
@@ -46,8 +50,13 @@ export function PluginCenterPage({
         onStartPresetCreator,
         shortcutsTarget,
         onOpenPlugins: openPlugins,
+        comfy,
+        comfyActive: comfyPane,
+        onOpenComfy: openComfy,
       })),
-      !pluginPane ? h(CapabilityCenter, {
+      comfyPane ? h(ComfyUIPage, {
+        plugin: comfy, readOnly: Boolean(roster.readOnly), onBack: openPlugins, onOpenSource: onOpenComfySource,
+      }) : !pluginPane ? h(CapabilityCenter, {
         roster,
         actions,
         currentSessionId,

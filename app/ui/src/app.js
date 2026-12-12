@@ -16,7 +16,7 @@ import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlay
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar } from '../../../ds-bot/src/client/sidebar.js'
-import { activeAgentExecution } from '../../../ds-bot/src/client/sources.js'
+import { activeAgentExecution, conversationFor } from '../../../ds-bot/src/client/sources.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
 import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
 import { effectsOf, flatWidthOf, layoutOf, themeCss, themesOf, widthOf } from '../../../ds-bot/src/client/themes.js'
@@ -516,6 +516,18 @@ export function App({ initialTeam } = {}) {
       trace()
     } else actions.openSession(viewSessionId, target)
   }, [team, actions, closeLibrary])
+  const openComfySource = useCallback(source => {
+    if (!source.sessionId) return
+    if (source.roomId) {
+      if (!source.messageId) return actions.openSession(source.roomId)
+      return openLibrarySource({ ...source, kind: 'room', id: source.roomId })
+    }
+    if (source.botId) {
+      const conversation = conversationFor(team.snapshots.roster(), source.sessionId)
+      return openLibrarySource({ ...source, kind: 'bot', viewSessionId: conversation?.sessionId })
+    }
+    return openLibrarySource({ ...source, kind: 'agent', viewSessionId: source.visibleSessionId ?? source.sessionId })
+  }, [team, actions, openLibrarySource])
   useEffect(() => {
     if (libraryOpen && rosterReady) void actions.refreshClassicSessions?.()
   }, [actions, libraryOpen, rosterReady])
@@ -1294,6 +1306,7 @@ export function App({ initialTeam } = {}) {
           currentSessionId: managementSessionId,
           surfaceMode,
           onStartPresetCreator: startPresetCreator,
+          onOpenComfySource: openComfySource,
         }))) : null,
     page ? h('div', { className: 'dsb-agent-page', key: page.id },
       h(SlotErrorBoundary, { slotName: `agent:${page.id}`, resetKey: page.subTarget ?? page.id },

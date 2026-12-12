@@ -46,6 +46,8 @@ import { authorizeUrlWithTheme, getDesktopAccountState, publishDesktopAccountSta
 import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import { writeClipboard } from './primitives.js'
 import { PluginDiscover } from './plugin-discover.js'
+import { COMFYUI_DESCRIPTION, COMFYUI_PLUGIN_ID, ComfyMark, ComfyPluginRow } from './comfyui-card.js'
+import { comfyText } from './comfyui-copy.js'
 import { reloadExternalUiPlugins } from './ui-plugin-loader.js'
 
 // Module-level stale-while-revalidate caches so reopening Engine settings tabs never flashes "Loading…".
@@ -122,25 +124,6 @@ const CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 const BANNED_NAMESPACES = new Set([
   'subagent',
   SUBAGENT_MODELS_NS,
-])
-
-const HIDDEN_BUNDLES = new Set([
-  '@deepseek-ai/dsh-base',
-  '@deepseek-ai/dsh-web-app',
-  'dsbot-engine',
-  '@deepseek-ai/dsh-headless',
-  '@deepseek-ai/dsh-sdk-app',
-  '@deepseek-ai/dsh-acp-app',
-  '@deepseek-ai/dsh-sdk-minimal',
-  '@deepseek-ai/dsh-experimental-terminal-bundle',
-  '@deepseek-ai/dsh-experimental-tool-worktree',
-])
-
-const BANNED_BUNDLES = new Set([
-  '@deepseek-ai/dsh-subagent-codex',
-  '@deepseek-ai/dsh-subagent-claude-code',
-  '@deepseek-ai/dsh-experimental-agent-team-profile',
-  '@deepseek-ai/dsh-experimental-ralph-bundle',
 ])
 
 const MARKET_BUNDLE = '@deepseek-ai/dsh-experimental-plugin-market-bundle'
@@ -3496,9 +3479,11 @@ function AddPluginControls({ disabled, expanded, onOpen, onChooseLocal, onCreate
     onCreate ? item('Create your plugin', PlusIcon, onCreate) : null) : null)
 }
 
-export function PluginCenterPlugins({ active = true, shortcutsTarget, onOpenPlugins, ...props }) {
-  return h(PluginsSettingsPage, { ...props, shared: true, center: { active, shortcutsTarget, onOpenPlugins } })
+export function PluginCenterPlugins({ active = true, shortcutsTarget, onOpenPlugins, comfy, comfyActive, onOpenComfy, ...props }) {
+  return h(PluginsSettingsPage, { ...props, shared: true, center: { active, shortcutsTarget, onOpenPlugins, comfy, comfyActive, onOpenComfy } })
 }
+
+const isComfyPlugin = entry => [entry?.id, entry?.name, entry?.patchId, entry?.moduleName, entry?.packageName].includes(COMFYUI_PLUGIN_ID)
 
 function PluginCenterStatus({ label, checked = false }) {
   return checked
@@ -3545,6 +3530,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const activeLang = language()
   const mounted = useRef(true)
   const centerActive = center?.active ?? true
+  const hasComfyCard = Boolean(center?.comfy)
+  const comfyEnabled = center?.comfy?.data?.enabled === true
   const scrollSelector = center ? '.dsb-plugin-center-scroll' : '.bt-settings-scroll'
   useEffect(() => {
     mounted.current = true
@@ -3907,7 +3894,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
 
   const { installedBundles, primaryOptional, moreOptional } = useMemo(() => {
     void activeLang
-    const eligible = (data?.bundles ?? []).filter(entry => !isExcludedBundle(entry) && (agent || !AGENT_ONLY_BUNDLES.has(entry.name)))
+    const eligible = (data?.bundles ?? []).filter(entry => !isExcludedBundle(entry) && (agent || !AGENT_ONLY_BUNDLES.has(entry.name))
+      && (!hasComfyCard || !isComfyPlugin(entry)))
     const installed = []
     const optional = []
     for (const bundle of eligible) {
@@ -3944,17 +3932,17 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     })
     more.sort((a, b) => rankIn(MORE_BUNDLES, a.name) - rankIn(MORE_BUNDLES, b.name))
     return { installedBundles: installed, primaryOptional: primary, moreOptional: more }
-  }, [data, activeLang, agent])
+  }, [data, activeLang, agent, hasComfyCard])
 
   const customPlugins = useMemo(() => (
     (data?.plugins ?? [])
-      .filter(plugin => plugin && plugin.custom === true && !isCoreDsBotEntry(plugin))
+      .filter(plugin => plugin && plugin.custom === true && !isCoreDsBotEntry(plugin) && (!hasComfyCard || !isComfyPlugin(plugin)))
       .sort((a, b) => String(a.name || a.id || a.moduleName).localeCompare(String(b.name || b.id || b.moduleName)))
-  ), [data])
+  ), [data, hasComfyCard])
 
   const windowPluginRows = useMemo(() => (
-    uiPlugins.filter(entry => entry.status === 'error' || entry.external === true)
-  ), [uiPlugins])
+    uiPlugins.filter(entry => (entry.status === 'error' || entry.external === true) && (!hasComfyCard || !isComfyPlugin(entry)))
+  ), [uiPlugins, hasComfyCard])
 
   if (loading && !data && !settingsData) {
     return h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
@@ -4020,10 +4008,13 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     }) }, ...children)
     : h(Fragment, null, ...children)
   const sharedActions = shared && view !== 'bot' ? actions : null
-  const shortcuts = center?.shortcutsTarget && installedBundles.length > 0 ? createPortal(
+  const shortcuts = center?.shortcutsTarget && (installedBundles.length > 0 || comfyEnabled) ? createPortal(
     h(Fragment, null,
       h('h3', { className: 'dsb-plugin-center-shortcut-heading' }, t('Installed')),
-      h('nav', { 'aria-label': t('Installed plugins') }, installedBundles.map((bundle) => {
+      h('nav', { 'aria-label': t('Installed plugins') }, comfyEnabled ? h('button', {
+        type: 'button', className: 'dsb-plugin-center-shortcut', 'aria-current': center.comfyActive ? 'page' : undefined,
+        onClick: center.onOpenComfy,
+      }, h(ComfyMark, { size: 16 }), h('span', null, 'ComfyUI')) : null, installedBundles.map((bundle) => {
         const { title } = bundleDisplayMeta(bundle, activeLang)
         const id = `bundle:${bundle.name}`
         const core = isCoreDsBotEntry(bundle)
@@ -4060,6 +4051,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const market = (data?.bundles ?? []).find(item => item.name === MARKET_BUNDLE)
     return h('div', pageProps, heading, navigation, pagePanel(
       h(StatusAlert, { error, notice }),
+      hasComfyCard ? h(EngineSection, { className: 'dsb-plugin-center-grid' },
+        h(ComfyPluginRow, { plugin: center.comfy, readOnly, onOpen: center.onOpenComfy })) : null,
       h(PluginDiscover, { readOnly, refresh: marketRefresh, localize: value => resolveLocalizedMetaText(value, activeLang),
         canEnable: market && !market.enabled && !market.readOnlyReason && market.availability !== 'missing',
         enable: () => toggleBundle(market, true), onInstalled: () => { void load() },
@@ -4278,6 +4271,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     return matches(title, description, bundle.name)
   }
   const visibleInstalled = installedBundles.filter(matchesBundle)
+  const visibleComfy = comfyEnabled && matches('ComfyUI', COMFYUI_DESCRIPTION, comfyText(COMFYUI_DESCRIPTION))
   const shownOptional = primaryOptional.length === 0
     ? moreOptional
     : [...primaryOptional, ...moreOptional.filter(bundle => showMoreOptional || search || bundle.name === requestedBundle)]
@@ -4477,13 +4471,14 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     } })
   if (shared) {
     const otherBuiltInSection = configurationSection(t('Other built-in settings'), otherConfig)
-    const noResults = search && ![builtInSection, installedSection, experimentalSection, otherBuiltInSection].some(Boolean)
+    const noResults = search && !visibleComfy && ![builtInSection, installedSection, experimentalSection, otherBuiltInSection].some(Boolean)
       && !showWindowPluginsSection && visibleCustomPlugins.length === 0
     return h('div', pageProps, heading, navigation, pagePanel(
       center ? null : h(SearchInput, { value: query, onChange: setQuery, placeholder: t('Find plugins'), className: 'dsb-plugin-search' }),
       installOpen ? null : h(StatusAlert, { error, notice }),
-      center ? (visibleInstalled.length > 0 || primaryItems.length > 0 ? h(EngineSection, { className: gridClass },
-        visibleInstalled.map(bundle => renderBundleRow(bundle)), configurationRows(primaryItems)) : null) : builtInSection,
+      center ? (visibleInstalled.length > 0 || primaryItems.length > 0 || visibleComfy ? h(EngineSection, { className: gridClass },
+        visibleInstalled.map(bundle => renderBundleRow(bundle)), visibleComfy ? h(ComfyPluginRow, { plugin: center.comfy, installed: true, readOnly, onOpen: center.onOpenComfy }) : null,
+        configurationRows(primaryItems)) : null) : builtInSection,
       experimentalSection,
       center ? null : installedSection,
       otherBuiltInSection,

@@ -1,6 +1,7 @@
 @import '@xterm/xterm/css/xterm.css';
 @import './library-page.css';
 @import './plugin-center.css';
+@import './comfyui-page.css';
 /* The frame around the Bot views. The views bring their own stylesheets (main.js); these
    rules give the frame the sizes the views have in DSH. Colors come from the --bt-* variables. */
 html,body,#root{height:100%;margin:0;overflow:hidden}

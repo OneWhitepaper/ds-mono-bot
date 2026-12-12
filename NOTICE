@@ -25,6 +25,21 @@ https://github.com/milind-soni/OpenMausBot/blob/0c5a629c71f1cc20d97e11b84dcf5082
 Copyright 2026 Milind Soni and OpenMausBot contributors, used under Apache
 License 2.0. MoMo supplies its own UI primitives, key handling and persistence.
 
+Optional ComfyUI integration
+MoMo supplies its own desktop interface and local adapter. When requested by
+the user, it obtains comfy-cli 1.30.0 and its locked dependencies from PyPI,
+and the Apple Silicon MPS environment v0.42.1-env1 from Comfy's official
+Desktop assets. These programs run separately from MoMo and carry their own
+upstream notices. The MoMo application package contains the adapter.
+  - comfy-cli: https://github.com/Comfy-Org/comfy-cli
+  - ComfyUI: https://github.com/Comfy-Org/ComfyUI
+  - ComfyUI product icon by Comfy Org: https://comfy.org/icons/comfyicon.svg
+    Shipped as app/ui/src/comfyui-mark.svg to identify the local integration.
+  - ComfyUI-Manager: https://github.com/Comfy-Org/ComfyUI-Manager
+  - Environment definitions and releases:
+    https://github.com/Comfy-Org/ComfyUI-Standalone-Environments
+  - Python fallback: https://github.com/astral-sh/python-build-standalone
+
 MoMo plush-cat artwork
 The repository owner supplied "紫色背景毛绒猫咪图标.png" and the MoMo bot IP
 model sheet for this distribution. Source copies are preserved in

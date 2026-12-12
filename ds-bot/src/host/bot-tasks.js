@@ -1804,7 +1804,7 @@ export function install(rt) {
             handoffPlan.asker,
             handoffPlan.answerText,
             handoffPlan.long,
-            { ...(handoffPlan.aborted ? { aborted: true } : {}) },
+            handoffPlan.aborted ? { aborted: true } : {},
           )
           void rt.save().catch(() => {})
         }
@@ -3563,7 +3563,8 @@ export function install(rt) {
       const confirmed = discarded.splice(0)
       let hadFalse = false
       let firstError
-      for (const [sid, bucket] of [...pendingFlushBySession.entries()]) {
+      // Buckets queued while a flush awaits the host belong to the next pass.
+      for (const [sid, bucket] of Array.from(pendingFlushBySession)) {
         try {
           const ok = typeof ctx.sessions?.flush === 'function' && bucket.session !== undefined
             ? (await ctx.sessions.flush(bucket.session)) === true

@@ -377,7 +377,7 @@ export function createLibraryFolders(rt, { configPath = join(rt.home, 'shared-li
     }
   }
 
-  function useCursor(id, fingerprint) {
+  function readCursor(id, fingerprint) {
     if (id === undefined || id === null || id === '') return {}
     const cursor = cursors.get(id)
     if (!cursor || cursor.until < Date.now() || cursor.fingerprint !== fingerprint) throw stale()
@@ -404,7 +404,7 @@ export function createLibraryFolders(rt, { configPath = join(rt.home, 'shared-li
     query = query.trim()
     const take = Number.isInteger(limit) ? Math.max(1, Math.min(100, limit)) : 60
     const fingerprint = JSON.stringify([id, authorized.key, root, query])
-    const previous = useCursor(cursor, fingerprint)
+    const previous = readCursor(cursor, fingerprint)
     const entries = []
     let next
     let incomplete = previous.incomplete
@@ -473,7 +473,7 @@ export function createLibraryFolders(rt, { configPath = join(rt.home, 'shared-li
         }
         const fingerprint = JSON.stringify(['text', id, authorized.key, path, actual])
         if (cursor && !textMime) throw stale()
-        const previous = useCursor(cursor, fingerprint)
+        const previous = readCursor(cursor, fingerprint)
         const mime = textMime ?? imageMime ?? FILE_MIMES.get(extension) ?? 'application/octet-stream'
         row = { folderId: id, folderName: basename(authorized.root), path, name, kind, mime, size: stat.size, revision: actual }
         if (office && stat.size <= MAX_OFFICE_INPUT_BYTES) {

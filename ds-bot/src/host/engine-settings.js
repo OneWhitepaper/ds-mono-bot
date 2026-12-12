@@ -35,6 +35,7 @@ const notFound = message => Object.assign(new Error(message), { code: 'bot/not-f
 const stale = message => Object.assign(new Error(message), { code: 'bot/stale' })
 
 function marketText(value, max) {
+  // oxlint-disable-next-line no-control-regex -- Reject C0 and DEL in settings.
   return typeof value === 'string' && value.length <= max && !/[\u0000-\u001f\u007f]/u.test(value) ? value.trim() : ''
 }
 

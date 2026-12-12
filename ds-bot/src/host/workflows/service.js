@@ -766,7 +766,7 @@ export function createWorkflowService(rt, options = {}) {
       if (context.private && body.shared === true) throw workflowError('refused', 'A private Bot workflow cannot be shared.')
       const at = now()
       const provenance = draft.imported ? { kind: 'imported-script', ...draft.imported } : { kind: 'generated-script', sessionId: context.sessionId, turn: draft.source.turn }
-      const item = { ...(previous ?? {}), version: 2, id: previous?.id ?? randomUUID(), revision: (previous?.revision ?? 0) + 1, title: draft.title, workflow: draft.workflow, source: previous?.source ?? draft.source, provenance, status: previous?.status ?? 'active', shared: previous?.shared ?? body.shared === true, createdAt: previous?.createdAt ?? at, updatedAt: at }
+      const item = { ...previous, version: 2, id: previous?.id ?? randomUUID(), revision: (previous?.revision ?? 0) + 1, title: draft.title, workflow: draft.workflow, source: previous?.source ?? draft.source, provenance, status: previous?.status ?? 'active', shared: previous?.shared ?? body.shared === true, createdAt: previous?.createdAt ?? at, updatedAt: at }
       store.write('items', item, { create: !previous })
       drafts.delete(body.draftId)
       const undo = rememberChange(previous ?? null, item, context)

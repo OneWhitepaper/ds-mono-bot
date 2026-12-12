@@ -589,7 +589,7 @@ export function install(rt) {
     ? rt.onSaved(() => { if (!stopped) refreshComputer() })
     : undefined
   rt.closeComputerWaiters = () => {
-    for (const waiter of [...cursorWaiters]) {
+    for (const waiter of Array.from(cursorWaiters)) {
       cursorWaiters.delete(waiter)
       waiter.close()
     }
@@ -833,7 +833,7 @@ export function install(rt) {
   const cursorWaiters = new Set()
   const publishCursor = (botId, event) => {
     cursors.set(botId, { botId, seq: ++cursorSeq, t: Date.now(), ...event })
-    for (const waiter of [...cursorWaiters]) waiter.wake()
+    for (const waiter of Array.from(cursorWaiters)) waiter.wake()
   }
   // Click-type calls ripple; index and keyboard calls only name their window.
   const RIPPLE_METHODS = new Set(['click', 'double_click', 'invoke', 'performAction', 'performSecondaryAction', 'drag'])
@@ -917,7 +917,7 @@ export function install(rt) {
     try { def = ctx.tools?.get?.(exec.name, exec.agent) } catch { return }
     const props = def?.inputSchema?.properties ?? def?.parameters?.properties ?? def?.schema?.properties
     if (props === null || typeof props !== 'object' || !('session' in props)) return
-    exec.arguments = { ...(exec.arguments ?? {}), session: driverSessionOf(botId) }
+    exec.arguments = { ...exec.arguments, session: driverSessionOf(botId) }
   }
   // Driver sessions end after five idle minutes and ordinary calls never revive
   // them (#1821): a Bot back after a pause starts the session its call will use,
@@ -985,16 +985,16 @@ export function install(rt) {
     const prefix = `${botId}:`
     for (const [key, decisions] of sessionDecisions) {
       if (!key.startsWith(prefix)) continue
-      for (const [appKey, value] of [...decisions]) {
+      for (const [appKey, value] of decisions) {
         if (value === 'deny') decisions.delete(appKey)
       }
     }
-    for (const key of [...userDeniedApps.keys()]) {
+    for (const key of userDeniedApps.keys()) {
       if (key.startsWith(prefix)) userDeniedApps.delete(key)
     }
   }
   const resolvePendingAsksForBot = (botId, answer) => {
-    for (const ask of [...pendingAsks.values()]) {
+    for (const ask of Array.from(pendingAsks.values())) {
       if (ask.botId === botId) ask.resolve(answer)
     }
   }
@@ -1773,7 +1773,7 @@ export function install(rt) {
     // A "This time" must not outlive the revoke, in any of this Bot's Sessions.
     for (const [key, decisions] of sessionDecisions) {
       if (!key.startsWith(`${botId}:`)) continue
-      for (const entry of [...decisions.keys()]) {
+      for (const entry of decisions.keys()) {
         if (aliases.has(entry) || (grantId === undefined && grantPath === undefined && wanted !== '' && normName(entry) === wanted)) {
           decisions.delete(entry)
         }
@@ -1816,7 +1816,7 @@ export function install(rt) {
     const ctl = controlOf(botId)
     if (ctl.state !== 'user') ctl.state = 'idle'
     ctl.waitingFor = undefined
-    for (const ask of [...pendingAsks.values()]) if (ask.botId === botId) ask.resolve('deny')
+    for (const ask of Array.from(pendingAsks.values())) if (ask.botId === botId) ask.resolve('deny')
     await rt.stopChat?.(botId)
     for (const room of Object.values(state.rooms ?? {})) {
       if (room.members?.includes(botId)) await rt.stopMemberWork?.(room.id, botId)
@@ -1981,7 +1981,7 @@ export function install(rt) {
   rt.cancelApprovals = (sessionId, turn) => {
     const cancelled = baseCancel?.(sessionId, turn) === true
     let denied = false
-    for (const ask of [...pendingAsks.values()]) {
+    for (const ask of Array.from(pendingAsks.values())) {
       if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
         ask.resolve('deny')
         denied = true

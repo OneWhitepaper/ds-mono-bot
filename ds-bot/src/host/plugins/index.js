@@ -6,38 +6,27 @@ import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { own } from '../store.js'
-import { encodeUrlComponent } from '../secrets.js'
 import {
   analyzePackageSpecPin,
   createCatalogManager,
-  expandSecretValue,
-  resolveMcpPresetCommand,
   sanitizeMcpConfig,
   validateMcpConfig,
   validateRegistryUrl,
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTree, isOversizedHashError, localPluginDirOf } from './content-hash.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
-import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
-import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
 import { createKillListStore } from './kill-list.js'
 import { normalizeExecutionWithImplied, tryNormalizeExecution } from './tiers.js'
 import { defaultRegistryUrl } from './registry-url.js'
 import { defineBotPlugin, defineBrowserProvider, PLUGIN_CATEGORIES } from './sdk.js'
+import { extractMetaLocales, formatBundleError, isBundleAvailable, isSystemBundle, resolveLocalizedText } from './bundle-meta.js'
+import { createMcpConfigResolver, mcpServerNameOf } from './mcp-runtime.js'
+
+export { mcpServerNameOf }
 
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
-
-// DSH core/management bundles that belong to the host shell itself and are never
-// shown or toggled as user-installable Bot plugins.
-const SYSTEM_BUNDLES = new Set([
-  'ds-bot',
-  '@deepseek-ai/ds-bot',
-  '@deepseek-ai/dsh-base',
-  '@deepseek-ai/dsh-web-app',
-  '@deepseek-ai/dsh-experimental-voice-input-bundle',
-])
 
 const DEFAULT_TOOL_OUTPUT = {
   schema: { type: 'string' },
@@ -52,16 +41,6 @@ function cleanPrefixes(list) {
   return [...new Set(list.map(item => String(item ?? '').trim()).filter(Boolean))]
 }
 
-// DSH `@deepseek-ai/dsh-mcp-client` requires `serverName` to match `/^[A-Za-z0-9_-]{1,32}$/`.
-export function mcpServerNameOf(pluginId) {
-  const raw = String(pluginId ?? '').replace(/^mcp:/, '')
-  const slug = raw.replace(/[^A-Za-z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'custom'
-  const candidate = `dsbp-${slug}`
-  if (candidate.length <= 32) return candidate
-  const hash = createHash('sha256').update(String(pluginId)).digest('hex').slice(0, 6)
-  return `dsbp-${slug.slice(0, 20)}-${hash}`
-}
-
 function defaultPrefixesForMcp(pluginId, explicit = []) {
   const prefix = `mcp__${mcpServerNameOf(pluginId)}__`
   return [...new Set([prefix, ...cleanPrefixes(explicit)])]
@@ -72,67 +51,6 @@ function defaultPrefixesForMcp(pluginId, explicit = []) {
 // as a promise that consent pins what will run.
 function unpinnedSpecOf(mcp) {
   return Boolean(mcp && mcp.transport !== 'streamable-http' && mcp.packageSpec && analyzePackageSpecPin(mcp.packageSpec).floating)
-}
-
-// DSH `PluginLocalizedMeta.title` / `description` can be either a plain string or a
-// `LocalizedText` map `{ en: '...', zh: '...' }`.
-function resolveLocalizedText(value, fallback = '') {
-  if (typeof value === 'string') return value.trim() || fallback
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const pick = value.en ?? value['en-US'] ?? Object.values(value).find(v => typeof v === 'string' && v.trim())
-    if (typeof pick === 'string' && pick.trim()) return pick.trim()
-  }
-  return fallback
-}
-
-function extractMetaLocales(meta) {
-  if (!meta || typeof meta !== 'object') return null
-  const out = {}
-  const addField = (field, source) => {
-    if (!source || typeof source !== 'object' || Array.isArray(source)) return
-    for (const [lang, text] of Object.entries(source)) {
-      if (typeof text !== 'string' || !text.trim()) continue
-      const key = lang.toLowerCase()
-      ;(out[key] ??= {})[field] = text.trim()
-    }
-  }
-  addField('name', meta.title)
-  addField('description', meta.description)
-  return Object.keys(out).length > 0 ? out : null
-}
-
-function bundleMatchesCatalog(bundleName, catalogEntry) {
-  if (!bundleName || !catalogEntry || catalogEntry.kind !== 'dsh') return false
-  if (catalogEntry.install?.packageName === bundleName) return true
-  return Array.isArray(catalogEntry.install?.aliases) && catalogEntry.install.aliases.includes(bundleName)
-}
-
-function formatBundleError(error) {
-  if (!error || typeof error !== 'object') return null
-  if (typeof error.diagnostic === 'string' && error.diagnostic.trim() !== '') return error.diagnostic.trim()
-  if (error.code === 'incompatible-version' && Array.isArray(error.incompatible) && error.incompatible.length > 0) {
-    const item = error.incompatible[0]
-    const reqs = Object.entries(item?.requirements ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')
-    if (item?.name && item?.version && item?.runtimeVersion) {
-      return reqs
-        ? `Incompatible with DSH ${item.runtimeVersion}: ${item.name}@${item.version} requires ${reqs}`
-        : `Incompatible with DSH ${item.runtimeVersion}: ${item.name}@${item.version}`
-    }
-    return 'Incompatible with the running DSH version.'
-  }
-  return typeof error.code === 'string' && error.code.trim() !== '' ? error.code.trim() : null
-}
-
-function isBundleAvailable(bundle) {
-  return Boolean(bundle && (bundle.availability === 'installation' || bundle.availability === 'profile')
-    && (bundle.installed || bundle.enabled))
-}
-
-function isSystemBundle(bundle, catalogEntries) {
-  if (!bundle?.name) return true
-  if (SYSTEM_BUNDLES.has(bundle.name)) return true
-  if (catalogEntries.some(entry => bundleMatchesCatalog(bundle.name, entry))) return false
-  return bundle.readOnlyReason === 'management-required' && !bundle.removable && !bundle.optional
 }
 
 function redactError(rt, error) {
@@ -365,91 +283,7 @@ export function install(rt) {
     }
   }
 
-  // Issue #2406: before any stdio MCP launch config is computed, the login-shell
-  // PATH probe must have settled — its entries feed the augmented child PATH, which
-  // is part of the mount config hash. Resolving before it settles would hash a
-  // half-built PATH and remount every MCP plugin a second time once it lands.
-  // The probe is one-shot and never throws. It runs only for stdio plugins — a
-  // streamable-http transport never spawns a shell, so it must not pay for (or be
-  // delayed by) shell probes either (review round 1).
-  // When a custom `mcpLoginShellProbe` is injected on `rt.config`, cache its result
-  // per runtime instance and feed the resolved dirs into `resolveMcpPresetCommand`
-  // so they actually enter `env.PATH` and `configHash` without polluting global state.
-  let customLoginPathDirs = null
-  let customLoginPathInflight = null
-
-  async function ensureCustomLoginPathDirs(probe) {
-    if (customLoginPathDirs !== null) return customLoginPathDirs
-    customLoginPathInflight ??= refreshUserPathDirs({ probe })
-      .then(dirs => (Array.isArray(dirs) ? dirs : []))
-      .catch(() => [])
-      .then((dirs) => {
-        customLoginPathDirs = dirs
-        return dirs
-      })
-      .finally(() => { customLoginPathInflight = null })
-    return customLoginPathInflight
-  }
-
-  async function resolveMcpRuntimeConfigReady(pluginId, mcp) {
-    let extraPathDirs
-    if (mcp?.transport !== 'streamable-http') {
-      const probe = typeof rt.config.mcpLoginShellProbe === 'function' ? rt.config.mcpLoginShellProbe : undefined
-      if (probe) {
-        const loginDirs = await ensureCustomLoginPathDirs(probe)
-        extraPathDirs = userPathDirs({ loginDirs })
-      } else {
-        await refreshUserPathDirs().catch(() => {})
-      }
-    }
-    return resolveMcpRuntimeConfig(pluginId, mcp, { extraPathDirs })
-  }
-
-  function resolveMcpRuntimeConfig(pluginId, mcp, { extraPathDirs } = {}) {
-    const serverName = mcpServerNameOf(pluginId)
-    const secretOf = name => rt.secretValue?.(name)
-    if (mcp.transport === 'streamable-http') {
-      const headers = {}
-      for (const [k, v] of Object.entries(mcp.headers ?? {})) {
-        headers[k] = expandSecretValue(String(v), secretOf)
-      }
-      const url = String(mcp.url).replace(/\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g, (_m, name) => {
-        const resolved = secretOf(name)
-        if (typeof resolved !== 'string') {
-          throw new Error(`Missing secret "${name}" referenced in MCP URL. Add it in Settings → Tools → Secrets.`)
-        }
-        return encodeUrlComponent(resolved)
-      })
-      return { transport: 'streamable-http', serverName, url, headers, failOnStartupError: true }
-    }
-    const effectiveExtraPathDirs = extraPathDirs
-      ?? (customLoginPathDirs !== null ? userPathDirs({ loginDirs: customLoginPathDirs }) : undefined)
-    const { command, args, env: runnerEnv } = resolveMcpPresetCommand(mcp, {
-      probe: rt.config.mcpCommandProbe,
-      ...(rt.config.mcpPackageManager !== undefined ? { packageManager: rt.config.mcpPackageManager } : {}),
-      ...(effectiveExtraPathDirs !== undefined ? { extraPathDirs: effectiveExtraPathDirs } : {}),
-    })
-    const expandedArgs = args.map(arg => expandSecretValue(String(arg), secretOf))
-    // The package-manager runner env is host-level ambient configuration and passes
-    // the same strict allowlist every plugin child environment passes; the manifest's
-    // own `env` entries are deliberate user configuration (secret references already
-    // expanded above) and are applied verbatim on top.
-    const declaredEnv = {}
-    for (const [k, v] of Object.entries(mcp.env ?? {})) {
-      declaredEnv[k] = expandSecretValue(String(v), secretOf)
-    }
-    // Layer order is the security contract: the nullification overlay first (empties
-    // capability variables the parent carries, because `dsh-mcp-client` merges this
-    // config env OVER its name-scrubbed copy of the parent environment — empty, not
-    // absent; see env.js for the exact boundary), then the allowlisted runner env,
-    // then the manifest's own declared entries verbatim on top: a deliberate user
-    // declaration can still consciously re-enable one of these variables.
-    const env = transportPathEnv({
-      ...envNullificationOverlay(),
-      ...sanitizePluginEnv(runnerEnv ?? {}, declaredEnv),
-    })
-    return { transport: 'stdio', serverName, command, args: expandedArgs, env, failOnStartupError: true }
-  }
+  const resolveMcpRuntimeConfigReady = createMcpConfigResolver(rt)
 
   // Register a real DSH systemPrompt section (interpolate: false so plugin names/text with
   // `{{...}}` never break prompt rendering, and scoped strictly to Bot sessions).
@@ -3382,6 +3216,10 @@ function oversizedConsentMessage(hashError) {
   const dsBotPluginsService = {
     registerPlugin: registerNativePlugin,
     unregisterPlugin: unregisterNativePlugin,
+    async readOnlyStatus() {
+      await rt.load()
+      return rt.readOnly?.()
+    },
     listPlugins: () => [...builtinPlugins.values(), ...nativePlugins.values()].map(({ mount, ...meta }) => meta),
     getSlotActive: slot => activeMounts.get(`slot:${slot}`)?.slotTargetId ?? null,
     defineBotPlugin,

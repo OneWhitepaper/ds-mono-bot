@@ -16,6 +16,7 @@ function withCodeSpans(line, renderCode, renderInline) {
     spans.push(renderCode(code))
     return `\x00${spans.length - 1}\x00`
   })
+  // oxlint-disable-next-line no-control-regex -- Restore the private NUL-delimited inline spans.
   return renderInline(kept).replace(/\u0000(\d+)\u0000/g, (_all, index) => spans[Number(index)])
 }
 

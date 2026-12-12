@@ -1998,7 +1998,7 @@ test('direct card continuation reconciliation never uses an old delivered waterm
   const key = 'coord-direct:w-card-reconcile:question:card-1:test'
   const generation = 'continuation-test-1'
   db.updateWorkMeta(work.workId, meta => ({
-    ...(meta ?? {}),
+    ...meta,
     pendingDirectContinuations: [{
       idempotencyKey: key,
       continuationToken: generation,
@@ -2037,7 +2037,7 @@ test('terminal settlement clears activeDelivery-only delivery metadata for every
   for (const outcome of ['done', 'failed', 'stopped']) {
     const work = db.createWork({ workId: `w-terminal-active-delivery-${outcome}`, botId: 'botA', kind: 'task', status: 'running' }).work
     db.updateWorkMeta(work.workId, meta => ({
-      ...(meta ?? {}),
+      ...meta,
       activeDelivery: { idempotencyKey: `delivery-${outcome}`, throughSeq: 0, consumesInbox: false },
     }))
     db.settleWork({ workId: work.workId, outcome, force: true, summary: outcome })
@@ -2048,11 +2048,10 @@ test('terminal settlement clears activeDelivery-only delivery metadata for every
 test('install(rt) keeps coordination.sqlite lazy until written and exposes existingCoordDb/hasExistingCoordDb', () => {
   const dir = tempDir('dsb-coord-lazy-')
   const dbPath = join(dir, 'coordination.sqlite')
-  let roReason
   const disposes = []
   const rt = {
     home: dir,
-    readOnly: () => roReason,
+    readOnly: () => undefined,
     hasLoaded: () => true,
     onAdopted: () => () => {},
     ctx: { effect: (fn) => { disposes.push(fn()) } },

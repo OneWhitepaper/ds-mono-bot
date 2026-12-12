@@ -1378,7 +1378,7 @@ export function install(rt) {
         for (const sessionId of ownChatSessions(bot)) ownerOf.set(sessionId, bot.id)
         for (const sessionId of rt.groupSessionsOf?.(bot.id) ?? []) ownerOf.set(sessionId, bot.id)
       }
-      for (const sessionId of [...goneParts]) {
+      for (const sessionId of goneParts) {
         const botId = ownerOf.get(sessionId)
         if (botId === undefined) {
           goneParts.delete(sessionId)
@@ -1392,7 +1392,7 @@ export function install(rt) {
       }
     }
     if (missingRoomSessions.size > 0 && records !== undefined) {
-      for (const sessionId of [...missingRoomSessions]) {
+      for (const sessionId of missingRoomSessions) {
         if (!records.has(sessionId)) continue
         missingRoomSessions.delete(sessionId)
         roomRetry.set(sessionId, true)

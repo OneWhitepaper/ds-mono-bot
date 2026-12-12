@@ -351,7 +351,7 @@ export function createMcpHandler({ auth, service }) {
       const timeout = Math.min(50, Math.max(0, Number(args.timeout ?? 50) || 0)) * 1000
       const deadline = Date.now() + timeout
       let run
-      do {
+      for (;;) {
         if (signal?.aborted) throw httpError(499, 'api/client-closed', 'Client closed request')
         await auth?.reloadTokensAsync?.()
         assertPrincipalCurrent(principal)
@@ -375,7 +375,7 @@ export function createMcpHandler({ auth, service }) {
           timer.unref?.()
           if (principal.isCurrent?.() === false) wake()
         })
-      } while (true)
+      }
       audit.runId = runId
       return toolOk({
         done: ['completed', 'failed', 'stopped'].includes(run.status),

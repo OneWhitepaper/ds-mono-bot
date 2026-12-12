@@ -3145,7 +3145,7 @@ export function install(rt) {
     // In-flight side questions abort here; their entries stay answering for the
     // next owner.
     return () => {
-      for (const finish of [...activeHandoffWaiters]) finish()
+      for (const finish of Array.from(activeHandoffWaiters)) finish()
       staged.clear()
       stagedFiles.clear()
       return Promise.all([rt.btwDispose?.(), rt.sideDispose?.()])

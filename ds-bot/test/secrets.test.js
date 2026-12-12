@@ -1091,7 +1091,9 @@ test('frozen arrays with custom prototypes are redacted fresh', async (t) => {
   await bench.call('secret-set', { name: 'TOKEN', value })
   const prototype = Object.create(Array.prototype)
   prototype[0] = Object.freeze({ type: 'text', text: 'clean' })
-  const content = Object.freeze(Object.setPrototypeOf(new Array(1), prototype))
+  const sparseContent = []
+  sparseContent.length = 1
+  const content = Object.freeze(Object.setPrototypeOf(sparseContent, prototype))
   const message = Object.freeze({ role: 'user', content })
   assert.equal(redactRequest(bench, [message]).messages[0], message)
   prototype[0] = Object.freeze({ type: 'text', text: value })
@@ -1105,7 +1107,9 @@ test('frozen sparse array proxies are redacted fresh', async (t) => {
   await bench.call('secret-set', { name: 'TOKEN', value })
   let text = 'clean'
   let reads = 0
-  const content = new Proxy(Object.freeze(new Array(1)), {
+  const sparseContent = []
+  sparseContent.length = 1
+  const content = new Proxy(Object.freeze(sparseContent), {
     has: (target, key) => key === '0' || Reflect.has(target, key),
     get: (target, key, receiver) => {
       if (key !== '0') return Reflect.get(target, key, receiver)

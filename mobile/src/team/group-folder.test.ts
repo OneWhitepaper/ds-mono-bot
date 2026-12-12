@@ -11,7 +11,7 @@ const source = ts.transpileModule(readFileSync(new URL('../screens/manage.tsx', 
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText
 
-function screen(room: Record<string, unknown>, call = async (_name: string, _body: any): Promise<unknown> => ({}), runEffects = false) {
+function screen(room: Record<string, unknown>, call: (name: string, body: any) => Promise<unknown> = async () => ({}), runEffects = false) {
   const states: unknown[] = []
   const effects: (() => void)[] = []
   let mounted = false

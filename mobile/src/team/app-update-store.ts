@@ -22,6 +22,9 @@ import {
   type CachedApk,
 } from './app-update-native'
 
+// React Native injects this at build time. Node-based tests may have no runtime flag.
+declare const __DEV__: boolean
+
 export type AppUpdatePhase =
   | 'idle'
   | 'checking'

@@ -38,9 +38,9 @@ export interface UnifiedPushEvent {
 export const isAndroidNotificationsAvailable = () => false
 export const ensureNotificationChannels = async () => {}
 export const areSystemNotificationsEnabled = async () => false
-export const setNativeUiState = async (_mounted: boolean, _foreground: boolean) => {}
-export const postNativeNotification = async (_payload: NativeNoticePayload) => false
-export const cancelNotificationTag = async (_tag: string) => {}
+export const setNativeUiState: (mounted: boolean, foreground: boolean) => Promise<void> = async () => {}
+export const postNativeNotification: (payload: NativeNoticePayload) => Promise<boolean> = async () => false
+export const cancelNotificationTag: (tag: string) => Promise<void> = async () => {}
 export const openNotificationChannelSettings = async () => {}
 export const requestIgnoreBatteryOptimizations = async () => {}
 export const setBackgroundDeliveryConfig = async () => ({ serviceStarted: false, jobScheduled: false })
@@ -48,5 +48,5 @@ export const updateBackgroundStatusText = async () => {}
 export const registerUnifiedPush = async () => {}
 export const unregisterUnifiedPush = async () => {}
 export const getBackgroundStatus = async (): Promise<BackgroundStatus | null> => null
-export const onUnifiedPushEvent = (_listener: (event: UnifiedPushEvent) => void) => () => {}
-export const onStopKeepalive = (_listener: () => void) => () => {}
+export const onUnifiedPushEvent: (listener: (event: UnifiedPushEvent) => void) => () => void = () => () => {}
+export const onStopKeepalive: (listener: () => void) => () => void = () => () => {}

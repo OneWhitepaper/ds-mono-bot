@@ -480,29 +480,6 @@ export function ActionRow({ bot, doing, state = 'thinking', p, dark, active = tr
 }
 
 const type = typeScale
-function DockView({ sessionId, view, p, cap, collapsed, onCollapse }: { sessionId: string; view: ShownView; p: Palette; cap?: number; collapsed: boolean | null; onCollapse?: (id: string, value: boolean) => void }) {
-  const id = view.id ?? ''
-  const title = view.title || t('Card')
-  const shut = collapsed === true
-  const reduced = useReducedMotion()
-  const spin = useSharedValue(shut ? 0 : 90)
-  useEffect(() => { spin.value = reduced ? (shut ? 0 : 90) : withSpring(shut ? 0 : 90, SPRING_TAP) }, [shut, reduced])
-  const chevron = useAnimatedStyle(() => ({ transform: [{ rotate: `${spin.value}deg` }] }))
-  return (
-    <View style={[styles.card, { backgroundColor: p.card, borderColor: p.line, paddingVertical: 0 }]}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: !shut }} onPress={() => onCollapse?.(id, !shut)} style={styles.viewHead}>
-        <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '600', flex: 1, minWidth: 0 }]}>{title}</Text>
-        <Reanimated.View style={[chevron, { flexShrink: 0 }]}><ChevronRightIcon size={16} color={p.ink3} /></Reanimated.View>
-      </Pressable>
-      {shut ? null : (
-        <View style={{ paddingBottom: 14 }} onLayout={e => { if (cap !== undefined && collapsed === null && e.nativeEvent.layout.height > cap) onCollapse?.(id, true) }}>
-          <ViewCard sessionId={sessionId} id={view.id} title={view.title} root={view.view} p={p} bare />
-        </View>
-      )}
-    </View>
-  )
-}
-
 const styles = StyleSheet.create({
   dock: { maxHeight: '55%', flexGrow: 0, marginBottom: 6 },
   jumpWrap: { gap: 4, marginBottom: 6 },
@@ -511,7 +488,6 @@ const styles = StyleSheet.create({
   card: { marginHorizontal: 12, marginVertical: 6, borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 14, ...shadow(1) },
   option: { paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, justifyContent: 'center' },
   answerRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12 },
-  viewHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 44 },
   answerInput: { flex: 1, minWidth: 160, minHeight: 40, borderRadius: radius.input, paddingHorizontal: 12, paddingVertical: 8, fontSize: 15 },
   submit: { minHeight: 40, borderRadius: radius.pill, paddingHorizontal: 16, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' },
   secretInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, minHeight: 40, paddingVertical: 8, marginTop: 10, fontSize: 14 },

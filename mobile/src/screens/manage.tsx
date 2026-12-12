@@ -22,7 +22,7 @@ import { roomTitle } from '../ui/phrases.ts'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, GearIcon } from '../ui/icons.tsx'
 import { lookOf, PICKER_SHAPES } from '../../../ds-bot/src/client/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
-import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
+import { inkColor, radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
@@ -42,7 +42,7 @@ export const roomOf = (team: TeamState | null, id: string) => team?.rooms?.find(
 const mainsOf = (team: TeamState | null) => new Set(team?.mainBotIds ?? (team?.mainBotId ? [team.mainBotId] : []))
 const isMain = (team: TeamState | null, id: string) => mainsOf(team).has(id)
 
-function Screen({ title, children }: { title: string; children: React.ReactNode }) {
+function Screen({ children }: { children: React.ReactNode }) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const inSheet = useInSheet()
@@ -165,12 +165,11 @@ function DangerRow({ label, confirm, busy, onConfirm }: { label: string; confirm
   )
 }
 
-type Model = NonNullable<TeamState['models']>[number]
 
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
+function useWrite() {
   const { call } = useTeam()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -214,7 +213,7 @@ function useOpenWhenListed(navigation: any) {
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -229,13 +228,13 @@ export function BotDetails({ route, navigation }: any) {
     scrollY.current = 0
     setAvatarInView(true)
   }, [bot?.id])
-  if (bot === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
+  if (bot === undefined) return <Screen><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const permissions = (team as { permissions?: { options?: { value: string; name: string }[]; defaultPreset?: string } } | null)?.permissions
   // The desktop's details pane (details-drawer.js): who it is, then model,
   // permission, folder, instructions, memory, usage and scheduled tasks. Its gear
   // opens the Bot settings.
   return (
-    <Screen title={bot.name}>
+    <Screen>
       <View style={[styles.detailTop, { paddingTop: 8 }]}>
         <RoundButton label={t('Back')} onPress={() => navigation.goBack()}><ChevronLeftIcon color={p.ink2} /></RoundButton>
         <View style={{ flex: 1 }} />
@@ -429,11 +428,11 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const [photoError, setPhotoError] = useState('')
   const open = useOpenWhenListed(navigation)
   const bot = botOf(team, route.params?.botId ?? '')
-  if (bot === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
+  if (bot === undefined) return <Screen><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const save = (patch: Record<string, unknown>) => void run('update-bot', { id: bot.id, ...patch })
   const upload = async () => {
     setPhotoError('')
@@ -447,7 +446,7 @@ export function BotEdit({ route, navigation }: any) {
   const color = look.color
   const main = isMain(team, bot.id)
   return (
-    <Screen title={bot.name}>
+    <Screen>
       <BackRow title={t('Settings')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={{ alignItems: 'center', paddingTop: 12 }}>
@@ -519,7 +518,7 @@ function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -580,7 +579,7 @@ export function GroupDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
   const room = roomOf(team, route.params?.roomId ?? '')
-  if (room === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
+  if (room === undefined) return <Screen><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const bots = team?.bots ?? []
   const members = (room.members ?? []).map(id => botOf(team, id)).filter((bot): bot is Bot => bot !== undefined)
   const admin = botOf(team, room.admin ?? '')
@@ -588,7 +587,7 @@ export function GroupDetails({ route, navigation }: any) {
   const notice = (room as { notice?: string }).notice
   const title = roomTitle(room)
   return (
-    <Screen title={title}>
+    <Screen>
       <View style={[styles.detailTop, { paddingTop: 8 }]}>
         <RoundButton label={t('Back')} onPress={() => navigation.goBack()}><ChevronLeftIcon color={p.ink2} /></RoundButton>
         <View style={{ flex: 1 }} />
@@ -639,10 +638,10 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const [photoError, setPhotoError] = useState('')
   const room = roomOf(team, route.params?.roomId ?? '')
-  if (room === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
+  if (room === undefined) return <Screen><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const bots = team?.bots ?? []
   const canSetAvatar = hello?.capabilities?.includes('room-avatars') === true
   const members = new Set(room.members ?? [])
@@ -660,7 +659,7 @@ export function GroupSettings({ route, navigation }: any) {
   const mode = room.admin !== undefined && bots.some(b => b.id === room.admin) ? (room.mode ?? 'admin') : 'everyone'
   const title = roomTitle(room)
   return (
-    <Screen title={title}>
+    <Screen>
       <BackRow title={t('Group settings')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         {error || photoError ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error || photoError}</Text> : null}
@@ -727,7 +726,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -788,7 +787,6 @@ export function Memory({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
   const id = String(route.params?.id ?? '')
-  const name = String(route.params?.name ?? '')
   const isGroup = route.params?.group === true
   const [view, setView] = useState<{ summary?: { text?: string; at?: number } | string | null; entries?: { scope: string; topic: string | null; text: string; added?: string | null; by?: string | null; source?: string | null }[]; error?: string | null } | null>(null)
   const [asking, setAsking] = useState(false)
@@ -814,7 +812,7 @@ export function Memory({ route, navigation }: any) {
   const ask = () => { if (!question.trim()) return; setAsking(true); void call('memory-ask', { ...owner, text: question.trim() }).then(v => { const r = v as { reply?: string; view?: typeof view }; setAnswer(typeof r.reply === 'string' ? r.reply : null); if (r.view !== undefined) setView(r.view) }).catch(() => {}).finally(() => setAsking(false)) }
   const summary = memorySummaryText(view?.summary)
   return (
-    <Screen title={name}>
+    <Screen>
       <BackRow title={t('Memory')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         {summary !== null ? <Text style={[typeScale.caption, { color: p.ink3, margin: 18 }]}>{summary}</Text> : null}
@@ -898,7 +896,7 @@ const whenText = (task: { kind: string; time?: string; everySeconds?: number; mi
 export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: number }[]>([])
@@ -935,7 +933,7 @@ export function Schedules({ route, navigation }: any) {
     setAdding(false)
   }
   return (
-    <Screen title={String(route.params?.name ?? '')}>
+    <Screen>
       <BackRow title={t('Schedules')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <Section label={t('Schedules')}>
@@ -1010,7 +1008,7 @@ export function Schedules({ route, navigation }: any) {
 export function Folder({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, busy } = useWrite()
   const [path, setPath] = useState(String(route.params?.current ?? ''))
   const [listing, setListing] = useState<{ path: string; crumbs?: { path: string }[]; entries: { name: string; path: string }[]; truncated?: boolean } | null>(null)
   const [recent, setRecent] = useState<{ path: string; title: string }[]>([])
@@ -1053,7 +1051,7 @@ export function Folder({ route, navigation }: any) {
   const parent = listing?.crumbs && listing.crumbs.length > 1 ? listing.crumbs.at(-2) : undefined
   const typed = path.trim()
   return (
-    <Screen title="">
+    <Screen>
       <BackRow title={t('Working folder')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
         {error ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error}</Text> : null}
@@ -1099,7 +1097,6 @@ export function Folder({ route, navigation }: any) {
 // ------------------------------------------------------------ Usage
 
 export function Usage({ route, navigation }: any) {
-  const { p } = useTheme()
   const { call } = useTeam()
   const botId = String(route.params?.botId ?? '')
   type Totals = { input: number; cacheRead?: number; cacheWrite?: number; output: number }
@@ -1115,7 +1112,7 @@ export function Usage({ route, navigation }: any) {
   const pressure = stats?.contextPressure
   const context = pressure?.pressureTokens !== undefined && pressure.contextWindow ? `${Math.round(pressure.pressureTokens / pressure.contextWindow * 100)}%` : '—'
   return (
-    <Screen title={String(route.params?.name ?? '')}>
+    <Screen>
       <BackRow title={t('Usage')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <Section label={t('Usage')}>
@@ -1157,7 +1154,7 @@ export function Computers({ navigation }: any) {
   const actions = useContext(ComputersCtx)
   const forget = (id: string, name: string) => confirmDanger(t('Forget {name}?', { name }), t('Forget'), () => { void removeComputer(id).then(next => { setList(next); if (computer?.hostDeviceId === id) actions.reload() }) })
   return (
-    <Screen title="">
+    <Screen>
       <BackRow title={t('Computers')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <Section label={t('Computers')}>
@@ -1192,13 +1189,13 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []
   const save = () => { if (!name.trim() || !value) return; const next = value; setValue(''); void run('secret-set', { name: name.trim(), value: next }, () => setName('')) }
   return (
-    <Screen title="">
+    <Screen>
       <BackRow title={t('Secrets')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         {error ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error}</Text> : null}
@@ -1264,7 +1261,7 @@ const styles = StyleSheet.create({
 interface BrowserFrame { mime: string; data: string; url?: string; title?: string }
 
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
-  const { p, dark } = useTheme()
+  const { p } = useTheme()
   const { team, call } = useTeam()
   const focused = useIsFocused()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
@@ -1282,7 +1279,7 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   }, [focused, refresh])
   const act = (endpoint: string, payload: Record<string, unknown>) => void call(endpoint, payload).catch(() => {}).then(refresh)
   return (
-    <Screen title={t('Browser')}>
+    <Screen>
       <BackRow title={t('Browser')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ padding: 14 }}>
         {frame?.data ? (

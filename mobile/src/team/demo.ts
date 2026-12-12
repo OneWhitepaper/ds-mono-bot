@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { demoUsage } from './demo-usage.ts'
-import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
 import { demoFolderListing, demoUpdateRoom } from './demo-folders.ts'
 import { ensureUnlock } from './gate'
@@ -13,7 +12,7 @@ import type { ChatItem } from '../screens/chat/items.tsx'
 // parts.js `chat` pages). Only compiled in when the env var is set at bundle time.
 export const DEMO_HELLO = { api: 1, min: 1, capabilities: ['state', 'state-avatar-refs', 'avatar', 'room-avatars', 'chat', 'room-chat', 'agents', 'send', 'feed', 'feed-room', 'notices', 'questions', 'views', 'approvals', 'stop-member-work', 'memory', 'memory-edit', 'usage-summary', 'stop-chat', 'stop-agent', 'row-meta', 'chat-steps', 'link-feed', 'images', 'write-state'], boot: 'demo', seq: 0 }
 
-export function demoLink() {
+export function useDemoLink() {
   const data = useMemo(demoData, [])
   const [, setTick] = useState(0)
   const stateRef = useRef(data.state)
@@ -319,7 +318,6 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'browser-give-back': { delete (state.browserHolds ??= {})[String(body.botId ?? '')]; return { ok: true } }
       case 'browser-stop': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'stopped', note: 'The user is controlling this browser.' }; return { ok: true } }
       case 'btw-delete': {
-        const list = state.btwCards?.[String(body.sessionId ?? '').split(':')[0]] ?? []
         for (const [botId, cards] of Object.entries(state.btwCards ?? {})) state.btwCards![botId] = cards.filter(card => card.id !== body.cardId)
         return { ok: true }
       }

@@ -105,7 +105,7 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth =
               <Inlines tokens={seg.tokens} p={p} color={textColor} fs={fs} />
             </Text>
           ) : (
-            <MarkdownImage key={si} href={seg.href} alt={seg.alt} linkHref={seg.linkHref} p={p} ink={ink} sessionId={sessionId} botId={botId} />
+            <MarkdownImage key={si} href={seg.href} alt={seg.alt} linkHref={seg.linkHref} ink={ink} sessionId={sessionId} botId={botId} />
           ))}
         </View>
       )
@@ -172,7 +172,7 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth =
                 <Inlines tokens={seg.tokens} p={p} color={textColor} fs={fs} />
               </Text>
             ) : (
-              <MarkdownImage key={si} href={seg.href} alt={seg.alt} linkHref={seg.linkHref} p={p} ink={ink} sessionId={sessionId} botId={botId} />
+              <MarkdownImage key={si} href={seg.href} alt={seg.alt} linkHref={seg.linkHref} ink={ink} sessionId={sessionId} botId={botId} />
             ))}
           </View>
         )
@@ -311,8 +311,8 @@ function keepMdImage(key: string, value: { uri?: string; svg?: string; rev?: str
   }
 }
 
-function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
-  href: string; alt: string; linkHref?: string; p: Palette; ink: Ink; sessionId?: string; botId?: string
+function MarkdownImage({ href, alt, linkHref, ink, sessionId, botId }: {
+  href: string; alt: string; linkHref?: string; ink: Ink; sessionId?: string; botId?: string
 }) {
   const { call } = useTeam()
   const remote = /^https?:\/\//i.test(href) || /^data:image\//i.test(href)

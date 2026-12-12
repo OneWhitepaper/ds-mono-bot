@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Component, type ReactNode } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { t } from './i18n.ts'
 import { radius, type as typeScale, useTheme, type Palette } from './tokens.ts'
@@ -20,10 +20,6 @@ class Boundary extends Component<Props, State> {
 
   static getDerivedStateFromError(error: Error): State {
     return { error }
-  }
-
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // Error UI holds the message cleanly without tearing down the native tree.
   }
 
   private reset = () => {

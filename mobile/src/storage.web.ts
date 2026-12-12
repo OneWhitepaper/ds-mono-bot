@@ -2,7 +2,13 @@ import { browserStorageKey } from './storage-key.web.ts'
 
 export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 0
 
-export function createEncryptedStorage(store: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, loadKey: (create: boolean) => Promise<CryptoKey | undefined>) {
+interface EncryptedStorage {
+  getItemAsync(name: string, options?: unknown): Promise<string | null>
+  setItemAsync(name: string, value: string, options?: unknown): Promise<void>
+  deleteItemAsync(name: string, options?: unknown): Promise<void>
+}
+
+export function createEncryptedStorage(store: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, loadKey: (create: boolean) => Promise<CryptoKey | undefined>): EncryptedStorage {
   const encode = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
   const decode = (text: string) => Uint8Array.from(atob(text), char => char.charCodeAt(0))
   const pending = new Map<string, Promise<void>>()
@@ -14,7 +20,7 @@ export function createEncryptedStorage(store: Pick<Storage, 'getItem' | 'setItem
     return result
   }
   return {
-    getItemAsync(name: string, _options?: unknown): Promise<string | null> {
+    getItemAsync(name) {
       return enqueue(name, async () => {
         const text = store.getItem(name)
         if (text === null) return null
@@ -31,7 +37,7 @@ export function createEncryptedStorage(store: Pick<Storage, 'getItem' | 'setItem
         } catch { return null }
       })
     },
-    setItemAsync(name: string, value: string, _options?: unknown): Promise<void> {
+    setItemAsync(name, value) {
       return enqueue(name, async () => {
         const key = await loadKey(true)
         if (key === undefined) throw new Error('Browser key storage failed')
@@ -40,7 +46,7 @@ export function createEncryptedStorage(store: Pick<Storage, 'getItem' | 'setItem
         store.setItem(name, JSON.stringify({ version: 1, iv: encode(iv), ciphertext: encode(new Uint8Array(ciphertext)) }))
       })
     },
-    deleteItemAsync(name: string, _options?: unknown): Promise<void> { return enqueue(name, () => store.removeItem(name)) },
+    deleteItemAsync(name) { return enqueue(name, () => store.removeItem(name)) },
   }
 }
 

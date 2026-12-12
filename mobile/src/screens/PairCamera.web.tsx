@@ -1,1 +1,1 @@
-export function PairCamera(_props: { busy: boolean; onScan: (uri: string) => void }) { return null }
+export const PairCamera: (props: { busy: boolean; onScan: (uri: string) => void }) => null = () => null

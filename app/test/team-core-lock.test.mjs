@@ -12,8 +12,6 @@ import { build } from 'esbuild'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '../..')
-const CLIENT_DIR = path.join(REPO_ROOT, 'ds-bot/src/client')
-const APP_UI_DIR = path.join(REPO_ROOT, 'app/ui/src')
 
 const require = createRequire(import.meta.url)
 const realReact = require('react')

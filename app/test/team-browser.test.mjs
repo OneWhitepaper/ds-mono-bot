@@ -633,6 +633,14 @@ test('setSurface clears stale shown in read-only Classic mode, reports errors, c
     await team.actions.stopAgent('a1')
     const stopCalls = calls.filter(([ep]) => ep === 'stop-agent').map(([, body]) => body)
     assert.deepEqual(plain(stopCalls), [{ agentId: 'a1', sessionId: 'cs-2' }, { agentId: 'a1' }])
+
+    const context = { rootSessionId: 'root', parentSessionId: 'parent', sessionId: 'child' }
+    await team.actions.stopSubagent('child', 'parent')
+    await team.actions.stopSubagent(context)
+    assert.deepEqual(plain(calls.filter(([ep]) => ep.includes('subagent'))), [
+      ['stop-subagent', { sessionId: 'child', parentSessionId: 'parent' }],
+      ['session-subagent-stop', context],
+    ])
   } finally {
     stop()
   }
@@ -1246,12 +1254,14 @@ test('the conversation sidebar persists its width and collapses independently of
   // The tool strip always has a track. The portalled Bot list reserves space
   // outside the grid, while the collapsed Agent list's track is zero-width.
   const appSrc = readFileSync(fileURLToPath(new URL('../ui/src/app.js', import.meta.url)), 'utf8')
+  const appearanceSrc = readFileSync(new URL('../ui/src/desktop-appearance.js', import.meta.url), 'utf8')
   const appCss = readFileSync(fileURLToPath(new URL('../ui/src/app.css', import.meta.url)), 'utf8')
   const macosCss = readFileSync(fileURLToPath(new URL('../src/macos.css', import.meta.url)), 'utf8')
   const materialCss = readFileSync(fileURLToPath(new URL('../src/material.css', import.meta.url)), 'utf8')
   assert.doesNotMatch(appSrc, /\bdsb-side-host\b/)
   assert.doesNotMatch(appSrc, /\bdata-mac-titlebar\b/)
-  assert.match(appSrc, /document\.body\.dataset\.btOs\s*=\s*'macos'/)
+  assert.match(appSrc, /useTheme\(prefs, chat, actions, registryVersion\)/)
+  assert.match(appearanceSrc, /document\.body\.dataset\.btOs\s*=\s*'macos'/)
   assert.match(appCss, /grid-template-columns:\s*var\(--dsb-tool-w\)\s+var\(--dsb-list-w\)\s+minmax\(0,1fr\)/)
   assert.match(appCss, /\.dsb-frame\[data-surface=bot\],\s*\.dsb-frame\[data-collapsed\]\{--dsb-list-w:0px\}/)
   assert.match(appCss, /@media \(min-width:769px\)\{html\[data-windows-titlebar\] \.dsb-classic-collapse\{display:none\}\}/)

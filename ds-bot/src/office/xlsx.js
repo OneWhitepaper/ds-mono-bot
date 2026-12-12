@@ -65,9 +65,9 @@ function cellValue(c, shared, fmt, epoch = 25569) {
   let value = v == null ? undefined : v.textContent
   if (t === 's' && value !== undefined) value = shared[Number(value)] ?? `#SST${value}`
   else if (t === 'b') value = value === '1'
-  else if (t === 'str' || t === 'inlineStr') value = t === 'inlineStr' ? textOf(firstOf(c, 'is') ?? c) : value
-  else if (t === 'e') value = value // error text as stored
-  else if (value !== undefined && (fmt.get(Number(c.getAttribute('s') ?? 0)) === 'date' || dateLike(fmt.get(Number(c.getAttribute('s') ?? 0)), Number(value))) && !Number.isNaN(Number(value))) {
+  else if (t === 'inlineStr') value = textOf(firstOf(c, 'is') ?? c)
+  // String and error cells keep their stored text even with a date format.
+  else if (t !== 'str' && t !== 'e' && value !== undefined && (fmt.get(Number(c.getAttribute('s') ?? 0)) === 'date' || dateLike(fmt.get(Number(c.getAttribute('s') ?? 0)), Number(value))) && !Number.isNaN(Number(value))) {
     const days = Number(value) - epoch
     value = new Date(days * 86400_000).toISOString().slice(0, value.includes('.') ? 19 : 10)
   }

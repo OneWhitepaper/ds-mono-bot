@@ -93,6 +93,14 @@ async function bootHost(sendMessage = send) {
     // process attaches the engine log tail — the real cause — to this message.
     const missing = ['sessionController', 'workspaceRegistry'].filter(name => ctx.get(name) === undefined)
     if (missing.length > 0) throw new Error(`The profile in ${profile.dir} did not start ${missing.join(', ')}; the engine log has the cause`)
+    if (process.env.DS_BOT_COMFYUI_PACKAGE && process.env.DSH_HOME) {
+      try {
+        const { installComfyHost } = await import('./comfyui-host.mjs')
+        await installComfyHost(ctx, { packageDir: process.env.DS_BOT_COMFYUI_PACKAGE, dataDir: process.env.DSH_HOME, sendMessage })
+      } catch (error) {
+        console.warn('MoMo: could not load the optional ComfyUI integration.', error?.code ?? error?.name)
+      }
+    }
     const url = engineLaunchUrl(ctx, webServer)
     // The window is the owner's page; the trusted in-process Peer supplies its injections.
     await sendMessage({ type: 'ready', url, injections: webServer.collectIndexInjections(connection.browserPeer) })

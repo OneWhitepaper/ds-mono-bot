@@ -1,0 +1,12 @@
+{
+  "name": "@momo-bot/comfyui-local",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Optional local ComfyUI integration for MoMo Desktop",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": "./host/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.*"
+  }
+}

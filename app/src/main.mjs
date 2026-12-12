@@ -10,6 +10,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nati
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { createChatGPTBridge } from './chatgpt-bridge.mjs'
+import { createComfyBridge } from './comfyui-bridge.mjs'
 import { createMoMoAccount } from './momo-account.mjs'
 import { createMoMoAccountBridge } from './momo-account-bridge.mjs'
 import { momoAccountKey, momoAccountPlaces, momoAccountShellData } from './momo-account-profile.mjs'
@@ -161,6 +162,7 @@ let momoAccount
 let cloudIdentity
 let cloudRelaunchTimer
 let webFetch
+const comfyRuntimes = new Map()
 let proxyBridge
 let appFetch
 let updateFetch
@@ -439,7 +441,10 @@ if (canonical !== undefined) {
     event.preventDefault()
     if (quitStop !== undefined) return
     // The Host is stopping (or about to stop): drain logs after it stops, then quit once.
-    quitStop = (stopping ? (hostStop ?? Promise.resolve()) : stopHost())
+    quitStop = Promise.allSettled([
+      stopping ? (hostStop ?? Promise.resolve()) : stopHost(),
+      ...[...comfyRuntimes.values()].map(runtime => runtime.close()),
+    ])
       .then(() => quitLogs.drain())
       .finally(() => {
         quitStop = undefined
@@ -512,7 +517,9 @@ function ensureMoMoAccount() {
 
 function stopHost() {
   stopping = true
-  hostStop ??= (host?.stop() ?? Promise.resolve()).catch((error) => { console.error(error) }).finally(() => { stopped = true })
+  hostStop ??= Promise.allSettled([host?.stop(), stopComfyRuntime(places?.dataDir)])
+    .then(results => { for (const result of results) if (result.status === 'rejected') console.error(result.reason) })
+    .finally(() => { stopped = true })
   return hostStop
 }
 
@@ -791,6 +798,7 @@ async function boot(mine) {
 }
 
 function setPlaces(next) {
+  if (places?.dataDir && places.dataDir !== next.dataDir) void stopComfyRuntime(places.dataDir).catch(error => console.error(error))
   places = next
   const root = currentRootOf(places.dataDir, places.workspace)
   made = { dataDir: !existsSync(places.dataDir), workspace: places.workspace !== undefined && !existsSync(places.workspace), root: root !== undefined && !existsSync(root) }
@@ -930,11 +938,47 @@ const hostOutput = (stream, chunk) => {
 // This distribution never enables inherited product or engine reporting.
 const privateTelemetryEnv = () => ({ DSH_TELEMETRY_DISABLED: '1', DS_BOT_TELEMETRY_DISABLED: '1' })
 
+function comfyBridgeOf(dataDir) {
+  if (!comfyRuntimes.has(dataDir)) comfyRuntimes.set(dataDir, createComfyBridge({
+    runtimeFactory: async () => {
+      const { createComfyRuntime } = await import('./comfyui/runtime.mjs')
+      return createComfyRuntime({ dataDir, runtimeDir: runtimeDir() })
+    },
+    async pickInstall(fromArchive) {
+      const window = mainWindow
+      if (!window || window.isDestroyed()) return null
+      const zh = lang() === 'zh'
+      const archive = fromArchive ? await askPicker(window, { mode: 'file', title: zh ? '选择 ComfyUI 官方环境包' : 'Choose the official ComfyUI environment archive' }) : undefined
+      if (fromArchive && !archive) return null
+      const directory = await askPicker(window, { mode: 'folder', title: zh ? '选择 ComfyUI 安装位置' : 'Choose where MoMo should install ComfyUI' })
+      return directory ? { directory, ...(archive ? { archive } : {}) } : null
+    },
+    async pickModelDirectory() {
+      const window = mainWindow
+      if (!window || window.isDestroyed()) return null
+      const title = lang() === 'zh' ? '选择 ComfyUI 的 models 目录' : 'Choose the ComfyUI models directory'
+      return askPicker(window, { mode: 'folder', title })
+    },
+    openExternal: url => electronShell.openExternal(url),
+    openPath: path => electronShell.openPath(path),
+    showItemInFolder: path => electronShell.showItemInFolder(path),
+  }))
+  return comfyRuntimes.get(dataDir)
+}
+
+async function stopComfyRuntime(dataDir) {
+  const adapter = comfyRuntimes.get(dataDir)
+  comfyRuntimes.delete(dataDir)
+  await adapter?.close()
+}
+
 function newHost() {
   // A Host of an attempt that a retry has replaced no longer stands for the start.
   const mine = attempt
   const baseEnv = { ...process.env, ...privateTelemetryEnv(), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_APP_VERSION: app.getVersion(), DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_LIBRARY_CONFIG: join(momoAccountShellData(app.getPath('userData'), cloudIdentity), 'shared-library.json'), DS_BOT_LIBRARY_PROTECTED_ROOT: app.getPath('userData'), DS_BOT_RUNTIME_DIR: runtimeDir(), ...computerHelperEnv(), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) }
   const env = proxyBridge ? proxyBridge.applyHostEnv(baseEnv) : baseEnv
+  env.DS_BOT_COMFYUI_PACKAGE = app.isPackaged ? join(process.resourcesPath, 'momo-comfyui') : join(here, '..', '..', 'plugins', 'comfyui')
+  const dataDir = places.dataDir
   const child = new HostProcess({
     entry: join(here, 'host.mjs'),
     cwd: profileDir(),
@@ -945,6 +989,7 @@ function newHost() {
     redactOutput: false,
   })
   child.onMessage(message => {
+    if (message?.type === 'ds-bot:comfyui-runtime' && mine === attempt) comfyBridgeOf(dataDir).handle(message, response => child.send(response))
     if (message?.type === 'ds-bot:chatgpt') ensureChatGPT().handle(message, response => child.send(response))
     if (message?.type === 'ds-bot:momo-account') ensureMoMoAccount().handle(message, response => child.send(response))
     webFetch?.handle(message, response => child.send(response))

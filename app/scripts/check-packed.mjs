@@ -74,6 +74,8 @@ if (!existsSync(executable)) {
     join('primary-runtime', 'dependencies', 'python', ...(windows ? ['python.exe'] : ['bin', 'python3'])),
     join('primary-runtime', 'dependencies', 'node', 'bin', windows ? 'node.exe' : 'node'),
     join('office-skills', 'office', 'SKILL.md'),
+    join('momo-comfyui', 'package.json'),
+    join('momo-comfyui', 'host', 'index.js'),
     join(unpacked, 'node_modules', '@deepseek-ai', 'libreoffice-kit', 'lib', 'cli.js'),
     join(unpacked, 'node_modules', 'ds-bot', 'office.js'),
   ]
@@ -452,6 +454,26 @@ function frameRules(file) {
   return { rules, skipped }
 }
 
+async function checkComfy(cdp) {
+  const result = await cdp.call('Runtime.evaluate', { returnByValue: true, awaitPromise: true, expression: `(async () => {
+    const request = async action => {
+      const response = await fetch('api/momo-comfyui', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      if (!response.ok) return { http: response.status }
+      return (await response.json()).data
+    }
+    const initial = await request('status')
+    if (initial?.enabled !== false) return initial
+    const enabled = await request('enable')
+    if (enabled?.enabled !== true) return enabled
+    return await request('disable')
+  })()` })
+  if (result.result?.value?.enabled !== false) throw new Error('The packaged ComfyUI integration did not load and toggle.')
+}
+
 async function chat(cdp) {
   const evaluate = async expression => (await cdp.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value
   const until = async (expression, label, ms = 120_000) => {
@@ -731,6 +753,7 @@ try {
   }
   await windowState('win.focus(), win.webContents.focus(), true')
   await cdp.call('Page.bringToFront').catch(() => {})
+  await checkComfy(cdp)
   const chatError = await chat(cdp).then(() => undefined, error => error)
   if (shotFile) {
     const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' })

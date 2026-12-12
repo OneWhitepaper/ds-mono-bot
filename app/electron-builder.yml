@@ -31,6 +31,9 @@ extraResources:
     to: LICENSE
   - from: ../NOTICE
     to: NOTICE
+  - from: ../plugins/comfyui
+    to: momo-comfyui
+    filter: [package.json, 'host/**']
   - from: build/runtime/primary-runtime
     to: primary-runtime
   - from: build/runtime/office-skills

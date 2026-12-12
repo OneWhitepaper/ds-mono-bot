@@ -777,7 +777,7 @@ export function createWorkflowService(rt, options = {}) {
       const context = await requestContext()
       let captured
       try { captured = await capture(context, { turn: body.turn, signal }) } catch (error) {
-        if (error?.code === 'workflow/no-actions') return null
+        if (error?.code === 'workflow/no-actions' || (body.localOnly === true && error?.code === 'workflow/unsafe-tool')) return null
         if (error?.code?.startsWith?.('workflow/')) throw workflowError('refused', error.message)
         throw error
       }

@@ -148,6 +148,8 @@ test('a source-bound plan is scoped to its session; duplicate apply is idempoten
   assert.deepEqual(attempts.map(x => x.id), [plan.id, plan.id])
   const completed = await f.wait(plan)
   assert.equal(completed.status, 'connected')
+  assert.ok(Number.isSafeInteger(completed.finishedAt))
+  assert.equal((await f.endpoint('list', { sessionId })).operations.find(row => row.id === plan.id).finishedAt, completed.finishedAt)
   assert.equal(completed.tools.length, 1)
   assert.equal(f.mounts.filter(mount => mount.sessionId === sessionId).length, 1)
   assert.deepEqual((await f.endpoint('list', { sessionId })).installed.map(x => x.id), [completed.installedId])

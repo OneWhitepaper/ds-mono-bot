@@ -1,6 +1,7 @@
 import { posix, win32 } from 'node:path'
 import { lstat, readlink, realpath } from 'node:fs/promises'
 import { redactSecretsForLog } from '../../shared/secret-mask.js'
+import { blocksWorkflowCapture, isWorkflowControlTool } from '../../shared/workflows/capture-tools.js'
 import { rootedAccessPath } from '../safe-file.js'
 import { resolveWorkflowContext, workflowDirectoryKey } from './context.js'
 
@@ -12,8 +13,7 @@ const TOOL_NAMES = { write: 'Write', edit: 'Edit', read: 'Read', bash: 'Bash', g
 const SECRET_FIELD = /(?:password|passwd|secret|token|cookie|authorization|api[_-]?key|credential|private[_-]?key)/i
 const error = (code, message) => Object.assign(new Error(message), { code: `workflow/${code}` })
 const incomplete = () => error('incomplete-calls', 'The turn contains failed, missing or incomplete tool calls.')
-const ownTool = name => /(?:^|__)(?:workflow(?:_|$)|(?:save|run|read)_workflow$|list_workflows$)/.test(name)
-const unsafeTool = name => /^(?:(?:request|read|write|list|delete|set|store|reveal|unlock|refresh)_secret(?:s|_|$)|secret(?:s|_|$)|api_(?:token|config)|(?:create|update|delete)_bot$|(?:create|update|delete)_group$|(?:set|grant|revoke)_(?:permission|credential)|capability_install|connector_(?:configure|authorize)|(?:group_)?schedule_(?:create|edit|delete)|(?:install|remove)_plugin$)/i.test(name)
+const actionTool = name => name !== 'run_code' && !isWorkflowControlTool(name)
 const replacement = event => event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : ''
 const callIdOf = event => event.data?.callId ?? event.data?.message?.toolCallId ?? event.data?.message?.source?.callId
@@ -146,7 +146,7 @@ async function readTurn(rt, sessionId, requestedTurn, signal, { startedAfter, fi
         if (toSeq !== undefined && selected[0].seq >= toSeq) continue
         if (fromSeq !== undefined && (requestedTurn === undefined || requestedTurn === 'latest') && !selected.some(item => item.seq >= fromSeq
           && (toSeq === undefined || item.seq < toSeq) && ['tool/call', 'tool/ptc-dispatch-start'].includes(item.type)
-          && !ownTool(item.data?.name ?? '') && item.data?.name !== 'run_code')) continue
+          && actionTool(item.data?.name))) continue
         if (startedAfter !== undefined && selected[0].time <= startedAfter) throw error('incomplete-turn', 'No completed correction turn was recorded after this workflow stopped.')
         if (selected.slice(1, -1).some(item => item.type === 'turn/start' || item.type === 'turn/end')) throw error('incomplete-turn', 'The selected turn boundaries are inconsistent.')
         if (collected.some(item => item.seq >= selected[0].seq && item.type === 'working-directory/change')) throw error('scope-changed', 'The working directory changed during or after this turn.')
@@ -188,7 +188,7 @@ function fragmentEvents(events, fromSeq, toSeq) {
   }
   let actions = 0
   for (const [id, call] of calls) {
-    if (!within(call.event) || ownTool(call.name ?? '') || call.name === 'run_code') continue
+    if (!within(call.event) || !actionTool(call.name)) continue
     add(id, true)
     actions++
   }
@@ -217,13 +217,13 @@ async function messagesOf(events, context, clean, { correction = false } = {}) {
       const ptc = event.type === 'tool/ptc-dispatch-start'
       const id = ptc ? data.subCallId : data.callId
       if (typeof id !== 'string' || !id || typeof data.name !== 'string' || calls.has(id)) throw incomplete()
-      if (unsafeTool(data.name)) throw error('unsafe-tool', 'This turn includes account, credential or team administration that cannot become a workflow.')
+      if (blocksWorkflowCapture(data.name)) throw error('unsafe-tool', 'This turn includes account, credential or team administration that cannot become a workflow.')
       const parentId = ptc ? data.parentCallId ?? data.rootCallId : undefined
       if (ptc && (typeof parentId !== 'string' || !calls.has(parentId))) throw incomplete()
       const entry = { id, name: data.name, args: data.arguments ?? {}, ptc, parentId, seq: event.seq, result: undefined }
       calls.set(id, entry)
       if (parentId) children.set(parentId, (children.get(parentId) ?? 0) + 1)
-      if (!ownTool(entry.name) && entry.name !== 'run_code') {
+      if (actionTool(entry.name)) {
         const args = await argumentsOf(entry, context)
         entry.localRead = entry.name === 'read' && ['path', 'file_path', 'filePath'].some(field => typeof args[field] === 'string')
         const tool = { name: TOOL_NAMES[entry.name] ?? entry.name, nativeName: entry.name, itemId: id, input: JSON.stringify(clean.json(args)) }

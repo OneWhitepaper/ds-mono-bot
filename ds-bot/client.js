@@ -45,6 +45,9 @@ var init_momo_copy = __esm({
   "src/client/locales/momo-copy.js"() {
     MOMO_COPY = {
       "zh": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "本轮包含安装、账号、凭据或团队管理操作。请完成设置后单独发送任务指令，再保存工作流。",
+        "The MCP runner package version is not pinned.": "MCP 启动包未指定固定版本。",
+        "Package install scripts are disabled for MCP runners.": "MCP 启动包的安装脚本已禁用。",
         "Pin session": "置顶会话",
         "Unpin session": "取消置顶",
         "Copy Session ID": "复制 Session ID",
@@ -698,7 +701,7 @@ var init_momo_copy = __esm({
         "Saved. Session availability is not confirmed.": "已保存，尚未确认能否在此会话中使用。",
         "Enter the credentials in the secure fields to continue.": "在安全输入框中填写凭据后继续。",
         "The MCP server is connected and its tools are executable in this conversation.": "MCP 服务已连接，其工具可在此会话中运行。",
-        "The MCP client started, but the conversation did not expose executable tools from this installation.": "MCP 客户端已启动，但此会话中没有可执行的已安装工具。",
+        "The MCP client started, but the conversation did not expose executable tools from this installation.": "MCP 客户端已启动，当前会话尚未检测到此服务的可用工具。",
         "The installed MCP server could not connect in this conversation.": "已安装的 MCP 服务无法在此会话中连接。",
         "The skill is configured, but the conversation catalog could not confirm this source.": "技能已配置，但会话目录无法确认该来源。",
         "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.": "会话目录可读取此技能，但无法确认它是否通过模型的技能加载筛选。",
@@ -777,6 +780,9 @@ var init_momo_copy = __esm({
         "MoMo bot is shutting down": "MoMo bot 正在关闭"
       },
       "zh-TW": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "本輪包含安裝、帳號、憑證或團隊管理操作。請完成設定後單獨傳送任務指令，再儲存工作流程。",
+        "The MCP runner package version is not pinned.": "MCP 啟動套件未指定固定版本。",
+        "Package install scripts are disabled for MCP runners.": "MCP 啟動套件的安裝指令碼已停用。",
         "Pin session": "置頂對話",
         "Unpin session": "取消置頂",
         "Copy Session ID": "複製 Session ID",
@@ -1509,6 +1515,9 @@ var init_momo_copy = __esm({
         "MoMo bot is shutting down": "MoMo bot 正在關閉"
       },
       "ja": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "このターンにはインストール、アカウント、認証情報またはチーム管理の操作が含まれます。設定後にタスクだけを送信してワークフローを保存してください。",
+        "The MCP runner package version is not pinned.": "MCP ランナーのパッケージバージョンは固定されていません。",
+        "Package install scripts are disabled for MCP runners.": "MCP ランナーではパッケージのインストールスクリプトが無効です。",
         "Pin session": "セッションを固定",
         "Unpin session": "セッションの固定を解除",
         "Copy Session ID": "セッション ID をコピー",
@@ -2076,11 +2085,11 @@ var init_momo_copy = __esm({
         "Installation cancelled.": "Installation cancelled.",
         "Plugin installation was cancelled.": "Plugin installation was cancelled.",
         "Restart DSH to finish enabling this plugin.": "Restart DSH to finish enabling this plugin.",
-        "Saved. Session availability is not confirmed.": "Saved. Session availability is not confirmed.",
+        "Saved. Session availability is not confirmed.": "保存しました。この会話で利用できるかは未確認です。",
         "Enter the credentials in the secure fields to continue.": "Enter the credentials in the secure fields to continue.",
-        "The MCP server is connected and its tools are executable in this conversation.": "The MCP server is connected and its tools are executable in this conversation.",
-        "The MCP client started, but the conversation did not expose executable tools from this installation.": "The MCP client started, but the conversation did not expose executable tools from this installation.",
-        "The installed MCP server could not connect in this conversation.": "The installed MCP server could not connect in this conversation.",
+        "The MCP server is connected and its tools are executable in this conversation.": "MCP サーバーに接続しました。この会話でツールを実行できます。",
+        "The MCP client started, but the conversation did not expose executable tools from this installation.": "MCP クライアントは起動しましたが、この会話で使えるツールはまだ見つかっていません。",
+        "The installed MCP server could not connect in this conversation.": "インストールした MCP サーバーにこの会話から接続できませんでした。",
         "The skill is configured, but the conversation catalog could not confirm this source.": "The skill is configured, but the conversation catalog could not confirm this source.",
         "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.": "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.",
         "Capability resolution was cancelled or took too long.": "Capability resolution was cancelled or took too long.",
@@ -2240,6 +2249,9 @@ var init_momo_copy = __esm({
         "Mark as read": "既読にする"
       },
       "ko": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "이 대화 차례에는 설치, 계정, 인증 정보 또는 팀 관리 작업이 포함되어 있습니다. 설정을 마친 후 작업 지시만 따로 보내 워크플로를 저장하세요.",
+        "The MCP runner package version is not pinned.": "MCP 실행 패키지 버전이 고정되어 있지 않습니다.",
+        "Package install scripts are disabled for MCP runners.": "MCP 실행 패키지의 설치 스크립트가 비활성화되었습니다.",
         "Pin session": "세션 고정",
         "Unpin session": "세션 고정 해제",
         "Copy Session ID": "세션 ID 복사",
@@ -2807,11 +2819,11 @@ var init_momo_copy = __esm({
         "Installation cancelled.": "Installation cancelled.",
         "Plugin installation was cancelled.": "Plugin installation was cancelled.",
         "Restart DSH to finish enabling this plugin.": "Restart DSH to finish enabling this plugin.",
-        "Saved. Session availability is not confirmed.": "Saved. Session availability is not confirmed.",
+        "Saved. Session availability is not confirmed.": "저장했습니다. 이 대화에서 사용할 수 있는지는 아직 확인되지 않았습니다.",
         "Enter the credentials in the secure fields to continue.": "Enter the credentials in the secure fields to continue.",
-        "The MCP server is connected and its tools are executable in this conversation.": "The MCP server is connected and its tools are executable in this conversation.",
-        "The MCP client started, but the conversation did not expose executable tools from this installation.": "The MCP client started, but the conversation did not expose executable tools from this installation.",
-        "The installed MCP server could not connect in this conversation.": "The installed MCP server could not connect in this conversation.",
+        "The MCP server is connected and its tools are executable in this conversation.": "MCP 서버에 연결되었습니다. 이 대화에서 도구를 실행할 수 있습니다.",
+        "The MCP client started, but the conversation did not expose executable tools from this installation.": "MCP 클라이언트가 시작되었지만 이 대화에서 사용할 수 있는 도구를 아직 찾지 못했습니다.",
+        "The installed MCP server could not connect in this conversation.": "이 대화에서 설치된 MCP 서버에 연결하지 못했습니다.",
         "The skill is configured, but the conversation catalog could not confirm this source.": "The skill is configured, but the conversation catalog could not confirm this source.",
         "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.": "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.",
         "Capability resolution was cancelled or took too long.": "Capability resolution was cancelled or took too long.",
@@ -2972,6 +2984,9 @@ var init_momo_copy = __esm({
         "Mark as read": "읽음으로 표시"
       },
       "es": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "Este turno incluye la instalación o la administración de cuentas, credenciales o equipos. Tras la configuración, envía la tarea por separado para guardar el flujo de trabajo.",
+        "The MCP runner package version is not pinned.": "La versión del paquete de ejecución de MCP no está fijada.",
+        "Package install scripts are disabled for MCP runners.": "Los scripts de instalación de paquetes están desactivados para los ejecutores de MCP.",
         "Pin session": "Fijar sesión",
         "Unpin session": "Desfijar sesión",
         "Copy Session ID": "Copiar ID de sesión",
@@ -3539,11 +3554,11 @@ var init_momo_copy = __esm({
         "Installation cancelled.": "Installation cancelled.",
         "Plugin installation was cancelled.": "Plugin installation was cancelled.",
         "Restart DSH to finish enabling this plugin.": "Restart DSH to finish enabling this plugin.",
-        "Saved. Session availability is not confirmed.": "Saved. Session availability is not confirmed.",
+        "Saved. Session availability is not confirmed.": "Se ha guardado. Falta confirmar su disponibilidad en esta conversación.",
         "Enter the credentials in the secure fields to continue.": "Enter the credentials in the secure fields to continue.",
-        "The MCP server is connected and its tools are executable in this conversation.": "The MCP server is connected and its tools are executable in this conversation.",
-        "The MCP client started, but the conversation did not expose executable tools from this installation.": "The MCP client started, but the conversation did not expose executable tools from this installation.",
-        "The installed MCP server could not connect in this conversation.": "The installed MCP server could not connect in this conversation.",
+        "The MCP server is connected and its tools are executable in this conversation.": "El servidor MCP está conectado y sus herramientas se pueden ejecutar en esta conversación.",
+        "The MCP client started, but the conversation did not expose executable tools from this installation.": "El cliente MCP se ha iniciado. Aún no se han detectado herramientas de este servicio en esta conversación.",
+        "The installed MCP server could not connect in this conversation.": "No se pudo conectar al servidor MCP instalado en esta conversación.",
         "The skill is configured, but the conversation catalog could not confirm this source.": "The skill is configured, but the conversation catalog could not confirm this source.",
         "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.": "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.",
         "Capability resolution was cancelled or took too long.": "Capability resolution was cancelled or took too long.",
@@ -3703,6 +3718,9 @@ var init_momo_copy = __esm({
         "Mark as read": "Marcar como leída"
       },
       "fr": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "Ce tour comprend des opérations d’installation ou de gestion de compte, d’identifiants ou d’équipe. Après la configuration, envoyez la tâche séparément pour enregistrer le flux de travail.",
+        "The MCP runner package version is not pinned.": "La version du paquet d’exécution MCP n’est pas fixée.",
+        "Package install scripts are disabled for MCP runners.": "Les scripts d’installation de paquets sont désactivés pour les lanceurs MCP.",
         "Pin session": "Épingler la session",
         "Unpin session": "Désépingler la session",
         "Copy Session ID": "Copier l’identifiant de session",
@@ -4270,11 +4288,11 @@ var init_momo_copy = __esm({
         "Installation cancelled.": "Installation cancelled.",
         "Plugin installation was cancelled.": "Plugin installation was cancelled.",
         "Restart DSH to finish enabling this plugin.": "Restart DSH to finish enabling this plugin.",
-        "Saved. Session availability is not confirmed.": "Saved. Session availability is not confirmed.",
+        "Saved. Session availability is not confirmed.": "Enregistré. La disponibilité dans cette conversation reste à confirmer.",
         "Enter the credentials in the secure fields to continue.": "Enter the credentials in the secure fields to continue.",
-        "The MCP server is connected and its tools are executable in this conversation.": "The MCP server is connected and its tools are executable in this conversation.",
-        "The MCP client started, but the conversation did not expose executable tools from this installation.": "The MCP client started, but the conversation did not expose executable tools from this installation.",
-        "The installed MCP server could not connect in this conversation.": "The installed MCP server could not connect in this conversation.",
+        "The MCP server is connected and its tools are executable in this conversation.": "Le serveur MCP est connecté et ses outils sont utilisables dans cette conversation.",
+        "The MCP client started, but the conversation did not expose executable tools from this installation.": "Le client MCP a démarré. Aucun outil de ce service n’a encore été détecté dans cette conversation.",
+        "The installed MCP server could not connect in this conversation.": "Impossible de se connecter au serveur MCP installé dans cette conversation.",
         "The skill is configured, but the conversation catalog could not confirm this source.": "The skill is configured, but the conversation catalog could not confirm this source.",
         "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.": "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.",
         "Capability resolution was cancelled or took too long.": "Capability resolution was cancelled or took too long.",
@@ -4435,6 +4453,9 @@ var init_momo_copy = __esm({
         "Mark as read": "Marquer comme lue"
       },
       "de": {
+        "This turn includes account, credential or team administration that cannot become a workflow.": "Dieser Schritt enthält Installations- oder Verwaltungsaktionen für Konten, Anmeldedaten oder Teams. Sende die Aufgabe nach der Einrichtung separat, um den Arbeitsablauf zu speichern.",
+        "The MCP runner package version is not pinned.": "Die Version des MCP-Startpakets ist nicht festgelegt.",
+        "Package install scripts are disabled for MCP runners.": "Installationsskripte für MCP-Startpakete sind deaktiviert.",
         "Pin session": "Sitzung anheften",
         "Unpin session": "Sitzung lösen",
         "Copy Session ID": "Sitzungs-ID kopieren",
@@ -5002,11 +5023,11 @@ var init_momo_copy = __esm({
         "Installation cancelled.": "Installation cancelled.",
         "Plugin installation was cancelled.": "Plugin installation was cancelled.",
         "Restart DSH to finish enabling this plugin.": "Restart DSH to finish enabling this plugin.",
-        "Saved. Session availability is not confirmed.": "Saved. Session availability is not confirmed.",
+        "Saved. Session availability is not confirmed.": "Gespeichert. Die Verfügbarkeit in dieser Unterhaltung ist noch unbestätigt.",
         "Enter the credentials in the secure fields to continue.": "Enter the credentials in the secure fields to continue.",
-        "The MCP server is connected and its tools are executable in this conversation.": "The MCP server is connected and its tools are executable in this conversation.",
-        "The MCP client started, but the conversation did not expose executable tools from this installation.": "The MCP client started, but the conversation did not expose executable tools from this installation.",
-        "The installed MCP server could not connect in this conversation.": "The installed MCP server could not connect in this conversation.",
+        "The MCP server is connected and its tools are executable in this conversation.": "Der MCP-Server ist verbunden. Seine Werkzeuge sind in dieser Unterhaltung verfügbar.",
+        "The MCP client started, but the conversation did not expose executable tools from this installation.": "Der MCP-Client wurde gestartet. In dieser Unterhaltung wurden noch keine Werkzeuge dieses Dienstes gefunden.",
+        "The installed MCP server could not connect in this conversation.": "In dieser Unterhaltung konnte keine Verbindung zum installierten MCP-Server hergestellt werden.",
         "The skill is configured, but the conversation catalog could not confirm this source.": "The skill is configured, but the conversation catalog could not confirm this source.",
         "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.": "The conversation catalog can read this skill. The public catalog cannot confirm the model skill loader’s filters.",
         "Capability resolution was cancelled or took too long.": "Capability resolution was cancelled or took too long.",
@@ -5588,7 +5609,12 @@ var init_image_generation_copy = __esm({
 });
 
 // src/client/locales/copy.js
-var localeCopy;
+function localeCopy(lang) {
+  const copy2 = { ...MOMO_COPY[lang], ...AGENT_WORK_COPY[lang], ...ACCOUNT_COPY[lang], ...TRAJECTORY_COPY[lang], ...IMAGE_GENERATION_COPY[lang] };
+  for (const message of runnerMessages) copy2[`${message} ${versionNote}`] = `${copy2[message]} ${copy2[versionNote]}`;
+  return copy2;
+}
+var versionNote, runnerMessages;
 var init_copy = __esm({
   "src/client/locales/copy.js"() {
     init_momo_copy();
@@ -5596,7 +5622,14 @@ var init_copy = __esm({
     init_agent_work();
     init_trajectory_copy();
     init_image_generation_copy();
-    localeCopy = (lang) => ({ ...MOMO_COPY[lang], ...AGENT_WORK_COPY[lang], ...ACCOUNT_COPY[lang], ...TRAJECTORY_COPY[lang], ...IMAGE_GENERATION_COPY[lang] });
+    versionNote = "The MCP runner package version is not pinned.";
+    runnerMessages = [
+      "Package install scripts are disabled for MCP runners.",
+      "Saved. Session availability is not confirmed.",
+      "The MCP server is connected and its tools are executable in this conversation.",
+      "The MCP client started, but the conversation did not expose executable tools from this installation.",
+      "The installed MCP server could not connect in this conversation."
+    ];
   }
 });
 
@@ -33479,6 +33512,9 @@ var statuses = {
 var stages = { files: "Copying skill files…", credentials: "Saving credentials…", package: "Installing package…", connecting: "Connecting…", saving: "Saving…", queued: "Queued" };
 var complete = /* @__PURE__ */ new Set(["installed", "connected", "discovered", "restart-required"]);
 var cancellable = /* @__PURE__ */ new Set(["review", "choose-skill", "waiting-credentials", "waiting-approval", "installing"]);
+var transient = /* @__PURE__ */ new Set(["installed", "connected", "discovered", "cancelled", "removed", "unavailable"]);
+var noticeDuration = 5e3;
+var dismissed = /* @__PURE__ */ new Set();
 var pollDelay = 1200;
 var options = (entries4) => entries4.map(([value, label]) => ({ value, label: t(label) }));
 var endpoint = (action, sessionId, body2, signal) => call(`capability-install-${action}`, { ...sessionId ? { sessionId } : {}, ...body2 }, signal);
@@ -33628,11 +33664,17 @@ function Details({ view }) {
     view.tools?.length ? (0, import_react6.createElement)("div", { className: "bt-install-tools" }, (0, import_react6.createElement)("span", null, t("Available tools")), (0, import_react6.createElement)("ul", null, view.tools.map((tool, index) => (0, import_react6.createElement)("li", { key: typeof tool === "string" ? tool : tool.name ?? index }, typeof tool === "string" ? tool : tool.name)))) : null
   );
 }
-function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection }) {
+function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection, onDismiss }) {
   const [selection, setSelection] = (0, import_react6.useState)(null);
   const request2 = useRequest(sessionId, readOnly);
   const progress = useInstallProgress(view, sessionId, request2, onChange);
-  const { id, status } = view;
+  const { id, status, finishedAt } = view;
+  (0, import_react6.useEffect)(() => {
+    if (!onDismiss || !transient.has(status)) return;
+    const elapsed = finishedAt === void 0 ? 0 : Math.max(0, Date.now() - finishedAt);
+    const timer3 = setTimeout(() => onDismiss(id), Math.max(0, noticeDuration - elapsed));
+    return () => clearTimeout(timer3);
+  }, [id, status, finishedAt, onDismiss]);
   const disabled = readOnly || request2.busy;
   const apply2 = (values2) => request2.run("apply", { planId: id, ...values2 }, onChange);
   const candidates = view.candidates ?? [];
@@ -33701,6 +33743,7 @@ function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection 
       approval ? button("Allow scripts and install", { primary: true, disabled, onClick: () => apply2({ buildApproval: view.buildApproval }) }) : null,
       (status === "failed" || status === "cancelled") && onRetry ? button("Retry", { disabled, onClick: () => request2.run("resolve", onRetry(), onChange) }) : null,
       progress.error ? button("Check status again", { disabled: request2.busy, onClick: progress.retry }) : null,
+      onDismiss && !cancellable.has(status) ? button("Dismiss", { onClick: () => onDismiss(id) }) : null,
       cancellable.has(status) ? button("Cancel installation", { disabled, onClick: () => request2.run("cancel", { id }, onChange) }) : null
     )
   ));
@@ -33810,6 +33853,11 @@ function currentAvailability(operation, row) {
 }
 function Dock({ sessionId, readOnly = false, refreshKey }) {
   const [snapshot, setSnapshot] = (0, import_react6.useState)({ operations: [], installed: /* @__PURE__ */ new Map() });
+  const dismiss2 = (0, import_react6.useCallback)((id) => {
+    dismissed.add(id);
+    if (dismissed.size > 128) dismissed.delete(dismissed.values().next().value);
+    setSnapshot((previous) => ({ ...previous, operations: previous.operations.filter((item) => item.id !== id) }));
+  }, []);
   const [refresh, setRefresh] = (0, import_react6.useState)(0);
   const changed = (0, import_react6.useRef)(/* @__PURE__ */ new Map());
   const revision = (0, import_react6.useRef)(0);
@@ -33821,7 +33869,9 @@ function Dock({ sessionId, readOnly = false, refreshKey }) {
         next.set(change.view.id, change.view);
       } else changed.current.delete(id);
     }
-    setSnapshot({ operations: [...next.values()], installed: new Map((value.installed ?? []).map((row) => [row.id, row])) });
+    const cutoff = Date.now() - noticeDuration;
+    const operations = [...next.values()].filter((item) => !dismissed.has(item.id) && !(transient.has(item.status) && item.finishedAt <= cutoff));
+    setSnapshot({ operations, installed: new Map((value.installed ?? []).map((row) => [row.id, row])) });
   }, revision, refresh);
   const update = (before, result) => {
     changed.current.set(before, { view: result, version: ++revision.current });
@@ -33833,7 +33883,14 @@ function Dock({ sessionId, readOnly = false, refreshKey }) {
     "section",
     { className: "bt-install-stack bt-install-dock", "aria-label": t("Capability installations") },
     alert(listError),
-    snapshot.operations.map((operation) => (0, import_react6.createElement)(ReviewCard, { key: operation.id, view: currentAvailability(operation, snapshot.installed.get(operation.installedId)), sessionId, readOnly, onChange: (result) => update(operation.id, result) }))
+    snapshot.operations.map((operation) => (0, import_react6.createElement)(ReviewCard, {
+      key: operation.id,
+      view: currentAvailability(operation, snapshot.installed.get(operation.installedId)),
+      sessionId,
+      readOnly,
+      onDismiss: dismiss2,
+      onChange: (result) => update(operation.id, result)
+    }))
   );
 }
 function CapabilityInstaller(props) {
@@ -48140,7 +48197,7 @@ function SettledCard({
   badge = null,
   checked = false,
   checkedLabel = "",
-  dismissed: dismissed2 = false,
+  dismissed: dismissed3 = false,
   answered = false,
   inline = true,
   expandable = false,
@@ -48162,7 +48219,7 @@ function SettledCard({
     "bt-q",
     "bt-q-settled",
     answered ? "bt-q-answered" : "",
-    dismissed2 ? "bt-q-dismissed" : "",
+    dismissed3 ? "bt-q-dismissed" : "",
     className
   ].filter(Boolean).join(" ");
   const statusTrailing = badge ?? (checked ? (0, import_react10.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react10.createElement)(CheckIcon)) : null);
@@ -73387,7 +73444,7 @@ var CLOSE_LIMIT = 3;
 var CLOSE_COOLDOWN = 7 * 24 * 60 * 6e4;
 var saved = /* @__PURE__ */ new Map();
 var saving = /* @__PURE__ */ new Set();
-var dismissed = /* @__PURE__ */ new Set();
+var dismissed2 = /* @__PURE__ */ new Set();
 var listeners3 = /* @__PURE__ */ new Set();
 var closes2 = { count: 0, lastClose: 0 };
 function subscribe2(listener) {
@@ -73427,7 +73484,7 @@ function saveCloseState(value) {
 function markSaved(scope, details = null) {
   if (!scope) return;
   saved.set(scope, details);
-  dismissed.delete(scope);
+  dismissed2.delete(scope);
   saveCloseState({ count: 0, lastClose: 0 });
 }
 var isSaved = (scope) => saved.has(scope) && !saved.get(scope)?.restored;
@@ -73453,18 +73510,18 @@ function endCaptureSave(scope, sessionId) {
   if (saving.delete(scope)) onChanged(sessionId);
 }
 function dismiss(scope) {
-  if (!scope || dismissed.has(scope)) return;
-  dismissed.add(scope);
+  if (!scope || dismissed2.has(scope)) return;
+  dismissed2.add(scope);
   const state = closeState();
   saveCloseState({ count: Math.min(state.count + 1, CLOSE_LIMIT), lastClose: Date.now() });
 }
 function isDismissed(scope) {
   const state = closeState();
-  return dismissed.has(scope) || state.count >= CLOSE_LIMIT && Date.now() - state.lastClose < CLOSE_COOLDOWN;
+  return dismissed2.has(scope) || state.count >= CLOSE_LIMIT && Date.now() - state.lastClose < CLOSE_COOLDOWN;
 }
 function clear(scope) {
   saved.delete(scope);
-  dismissed.delete(scope);
+  dismissed2.delete(scope);
 }
 
 // src/client/workflows/activity-state.js
@@ -75500,7 +75557,7 @@ function WorkflowCaptureDock({ sessionId, turn, roster, scope }) {
     focusOnOpen.current = event.detail === 0;
     setOpen(true);
     if (saved2) return;
-    if (request2.error || preview === null) inspect(Boolean(restored), restored);
+    if (request2.error) inspect(Boolean(restored), restored);
     else if ((!preview || preview.decisionStatus === "pending") && intent !== "save") setIntent("open");
   };
   const add = () => {
@@ -75510,7 +75567,7 @@ function WorkflowCaptureDock({ sessionId, turn, roster, scope }) {
       return;
     }
     setIntent("save");
-    if (request2.error || preview === null) inspect(Boolean(restored), restored);
+    if (request2.error) inspect(Boolean(restored), restored);
   };
   const save = async (value) => {
     if (saved2 || !preview?.draftId || !target2.allowed || !beginCaptureSave(source, sessionId)) return;
@@ -75538,8 +75595,9 @@ function WorkflowCaptureDock({ sessionId, turn, roster, scope }) {
   const decisionHint = preview?.decisionStatus === "detected" ? "Review the suggested conditions before saving." : preview?.decisionStatus === "unavailable" ? "No conditions were suggested. Verify any conditional steps before saving." : "";
   const loadingMessage = preview === null ? "No replayable actions in this turn." : request2.busy || preview?.decisionStatus === "pending" ? "Loading…" : "Request failed";
   const renewing = restored && !preview?.draftId;
-  const showAdd = !saved2;
+  const showAdd = !saved2 && preview !== null;
   const preparing = !saved2 && preview && (!preview.draftId || preview.decisionStatus === "pending");
+  if (preview === null && !saved2 && !shown) return null;
   return (0, import_react82.createElement)(
     "section",
     { className: "bt-workflow-capture", "aria-label": text2("Workflows") },
@@ -75680,6 +75738,16 @@ function FragmentHeader({ titleId, title, detail, close, dismissLabel }) {
       )
     )
   );
+}
+
+// src/shared/workflows/capture-tools.js
+var administration = /^(?:(?:request|read|write|list|delete|set|store|reveal|unlock|refresh)_secret(?:s|_|$)|secret(?:s|_|$)|api_(?:token|config)|(?:create|update|delete)_(?:bot|group)$|(?:set|grant|revoke)_(?:permission|credential)|capability_install(?!_status$)|connector_(?:configure|authorize)|(?:group_)?schedule_(?:create|edit|delete)|(?:install|remove)_plugin$)/i;
+function blocksWorkflowCapture(name) {
+  return administration.test(name) || administration.test(bareToolName(name));
+}
+function isWorkflowControlTool(name) {
+  const bare2 = bareToolName(name);
+  return bare2.toLowerCase() === "capability_install_status" || /^(?:workflow(?:_|$)|(?:save|run|read)_workflow$|list_workflows$)/.test(bare2);
 }
 
 // src/shared/workflows/own-apps.js
@@ -76660,8 +76728,8 @@ function workflowActions(roots) {
     if (tool.kind !== "tool-result" || tool.isError || tool.error) return false;
     const name = tool.name || tool.call?.name || "";
     const bare2 = bareToolName(name);
-    if (["run_workflow", "workflow_edit", "propose_workflow"].includes(bare2)) return false;
-    if (bare2 !== "run_code" && !INTERNAL.has(bare2) && !metaToolName(bare2) && !/^(?:workflow(?:_|$)|save_workflow$)/.test(bare2)) {
+    if (blocksWorkflowCapture(name) || ["run_workflow", "workflow_edit", "propose_workflow"].includes(bare2)) return false;
+    if (bare2 !== "run_code" && !INTERNAL.has(bare2) && !metaToolName(bare2) && !isWorkflowControlTool(name)) {
       const id = `tool-${messages.length}`;
       let input = tool.argsRaw ?? tool.call?.argsRaw ?? "{}";
       let activityName = NAMES2[name] ?? name;

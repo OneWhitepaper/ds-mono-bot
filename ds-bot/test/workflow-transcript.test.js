@@ -310,8 +310,23 @@ test('source-bound shell actions become neutral manual steps without storing the
   }
 })
 
+test('install status is paired but never becomes a workflow action or supplies its result to the draft', async () => {
+  const events = [start(1), user(2), call(3, 'status', 'capability_install_status', { id: 'plan-detail' }), result(4, 'status', 'Catalog detail'),
+    call(5, 'program', 'run_code', {}),
+    event(6, 'tool/ptc-dispatch-start', { parentCallId: 'program', subCallId: 'check', name: 'mcp__momo__dsbot_capability_install_status', arguments: {} }),
+    event(7, 'tool/ptc-dispatch', { parentCallId: 'program', subCallId: 'check', content: text('Catalog detail') }),
+    result(8, 'program'), call(9), result(10), call(11, 'second', 'write', { path: 'second.txt', content: 'Done' }), result(12, 'second'), end(13)]
+  const { rt } = runtime(events)
+  const context = await resolveWorkflowContext(rt, 'agent-now')
+  const captured = await captureWorkflowTurn(rt, context)
+  assert.doesNotMatch(JSON.stringify(captured), /plan-detail|Catalog detail|capability_install/)
+  assert.deepEqual(draftCapturedWorkflow(rt, context, captured).workflow.steps.map(step => step.path), ['greeting.txt', 'second.txt'])
+  events[3] = result(4, 'unpaired')
+  await assert.rejects(captureWorkflowTurn(rt, context), { code: 'workflow/incomplete-calls' })
+})
+
 test('credential and administration calls are refused before their input or result can leave capture', async () => {
-  for (const name of ['request_secret', 'secret_store', 'api_token_create', 'create_bot', 'update_bot', 'update_group', 'capability_install', 'schedule_create', 'group_schedule_create']) {
+  for (const name of ['request_secret', 'secret_store', 'api_token_create', 'create_bot', 'update_bot', 'update_group', 'capability_install', 'capability_install_status_update', 'mcp__momo__dsbot_capability_install', 'schedule_create', 'group_schedule_create']) {
     const { rt } = runtime([start(1), user(2), call(3, 'unsafe', name, { data: 'sensitive credential or administration detail' }), result(4, 'unsafe', 'private result'), end(5)])
     await assert.rejects(captureWorkflowTurn(rt, await resolveWorkflowContext(rt, 'main')), failure => failure.code === 'workflow/unsafe-tool' && !failure.message.includes('sensitive') && !failure.message.includes('private result'))
   }

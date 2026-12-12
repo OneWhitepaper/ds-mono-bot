@@ -213,6 +213,7 @@ test('copy follows the DSH language across all locales and stays English without
     assert.equal(hostText('A Bot named Writer already exists'), '已经有叫 Writer 的 Bot 了')
     assert.equal(hostText('The team needs at least one Main Bot'), '团队至少要有一个主 Bot')
     assert.equal(hostText('Something new'), 'Something new')
+    assert.equal(hostText('The MCP client started, but the conversation did not expose executable tools from this installation. The MCP runner package version is not pinned.'), 'MCP 客户端已启动，当前会话尚未检测到此服务的可用工具。 MCP 启动包未指定固定版本。')
     // Whole memory messages, not only their first words, become Chinese.
     assert.equal(hostText('An entry holds at most 300 characters; this one has 301. Keep one fact per entry, or save the details as several entries in a topic.'), '一条记忆最多 300 个字符，这条有 301 个')
     assert.equal(hostText("Writer's memory's MEMORY.md would have 4100 of its 4000 characters. Make room first: move details into a topic."), '主记忆会超过 4000 个字符的上限，请先删掉一些')

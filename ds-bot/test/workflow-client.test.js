@@ -278,6 +278,36 @@ test('ordinary answers with internal discovery tools do not offer a workflow in 
   }
 })
 
+test('workflow suggestions skip installation checks and never offer blocked actions, including nested calls', async () => {
+  for (const sessionId of ['session-a', 'session-b']) {
+    const ui = await mountCapture({ sessionId, turn: completedTurn(0), useRoster: pick => pick(roster) }, () => null)
+    try {
+      const status = toolResult('capability_install_status')
+      for (const name of ['capability_install', 'mcp__momo__dsbot_request_secret', 'update_bot', 'api_config', 'schedule_create']) {
+        const admin = toolResult(name)
+        for (const root of [admin, toolResult('run_code', { subCalls: [admin] })]) {
+          await ui.render({ turn: { ...completedTurn(), workflowTools: [root, ...writes()] } })
+          assert.equal(Boolean(ui.button('Review steps')), false, name)
+        }
+      }
+      await ui.render({ turn: { ...completedTurn(), workflowTools: [status, toolResult('write')] } })
+      assert.equal(ui.calls.length, 0)
+      await ui.render({ turn: { ...completedTurn(), workflowTools: [status, ...writes()] } })
+      assert.ok(ui.button('Review steps'))
+      assert.equal(ui.calls.length, 1)
+    } finally { await ui.close() }
+  }
+})
+
+test('a local preview with no eligible actions clears the stale workflow suggestion', async () => {
+  const ui = await mountCapture({ sessionId: 'session-a', turn: completedTurn(), useRoster: pick => pick(roster), passthroughLocal: true }, () => null)
+  try {
+    assert.equal(ui.calls.length, 1)
+    assert.equal(Boolean(ui.button('Review steps')), false)
+    assert.equal(Boolean(ui.button('Add to Workflows')), false)
+  } finally { await ui.close() }
+})
+
 test('save suggestions reuse Skill Burger action folding and worthiness in both modes', async () => {
   for (const sessionId of ['session-a', 'session-b']) {
     const ui = await mountCapture({ sessionId, turn: completedTurn(), useRoster: pick => pick(roster) }, () => { throw new Error('No automatic preview allowed') })

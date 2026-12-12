@@ -1,4 +1,5 @@
 import { bareToolName, metaToolName } from '../../shared/meta-tools.js'
+import { blocksWorkflowCapture, isWorkflowControlTool } from '../../shared/workflows/capture-tools.js'
 import { burgerLayers, burgerWorthy } from '../../shared/workflows/layers.js'
 
 const NAMES = { write: 'Write', edit: 'Edit', read: 'Read', bash: 'Bash', glob: 'Glob', grep: 'Grep', web_search: 'WebSearch', web_fetch: 'WebFetch' }
@@ -14,8 +15,8 @@ export function workflowActions(roots) {
     if (tool.kind !== 'tool-result' || tool.isError || tool.error) return false
     const name = tool.name || tool.call?.name || ''
     const bare = bareToolName(name)
-    if (['run_workflow', 'workflow_edit', 'propose_workflow'].includes(bare)) return false
-    if (bare !== 'run_code' && !INTERNAL.has(bare) && !metaToolName(bare) && !/^(?:workflow(?:_|$)|save_workflow$)/.test(bare)) {
+    if (blocksWorkflowCapture(name) || ['run_workflow', 'workflow_edit', 'propose_workflow'].includes(bare)) return false
+    if (bare !== 'run_code' && !INTERNAL.has(bare) && !metaToolName(bare) && !isWorkflowControlTool(name)) {
       const id = `tool-${messages.length}`
       let input = tool.argsRaw ?? tool.call?.argsRaw ?? '{}'
       let activityName = NAMES[name] ?? name

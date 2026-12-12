@@ -53,7 +53,11 @@ export function createCapabilityInstaller(rt, options = {}) {
     feedRevision += 1
     if (plan.sessionId) rt.publishLocalFeed?.('capability-install', { sessionId: plan.sessionId })
   }
-  const status = (plan, fields) => { Object.assign(plan, fields); notify(plan) }
+  const status = (plan, fields) => {
+    Object.assign(plan, fields)
+    if (fields.stage === 'done') plan.finishedAt ??= Date.now()
+    notify(plan)
+  }
   const parse = (input, kind) => {
     try { return parseInstallInput(input, { kind }) }
     catch (error) {
@@ -128,6 +132,7 @@ export function createCapabilityInstaller(rt, options = {}) {
     if (plan.tools) fields.tools = plan.tools.map(name => safe(name, 200))
     if (plan.pendingBuilds) fields.pendingBuilds = plan.pendingBuilds.map(name => safe(name, 240))
     if (!model && plan.buildApproval) fields.buildApproval = plan.buildApproval
+    if (!model && plan.finishedAt !== undefined) fields.finishedAt = plan.finishedAt
     if (!model && plan.review) fields.review = plan.review.map(row => ({ label: safe(row.label), value: safe(row.value, 32_768) }))
     return fields
   }

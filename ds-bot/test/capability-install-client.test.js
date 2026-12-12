@@ -30,6 +30,7 @@ async function load(rpc, name = 'CapabilityInstaller') {
       return [target[index], value => { writes++; target[index] = typeof value === 'function' ? value(target[index]) : value }]
     },
     useRef(value) { return hooks[hookAt++] ??= { current: value } },
+    useCallback(fn) { return hooks[hookAt++] ??= fn },
     useEffect(fn, deps) {
       const target = hooks, index = hookAt++, current = target[index]
       if (!current || !deps || current.deps.length !== deps.length || deps.some((value, i) => !Object.is(value, current.deps[i]))) effects.push(() => {
@@ -157,6 +158,8 @@ test('dock hides when empty and fetches only the viewed session; it passively po
   assert.equal(ui.timers, 1)
   ui.advance(); await tick()
   assert.match(text(ui.render({ sessionId: 'two' })), /Connected.*lookup/)
+  ui.advance()
+  assert.equal(ui.render({ sessionId: 'two' }), null)
   assert.equal(ui.timers, 0)
   assert.deepEqual(ui.calls.map(({ action, payload }) => [action, payload]), [['list', { sessionId: 'one' }], ['list', { sessionId: 'two' }], ['status', { sessionId: 'two', id: 'op-2' }]])
 })
@@ -224,6 +227,8 @@ test('a late status reply cannot overwrite cancellation', async () => {
   assert.match(text(ui.render()), /Cancelled/)
   staleStatus.resolve(installView({ status: 'installing', message: 'Stale poll result' })); await tick()
   assert.doesNotMatch(text(ui.render()), /Stale poll result/)
+  ui.advance()
+  assert.equal(ui.render(), null)
   assert.equal(ui.timers, 0)
 })
 
@@ -258,6 +263,37 @@ test('a completed dock operation uses the current installation status and tool l
   const unavailable = await rendered(3)
   assert.match(unavailable, /Unavailable/)
   assert.doesNotMatch(unavailable, /Connected|Available tools|obsolete-tool|current-tool/)
+  ui.advance()
+  assert.equal(ui.render({ refreshKey: 3 }), null)
+  assert.equal(await rendered(4), '')
+  assert.equal(ui.timers, 0)
+})
+
+test('chat skips old completions, keeps pending approvals and dismisses each result independently', async () => {
+  const operations = [
+    installView({ id: 'old', name: 'Old result', status: 'connected', finishedAt: Date.now() - 60_000 }),
+    installView({ id: 'current', name: 'comfyui-node', status: 'installed', finishedAt: Date.now() }),
+    installView({ id: 'failed', name: 'Failed service', status: 'failed', message: 'Could not connect.' }),
+    installView({ id: 'pending', name: 'Pending service', status: 'waiting-credentials', requirements: [{ name: 'ACCOUNT' }] }),
+  ]
+  const ui = await load(() => list(operations), 'CapabilityInstallDock')
+  ui.render(); await tick()
+  const tree = ui.render()
+  assert.doesNotMatch(text(tree), /Old result/)
+  assert.match(text(tree), /comfyui-node.*Installed/)
+  assert.equal(ui.timers, 1)
+  ui.advance()
+  const after = ui.render()
+  assert.doesNotMatch(text(after), /comfyui-node/)
+  assert.match(text(after), /Failed service.*Could not connect/)
+  await click(after, 'Dismiss')
+  ui.render({ sessionId: 'two' }); await tick()
+  ui.render({ sessionId: 'one' }); await tick()
+  const remounted = ui.render()
+  assert.doesNotMatch(text(remounted), /Old result|comfyui-node|Failed service|Dismiss/)
+  assert.match(text(remounted), /Pending service.*Credentials required/)
+  assert.ok(button(remounted, 'Cancel installation'))
+  assert.ok(ui.calls.every(call => call.action === 'list'))
   assert.equal(ui.timers, 0)
 })
 

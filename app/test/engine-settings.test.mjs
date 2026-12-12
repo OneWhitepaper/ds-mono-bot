@@ -45,6 +45,7 @@ const entryCode = `
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, SETTINGS_SECTION_SLOT } from './ui/src/slots.js'
   export { PluginDiscover } from './ui/src/plugin-discover.js'
+  export { ComfyWorkflows } from './ui/src/comfyui-workflows.js'
   export { ensureLocale, installLocale, t } from '../ds-bot/src/client/i18n.js'
 `
 
@@ -103,6 +104,8 @@ const react = {
     return LazyStub
   },
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  createContext: value => ({ value }),
+  useContext: context => context.value,
   useState(initial) {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
@@ -262,6 +265,47 @@ function fakeLocale(initial = 'zh') {
     getLocale: () => ({ active, locales: catalog }),
   }
 }
+
+test('ComfyUI filters the local list independently and adds selections across searches', async () => {
+  const { mod, sandbox } = loadMod()
+  const files = [
+    { name: 'APIMAX-换款', path: 'workflows/服装/APIMAX-换款.json' },
+    { name: 'APIMAX-换款', path: 'workflows/鞋子/APIMAX-换款.json' },
+    { name: '海报', path: 'workflows/海报.json' },
+  ]
+  sandbox.AbortController = AbortController
+  sandbox.fetch = async () => ({ ok: true, json: async () => ({ data: files }) })
+  const data = { instances: [{ id: 'local' }], runtime: { cli: { state: 'ready' } }, workflows: [] }
+  const added = []
+  const props = { data, request: (action, args) => added.push([action, ...args.paths]) }
+  const { render } = createHarness(mod.ComfyWorkflows, props)
+  const catalog = tree => findAll(tree, node => node.props.className?.includes('dsb-comfy-browser'))[0]
+  const searches = tree => findAll(tree, node => node.type === 'input' && node.props.type === 'search')
+  const checks = tree => findAll(tree, node => node.type === 'input' && node.props.type === 'checkbox')
+  const change = (input, value) => input.props.onChange({ target: { value } })
+  render()
+  await new Promise(setImmediate)
+  assert.equal(searches(catalog(render())).length, 1)
+  data.workflows = [{ id: 'saved', instanceId: 'local', name: 'Saved', bindings: [{ name: 'seed' }] }]
+  const [local, saved] = searches(render())
+  change(local, '服装  ａｐｉmax')
+  assert.equal(checks(render()).length, 1)
+  checks(render())[0].props.onChange({ target: { checked: true } })
+  change(local, '海报')
+  assert.match(textOf(render()), /Saved/)
+  checks(render())[0].props.onChange({ target: { checked: true } })
+  change(saved, 'missing')
+  assert.doesNotMatch(textOf(render()), /Saved/)
+  assert.equal(checks(render())[0].props.checked, true)
+  change(saved, 'seed')
+  change(local, 'missing')
+  assert.match(textOf(catalog(render())), /No matching workflows/)
+  assert.match(textOf(render()), /Saved/)
+  findAll(catalog(render()), node => node.props.className === 'bt-ui-search-clear')[0].props.onClick()
+  assert.deepEqual(checks(render()).map(node => node.props.checked), [true, false, true])
+  findAll(render(), node => node.type === 'button' && textOf(node) === 'Add selected (2)')[0].props.onClick()
+  assert.deepEqual(added, [['addWorkflows', files[0].path, files[2].path]])
+})
 
 test('PluginDiscover shows Git options and submits a canonical index address', async () => {
   const requests = []

@@ -16,7 +16,8 @@ const zh = {
   'MoMo needs these tools to read and run workflows. Your existing engine is used.': '安装轻量工具后，MoMo 就能用现有引擎读取和运行工作流。',
   'All workflows on this instance have been added.': '这个实例的工作流已全部添加。',
   'Start the MoMo-managed ComfyUI instance and try again.': '请先在运行环境中启动 MoMo 托管的 ComfyUI。',
-  'Search workflows': '搜索工作流',
+  'Search workflows by name or folder': '搜索工作流名称或文件夹',
+  'Search my workflows': '搜索我的工作流',
   'Connect existing ComfyUI': '连接已有 ComfyUI',
   'Detect and connect': '自动检测并连接',
   'Detecting…': '正在检测…',
@@ -190,9 +191,35 @@ const zh = {
   'Run a successful trial of this workflow version before publishing it.': '此版本需要试运行成功后才能发布。',
 }
 
+const translations = {
+  zh,
+  'zh-TW': zh,
+  ja: {
+    'Search workflows by name or folder': '名前やフォルダで検索',
+    'Search my workflows': 'マイワークフローを検索',
+  },
+  ko: {
+    'Search workflows by name or folder': '이름 또는 폴더로 검색',
+    'Search my workflows': '내 워크플로 검색',
+  },
+  es: {
+    'Search workflows by name or folder': 'Buscar por nombre o carpeta',
+    'Search my workflows': 'Buscar en mis flujos de trabajo',
+  },
+  fr: {
+    'Search workflows by name or folder': 'Rechercher par nom ou dossier',
+    'Search my workflows': 'Rechercher dans mes workflows',
+  },
+  de: {
+    'Search workflows by name or folder': 'Nach Name oder Ordner suchen',
+    'Search my workflows': 'Meine Workflows durchsuchen',
+  },
+}
+
 export function comfyText(key, params) {
   const locale = language()
-  const translation = Object.hasOwn(zh, key) ? zh[key] : chineseInputLabel(key)
-  const text = locale === 'zh' ? translation : locale === 'zh-TW' && translation ? toTraditional(translation) : null
+  const dictionary = translations[locale]
+  const translation = dictionary && Object.hasOwn(dictionary, key) ? dictionary[key] : dictionary === zh ? chineseInputLabel(key) : null
+  const text = locale === 'zh-TW' && translation ? toTraditional(translation) : translation
   return text?.replace(/\{(\w+)\}/g, (match, name) => params?.[name] ?? match) ?? t(key, params)
 }

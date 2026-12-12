@@ -1,4 +1,4 @@
-import { createContext, createElement as h, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createContext, createElement as h, Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import { CheckIcon, ChevronLeftIcon, FileIcon, PlusIcon, SearchIcon } from '../../../ds-bot/src/client/icons.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -87,8 +87,10 @@ function ToolReadiness({ cli, busy, request, count = 0, onPreparing }) {
       })))
 }
 
-function InstanceWorkflows({ instance, workflows, cli, scan, busy, request, query, onAdded }) {
+function InstanceWorkflows({ instance, instanceControl, workflows, cli, scan, busy, request, onAdded }) {
   const [results, setResults] = useState(null)
+  const [query, setQuery] = useState('')
+  const choices = useRef(null)
   const [selection, setSelection] = useState([])
   const [pending, setPending] = useState(null)
   const [failures, setFailures] = useState([])
@@ -115,6 +117,7 @@ function InstanceWorkflows({ instance, workflows, cli, scan, busy, request, quer
     void request('addWorkflows', { instanceId, paths }, ({ added, failed }) => {
       setSelection(failed.map(item => item.path))
       setFailures(failed)
+      if (!failed.length) setQuery('')
       if (added.length) onAdded(added, !failed.length)
     })
   }, [request, instanceId, onAdded])
@@ -125,7 +128,7 @@ function InstanceWorkflows({ instance, workflows, cli, scan, busy, request, quer
   }, [pending, busy, cli?.state, add])
   const existing = new Set(workflows.filter(flow => flow.instanceId === instanceId).map(flow => flow.sourcePath))
   const available = (results ?? []).filter(item => !existing.has(item.path))
-  const visible = available.filter(item => match(item.path, query) || match(item.name, query))
+  const visible = query.trim() ? available.filter(item => match(`${item.name} ${item.path}`, query)) : available
   const count = selection.length
   const locked = busy || Boolean(pending) || loading
   const ready = cli?.state === 'ready'
@@ -138,7 +141,10 @@ function InstanceWorkflows({ instance, workflows, cli, scan, busy, request, quer
   }
   return h('div', { className: 'dsb-comfy-catalog' },
     h(ToolReadiness, { cli, busy, request, count: results && !loading ? count : 0, onPreparing: () => setPending(selection) }),
-    h(SettingSection, { title: text('On this instance'), className: 'dsb-comfy-browser',
+    h(SettingSection, { className: 'dsb-comfy-browser',
+      title: h(Fragment, null, text('On this instance'), available.length > 0 ? h('span', {
+        className: 'dsb-comfy-result-count', role: 'status',
+      }, query.trim() ? `${visible.length} / ${available.length}` : available.length) : null),
       action: h('div', { className: 'dsb-comfy-actions' },
         results && !loading ? h('span', { className: 'dsb-comfy-tag dsb-comfy-connection-state', 'data-status': 'verified', role: 'status' },
           h(CheckIcon), text('Connection successful')) : null,
@@ -148,10 +154,19 @@ function InstanceWorkflows({ instance, workflows, cli, scan, busy, request, quer
           onClick: () => add(selection),
         }) : null),
     },
+    h('div', { className: 'dsb-comfy-toolbar' },
+      available.length > 0 || query ? h(SearchInput, {
+        value: query, placeholder: text('Search workflows by name or folder'),
+        onChange: value => {
+          setQuery(value)
+          if (choices.current) choices.current.scrollTop = 0
+        },
+      }) : null,
+      instanceControl),
     h(StatusAlert, { error }),
     failures.map(failure => h(StatusAlert, { key: failure.path, error: failure.path + ' · ' + comfyErrorText(failure.error) })),
     loading ? h(SettingRow, { label: h('span', { role: 'status' }, text('Loading…')) }) : null,
-    results && !loading && visible.length ? h('div', { className: 'dsb-comfy-choices' }, visible.map(item => {
+    results && !loading && visible.length ? h('div', { ref: choices, className: 'dsb-comfy-choices' }, visible.map(item => {
       const checked = selection.includes(item.path)
       const folder = item.path.split('/').slice(1, -1).join(' / ')
       return h(Check, { key: item.path, checked, disabled: locked || count >= MAX_IMPORT && !checked,
@@ -489,18 +504,18 @@ function WorkflowCard({ workflow, instance, onOpen }) {
 
 export function ComfyWorkflows({ data, busy, readOnly, request, onConnect, onRuntime, onJobs, jobStatus,
   preferredId, setPreferredId, selected, setSelected, scan }) {
-  const [query, setQuery] = useState('')
+  const [savedQuery, setSavedQuery] = useState('')
   const instances = data.instances ?? []
   const workflows = data.workflows ?? []
   const current = workflows.find(workflow => workflow.id === selected?.id)
   const instance = instances.find(item => item.id === preferredId) ?? instances.find(item => item.kind === 'external') ?? instances[0]
   const stopped = instance?.kind === 'managed' && data.runtime?.managed?.state !== 'running'
-  const visible = !query.trim() ? workflows : workflows.filter(workflow => match([
-    workflow.name, workflow.sourcePath, ...workflow.bindings.flatMap(binding => [binding.name, binding.label, bindingLabel(binding)]),
-  ].join(' '), query))
+  const visible = !savedQuery.trim() ? workflows : workflows.filter(workflow => match([
+    workflow.name, workflow.sourcePath, ...(workflow.bindings ?? []).flatMap(binding => [binding.name, binding.label, bindingLabel(binding)]),
+  ].join(' '), savedQuery))
   const onAdded = useCallback((added, complete) => {
     if (!complete) return
-    setQuery('')
+    setSavedQuery('')
     if (added.length === 1) setSelected({ id: added[0].id })
   }, [setSelected])
   if (current) return h(WorkflowDetail, {
@@ -508,22 +523,24 @@ export function ComfyWorkflows({ data, busy, readOnly, request, onConnect, onRun
     cli: data.runtime?.cli, onBack: () => setSelected(null), onJobs, publish: selected.publish,
     onDismissPublish: () => setSelected({ id: current.id }),
   })
+  const instanceControl = instance && (instances.length > 1 ? h(SelectMenu, {
+    value: instance.id, 'aria-label': text('ComfyUI instance'),
+    options: instances.map(item => ({ value: item.id, label: [item.label, item.url, item.user].filter(Boolean).join(' · ') })),
+    onChange: setPreferredId, disabled: busy,
+  }) : h('span', { className: 'bt-set-hint' }, [instance.label, instance.url, instance.user].filter(Boolean).join(' · ')))
   return h('div', { className: 'dsb-comfy-workflows' },
-    h('div', { className: 'dsb-comfy-toolbar' },
-      workflows.length || instance ? h(SearchInput, { value: query, onChange: setQuery, placeholder: text('Search workflows') }) : h('span'),
-      !readOnly && !instance ? h(ComfyButton, { label: 'Connect existing ComfyUI', icon: h(PlusIcon), primary: true, disabled: busy, onClick: onConnect }) : null,
-      !readOnly && instance && (instances.length > 1 ? h(SelectMenu, { value: instance.id, 'aria-label': text('ComfyUI instance'),
-        options: instances.map(item => ({ value: item.id, label: [item.label, item.url, item.user].filter(Boolean).join(' · ') })),
-        onChange: setPreferredId, disabled: busy,
-      }) : h('span', { className: 'bt-set-hint' }, [instance.label, instance.url, instance.user].filter(Boolean).join(' · ')))),
-    !readOnly && instance && (stopped ? h(SettingSection, null, h(SettingRow, { label: text('Start the MoMo-managed ComfyUI instance and try again.') },
+    !readOnly && !instance ? h('div', { className: 'dsb-comfy-actions' },
+      h(ComfyButton, { label: 'Connect existing ComfyUI', icon: h(PlusIcon), primary: true, disabled: busy, onClick: onConnect })) : null,
+    !readOnly && instance && (stopped ? h(SettingSection, { action: instanceControl }, h(SettingRow, { label: text('Start the MoMo-managed ComfyUI instance and try again.') },
       h(ComfyButton, { label: 'Runtime', onClick: onRuntime }))) : h(InstanceWorkflows, {
-      key: instance.id, instance, workflows, cli: data.runtime?.cli, scan, busy, request, query, onAdded,
+      key: instance.id, instance, instanceControl, workflows, cli: data.runtime?.cli, scan, busy, request, onAdded,
     })),
-    workflows.length ? h('h3', { className: 'dsb-comfy-saved-title' }, text('My workflows')) : null,
+    workflows.length ? h('div', { className: 'dsb-comfy-toolbar' },
+      h('h3', { className: 'dsb-comfy-saved-title' }, text('My workflows')),
+      h(SearchInput, { value: savedQuery, onChange: setSavedQuery, placeholder: text('Search my workflows') })) : null,
     visible.length ? h('div', { className: 'dsb-comfy-grid' }, visible.map(workflow => h(WorkflowCard, {
       key: workflow.id, workflow, instance: instances.find(item => item.id === workflow.instanceId), onOpen: () => setSelected({ id: workflow.id }),
     }))) : !instance || workflows.length || readOnly ? h(EmptyState, { className: 'dsb-comfy-empty' },
       h(SearchIcon, { 'aria-hidden': true }),
-      h('p', null, text(query ? 'No matching workflows.' : instance ? 'No workflows imported yet.' : 'Connect a local ComfyUI instance to import workflows.'))) : null)
+      h('p', null, text(savedQuery.trim() ? 'No matching workflows.' : instance ? 'No workflows imported yet.' : 'Connect a local ComfyUI instance to import workflows.'))) : null)
 }

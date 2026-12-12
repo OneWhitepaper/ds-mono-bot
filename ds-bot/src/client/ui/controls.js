@@ -178,7 +178,7 @@ export const CONTROLS_CSS = `
 :where(.bt-ui-search-ico svg){width:14px;height:14px}
 :where(.bt-ui-search-input){flex:1;min-width:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;outline:none}
 :where(.bt-ui-search-input::placeholder){color:var(--bt-ink-3)}
-:where(.bt-ui-search-input::-webkit-search-cancel-button){display:none}
+:where(.bt-ui-search-input)::-webkit-search-cancel-button{display:none}
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}

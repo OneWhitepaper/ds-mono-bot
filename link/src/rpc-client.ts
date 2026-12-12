@@ -39,6 +39,7 @@ export class RpcClient {
   private readonly closeHandlers = new Set<() => void>()
   private unsubscribeTransport?: () => void
   private unsubscribeClose?: () => void
+  private connecting?: Promise<void>
   private closeNotified = false
   private readonly transport: RemoteTransport
   private readonly timeoutMs: number
@@ -49,18 +50,20 @@ export class RpcClient {
   }
 
   async connect(): Promise<void> {
-    if (this.unsubscribeTransport !== undefined) return
+    if (this.unsubscribeTransport !== undefined) return this.connecting
     this.closeNotified = false
-    this.unsubscribeTransport = this.transport.onMessage(data => this.handleMessage(data))
+    const unsubscribe = this.transport.onMessage(data => this.handleMessage(data))
+    this.unsubscribeTransport = unsubscribe
     this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose())
     try {
-      await this.transport.connect()
+      this.connecting = this.transport.connect()
+      await this.connecting
     } catch (error) {
-      this.unsubscribeTransport()
-      this.unsubscribeTransport = undefined
-      this.unsubscribeClose?.()
-      this.unsubscribeClose = undefined
+      // A cancelled handshake can reject after the next connection has subscribed.
+      if (this.unsubscribeTransport === unsubscribe) this.detach()
       throw error
+    } finally {
+      if (this.unsubscribeTransport === unsubscribe) this.connecting = undefined
     }
   }
 
@@ -106,7 +109,7 @@ export class RpcClient {
     this.closeHandlers.add(handler)
     if (this.closeNotified) {
       queueMicrotask(() => {
-        if (this.closeHandlers.has(handler)) handler()
+        if (this.closeNotified && this.closeHandlers.has(handler)) handler()
       })
     }
     return () => this.closeHandlers.delete(handler)
@@ -117,16 +120,24 @@ export class RpcClient {
   probe(timeoutMs?: number): void { this.transport.probe?.(timeoutMs) }
 
   async close(): Promise<void> {
+    this.detach()
+    this.rejectAll(pending => new RpcClientError('CLIENT_CLOSED', `RPC ${pending.method} ended because the client closed`))
+    // A listener may start a fresh connection synchronously.
+    const closing = this.transport.close()
+    this.notifyClose()
+    await closing
+  }
+
+  private detach(): void {
+    this.connecting = undefined
     this.unsubscribeTransport?.()
     this.unsubscribeTransport = undefined
     this.unsubscribeClose?.()
     this.unsubscribeClose = undefined
-    this.rejectAll(pending => new RpcClientError('CLIENT_CLOSED', `RPC ${pending.method} ended because the client closed`))
-    this.notifyClose()
-    await this.transport.close()
   }
 
   private handleTransportClose(): void {
+    this.detach()
     this.rejectAll(pending => new RpcClientError('TRANSPORT_CLOSED', `RPC ${pending.method} ended because the link closed`))
     this.notifyClose()
   }
@@ -167,7 +178,7 @@ export class RpcClient {
   private notifyClose(): void {
     if (this.closeNotified) return
     this.closeNotified = true
-    for (const handler of this.closeHandlers) handler()
+    for (const handler of [...this.closeHandlers]) handler()
   }
 }
 

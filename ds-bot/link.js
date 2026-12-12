@@ -7713,7 +7713,7 @@ var BaseTransport = class {
     for (const handler of this.handlers) handler(data);
   }
   emitClose() {
-    for (const handler of this.closeHandlers) handler();
+    for (const handler of [...this.closeHandlers]) handler();
   }
 };
 var nextSends = /* @__PURE__ */ new WeakMap();
@@ -9104,6 +9104,7 @@ var RelayTransport = class extends BaseTransport {
   relayCounter = 0;
   /** Why the Host or Server dropped a connection that was already set up, such as a phone no longer paired. */
   closeReason;
+  handshake;
   readyResolve;
   readyReject;
   handshakeTimer;
@@ -9124,13 +9125,13 @@ var RelayTransport = class extends BaseTransport {
     this.options = options;
   }
   async connect() {
-    if (this.socket !== void 0) return;
+    if (this.socket !== void 0) return this.handshake;
     this.socket = this.options.createSocket?.(this.url) ?? new WebSocket(this.url);
     this.controlFrameLimits = {};
     this.relayCounter = 0;
     this.closeReason = void 0;
     this.socket.binaryType = "arraybuffer";
-    await new Promise((resolve, reject) => {
+    this.handshake = new Promise((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
       this.handshakeTimer = setTimeout(
@@ -9210,6 +9211,7 @@ var RelayTransport = class extends BaseTransport {
         if (now - this.lastHeard >= (this.options.watchdogSilenceMs ?? 15e3)) this.probeNow();
       }, this.options.watchdogIntervalMs ?? 5e3);
     });
+    return this.handshake;
   }
   async send(data) {
     if (this.socket?.readyState !== 1) throw new Error("relay transport is not connected");
@@ -9294,6 +9296,9 @@ var RelayTransport = class extends BaseTransport {
   }
   async close() {
     this.clearHandshake();
+    this.readyReject?.(Object.assign(new Error("The relay connection was closed before it was ready."), { code: "CLIENT_CLOSED" }));
+    this.readyResolve = void 0;
+    this.readyReject = void 0;
     this.clearProbe();
     const end = this.endCurrent;
     if (end !== void 0) {
@@ -9403,6 +9408,7 @@ var RelayTransport = class extends BaseTransport {
     this.connectionId = void 0;
   }
   clearHandshake() {
+    this.handshake = void 0;
     if (this.handshakeTimer !== void 0) clearTimeout(this.handshakeTimer);
     this.handshakeTimer = void 0;
   }
@@ -9423,6 +9429,7 @@ var RpcClient = class {
   closeHandlers = /* @__PURE__ */ new Set();
   unsubscribeTransport;
   unsubscribeClose;
+  connecting;
   closeNotified = false;
   transport;
   timeoutMs;
@@ -9431,18 +9438,19 @@ var RpcClient = class {
     this.timeoutMs = timeoutMs;
   }
   async connect() {
-    if (this.unsubscribeTransport !== void 0) return;
+    if (this.unsubscribeTransport !== void 0) return this.connecting;
     this.closeNotified = false;
-    this.unsubscribeTransport = this.transport.onMessage((data) => this.handleMessage(data));
+    const unsubscribe = this.transport.onMessage((data) => this.handleMessage(data));
+    this.unsubscribeTransport = unsubscribe;
     this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
     try {
-      await this.transport.connect();
+      this.connecting = this.transport.connect();
+      await this.connecting;
     } catch (error) {
-      this.unsubscribeTransport();
-      this.unsubscribeTransport = void 0;
-      this.unsubscribeClose?.();
-      this.unsubscribeClose = void 0;
+      if (this.unsubscribeTransport === unsubscribe) this.detach();
       throw error;
+    } finally {
+      if (this.unsubscribeTransport === unsubscribe) this.connecting = void 0;
     }
   }
   rpc(method, params, options = {}) {
@@ -9479,7 +9487,7 @@ var RpcClient = class {
     this.closeHandlers.add(handler);
     if (this.closeNotified) {
       queueMicrotask(() => {
-        if (this.closeHandlers.has(handler)) handler();
+        if (this.closeNotified && this.closeHandlers.has(handler)) handler();
       });
     }
     return () => this.closeHandlers.delete(handler);
@@ -9491,15 +9499,21 @@ var RpcClient = class {
     this.transport.probe?.(timeoutMs);
   }
   async close() {
+    this.detach();
+    this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
+    const closing = this.transport.close();
+    this.notifyClose();
+    await closing;
+  }
+  detach() {
+    this.connecting = void 0;
     this.unsubscribeTransport?.();
     this.unsubscribeTransport = void 0;
     this.unsubscribeClose?.();
     this.unsubscribeClose = void 0;
-    this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
-    this.notifyClose();
-    await this.transport.close();
   }
   handleTransportClose() {
+    this.detach();
     this.rejectAll((pending) => new RpcClientError("TRANSPORT_CLOSED", `RPC ${pending.method} ended because the link closed`));
     this.notifyClose();
   }
@@ -9535,7 +9549,7 @@ var RpcClient = class {
   notifyClose() {
     if (this.closeNotified) return;
     this.closeNotified = true;
-    for (const handler of this.closeHandlers) handler();
+    for (const handler of [...this.closeHandlers]) handler();
   }
 };
 function rpcAbortedError(method, reason) {
@@ -9555,6 +9569,7 @@ var SecureTransport = class {
   incoming = new SecureMessageCodec();
   outgoing = new SecureMessageCodec();
   closed = false;
+  generation = 0;
   sendTail = Promise.resolve();
   inner;
   identity;
@@ -9569,10 +9584,16 @@ var SecureTransport = class {
     if (host.identityKey.length === 0) throw new Error("The paired computer has no identity key.");
   }
   async connect() {
+    const generation = ++this.generation;
     this.closed = false;
+    this.noise?.destroy();
+    this.noise = void 0;
+    this.remoteHello = void 0;
+    this.sendTail = Promise.resolve();
     this.incoming.reset();
     this.outgoing.reset();
     await this.inner.connect();
+    if (generation !== this.generation) throw new Error("The link closed while connecting.");
     const info = this.inner.connectionInfo();
     if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
       await this.inner.close();
@@ -9588,17 +9609,21 @@ var SecureTransport = class {
     this.noise = noise;
     try {
       const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(this.options.hello ?? {}), this.options.handshakeTimeoutMs ?? 1e4);
+      if (generation !== this.generation) throw new Error("The link closed during the secure handshake.");
       this.remoteHello = decodeHandshakeHello(reply);
     } catch (error) {
-      noise.destroy();
-      this.noise = void 0;
-      await this.inner.close();
+      if (generation === this.generation) {
+        noise.destroy();
+        this.noise = void 0;
+        await this.inner.close();
+      }
       throw error;
     }
   }
   /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
   async send(data) {
-    const run = this.sendTail.then(() => this.sendNow(data));
+    const generation = this.generation;
+    const run = this.sendTail.then(() => this.sendNow(data, generation));
     this.sendTail = run.catch(() => void 0);
     return run;
   }
@@ -9630,6 +9655,7 @@ var SecureTransport = class {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.generation++;
     this.unsubscribeInner?.();
     this.unsubscribeInner = void 0;
     this.incoming.reset();
@@ -9645,12 +9671,16 @@ var SecureTransport = class {
   hostHello() {
     return this.remoteHello;
   }
-  async sendNow(data) {
+  async sendNow(data, generation) {
+    if (generation !== this.generation) throw new Error("The link closed before sending.");
     const plaintextFrames = this.outgoing.encode(data);
     try {
-      for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext));
+      for (const plaintext of plaintextFrames) {
+        await this.inner.send(this.requireNoise().encrypt(plaintext));
+        if (generation !== this.generation) throw new Error("The link closed during sending.");
+      }
     } catch (error) {
-      await this.close().catch(() => void 0);
+      if (generation === this.generation) await this.close().catch(() => void 0);
       throw error;
     }
   }

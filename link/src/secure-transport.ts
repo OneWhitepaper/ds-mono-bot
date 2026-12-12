@@ -27,6 +27,7 @@ export class SecureTransport implements RemoteTransport {
   private readonly incoming = new SecureMessageCodec()
   private readonly outgoing = new SecureMessageCodec()
   private closed = false
+  private generation = 0
   private sendTail: Promise<void> = Promise.resolve()
   private readonly inner: SecureHandshakeTransport
   private readonly identity: DeviceIdentity
@@ -43,10 +44,16 @@ export class SecureTransport implements RemoteTransport {
   }
 
   async connect(): Promise<void> {
+    const generation = ++this.generation
     this.closed = false
+    this.noise?.destroy()
+    this.noise = undefined
+    this.remoteHello = undefined
+    this.sendTail = Promise.resolve()
     this.incoming.reset()
     this.outgoing.reset()
     await this.inner.connect()
+    if (generation !== this.generation) throw new Error('The link closed while connecting.')
     const info = this.inner.connectionInfo()
     if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
       await this.inner.close()
@@ -62,18 +69,23 @@ export class SecureTransport implements RemoteTransport {
     this.noise = noise
     try {
       const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(this.options.hello ?? {}), this.options.handshakeTimeoutMs ?? 10_000)
+      if (generation !== this.generation) throw new Error('The link closed during the secure handshake.')
       this.remoteHello = decodeHandshakeHello(reply)
     } catch (error) {
-      noise.destroy()
-      this.noise = undefined
-      await this.inner.close()
+      // The owner may already have opened a new socket while the old handshake was unwinding.
+      if (generation === this.generation) {
+        noise.destroy()
+        this.noise = undefined
+        await this.inner.close()
+      }
       throw error
     }
   }
 
   /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
   async send(data: Uint8Array): Promise<void> {
-    const run = this.sendTail.then(() => this.sendNow(data))
+    const generation = this.generation
+    const run = this.sendTail.then(() => this.sendNow(data, generation))
     this.sendTail = run.catch(() => undefined)
     return run
   }
@@ -107,6 +119,7 @@ export class SecureTransport implements RemoteTransport {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.generation++
     this.unsubscribeInner?.()
     this.unsubscribeInner = undefined
     this.incoming.reset()
@@ -121,12 +134,16 @@ export class SecureTransport implements RemoteTransport {
   /** What the computer said about itself in the handshake, such as its name. */
   hostHello(): HandshakeHello | undefined { return this.remoteHello }
 
-  private async sendNow(data: Uint8Array): Promise<void> {
+  private async sendNow(data: Uint8Array, generation: number): Promise<void> {
+    if (generation !== this.generation) throw new Error('The link closed before sending.')
     const plaintextFrames = this.outgoing.encode(data)
     try {
-      for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext))
+      for (const plaintext of plaintextFrames) {
+        await this.inner.send(this.requireNoise().encrypt(plaintext))
+        if (generation !== this.generation) throw new Error('The link closed during sending.')
+      }
     } catch (error) {
-      await this.close().catch(() => undefined)
+      if (generation === this.generation) await this.close().catch(() => undefined)
       throw error
     }
   }

@@ -211,7 +211,101 @@ class FakeSocket {
   onclose?: () => void
   send(data: unknown) { this.sent.push(data) }
   close() { this.readyState = 3 }
+  accept(id: string) {
+    this.readyState = 1
+    this.onopen?.()
+    this.onmessage?.({ data: JSON.stringify(createControlFrame('connect.accepted', { connectionId: id })) })
+  }
 }
+
+test('closing during connection settles both callers and a later connection still receives events', async () => {
+  const sockets: FakeSocket[] = []
+  const transport = new RelayTransport('ws://unused', {
+    deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host',
+    createSocket: () => { const socket = new FakeSocket(); sockets.push(socket); return socket as unknown as WebSocket },
+  })
+  const client = new RpcClient(transport)
+  const pending = Promise.allSettled([client.connect(), client.connect()])
+  assert.equal(sockets.length, 1)
+  await client.close()
+  const next = client.connect()
+  try {
+    const results = await Promise.race([pending, new Promise<null>(resolve => setImmediate(() => resolve(null)))])
+    assert.ok(results, 'closing a socket must settle the handshake')
+    for (const result of results) {
+      assert.equal(result.status, 'rejected')
+      assert.equal(result.reason.code, 'CLIENT_CLOSED')
+    }
+    const socket = sockets[1]
+    socket.accept('c-2')
+    await next
+    let dropped = 0
+    client.onClose(() => { dropped++ })
+    socket.onclose?.()
+    assert.equal(dropped, 1)
+    const reconnected = client.connect()
+    assert.equal(sockets.length, 3)
+    sockets[2].accept('c-3')
+    await reconnected
+  } finally {
+    void next.catch(() => {})
+    await client.close()
+  }
+})
+
+test('a reconnect from a close handler subscribes only to the next socket', async () => {
+  const sockets: FakeSocket[] = []
+  const client = new RpcClient(new RelayTransport('ws://unused', {
+    deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host',
+    createSocket: () => { const socket = new FakeSocket(); sockets.push(socket); return socket as unknown as WebSocket },
+  }))
+  const first = client.connect()
+  sockets[0].accept('first')
+  await first
+  let next: Promise<void> | undefined
+  let closes = 0
+  const off = client.onClose(() => {
+    off()
+    next = client.connect()
+    client.onClose(() => { closes++ })
+  })
+  try {
+    await client.close()
+    assert.equal(sockets.length, 2)
+    sockets[1].accept('second')
+    await next
+    assert.equal(closes, 0)
+    sockets[1].onclose?.()
+    assert.equal(closes, 1)
+  } finally {
+    void next?.catch(() => {})
+    await client.close()
+  }
+})
+
+test('a cancelled secure handshake cannot close the next relay connection', async () => {
+  const self = identity()
+  const desk = identity()
+  const sockets: FakeSocket[] = []
+  const relay = new RelayTransport('ws://unused', {
+    deviceId: self.deviceId, identityKey: self.publicKey, accessToken: randomToken(), targetDeviceId: desk.deviceId,
+    createSocket: () => { const socket = new FakeSocket(); sockets.push(socket); return socket as unknown as WebSocket },
+  })
+  const client = new RpcClient(new SecureTransport(relay, self, { deviceId: desk.deviceId, identityKey: desk.publicKey }))
+  const first = assert.rejects(client.connect(), /closed during the secure handshake/)
+  sockets[0].accept('first')
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(sockets[0].sent.length, 2, 'the secure handshake has started')
+  const closing = client.close()
+  const second = assert.rejects(client.connect(), { code: 'CLIENT_CLOSED' })
+  try {
+    await Promise.all([first, closing])
+    assert.equal(sockets[1].readyState, 0, 'the replacement connection is still opening')
+  } finally {
+    await client.close()
+    await second
+  }
+})
 
 test('events from a stale relay socket are ignored', async () => {
   const opts = { deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host' }

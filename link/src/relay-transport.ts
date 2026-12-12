@@ -46,6 +46,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
   private relayCounter = 0
   /** Why the Host or Server dropped a connection that was already set up, such as a phone no longer paired. */
   closeReason?: Error
+  private handshake?: Promise<void>
   private readyResolve?: () => void
   private readyReject?: (error: Error) => void
   private handshakeTimer?: ReturnType<typeof setTimeout>
@@ -68,13 +69,13 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
   }
 
   async connect(): Promise<void> {
-    if (this.socket !== undefined) return
+    if (this.socket !== undefined) return this.handshake
     this.socket = this.options.createSocket?.(this.url) ?? new WebSocket(this.url)
     this.controlFrameLimits = {}
     this.relayCounter = 0
     this.closeReason = undefined
     this.socket.binaryType = 'arraybuffer'
-    await new Promise<void>((resolve, reject) => {
+    this.handshake = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve
       this.readyReject = reject
       this.handshakeTimer = setTimeout(
@@ -153,6 +154,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         if (now - this.lastHeard >= (this.options.watchdogSilenceMs ?? 15_000)) this.probeNow()
       }, this.options.watchdogIntervalMs ?? 5_000)
     })
+    return this.handshake
   }
 
   async send(data: Uint8Array): Promise<void> {
@@ -245,6 +247,9 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
 
   async close(): Promise<void> {
     this.clearHandshake()
+    this.readyReject?.(Object.assign(new Error('The relay connection was closed before it was ready.'), { code: 'CLIENT_CLOSED' }))
+    this.readyResolve = undefined
+    this.readyReject = undefined
     this.clearProbe()
     const end = this.endCurrent
     if (end !== undefined) { end(); return }
@@ -361,6 +366,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
   }
 
   private clearHandshake(): void {
+    this.handshake = undefined
     if (this.handshakeTimer !== undefined) clearTimeout(this.handshakeTimer)
     this.handshakeTimer = undefined
   }

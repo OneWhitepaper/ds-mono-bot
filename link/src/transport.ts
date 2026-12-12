@@ -39,7 +39,8 @@ export abstract class BaseTransport implements RemoteTransport {
   }
 
   protected emitClose(): void {
-    for (const handler of this.closeHandlers) handler()
+    // A close handler can reconnect immediately and register a new listener.
+    for (const handler of [...this.closeHandlers]) handler()
   }
 
   abstract connect(): Promise<void>

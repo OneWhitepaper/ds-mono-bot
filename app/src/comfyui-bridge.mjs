@@ -5,14 +5,14 @@ import { randomUUID } from 'node:crypto'
 const MESSAGE = 'ds-bot:comfyui-runtime'
 const RESPONSE = MESSAGE + ':response'
 const ACTIONS = new Set([
-  'status', 'setupCli', 'cliCommand', 'cancel', 'installManaged', 'startManaged', 'stopManaged',
+  'status', 'setupCli', 'cliCommand', 'cancel', 'installManaged', 'installManagedDefault', 'startManaged', 'stopManaged',
   'repairManaged', 'removeManaged', 'checkManaged', 'rollbackManaged', 'openEditor', 'openOutput',
-  'addModelDirectory', 'removeModelDirectory', 'externalCandidates',
+  'addModelDirectory', 'removeModelDirectory', 'externalCandidates', 'invalidateEditor', 'managedWorkflow',
 ])
 const PREVIEWS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.mp4', '.mov', '.webm', '.mp3', '.wav', '.flac', '.ogg', '.pdf'])
-const REQUEST_TIMEOUT = { installManaged: 300_000, startManaged: 120_000, addModelDirectory: 300_000, externalCandidates: 2000 }
+const REQUEST_TIMEOUT = { installManaged: 300_000, startManaged: 120_000, addModelDirectory: 300_000, externalCandidates: 2000, managedWorkflow: 4000 }
 
-export function createComfyBridge({ runtimeFactory, pickInstall, pickModelDirectory, openExternal, openPath, showItemInFolder }) {
+export function createComfyBridge({ runtimeFactory, pickInstall, pickModelDirectory, openExternal, openPath, showItemInFolder, invalidateEditor, managedWorkflow }) {
   let runtime
   let closed = false
   const getRuntime = () => {
@@ -21,6 +21,10 @@ export function createComfyBridge({ runtimeFactory, pickInstall, pickModelDirect
     return runtime
   }
   const dispatch = async (action, body = {}) => {
+    if (action === 'invalidateEditor') {
+      invalidateEditor?.(body.instanceId)
+      return true
+    }
     if (action === 'openEditor') {
       const url = new URL(body.url)
       if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) ||
@@ -38,6 +42,10 @@ export function createComfyBridge({ runtimeFactory, pickInstall, pickModelDirect
       return true
     }
     const adapter = await getRuntime()
+    if (action === 'managedWorkflow') {
+      const { managed } = await adapter.dispatch('status')
+      return managed?.state === 'running' ? managedWorkflow?.(managed) ?? null : null
+    }
     if (action === 'installManaged') {
       const input = await pickInstall(body.source === 'archive')
       return input ? adapter.dispatch(action, input) : adapter.dispatch('status')

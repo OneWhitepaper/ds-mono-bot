@@ -126,6 +126,51 @@ test('the preload exposes workspace folder selection only to its own team page',
   assert.equal(load('https://example.invalid').exposed.dsBotApp, undefined)
 })
 
+test('the preload gives the ComfyUI handoff only to its own team page and supports unsubscribe', () => {
+  const source = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
+  const origin = 'http://127.0.0.1:43117'
+  const handlers = new Map()
+  const exposed = {}
+  const ipcRenderer = {
+    on(channel, handler) { handlers.set(channel, handler) },
+    removeListener(channel, handler) { if (handlers.get(channel) === handler) handlers.delete(channel) },
+  }
+  runInNewContext(source, {
+    process: { argv: ['electron', '--ds-bot-origin=' + origin] },
+    location: { origin, href: origin + '/' },
+    document: { readyState: 'loading' },
+    window: { addEventListener() {} },
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value } },
+      ipcRenderer,
+    }),
+  })
+
+  const received = []
+  const unsubscribe = exposed.dsBotApp.onComfyEditorHandoff(selection => received.push(selection))
+  const channel = 'ds-bot:comfy-editor-handoff'
+  assert.equal(handlers.has(channel), true)
+  handlers.get(channel)({}, { instanceId: 'local', workflowPath: 'workflows/catalog.json' })
+  handlers.get(channel)({}, { instanceId: 'local', workflowPath: null })
+  handlers.get(channel)({}, { instanceId: 'local' })
+  handlers.get(channel)({}, { workflowPath: null })
+  assert.deepEqual(received, [
+    { instanceId: 'local', workflowPath: 'workflows/catalog.json' },
+    { instanceId: 'local', workflowPath: null },
+  ])
+  unsubscribe()
+  assert.equal(handlers.has(channel), false)
+})
+
+test('only the owning team frame can request the embedded ComfyUI canvas', async () => {
+  const win = window()
+  win.webContents.mainFrame.url = win.url
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  const canvas = state.ipc.get('ds-bot:comfy-editor-canvas')
+  assert.throws(() => canvas({ ...event, senderFrame: { url: win.url } }, { operation: 'read' }), /unknown page/u)
+  assert.deepEqual(await canvas(event, { operation: 'read', instanceId: 'unknown' }), { error: 'unavailable' })
+})
+
 test('a window that is gone for good is built anew and talks to the same Host', async () => {
   const first = window()
   first.destroy()

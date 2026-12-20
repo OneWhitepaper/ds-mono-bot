@@ -46,6 +46,8 @@ const entryCode = `
   export { createSlotRegistry, SETTINGS_SECTION_SLOT } from './ui/src/slots.js'
   export { PluginDiscover } from './ui/src/plugin-discover.js'
   export { ComfyWorkflows } from './ui/src/comfyui-workflows.js'
+  export { ComfyPluginRow } from './ui/src/comfyui-card.js'
+  export { ComfyUIPage } from './ui/src/comfyui-page.js'
   export { ensureLocale, installLocale, t } from '../ds-bot/src/client/i18n.js'
 `
 
@@ -60,6 +62,7 @@ const { outputFiles } = await build({
   platform: 'browser',
   write: false,
   logLevel: 'silent',
+  define: { 'import.meta.url': JSON.stringify(new URL('../ui/src/', import.meta.url).href) },
   external: ['react', 'react-dom'],
   plugins: [{
     name: 'engine-settings-stubs',
@@ -266,6 +269,26 @@ function fakeLocale(initial = 'zh') {
   }
 }
 
+test('ComfyUI keeps a saved download visible and lets users continue it from both entry points', () => {
+  const { mod } = loadMod()
+  const calls = []
+  const managed = { supported: true, partialDownload: true, state: 'paused', completedBytes: 431262758, totalBytes: 810109512 }
+  const data = { enabled: true, runtime: { managed }, instances: [] }
+  const plugin = { data, request: (...args) => calls.push(args), clearMessages() {} }
+  const discover = createHarness(mod.ComfyPluginRow, { plugin }).render()
+  const runtime = createHarness(mod.ComfyUIPage, { plugin, management: { tab: 'runtime' } }).render()
+  for (const tree of [discover, runtime]) {
+    assert.match(textOf(tree), /Download paused/u)
+    assert.match(textOf(tree), /411\.3 MiB \/ 772\.6 MiB/u)
+    const [button] = findAll(tree, node => node.type === 'button' && textOf(node) === 'Continue download')
+    assert.ok(button)
+    button.props.onClick()
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.map(args => args.slice(0, 2)))), [
+    ['install', {}], ['runtime', { operation: 'installManagedDefault' }],
+  ])
+})
+
 test('ComfyUI filters the local list independently and adds selections across searches', async () => {
   const { mod, sandbox } = loadMod()
   const files = [
@@ -305,6 +328,94 @@ test('ComfyUI filters the local list independently and adds selections across se
   assert.deepEqual(checks(render()).map(node => node.props.checked), [true, false, true])
   findAll(render(), node => node.type === 'button' && textOf(node) === 'Add selected (2)')[0].props.onClick()
   assert.deepEqual(added, [['addWorkflows', files[0].path, files[2].path]])
+})
+
+test('ComfyUI management starts and lists the built-in engine first while respecting an explicit Desktop choice', async () => {
+  const { mod, sandbox } = loadMod()
+  const requests = []
+  sandbox.AbortController = AbortController
+  sandbox.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body))
+    return { ok: true, json: async () => ({ data: [] }) }
+  }
+  const managed = { installed: true, state: 'stopped' }
+  const data = { enabled: true, instances: [{ id: 'local', kind: 'external', label: 'Desktop' }], runtime: { managed }, workflows: [] }
+  const props = { data, request: (action, body) => requests.push({ action, ...body }) }
+  const { render } = createHarness(mod.ComfyWorkflows, props)
+  const start = findAll(render(), node => node.type === 'button' && textOf(node).includes('Start engine'))[0]
+  assert.ok(start)
+  start.props.onClick()
+  assert.deepEqual(requests, [{ action: 'runtime', operation: 'startManaged' }])
+  managed.state = 'running'
+  data.instances.push({ id: 'managed', kind: 'managed', label: 'MoMo ComfyUI' })
+  render()
+  await new Promise(setImmediate)
+  assert.deepEqual(requests.at(-1), { action: 'discover', instanceId: 'managed', start: false })
+  createHarness(mod.ComfyWorkflows, { ...props, preferredId: 'local' }).render()
+  await new Promise(setImmediate)
+  assert.deepEqual(requests.at(-1), { action: 'discover', instanceId: 'local', start: false })
+})
+
+test('ComfyUI management opens the saved workflow by exact instance and path', () => {
+  const { mod } = loadMod()
+  const workflowPath = 'workflows/Catalog/Product.json'
+  const data = {
+    enabled: true,
+    instances: [{ id: 'first', kind: 'external' }, { id: 'current', kind: 'external' }],
+    workflows: [
+      { id: 'other-instance', instanceId: 'first', name: 'Other instance', sourcePath: workflowPath, bindings: [] },
+      { id: 'other-folder', instanceId: 'current', name: 'Other folder', sourcePath: 'workflows/Product.json', bindings: [] },
+      { id: 'exact', instanceId: 'current', name: 'Exact workflow', sourcePath: workflowPath, bindings: [] },
+    ],
+  }
+  const mutations = []
+  const plugin = { data, clearMessages() {}, request: (...args) => mutations.push(args) }
+  const { render } = createHarness(mod.ComfyUIPage, { plugin, readOnly: true, management: {
+    tab: 'workflows', instanceId: 'current', workflowPath,
+  } })
+  assert.equal(textOf(findAll(render(), node => node.type === 'h2')[0]), 'Exact workflow')
+  const detailBack = findAll(render(), node => node.type === 'button' && textOf(node) === 'Workflows').at(-1)
+  detailBack.props.onClick()
+  assert.equal(findAll(render(), node => node.type === 'h2').length, 0)
+  assert.deepEqual(mutations, [])
+})
+
+test('ComfyUI management highlights the exact unregistered workflow and leaves it unchecked', async () => {
+  const { mod, sandbox } = loadMod()
+  const workflowPath = 'workflows/Catalog/Product.json'
+  const files = [
+    { path: 'workflows/Product.json', name: 'Product' },
+    { path: workflowPath, name: 'Product' },
+  ]
+  const discovery = []
+  sandbox.AbortController = AbortController
+  sandbox.fetch = async (_url, options) => {
+    discovery.push(JSON.parse(options.body))
+    return { ok: true, json: async () => ({ data: files }) }
+  }
+  const data = {
+    enabled: true,
+    instances: [{ id: 'first', kind: 'external' }, { id: 'current', kind: 'external' }],
+    runtime: { cli: { state: 'ready' } },
+    workflows: [{ id: 'same-path', instanceId: 'first', sourcePath: workflowPath, name: 'Other instance' }],
+  }
+  const mutations = []
+  const plugin = { data, clearMessages() {}, request: (...args) => mutations.push(args) }
+  const { render } = createHarness(mod.ComfyUIPage, { plugin, management: {
+    tab: 'workflows', instanceId: 'current', workflowPath,
+  } })
+  render()
+  await new Promise(setImmediate)
+  const tree = render()
+  assert.deepEqual(discovery, [{ action: 'discover', instanceId: 'current', start: false }])
+  const rows = findAll(tree, node => node.props.className === 'dsb-comfy-check')
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].props['data-comfy-current-workflow'], '')
+  assert.match(textOf(rows[0]), /Current workflow/u)
+  assert.equal(findAll(rows[0], node => node.props.title === workflowPath).length, 1)
+  assert.equal(findAll(rows[0], node => node.type === 'input')[0].props.checked, false)
+  assert.equal(rows[1].props['data-comfy-current-workflow'], undefined)
+  assert.deepEqual(mutations, [])
 })
 
 test('PluginDiscover shows Git options and submits a canonical index address', async () => {

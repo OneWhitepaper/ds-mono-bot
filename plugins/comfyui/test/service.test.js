@@ -33,12 +33,22 @@ async function setup(t, nodeCatalog = catalog) {
   const dir = join(base, 'state')
   const prompts = new Map()
   const calls = []
+  const runtimeCalls = []
   const deliveries = []
+  const destinations = [
+    { source: { ...source, sessionId: 'agent-a' }, id: 'agent-a', kind: 'agent', label: 'Project A' },
+    { source: { sessionId: 'bot-chat-a', botId: 'bot-a' }, id: 'bot-chat-a', kind: 'bot', label: 'Portrait Bot' },
+    { source: { sessionId: 'room-session-a', roomId: 'room-a', botId: 'bot-a' }, id: JSON.stringify(['room-a', 'bot-a']),
+      sessionId: 'room-session-a', kind: 'room', label: 'Team', description: 'Portrait Bot' },
+    { source: { ...source, sessionId: 'agent-b', projectId: 'project-b' }, id: 'agent-b', kind: 'agent', label: 'Project B' },
+  ]
   let lost = false
   let revoked = false
   let enter
   let service
   let managed = { state: 'missing' }
+  let activeTab = null
+  let onStart
   let deliveryBlocked = false
   const remote = [{ filename: 'result.png', subfolder: '', type: 'output' }]
   const runner = {
@@ -71,7 +81,10 @@ async function setup(t, nodeCatalog = catalog) {
       assertWritable: async () => {},
       subjects: async () => subjects,
       authorized: () => !revoked,
+      handoffAuthorized: () => !revoked,
+      handoffDestinations: async () => destinations,
       fromExecution: exec => exec.owner,
+      directRequest: async exec => !exec.background,
       rootsFor: async () => [{ path: root, primary: true }],
       async deliver(job) {
         if (deliveryBlocked) throw new Error('The conversation is unavailable.')
@@ -79,18 +92,25 @@ async function setup(t, nodeCatalog = catalog) {
         if (enter) await enter
       },
     },
-    invokeRuntime: async action => action === 'cliCommand' ? { executable: '/opt/comfy' } : { cli: { state: 'ready' }, managed },
+    invokeRuntime: async action => {
+      runtimeCalls.push(action)
+      if (action === 'managedWorkflow') return activeTab
+      if (action === 'startManaged') onStart?.()
+      return action === 'cliCommand' ? { executable: '/opt/comfy' } : { cli: { state: 'ready' }, managed }
+    },
   }
   const admin = (action, body = {}) => service.adminAction({ action, ...body })
   const model = (action, body, exec) => service.modelAction(action, body, exec)
   service = createComfyService(options)
   t.after(async () => { await service.close(); await rm(base, { recursive: true, force: true }) })
   return {
-    admin, model, calls, deliveries, root, runner,
+    admin, model, calls, runtimeCalls, deliveries, root, runner,
     makeLost() { lost = true },
     revoke() { revoked = true },
-    startManaged(generation) { managed = { state: 'running', generation, version: '0.47.5', address: 'http://127.0.0.1:8190' } },
-    stopManaged() { managed = { state: 'stopped' }; prompts.clear() },
+    startManaged(generation, port = 8190) { managed = { state: 'running', installed: true, generation, version: '0.47.5', address: `http://127.0.0.1:${port}` } },
+    stopManaged() { managed = { state: 'stopped', installed: true }; prompts.clear() },
+    whenStarting(callback) { onStart = callback },
+    showTab(value) { activeTab = value },
     blockPublishingResult(value) { deliveryBlocked = value },
     end(promptId) { prompts.get(promptId).status = 'succeeded' },
     blockDelivery(promise) { enter = promise },
@@ -426,6 +446,51 @@ async function published(app, {
   return app.admin('publish', { workflowId: workflow.id, access })
 }
 
+test('handoff verifies a saved published workflow and limits choices to authorized Agent and Bot chats', async t => {
+  const app = await setup(t)
+  const workflow = await published(app)
+  const result = await app.admin('handoff', { instanceId: workflow.instanceId, workflowPath: 'workflows/Sub/Catalog.json' })
+  assert.equal(result.currentStatus, 'ready')
+  assert.deepEqual(result.workflows.map(item => item.id), [workflow.id])
+  assert.deepEqual(result.workflows[0].destinationIds.sort(), [JSON.stringify(['room-a', 'bot-a']), 'agent-a', 'bot-chat-a'].sort())
+  assert.deepEqual(result.destinations.map(item => item.id).sort(), [JSON.stringify(['room-a', 'bot-a']), 'agent-a', 'bot-chat-a'].sort())
+  assert.deepEqual(Object.keys(result.destinations[0]).sort(), ['id', 'kind', 'label'])
+  assert.equal(result.destinations.find(item => item.kind === 'room').sessionId, 'room-session-a')
+})
+
+test('handoff reports saved workflow changes, unpublished state, and unknown paths without exposing a stale choice', async t => {
+  const app = await setup(t)
+  const workflow = await published(app)
+  const instanceId = workflow.instanceId
+
+  app.runner.readWorkflow = async () => ({ ...canvas, nodes: [{ id: 2, type: 'Updated' }] })
+  let result = await app.admin('handoff', { instanceId, workflowPath: 'workflows/Sub/Catalog.json' })
+  assert.equal(result.currentStatus, 'changed')
+  assert.deepEqual(result.workflows, [])
+  assert.deepEqual(result.destinations, [])
+
+  app.runner.readWorkflow = async () => canvas
+  await app.admin('unpublish', { workflowId: workflow.id })
+  result = await app.admin('handoff', { instanceId, workflowPath: 'workflows/Sub/Catalog.json' })
+  assert.equal(result.currentStatus, 'unpublished')
+  assert.deepEqual(result.workflows, [])
+
+  const [other] = await app.admin('import', { instanceId, name: 'Other', graph })
+  await app.admin('configure', { workflowId: other.id, bindings: [
+    { name: 'width', nodeId: '1', input: 'width', type: 'integer', required: true },
+  ] })
+  await app.admin('trial', { workflowId: other.id, params: { width: 77 } })
+  await until(async () => app.calls.length, count => count === 2)
+  app.end(app.calls[1].promptId)
+  await until(async () => (await app.admin('status')).workflows.find(item => item.id === other.id),
+    item => item.lastTrial?.status === 'succeeded')
+  await app.admin('publish', { workflowId: other.id, access: { projectIds: ['project-a'], botIds: [], roomIds: [] } })
+  result = await app.admin('handoff', { instanceId, workflowPath: 'workflows/not-registered.json' })
+  assert.equal(result.currentStatus, 'unregistered')
+  assert.deepEqual(result.workflows.map(item => item.id), [other.id])
+  await assert.rejects(app.admin('handoff', { instanceId, workflowPath: '../outside.json' }), /saved ComfyUI JSON workflow/)
+})
+
 test('workflow search respects access and a requested image count uses one native batch only', async t => {
   const app = await setup(t, { EmptyLatentImage: { input: { required: { batch_size: ['INT', { min: 1, max: 4 }] } } } })
   await app.admin('enable')
@@ -445,6 +510,8 @@ test('workflow search respects access and a requested image count uses one nativ
   assert.deepEqual(await app.model('list', query, by({ ...source, projectId: 'project-b' }, 'q1')), [])
   assert.deepEqual(await app.model('list', { query: 'background' }, by(source, 'q2')), [])
   const [match] = await app.model('list', query, by(source, 'q3'))
+  assert.deepEqual(await app.model('list', { query: flow.id }, by(source, 'q4')), [match])
+  assert.deepEqual(await app.model('list', { query: flow.id }, by({ ...source, projectId: 'project-b' }, 'q5')), [])
   assert.equal(match.countParameter, 'batch_size')
   assert.equal(match.parameters[0].max, 4)
   await assert.rejects(app.model('run', { ...selector, outputCount: 5 }, by(source, 'large')), /Invalid value/)
@@ -554,6 +621,185 @@ test('lost acknowledgement recovers by client ID, group access requires both gra
   assert.equal((await app.model('cancel', { jobId: task.id }, by(room, 'cancel'))).status, 'cancelled')
   assert.equal((await request).status, 'cancelled')
   assert.equal(app.calls.length, 2)
+})
+
+test('direct chats discover the built-in engine on demand and never fall back to a saved Desktop connection', async t => {
+  const app = await setup(t)
+  await app.admin('enable')
+  await app.admin('connect', { url: '127.0.0.1:8188' })
+  const connect = (body = {}) => app.model('connectBuiltin', body, by(source, 'inspect'))
+  const seen = []
+  app.runner.listWorkflows = async instance => {
+    seen.push(instance.url)
+    return [
+      { path: 'workflows/商品/换装.json' }, { path: 'workflows/Sample.json' },
+      { path: 'workflows/../outside.json' }, { path: 'workflows/.index.json' },
+      ...Array.from({ length: 52 }, (_, index) => ({ path: `workflows/Demo-${index}.json` })),
+    ]
+  }
+  assert.equal((await connect()).state, 'missing')
+  app.stopManaged()
+  assert.equal((await connect({ start: false })).state, 'stopped')
+  assert.ok(!app.runtimeCalls.includes('startManaged'))
+  app.whenStarting(() => app.startManaged('first', 47842))
+  app.showTab({ name: '单张换装', path: 'workflows/商品/换装.json', modified: true, nodeCount: 6, widgets: ['private'] })
+  const first = await connect({ url: '127.0.0.1:8188', instanceId: 'external' })
+  assert.equal(first.connected, true)
+  assert.equal(first.instance, 'managed')
+  assert.equal(first.publishedForThisChat.total, 0)
+  assert.equal(first.editorStatus, 'read')
+  assert.deepEqual(first.activeWorkflow, { name: '单张换装', modified: true, temporary: false, nodeCount: 6 })
+  assert.equal(first.savedWorkflows.total, 54)
+  assert.equal(first.savedWorkflows.names.length, 50)
+  assert.doesNotMatch(JSON.stringify(first), /workflows\/|127\.0\.0\.1|private|generation/u)
+  assert.equal((await connect({ offset: first.savedWorkflows.nextOffset })).savedWorkflows.names.length, 4)
+  app.startManaged('second', 49222)
+  assert.deepEqual((await connect({ query: 'ＳＡＭＰＬＥ' })).savedWorkflows.names, ['Sample'])
+  assert.deepEqual(seen, ['http://127.0.0.1:47842', 'http://127.0.0.1:47842', 'http://127.0.0.1:49222'])
+  assert.ok(!app.runtimeCalls.includes('externalCandidates'))
+  assert.deepEqual(await app.admin('jobs'), [])
+  assert.deepEqual((await app.admin('status')).workflows, [])
+  await assert.rejects(connect({ offset: -1 }), { status: 400 })
+})
+
+test('built-in connections distinguish editor availability from engine and directory status', async t => {
+  const app = await setup(t)
+  await app.admin('enable')
+  const connect = () => app.model('connectBuiltin', {}, by(source, 'inspect'))
+  app.stopManaged()
+  app.whenStarting(() => { throw new Error('private diagnostics') })
+  await assert.rejects(connect(), /could not start/)
+  app.startManaged('one')
+  app.runner.listWorkflows = async () => []
+  for (const status of ['editor_not_open', 'editor_loading']) {
+    app.showTab({ status })
+    const result = await connect()
+    assert.equal(result.editorStatus, status)
+    assert.equal(result.activeWorkflow, null)
+    assert.deepEqual(result.savedWorkflows, { total: 0, names: [] })
+  }
+  app.showTab(null)
+  app.runner.listWorkflows = async () => { throw new Error('private diagnostics') }
+  const result = await connect()
+  assert.equal(result.connected, true)
+  assert.equal(result.editorStatus, 'unavailable')
+  assert.equal(result.savedWorkflows, null)
+  assert.match(result.catalogError, /could not be read/u)
+  app.runner.stats = async () => { throw new Error('private diagnostics') }
+  await assert.rejects(connect(), /did not pass its connection check/)
+})
+
+test('direct chats inspect a single saved built-in workflow with the editor closed', async t => {
+  const app = await setup(t)
+  await app.admin('enable')
+  app.startManaged('original')
+  app.showTab({ status: 'editor_not_open' })
+  const picked = { path: 'workflows/Nested/商品图.json' }
+  app.runner.listWorkflows = async () => [picked]
+  let reads = 0
+  app.runner.readWorkflow = async (instance, path) => {
+    assert.equal(instance.id, 'managed')
+    assert.equal(path, picked.path)
+    reads++
+    return { nodes: [
+      { id: 1, type: 'CustomLoader', title: 'private title', widgets_values: ['private prompt'] },
+      { id: 2, type: 'CustomSampler', inputs: [
+        { name: 'image', type: 'IMAGE' },
+        { name: 'steps', type: 'INT', widget: { name: 'steps' } },
+        { name: 'api_key', type: 'STRING' },
+      ] },
+    ], links: [[1, 1, 0, 2, 0, 'IMAGE']] }
+  }
+  const inspect = (name, owner = source) => app.model('connectBuiltin', { workflowName: name }, by(owner, 'inspect'))
+  const result = await inspect('商品图')
+  assert.equal(result.editorStatus, 'editor_not_open')
+  assert.equal(result.publishedForThisChat.total, 0)
+  assert.equal(result.savedWorkflow.name, '商品图')
+  assert.equal(result.savedWorkflow.nodeCount, 2)
+  assert.deepEqual(result.savedWorkflow.links, [{ from: '1', fromSlot: 0, to: '2', toSlot: 0 }])
+  assert.deepEqual(result.savedWorkflow.nodes[1].inputs, [
+    { name: 'image', slot: 0, type: 'IMAGE' }, { name: 'steps', slot: 1, type: 'INT', widget: 'steps' },
+  ])
+  assert.doesNotMatch(JSON.stringify(result), /private|api_key|Nested/u)
+  await assert.rejects(inspect(picked.path), { status: 400 })
+  await assert.rejects(inspect('其他工作流'), { status: 404 })
+  await assert.rejects(inspect('商品图', { sessionId: 'room-chat', botId: 'bot-a', roomId: 'room-a' }), { status: 403 })
+  app.runner.listWorkflows = async () => [picked, { path: 'workflows/Another/商品图.json' }]
+  await assert.rejects(inspect('商品图'), { status: 409 })
+  assert.equal(reads, 1)
+  app.runner.listWorkflows = async () => [picked]
+  app.runner.readWorkflow = async () => { app.startManaged('restart'); return canvas }
+  await assert.rejects(inspect('商品图'), { status: 409 })
+  app.runner.readWorkflow = async () => { app.revoke(); return canvas }
+  await assert.rejects(inspect('商品图'), { status: 403 })
+})
+
+test('a restart, loss of access or an indirect request prevents exposing the built-in directory and tab', async t => {
+  const app = await setup(t)
+  await app.admin('enable')
+  app.startManaged('generation-1')
+  const inspect = exec => app.model('connectBuiltin', {}, exec)
+  await assert.rejects(inspect({ ...by(source, 'schedule'), background: true }), { status: 403 })
+  await assert.rejects(inspect(by({ botId: 'bot-a', roomId: 'room-a', sessionId: 'room-chat' }, 'group')), { status: 403 })
+  assert.ok(!app.runtimeCalls.includes('managedWorkflow'))
+  app.runner.listWorkflows = async () => { app.startManaged('generation-2'); return [] }
+  await assert.rejects(inspect(by(source, 'restart')), { status: 409 })
+  app.runner.listWorkflows = async () => { app.revoke(); return [] }
+  await assert.rejects(inspect(by(source, 'revoked')), { status: 403 })
+})
+
+test('published workflow access and execution stay pinned to the requested instance across port changes', async t => {
+  const app = await setup(t)
+  app.startManaged('original')
+  const managed = await published(app, { managed: true })
+  app.showTab({ name: 'Catalog', path: managed.sourcePath, temporary: false })
+  const external = await app.admin('connect', { url: '127.0.0.1:8188' })
+  const [other] = await app.admin('import', { instanceId: external.id, graph, name: managed.name })
+  await app.admin('trial', { workflowId: other.id })
+  await until(() => app.calls.length, count => count === 2)
+  app.end(app.calls[1].promptId)
+  await until(async () => (await app.admin('status')).workflows.find(item => item.id === other.id), w => w.lastTrial?.status === 'succeeded')
+  await app.admin('publish', { workflowId: other.id, access: { projectIds: [source.projectId] } })
+  const inspect = owner => app.model('connectBuiltin', {}, by(owner, 'inspect'))
+  const denied = await inspect({ ...source, projectId: 'project-b' })
+  assert.doesNotMatch(JSON.stringify(denied), /Catalog/u)
+  assert.equal(denied.activeWorkflow, null)
+  assert.equal(denied.editorStatus, 'unavailable')
+  await assert.rejects(app.model('connectBuiltin', { workflowName: 'Catalog' }, by({ ...source, projectId: 'project-b' }, 'hidden')), { status: 404 })
+  const allowed = await inspect(source)
+  assert.deepEqual(allowed.publishedForThisChat.workflows.map(item => item.id), [managed.id])
+  for (const [instance, flow] of [['managed', managed], ['external', other]]) {
+    const rows = await app.model('list', { query: 'Catalog', instance }, by(source, 'list'))
+    assert.deepEqual(rows.map(item => [item.instance, item.id]), [[instance, flow.id]])
+  }
+  await assert.rejects(app.model('run', { instance: 'managed', workflowId: other.id, revision: other.revision }, by(source, 'mismatch')), { status: 409 })
+  app.startManaged('new', 49781)
+  const task = app.model('run', { instance: 'managed', workflowId: managed.id, revision: managed.revision }, by(source, 'run'))
+  await until(() => app.calls.length, count => count === 3)
+  assert.equal(app.calls[2].address, 'http://127.0.0.1:49781')
+  app.end(app.calls[2].promptId)
+  assert.equal((await task).status, 'succeeded')
+  await app.admin('unpublish', { workflowId: managed.id })
+  assert.doesNotMatch(JSON.stringify(await inspect(source)), /Catalog/u)
+})
+
+test('the editor starts and registers a managed installation before returning its active address', async t => {
+  const app = await setup(t)
+  assert.deepEqual((await app.admin('enable')).instances, [])
+  app.startManaged('editor-generation')
+  assert.deepEqual(await app.admin('editorTarget', { instanceId: 'managed' }), {
+    instanceId: 'managed', kind: 'managed', url: 'http://127.0.0.1:8190', user: undefined, generation: 'editor-generation',
+  })
+  assert.deepEqual((await app.admin('status')).instances.map(item => item.id), ['managed'])
+  app.stopManaged()
+  await assert.rejects(app.admin('editorTarget', { instanceId: 'managed' }), /Start the MoMo-managed ComfyUI instance/u)
+})
+
+test('the runtime page can resume the default managed download', async t => {
+  const app = await setup(t)
+  await app.admin('enable')
+  await app.admin('runtime', { operation: 'installManagedDefault' })
+  assert.equal(app.runtimeCalls.at(-1), 'installManagedDefault')
 })
 
 test('managed status checks engine metadata once per process even when the package version differs', async t => {

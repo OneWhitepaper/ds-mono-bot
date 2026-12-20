@@ -6,105 +6,17 @@ import { Choice, EmptyState, SettingRow, SettingSection, StatusAlert } from '../
 import { comfyErrorText, comfyRequest } from './comfyui-api.js'
 import { COMFYUI_DESCRIPTION, ComfyButton } from './comfyui-card.js'
 import { comfyText as text } from './comfyui-copy.js'
+import { prettyBytes, runtimeActive, runtimeState } from './comfyui-status.js'
 import { ComfyDialog, ComfyErrorContext, ComfyWorkflows } from './comfyui-workflows.js'
 
-export const COMFYUI_PAGE = 'comfyui'
 const STATUSES = {
   preparing: 'Checking', submitting: 'Submitting', submission_unknown: 'Submission needs review', queued: 'Queued',
   running: 'Running', recovering: 'Recovering status', succeeded: 'Completed', completed: 'Completed',
   delivery_failed: 'Results ready', collecting: 'Delivering', delivering: 'Delivering', failed: 'Failed', cancelled: 'Cancelled', cancel_requested: 'Cancel requested',
 }
 const CANCELLABLE_JOBS = new Set(['queued', 'running'])
-const RUNTIME_STATES = {
-  missing: 'Not installed', installing: 'Installing', downloading: 'Downloading', verifying: 'Verifying', extracting: 'Extracting',
-  initializing: 'Initializing', checking: 'Checking', starting: 'Starting', ready: 'Ready', stopped: 'Stopped', running: 'Running',
-  error: 'Failed', cancelled: 'Cancelled',
-}
-const RUNTIME_ACTIVE = new Set(['installing', 'downloading', 'verifying', 'extracting', 'initializing', 'checking', 'starting'])
 const jobStatus = value => text(STATUSES[value] ?? 'Unavailable')
-const runtimeState = value => text(RUNTIME_STATES[value] ?? 'Unavailable')
 const endpoint = 'http://127.0.0.1:8188'
-
-export function useComfyPlugin(active) {
-  const [data, setData] = useState(null)
-  const [failure, setFailure] = useState('')
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [busy, setBusy] = useState('')
-  const activeRequest = useRef(null)
-  const activeMutation = useRef(false)
-  const alive = useRef(true)
-  const refresh = useCallback(async () => {
-    if (!alive.current) return
-    activeRequest.current?.abort()
-    const controller = new AbortController()
-    activeRequest.current = controller
-    try {
-      const result = await comfyRequest('status', {}, controller.signal)
-      if (!controller.signal.aborted) { setData(result); setFailure('') }
-    } catch (failure) {
-      if (!controller.signal.aborted) setFailure(failure.message)
-    } finally {
-      if (activeRequest.current === controller) activeRequest.current = null
-    }
-  }, [])
-  useEffect(() => {
-    alive.current = true
-    void refresh()
-    return () => { alive.current = false; activeRequest.current?.abort() }
-  }, [refresh])
-  useEffect(() => {
-    if (!active || !data?.enabled) return undefined
-    const timer = setInterval(() => { if (!activeRequest.current) void refresh() }, 3500)
-    return () => clearInterval(timer)
-  }, [active, data?.enabled, refresh])
-  const request = useCallback(async (action, args, onSuccess, successNotice) => {
-    const interrupt = action === 'runtime' && args?.operation === 'cancel'
-    if (activeMutation.current && !interrupt) return
-    if (!interrupt) {
-      activeMutation.current = true
-      setBusy(args?.operation || action)
-    }
-    setError('')
-    setNotice('')
-    try {
-      const result = await comfyRequest(action, args)
-      if (alive.current) {
-        if ((action === 'enable' || action === 'disable') && result?.enabled !== undefined) setData(result)
-        if (action === 'runtime' && result?.managed) setData(previous => previous ? { ...previous, runtime: result } : previous)
-        const instance = action === 'connect' ? result : action === 'detectExternal' ? result?.instance : null
-        if (instance?.id) setData(previous => previous ? {
-          ...previous, instances: [...(previous.instances ?? []).filter(item => item.id !== instance.id), instance],
-        } : previous)
-        if (action === 'disconnect' && result === true) setData(previous => previous ? {
-          ...previous, instances: (previous.instances ?? []).filter(item => item.id !== args.instanceId),
-        } : previous)
-        const updated = action === 'addWorkflows' ? result.added : action === 'import' ? result
-          : ['configure', 'compile', 'publish', 'unpublish'].includes(action) ? [result] : []
-        if (updated.length) setData(previous => {
-          const workflows = new Map(previous.workflows.map(item => [item.id, item]))
-          for (const workflow of updated) workflows.set(workflow.id, workflow)
-          return { ...previous, workflows: [...workflows.values()] }
-        })
-        if (action === 'trial') setData(previous => ({ ...previous, workflows: previous.workflows.map(workflow =>
-          workflow.id === result.workflowId ? { ...workflow, lastTrial: result, previewUrl: null } : workflow) }))
-        void refresh()
-        if (successNotice) setNotice(text(successNotice))
-        onSuccess?.(result)
-      }
-      return result
-    } catch (failure) {
-      if (alive.current) setError(failure.message)
-    } finally {
-      if (!interrupt) {
-        activeMutation.current = false
-        if (alive.current) setBusy('')
-      }
-    }
-  }, [refresh])
-  const clearMessages = useCallback(() => { setNotice(''); setError('') }, [])
-  return { data, failure, error, notice, busy, request, refresh, clearMessages }
-}
 
 function useJobs(active) {
   const [jobs, setJobs] = useState(null)
@@ -138,13 +50,6 @@ function readableTime(value) {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return ''
   return new Intl.DateTimeFormat(dateLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(date)
-}
-
-function prettyBytes(value) {
-  if (!Number.isFinite(value) || value <= 0) return ''
-  const units = ['B', 'KiB', 'MiB', 'GiB']
-  const power = Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)))
-  return new Intl.NumberFormat(dateLocale(), { maximumFractionDigits: 1 }).format(value / 1024 ** power) + ' ' + units[power]
 }
 
 function jobSubject(job, subjects) {
@@ -234,9 +139,11 @@ function DetectedInstances({ candidates, open, leaving, busy, onClose, onManual,
 }
 
 function ManagedRuntime({ managed, run, busy, readOnly, onRemove, onInstall }) {
-  const active = RUNTIME_ACTIVE.has(managed.state)
+  const active = runtimeActive.has(managed.state)
   const running = managed.state === 'running' || Boolean(managed.address)
   const installed = managed.installed === true
+  const resumable = managed.partialDownload === true && !running
+  const retryable = ['error', 'cancelled'].includes(managed.state)
   const canInstall = !readOnly && managed.supported && !installed
   const disabled = Boolean(busy || readOnly || active)
   const changeDisabled = disabled || running
@@ -251,18 +158,22 @@ function ManagedRuntime({ managed, run, busy, readOnly, onRemove, onInstall }) {
     managed.directory ? h(SettingRow, { label: text('Installation folder'), hint: managed.directory }) : null,
     managed.size && !installed ? h(SettingRow, { label: text('Download size'), hint: prettyBytes(managed.size) }) : null,
     managed.requiredBytes && !installed ? h(SettingRow, { label: text('Free space required'), hint: prettyBytes(managed.requiredBytes) }) : null,
-    active && managed.totalBytes > 0 ? h(SettingRow, { label: text('Downloading'), hint: prettyBytes(managed.completedBytes) + ' / ' + prettyBytes(managed.totalBytes) },
-      h('progress', { value: managed.completedBytes, max: managed.totalBytes, 'aria-label': text('Downloading') })) : null,
+    managed.totalBytes > 0 ? h(SettingRow, {
+      label: text(managed.state === 'downloading' ? 'Downloading' : 'Downloaded'),
+      hint: prettyBytes(managed.completedBytes) + ' / ' + prettyBytes(managed.totalBytes),
+    },
+      h('progress', { value: managed.completedBytes, max: managed.totalBytes, 'aria-label': text('Download progress') })) : null,
     managed.error ? h(SettingRow, { label: h(StatusAlert, { error: comfyErrorText(managed.error) }) }) : null,
     canInstall ? h(SettingRow, { label: text('Managed installation'), className: 'dsb-comfy-row-actions' },
-      h(ComfyButton, { label: 'Install with MoMo', primary: true, disabled, onClick: () => onInstall('download') }),
+      h(ComfyButton, { label: resumable ? 'Continue download' : retryable ? 'Retry download' : 'Install with MoMo',
+        primary: true, disabled, onClick: () => resumable || retryable ? run('installManagedDefault') : onInstall('download') }),
       h(ComfyButton, { label: 'Choose a local environment package', disabled, onClick: () => onInstall('archive') })) : null,
     installed && !readOnly ? h(SettingRow, {
       label: text('Runtime'), hint: running ? text('Stop the engine to change its installation.') : null, className: 'dsb-comfy-row-actions', stack: true,
     },
       h(ComfyButton, { label: running ? 'Stop engine' : 'Start engine', disabled, onClick: () => run(running ? 'stopManaged' : 'startManaged') }),
       h(ComfyButton, { label: 'Test connection', disabled: disabled || !running, onClick: () => run('checkManaged', {}, 'Connection verified.') }),
-      h(ComfyButton, { label: 'Repair engine', disabled: changeDisabled, onClick: () => run('repairManaged') }),
+      h(ComfyButton, { label: resumable ? 'Continue download' : 'Repair engine', disabled: changeDisabled, onClick: () => run('repairManaged') }),
       managed.canRollback ? h(ComfyButton, { label: 'Rollback engine', disabled: changeDisabled, onClick: () => run('rollbackManaged') }) : null,
       h(ComfyButton, { label: 'Uninstall engine', disabled, onClick: onRemove })) : null)
   const modelFolders = h(SettingSection, {
@@ -278,7 +189,7 @@ function ManagedRuntime({ managed, run, busy, readOnly, onRemove, onInstall }) {
   return h(Fragment, null, instance, modelFolders)
 }
 
-function ComfyRuntime({ data, readOnly, request, busy, onBack, detection, setDetection, detect, onConnected }) {
+function ComfyRuntime({ data, readOnly, request, busy, onBack, detection, setDetection, detect, onConnected, onOpenEditor }) {
   const [modal, setModal] = useState(null)
   const choosing = detection?.status === 'choose'
   const displayedModal = modal ?? (choosing ? detection : null)
@@ -328,7 +239,7 @@ function ComfyRuntime({ data, readOnly, request, busy, onBack, detection, setDet
       className: 'dsb-comfy-row-actions',
     },
     h(ComfyButton, { label: 'Test connection', disabled: busy, onClick: () => testConnection(instance) }),
-    h(ComfyButton, { label: 'Open editor', disabled: busy, onClick: () => void request('openEditor', { instanceId: instance.id }) }),
+    onOpenEditor ? h(ComfyButton, { label: 'Open editor', disabled: busy, onClick: () => onOpenEditor(instance.id) }) : null,
     !readOnly && instance.kind !== 'managed' ? h(ComfyButton, { label: 'Remove connection', disabled: busy,
       onClick: () => setModal({ kind: 'disconnect', instanceId: instance.id }),
     }) : null)) : h(SettingRow, { label: text('No connected instances.') })),
@@ -354,33 +265,43 @@ function ComfyRuntime({ data, readOnly, request, busy, onBack, detection, setDet
         : kept.kind === 'uninstall' ? h('p', { className: 'bt-set-hint' }, text('Keep models, workflows and output files.')) : null) : null)
 }
 
-export function ComfyUIPage({ plugin, readOnly, onBack, onOpenSource }) {
-  const [tab, setTab] = useState('workflows')
+export function ComfyUIPage({ plugin, readOnly, onBack, onOpenSource, onOpenEditor, management }) {
+  const [tab, setTab] = useState(management?.tab ?? 'workflows')
   const [detection, setDetection] = useState(null)
-  const [preferredId, setPreferredId] = useState('')
-  const [selected, setSelected] = useState(null)
+  const [preferredId, setPreferredId] = useState(management?.instanceId ?? '')
+  const [selected, setSelected] = useState(() => management?.instanceId && management.workflowPath
+    ? { sourcePath: management.workflowPath } : null)
   const [scan, setScan] = useState(0)
   const { data, failure, busy, error, notice, refresh, request, clearMessages } = plugin
   const { jobs, error: jobsError, reload } = useJobs(Boolean(data?.enabled && tab === 'jobs'))
   const back = useRef(null)
   useEffect(() => { back.current?.focus({ preventScroll: true }) }, [])
-  const choose = next => { setTab(next); clearMessages() }
-  const connected = instance => {
-    setDetection({ status: 'connected', instance })
-    setPreferredId(instance.id)
+  const choose = useCallback(next => { setTab(next); clearMessages() }, [clearMessages])
+  const chooseInstance = useCallback(id => {
+    setPreferredId(id)
     setSelected(null)
+  }, [])
+  const connected = useCallback(instance => {
+    setDetection({ status: 'connected', instance })
+    chooseInstance(instance.id)
     choose('workflows')
-  }
-  const detect = () => {
+  }, [choose, chooseInstance])
+  const detect = useCallback(() => {
     setDetection(null)
     void request('detectExternal', {}, result => result?.instance ? connected(result.instance) : setDetection(result))
-  }
+  }, [connected, request])
+  const connectOnOpen = useRef(false)
+  useEffect(() => {
+    if (!management?.detect || connectOnOpen.current || !data?.enabled || busy || readOnly) return
+    connectOnOpen.current = true
+    detect()
+  }, [data?.enabled, busy, readOnly, management?.detect, detect])
   return h(ComfyErrorContext.Provider, { value: error },
     h('div', { className: 'dsb-comfy-page', 'data-comfyui-plugin': '' },
       h('button', { ref: back, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon dsb-comfy-back', onClick: onBack },
         h(ChevronLeftIcon), text('Plugins')),
       h('header', { className: 'dsb-plugin-center-heading' },
-        h('div', null, h('h1', null, 'ComfyUI'), h('p', null, text(COMFYUI_DESCRIPTION))),
+        h('div', null, h('h1', null, text('Manage ComfyUI')), h('p', null, text(COMFYUI_DESCRIPTION))),
         h(ComfyButton, { label: 'Refresh', icon: h(RefreshIcon), disabled: Boolean(busy), onClick: () => { void refresh(); reload(); setScan(value => value + 1) } })),
       h(StatusAlert, { error: error || failure, notice }),
       !data ? !failure && h('p', { className: 'bt-set-hint', role: 'status' }, text('Loading…'))
@@ -393,10 +314,11 @@ export function ComfyUIPage({ plugin, readOnly, onBack, onOpenSource }) {
               pick: choose, translate: false, disabled: Boolean(busy),
             })),
             tab === 'workflows' ? h(ComfyWorkflows, { data, busy: Boolean(busy), readOnly, request,
-              preferredId, setPreferredId, selected, setSelected, scan, onConnect: () => { choose('runtime'); detect() },
+              preferredId, setPreferredId: chooseInstance, selected, setSelected, scan, onOpenEditor,
+              onConnect: () => { choose('runtime'); detect() },
               onRuntime: () => choose('runtime'), onJobs: () => choose('jobs'), jobStatus })
               : tab === 'jobs' ? h(ComfyJobs, { jobs, error: jobsError, reload, subjects: data.subjects, workflows: data.workflows,
                 onPublish: id => { setSelected({ id, publish: true }); choose('workflows') },
                 busy: Boolean(busy), readOnly, request, onOpenSource,
-              }) : h(ComfyRuntime, { data, busy, readOnly, request, onBack, detection, setDetection, detect, onConnected: connected }))))
+              }) : h(ComfyRuntime, { data, busy, readOnly, request, onBack, detection, setDetection, detect, onConnected: connected, onOpenEditor }))))
 }

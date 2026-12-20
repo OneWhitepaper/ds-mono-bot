@@ -572,6 +572,28 @@ test('Browser and Computer Use tools render action, target, screenshot thumbnail
   }
 })
 
+test('job_output renders while waiting and opens the output once the result arrives', t => {
+  const h = createHarness()
+  const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  t.after(registerBuiltinToolViews(registry))
+  const card = h.mount(ToolCallCard)
+  t.after(() => card.unmount())
+  const render = (phase, content) => card.render({
+    registry, sessionId: 'parent-1',
+    block: h.makeBlock('job_output', { job_id: 'job-1', wait: true }, { phase, content }),
+  })
+  const header = tree => h.all(tree, node => node.props?.className === 'dsb-tool-head')[0]
+  for (const phase of ['preparing', 'start']) {
+    const tree = render(phase)
+    assert.match(h.textOf(tree), /Job output/)
+    assert.equal(header(tree).props.disabled, true)
+  }
+  const result = render('result', [{ type: 'text', text: 'Build complete\n[status: completed]' }])
+  header(result).props.onClick()
+  assert.match(h.textOf(card.render()), /Build complete/)
+})
+
 test('Subagent card opens child session in viewer, and background job card streams live output with two-press Stop', async () => {
   const h = createHarness()
   const {

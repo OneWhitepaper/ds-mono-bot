@@ -303,6 +303,66 @@ test('local polling updates a ready cloud catalog on schedule without rewriting 
   assert.equal(f.routeWrites().keys, initialWrites.keys)
 })
 
+test('a transient cloud refresh keeps verified models and preferences until the scheduled retry succeeds', async t => {
+  let clock = 0, attempts = 0
+  const chat = { id: 'primary', model: 'chat', api: 'openai-completions' }
+  const f = fixture(t, { now: () => clock, models: () => {
+    attempts++
+    if (attempts === 1) return { catalogVersion: 2, revision: 1, models: [chat] }
+    if (attempts === 2) throw Object.assign(new Error('private upstream text'), { code: 'bot/refused', details: { momoAccountCode: 'network-error' } })
+    return { catalogVersion: 2, revision: 2, models: [] }
+  } })
+  const warnings = [], logs = []
+  f.rt.warn = (...args) => warnings.push(args)
+  f.rt.ctx.logger.info = (...args) => logs.push(args)
+  await f.start()
+  const { preferenceScope } = (await f.post('momo-account-model-selection')).value
+  const preferences = { displayName: 'My model' }
+  assert.equal((await f.post(editCloudModel, { ...chat, preferenceScope, preferences })).ok, true)
+  const before = f.routeWrites()
+  clock = 60_000
+  await Promise.all([f.post('state'), f.post('state')])
+  assert.deepEqual((await f.post('momo-account-models')).value, [chat])
+  assert.deepEqual(f.rt.momoModelPreferences('momo-cloud/momo-catalog-primary'), preferences)
+  assert.deepEqual(f.routeWrites(), before)
+  assert.deepEqual(warnings, [])
+  assert.match(JSON.stringify(logs), /network-error/)
+  assert.doesNotMatch(JSON.stringify(logs), /private/)
+  clock += 14_999
+  await f.post('state')
+  assert.equal(attempts, 2)
+  clock++
+  await f.post('state')
+  assert.deepEqual((await f.post('momo-account-models')).value, [])
+  assert.equal(attempts, 3)
+  assert.equal(f.rt.momoModelPreferences('momo-cloud/momo-catalog-primary'), undefined)
+})
+
+test('cloud refresh reports persistent failures and never shares cached models across accounts', async t => {
+  let clock = 0, failure
+  const f = fixture(t, { now: () => clock, models: () => {
+    if (failure) throw Object.assign(new Error('private upstream text'), { code: 'bot/refused', details: { momoAccountCode: failure } })
+    return [{ id: 'original', api: 'openai-completions' }]
+  } })
+  const warnings = []
+  f.rt.warn = (...args) => warnings.push(args)
+  await f.start()
+  failure = 'service-unavailable'
+  clock += 60_000
+  await f.post('state')
+  await f.post('momo-account-models')
+  clock += 15_000
+  await f.post('state')
+  assert.equal((await f.post('momo-account-models')).value[0].id, 'original')
+  assert.match(JSON.stringify(warnings), /service-unavailable/)
+  assert.doesNotMatch(JSON.stringify(warnings), /private/)
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  f.switchAccount(17)
+  assert.equal((await f.post('momo-account-refresh')).ok, false)
+  assert.equal((await f.post('momo-account-models')).ok, false)
+  assert.equal(f.rt.momoAccountConnection().hasModels, false)
+})
+
 const highEffort = { efforts: [{ id: 'high', name: 'High' }] }
 for (const [change, before, after] of [['added', undefined, highEffort], ['withdrawn', highEffort, undefined]]) {
   test(`a late thinking-level lookup cannot undo ${change} cloud capabilities`, async t => {
@@ -1036,6 +1096,41 @@ test('published desktop catalog registers stable Harness aliases and applies the
   assert.equal(pinned.model, 'momo-cloud-responses/momo-catalog-premium')
   assert.equal(f.rt.momoCloudImageDefault(), undefined)
   await assert.rejects(f.rt.desiredModel({ model: 'momo-cloud-responses/same-wire', appliedModel: 'own/own-model' }), { code: 'session/model-unavailable' })
+})
+
+test('a saved cloud Bot waits for both the first catalog and its adapter without switching providers', async t => {
+  const firstCatalog = Promise.withResolvers()
+  const { rt, routes, start, post } = fixture(t, { models: () => firstCatalog.promise })
+  await start()
+  assert.equal(rt.momoAccountConnection().catalog, 'syncing')
+  const bot = { id: 'chief', name: 'Chief', model: 'momo-cloud/momo-catalog-primary', appliedModel: 'own/own-model' }
+  rt.state.bots.chief = bot
+  rt.groupSessionsOf = () => []
+  const warnings = [], selections = []
+  rt.warn = (...args) => warnings.push(args)
+  let registered = false
+  rt.ctx.llm.listProviders = () => Object.keys(routes).filter(id => registered || id === 'own').map(id => ({ id }))
+  rt.ctx.llm.listModels = id => routes[id].models
+  rt.ctx.sessionController = { selectModel: async selection => { selections.push(selection) } }
+  installModels(rt)
+  await rt.syncModels()
+  assert.deepEqual(warnings, [])
+  assert.deepEqual(selections, [])
+  assert.equal(await rt.desiredModel(bot), bot.model)
+
+  firstCatalog.resolve({ catalogVersion: 2, revision: 1, models: [{ id: 'primary', model: 'chat', api: 'openai-completions' }] })
+  assert.equal((await post('momo-account-models')).ok, true)
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.equal(await rt.desiredModel(bot), bot.model)
+  assert.deepEqual(selections, [])
+
+  registered = true
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.deepEqual(selections, [{ sessionId: 'chief', provider: 'momo-cloud', model: 'momo-catalog-primary' }])
+  assert.equal(bot.appliedModel, bot.model)
+  assert.deepEqual(warnings, [])
 })
 
 test('an interrupted cloud route rotation keeps its ownership and recovers on refresh and restart', async t => {

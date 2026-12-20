@@ -1278,7 +1278,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'feedback.js': 'export const ErrorToast = () => null',
     'header.js': 'export const HeaderPill = () => null; export const ConnectionIslandPod = () => null',
     'island.js': 'export const DynamicIsland = () => null',
-    'i18n.js': `export const t = (s, vars = {}) => s.replaceAll('{count}', vars.count); export const language = () => "en"`,
+    'i18n.js': `export const t = (s, vars = {}) => s.replaceAll('{count}', vars.count); export const language = () => "en"; export const dateLocale = () => "en"`,
     'icons.js': 'export const ArchiveIcon = () => null; export const BlocksIcon = () => null; export const ListCheckIcon = () => null; export const PlugIcon = () => null; export const PuzzleIcon = () => null; export const ClockIcon = () => null; export const HomeIcon = () => null; export const DiffIcon = () => null; export const FileIcon = () => null; export const FolderIcon = () => null; export const SearchIcon = () => null; export const SideIcon = () => null; export const TerminalIcon = () => null; export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
     'inbox-summary.js': 'export const InboxIcon = () => null',
     'inks.js': 'export const inkText = () => ""; export const paintCss = () => ""',
@@ -1304,6 +1304,13 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'engine-settings-bridge.js': 'export const useDshSettingsBridge = () => ({})',
     'locale.js': 'export const getAppLocale = () => ({ subscribe: () => () => {} })',
     'plugin-center.js': 'export const PluginCenterPage = () => null',
+    'comfyui-plugin.js': 'export const useComfyPlugin = () => ({ data: globalThis.__testComfyStatus })',
+    'comfyui-card.js': 'export const ComfyButton = () => null; export const ComfyMark = () => null',
+    'comfyui-api.js': 'export const comfyErrorText = value => value; export const comfyRequest = async () => ({})',
+    'comfyui-handoff.js': 'export const ComfyHandoffDialog = () => null',
+    'comfyui-agent-panel.js': 'export const ComfyAgentPanel = () => null',
+    'comfyui-copy.js': 'export const comfyText = value => value',
+    'controls.js': 'export const EmptyState = () => null; export const StatusAlert = () => null',
     'copy.js': 'export const workflowText = value => value',
     'plugin-runtime.js': 'export const pluginRuntime = {}; export const usePluginPage = () => {}',
     'right-panel.js': 'export const WorkspacePaneBody = () => null; export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
@@ -1315,7 +1322,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       export const createChunkLoader = fn => fn
       export const createRetryableLazy = (_load, loadExport) => loadExport({ Chat, LibraryPage, PluginCenterPage }) ?? (() => null)
     `,
-    'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
+    'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = ui => ui.settings ? "settings" : null; export const setLiveShortcutContext = () => {}',
     'shortcuts-model.js': 'export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
     'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const SlotErrorBoundary = ({ children }) => children; export const slots = {}; export const useSlotEntries = () => []',
@@ -1413,6 +1420,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     return sessionHooks.get(id)
   }
   let settingsOpens = 0
+  let settings
   let inboxOpens = 0
   let inbox = false
   let sidebarPref = 'open'
@@ -1424,7 +1432,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     sessionHook,
     chat: { on: () => () => {} },
     snapshots: {
-      ui: () => ({ inbox, libraryRequest, pluginCenterOpen }),
+      ui: () => ({ inbox, libraryRequest, pluginCenterOpen, settings }),
       roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
       sessions: () => ({ byId: {}, ids: [] }),
       status: () => new Map(),
@@ -1462,6 +1470,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       openInbox() { inboxOpens += 1; inbox = true; libraryRequest = null; pluginCenterOpen = false },
       closeInbox() { inbox = false },
       openSettings() { settingsOpens += 1 },
+      closeSettings() { settings = null },
       selectPanel() {},
       openNewChat() {},
       openPalette() {},
@@ -1569,7 +1578,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     const entry = findAll(tree, n => n.type?.name === 'NavigationRail')[0]
     return entry.type(entry.props)
   }
-  const railTools = () => Array.from(rail().props.children, node => (
+  const railTools = () => rail().props.children.filter(Boolean).map(node => (
     typeof node.type === 'function' ? node.type(node.props) : node
   ))
   const tool = id => railTools().find(node => node.props['data-tool'] === id)
@@ -1831,6 +1840,57 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     classicSidebar().props.actions.toggleSidebar()
     tree = render()
     assert.equal(section('dsb-side').props.inert, undefined)
+  })
+
+  await t.test('the ComfyUI entry opens the editor in either mode and leaves it for other destinations', () => {
+    const editor = () => findAll(tree, node => node.type?.name === 'ComfyEditor')[0]
+    const pluginPage = () => findAll(tree, node => node.type?.name === 'PluginCenterPage')[0]
+    const hides = []
+    sandbox.dsBotApp = { showComfyEditor: async () => true, hideComfyEditor: async value => { hides.push(value); return true } }
+    team.actions.closeSettings()
+    sandbox.__testComfyStatus = { enabled: true, runtime: { managed: { installed: false } } }
+    tree = render()
+    assert.equal(tool('comfyui'), undefined, 'enabling the adapter alone does not add the editor')
+    sandbox.__testComfyStatus = { enabled: true, runtime: { managed: { installed: true } }, instances: [{ kind: 'external', id: 'existing' }] }
+    for (const mode of ['bot', 'agent']) {
+      team.actions.setSurface(mode)
+      tree = render()
+      pressTool('comfyui')
+      assert.equal(editor().props.instanceId, 'managed')
+      assert.equal(tool('comfyui').props['aria-current'], 'page')
+      assert.equal(chatSeat().props.hidden, true)
+      assert.equal(chatCovered, true)
+      settings = 'overview'
+      tree = render()
+      assert.equal(editor().props.covered, true)
+      team.actions.closeSettings()
+      tree = render()
+      assert.equal(editor().props.covered, false)
+      pressTool('plugins')
+      assert.equal(editor(), undefined)
+      assert.equal(pluginPage().props.onOpenComfyEditor('existing'), true)
+      tree = render()
+      assert.equal(editor().props.instanceId, 'existing')
+      pressTool('conversations')
+      assert.equal(editor(), undefined)
+      assert.equal(chatSeat().props.hidden, false)
+      pressTool('plugins')
+      assert.equal(pluginPage().props.onOpenComfyEditor(), true)
+      tree = render()
+      assert.equal(editor().props.instanceId, 'existing', 'explicit instance selection becomes the default')
+      pressTool('conversations')
+      pressTool('plugins')
+      assert.equal(pluginPage().props.onOpenComfyEditor('managed'), true)
+      tree = render()
+      pressTool('conversations')
+    }
+    sandbox.__testComfyStatus = { enabled: false, instances: [{ kind: 'external', id: 'existing' }] }
+    tree = render()
+    assert.equal(tool('comfyui'), undefined)
+    assert.equal(hides.length, 1)
+    assert.equal(hides[0].dispose, true)
+    delete sandbox.dsBotApp
+    delete sandbox.__testComfyStatus
   })
 
   surfaceMode = 'agent'

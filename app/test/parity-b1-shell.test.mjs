@@ -363,9 +363,12 @@ test('preload.cjs samples rightmost column on Windows 10 (non-Mica), watches dat
   const sent = []
   const observed = []
   const ipcListeners = new Map()
+  const documentListeners = new Map()
   let exposed = null
+  let comfyOpen = false
 
-  const frame = { nodeType: 1, nodeName: 'DIV', classList: { contains: c => c === 'dsb-frame' }, parentElement: null, contains: () => false }
+  const frame = { nodeType: 1, nodeName: 'DIV', classList: { contains: c => c === 'dsb-frame' }, parentElement: null, contains: element => element.parentElement === frame }
+  const rail = { nodeType: 1, nodeName: 'NAV', parentElement: frame }
   const side = { nodeType: 1, nodeName: 'ASIDE', parentElement: frame, contains: () => false, getBoundingClientRect: () => ({ width: 280, height: 600 }) }
   const main = { nodeType: 1, nodeName: 'MAIN', parentElement: frame, contains: () => false, getBoundingClientRect: () => ({ width: 800, height: 600 }) }
   const panel = { nodeType: 1, nodeName: 'ASIDE', classList: { contains: c => c === 'bt-panel' }, parentElement: null, contains: () => false, getBoundingClientRect: () => ({ width: 0, height: 600 }) }
@@ -402,13 +405,14 @@ test('preload.cjs samples rightmost column on Windows 10 (non-Mica), watches dat
       hidden: false,
       querySelector(sel) {
         if (sel.includes('.bt-panel')) return panel
+        if (sel.includes('[data-comfy-editor]')) return comfyOpen ? rail : null
         if (sel.includes('.dsb-main')) return main
         if (sel.includes('.dsb-side')) return side
         if (sel.includes('.dsb-frame')) return frame
         return null
       },
       elementsFromPoint: () => [main, frame],
-      addEventListener() {},
+      addEventListener(name, listener) { documentListeners.set(name, listener) },
       removeEventListener() {},
     },
     window: { innerWidth: 1200, addEventListener() {}, removeEventListener() {} },
@@ -416,6 +420,7 @@ test('preload.cjs samples rightmost column on Windows 10 (non-Mica), watches dat
     MutationObserver: FakeMutationObserver,
     HTMLElement: class {},
     getComputedStyle(el) {
+      if (el === rail) return { backgroundColor: 'rgb(237, 237, 237)', color: 'rgb(13, 13, 13)' }
       if (el === side) return { backgroundColor: 'rgb(240, 0, 0)', color: 'rgb(1, 1, 1)' }
       if (el === main) return { backgroundColor: 'rgb(252, 252, 252)', color: 'rgb(20, 20, 20)' }
       return { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(20, 20, 20)' }
@@ -436,6 +441,16 @@ test('preload.cjs samples rightmost column on Windows 10 (non-Mica), watches dat
   assert.ok(frameObs, 'frame observed')
   assert.ok(frameObs.options.attributeFilter.includes('data-collapsed'))
   assert.ok(frameObs.options.attributeFilter.includes('data-surface'))
+  assert.ok(frameObs.options.attributeFilter.includes('data-comfy-editor'))
+
+  comfyOpen = true
+  documentListeners.get('visibilitychange')()
+  comfyOpen = false
+  documentListeners.get('visibilitychange')()
+  assert.deepEqual(sent.slice(1), [
+    ['rgb(237, 237, 237)', 'rgb(13, 13, 13)'],
+    ['rgb(252, 252, 252)', 'rgb(20, 20, 20)'],
+  ])
 
   // onOpenSession returns an unsubscribe function.
   const opened = []

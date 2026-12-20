@@ -1106,10 +1106,12 @@ export const Composer = memo(function Composer({
     if (!feed) return undefined
     return feed.on((event, data) => {
       if (data?.sessionId !== sessionId) return
-      if (event === 'agent-draft-append' && isAgentChat && !isSubagent && !readOnly && typeof data.text === 'string' && data.text.trim()) {
+      const append = event === 'comfy-handoff-draft' || (event === 'agent-draft-append' && isAgentChat)
+      if (append && !isSubagent && !readOnly && typeof data.text === 'string' && data.text.trim()) {
         const current = textRef.current ?? ''
         const separator = current === '' || current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n'
         inputActions.insertText(separator + data.text)
+        if (event === 'comfy-handoff-draft') data.applied?.()
         return
       }
       if (event === 'insert-file-mention' && typeof data.text === 'string' && data.text !== '') {

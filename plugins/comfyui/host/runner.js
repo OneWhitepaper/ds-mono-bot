@@ -65,7 +65,7 @@ function relativePath(value) {
   return typeof value === 'string' && value.length <= PATH_MAX && value.split('/').every(pathPart)
 }
 
-function workflowPath(value) {
+export function workflowPath(value) {
   return relativePath(value) && value.startsWith('workflows/') && /\.json$/i.test(value) && !value.endsWith('/.index.json')
 }
 

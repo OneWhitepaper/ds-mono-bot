@@ -28,6 +28,12 @@ export function checkGraph(graph) {
   return graph
 }
 
+export function generationChoices(input, options) {
+  if (!GENERATION_OPTIONS.has(input) || !Array.isArray(options) || !options.length || options.length > 128
+    || !options.every(item => typeof item === 'string' && item.length && item.length <= 160)) return null
+  return [...new Set(options)]
+}
+
 export function graphFields(graph, catalog = {}) {
   if (Array.isArray(graph.nodes)) return []
   return Object.entries(graph).flatMap(([nodeId, node]) => {
@@ -42,10 +48,9 @@ export function graphFields(graph, catalog = {}) {
       const image = upload || boardFile || (node.class_type === 'LoadImage' && input === 'image')
       let choices
       if (!image && (Array.isArray(spec?.[0]) || spec?.[0] === 'COMBO')) {
-        if (!GENERATION_OPTIONS.has(input) || limits.multiselect) return []
-        const options = Array.isArray(spec[0]) ? spec[0] : limits.options
-        if (!Array.isArray(options) || !options.length || options.length > 128 || !options.every(item => typeof item === 'string' && item.length && item.length <= 160)) return []
-        choices = [...new Set(options)]
+        if (limits.multiselect) return []
+        choices = generationChoices(input, Array.isArray(spec[0]) ? spec[0] : limits.options)
+        if (!choices) return []
       }
       const type = image ? 'image' : spec?.[0] === 'INT' ? 'integer'
         : typeof value === 'number' || typeof value === 'boolean' ? typeof value
@@ -231,6 +236,8 @@ export function canUse(workflow, source) {
   return access.projectIds.includes(source.projectId)
 }
 
+export const instanceKind = workflow => workflow.instanceId === 'managed' ? 'managed' : 'external'
+
 function countParameter(bindings) {
   const matches = bindings.filter(item => BATCH_INPUT.test(item.input) && ['integer', 'number'].includes(item.type))
   return matches.length === 1 ? matches[0].name : undefined
@@ -257,9 +264,11 @@ export function publishingLimit(workflow, requested = 1) {
 const searchable = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
 
 export function matchingWorkflows(workflows, query) {
-  if (query !== undefined && typeof query !== 'string') throw problem('Search using a workflow name or input label.')
-  const terms = (query ?? '').slice(0, 200).split(/\s+/u).map(searchable).filter(Boolean)
-  return workflows.flatMap(workflow => {
+  if (query !== undefined && typeof query !== 'string') throw problem('Search using a workflow ID, name or input label.')
+  const search = query?.trim().slice(0, 200) ?? ''
+  const exact = search && workflows.find(workflow => workflow.id === search.toLowerCase())
+  const terms = exact ? [] : search.split(/\s+/u).map(searchable).filter(Boolean)
+  return (exact ? [exact] : workflows).flatMap(workflow => {
     const { id, name, revision, bindings } = workflow
     const keywords = searchable([name, ...bindings.flatMap(item => [item.name, item.label, chineseInputLabel(item.label)])].join(' '))
     if (!terms.every(term => keywords.includes(term))) return []
@@ -269,7 +278,7 @@ export function matchingWorkflows(workflows, query) {
       ...(type === 'string' && !choices ? { hasDefault: fallback !== undefined && (!required || Boolean(fallback.trim())) } : { default: fallback }),
     }))
     const variation = variationControl(workflow)
-    return [{ id, name, revision, parameters, countParameter: countParameter(bindings),
+    return [{ id, name, revision, instance: instanceKind(workflow), parameters, countParameter: countParameter(bindings),
       ...(variation ? { variationParameter: variation.name, maxRuns: workflow.maxRuns ?? 1 } : {}) }]
   })
 }

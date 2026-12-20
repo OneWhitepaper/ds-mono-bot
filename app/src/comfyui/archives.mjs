@@ -34,12 +34,22 @@ class DownloadError extends Error {
 
 const archivePath = (directory, asset) => join(directory, `${asset.sha256}-${basename(asset.url)}`)
 
+export async function partialArchiveProgress(directory, asset) {
+  const file = await lstat(`${archivePath(directory, asset)}.partial`).catch(() => null)
+  const completedBytes = file?.isFile() ? file.size : 0
+  if (completedBytes === 0 || (asset.size !== undefined && completedBytes > asset.size)) return null
+  return { completedBytes, totalBytes: asset.size }
+}
+
 export async function removeCachedArchive(directory, asset) {
   const path = archivePath(directory, asset)
   await Promise.all([rm(path, { force: true }), rm(`${path}.partial`, { force: true })])
 }
 
-export async function materializeArchive(asset, { directory, localArchive, signal, report = () => {}, fetchImpl = fetch, retryDelays = [1000, 4000] }) {
+export async function materializeArchive(asset, {
+  directory, localArchive, signal, report = () => {}, fetchImpl = fetch,
+  retryDelays = [1000, 4000], idleTimeoutMs = 120_000,
+}) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const target = archivePath(directory, asset)
   if (!localArchive) {
@@ -49,7 +59,7 @@ export async function materializeArchive(asset, { directory, localArchive, signa
   const partial = localArchive ? `${target}.${randomUUID()}.import` : `${target}.partial`
   let discardPartial = Boolean(localArchive)
 
-  async function save(source, offset, expected) {
+  async function save(source, offset, expected, onData, saveSignal = signal) {
     let count = offset
     const monitor = new Transform({
       transform(chunk, _encoding, callback) {
@@ -60,10 +70,11 @@ export async function materializeArchive(asset, { directory, localArchive, signa
           return
         }
         report(count, expected)
+        onData?.()
         callback(null, chunk)
       },
     })
-    await pipeline(source, monitor, createWriteStream(partial, { flags: offset === 0 ? 'w' : 'a', mode: 0o600 }), { signal })
+    await pipeline(source, monitor, createWriteStream(partial, { flags: offset === 0 ? 'w' : 'a', mode: 0o600 }), { signal: saveSignal })
     if (expected !== undefined && count !== expected) throw new Error('Archive download ended early.')
   }
 
@@ -79,26 +90,38 @@ export async function materializeArchive(asset, { directory, localArchive, signa
           await rm(partial, { force: true })
           offset = 0
         }
+        report(offset, asset.size)
         if (asset.size !== undefined && offset === asset.size) break
         try {
           const headers = { 'accept-encoding': 'identity', ...(offset > 0 ? { range: `bytes=${offset}-` } : {}) }
-          const response = await fetchImpl(asset.url, { headers, signal })
-          if (!response.ok || !response.body) {
-            await response.body?.cancel()
-            throw new DownloadError(response.status)
-          }
-          let expected = asset.size
-          if (response.status === 206) {
-            const range = /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(response.headers.get('content-range') ?? '')
-            if (!range || Number(range[1]) !== offset || Number(range[2]) !== Number(range[3]) - 1
-              || (expected !== undefined && expected !== Number(range[3]))) {
-              await response.body.cancel()
-              await rm(partial, { force: true })
-              throw new Error('The download server rejected the resume position.')
+          const controller = new AbortController()
+          const transferSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+          const idleTimer = setTimeout(() => controller.abort(new Error('The archive download stalled because no data arrived.')), idleTimeoutMs)
+          try {
+            const response = await fetchImpl(asset.url, { headers, signal: transferSignal })
+            if (!response.ok || !response.body) {
+              await response.body?.cancel()
+              throw new DownloadError(response.status)
             }
-            expected ??= Number(range[3])
+            let expected = asset.size
+            if (response.status === 206) {
+              const range = /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(response.headers.get('content-range') ?? '')
+              if (!range || Number(range[1]) !== offset || Number(range[2]) !== Number(range[3]) - 1
+                || (expected !== undefined && expected !== Number(range[3]))) {
+                await response.body.cancel()
+                await rm(partial, { force: true })
+                throw new Error('The download server rejected the resume position.')
+              }
+              expected ??= Number(range[3])
+            }
+            const start = response.status === 206 ? offset : 0
+            if (start !== offset) report(start, expected)
+            await save(Readable.fromWeb(response.body), start, expected, () => idleTimer.refresh(), transferSignal)
+          } catch (error) {
+            throw controller.signal.aborted ? controller.signal.reason : error
+          } finally {
+            clearTimeout(idleTimer)
           }
-          await save(Readable.fromWeb(response.body), response.status === 206 ? offset : 0, expected)
           break
         } catch (error) {
           signal?.throwIfAborted()
@@ -107,6 +130,7 @@ export async function materializeArchive(asset, { directory, localArchive, signa
         }
       }
     }
+    signal?.throwIfAborted()
     if (!await matches(partial, asset, signal)) {
       discardPartial = true
       throw new Error('The archive SHA-256 does not match the release manifest.')

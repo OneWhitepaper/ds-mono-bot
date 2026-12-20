@@ -45,6 +45,40 @@ if (startPage !== undefined) {
     pickPluginSource: (kind) => ipcRenderer.invoke('ds-bot:plugin-pick-source', kind),
     pickWorkspaceFolder: () => ipcRenderer.invoke('ds-bot:workspace-pick-folder'),
     pickLibraryFolders: () => ipcRenderer.invoke('ds-bot:library-pick-folders'),
+    showComfyEditor: (request) => ipcRenderer.invoke('ds-bot:comfy-editor-show', request),
+    hideComfyEditor: (request) => ipcRenderer.invoke('ds-bot:comfy-editor-hide', { dispose: request?.dispose === true }),
+    onComfyEditorError: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, error) => {
+        if (typeof error?.instanceId === 'string' && typeof error.message === 'string') run(error)
+      }
+      ipcRenderer.on('ds-bot:comfy-editor-error', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:comfy-editor-error', handler) }
+    },
+    onComfyEditorAccount: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, instanceId) => { if (typeof instanceId === 'string') run(instanceId) }
+      ipcRenderer.on('ds-bot:comfy-editor-account', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:comfy-editor-account', handler) }
+    },
+    onComfyEditorHandoff: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, selection) => {
+        if (typeof selection?.instanceId === 'string' && (selection.workflowPath === null || typeof selection.workflowPath === 'string')) {
+          run(selection)
+        }
+      }
+      ipcRenderer.on('ds-bot:comfy-editor-handoff', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:comfy-editor-handoff', handler) }
+    },
+    readComfyCanvas: instanceId => ipcRenderer.invoke('ds-bot:comfy-editor-canvas', { instanceId, operation: 'read' }),
+    applyComfyCanvas: (instanceId, payload) => ipcRenderer.invoke('ds-bot:comfy-editor-canvas', { instanceId, operation: 'apply', payload }),
+    onComfyEditorAgent: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, instanceId) => { if (typeof instanceId === 'string') run(instanceId) }
+      ipcRenderer.on('ds-bot:comfy-editor-agent', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:comfy-editor-agent', handler) }
+    },
     // The Bot browsers, in the shape of DSH Desktop's browser bridge so that ds-bot drives both
     // alike; `forget` clears a key's storage, which here outlives the app.
     browser: browserBridge(),
@@ -946,14 +980,17 @@ function captionColors() {
   }
   const column = () => {
     const right = document.querySelector('.bt-panel, div[class*="_rightbarCol"]')
+    // The ComfyUI header is in a child view, so sample the matching MoMo rail.
     return right !== null && right.getBoundingClientRect().width > 0
       ? right
-      : (document.querySelector('.dsb-main, div[class*="_centerCol"]') ?? document.querySelector('.dsb-frame'))
+      : (document.querySelector('.dsb-frame[data-comfy-editor] > .dsb-navigation-rail')
+        ?? document.querySelector('.dsb-main, div[class*="_centerCol"]')
+        ?? document.querySelector('.dsb-frame'))
   }
   const FRAME_ATTRS = [
     'style', 'class', 'data-rightbar-collapsed', 'data-rightbar-fullscreen',
     'data-sidebar-collapsed', 'data-sidebar-drawer', 'data-drawer-open',
-    'data-collapsed', 'data-surface',
+    'data-collapsed', 'data-surface', 'data-comfy-editor',
   ]
   const observedFrames = new WeakSet()
   const observedPortals = new WeakSet()

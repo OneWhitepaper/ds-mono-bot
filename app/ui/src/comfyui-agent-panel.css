@@ -1,0 +1,152 @@
+.dsb-comfy-agent {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--bt-line);
+  background: var(--bt-main);
+  color: var(--bt-ink);
+  font-family: var(--bt-font);
+}
+.dsb-comfy-agent[hidden] { display: none; }
+
+.dsb-comfy-agent-head,
+.dsb-comfy-agent-workflow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--bt-line);
+}
+.dsb-comfy-agent-head {
+  min-height: 52px;
+  box-sizing: border-box;
+  background: var(--dsb-comfy-header, var(--bt-sidebar));
+}
+.dsb-comfy-agent-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.dsb-comfy-agent .bt-icon-btn { flex: none; }
+.dsb-comfy-agent .bt-icon-btn:disabled { opacity: .38; cursor: default; }
+.dsb-comfy-agent-workflow > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+.dsb-comfy-agent-workflow small {
+  color: var(--bt-ink-2);
+  font-size: 11px;
+  line-height: 15px;
+}
+.dsb-comfy-agent-workflow strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsb-comfy-agent-scroll {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+}
+.dsb-comfy-agent-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dsb-comfy-agent-empty { padding: 12px 2px; text-align: start; }
+.dsb-comfy-agent-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dsb-comfy-agent-message[data-role='user'] {
+  align-self: flex-end;
+  max-width: 90%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--bt-bubble);
+}
+.dsb-comfy-agent-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--bt-ink-2);
+  font-size: 12px;
+}
+.dsb-comfy-agent-proposal.bt-q { margin-bottom: 0; padding: 12px; }
+.dsb-comfy-agent-changes .bt-q-opt { gap: 7px; }
+.dsb-comfy-agent-check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-block-start: 3px;
+  border: 1px solid var(--bt-line-2);
+  border-radius: 4px;
+  color: var(--bt-accent-ink);
+}
+.dsb-comfy-agent-changes [aria-pressed='true'] .dsb-comfy-agent-check {
+  border-color: var(--bt-accent);
+  background: var(--bt-accent);
+}
+.dsb-comfy-agent-check svg { width: 10px; height: 10px; }
+.dsb-comfy-agent-values {
+  display: block;
+  white-space: pre-wrap;
+}
+.dsb-comfy-agent-values s { opacity: .8; }
+.dsb-comfy-agent-values strong { font-weight: 500; color: var(--bt-ink); }
+
+.dsb-comfy-agent-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--bt-line);
+}
+.dsb-comfy-agent-input.bt-bs-area {
+  box-sizing: border-box;
+  min-height: 72px;
+  max-height: 150px;
+  resize: vertical;
+  font-size: 13px;
+}
+.dsb-comfy-agent-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--bt-ink-2);
+  font-size: 11px;
+}
+/* Overlapping the native editor, even during menu exit, temporarily hides the canvas. */
+.dsb-comfy-agent-composer-foot .bt-sel,
+.bt-sel-menu.dsb-comfy-agent-menu { width: 200px; }
+.dsb-comfy-agent-composer-foot .bt-send {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+}

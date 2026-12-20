@@ -11,6 +11,7 @@ import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { createChatGPTBridge } from './chatgpt-bridge.mjs'
 import { createComfyBridge } from './comfyui-bridge.mjs'
+import { ComfyEditorView } from './comfyui-view.mjs'
 import { createMoMoAccount } from './momo-account.mjs'
 import { createMoMoAccountBridge } from './momo-account-bridge.mjs'
 import { momoAccountKey, momoAccountPlaces, momoAccountShellData } from './momo-account-profile.mjs'
@@ -57,6 +58,9 @@ const IPC = {
   dataLocation: 'ds-bot:data-location', moveData: 'ds-bot:move-data', teamWorkspace: 'ds-bot:team-workspace',
   pluginPickSource: 'ds-bot:plugin-pick-source', workspacePickFolder: 'ds-bot:workspace-pick-folder',
   libraryPickFolders: 'ds-bot:library-pick-folders',
+  comfyEditorShow: 'ds-bot:comfy-editor-show', comfyEditorHide: 'ds-bot:comfy-editor-hide', comfyEditorError: 'ds-bot:comfy-editor-error',
+  comfyEditorAccount: 'ds-bot:comfy-editor-account', comfyEditorHandoff: 'ds-bot:comfy-editor-handoff',
+  comfyEditorAgent: 'ds-bot:comfy-editor-agent', comfyEditorCanvas: 'ds-bot:comfy-editor-canvas',
   ready: 'ds-bot:ready', handoffReady: 'ds-bot:handoff-ready', motion: 'ds-bot:motion', effects: 'ds-bot:effects',
   card: 'ds-bot:app-card', cardShown: 'ds-bot:app-card-shown', cardAnswer: 'ds-bot:app-card-answer',
   browserAcquire: 'ds-bot:browser-acquire', browserRelease: 'ds-bot:browser-release', browserForget: 'ds-bot:browser-forget',
@@ -163,6 +167,7 @@ let cloudIdentity
 let cloudRelaunchTimer
 let webFetch
 const comfyRuntimes = new Map()
+let comfyEditor
 let proxyBridge
 let appFetch
 let updateFetch
@@ -517,6 +522,7 @@ function ensureMoMoAccount() {
 
 function stopHost() {
   stopping = true
+  comfyEditor?.invalidate()
   hostStop ??= Promise.allSettled([host?.stop(), stopComfyRuntime(places?.dataDir)])
     .then(results => { for (const result of results) if (result.status === 'rejected') console.error(result.reason) })
     .finally(() => { stopped = true })
@@ -962,6 +968,8 @@ function comfyBridgeOf(dataDir) {
     openExternal: url => electronShell.openExternal(url),
     openPath: path => electronShell.openPath(path),
     showItemInFolder: path => electronShell.showItemInFolder(path),
+    invalidateEditor: instanceId => { if (places?.dataDir === dataDir) comfyEditor?.invalidate(instanceId) },
+    managedWorkflow: managed => places?.dataDir === dataDir ? comfyEditor?.managedWorkflow(managed) : null,
   }))
   return comfyRuntimes.get(dataDir)
 }
@@ -1317,6 +1325,25 @@ function handleIpc() {
       properties: ['openDirectory', 'multiSelections', 'createDirectory'],
     })
     return canceled ? [] : filePaths
+  })
+  ipcMain.handle(IPC.comfyEditorShow, (event, request) => {
+    assertWindow(event)
+    if (!places || !hostReady || stopping || !comfyEditor) return false
+    return comfyEditor.show({
+      instanceId: request?.instanceId, bounds: request?.bounds, appearance: request?.appearance, accountLabel: request?.accountLabel,
+      handoffLabel: request?.handoffLabel, agentLabel: request?.agentLabel, agentOpen: request?.agentOpen,
+    })
+  })
+  ipcMain.handle(IPC.comfyEditorHide, (event, request) => {
+    assertWindow(event)
+    if (request?.dispose === true) comfyEditor?.invalidate()
+    else comfyEditor?.hide()
+    return true
+  })
+  ipcMain.handle(IPC.comfyEditorCanvas, (event, request) => {
+    assertWindow(event)
+    if (!places || !hostReady || stopping || !comfyEditor) return { error: 'unavailable' }
+    return comfyEditor.canvas(request?.instanceId, request?.operation, request?.payload)
   })
   // ds-bot's Bot browsers: one webview per lease, in the storage of the Bot's key.
   ipcMain.handle(IPC.browserAcquire, (event, key) => {
@@ -2092,6 +2119,11 @@ let cardCount = 0
 // Pickers open on the team window; the Bot browser views wait until the last one goes.
 let pickerCount = 0
 
+function coverChildViews(covered) {
+  botViews?.cover(covered)
+  comfyEditor?.cover(covered)
+}
+
 /**
  * A question of the app in the team window, on a card over its page instead of a message box
  * (preload.cjs showCard, page-card.css): the index of the button the user clicks, -1 when a newer
@@ -2117,14 +2149,14 @@ function askInWindow(card, { front = false } = {}) {
       clearTimeout(timer)
       contents.off('did-start-loading', away)
       contents.off('destroyed', away)
-      if (cards.size === 0 && pickerCount === 0) botViews?.cover(false)
+      if (cards.size === 0 && pickerCount === 0) coverChildViews(false)
       resolve(value)
     }
     const away = () => { settle(undefined) }
     const timer = setTimeout(() => { if (!seen) away() }, CARD_SHOWN_MS)
     cards.set(id, { settle, shown: () => { seen = true } })
-    // The Bot browser views are drawn above the page and would cover the card.
-    botViews?.cover(true)
+    // Native child views are drawn above the page and would cover the card.
+    coverChildViews(true)
     contents.once('did-start-loading', away)
     contents.once('destroyed', away)
     if (!sendToMainFrame(contents, IPC.card, { id, ...card })) settle(undefined)
@@ -2151,11 +2183,11 @@ async function boxInWindow(options, unasked) {
 async function pickOn(win, request) {
   if (win === undefined || win === null || win.isDestroyed()) return undefined
   const covers = win === mainWindow
-  if (covers) { pickerCount += 1; botViews?.cover(true) }
+  if (covers) { pickerCount += 1; coverChildViews(true) }
   try {
     return await pickers.ask(win.webContents, { ...request, labels: pickerLabels() })
   } finally {
-    if (covers && (pickerCount -= 1) === 0 && cards.size === 0) botViews?.cover(false)
+    if (covers && (pickerCount -= 1) === 0 && cards.size === 0) coverChildViews(false)
   }
 }
 
@@ -2244,6 +2276,15 @@ function createWindow() {
   })
   if (material === 'vibrancy') keepVibrancy(win, sidebarFill)
   mainWindow = win
+  const editor = new ComfyEditorView({
+    window: win, WebContentsView, appOrigin: origin, profileKey: momoAccountKey(cloudIdentity) ?? 'guest',
+    onError: error => sendToMainFrame(win.webContents, IPC.comfyEditorError, error),
+    onOpenAccount: instanceId => sendToMainFrame(win.webContents, IPC.comfyEditorAccount, instanceId),
+    onHandoff: selection => sendToMainFrame(win.webContents, IPC.comfyEditorHandoff, selection),
+    onAgentToggle: instanceId => sendToMainFrame(win.webContents, IPC.comfyEditorAgent, instanceId),
+    openInBrowser: url => { void electronShell.openExternal(url).catch(() => {}) },
+  })
+  comfyEditor = editor
   mainReady = false
   mainReadySince = undefined
   mainHadRenderer = false
@@ -2272,6 +2313,7 @@ function createWindow() {
     if (!isAllowedWindowTitle(title)) event.preventDefault()
   })
   win.on('closed', () => {
+    editor.invalidate()
     clearPendingMenuActions(win)
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
@@ -2286,6 +2328,7 @@ function createWindow() {
     stopReloadWatch?.()
     // The Bot browsers' tabs belonged to this window; they wait for the next one.
     botViews.release()
+    comfyEditor = undefined
   })
   // The window hides instead of closing; the shell decides when it really goes.
   shell.watch(win)
@@ -2369,6 +2412,7 @@ function createWindow() {
     if (mainReady) recoveryFailure = undefined
     if (stableRenderer()) triedRendererRecovery = false
     mainNavigation += 1
+    editor.hide()
     mainFrameLoaded = false
     mainReady = false
     mainReadySince = undefined
@@ -2386,6 +2430,7 @@ function createWindow() {
   })
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    editor.hide()
     const wasReady = mainReady
     const stable = stableRenderer()
     if (mainReady) recoveryFailure = undefined
@@ -2434,7 +2479,11 @@ function createWindow() {
   if (frameless) {
     // Fullscreen hides the window controls, and the page drops its band meanwhile. A reload
     // registers the page's listener again, so the state goes out after every load too.
-    const sendFullscreen = () => { if (mainWindow === win) sendToMainFrame(contents, IPC.fullscreen, win.isFullScreen()) }
+    const sendFullscreen = () => {
+      if (mainWindow !== win) return
+      sendToMainFrame(contents, IPC.fullscreen, win.isFullScreen())
+      editor.refreshHeader()
+    }
     win.on('enter-full-screen', sendFullscreen)
     win.on('leave-full-screen', sendFullscreen)
     contents.on('did-finish-load', sendFullscreen)
@@ -2496,16 +2545,25 @@ function createWindow() {
     })
   }
   // Hidden or minimized windows pause Bot browser views so off-screen pages stay silent and idle.
-  win.on('hide', () => { clearPendingMenuActions(win); botViews?.setWindowHidden(true) })
-  win.on('minimize', () => { botViews?.setWindowHidden(true) })
+  win.on('hide', () => {
+    clearPendingMenuActions(win)
+    botViews?.setWindowHidden(true)
+    editor.setWindowHidden(true)
+  })
+  win.on('minimize', () => {
+    botViews?.setWindowHidden(true)
+    editor.setWindowHidden(true)
+  })
   // The window that is shown again asks for the update that waited for it. A window that was
   // minimized asks for it when it comes back.
   win.on('show', () => {
+    editor.setWindowHidden(false)
     if (mainReady) botViews?.setWindowHidden(false)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })
   })
   win.on('restore', () => {
+    editor.setWindowHidden(false)
     if (mainReady) botViews?.setWindowHidden(false)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })

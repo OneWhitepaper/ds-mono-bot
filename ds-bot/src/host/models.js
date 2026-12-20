@@ -3,7 +3,7 @@
 // user picks one in its chat. The Session keeps the selection durably.
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
-import { normalize, splitRef } from './text.js'
+import { normalize, splitRef, stripReasoning } from './text.js'
 import { serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { CHATGPT_PROVIDER } from './chatgpt.js'
@@ -760,12 +760,14 @@ export function install(rt) {
   // agent that is gone stays the Bot's: its turn fails with the repair card. So does
   // a model whose provider could not be listed: a failed request says nothing about
   // what the provider serves.
-  async function desiredModel(bot) {
+  async function desiredModel(bot, { deferPendingCloud = false } = {}) {
     if (!bot.model) return undefined
     if (isLocal(bot.model)) return bot.model
     const { entries, failed } = await listedCatalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
-    if (rt.isRetiredMoMoModel?.(bot.model)) {
+    const cloud = rt.unlistedMoMoModelState?.(bot.model)
+    if (cloud === 'pending') return deferPendingCloud ? undefined : bot.model
+    if (cloud === 'retired') {
       const route = splitRef(bot.model)
       throw Object.assign(new Error('This MoMo Cloud model is no longer available. Choose an available model.'), { code: 'session/model-unavailable', ...route })
     }
@@ -1074,7 +1076,9 @@ export function install(rt) {
   // (#2002 review).
   async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false } = {}) {
     if (llm() === undefined || readOnly()) return undefined
-    const ref = await desiredModel(bot)
+    // A normal sync runs again when the adapter appears. Explicit changes still
+    // go through session validation so an unavailable selection cannot be saved.
+    const ref = await desiredModel(bot, { deferPendingCloud: !force && !forceSessions?.size })
     if (ref === undefined) {
       if (syncGroups) await syncBotRooms(bot.id)
       return ref
@@ -1577,6 +1581,7 @@ export function install(rt) {
   Object.assign(rt, {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
+    stripReasoning,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
     defaultRef, defaultModel, defaultBotModel, newBotModel, newMoMoAgentDefault, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
     sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, syncMoMoBotEfforts, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,

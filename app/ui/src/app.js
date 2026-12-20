@@ -14,6 +14,8 @@ import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar } from '../../../ds-bot/src/client/sidebar.js'
 import { activeAgentExecution, conversationFor } from '../../../ds-bot/src/client/sources.js'
+import { chatOfSession, keepDraftText, readDraftText } from '../../../ds-bot/src/client/draft-keep.js'
+import { mergeRescuedDraft } from '../../../ds-bot/src/client/question-draft.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { useDesktopFrame, useNarrowViewport } from './desktop-frame.js'
@@ -24,6 +26,13 @@ import { useAgentSubagents } from './agent-subagents-model.js'
 import { createClassicSessionData } from './classic-session-data.js'
 import { AgentWorkspaceDialog } from './agent-workspace-dialog.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
+import { ComfyEditor } from './comfyui-editor.js'
+import { ComfyHandoffDialog } from './comfyui-handoff.js'
+import { comfyRequest } from './comfyui-api.js'
+import { comfyText } from './comfyui-copy.js'
+import { agentDraftKey } from './agent-draft.js'
+import { useComfyPlugin } from './comfyui-plugin.js'
+import { COMFYUI_PAGE, comfyEditorInstances } from './comfyui-status.js'
 import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { librarySourceTarget } from './library-page-model.js'
@@ -75,6 +84,7 @@ const LazyAgentSummaryDock = createRetryableLazy(
 const preloadAgentSummary = () => LazyAgentSummaryDock.preload?.()
 
 const CLASSIC_BROWSER_OWNER = 'classic'
+const COMFY_EDITOR_PREFERENCE = 'momo.comfyui.editor.instance'
 
 // A dialog or panel that fails closes, and the failure shows as a toast; the window stays.
 // One that fails again at once stays closed.
@@ -202,19 +212,33 @@ export function App({ initialTeam } = {}) {
   const startPresetCreator = useCallback(() => {
     void actions.startPresetCreator({ draft: true }).catch(error => actions.reportError(error, 'plugin-creator'))
   }, [actions])
-  const dshBridge = useDshSettingsBridge(slots, {
-    readOnly,
-    surfaceMode,
-    localeVersion,
-    onRestoredSession: () => actions.refreshClassicSessions?.(),
-    onOpenClassicSession: actions.openAgentSession,
-    onStartPresetCreator: startPresetCreator,
-  })
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [agentPage, setAgentPage] = useState(null)
   const pluginCenterOpen = hooks.useUi(state => state.pluginCenterOpen === true)
   const [pluginCenterKind, setPluginCenterKind] = useState('plugins')
+  const [comfyManagement, setComfyManagement] = useState(null)
+  const comfyManagementSequence = useRef(0)
+  useEffect(() => { if (!pluginCenterOpen) setComfyManagement(null) }, [pluginCenterOpen])
+  const [comfySelection, setComfySelection] = useState(null)
+  const [preferredComfyInstance, setPreferredComfyInstance] = useState(() => {
+    try { return globalThis.localStorage?.getItem(COMFY_EDITOR_PREFERENCE) } catch { return null }
+  })
+  const comfyEditorSupported = typeof globalThis.dsBotApp?.showComfyEditor === 'function'
+  const comfy = useComfyPlugin(pluginCenterOpen || settingsOpen || Boolean(comfySelection), comfyEditorSupported)
+  const [comfyHandoff, setComfyHandoff] = useState(null)
+  const [keptComfyHandoff, comfyHandoffLeaving] = useLinger(comfyHandoff, 160)
+  const comfyHandoffSequence = useRef(0)
+  const comfyInstances = useMemo(() => comfyEditorInstances(comfy.data), [comfy.data])
+  const comfyDefaultInstance = comfyInstances.includes(preferredComfyInstance) ? preferredComfyInstance : comfyInstances[0]
+  const comfyOverlay = hooks.useUi(state => Boolean(resolveActiveModal(state, null) || state.menu || state.details))
+  const lastComfyInstance = useRef(null)
+  useEffect(() => {
+    if (!comfy.data || !lastComfyInstance.current || comfyInstances.includes(lastComfyInstance.current)) return
+    lastComfyInstance.current = null
+    setComfySelection(null)
+    void globalThis.dsBotApp.hideComfyEditor({ dispose: true }).catch(() => {})
+  }, [comfy.data, comfyInstances])
   const [pluginShortcutsTarget, setPluginShortcutsTarget] = useState(null)
   const { closePluginCenter } = actions
   const libraryRequest = hooks.useUi(state => state.libraryRequest)
@@ -232,8 +256,8 @@ export function App({ initialTeam } = {}) {
   const sidebarPanelOpen = Boolean(sidebarPanel)
   const closeSidebarPanel = useCallback(() => setSidebarPanelId(null), [])
   useLayoutEffect(() => {
-    actions.setChatCovered(sidebarPanelOpen || Boolean(agentPage) || libraryOpen || pluginCenterOpen)
-  }, [actions, sidebarPanelOpen, agentPage, libraryOpen, pluginCenterOpen])
+    actions.setChatCovered(sidebarPanelOpen || Boolean(agentPage) || libraryOpen || pluginCenterOpen || Boolean(comfySelection))
+  }, [actions, sidebarPanelOpen, agentPage, libraryOpen, pluginCenterOpen, comfySelection])
   useEffect(() => { closeSidebarPanel() }, [shown, surfaceMode, closeSidebarPanel])
   useEffect(() => {
     if (sidebarPanelId !== null && !sidebarPanel) closeSidebarPanel()
@@ -258,6 +282,7 @@ export function App({ initialTeam } = {}) {
   }, [])
   const inClassicMode = surfaceMode === 'agent'
   const openPluginCenter = useCallback(() => {
+    setComfySelection(null)
     closeDrawer()
     closeSidebarPanel()
     setAgentPage(null)
@@ -265,10 +290,110 @@ export function App({ initialTeam } = {}) {
   }, [actions, closeDrawer, closeSidebarPanel])
   const selectPluginCenterKind = useCallback(kind => {
     setPluginCenterKind(kind)
+    setComfyManagement(null)
     closeDrawer({ restoreFocus: true })
   }, [closeDrawer])
+  const onManageComfy = useCallback((options = {}) => {
+    actions.closeSettings()
+    setPluginCenterKind(COMFYUI_PAGE)
+    setComfyManagement({ ...options, key: ++comfyManagementSequence.current })
+    openPluginCenter()
+  }, [actions, openPluginCenter])
+  const onOpenComfyEditor = useCallback((instanceId = comfyDefaultInstance) => {
+    if (!comfyEditorSupported || !instanceId) return false
+    actions.closeSettings()
+    actions.closeInbox?.()
+    actions.closePanel()
+    closeLibrary()
+    closePluginCenter()
+    closeSidebarPanel()
+    closeDrawer()
+    setAgentPage(null)
+    lastComfyInstance.current = instanceId
+    setComfySelection(instanceId)
+    setPreferredComfyInstance(instanceId)
+    try { globalThis.localStorage?.setItem(COMFY_EDITOR_PREFERENCE, instanceId) } catch { /* Browser storage is optional. */ }
+    return true
+  }, [actions, closeDrawer, closeLibrary, closePluginCenter, closeSidebarPanel, comfyDefaultInstance, comfyEditorSupported])
+  const loadComfyHandoff = useCallback(selection => {
+    const sequence = ++comfyHandoffSequence.current
+    setComfyHandoff(current => ({
+      selection, sequence, key: current?.selection === selection ? current.key : sequence,
+      data: current?.selection === selection ? current.data : null, loading: true,
+    }))
+    void comfyRequest('handoff', selection).then(data => {
+      setComfyHandoff(current => current?.sequence === sequence ? { ...current, data, loading: false, error: '' } : current)
+    }, error => {
+      setComfyHandoff(current => current?.sequence === sequence ? { ...current, loading: false, error: error.message } : current)
+    })
+  }, [])
+  const closeComfyHandoff = useCallback(() => {
+    comfyHandoffSequence.current += 1
+    setComfyHandoff(null)
+  }, [])
+  const continueComfyHandoff = useCallback(async ({ workflow, destination, request }) => {
+    const handoff = comfyHandoff
+    if (!handoff || handoff.submitting || handoff.sequence !== comfyHandoffSequence.current || readOnly) return
+    const sequence = ++comfyHandoffSequence.current
+    setComfyHandoff({ ...handoff, sequence, submitting: true, error: '' })
+    try {
+      const data = await comfyRequest('handoff', handoff.selection)
+      if (comfyHandoffSequence.current !== sequence) return
+      const latestWorkflow = data.workflows.find(item => item.id === workflow.id && item.revision === workflow.revision)
+      const target = data.destinations.find(item => item.id === destination.id)
+      if (!target || !latestWorkflow?.destinationIds.includes(target.id)) {
+        setComfyHandoff({ ...handoff, sequence, data, submitting: false, error: comfyText('This workflow or conversation is no longer available.') })
+        return
+      }
+      const roster = team.snapshots.roster()
+      const sessionId = target.sessionId ?? target.id
+      const logicalId = target.kind === 'agent' ? target.id : null
+      const chat = logicalId ? { id: agentDraftKey(logicalId), part: sessionId } : chatOfSession(roster, sessionId)
+      if (roster.readOnly || !chat?.id) throw new Error(comfyText('This workflow or conversation is no longer available.'))
+      const instruction = comfyText('Use the published ComfyUI workflow with ID {id}.', { id: workflow.id })
+      const message = [
+        (target.kind === 'room' ? '@' + target.description + '\n' : '') + instruction,
+        request?.trim().slice(0, 4000),
+      ].filter(Boolean).join('\n\n')
+      const currentComposerSession = surfaceMode === 'agent' ? viewedExecutionId : shown
+      let handled = false
+      if (sessionId === currentComposerSession) {
+        team.chat.emit('comfy-handoff-draft', { sessionId, text: message, applied: () => { handled = true } })
+      }
+      if (!handled) keepDraftText({ chatId: chat.id, part: chat.part, text: mergeRescuedDraft(readDraftText(chat.id), message) })
+      if (logicalId) actions.openAgentSession(logicalId)
+      else actions.openSession(sessionId)
+      setComfySelection(null)
+      closeComfyHandoff()
+    } catch (error) {
+      if (comfyHandoffSequence.current === sequence) setComfyHandoff(current => current?.sequence === sequence
+        ? { ...current, submitting: false, error: error.message }
+        : current)
+    }
+  }, [actions, closeComfyHandoff, comfyHandoff, readOnly, shown, surfaceMode, team, viewedExecutionId])
+  useEffect(() => {
+    const bridge = globalThis.dsBotApp
+    return bridge?.onComfyEditorHandoff?.(selection => {
+      if (selection.instanceId === comfySelection) loadComfyHandoff(selection)
+    })
+  }, [comfySelection, loadComfyHandoff])
+  useEffect(() => {
+    if (comfyHandoff && comfyHandoff.selection.instanceId !== comfySelection) closeComfyHandoff()
+  }, [comfySelection, comfyHandoff, closeComfyHandoff])
+  const dshBridge = useDshSettingsBridge(slots, {
+    readOnly,
+    surfaceMode,
+    localeVersion,
+    onRestoredSession: () => actions.refreshClassicSessions?.(),
+    onOpenClassicSession: actions.openAgentSession,
+    onStartPresetCreator: startPresetCreator,
+    comfyPlugin: comfyEditorSupported ? comfy : undefined,
+    onManageComfy,
+    onOpenComfyEditor,
+  })
   const openLibrary = useCallback(request => {
     if (!actions.openLibrary(request)) return false
+    setComfySelection(null)
     closeSidebarPanel()
     closeDrawer()
     setAgentPage(null)
@@ -307,11 +432,13 @@ export function App({ initialTeam } = {}) {
     if (libraryOpen && rosterReady) void actions.refreshClassicSessions?.()
   }, [actions, libraryOpen, rosterReady])
   const openInbox = useCallback(() => {
+    setComfySelection(null)
     closeSidebarPanel()
     closeDrawer()
     return actions.openInbox?.()
   }, [actions, closeDrawer, closeSidebarPanel])
   const openConversations = useCallback(() => {
+    setComfySelection(null)
     closeLibrary()
     closePluginCenter()
     actions.closeInbox?.()
@@ -322,6 +449,7 @@ export function App({ initialTeam } = {}) {
   const renderPluginRows = wide => h(SidebarSlotRows, {
     wide, activePanel: sidebarPanel?.key,
     onSelectPanel: (id) => {
+      setComfySelection(null)
       closeLibrary()
       closePluginCenter()
       actions.closeInbox?.()
@@ -336,6 +464,7 @@ export function App({ initialTeam } = {}) {
   }, [inClassicMode, shown, rosterReady, actions])
   useEffect(() => { if (!inClassicMode || readOnly) setWorkspaceEditor(null) }, [inClassicMode, readOnly])
   const page = inClassicMode ? agentPage : null
+  const comfyOpen = Boolean(comfySelection) && !pluginCenterOpen && !libraryOpen && !inboxOpen && !sidebarPanelOpen && !page
   const classicHidden = inClassicMode && !isNarrow && sidebarPref === 'hidden'
   const sideWidthCss = isNarrow
     ? 'min(288px, calc((100vw - var(--dsb-tool-w)) * .84))'
@@ -355,7 +484,7 @@ export function App({ initialTeam } = {}) {
     else if (pluginCenterOpen) closePluginCenter()
     else closeLibrary()
   }, drawerOpen || libraryOpen || pluginCenterOpen, { priority: ESCAPE_PRIORITY.DRAWER })
-  useEffect(() => { setDrawerOpen(false); setAgentPage(null) }, [shown, surfaceMode])
+  useEffect(() => { setDrawerOpen(false); setAgentPage(null); setComfySelection(null) }, [shown, surfaceMode])
   useEffect(() => {
     if (!rosterReady || !recoveryTarget) return
     setRecoveryTarget(null)
@@ -419,6 +548,7 @@ export function App({ initialTeam } = {}) {
       return result
     },
     openAgentPage: (id, subTarget) => {
+      setComfySelection(null)
       closeSidebarPanel()
       closeLibrary()
       closeDrawer()
@@ -500,6 +630,7 @@ export function App({ initialTeam } = {}) {
       return
     }
     if (hit === 'new-chat') {
+      setComfySelection(null)
       if (isSettingsOpen) actions.closeSettings()
       if (mode === 'agent') {
         void Promise.resolve(actions.createClassicSession?.()).catch(error => actions.reportError?.(error, 'agent-session'))
@@ -509,6 +640,7 @@ export function App({ initialTeam } = {}) {
       return
     }
     if (hit === 'sidebar') {
+      if (comfyOpen) { setComfySelection(null); return }
       if (isNarrowRef.current) {
         if (drawerOpenRef.current) closeDrawer({ restoreFocus: true })
         else openDrawer()
@@ -648,7 +780,7 @@ export function App({ initialTeam } = {}) {
         focusComposerSoon()
       }
     }
-  }, [team, actions, closeDrawer, openDrawer, openConversations, openInbox])
+  }, [team, actions, closeDrawer, openDrawer, openConversations, openInbox, comfyOpen])
 
   const activeModalOf = useCallback(resolveActiveModal, [])
 
@@ -660,6 +792,10 @@ export function App({ initialTeam } = {}) {
     const rosterSnap = team.snapshots?.roster?.() ?? {}
     const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
     const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
+    if (comfyOpen && !resolveActiveModal(uiSnap) && !uiSnap.details && !isShortcutRecording()) {
+      if (!closeTopCloseLayer()) setComfySelection(null)
+      return true
+    }
     return closeActiveSurface({
       uiSnap,
       rosterSnap,
@@ -670,7 +806,7 @@ export function App({ initialTeam } = {}) {
       closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
       isRecording: isShortcutRecording,
     })
-  }, [team, actions])
+  }, [team, actions, comfyOpen])
 
   const reloadActiveNow = useCallback(({ fromBrowserView = false, focusEl = null } = {}) => {
     const uiSnap = team.snapshots?.ui?.() ?? {}
@@ -792,7 +928,7 @@ export function App({ initialTeam } = {}) {
     if (!row || row.blank === true) return ''
     return row.displayTitle || row.title || ''
   })
-  useWindowTitle(conversationTitleOf({ shown, chat, shownAgent, sessionTitle: shownSessionTitle }))
+  useWindowTitle(comfyOpen ? 'ComfyUI' : conversationTitleOf({ shown, chat, shownAgent, sessionTitle: shownSessionTitle }))
   useTheme(prefs, chat, actions, registryVersion)
   useMentions(bots, registryVersion)
   const closeOverlays = (error) => {
@@ -922,12 +1058,13 @@ export function App({ initialTeam } = {}) {
         agentWorkInSummary: Boolean(agentSummarySession),
         onOpenLibrary: openLibrary,
       }))) : null
-  const showChatSelection = !page && !libraryOpen && !sidebarPanelOpen && !inboxOpen && !pluginCenterOpen && !conversationCovered
+  const showChatSelection = !page && !libraryOpen && !sidebarPanelOpen && !inboxOpen && !pluginCenterOpen && !conversationCovered && !comfyOpen
   const classicSidebarVisible = !classicHidden && (!isNarrow || drawerOpen)
-  const currentTool = inboxOpen ? 'inbox'
-    : libraryOpen ? (libraryRequest?.mode === 'library' ? 'library' : undefined)
-      : pluginCenterOpen ? 'plugins'
-        : sidebarPanelOpen ? undefined : page?.id ?? 'conversations'
+  const currentTool = comfyOpen ? 'comfyui'
+    : inboxOpen ? 'inbox'
+      : libraryOpen ? (libraryRequest?.mode === 'library' ? 'library' : undefined)
+        : pluginCenterOpen ? 'plugins'
+          : sidebarPanelOpen ? undefined : page?.id ?? 'conversations'
   const pluginCenterNav = pluginCenterOpen ? h(PluginCenterNav, {
     kind: pluginCenterKind, onSelect: selectPluginCenterKind, shortcutsRef: setPluginShortcutsTarget,
   }) : null
@@ -938,6 +1075,7 @@ export function App({ initialTeam } = {}) {
     'data-drawer-open': drawerOpen ? '' : undefined,
     'data-surface': surfaceMode,
     'data-plugin-center-open': pluginCenterOpen ? '' : undefined,
+    'data-comfy-editor': comfyOpen ? '' : undefined,
     'data-agent-summary-open': summaryOpen && !panelOpen ? '' : undefined,
     'data-agent-summary-visible': summaryOpen ? '' : undefined,
   },
@@ -948,12 +1086,13 @@ export function App({ initialTeam } = {}) {
     onInbox: () => { if (!inboxOpen) openInbox(); else closeDrawer() },
     onPlugins: openPluginCenter,
     onLibrary: () => { if (currentTool !== 'library') openLibrary(); else closeDrawer() },
+    onComfyEditor: comfyEditorSupported && comfyDefaultInstance ? () => onOpenComfyEditor() : undefined,
   }),
   drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
     ? h(Fragment, null,
-      isNarrow ? null : h(ClassicTitleToggle, { hidden: classicHidden, onToggle: () => actions.toggleLeftHidden() }),
-      h('aside', { className: 'dsb-side', inert: !classicSidebarVisible || undefined },
+      isNarrow || comfyOpen ? null : h(ClassicTitleToggle, { hidden: classicHidden, onToggle: () => actions.toggleLeftHidden() }),
+      h('aside', { className: 'dsb-side', inert: !classicSidebarVisible || comfyOpen || undefined },
           h('div', { className: 'dsb-band' }),
           h('div', { className: 'dsb-side-list' },
             pluginCenterNav ?? h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, showChatSelection, allowInlineRename: classicSidebarVisible, pluginRows: renderPluginRows(true) })),
@@ -972,15 +1111,15 @@ export function App({ initialTeam } = {}) {
       useFrame: useOwnFrame,
       useSidebarPref: useOwnSidebarPref,
       wide: effectivePref === 'open',
-      hideTitleToggle: isNarrow,
+      hideTitleToggle: isNarrow || comfyOpen,
       renderPluginRows,
       renderFooterActions: wide => h(SidebarFooterActions, { wide, className: 'dsb-sidebar-footer-actions' }),
     }),
   // The unified right panel makes room by giving `[data-bt-center]` a right margin.
-  h('main', { ref: mainRef, className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent || page || (inClassicMode && libraryOpen) ? '' : undefined, 'aria-hidden': mainInert || undefined },
+  h('main', { ref: mainRef, className: 'dsb-main', 'data-bt-center': comfyOpen ? undefined : '', 'data-classic': !comfyOpen && (shownAgent || page || (inClassicMode && libraryOpen)) ? '' : undefined, 'aria-hidden': mainInert || undefined },
     h('div', { className: 'dsb-band' }),
-    (!shown || shownAgent) ? h(StandaloneConnectionIsland, { useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed }) : null,
-    isNarrow && !drawerOpen ? h('button', {
+    !comfyOpen && (!shown || shownAgent) ? h(StandaloneConnectionIsland, { useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed }) : null,
+    !comfyOpen && isNarrow && !drawerOpen ? h('button', {
       ref: mobileMenuRef,
       type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': false,
       onClick: openDrawer,
@@ -1013,6 +1152,10 @@ export function App({ initialTeam } = {}) {
           surfaceMode,
           onStartPresetCreator: startPresetCreator,
           onOpenComfySource: openComfySource,
+          comfy: comfyEditorSupported ? comfy : undefined,
+          comfyManagement,
+          onManageComfy,
+          onOpenComfyEditor,
         }))) : null,
     page ? h('div', { className: 'dsb-agent-page', key: page.id },
       h(SlotErrorBoundary, { slotName: `agent:${page.id}`, resetKey: page.subTarget ?? page.id },
@@ -1023,7 +1166,43 @@ export function App({ initialTeam } = {}) {
             sessions: (agentRoster?.[0]?.sessions ?? []).map(id => automationSessions[id] ?? { id }),
             onOpenSession: async id => { await actions.refreshClassicSessions(); classicSidebarActions.openAgentSession(id) },
           }) : null))) : null,
-    h('div', { className: 'dsb-conversation-seat', hidden: sidebarPanelOpen || libraryOpen || inboxOpen || pluginCenterOpen || Boolean(page) },
+    comfyOpen ? h(ComfyEditor, {
+      key: comfySelection,
+      instanceId: comfySelection,
+      covered: comfyOverlay || drawerOpen || Boolean(keptWorkspaceEditor || keptComfyHandoff),
+      readOnly,
+      onManage: onManageComfy,
+      onOpenAccount: actions.openMoMoAccount,
+    }) : null,
+    keptComfyHandoff ? h(OverlayBoundary, {
+      name: 'comfy-handoff', active: Boolean(comfyHandoff), actions, onDismiss: closeComfyHandoff,
+    }, h(ComfyHandoffDialog, {
+      key: keptComfyHandoff.key,
+      open: Boolean(comfyHandoff),
+      leaving: comfyHandoffLeaving,
+      workflowPath: keptComfyHandoff.selection.workflowPath,
+      workflows: keptComfyHandoff.data?.workflows ?? [],
+      destinations: (keptComfyHandoff.data?.destinations ?? []).map(destination => {
+        if (destination.kind !== 'agent') return destination
+        const session = automationSessions[destination.id]
+        return { ...destination, label: session?.displayTitle || session?.title || destination.label }
+      }),
+      currentStatus: keptComfyHandoff.data?.currentStatus ?? null,
+      loading: keptComfyHandoff.loading,
+      submitting: keptComfyHandoff.submitting,
+      error: keptComfyHandoff.error,
+      onClose: closeComfyHandoff,
+      onRetry: () => loadComfyHandoff(keptComfyHandoff.selection),
+      onManage: () => {
+        closeComfyHandoff()
+        onManageComfy({
+          tab: 'workflows', instanceId: keptComfyHandoff.selection.instanceId,
+          workflowPath: keptComfyHandoff.selection.workflowPath,
+        })
+      },
+      onContinue: continueComfyHandoff,
+    })) : null,
+    h('div', { className: 'dsb-conversation-seat', hidden: sidebarPanelOpen || libraryOpen || inboxOpen || pluginCenterOpen || Boolean(page) || comfyOpen },
     shown ? h(Fragment, { key: chatKey },
       h('div', { className: shownAgent ? 'dsb-head dsb-head-classic' : 'dsb-head' },
         h(ChatErrorBoundary, { name: 'header', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'compact', actions },

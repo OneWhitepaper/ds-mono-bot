@@ -1,0 +1,38 @@
+.dsb-frame[data-comfy-editor] {
+  --dsb-list-w: 0px;
+  /* The Electron child view cannot paint over the host window material. */
+  --dsb-comfy-header: color-mix(in srgb, rgb(from var(--bt-sidebar) r g b / 1), var(--bt-ink) 5%);
+}
+.dsb-frame[data-comfy-editor] > .dsb-side,
+body:has(.dsb-frame[data-comfy-editor]) > .bt-leftcol { visibility: hidden; }
+.dsb-frame[data-comfy-editor] > .dsb-side { padding-inline: 0; border: 0; overflow: hidden; }
+.dsb-nav-tool[data-tool=comfyui] > img { width: 20px; height: 20px; }
+.dsb-frame[data-comfy-editor] > .dsb-main > .dsb-band { display: none; }
+.dsb-frame[data-comfy-editor] > .dsb-navigation-rail {
+  background: var(--dsb-comfy-header);
+}
+
+.dsb-comfy-editor-layout {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.dsb-comfy-editor-layout[data-comfy-agent-open] {
+  grid-template-columns: minmax(0, 1fr) clamp(245px, 31%, 390px);
+}
+.dsb-comfy-editor {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+}
+.dsb-comfy-editor-layout > .dsb-comfy-agent { min-width: 0; width: auto; }
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-comfy-agent {
+  padding-top: var(--bt-caption-band, var(--dsb-band));
+}
+
+.dsb-comfy-editor-status { max-width: min(450px, 90%); }
+.dsb-comfy-editor-status .bt-error { word-break: break-word; }
+.dsb-comfy-editor-actions { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }

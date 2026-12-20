@@ -8,6 +8,7 @@ import { EmptyState, SearchInput, SelectMenu, SettingRow, SettingSection, Status
 import { comfyErrorText, comfyRequest } from './comfyui-api.js'
 import { ComfyButton } from './comfyui-card.js'
 import { comfyText as text } from './comfyui-copy.js'
+import { runtimeActive, runtimeState } from './comfyui-status.js'
 
 const JSON_LIMIT = 4 * 1024 * 1024
 const IMAGE_LIMIT = 8 * 1024 * 1024
@@ -33,8 +34,8 @@ function Field({ label, children }) {
   return h('label', { className: 'dsb-comfy-field' }, h('span', null, text(label)), children)
 }
 
-function Check({ checked, disabled, onChange, children }) {
-  return h('label', { className: 'dsb-comfy-check' },
+function Check({ checked, disabled, onChange, children, highlighted = false }) {
+  return h('label', { className: 'dsb-comfy-check', 'data-comfy-current-workflow': highlighted ? '' : undefined },
     h('input', { type: 'checkbox', checked, disabled, onChange: event => onChange(event.target.checked) }), children)
 }
 
@@ -87,7 +88,7 @@ function ToolReadiness({ cli, busy, request, count = 0, onPreparing }) {
       })))
 }
 
-function InstanceWorkflows({ instance, instanceControl, workflows, cli, scan, busy, request, onAdded }) {
+function InstanceWorkflows({ instance, instanceControl, workflows, cli, scan, busy, request, onAdded, focusedPath }) {
   const [results, setResults] = useState(null)
   const [query, setQuery] = useState('')
   const choices = useRef(null)
@@ -128,7 +129,9 @@ function InstanceWorkflows({ instance, instanceControl, workflows, cli, scan, bu
   }, [pending, busy, cli?.state, add])
   const existing = new Set(workflows.filter(flow => flow.instanceId === instanceId).map(flow => flow.sourcePath))
   const available = (results ?? []).filter(item => !existing.has(item.path))
-  const visible = query.trim() ? available.filter(item => match(`${item.name} ${item.path}`, query)) : available
+  const focused = focusedPath ? available.find(item => item.path === focusedPath) : null
+  const ordered = focused ? [focused, ...available.filter(item => item !== focused)] : available
+  const visible = query.trim() ? ordered.filter(item => match(`${item.name} ${item.path}`, query)) : ordered
   const count = selection.length
   const locked = busy || Boolean(pending) || loading
   const ready = cli?.state === 'ready'
@@ -166,12 +169,16 @@ function InstanceWorkflows({ instance, instanceControl, workflows, cli, scan, bu
     h(StatusAlert, { error }),
     failures.map(failure => h(StatusAlert, { key: failure.path, error: failure.path + ' · ' + comfyErrorText(failure.error) })),
     loading ? h(SettingRow, { label: h('span', { role: 'status' }, text('Loading…')) }) : null,
+    results && !loading && focusedPath && !focused ? h(SettingRow, {
+      label: text('The saved workflow was not found on this instance.'), hint: focusedPath,
+    }) : null,
     results && !loading && visible.length ? h('div', { ref: choices, className: 'dsb-comfy-choices' }, visible.map(item => {
       const checked = selection.includes(item.path)
       const folder = item.path.split('/').slice(1, -1).join(' / ')
-      return h(Check, { key: item.path, checked, disabled: locked || count >= MAX_IMPORT && !checked,
+      return h(Check, { key: item.path, checked, highlighted: item === focused, disabled: locked || count >= MAX_IMPORT && !checked,
         onChange: value => setSelection(previous => value ? [...previous, item.path] : previous.filter(path => path !== item.path)),
-      }, h('span', { title: item.path }, h('strong', null, item.name), folder ? h('small', null, folder) : null))
+      }, h('span', { title: item.path }, h('strong', null, item.name), folder ? h('small', null, folder) : null),
+      item === focused ? h('span', { className: 'dsb-comfy-tag' }, text('Current workflow')) : null)
     })) : null,
     results && !loading && !visible.length ? h(SettingRow, { label: text(!results.length ? 'No workflows found on this instance.'
       : !available.length ? 'All workflows on this instance have been added.' : 'No matching workflows.') }) : null,
@@ -415,7 +422,7 @@ function TrialRun({ workflow, open, leaving, busy, blockedReason, onClose, reque
   })) : h('p', { className: 'bt-set-hint' }, text('No editable inputs are configured.')))
 }
 
-function WorkflowDetail({ workflow, instances, subjects, busy, readOnly, request, onBack, onJobs, cli, jobStatus, publish, onDismissPublish }) {
+function WorkflowDetail({ workflow, instances, subjects, busy, readOnly, request, onBack, onJobs, onOpenEditor, cli, jobStatus, publish, onDismissPublish }) {
   const [modal, setModal] = useState(publish ? 'access' : null)
   const [kept, leaving] = useLinger(modal, 160)
   const [error, setError] = useState('')
@@ -473,7 +480,7 @@ function WorkflowDetail({ workflow, instances, subjects, busy, readOnly, request
       !published && !succeeded && !running ? h('span', { className: 'bt-set-hint' }, text('Run a successful test before publishing.')) : null),
     h(SettingSection, { title: text('Workflow settings'), className: 'dsb-comfy-settings' },
       h(SettingRow, { label: text('ComfyUI instance'), hint: instance?.label || instance?.url || text('Unavailable') },
-        instance ? h(ComfyButton, { label: 'Open editor', disabled: busy, onClick: () => void request('openEditor', { instanceId: instance.id }) }) : null),
+        instance && onOpenEditor ? h(ComfyButton, { label: 'Open editor', disabled: busy, onClick: () => onOpenEditor(instance.id) }) : null),
       workflow.sourcePath ? h(SettingRow, { label: text('Source'), hint: workflow.sourcePath },
         instance && !readOnly ? h(ComfyButton, { label: 'Update from source', disabled, onClick: updateSource }) : null) : null,
       h(SettingRow, { label: text('Version'), hint: String(workflow.revision ?? 1) }, readOnly ? null : h(OpenFile, {
@@ -502,14 +509,21 @@ function WorkflowCard({ workflow, instance, onOpen }) {
   }, preview ? h('img', { className: 'dsb-comfy-preview', src: preview, alt: workflow.name, loading: 'lazy' }) : null)
 }
 
-export function ComfyWorkflows({ data, busy, readOnly, request, onConnect, onRuntime, onJobs, jobStatus,
+export function ComfyWorkflows({ data, busy, readOnly, request, onConnect, onRuntime, onJobs, onOpenEditor, jobStatus,
   preferredId, setPreferredId, selected, setSelected, scan }) {
   const [savedQuery, setSavedQuery] = useState('')
-  const instances = data.instances ?? []
+  const managed = data.runtime?.managed
+  const connected = data.instances ?? []
+  const instances = managed?.installed && !connected.some(item => item.id === 'managed')
+    ? [{ id: 'managed', kind: 'managed', label: 'MoMo ComfyUI' }, ...connected] : connected
   const workflows = data.workflows ?? []
-  const current = workflows.find(workflow => workflow.id === selected?.id)
-  const instance = instances.find(item => item.id === preferredId) ?? instances.find(item => item.kind === 'external') ?? instances[0]
-  const stopped = instance?.kind === 'managed' && data.runtime?.managed?.state !== 'running'
+  const focusedPath = selected?.sourcePath
+  const current = focusedPath
+    ? workflows.find(workflow => workflow.instanceId === preferredId && workflow.sourcePath === focusedPath)
+    : workflows.find(workflow => workflow.id === selected?.id)
+  const preferred = instances.find(item => item.id === preferredId)
+  const instance = preferred ?? instances.find(item => item.kind === 'managed' && managed?.installed) ?? instances[0]
+  const stopped = instance?.kind === 'managed' && managed?.state !== 'running'
   const visible = !savedQuery.trim() ? workflows : workflows.filter(workflow => match([
     workflow.name, workflow.sourcePath, ...(workflow.bindings ?? []).flatMap(binding => [binding.name, binding.label, bindingLabel(binding)]),
   ].join(' '), savedQuery))
@@ -520,7 +534,7 @@ export function ComfyWorkflows({ data, busy, readOnly, request, onConnect, onRun
   }, [setSelected])
   if (current) return h(WorkflowDetail, {
     key: current.id + ':' + current.revision, workflow: current, instances, subjects: data.subjects, busy, readOnly, request, jobStatus,
-    cli: data.runtime?.cli, onBack: () => setSelected(null), onJobs, publish: selected.publish,
+    cli: data.runtime?.cli, onBack: () => setSelected(null), onJobs, onOpenEditor, publish: selected.publish,
     onDismissPublish: () => setSelected({ id: current.id }),
   })
   const instanceControl = instance && (instances.length > 1 ? h(SelectMenu, {
@@ -529,11 +543,15 @@ export function ComfyWorkflows({ data, busy, readOnly, request, onConnect, onRun
     onChange: setPreferredId, disabled: busy,
   }) : h('span', { className: 'bt-set-hint' }, [instance.label, instance.url, instance.user].filter(Boolean).join(' · ')))
   return h('div', { className: 'dsb-comfy-workflows' },
+    focusedPath && !preferred ? h(StatusAlert, { notice: text('Reconnect this ComfyUI instance before using its workflows.') }) : null,
     !readOnly && !instance ? h('div', { className: 'dsb-comfy-actions' },
       h(ComfyButton, { label: 'Connect existing ComfyUI', icon: h(PlusIcon), primary: true, disabled: busy, onClick: onConnect })) : null,
-    !readOnly && instance && (stopped ? h(SettingSection, { action: instanceControl }, h(SettingRow, { label: text('Start the MoMo-managed ComfyUI instance and try again.') },
+    !readOnly && instance && (stopped ? h(SettingSection, { action: instanceControl }, h(SettingRow, { label: runtimeState(managed?.state) },
+      managed?.installed && h(ComfyButton, { label: 'Start engine', disabled: busy || runtimeActive.has(managed.state),
+        onClick: () => void request('runtime', { operation: 'startManaged' }) }),
       h(ComfyButton, { label: 'Runtime', onClick: onRuntime }))) : h(InstanceWorkflows, {
       key: instance.id, instance, instanceControl, workflows, cli: data.runtime?.cli, scan, busy, request, onAdded,
+      focusedPath: instance === preferred ? focusedPath : null,
     })),
     workflows.length ? h('div', { className: 'dsb-comfy-toolbar' },
       h('h3', { className: 'dsb-comfy-saved-title' }, text('My workflows')),

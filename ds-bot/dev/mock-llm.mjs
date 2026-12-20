@@ -136,6 +136,21 @@ function decide(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  if (system.includes('You are a workflow editing assistant inside the MoMo ComfyUI editor.')) {
+    const { request, canvas } = JSON.parse(userText)
+    const reply = 'The fixture workflow is ready for review.'
+    if (request === 'Set fixture sampler steps to 20') {
+      return [text(JSON.stringify({ reply, changes: [{ nodeId: '1', widget: 'steps', value: 20 }] }))]
+    }
+    if (request === '你好') return [text('<think>fixture</think>你好！你想了解这个工作流吗？')]
+    const target = canvas.nodes.find(node => node.widgets.some(widget => widget.name === 'resolution'))
+    const resolution = target?.widgets.find(widget => widget.name === 'resolution')
+    if (resolution && request === '现在的清晰度是多少？') return [text(`当前清晰度为 ${resolution.value}。`)]
+    if (resolution?.choices?.includes('4K') && request === '把清晰度改成 4K') {
+      return [text(JSON.stringify({ reply: '请确认清晰度调整。', changes: [{ nodeId: target.id, widget: 'resolution', value: '4K' }] }))]
+    }
+    return [text(reply)]
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]

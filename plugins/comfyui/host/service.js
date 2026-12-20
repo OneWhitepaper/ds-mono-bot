@@ -1,23 +1,32 @@
 import { randomUUID } from 'node:crypto'
-import { createComfyRunner, normalizeComfyAddress } from './runner.js'
+import { cleanText } from './canvas-chat.js'
+import { createComfyRunner, normalizeComfyAddress, workflowPath } from './runner.js'
 import { openComfyStore } from './store.js'
 import { createComfyJobs } from './jobs.js'
+import { savedWorkflowStructure } from './saved-workflow.js'
 import {
-  canUse, checkBindings, checkGraph, checkLocalNodes, cleanAccess, digest, graphFields, isRecord,
+  canUse, checkBindings, checkGraph, checkLocalNodes, cleanAccess, digest, graphFields, instanceKind, isRecord,
   matchingWorkflows, problem, publishingLimit, requestedRuns, suggestBindings, workflowView,
 } from './workflows.js'
 
 const EMPTY_ACCESS = { projectIds: [], botIds: [], roomIds: [] }
-const RUNTIME_ACTIONS = new Set(['status', 'setupCli', 'cancel', 'installManaged', 'startManaged', 'stopManaged', 'repairManaged', 'removeManaged', 'checkManaged', 'rollbackManaged', 'addModelDirectory', 'removeModelDirectory'])
+const RUNTIME_ACTIONS = new Set(['status', 'setupCli', 'cancel', 'installManaged', 'installManagedDefault', 'startManaged', 'stopManaged', 'repairManaged', 'removeManaged', 'checkManaged', 'rollbackManaged', 'addModelDirectory', 'removeModelDirectory'])
 const title = value => typeof value === 'string' ? value.trim().slice(0, 120) : ''
 const missing = name => problem(`The selected ${name} is no longer available.`, 404)
 const reconnectRequired = () => problem('Reconnect this ComfyUI instance before using its workflows.', 409)
 const validInstanceId = id => typeof id === 'string' && id.length <= 64
 const workflowName = path => path.split(/[/\\]/u).at(-1).replace(/\.json$/i, '')
+const nameKey = value => value.normalize('NFKC').toLowerCase()
 const PREVIEW_IMAGE = /\.(?:png|jpe?g|webp|gif)$/i
 const DEFAULT_EXTERNAL_URLS = [8188, 8000].flatMap(port => [`http://127.0.0.1:${port}`, `http://[::1]:${port}`])
 const MAX_EXTERNAL_PROBES = 16
 const EXTERNAL_PROBE = { timeout: 2000, limit: 128 * 1024 }
+const CATALOG_PAGE_SIZE = 50
+const BUILTIN = { instance: 'managed', label: 'MoMo built-in ComfyUI' }
+
+function checkInstanceFilter(value) {
+  if (value !== undefined && value !== 'managed' && value !== 'external') throw problem('Choose managed or external ComfyUI.')
+}
 
 function instanceInfo(stats) {
   return { version: stats.version, device: stats.devices?.map(device => device.type || device.name).filter(Boolean).join(', ') || '' }
@@ -49,7 +58,7 @@ function externalTargets(instances, hints) {
   return [...groups.map(group => group[0]), ...groups.flatMap(group => group.slice(1))].slice(0, MAX_EXTERNAL_PROBES)
 }
 
-export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () => {}, session, runner = createComfyRunner(), pollMs = 2000 }) {
+export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () => {}, session, canvasChat, runner = createComfyRunner(), pollMs = 2000 }) {
   const store = openComfyStore(dir)
   let enabled = store.get('settings', 'plugin')?.enabled === true
   let closed = false
@@ -58,6 +67,7 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
   let externalDetection
   let managedGeneration
   let importQueue = Promise.resolve()
+  let canvasRequest
   const assertEnabled = () => { if (!enabled || closed || !jobs) throw problem('Enable the ComfyUI plugin first.', 403) }
   const byId = (what, id) => {
     if (!validInstanceId(id)) throw missing(what)
@@ -85,30 +95,34 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
       if (instance.disconnected) throw reconnectRequired()
       return instance
     }
-    let { managed } = await invokeRuntime('status', {})
-    if (start && managed.state !== 'running') ({ managed } = await invokeRuntime('startManaged', {}))
-    if (!managed?.address || managed.state !== 'running') {
+    let runtime = await invokeRuntime('status', {})
+    if (start && runtime.managed?.state !== 'running') runtime = await invokeRuntime('startManaged', {})
+    const instance = await syncManaged(runtime)
+    if (!instance) {
       const error = problem('Start the MoMo-managed ComfyUI instance and try again.', 409)
-      if (!start && !managed?.address) error.code = 'comfyui/managed_stopped'
+      if (!start && !runtime.managed?.address) error.code = 'comfyui/managed_stopped'
       throw error
     }
-    const instance = byId('instance', id)
-    return { ...instance, url: normalizeComfyAddress(managed.address), generation: managed.generation }
+    return instance
   }
-  async function syncManaged(runtime) {
+  async function syncManaged(runtime, { probe = false } = {}) {
     const { address, generation, state, version } = runtime?.managed ?? {}
     if (!address || state !== 'running') return
     const url = normalizeComfyAddress(address)
     const known = store.get('instances', 'managed')
     // The runtime reports the package release, while /system_stats reports the engine version.
-    if (known?.url === url && (generation ? managedGeneration === generation : known.version === version)) return
+    if (!probe && known?.url === url && (generation ? managedGeneration === generation : known.version === version)) return { ...known, generation }
     const stats = await runner.stats(url)
     const { managed } = await invokeRuntime('status', {})
     if (managed?.state !== 'running' || managed.address !== address || managed.generation !== generation) return
     await session.assertWritable()
     assertEnabled()
-    store.put('instances', instanceRecord({ id: 'managed', url, label: 'MoMo ComfyUI', stats, kind: 'managed' }))
+    const record = instanceRecord({ id: 'managed', url, label: 'MoMo ComfyUI', stats, kind: 'managed' })
+    if (!known || record.url !== known.url || record.version !== known.version || record.device !== known.device) {
+      store.put('instances', record)
+    }
     managedGeneration = generation
+    return { ...record, generation }
   }
   const enableJobs = () => {
     jobs = createComfyJobs({
@@ -134,7 +148,11 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
       store.put('settings', { id: 'plugin', enabled: value })
       enabled = value
       if (value) { enableJobs(); setToolsEnabled(true) }
-      else { setToolsEnabled(false); await disableJobs() }
+      else {
+        canvasRequest?.abort()
+        setToolsEnabled(false)
+        await disableJobs()
+      }
     })
     toggleQueue = operation.catch(() => {})
     return operation
@@ -297,17 +315,111 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
     const fields = graphFields(apiGraph, catalog)
     return store.put('workflows', { ...current, apiGraph, fields, bindings: suggestBindings(apiGraph, fields), inputsAutomatic: true, compileError: null })
   }
-  async function adminAction(body) {
+  async function editorTarget(id) {
+    const instance = await getInstance(id, { start: true })
+    if (id !== 'managed') await runner.stats(instance, EXTERNAL_PROBE)
+    assertEnabled()
+    const known = byId('instance', id)
+    if (known.disconnected || known.url !== instance.url || known.user !== instance.user) throw reconnectRequired()
+    return { instanceId: id, kind: known.kind, url: instance.url, user: known.user, generation: instance.generation }
+  }
+  async function closeEditor(instanceId) {
+    await invokeRuntime('invalidateEditor', { instanceId }).catch(() => {})
+  }
+  async function handoff({ instanceId, workflowPath: path }) {
+    if (path != null && !workflowPath(path)) throw problem('Select a saved ComfyUI JSON workflow.')
+    const instance = await getInstance(instanceId)
+    const selected = path ? store.bySource(instanceId, path) : null
+    let currentStatus = null
+    if (path && !selected) currentStatus = 'unregistered'
+    else if (selected && !selected.published) currentStatus = 'unpublished'
+    else if (selected) {
+      try {
+        const saved = await runner.readWorkflow(instance, selected.sourcePath)
+        currentStatus = digest(saved) === selected.graphHash ? 'ready' : 'changed'
+      } catch {
+        currentStatus = 'unverified'
+      }
+    }
+    const candidates = await session.handoffDestinations()
+    await session.assertWritable()
+    assertEnabled()
+    const known = byId('instance', instanceId)
+    if (known.disconnected || known.url !== instance.url || known.user !== instance.user) throw reconnectRequired()
+    if (selected && store.get('workflows', selected.id)?.revision !== selected.revision) currentStatus = 'changed'
+    const used = new Set()
+    const workflows = store.list('workflows').flatMap(workflow => {
+      if (workflow.instanceId !== instanceId || !workflow.published) return []
+      if (path && workflow.sourcePath === path && currentStatus !== 'ready') return []
+      const destinationIds = candidates.filter(({ source }) => session.handoffAuthorized(source) && canUse(workflow, source))
+        .map(({ id }) => id)
+      destinationIds.forEach(id => used.add(id))
+      const { id, name, sourcePath, revision } = workflow
+      return [{ id, name, sourcePath, revision, published: true, destinationIds }]
+    })
+    const destinations = candidates.flatMap(({ source, ...destination }) => {
+      if (!used.has(destination.id)) return []
+      return [{
+        id: destination.id, kind: destination.kind, label: destination.label,
+        ...(destination.sessionId ? { sessionId: destination.sessionId } : {}),
+        ...(destination.description ? { description: destination.description } : {}),
+      }]
+    })
+    const availableWorkflows = workflows.filter(workflow => workflow.destinationIds.length > 0)
+    if (selected && currentStatus === 'ready' && !availableWorkflows.some(workflow => workflow.id === selected.id)) currentStatus = 'unavailable'
+    return { currentStatus, workflows: availableWorkflows, destinations }
+  }
+  async function canvasAction(body, signal) {
+    if (!canvasChat) throw problem('The workflow agent could not complete the request. Try again.', 503)
+    if (body.action === 'canvasTargets') {
+      await getInstance(body.instanceId)
+      const targets = await canvasChat.targets()
+      await session.assertWritable()
+      assertEnabled()
+      return targets
+    }
+    if (canvasRequest) throw problem('The workflow agent is still answering.', 409)
+    const request = new AbortController()
+    canvasRequest = request
+    const bounded = signal ? AbortSignal.any([signal, request.signal]) : request.signal
+    try {
+      const instance = await getInstance(body.instanceId)
+      bounded.throwIfAborted()
+      assertEnabled()
+      const result = await canvasChat.ask(body, bounded)
+      await session.assertWritable()
+      assertEnabled()
+      const current = await getInstance(body.instanceId)
+      if (current.url !== instance.url || current.user !== instance.user || current.generation !== instance.generation) {
+        throw reconnectRequired()
+      }
+      bounded.throwIfAborted()
+      return result
+    } finally {
+      canvasRequest = undefined
+    }
+  }
+  async function adminAction(body, signal) {
     if (!isRecord(body)) throw problem('Send a ComfyUI action.')
     if (body.action === 'status') return renderStatus()
+    if (body.action === 'install') {
+      await session.assertWritable()
+      await invokeRuntime('installManagedDefault', {})
+      await toggle(true)
+      return renderStatus()
+    }
     if (body.action === 'enable' || body.action === 'disable') {
       await session.assertWritable()
       await toggle(body.action === 'enable')
+      if (body.action === 'disable') await closeEditor()
       return renderStatus()
     }
     assertEnabled()
     await session.assertWritable()
     switch (body.action) {
+      case 'canvasChat':
+      case 'canvasTargets': return canvasAction(body, signal)
+      case 'handoff': return handoff(body)
       case 'connect': return connect(body)
       case 'detectExternal':
         externalDetection ??= detectExternal().finally(() => { externalDetection = undefined })
@@ -325,6 +437,7 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
         const instance = byId('instance', body.instanceId)
         if (instance.kind !== 'external') throw problem('Manage this instance under the runtime controls.')
         store.put('instances', { ...instance, disconnected: true })
+        await closeEditor(instance.id)
         return true
       }
       case 'discover': return runner.listWorkflows(await getInstance(body.instanceId, { start: body.start !== false }))
@@ -381,6 +494,7 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
       case 'cancel': return jobs.cancel(body.jobId)
       case 'retryDelivery': return jobs.retry(body.jobId)
       case 'openOutput': return invokeRuntime('openOutput', { path: await jobs.file(body.jobId, body.outputId) })
+      case 'editorTarget': return editorTarget(body.instanceId)
       case 'openEditor': return invokeRuntime('openEditor', { url: (await getInstance(body.instanceId)).url })
       case 'runtime': {
         if (!RUNTIME_ACTIONS.has(body.operation)) throw problem('Unknown ComfyUI runtime operation.')
@@ -390,21 +504,152 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
         })
         if (body.operation === 'removeManaged') store.delete('instances', 'managed')
         else await syncManaged(result).catch(() => {})
+        if (['stopManaged', 'removeManaged', 'rollbackManaged'].includes(body.operation)) await closeEditor('managed')
         return result
       }
       default: throw problem('Unknown ComfyUI action.', 404)
     }
   }
+  function builtinAccess(source) {
+    const flows = store.list('workflows').filter(flow => flow.instanceId === 'managed')
+    const hidden = new Set()
+    const published = []
+    for (const flow of flows) {
+      if (available(flow, source)) {
+        published.push({ id: flow.id, name: flow.name, revision: flow.revision })
+      } else if (flow.sourcePath && (flow.published || Object.values(flow.access ?? {}).some(ids => ids.length))) {
+        // A saved file can outlive both its publication and the conversation's access.
+        hidden.add(flow.sourcePath)
+      }
+    }
+    return { hidden, published }
+  }
+
+  const nameOf = value => cleanText(session, value, 240)?.trim()
+
+  function builtinFiles(files, hidden) {
+    return files?.flatMap(({ path }) => {
+      if (!workflowPath(path) || hidden.has(path)) return []
+      const name = nameOf(workflowName(path))
+      return name ? [{ path, name }] : []
+    })
+  }
+
+  function builtinCatalog({ hidden, published }, files, active, query, offset) {
+    const terms = nameKey(query).split(/\s+/u).filter(Boolean)
+    const names = builtinFiles(files, hidden)?.map(file => file.name).filter(name => {
+      const key = nameKey(name)
+      return terms.every(term => key.includes(term))
+    })
+    let activeWorkflow = null
+    if (active && (active.path == null || workflowPath(active.path)) && !hidden.has(active.path)) {
+      const name = nameOf(active.name) || (workflowPath(active.path) && nameOf(workflowName(active.path)))
+      if (name) activeWorkflow = {
+        name, modified: active.modified === true, temporary: active.temporary === true,
+        nodeCount: Number.isSafeInteger(active.nodeCount) && active.nodeCount >= 0 ? active.nodeCount : undefined,
+      }
+    }
+    const editorStatus = activeWorkflow ? 'read'
+      : ['editor_not_open', 'editor_loading'].includes(active?.status) ? active.status : 'unavailable'
+    const end = offset + CATALOG_PAGE_SIZE
+    return {
+      editorStatus,
+      activeWorkflow,
+      savedWorkflows: names ? { total: names.length, names: names.slice(offset, end), ...(end < names.length ? { nextOffset: end } : {}) } : null,
+      ...(!names ? { catalogError: 'Connected, but the built-in workflow directory could not be read. Retry the connection.' } : {}),
+      publishedForThisChat: { total: published.length, workflows: published.slice(0, CATALOG_PAGE_SIZE) },
+    }
+  }
+
+  function checkConversation(source, exec) {
+    exec.signal?.throwIfAborted()
+    assertEnabled()
+    if (!source || !session.authorized(source)) throw problem('ComfyUI is unavailable in this conversation.', 403)
+  }
+
+  async function assertBuiltinCurrent({ address, generation }, source, exec) {
+    const { managed: current } = await invokeRuntime('status', {})
+    await session.assertWritable()
+    checkConversation(source, exec)
+    if (current?.state !== 'running' || current.address !== address || current.generation !== generation) {
+      throw problem('The built-in ComfyUI engine changed during the request. Connect again.', 409)
+    }
+  }
+
+  async function connectBuiltin({ start = true, query = '', offset = 0, workflowName: selectedName }, source, exec) {
+    if (source.roomId || !await session.directRequest(exec, source)) {
+      throw problem('Ask in a direct MoMo Agent or Bot chat to inspect the built-in editor. Groups can list their published workflows.', 403)
+    }
+    if (typeof start !== 'boolean' || typeof query !== 'string' || query.length > 200 || !Number.isSafeInteger(offset) || offset < 0) {
+      throw problem('Use a short workflow name and a non-negative offset.')
+    }
+    const requestedName = nameOf(selectedName)
+    if (selectedName !== undefined && !requestedName) throw problem('Use the exact saved workflow name from the built-in catalog.')
+    let runtime = await invokeRuntime('status', {}).catch(() => {
+      throw problem('Could not check the built-in ComfyUI runtime. Retry from MoMo Desktop.', 503)
+    })
+    checkConversation(source, exec)
+    const managed = runtime.managed
+    if (start && managed?.installed && ['stopped', 'starting', 'error', 'cancelled'].includes(managed.state)) {
+      session.assertCanRun?.(exec)
+      runtime = await invokeRuntime('startManaged', {}).catch(() => {
+        throw problem('The built-in ComfyUI engine could not start. Check Runtime in the ComfyUI plugin and retry.', 503)
+      })
+      checkConversation(source, exec)
+    }
+    if (runtime.managed?.state !== 'running') {
+      const state = runtime.managed?.supported === false ? 'unsupported' : runtime.managed?.state ?? 'unavailable'
+      return { ...BUILTIN, connected: false, state, installed: runtime.managed?.installed === true }
+    }
+    const instance = await syncManaged(runtime, { probe: true }).catch(() => null)
+    checkConversation(source, exec)
+    if (!instance) throw problem('The built-in ComfyUI engine did not pass its connection check. Check Runtime in the ComfyUI plugin and retry.', 503)
+    const [files, active] = await Promise.all([
+      runner.listWorkflows(instance).catch(() => null),
+      invokeRuntime('managedWorkflow', {}).catch(() => null),
+    ])
+    const engine = { address: runtime.managed.address, generation: instance.generation }
+    await assertBuiltinCurrent(engine, source, exec)
+    let access = builtinAccess(source)
+    let savedWorkflow
+    if (requestedName) {
+      if (!files) throw problem('The built-in workflow directory could not be read. Try again.', 503)
+      const matches = builtinFiles(files, access.hidden).filter(file => nameKey(file.name) === nameKey(requestedName))
+      if (!matches.length) throw missing('saved workflow')
+      if (matches.length > 1) throw problem('Several saved workflows have that name. Give the intended file a unique name in ComfyUI and try again.', 409)
+      const [file] = matches
+      const graph = await runner.readWorkflow(instance, file.path).catch(() => null)
+      await assertBuiltinCurrent(engine, source, exec)
+      access = builtinAccess(source)
+      if (access.hidden.has(file.path)) throw missing('saved workflow')
+      if (!graph) throw problem('The built-in ComfyUI could not read that saved workflow. Check the file and try again.', 502)
+      savedWorkflow = { name: file.name, ...savedWorkflowStructure(session, graph) }
+    }
+    return {
+      ...BUILTIN, connected: true, state: 'running', version: instance.version, device: instance.device,
+      ...builtinCatalog(access, files, active, query, offset),
+      ...(savedWorkflow ? { savedWorkflow } : {}),
+    }
+  }
+
   async function modelAction(action, body, exec) {
     assertEnabled()
     await session.assertWritable()
     const source = session.fromExecution(exec)
-    if (!source || !session.authorized(source)) throw problem('ComfyUI is unavailable in this conversation.', 403)
+    checkConversation(source, exec)
     switch (action) {
-      case 'list': return matchingWorkflows(store.list('workflows').filter(item => available(item, source)), body.query)
+      case 'connectBuiltin': return connectBuiltin(body, source, exec)
+      case 'list': {
+        checkInstanceFilter(body.instance)
+        const workflows = store.list('workflows').filter(item => available(item, source)
+          && (!body.instance || instanceKind(item) === body.instance))
+        return matchingWorkflows(workflows, body.query)
+      }
       case 'run': {
         const workflow = byId('workflow', body.workflowId)
         if (!available(workflow, source) || workflow.revision !== body.revision) throw problem('Use the latest published version of an available workflow.', 403)
+        checkInstanceFilter(body.instance)
+        if (body.instance && instanceKind(workflow) !== body.instance) throw problem('This workflow belongs to another ComfyUI instance. List the requested instance’s workflows again.', 409)
         session.assertCanRun?.(exec)
         const boundary = source.seq ?? exec.agent?.session?.seq
         const tasks = jobs.start(workflow, requestedRuns(workflow, body), {
@@ -430,6 +675,7 @@ export function createComfyService({ dir, invokeRuntime, setToolsEnabled = () =>
     hasWorkflow: source => enabled && session.authorized(source) && store.list('workflows').some(flow => available(flow, source)),
     async close() {
       closed = true
+      canvasRequest?.abort()
       await Promise.all([toggleQueue, importQueue])
       setToolsEnabled(false)
       await disableJobs()

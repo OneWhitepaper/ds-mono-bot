@@ -73,6 +73,60 @@ export function createSessionAdapter(getRuntime, readOnly) {
     }
   }
 
+  function handoffAuthorized(source) {
+    if (!source.roomId) return authorized(source)
+    const rt = rtOf()
+    const room = rt.state?.rooms?.[source.roomId]
+    const bot = rt.state?.bots?.[source.botId]
+    return Boolean(rt.readOnly?.() === undefined && bot && !rt.localAgentOf?.(bot)
+      && room?.members?.includes(source.botId) && !rt.deletingRooms?.has(room.id)
+      && !isArchived(rt, room.sessionId ?? room.id)
+      && !rt.state?.plugins?.offFor?.[PLUGIN_ID]?.includes(source.botId))
+  }
+
+  async function handoffDestinations() {
+    const rt = rtOf()
+    await rt.load?.()
+    const destinations = []
+    for (const project of workspaces(rt)) {
+      for (const id of project.sessionIds ?? []) {
+        const sessionId = rt.activeAgentExecution?.(id) ?? id
+        const source = ownerOf(rt, sessionId)
+        if (source?.projectId === project.id && authorized(source)) {
+          const agent = rt.ctx?.get?.('agents')?.get?.(sessionId)
+          const title = agent?.session?.header?.title?.trim()
+          destinations.push({ source, id, sessionId, kind: 'agent', label: title || project.title,
+            description: project.title })
+        }
+      }
+    }
+    for (const [id, botId] of rt.chatOwners ?? []) {
+      const bot = rt.state?.bots?.[botId]
+      if (!bot || rt.localAgentOf?.(bot)) continue
+      const source = ownerOf(rt, id)
+      if (source?.botId !== botId || source.roomId || !authorized(source)) continue
+      const conversation = bot.conversations?.find(item => item.sessionId === id)
+      destinations.push({ source, id: conversation?.id ?? botId, sessionId: id, kind: 'bot', label: conversation?.title || bot.name,
+        ...(conversation?.title ? { description: bot.name } : {}) })
+    }
+    for (const room of asList(rt.state?.rooms)) {
+      for (const botId of room.members ?? []) {
+        const source = { roomId: room.id, botId }
+        if (!handoffAuthorized(source)) continue
+        const bot = rt.state.bots[botId]
+        destinations.push({
+          source,
+          id: JSON.stringify([room.id, botId]),
+          sessionId: room.sessionId ?? room.id,
+          kind: 'room',
+          label: room.name ?? room.id,
+          description: bot.name,
+        })
+      }
+    }
+    return destinations
+  }
+
   function fromExecution(exec) {
     const agent = exec?.agent
     if (!agent || exec.environment !== undefined) return null
@@ -97,20 +151,31 @@ export function createSessionAdapter(getRuntime, readOnly) {
     if (state?.active || state?.pending) throw problem('Leave plan mode before running a ComfyUI workflow.', 403)
   }
 
-  async function attachmentFrom(exec, index, end) {
-    if (!Number.isSafeInteger(index) || index < 1 || index > 8) throw problem('Choose an image attachment number from 1 through 8.')
-    const source = fromExecution(exec)
-    if (!source || !authorized(source)) throw problem('This conversation no longer has access to the task.', 403)
+  async function currentMessage(exec, source, end) {
     const session = exec.agent.session
-    if (!Number.isSafeInteger(end)) throw problem('The current message’s image attachments are unavailable.')
+    if (!Number.isSafeInteger(end)) return null
     const recent = await session.readEvents(Math.max(0, end - 1024), end)
     const turn = recent.findLastIndex(event => event.type === 'turn/start' || event.type === 'turn/end')
-    if (recent[turn]?.type !== 'turn/start') throw problem('Attach the image to the current request.')
-    const message = recent.slice(turn + 1).findLast(event => {
+    if (recent[turn]?.type !== 'turn/start') return null
+    return recent.slice(turn + 1).findLast(event => {
       const origin = event.data?.source
       return event.type === 'user/message' && (origin?.kind === 'user'
         || source.roomId && origin?.kind === 'bot' && origin?.role === 'room' && origin?.roomId === source.roomId && origin?.userOriginated === true)
     })?.data
+  }
+
+  async function directRequest(exec, source) {
+    const message = await currentMessage(exec, source, source.seq ?? exec.agent.session.seq)
+    const origin = message?.source
+    return origin?.kind === 'user' && origin.principal === undefined && origin.handoff !== true && !origin.rpcId?.startsWith('phone:')
+  }
+
+  async function attachmentFrom(exec, index, end) {
+    if (!Number.isSafeInteger(index) || index < 1 || index > 8) throw problem('Choose an image attachment number from 1 through 8.')
+    const source = fromExecution(exec)
+    if (!source || !authorized(source)) throw problem('This conversation no longer has access to the task.', 403)
+    if (!Number.isSafeInteger(end)) throw problem('The current message’s image attachments are unavailable.')
+    const message = await currentMessage(exec, source, end)
     const refs = (message?.content ?? []).filter(block => block?.type === 'image' && block.attachment).map(block => block.attachment)
     const ref = refs[index - 1]
     const extension = ref && IMAGE_EXTENSIONS[ref.mediaType]
@@ -161,12 +226,10 @@ export function createSessionAdapter(getRuntime, readOnly) {
   }
 
   return {
-    assertWritable, assertCanRun, authorized, fromExecution, rootsFor, subjects, deliver, attachmentFrom,
-    projectSource: agent => {
-      try {
-        const source = ownerOf(rtOf(), agent?.session?.id, agent)
-        return source?.projectId ? source : null
-      } catch { return null }
+    assertWritable, assertCanRun, authorized, fromExecution, rootsFor, subjects, handoffAuthorized, handoffDestinations, deliver, attachmentFrom,
+    directRequest, redactSecrets: value => rtOf().redactSecrets?.(value) ?? value,
+    conversationSource: agent => {
+      try { return ownerOf(rtOf(), agent?.session?.id, agent) } catch { return null }
     },
   }
 }

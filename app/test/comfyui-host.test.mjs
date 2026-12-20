@@ -27,7 +27,7 @@ async function until(check, message, stop = () => false) {
   throw new Error(message)
 }
 
-async function fixture(t, { withModel = false, onEngine } = {}) {
+async function fixture(t, { withModel = false, onEngine, onModelRequest, onRuntime } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'momo-comfy-host-')))
   const children = []
   let engine
@@ -75,7 +75,7 @@ async function fixture(t, { withModel = false, onEngine } = {}) {
     if (request.url === '/system_stats') {
       response.end(JSON.stringify({ system: { comfyui_version: '0.47.5' }, devices: [{ type: 'cpu' }] }))
     } else if (modelUrl && request.url.startsWith('/v1/')) {
-      forwardMock(modelUrl, request, response, toolResults).catch(() => response.destroy())
+      forwardMock(modelUrl, request, response, toolResults, onModelRequest).catch(() => response.destroy())
     } else if (onEngine) {
       Promise.resolve(onEngine(request, response)).catch(() => response.writeHead(500).end('{}'))
     } else {
@@ -102,7 +102,7 @@ async function fixture(t, { withModel = false, onEngine } = {}) {
     runtimeActions.push(message.action)
     const result = message.action === 'cliCommand'
       ? { executable: process.execPath, args: [runtimeCommand], cwd: root }
-      : runtime
+      : onRuntime ? onRuntime(message.action, address) : runtime
     child.send({ type: 'ds-bot:comfyui-runtime:response', id: message.id, result })
   })
 
@@ -141,22 +141,32 @@ async function fixture(t, { withModel = false, onEngine } = {}) {
   return { action, api, address, modelCalls, toolResults, post, route, cookie, runtimeActions, runtimeCommand, stop, root }
 }
 
-test('real desktop host admits only its owner and mounts the optional ComfyUI descriptor on enable', { timeout: 90_000 }, async t => {
+test('real desktop host admits only its owner and mounts the optional ComfyUI descriptor during one-click installation', { timeout: 90_000 }, async t => {
   const { action, api, address, post, route, cookie, runtimeActions, stop } = await fixture(t)
   const plugin = async () => (await api('plugins-list')).plugins.find(item => item.id === pin)
 
-  assert.equal((await post(route, { action: 'enable' }, {})).status, 401)
-  assert.equal((await post(route, { action: 'enable' }, { cookie, origin: 'https://other.example' })).status, 403)
+  assert.equal((await post(route, { action: 'install' }, {})).status, 401)
+  assert.equal((await post(route, { action: 'install' }, { cookie, origin: 'https://other.example' })).status, 403)
   assert.deepEqual(runtimeActions, [])
   assert.equal((await action({ action: 'status' })).enabled, false)
   assert.equal((await post(route, { action: 'connect', url: address })).status, 403)
   assert.equal(await plugin(), undefined)
-  assert.equal((await action({ action: 'enable' })).enabled, true)
+  const installed = await action({ action: 'install' })
+  assert.equal(installed.enabled, true)
+  assert.equal(installed.runtime.managed.state, 'unavailable')
+  assert.ok(runtimeActions.includes('installManagedDefault'))
   await until(async () => (await plugin())?.active, 'The enabled ComfyUI descriptor did not mount.')
   const connected = await action({ action: 'connect', url: address })
   assert.equal(connected.url, address)
   assert.equal(connected.version, '0.47.5')
   assert.equal(connected.kind, 'external')
+  assert.equal((await post(route, { action: 'editorTarget', instanceId: connected.id }, {})).status, 401)
+  assert.equal((await post(route, { action: 'editorTarget', url: address })).status, 404)
+  assert.deepEqual(await action({ action: 'editorTarget', instanceId: connected.id, url: 'http://127.0.0.1:1' }),
+    { instanceId: connected.id, kind: 'external', url: address })
+  await action({ action: 'disconnect', instanceId: connected.id })
+  assert.equal((await post(route, { action: 'editorTarget', instanceId: connected.id })).status, 409)
+  assert.ok(runtimeActions.includes('invalidateEditor'))
   assert.deepEqual(await action({ action: 'jobs' }), [])
   assert.equal((await action({ action: 'disable' })).enabled, false)
   await until(async () => !(await plugin()), 'The disabled ComfyUI descriptor remained mounted.')
@@ -164,6 +174,7 @@ test('real desktop host admits only its owner and mounts the optional ComfyUI de
 })
 
 const imageDimensions = [[2, 2], [1, 1], [3, 2], [2, 3]]
+const toolConnect = 'comfyui_connect_builtin'
 const toolList = 'comfyui_list_workflows'
 const toolRun = 'comfyui_run_workflow'
 
@@ -173,7 +184,7 @@ async function readRequest(request) {
   return Buffer.concat(chunks)
 }
 
-async function forwardMock(base, request, response, toolResults) {
+async function forwardMock(base, request, response, toolResults, onModelRequest) {
   // The scripted smoke model's exact command parser expects a bare user command.
   // Remove DSH's generated notices, leaving tool definitions, results and image blocks intact.
   const clean = value => value.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gu, '')
@@ -190,6 +201,7 @@ async function forwardMock(base, request, response, toolResults) {
       return text ? [{ ...block, text }] : []
     })
   }
+  if (body && onModelRequest?.(body, response)) return
   const upstream = await fetch(new URL(request.url, base), {
     method: request.method,
     headers: { 'content-type': 'application/json', 'x-deepseek-harness-session-id': request.headers['x-deepseek-harness-session-id'] ?? '' },
@@ -252,12 +264,110 @@ const cliStub = `
   console.log(JSON.stringify({ schema: 'envelope/1', ok: true, data: { status: 'queued', client_id: clientId, prompt_id: id } }))
 `
 
+test('Agent and Bot chats read the active tab or a saved workflow before publication', { timeout: 90_000 }, async t => {
+  let running = false
+  let editorOpen = true
+  const active = { name: '单张换装-迭代18次', temporary: true, modified: true, nodeCount: 13 }
+  const prompts = []
+  const { action, api, modelCalls, toolResults, runtimeActions, root, stop } = await fixture(t, {
+    withModel: true,
+    onRuntime(operation, address) {
+      if (operation === 'managedWorkflow') return editorOpen ? active : { status: 'editor_not_open' }
+      if (operation === 'startManaged') running = true
+      const state = running ? { state: 'running', address, generation: 'sidebar-engine' } : { state: 'stopped' }
+      return { ...runtime, managed: { installed: true, ...state } }
+    },
+    onEngine(request, response) {
+      if (request.url === '/v2/userdata?path=workflows') {
+        return response.end(JSON.stringify([{ type: 'file', path: 'workflows/服装/商品图.json' }]))
+      }
+      if (request.url === '/userdata/' + encodeURIComponent('workflows/服装/商品图.json')) {
+        return response.end(JSON.stringify({ nodes: [{ id: 1, type: 'EmptyImage' }], links: [] }))
+      }
+      response.writeHead(404).end('{}')
+    },
+    onModelRequest(body) {
+      if (body.tools?.some(tool => tool.name === toolConnect)) {
+        prompts.push(JSON.stringify([body.system, body.messages?.filter(message => message.role === 'system')]).includes(toolConnect))
+      }
+    },
+  })
+  await action({ action: 'enable' })
+  const roster = await api('state')
+  const bot = await api('create-bot', { name: 'Designer', model: 'deepseek-official/deepseek-v4-pro' })
+  const { conversation } = await api('bot-conversation-create', { botId: bot.id, title: 'Greeting' })
+  const agent = roster.agents?.[0] ?? await api('add-agent')
+  const { sessionId } = await api('agent-session', { agentId: agent.id, workDir: join(root, 'workspace') })
+  const chats = [sessionId, bot.id, conversation.id]
+  const ask = async (chat, args = '') => {
+    const before = (await modelCalls()).at(-1)?.id ?? 0
+    await api('send', { sessionId: chat, text: `调用 ${toolConnect}${args}` })
+    return until(async () => (await modelCalls()).find(item => item.id > before && item.toolNames?.length && (
+      item.last?.includes(toolConnect) || item.out?.some(block => block.name === toolConnect || block.text?.includes(`The tool ${toolConnect} is not in my tool list.`))
+    )), `Expected a direct ${chat === sessionId ? 'Agent' : 'Bot'} chat turn.`)
+  }
+  for (const chat of chats) {
+    const call = await ask(chat)
+    assert.ok(call.toolNames.includes(toolConnect), 'Built-in connection must be available in the very first turn.')
+    const index = call.out.findIndex(output => output.name === toolConnect)
+    assert.ok(index >= 0)
+    const result = await until(() => toolResults.get(`call-${call.id}-${index}`), 'The connection tool did not reply.')
+    const text = typeof result === 'string' ? result : result[0].text
+    assert.match(text, /"connected":true/u)
+    const data = JSON.parse(text)
+    assert.equal(data.instance, 'managed')
+    assert.deepEqual(data.activeWorkflow, active)
+    assert.deepEqual(data.savedWorkflows.names, ['商品图'])
+    assert.equal(data.publishedForThisChat.total, 0)
+    assert.doesNotMatch(text, /127\.0\.0\.1|workflows\//u)
+  }
+  editorOpen = false
+  for (const chat of [sessionId, bot.id]) {
+    const call = await ask(chat, ' {"workflowName":"商品图"}')
+    assert.ok(call.toolNames.includes(toolConnect))
+    const index = call.out.findIndex(output => output.name === toolConnect)
+    assert.ok(index >= 0)
+    const result = await until(() => toolResults.get(`call-${call.id}-${index}`), 'The saved workflow tool did not reply.')
+    const data = JSON.parse(typeof result === 'string' ? result : result[0].text)
+    assert.equal(data.editorStatus, 'editor_not_open')
+    assert.equal(data.savedWorkflow.name, '商品图')
+    assert.deepEqual(data.savedWorkflow.nodes, [{ id: '1', type: 'EmptyImage', inputs: [] }])
+    assert.equal(data.publishedForThisChat.total, 0)
+  }
+  assert.ok(prompts.length >= chats.length && prompts.every(Boolean), 'All direct conversations should be guided to the sidebar engine.')
+  assert.equal(runtimeActions.filter(op => op === 'startManaged').length, 1)
+  assert.equal(runtimeActions.filter(op => op === 'managedWorkflow').length, chats.length + 2)
+  assert.ok(!runtimeActions.includes('externalCandidates'))
+  assert.deepEqual(await action({ action: 'jobs' }), [])
+  await action({ action: 'disable' })
+  await until(async () => !(await api('plugins-list')).plugins.some(item => item.id === pin), 'Plugin stayed mounted.')
+  for (const chat of [sessionId, bot.id]) assert.ok(!(await ask(chat, ' {"start":false}')).toolNames.includes(toolConnect))
+  await stop()
+})
+
 test('real DSH conversations run published ComfyUI workflows with their own attachments and deliver to the Library', { timeout: 90_000 }, async t => {
   const inputImages = await Promise.all(imageDimensions.map(([width, height]) =>
     sharp({ create: { width, height, channels: 3, background: '#186f91' } }).png().toBuffer()))
   const imageBytes = inputImages[0]
   const engine = fakeEngine(imageBytes)
-  const { action, api, address, modelCalls, toolResults, runtimeCommand, stop, root } = await fixture(t, { withModel: true, onEngine: engine.onEngine })
+  const firstRequest = 'Describe the fixture workflow'
+  const followUpRequest = 'Set fixture sampler steps to 20'
+  const canvasRequests = []
+  const onModelRequest = (body, response) => {
+    const messages = body.messages?.filter(message => message.role !== 'system') ?? []
+    const content = messages.at(-1)?.content
+    const lastText = typeof content === 'string' ? content : content?.findLast(block => block.type === 'text')?.text
+    if (!lastText?.includes(firstRequest) && !lastText?.includes(followUpRequest)) return false
+    canvasRequests.push({ roles: messages.map(message => message.role), prompt: JSON.parse(lastText), model: body.model, maxTokens: body.max_tokens })
+    if (!messages.some(message => message.role === 'assistant')) return false
+    response.writeHead(400).end(JSON.stringify({
+      type: 'error', error: { type: 'invalid_request_error', message: 'The rendered assistant history has no reasoning state.' },
+    }))
+    return true
+  }
+  const { action, api, address, modelCalls, toolResults, runtimeCommand, stop, root } = await fixture(t, {
+    withModel: true, onEngine: engine.onEngine, onModelRequest,
+  })
   await writeFile(runtimeCommand, cliStub)
   await action({ action: 'enable' })
   await api('provider-save', { provider: 'deepseek-official', patch: { models: [
@@ -281,6 +391,52 @@ test('real DSH conversations run published ComfyUI workflows with their own atta
   const project = subjects.projects.find(item => item.name === 'photo projects')
   assert.ok(project && subjects.projects.some(item => item.name === 'other project'), 'Both real project workspaces should be in the publishing picker.')
   const instance = await action({ action: 'connect', url: address })
+  const targets = await action({ action: 'canvasTargets', instanceId: instance.id })
+  assert.ok(targets.bots.some(item => item.id === bot.id && item.name === 'Studio'))
+  const canvas = { name: 'Untitled', tabId: 'f2a1e489-aef5-4fe0-ac94-d8c9a9ecf3ba', revision: 'a'.repeat(64), nodes: [
+    { id: '1', type: 'KSampler', title: 'Sampler', widgets: [
+      { name: 'steps', type: 'number', value: 15, min: 1, max: 40, step: 1 },
+      { name: 'token', type: 'string', value: 'private-fixture-value' },
+    ] },
+  ] }
+  const chat = { action: 'canvasChat', instanceId: instance.id, canvas }
+  const resolution = { name: 'resolution', type: 'string', label: '清晰度', value: '2K', choices: ['1K', '2K', '4K'] }
+  const editNode = { id: '21', type: 'APIMAXAnatomySourceEdit', title: '精修', widgets: [resolution] }
+  const ecommerce = { ...chat, canvas: { ...canvas, nodes: [editNode] } }
+  const greeting = await action({ ...ecommerce, message: '你好' })
+  assert.deepEqual(greeting, { reply: '你好！你想了解这个工作流吗？', changes: [] })
+  const question = '现在的清晰度是多少？'
+  const conversation = [{ role: 'user', text: '你好' }, { role: 'assistant', text: greeting.reply }]
+  const explanation = await action({ ...ecommerce, message: question, history: conversation })
+  assert.deepEqual(explanation, { reply: '当前清晰度为 2K。', changes: [] })
+  const edit = await action({ ...ecommerce, message: '把清晰度改成 4K', history: [
+    ...conversation, { role: 'user', text: question }, { role: 'assistant', text: explanation.reply },
+  ] })
+  assert.deepEqual(edit.changes, [{ nodeId: '21', widget: 'resolution', value: '4K' }])
+  const first = await action({ ...chat, message: firstRequest, botId: bot.id })
+  assert.equal(first.reply, 'The fixture workflow is ready for review.')
+  assert.deepEqual(first.changes, [])
+  const history = [{ role: 'user', text: firstRequest }, { role: 'assistant', text: first.reply }]
+  const followUp = await action({ ...chat, message: followUpRequest, history, botId: bot.id })
+  const defaultReply = await action({ ...chat, message: followUpRequest })
+  for (const reply of [followUp, defaultReply]) {
+    assert.equal(reply.reply, 'The fixture workflow is ready for review.')
+    assert.deepEqual(reply.changes, [{ nodeId: '1', widget: 'steps', value: 20 }])
+  }
+  assert.equal(canvasRequests.length, 3)
+  assert.deepEqual(canvasRequests[1].roles, ['user'])
+  assert.equal(canvasRequests[1].model, 'deepseek-v4-pro')
+  assert.equal(canvasRequests[1].maxTokens, 8_000)
+  assert.equal(canvasRequests[1].prompt.model, canvasRequests[1].model)
+  assert.deepEqual(canvasRequests[1].prompt.history, history)
+  assert.equal(canvasRequests[1].prompt.request, followUpRequest)
+  const canvasModelCalls = (await modelCalls()).filter(call => call.last?.includes(firstRequest) || call.last?.includes(followUpRequest))
+  assert.equal(canvasModelCalls.length, 3)
+  for (const call of canvasModelCalls) {
+    assert.deepEqual(call.toolNames, [])
+    assert.doesNotMatch(call.last, /private-fixture-value|fixture-tab|fixture-revision/u)
+  }
+  assert.equal(engine.prompts.size, 0, 'Canvas proposals do not queue workflow runs.')
   const [imported] = await action({ action: 'import', instanceId: instance.id, name: 'Studio workflow', graph: {
     1: { class_type: 'LoadImage', inputs: { image: 'fixture.png' }, _meta: { title: '商品图' } },
     2: { class_type: 'SaveImage', inputs: { images: ['1', 0], filename_prefix: 'MoMo' } },
@@ -294,6 +450,18 @@ test('real DSH conversations run published ComfyUI workflows with their own atta
   const trialResult = await until(() => terminal(job => job.id === trial.id), 'The trial did not settle.')
   assert.equal(trialResult.status, 'succeeded', trialResult.error)
   await action({ action: 'publish', workflowId: id, access: { projectIds: [project.id], botIds: [bot.id], roomIds: [room.id] } })
+
+  const handoff = await action({ action: 'handoff', instanceId: instance.id, workflowPath: null })
+  assert.equal(handoff.currentStatus, null)
+  assert.deepEqual(handoff.workflows.map(workflow => workflow.id), [id])
+  const destinations = new Map(handoff.destinations.map(destination => [destination.kind, destination]))
+  assert.equal(handoff.destinations.length, 3)
+  assert.equal(destinations.get('agent')?.id, agentChat)
+  assert.equal(destinations.get('agent')?.sessionId, agentChat)
+  assert.equal(destinations.get('bot')?.id, bot.id)
+  assert.equal(destinations.get('room')?.id, JSON.stringify([room.id, bot.id]))
+  assert.equal(destinations.get('room')?.sessionId, room.id)
+  assert.equal(engine.prompts.size, 1, 'Opening the handoff starts no workflow runs.')
 
   const send = async (sessionId, text, { mention = '', imageIndex } = {}) => {
     const before = (await modelCalls()).at(-1)?.id ?? 0

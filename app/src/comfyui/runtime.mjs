@@ -15,11 +15,12 @@ export function createComfyRuntime({ dataDir, runtimeDir, pythonPath, fetchImpl 
 
   async function status() {
     const [ready, managedStatus] = await Promise.all([cli.ready(), managed.status()])
-    // The managed engine's self-test can install the same tools after a failed setup.
     if (ready) cliState = null
+    const managedState = active?.kind === 'managed' && ['missing', 'stopped', 'paused'].includes(managedStatus.state)
+      ? { ...managedStatus, state: 'installing' } : managedStatus
     return {
       cli: cliState ?? (ready ? { state: 'ready', version: cli.version } : { state: 'missing' }),
-      managed: managedStatus,
+      managed: managedState,
     }
   }
 
@@ -60,6 +61,11 @@ export function createComfyRuntime({ dataDir, runtimeDir, pythonPath, fetchImpl 
         return status()
       case 'cancel':
         active?.controller.abort()
+        return status()
+      case 'installManagedDefault':
+        managed.assertSupported()
+        if ((await managed.status()).installed || active?.kind === 'managed') return status()
+        void begin('managed', signal => managed.install({}, signal))
         return status()
       case 'installManaged':
       case 'repairManaged':

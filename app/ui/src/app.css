@@ -2,6 +2,9 @@
 @import './library-page.css';
 @import './plugin-center.css';
 @import './comfyui-page.css';
+@import './comfyui-handoff.css';
+@import './comfyui-editor.css';
+@import './comfyui-agent-panel.css';
 /* The frame around the Bot views. The views bring their own stylesheets (main.js); these
    rules give the frame the sizes the views have in DSH. Colors come from the --bt-* variables. */
 html,body,#root{height:100%;margin:0;overflow:hidden}
@@ -12,7 +15,7 @@ body[data-ds-dark-theme]{color-scheme:dark}
 ::-webkit-scrollbar-thumb:hover{background-color:var(--bt-ink-3)}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
 
-.dsb-frame{display:grid;--dsb-list-w:var(--dsb-side-w,280px);grid-template-columns:var(--dsb-tool-w) var(--dsb-list-w) minmax(0,1fr);height:100%}
+.dsb-frame{display:grid;--dsb-list-w:var(--dsb-side-w,280px);--dsb-nav-radius:calc(10px * var(--bt-r,1));grid-template-columns:var(--dsb-tool-w) var(--dsb-list-w) minmax(0,1fr);height:100%}
 .dsb-frame[data-surface=bot],.dsb-frame[data-collapsed]{--dsb-list-w:0px}
 .dsb-frame>.dsb-main{grid-column:3;grid-row:1}
 .dsb-frame>.dsb-side{grid-column:2;grid-row:1}
@@ -33,7 +36,7 @@ body[data-ds-dark-theme]{color-scheme:dark}
 @media(max-width:590px){:root{--dsb-tool-w:46px}}
 .dsb-navigation-rail{grid-column:1;grid-row:1;position:relative;z-index:36;display:flex;flex-direction:column;align-items:center;gap:4px;box-sizing:border-box;min-height:0;padding:calc(var(--dsb-band) + 6px) 0 max(10px,env(safe-area-inset-bottom,0px));background:var(--bt-leftcol-fill,var(--bt-sidebar));color:var(--bt-ink)}
 .dsb-navigation-rail::after{content:"";position:absolute;inset-block:calc(var(--dsb-band) + 10px) 0;inset-inline-end:0;width:1px;background:var(--bt-line);pointer-events:none}
-.dsb-nav-tool,.dsb-nav-settings .bt-account{position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border:0;border-radius:var(--bt-r,10px);background:transparent;color:var(--bt-ink-2);cursor:pointer}
+.dsb-nav-tool,.dsb-nav-settings .bt-account{position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border:0;border-radius:var(--dsb-nav-radius);background:transparent;color:var(--bt-ink-2);cursor:pointer}
 .dsb-nav-tool>svg,.dsb-nav-settings .bt-you>svg{width:18px;height:18px}
 .dsb-nav-tool:hover,.dsb-nav-settings .bt-account:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .dsb-navigation-rail .dsb-nav-tool[aria-current=page],.dsb-nav-settings .bt-account[aria-expanded=true]{background:var(--bt-active);color:var(--bt-ink)}

@@ -3,6 +3,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, ClockIcon, HomeIcon, PuzzleIcon } from '../../../ds-bot/src/client/icons.js'
 import { InboxIcon } from '../../../ds-bot/src/client/inbox-summary.js'
 import { AccountLauncher } from '../../../ds-bot/src/client/sidebar.js'
+import { ComfyMark } from './comfyui-card.js'
 import { libraryText } from './library-copy.js'
 
 function Tool({ id, label, accessibleName = label, icon, current, pending = false, onClick }) {
@@ -17,7 +18,7 @@ function Tool({ id, label, accessibleName = label, icon, current, pending = fals
   h('span', { className: 'dsb-nav-tip', 'aria-hidden': true }, label))
 }
 
-export function NavigationRail({ agent, current, inboxCount, settingsOpen, actions, onConversations, onAutomations, onInbox, onPlugins, onLibrary }) {
+export function NavigationRail({ agent, current, inboxCount, settingsOpen, actions, onConversations, onAutomations, onInbox, onPlugins, onLibrary, onComfyEditor }) {
   return h('nav', { className: 'dsb-navigation-rail', 'aria-label': t('Navigation') },
     h(Tool, { id: 'conversations', label: t('Conversations'), icon: HomeIcon, current, onClick: onConversations }),
     agent
@@ -27,6 +28,7 @@ export function NavigationRail({ agent, current, inboxCount, settingsOpen, actio
           pending: inboxCount > 0, onClick: onInbox }),
     h(Tool, { id: 'plugins', label: t('Plugins'), icon: PuzzleIcon, current, onClick: onPlugins }),
     h(Tool, { id: 'library', label: libraryText('Library'), icon: ArchiveIcon, current, onClick: onLibrary }),
+    onComfyEditor ? h(Tool, { id: 'comfyui', label: 'ComfyUI', icon: ComfyMark, current, onClick: onComfyEditor }) : null,
     h('div', { className: 'dsb-nav-settings', 'data-tool': 'settings' },
       h(AccountLauncher, { seat: false, settingsOpen, actions, side: true, label: t('Settings') }),
       h('span', { className: 'dsb-nav-tip', 'aria-hidden': true }, t('Settings'))))

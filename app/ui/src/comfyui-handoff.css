@@ -1,0 +1,129 @@
+.dsb-comfy-handoff-dialog { width: min(540px, 100%); }
+.dsb-comfy-handoff-dialog .bt-ui-dialog-head { padding: 16px 18px 0; }
+.dsb-comfy-handoff-dialog .bt-ui-dialog-title { font-size: 17px; line-height: 23px; }
+.dsb-comfy-handoff-dialog .bt-ui-dialog-close { flex: none; }
+.dsb-comfy-handoff-body {
+  display: grid;
+  gap: 14px;
+  min-height: 0;
+  padding: 14px 18px 12px;
+  overflow: auto;
+}
+.dsb-comfy-handoff-section { display: grid; gap: 8px; min-width: 0; }
+.dsb-comfy-handoff-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dsb-comfy-handoff-heading h3,
+.dsb-comfy-handoff-section > h3 {
+  margin: 0;
+  color: var(--bt-ink);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+.dsb-comfy-handoff-count { color: var(--bt-ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dsb-comfy-handoff-search { width: 100%; }
+.dsb-comfy-handoff-list {
+  display: grid;
+  max-height: 172px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dsb-comfy-handoff-choice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bt-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.dsb-comfy-handoff-choice:hover { background: var(--bt-hover); }
+.dsb-comfy-handoff-choice:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: -2px; }
+.dsb-comfy-handoff-choice[aria-checked=true] { background: var(--bt-active); }
+.dsb-comfy-handoff-radio {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--bt-line-2);
+  border-radius: 50%;
+  color: var(--bt-accent-ink);
+}
+.dsb-comfy-handoff-choice[aria-checked=true] .dsb-comfy-handoff-radio {
+  border-color: var(--bt-accent);
+  background: var(--bt-accent);
+}
+.dsb-comfy-handoff-radio svg { width: 11px; height: 11px; }
+.dsb-comfy-handoff-copy { display: grid; flex: 1 1 auto; min-width: 0; gap: 1px; }
+.dsb-comfy-handoff-copy strong,
+.dsb-comfy-handoff-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsb-comfy-handoff-copy strong { font-size: 12.5px; line-height: 17px; font-weight: 500; }
+.dsb-comfy-handoff-copy small { color: var(--bt-ink-2); font-size: 11px; line-height: 15px; }
+.dsb-comfy-handoff-badge {
+  flex: none;
+  max-width: 130px;
+  overflow: hidden;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bt-tag-bg);
+  color: var(--bt-tag-ink);
+  font-size: 10px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsb-comfy-handoff-status {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--bt-line);
+}
+.dsb-comfy-handoff-status > strong { color: var(--bt-ink); font-size: 12px; line-height: 17px; font-weight: 500; }
+.dsb-comfy-handoff-status > p,
+.dsb-comfy-handoff-save-hint {
+  margin: 0;
+  color: var(--bt-ink-2);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+.dsb-comfy-handoff-empty { padding: 8px 4px; text-align: left; }
+.dsb-comfy-handoff-preview {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--bt-line);
+}
+.dsb-comfy-handoff-preview-label { color: var(--bt-ink-2); font-size: 11px; line-height: 15px; }
+.dsb-comfy-handoff-preview > p {
+  margin: 0;
+  color: var(--bt-ink-2);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+.dsb-comfy-handoff-request {
+  min-height: 82px;
+  max-height: 180px;
+  resize: vertical;
+}
+.dsb-comfy-handoff-dialog .bt-ui-dialog-foot { padding: 10px 18px 16px; }
+.dsb-comfy-handoff-footer { display: flex; justify-content: flex-end; gap: 8px; width: 100%; }
+.dsb-comfy-handoff-footer .bt-send { min-width: 110px; }
+@media (max-width: 590px) {
+  .dsb-comfy-handoff-dialog .bt-ui-dialog-head { padding-inline: 14px; }
+  .dsb-comfy-handoff-body { padding-inline: 14px; }
+  .dsb-comfy-handoff-dialog .bt-ui-dialog-foot { padding-inline: 14px; }
+  .dsb-comfy-handoff-badge { max-width: 96px; }
+}

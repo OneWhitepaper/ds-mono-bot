@@ -233,6 +233,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const onRestoredSession = extraProps.onRestoredSession
   const onOpenClassicSession = extraProps.onOpenClassicSession
   const onStartPresetCreator = extraProps.onStartPresetCreator
+  const { comfyPlugin, onManageComfy, onOpenComfyEditor } = extraProps
 
   return useMemo(() => {
     void localeVersion
@@ -298,7 +299,8 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
             }
             return fallback
           }
-          const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
+          const comfy = name === SETTINGS_SECTION_SLOT && only === 'plugins' ? { comfyPlugin, onManageComfy, onOpenComfyEditor } : null
+          const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator, ...comfy }
           return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true)
         }
         if (list.length === 0) return fallback
@@ -306,5 +308,5 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
           renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, displayEntries, interactionEntries, notificationEntries, dataEntries, updateEntries, generalGroups, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, itemEntries, displayEntries, interactionEntries, notificationEntries, dataEntries, updateEntries, generalGroups, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator, comfyPlugin, onManageComfy, onOpenComfyEditor])
 }

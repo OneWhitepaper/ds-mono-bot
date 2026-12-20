@@ -13,6 +13,7 @@ export const MOMO_PROVIDERS = Object.freeze({
 const CATALOG_RETRY_MS = 15_000
 const MAX_CATALOG_RETRY_MS = 300_000
 const CATALOG_RECHECK_MS = 60_000
+const TRANSIENT_CATALOG_ERRORS = new Set(['network-error', 'network-timeout', 'service-unavailable'])
 const MAX_CATALOG_MODELS = 1500
 const validModelId = value => typeof value === 'string' && Boolean(value.trim()) && value.length <= 500
 const PUBLISHED_PREFIX = 'momo-catalog-'
@@ -405,6 +406,11 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
     pending = result.catch(() => {})
     return result
   }
+  const scheduleCatalogRetry = () => {
+    catalogState = 'failed'
+    nextCatalogCheck = now() + retryDelay
+    retryDelay = Math.min(retryDelay * 2, MAX_CATALOG_RETRY_MS)
+  }
   const synchronize = (raw, afterAttempt) => {
     const task = async () => {
       await rt.load()
@@ -487,7 +493,21 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
         if (catalogChanged) rt.dropCatalog()
         return status
       }
-      const nextCatalog = accountCatalog(await call('models'), reasoningLevelsOf(section(settings)))
+      let response
+      try { response = await call('models') }
+      catch (error) {
+        // Only a failed read can reuse the last verified directory. An identity
+        // change clears it above, and a successful empty response supersedes it.
+        const code = error?.details?.momoAccountCode
+        const hasCache = catalogModels?.length || modelCatalog?.imageModels?.length
+        if (!hasCache || catalogError || catalogChanged || !TRANSIENT_CATALOG_ERRORS.has(code)) throw error
+        const firstFailure = retryDelay === CATALOG_RETRY_MS
+        scheduleCatalogRetry()
+        if (!firstFailure || afterAttempt !== undefined) throw error
+        rt.ctx.logger?.info?.(`MoMo account model refresh failed (${code}). Keeping previous catalog until retry.`)
+        return status
+      }
+      const nextCatalog = accountCatalog(response, reasoningLevelsOf(section(settings)))
       const { models } = nextCatalog
       const compatibility = legacyModels(models)
       if (stopped) return status
@@ -590,17 +610,19 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
     }
     const result = pending.then(task).catch(error => {
       if (catalogState === 'syncing') {
-        catalogState = 'failed'
         catalogError = error?.code === 'bot/refused' ? error : refused()
-        nextCatalogCheck = now() + retryDelay
-        retryDelay = Math.min(retryDelay * 2, MAX_CATALOG_RETRY_MS)
+        scheduleCatalogRetry()
       }
       throw error
     })
     pending = result.catch(() => {})
     return result
   }
-  const report = () => rt.warn?.('MoMo account models could not be refreshed.')
+  const report = error => {
+    const code = error?.details?.momoAccountCode
+    const reason = ACCOUNT_FAILURES.has(code) ? ` (${code})` : ''
+    rt.warn?.(`MoMo account models could not be refreshed${reason}.`)
+  }
   const observe = status => { void synchronize(status).catch(report) }
   const recover = () => {
     // Reuse local state reads; a single request is enough for all open windows.
@@ -641,13 +663,21 @@ export function install(rt, { env = process.env, request = appMoMoAccountRequest
     rt.isLegacyMoMoReference = ref => compatibilityModels.has(ref)
     rt.momoCloudDefaultRef = () => modelCatalog?.defaultModel ? catalogRef(modelCatalog.defaultModel) : undefined
     rt.momoCloudImageDefault = () => modelCatalog?.defaultImageModelId
-    rt.isRetiredMoMoModel = ref => {
+    // Account synchronization and Harness adapter registration finish independently.
+    // A missing local listing cannot retire a saved selection on its own.
+    rt.unlistedMoMoModelState = ref => {
       const delimiter = ref.indexOf('/')
       const provider = ref.slice(0, delimiter)
-      if (!Object.values(MOMO_PROVIDERS).includes(provider) || publishedModels.has(ref)) return false
-      const profile = section(serviceOf(rt.ctx, 'settings'))?.value?.providers?.[provider]
-      if (profile && !rt.isMoMoProvider(provider)) return false
-      return ref.slice(delimiter + 1).startsWith(PUBLISHED_PREFIX) || modelCatalog?.version === 2
+      if (!Object.values(MOMO_PROVIDERS).includes(provider)) return
+      const service = serviceOf(rt.ctx, 'settings')
+      const settings = service && section(service)
+      const profile = settings?.value?.providers?.[provider]
+      const marker = markerOf(provider)
+      if (profile && !ownsProfile(marker, settings?.user?.providers?.[provider], profile)) return
+      if (liveModelRefs.has(ref)) return 'pending'
+      const alias = ref.slice(delimiter + 1).startsWith(PUBLISHED_PREFIX)
+      if (!modelCatalog && (alias || marker) && !['signed-out', 'expired', 'unconfigured', 'unsupported'].includes(rt.momoAccountStatus?.state)) return 'pending'
+      if (alias || modelCatalog?.version === 2) return 'retired'
     }
   }
   rt.momoAccountEndpoint = async (name, body = {}) => {

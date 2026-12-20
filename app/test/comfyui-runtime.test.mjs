@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import test from 'node:test'
-import { materializeArchive } from '../src/comfyui/archives.mjs'
+import { materializeArchive, partialArchiveProgress } from '../src/comfyui/archives.mjs'
 import { processEnvironment, runProcess } from '../src/comfyui/processes.mjs'
 import { createComfyRuntime } from '../src/comfyui/runtime.mjs'
 import { createComfyCli, venvPython } from '../src/comfyui/cli.mjs'
@@ -45,6 +45,73 @@ test('resumes a partial download and only exposes the verified archive', async t
   assert.deepEqual(await readFile(path), payload)
   assert.deepEqual(recorded.at(-1), [asset.size, asset.size])
   assert.deepEqual(await readdir(directory), [`${asset.sha256}-comfyui.tar.gz`])
+})
+
+test('reports the real size of a saved partial archive', async t => {
+  const directory = await scratch(t)
+  await writeFile(join(directory, `${asset.sha256}-comfyui.tar.gz.partial`), payload.subarray(0, 13))
+  assert.deepEqual(await partialArchiveProgress(directory, asset), { completedBytes: 13, totalBytes: payload.length })
+  assert.equal(await partialArchiveProgress(join(directory, 'missing'), asset), null)
+})
+
+test('retries a stalled stream from the bytes already saved', async t => {
+  const directory = await scratch(t)
+  const splitAt = 11
+  const ranges = []
+  const path = await materializeArchive(asset, {
+    directory,
+    retryDelays: [0],
+    idleTimeoutMs: 25,
+    fetchImpl(_url, options) {
+      ranges.push(options.headers.range)
+      if (ranges.length === 1) {
+        return new Response(new ReadableStream({ start(controller) { controller.enqueue(payload.subarray(0, splitAt)) } }))
+      }
+      return new Response(payload.subarray(splitAt), {
+        status: 206,
+        headers: { 'content-range': `bytes ${splitAt}-${asset.size - 1}/${asset.size}` },
+      })
+    },
+  })
+  assert.deepEqual(ranges, [undefined, `bytes=${splitAt}-`])
+  assert.deepEqual(await readFile(path), payload)
+})
+
+test('reports a network stall separately from cancellation and retains the partial', async t => {
+  const directory = await scratch(t)
+  const partial = join(directory, `${asset.sha256}-comfyui.tar.gz.partial`)
+  await writeFile(partial, payload.subarray(0, 11))
+  const controller = new AbortController()
+  await assert.rejects(materializeArchive(asset, {
+    directory, signal: controller.signal, retryDelays: [], idleTimeoutMs: 25,
+    fetchImpl(_url, { headers }) {
+      assert.equal(headers.range, 'bytes=11-')
+      return new Response(new ReadableStream(), {
+        status: 206,
+        headers: { 'content-range': `bytes 11-${asset.size - 1}/${asset.size}` },
+      })
+    },
+  }), /stalled because no data arrived/u)
+  assert.equal(controller.signal.aborted, false)
+  assert.deepEqual(await readFile(partial), payload.subarray(0, 11))
+})
+
+test('receiving data resets the download idle timeout', async t => {
+  const directory = await scratch(t)
+  const chunks = [payload.subarray(0, 10), payload.subarray(10, 20), payload.subarray(20)]
+  const path = await materializeArchive(asset, {
+    directory,
+    idleTimeoutMs: 35,
+    fetchImpl: () => new Response(new ReadableStream({
+      async pull(controller) {
+        await wait(20)
+        const chunk = chunks.shift()
+        if (chunk) controller.enqueue(chunk)
+        else controller.close()
+      },
+    })),
+  })
+  assert.deepEqual(await readFile(path), payload)
 })
 
 test('full response replaces rather than appends to a partial download', async t => {
@@ -131,6 +198,58 @@ test('runtime starts without installing Python, and rejects private command unti
   assert.deepEqual(await readdir(directory), [])
   await assert.rejects(runtime.dispatch('cliCommand'), /Install the ComfyUI command-line tools/u)
   await assert.rejects(runtime.dispatch('command'), /Unknown ComfyUI runtime action/u)
+})
+
+test('a restarted runtime resumes a partial ComfyUI package from the saved byte offset', async t => {
+  const dataDir = await scratch(t)
+  const requested = Promise.withResolvers()
+  const runtime = createComfyRuntime({ dataDir, fetchImpl(_url, { headers, signal }) {
+    requested.resolve(headers.range)
+    return wait(60_000, undefined, { signal })
+  } })
+  t.after(() => runtime.close())
+  if (!(await runtime.dispatch('status')).managed.supported) return t.skip('Managed Apple Silicon release is unavailable on this platform.')
+  const downloadDir = join(dataDir, 'comfyui', 'downloads')
+  const archive = '38c6647f558d739083d4a400ab261b7fbaf548b869f9820acb026b0899cb7ecb-comfyui-standalone-mac-mps-v0.42.1-env1.tar.gz.partial'
+  await mkdir(downloadDir, { recursive: true })
+  await writeFile(join(downloadDir, archive), Buffer.alloc(37))
+  const state = await runtime.dispatch('status')
+  assert.equal(state.managed.partialDownload, true)
+  assert.equal(state.managed.state, 'paused')
+  assert.equal(state.managed.completedBytes, 37)
+  assert.equal(state.managed.totalBytes, 810109512)
+  const status = await runtime.dispatch('installManagedDefault')
+  assert.ok(['installing', 'downloading'].includes(status.managed.state))
+  const range = await Promise.race([requested.promise, wait(2000, null, { ref: false })])
+  assert.equal(range, 'bytes=37-')
+  await runtime.close()
+  assert.equal((await runtime.dispatch('status')).managed.completedBytes, 37)
+})
+
+test('resuming after a restart keeps the selected managed installation folder', async t => {
+  const dataDir = await scratch(t)
+  const directory = await scratch(t)
+  const download = () => {
+    const requested = Promise.withResolvers()
+    const runtime = createComfyRuntime({ dataDir, fetchImpl(_url, { signal }) {
+      requested.resolve()
+      return wait(60_000, undefined, { signal })
+    } })
+    t.after(() => runtime.close())
+    return { runtime, requested: requested.promise }
+  }
+  const first = download()
+  if (!(await first.runtime.dispatch('status')).managed.supported) return t.skip('Managed Apple Silicon release is unavailable on this platform.')
+  await first.runtime.dispatch('installManaged', { directory })
+  await Promise.race([first.requested, wait(2000, undefined, { ref: false }).then(() => assert.fail('Initial download did not start.'))])
+  await first.runtime.close()
+  await rm(join(directory, 'momo-comfyui-runtimes'), { recursive: true })
+
+  const restarted = download()
+  await restarted.runtime.dispatch('installManagedDefault')
+  await Promise.race([restarted.requested, wait(2000, undefined, { ref: false }).then(() => assert.fail('Retry did not start.'))])
+  await restarted.runtime.close()
+  assert.deepEqual(await readdir(directory), ['momo-comfyui-runtimes'])
 })
 
 test('a successful managed tool setup supersedes an earlier failed standalone setup', async t => {
@@ -229,6 +348,45 @@ test('adding a paths record requires the folder chosen in the native picker', as
     }, resolve))
     assert.ok(reply.result)
     assert.deepEqual(calls, [['addModelDirectory', { directory: picked }]])
+  } finally {
+    await bridge.close()
+  }
+})
+
+test('the editor overview uses only the current engine identity from the desktop runtime', async () => {
+  let managed = { state: 'stopped' }
+  const bridge = createComfyBridge({
+    runtimeFactory: () => ({ dispatch(action) { assert.equal(action, 'status'); return { managed } }, close() {} }),
+    managedWorkflow(current) { assert.equal(current, managed); return { name: 'Studio' } },
+  })
+  const request = () => new Promise(resolve => bridge.handle({
+    type: 'ds-bot:comfyui-runtime', id: 'overview', action: 'managedWorkflow', body: { generation: 'other' },
+  }, resolve))
+  try {
+    assert.equal((await request()).result, null)
+    managed = { state: 'running', generation: 'current', address: 'http://127.0.0.1:55002' }
+    assert.deepEqual((await request()).result, { name: 'Studio' })
+  } finally { await bridge.close() }
+})
+
+test('one-click installation uses the private runtime location without a picker', async () => {
+  const calls = []
+  const invalidated = []
+  const bridge = createComfyBridge({
+    runtimeFactory: () => ({
+      dispatch(action, body) { calls.push([action, body]); return { managed: { state: 'installing' } } },
+      close() {},
+    }),
+    pickInstall() { assert.fail('The Discover action must use the runtime default location.') },
+    invalidateEditor: id => invalidated.push(id),
+  })
+  const request = (action, body) => new Promise(resolve => bridge.handle({ type: 'ds-bot:comfyui-runtime', id: action, action, body }, resolve))
+  try {
+    const reply = await request('installManagedDefault', { directory: '/untrusted/path' })
+    assert.deepEqual(reply.result, { managed: { state: 'installing' } })
+    assert.deepEqual(calls, [['installManagedDefault', undefined]])
+    assert.equal((await request('invalidateEditor', { instanceId: 'managed' })).result, true)
+    assert.deepEqual(invalidated, ['managed'])
   } finally {
     await bridge.close()
   }

@@ -1234,9 +1234,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       onHold?.(null)
       return 'The browser is yours again.'
     },
-    async runScript(source, origin, signal) {
+    async runScript(source, origin, turnSignal) {
       const body = String(source ?? '')
       if (body.length > 8_000) throw new Error('Script is longer than 8000 characters.')
+      const signals = turnSignal ? [lifetime.signal, turnSignal] : [lifetime.signal]
+      const signal = AbortSignal.any(signals)
       const helpers = {
         goto: url => this.open(url),
         snapshot: () => this.snapshotText(),
@@ -1262,28 +1264,31 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       const ordered = Object.fromEntries(Object.entries(helpers).map(([name, run]) => [name, (...args) => {
         const running = pending.then(() => {
           if (finished) throw new Error('The browser script has finished.')
+          signal.throwIfAborted()
           return run(...args)
         })
         pending = running.catch(() => {})
         return running
       }]))
       const gate = gateScope.getStore()
-      let cancelGate
-      const canceled = new Promise((_, reject) => { cancelGate = reject })
-      // A script's timeout also ends its host-side approval wait. The underlying
-      // approval may answer later; it must never resume a finished script's action.
+      const approval = new AbortController()
+      const approvalSignal = AbortSignal.any([signal, approval.signal])
+      const canceled = new Promise((_, reject) => {
+        approvalSignal.addEventListener('abort', () => reject(approvalSignal.reason), { once: true })
+      })
+      // Approval providers can answer late even after cancellation.
       canceled.catch(() => {})
       const scriptGate = async action => {
-        if (finished) throw new Error('The browser script has finished.')
-        await Promise.race([Promise.resolve().then(() => gate?.(action)), canceled])
-        if (finished) throw new Error('The browser script has finished.')
+        approvalSignal.throwIfAborted()
+        await Promise.race([gate?.(action, approvalSignal), canceled])
+        approvalSignal.throwIfAborted()
       }
       try {
         const answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, { signal }))
         return answer ?? 'Script finished without done().'
       } finally {
         finished = true
-        cancelGate(new Error('The browser script has finished.'))
+        approval.abort(new Error('The browser script has finished.'))
         // A helper already running in the host survives the script child.
         // Drain it before the next call can acquire this Bot's browser.
         await pending

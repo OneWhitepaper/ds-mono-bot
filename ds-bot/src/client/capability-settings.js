@@ -45,6 +45,7 @@ export function CapabilityForm({ draft, setDraft, items, actions, onClose, requi
     let payload
     try {
       payload = { name: draft.name.trim(), kind: draft.kind, description: draft.description }
+      if (draft.kind === 'mcp' && draft.toolLoading !== undefined) payload.toolLoading = draft.toolLoading
       if (draft.kind === 'mcp' && draft.transport === 'stdio') {
         payload.transport = 'stdio'
         payload.command = draft.command
@@ -92,6 +93,19 @@ export function CapabilityForm({ draft, setDraft, items, actions, onClose, requi
           { value: 'streamable-http', label: t('HTTP server') },
         ],
         onChange: value => set('transport', value),
+      })) : null,
+    draft.kind === 'mcp' ? h('div', { className: 'bt-set-row bt-bs-row' },
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Tool loading'))),
+      h(SelectMenu, {
+        className: 'bt-task-bot',
+        'aria-label': t('Tool loading'),
+        value: draft.toolLoading ?? 'eager',
+        disabled,
+        options: [
+          { value: 'eager', label: t('Always on') },
+          { value: 'on-demand', label: t('On demand') },
+        ],
+        onChange: value => set('toolLoading', value),
       })) : null,
     draft.kind === 'mcp' && draft.transport === 'stdio' ? h(Fragment, null,
       h(Field, { label: 'Command', value: draft.command, onChange: value => set('command', value) }),

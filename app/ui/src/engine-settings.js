@@ -100,6 +100,11 @@ const ENGINE_NAMESPACE_META = {
   'bash-local': { titleKey: 'Shell (Bash)', order: 30 },
   'pwsh-sandbox': { titleKey: 'Shell (PowerShell)', order: 31 },
   'pwsh-local': { titleKey: 'Shell (PowerShell)', order: 31 },
+  'auxiliary-model': { titleKey: 'Auxiliary model', order: 40 },
+  'auxiliary-model-session-title': { titleKey: 'Session titles', order: 41 },
+  'auxiliary-model-translation': { titleKey: 'Translation', order: 42 },
+  'auxiliary-model-timeline-report': { titleKey: 'Timeline reports', order: 43 },
+  'auxiliary-model-auto-review': { titleKey: 'Auto review', order: 44 },
 }
 
 // Namespaces handled by dedicated settings sections rather than the generic schema editor.
@@ -175,6 +180,12 @@ const BUILTIN_CONFIG_GROUPS = [
     description: 'Control how the agent dispatches tool calls.',
     icon: SlidersIcon,
     namespaces: ['agent-loop'],
+  },
+  {
+    id: 'auxiliary-models',
+    titleKey: 'Auxiliary models',
+    icon: SlidersIcon,
+    namespaces: ['auxiliary-model', 'auxiliary-model-session-title', 'auxiliary-model-translation', 'auxiliary-model-timeline-report', 'auxiliary-model-auto-review'],
   },
   {
     id: 'forge',
@@ -562,6 +573,21 @@ export function extractSchemaFields(schema, value, secrets = [], ns = '') {
         defaultValue: fallbackDefault,
         value: typeof current === 'string' ? current : (typeof fallbackDefault === 'string' ? fallbackDefault : ''),
       })
+      return
+    }
+
+    if ((ns === 'auxiliary-model' || ns.startsWith('auxiliary-model-')) && path.length === 1 && path[0] === 'model') {
+      fields.push({
+        path, key: pathKey, kind: 'json', label, defaultValue: fallbackDefault, value: current,
+        placeholder: ns === 'auxiliary-model'
+          ? '"automatic" / {"provider":"…","model":"…"}'
+          : '"auxiliary" / "primary" / {"provider":"…","model":"…"}',
+      })
+      return
+    }
+
+    if (ns === 'system-prompt' && path.length === 1 && path[0] === 'toolOrder') {
+      fields.push({ path, key: pathKey, kind: 'json', label, defaultValue: fallbackDefault, value: current, placeholder: '["tool_name"]' })
       return
     }
 
@@ -1049,7 +1075,8 @@ function defaultForField(descriptor, field) {
   return ''
 }
 
-function fieldInputString(value) {
+function fieldInputString(value, kind) {
+  if (kind === 'json') return value === undefined || value === '' ? '' : JSON.stringify(value)
   return value === undefined || value === null ? '' : String(value)
 }
 
@@ -1184,10 +1211,10 @@ function StagedSchemaGroupForm({
       const userSet = hasPath(descriptor.user, field.path)
       const serverDisplay = field.kind === 'boolean'
         ? (typeof curRaw === 'boolean' ? curRaw : Boolean(field.value))
-        : fieldInputString(curRaw ?? field.value)
+        : fieldInputString(curRaw ?? field.value, field.kind)
       const hasOverride = Object.prototype.hasOwnProperty.call(overrides, compound)
       const draftVal = resets[compound]
-        ? (field.kind === 'boolean' ? Boolean(defVal) : fieldInputString(defVal))
+        ? (field.kind === 'boolean' ? Boolean(defVal) : fieldInputString(defVal, field.kind))
         : (hasOverride ? overrides[compound] : serverDisplay)
       displayValues[compound] = draftVal
 
@@ -1227,6 +1254,19 @@ function StagedSchemaGroupForm({
           const chosen = field.options.find(opt => String(opt.value) === String(draftVal ?? ''))
           dirty = true
           ops.push({ op: 'set', path: field.path, value: chosen ? chosen.value : draftVal })
+        }
+      } else if (field.kind === 'json') {
+        const text = String(draftVal ?? '').trim()
+        try {
+          const parsed = text === '' ? undefined : JSON.parse(text)
+          if (fieldInputString(parsed, field.kind) !== serverDisplay) {
+            dirty = true
+            ops.push(parsed === undefined ? { op: 'unset', path: field.path } : { op: 'set', path: field.path, value: parsed })
+          }
+        } catch {
+          invalid = true
+          dirty = true
+          errorsByKey[compound] = t('Enter a valid JSON value')
         }
       } else {
         const effective = fieldInputString(curRaw ?? field.value)
@@ -1281,7 +1321,7 @@ function StagedSchemaGroupForm({
       const isOverridden = hasPath(descriptor.user, field.path)
       const differsFromDefault = field.kind === 'boolean'
         ? Boolean(curVal) !== Boolean(defVal)
-        : String(curVal ?? '') !== fieldInputString(defVal)
+        : String(curVal ?? '') !== fieldInputString(defVal, field.kind)
       if (!resets[compound] && (isOverridden || differsFromDefault)) {
         resettableKeys.push(compound)
       }
@@ -1330,7 +1370,7 @@ function StagedSchemaGroupForm({
         const isOverridden = hasPath(descriptor.user, field.path)
         const differsFromDefault = field.kind === 'boolean'
           ? Boolean(curVal) !== Boolean(defVal)
-          : String(curVal ?? '') !== fieldInputString(defVal)
+          : String(curVal ?? '') !== fieldInputString(defVal, field.kind)
         const showReset = !resets[compound] && (isOverridden || differsFromDefault)
         const resetBtn = showReset
           ? h('button', {
@@ -1376,6 +1416,8 @@ function StagedSchemaGroupForm({
             type: 'text',
             disabled: disabled || saving,
             'aria-label': field.label,
+            'aria-invalid': err ? true : undefined,
+            placeholder: field.placeholder,
             value: String(curVal ?? ''),
             onChange: event => setFieldDraft(descriptor.ns, field.key, event.target.value),
           })

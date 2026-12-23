@@ -1,6 +1,14 @@
 import { Context } from '@deepseek-ai/cordis'
 import { createUnpublishedSession, MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+
+export async function mountTestSystemPrompt(ctx) {
+  await ctx.plugin(MemorySessionDataService).await()
+  await ctx.plugin(SessionProjectionRegistry).await()
+  await ctx.plugin(SystemPrompt, {}).await()
+}
 
 async function withMemorySessionData(make) {
   const ctx = new Context()

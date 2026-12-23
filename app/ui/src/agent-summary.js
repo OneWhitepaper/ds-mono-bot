@@ -13,7 +13,7 @@ import { useAgentSummaryChanges } from './agent-summary-changes.js'
 import { summaryText as t } from './agent-summary-copy.js'
 import { summarizeAgentEvents, trajectoryOverview, visibleAgentEvents } from './agent-summary-model.js'
 import { groupAgentSubagents, SubagentAvatar } from './agent-subagents-model.js'
-import { isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
+import { backgroundJobTitle, isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
 import { JOB_STATUS_LABELS, JobStopButton } from './background-job-panel.js'
 import { buildTrajectoryRows } from './classic-trajectory-model.js'
 import { ClassicBackgroundJobs } from './classic-sidebar.js'
@@ -125,7 +125,7 @@ function JobsOverview({ state, onOpen, sessionId, readOnly }) {
     }),
     active.slice(0, PREVIEW_LIMIT).map(job => h('div', { key: job.id, className: 'dsb-summary-job' },
       h(Row, {
-        icon: TerminalIcon, label: job.label || job.id,
+        icon: TerminalIcon, label: backgroundJobTitle(job),
         subtitle: t(JOB_STATUS_LABELS[job.status]), onClick: () => onOpen(job.id),
       }),
       job.status === 'running' && !readOnly

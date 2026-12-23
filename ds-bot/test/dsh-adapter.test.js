@@ -2041,3 +2041,39 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     }
   })
 })
+
+it('shares cold session observations and keeps an independent abort signal per caller', async (t) => {
+  const home = makeHome()
+  const ctx = makeFakeCtx()
+  const get = ctx.get
+  const { promise, resolve: complete } = Promise.withResolvers()
+  let calls = 0
+  let backendSignal
+  let released = 0
+  const query = {
+    async observeSession(_sessionId, { signal }) {
+      calls += 1
+      backendSignal = signal
+      await promise
+      return { source: 'prepared', events: [{ type: 'turn/start', seq: 1 }], [Symbol.dispose]: () => { released += 1 } }
+    },
+  }
+  ctx.get = name => name === 'sessionQuery' ? query : get(name)
+  const rt = { ctx, home, state: { bots: {}, rooms: {} }, readOnly: () => undefined, warn: () => {} }
+  installCoordDb(rt)
+  installAdapter(rt)
+  t.after(() => ctx.dispose())
+  const cancelled = new AbortController()
+  const read1 = rt.readSessionEvidence('cold', cancelled.signal)
+  const read2 = rt.readSessionEvidence('cold')
+  cancelled.abort()
+  const first = await read1
+  assert.equal(first.error.code, 'bot/unavailable')
+  assert.equal(backendSignal.aborted, false)
+  assert.equal(calls, 1)
+  complete()
+  assert.deepEqual(await read2, {
+    status: 'ok', events: [{ type: 'turn/start', seq: 1 }], persisted: true, source: 'persisted',
+  })
+  assert.equal(released, 1)
+})

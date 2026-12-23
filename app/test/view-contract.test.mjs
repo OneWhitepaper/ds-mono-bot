@@ -23,6 +23,7 @@ const realReactDom = require('react-dom')
 const DESKTOP_ACTION_ALLOWLIST = {
   accountT: 'DeepSeek sign-in translations supplied only by the Harness account plugin.',
   canSignIn: 'Only the Harness plugin offers DeepSeek sign-in; the desktop opens MoMo account settings.',
+  editAgentWorkspace: 'App wraps ClassicSidebar actions with the project workspace dialog state.',
   openAgentWorkspace: 'App wraps ClassicSidebar actions with the project workspace dialog state.',
   openHarnessOnboarding: 'Plugin-only DSH SettingsShell onboarding dialog; desktop handles API keys via inline ModelKeyCard and Settings → Models (openModels).',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; desktop passes renderUserText directly as a component prop.',

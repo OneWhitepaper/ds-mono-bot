@@ -11,6 +11,7 @@ import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-b
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { ChangesReview } from './changes-review.js'
 import { FilePreview, OpenInAppMenu } from './file-preview.js'
+import { buildWorkspacePluginMenuItems } from './right-panel-tabs.js'
 import { SessionTrace } from './session-trace.js'
 import { defaultSlots, RIGHT_PANE_TAB_SLOT, SlotErrorBoundary, useSlotEntries } from './slots.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
@@ -2390,7 +2391,17 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
 
   if (!panel && mountedPlugins.length === 0) return null
 
+  const showStart = visible && activeTab === 'start'
+  const startTools = showStart ? [
+    { key: 'files', label: t('Files'), icon: FolderIcon, onPick: actions.openFiles },
+    ...(readOnly ? [] : [{ key: 'terminal', label: t('Terminal'), icon: TerminalIcon, onPick: actions.newTerminal }]),
+    ...buildWorkspacePluginMenuItems(pluginEntries, actions.setRightPanelTab),
+  ] : []
   return h('div', { className: 'dsb-ws-body' },
+    showStart ? h('nav', { className: 'dsb-ws-pane dsb-ws-start', 'aria-label': t('Start page') },
+      startTools.map(({ key, label, icon: Icon, onPick }) => h('button', {
+        key, type: 'button', className: 'bt-soft', onClick: onPick,
+      }, h(Icon), label))) : null,
     hasTrace ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'trajectory' },
       h(SessionTrace, { sessionId: panel.trace.sessionId, target: panel.trace, feed, readOnly, presentation: panel.trace.agentRoot === true ? 'timeline' : 'events', showModelInput: panel.trace.agentRoot === true, visible: visible && activeTab === 'trajectory' })) : null,
     hasAgentSubagents ? h('div', { className: 'dsb-ws-pane', hidden: !visible || activeTab !== 'agent-subagents' },

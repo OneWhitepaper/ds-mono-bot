@@ -68,7 +68,7 @@ function useUiLanguage() {
   }, [])
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
-import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache } from './image-cache.js'
+import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache, readImageSize, rememberImageSize, thumbnailSize } from './image-cache.js'
 import { GenericToolCard, ToolCallCard } from './tool-card.js'
 
 export { computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
@@ -141,11 +141,11 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const ancKey = Array.isArray(ancestors) && ancestors.length > 0 ? ancestors.map(a => a.sessionId).join('>') : ''
   const cacheKey = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:p`
   const cached = !direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null
-  const [loaded, setLoaded] = useState(cached)
+  const [previewState, setPreviewState] = useState({ key: cacheKey, url: cached, finished: cached !== null })
   const [failedSrc, setFailedSrc] = useState(null)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
-  const src = direct ?? loaded
+  const src = direct ?? (previewState.key === cacheKey ? previewState.url : cached)
 
   useEffect(() => {
     if (direct || !sessionId || !attachmentId) return undefined
@@ -154,7 +154,7 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
     const bind = (url) => {
       release()
       release = imageCache.acquire(cacheKey, url)
-      setLoaded(url)
+      setPreviewState({ key: cacheKey, url, finished: true })
     }
     const hit = imageCache.get(cacheKey)
     if (hit) {
@@ -162,13 +162,20 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
       return () => { alive = false; release() }
     }
     void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true }).then((url) => {
-      if (alive && url) bind(url)
+      if (!alive) return
+      if (url) bind(url)
+      else setPreviewState({ key: cacheKey, url: null, finished: true })
     })
     return () => { alive = false; release() }
   }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey])
 
+  const sizeKey = attachmentId && sessionId ? `attachment:${cacheKey}` : undefined
+  const measuredSize = readImageSize(sizeKey)
+  const pending = !src && (previewState.key !== cacheKey || !previewState.finished) && Boolean(attachmentId && sessionId)
   if (!src || src === failedSrc) {
-    return h('span', { className: 'bt-ufile', title: name },
+    const placeholder = pending ? thumbnailSize(measuredSize ?? { width: 160, height: 100 }, 240, 220) : undefined
+    return h('span', { className: 'bt-ufile', title: name, 'data-bt-img-pending': pending ? '' : undefined,
+      style: placeholder ? { width: placeholder.width, minHeight: placeholder.height } : undefined },
       h('span', { className: 'dsb-ufile-icon', 'aria-hidden': true }, h(ImageIcon)),
       h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
   }
@@ -188,7 +195,12 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
         event.stopPropagation()
         setCtxMenu({ x: event.clientX, y: event.clientY })
       },
-    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy', onError: () => setFailedSrc(src) })),
+    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy', ...measuredSize,
+      'data-bt-img-pending': measuredSize === undefined ? '' : undefined,
+      onLoad: (event) => {
+        rememberImageSize(sizeKey, event.currentTarget)
+        event.currentTarget.removeAttribute('data-bt-img-pending')
+      }, onError: () => setFailedSrc(src) })),
     h(ImageContextMenu, { menu: ctxMenu, src, loadFull, filename: downloadName, onClose: () => setCtxMenu(null) }),
     h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, downloadName, onClose: () => setZoomed(false) }))
 }

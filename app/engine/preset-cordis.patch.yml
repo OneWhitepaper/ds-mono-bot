@@ -5,7 +5,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: cordis
-        order: 4
+        order: 5
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
@@ -15,6 +15,8 @@
                 You help the user customize the engine with host plugins, tools, and custom agent presets.
                 In the MoMo bot desktop app, DSH Web frontend plugins (`dsh.client`) are not mounted;
                 author desktop themes and UI plugins under `<DSH_HOME>/ui-plugins/` or declare `dsBot.ui` in `package.json`, or use Settings -> Appearance.
+          - id: progress-updates
+            name: '@deepseek-ai/dsh-progress-updates'
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -82,8 +84,6 @@
           - id: delegation
             name: cordis:group
             group: true
-            isolate:
-              workflowEngine: true
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
@@ -101,12 +101,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

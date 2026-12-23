@@ -1540,7 +1540,7 @@ test('delivery.js pairIndex WeakMap advances incrementally and resets cleanly on
   assert.equal(rt.exchangesOf('a', 'b').length, 1)
 })
 
-test('groups.js read_group_chat opens ledger once outside loop and dropRoomStepEcho clears held step lines', async (t) => {
+test('read_group_chat seeks once for earlier history and dropRoomStepEcho clears held step lines', async (t) => {
   const home = tempDir(t, 'ds-bot-perf-groups-')
   const { ctx } = minimalCtx()
   const room = {
@@ -1591,17 +1591,20 @@ test('groups.js read_group_chat opens ledger once outside loop and dropRoomStepE
   }
   await rt.ledger.flush(book)
 
-  // Spy on rt.ledger.open and rt.ledger.record: read_group_chat opens book ONCE outside loop (0 record() calls).
-  let openCalls = 0
+  let tailCalls = 0
   let recordCalls = 0
-  const origOpen = rt.ledger.open
+  const origTail = rt.ledger.tail
   const origRecord = rt.ledger.record
-  rt.ledger.open = (name) => { openCalls += 1; return origOpen(name) }
+  rt.ledger.tail = (name, options) => {
+    tailCalls += 1
+    assert.equal(options.limit, 1)
+    return origTail(name, options)
+  }
   rt.ledger.record = (name, seq) => { recordCalls += 1; return origRecord(name, seq) }
   const readTool = rt.teamTools.find(tool => tool.name === 'read_group_chat')
   const out = await readTool.execute({ group: 'Ops' }, { agent: { id: 'ga' } })
   assert.match(String(out), /before_seq: 21/, 'read_group_chat detects earlier member line at seq 1')
-  assert.equal(openCalls, 1, `read_group_chat must open ledger exactly once outside loop, got ${openCalls}`)
+  assert.equal(tailCalls, 1, `read_group_chat must seek once, got ${tailCalls}`)
   assert.equal(recordCalls, 0, `read_group_chat must not call ledger.record() in a loop, got ${recordCalls}`)
 
   // dropRoomStepEcho clears buffered step lines so a suppressed/cut turn never leaks lines into next turn.

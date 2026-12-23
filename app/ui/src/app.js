@@ -16,7 +16,7 @@ import { BotReturn, TeamSidebar } from '../../../ds-bot/src/client/sidebar.js'
 import { activeAgentExecution, conversationFor } from '../../../ds-bot/src/client/sources.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { useDesktopFrame, useNarrowViewport } from './desktop-frame.js'
+import { useCaptionClearance, useDesktopFrame, useNarrowViewport } from './desktop-frame.js'
 import { useMentions, useTheme } from './desktop-appearance.js'
 
 import { AgentSummaryButton } from './agent-summary-button.js'
@@ -169,6 +169,7 @@ export function App({ initialTeam } = {}) {
   const inboxCount = hooks.useRoster(value => value.inbox?.count ?? 0)
   const [inboxPage, setInboxPage] = useState(null)
   const mainRef = useRef(null)
+  useCaptionClearance(mainRef)
   const mainInert = conversationCovered && !inboxOpen
   useInert(mainRef, mainInert)
   const rightPanel = hooks.useUi(state => state.rightPanel)
@@ -413,11 +414,13 @@ export function App({ initialTeam } = {}) {
     newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); setAgentPage(null); return actions.newAgentSession(...args) },
     addAgent: (...args) => { closeSidebarPanel(); closeDrawer(); setAgentPage(null); return actions.addAgent(...args) },
     openAgentWorkspace: onAdded => setWorkspaceEditor({ onAdded }),
+    editAgentWorkspace: workspace => setWorkspaceEditor({ workspace }),
     addAgentWorkspace: async (path) => {
       const result = await actions.addAgentWorkspace(path)
       if (result) { closeSidebarPanel(); closeDrawer(); setAgentPage(null) }
       return result
     },
+    updateAgentWorkspace: actions.updateAgentWorkspace,
     openAgentPage: (id, subTarget) => {
       closeSidebarPanel()
       closeLibrary()
@@ -1078,7 +1081,8 @@ export function App({ initialTeam } = {}) {
     name: 'agent-workspace', active: !workspaceLeaving, actions,
     onDismiss: () => setWorkspaceEditor(null),
   }, h(AgentWorkspaceDialog, {
-    actions: classicSidebarActions, leaving: workspaceLeaving, readOnly,
+    key: keptWorkspaceEditor.workspace?.id ?? 'add',
+    actions: classicSidebarActions, leaving: workspaceLeaving, readOnly, workspace: keptWorkspaceEditor.workspace,
     onClose: () => setWorkspaceEditor(null),
     onAdded: result => { keptWorkspaceEditor.onAdded?.(result); setWorkspaceEditor(null) },
   })) : null,

@@ -1319,6 +1319,19 @@ export function install(rt) {
     const action = body?.action
     if (!action || typeof action !== 'object') throw invalid('A queue action is required')
     const controller = serviceOf(ctx, 'sessionController')
+    if (action.kind === 'resume') {
+      if (!isOwnedClassic(sessionId)) throw refused('Only Agent sessions can resume their queued messages')
+      if (typeof controller?.resumeQueue !== 'function') throw refused('Queue resumption is unavailable on this host')
+      const target = rt.activeAgentExecution?.(sessionId) ?? sessionId
+      const liveAgent = serviceOf(ctx, 'agents')?.get?.(target)
+      const queued = liveAgent ? serializeQueueRows(liveAgent.inbox?.nextTurn) : sessionQueuesView()[target]
+      if (liveAgent?.status === 'running' || !queued?.some(row => row.source?.kind === 'user')) return { accepted: false }
+      try {
+        const result = await controller.resumeQueue({ sessionId: target })
+        notify()
+        return result
+      } catch (error) { throw windowError(error) }
+    }
     if (typeof controller?.updateQueue !== 'function') throw refused('Queue actions are unavailable on this host')
     const update = rt.updateSessionQueue ?? (request => controller.updateQueue(request))
 

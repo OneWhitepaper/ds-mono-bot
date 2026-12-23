@@ -18,7 +18,7 @@ import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './s
 import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
 import { addressOf } from './session-follow.js'
-import { serviceOf } from './services.js'
+import { readSessionEvents, serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { mergeFileSources } from '../shared/file-sources.js'
 import { textOf } from './text.js'
@@ -366,12 +366,13 @@ export function install(rt) {
     const offered = Array.isArray(body.api) ? body.api.filter(Number.isInteger) : [API_VERSION]
     const common = offered.filter(version => version >= API_MIN && version <= API_VERSION)
     const rpc = rt.remoteRpc?.()
+    const supportsFiles = typeof ctx.get?.('fileUploads')?.uploadStream === 'function'
     return {
       api: common.length > 0 ? Math.max(...common) : null,
       apiMin: API_MIN,
       apiMax: API_VERSION,
       plugin: { name: PKG.name, version: PKG.version },
-      capabilities: rpc ? [...CAPABILITIES, 'rpc'] : CAPABILITIES,
+      capabilities: [...CAPABILITIES, ...(supportsFiles ? ['send-files'] : []), ...(rpc ? ['rpc'] : [])],
       boot,
       seq,
       revision: state.revision,
@@ -470,7 +471,7 @@ export function install(rt) {
     // in `ds-bot/src/host/groups.js`, which increments `room.seq`. Therefore:
     //   1. When `currentSeq === after.seq && currentRoomSeq === after.roomSeq` and running
     //      round open counts are unchanged, zero visible rows or session events landed ->
-    //      return an empty delta with zero `sessionController.page()` I/O.
+    //      return an empty delta with zero `Session history` I/O.
     //   2. When `currentSeq > after.seq` with no previously open live rounds, fetch only the
     //      small delta window (provided any `room.seq` bump is covered by a round in the delta).
     //   3. All other cases (live round appends/cancellations, `room.seq` bumps without matching
@@ -517,7 +518,7 @@ export function install(rt) {
       } else if (openCompatible && currentSeq > after.seq && prevCallIds.length === 0) {
         const seqGap = currentSeq - after.seq
         if (seqGap <= ROOM_PAGE) {
-          const deltaPage = await ctx.sessionController.page({
+          const deltaPage = await readSessionEvents(ctx.sessionController, {
             address: { kind: 'session', sessionId: headPart.sessionId },
             ...(headThroughSeq !== undefined ? { throughSeq: headThroughSeq } : {}),
             maxMessages: Math.min(ROOM_PAGE, seqGap + 4),
@@ -588,7 +589,7 @@ export function install(rt) {
       let events = []
       let hasMore = false
       if (curThrough === undefined || curThrough >= 0) {
-        const page = await ctx.sessionController.page({
+        const page = await readSessionEvents(ctx.sessionController, {
           address: { kind: 'session', sessionId: curPart.sessionId },
           ...(curThrough !== undefined ? { throughSeq: curThrough } : {}),
           ...(curBeforeSeq !== undefined ? { beforeSeq: curBeforeSeq } : {}),
@@ -758,7 +759,7 @@ export function install(rt) {
   async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments) {
     let beforeSeq
     for (;;) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEvents(ctx.sessionController, {
         address,
         ...(throughSeq !== undefined ? { throughSeq } : {}),
         ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -813,7 +814,7 @@ export function install(rt) {
     for (let i = 1; i < hops.length; i += 1) {
       const hopAddr = addressOf({ sessionId: hops[i].sessionId, parent: hops[i - 1].sessionId, mode: hops[i].mode })
       try {
-        await ctx.sessionController.page({ address: hopAddr, maxMessages: 1 }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+        await readSessionEvents(ctx.sessionController, { address: hopAddr, maxMessages: 1 }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
       } catch {
         return false
       }
@@ -990,7 +991,7 @@ export function install(rt) {
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
       for (;;) {
-        const page = await ctx.sessionController.page({
+        const page = await readSessionEvents(ctx.sessionController, {
           address: { kind: 'session', sessionId: targetId },
           ...(throughSeq !== undefined ? { throughSeq } : {}),
           ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -1096,7 +1097,7 @@ export function install(rt) {
     const matchingResults = new Set()
     let beforeSeq
     do {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEvents(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
         maxMessages: ROOM_PAGE,

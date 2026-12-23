@@ -1,3 +1,4 @@
+import { mountTestSystemPrompt } from './session-fixture.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5,8 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt, { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
+import { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
 import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as subagentControl from '@deepseek-ai/dsh-tool-subagent-control'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
@@ -419,8 +419,7 @@ test('a Bot schedules only into its own chat', async (t) => {
 // keep it and plugin teardown lifts the shadow cleanly.
 test('Bot Sessions shadow DSH required subagent:identity in assemble and refreshContext (#2795)', async (t) => {
   const root = new Context()
-  await root.plugin(SessionProjectionRegistry)
-  await root.plugin(SystemPrompt)
+  await mountTestSystemPrompt(root)
   await root.plugin(ToolsService)
   await root.plugin(nativeToolRegistry)
   root.provide('subagents', { namesOf: () => ({ self: 'lead', parent: undefined }) })

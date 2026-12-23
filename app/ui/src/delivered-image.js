@@ -4,16 +4,20 @@ import { presentedFileTarget } from '../../../ds-bot/src/client/file-target.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { fileChunks } from '../../../ds-bot/src/shared/file-chunks.js'
 import { ImageContextMenu, ImageLightbox } from './image-lightbox.js'
+import { readImageSize, rememberImageSize, thumbnailSize } from './image-cache.js'
 
 const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp)$/
 const MAX_PREVIEW_BYTES = 16 * 1024 * 1024
 
 export function DeliveredImage({ card, actionUrl, name, description }) {
-  const [src, setSrc] = useState(null)
+  const [result, setResult] = useState(null)
   const [loadedSrc, setLoadedSrc] = useState(null)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
   const ref = useRef(null)
+  const src = result?.actionUrl === actionUrl ? result?.src ?? null : null
+  const sizeKey = typeof actionUrl === 'string' ? `delivered:${actionUrl}` : undefined
+  const size = readImageSize(sizeKey)
 
   useEffect(() => {
     const target = presentedFileTarget(actionUrl)
@@ -33,7 +37,7 @@ export function DeliveredImage({ card, actionUrl, name, description }) {
       }
       if (controller.signal.aborted || size === 0) return
       url = URL.createObjectURL(new Blob(parts, { type: mime }))
-      setSrc(url)
+      setResult({ actionUrl, src: url })
     }
     const start = () => { void load().catch(() => {}) }
     let observer
@@ -55,7 +59,9 @@ export function DeliveredImage({ card, actionUrl, name, description }) {
   }, [actionUrl])
 
   const ready = src !== null && loadedSrc === src
-  return h('div', { ref },
+  const placeholder = !ready && size ? thumbnailSize(size, 680, 460) : undefined
+  return h('div', { ref, 'data-bt-img-pending': ready ? undefined : '',
+    style: placeholder ? { width: '100%', minHeight: `min(${placeholder.height}px, 60vh)` } : undefined },
     src ? h(Fragment, null,
       h('button', {
         type: 'button',
@@ -70,9 +76,12 @@ export function DeliveredImage({ card, actionUrl, name, description }) {
           setCtxMenu({ x: event.clientX, y: event.clientY })
         },
       }, h('img', {
-        className: 'dsb-timg', src, alt: name, decoding: 'async',
-        onLoad: () => setLoadedSrc(src),
-        onError: () => { setSrc(null); setZoomed(false) },
+        className: 'dsb-timg', src, alt: name, decoding: 'async', ...size,
+        onLoad: (event) => {
+          rememberImageSize(sizeKey, event.currentTarget)
+          setLoadedSrc(src)
+        },
+        onError: () => { setResult(null); setZoomed(false) },
       })),
       h(ImageContextMenu, { menu: ctxMenu, src, filename: name, onClose: () => setCtxMenu(null) }),
       h(ImageLightbox, { open: ready && zoomed, src, alt: name, caption: description, downloadName: name, onClose: () => setZoomed(false) })) : null,

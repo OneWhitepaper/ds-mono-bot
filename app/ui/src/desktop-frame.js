@@ -3,6 +3,30 @@ import { desktopSidebarMetrics } from './agent-layout.js'
 import { createSourceHook } from './source-hook.js'
 
 const NARROW_MEDIA_QUERY = '(max-width: 768px)'
+
+export function useCaptionClearance(mainRef) {
+  useLayoutEffect(() => {
+    const main = mainRef.current
+    const win = main?.ownerDocument?.defaultView
+    if (!win?.navigator?.windowControlsOverlay || !/^win/iu.test(win.navigator.platform)) return undefined
+
+    // The gap changes throughout the right panel's slide and while its grip is dragged.
+    const sync = () => {
+      const gap = Math.max(0, win.innerWidth - main.getBoundingClientRect().right)
+      main.style.setProperty('--dsb-chat-right-gap', `${gap}px`)
+    }
+    const resize = new win.ResizeObserver(sync)
+    resize.observe(main)
+    win.addEventListener('resize', sync)
+    sync()
+    return () => {
+      resize.disconnect()
+      win.removeEventListener('resize', sync)
+      main.style.removeProperty('--dsb-chat-right-gap')
+    }
+  }, [mainRef])
+}
+
 export function readNarrowViewport(win = typeof window === 'undefined' ? null : window) {
   if (!win) return false
   if (typeof win.matchMedia === 'function') {

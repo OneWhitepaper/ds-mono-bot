@@ -97,7 +97,8 @@ async function runGroupTurn(t, {
     return originalSnapshotEvents()
   }
   if (stopAtAttempt !== undefined) {
-    ctx.on('agent/request-error', (_, next) => {
+    ctx.on('agent/request-finish', ({ reason }, next) => {
+      if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
       if (attempts === stopAtAttempt) setImmediate(() => agent.cancel({ kind: 'user' }))
       return next()
     }, { prepend: true })

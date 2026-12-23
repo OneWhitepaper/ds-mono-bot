@@ -12,7 +12,7 @@ import { clockLabel, relativeShort } from '../../../ds-bot/src/client/text.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { summaryText } from './agent-summary-copy.js'
-import { isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
+import { backgroundJobTitle, isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
 
 
@@ -242,6 +242,11 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
             h('button', { type: 'button', className: 'dsb-classic-workspace-title', 'aria-expanded': !folded[group.id],
               onClick: () => actions.setAgentWorkspaceCollapsed(group.id, !folded[group.id]),
             }, h(FolderIcon), h('span', null, group.name)),
+            !readOnly && group.directories?.length && actions.editAgentWorkspace ? h('button', {
+              type: 'button', className: 'bt-icon-btn dsb-classic-workspace-plus', 'aria-haspopup': 'dialog',
+              'aria-label': t('Edit folders in {name}', { name: group.name }), title: t('Edit workspace folders'),
+              onClick: () => actions.editAgentWorkspace(group),
+            }, h(PencilIcon)) : null,
             group.id && !readOnly ? h('button', { type: 'button', className: 'bt-icon-btn dsb-classic-workspace-plus',
               'aria-label': t('New session in {name}', { name: group.name }), title: t('New session in {name}', { name: group.name }),
               onClick: () => {
@@ -278,6 +283,7 @@ export function ClassicBackgroundJobs({ sessionId, feed, readOnly, state, initia
       h('span', { className: 'dsb-tool-pill', 'data-tone': 'warn' }, t('{count} running', { count: runningCount }))) : null,
     h('div', { className: 'dsb-classic-pop-list' }, jobs.map((item) => {
       const isOpen = previewId === item.id
+      const title = backgroundJobTitle(item)
       return h('div', { key: item.id, className: 'dsb-classic-job-item' },
         h('div', { className: 'dsb-classic-job-head' },
           h('button', {
@@ -287,7 +293,7 @@ export function ClassicBackgroundJobs({ sessionId, feed, readOnly, state, initia
             onClick: () => setPreviewId(cur => (cur === item.id ? null : item.id)),
           },
           h('span', { className: 'dsb-classic-job-chev', 'data-open': isOpen ? '' : undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
-          h('span', { className: 'dsb-classic-pop-title', title: item.label || item.id }, item.label || item.id)),
+          h('span', { className: 'dsb-classic-pop-title', title }, title)),
           h('span', { className: 'dsb-tool-pill', 'data-tone': jobStatusTone(item.status) }, t(JOB_STATUS_LABELS[item.status] ?? item.status)),
           item.status === 'running' && !readOnly
             ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refresh() } })

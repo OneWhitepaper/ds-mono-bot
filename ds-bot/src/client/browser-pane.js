@@ -50,6 +50,7 @@ const ForwardIcon = icon(['M7.5 4.5L13 10l-5.5 5.5'])
 const ReloadIcon = icon(['M15.5 10a5.5 5.5 0 1 1-1.6-3.9', 'M15.5 3.5v3.5H12'])
 const StopIcon = icon(['M5.5 5.5l9 9M14.5 5.5l-9 9'])
 const CloseIcon = icon(['M5.5 5.5l9 9M14.5 5.5l-9 9'])
+const PanelStartIcon = icon(['M3.5 4.5h13v11h-13z', 'M3.5 7.5h13', 'M7 11h2m2 0h2'])
 export const PlusTabIcon = icon(['M10 4.5v11M4.5 10h11'], 1.75)
 const LockIcon = icon(['M6.5 9V7a3.5 3.5 0 0 1 7 0v2', 'M5.5 9h9v7h-9z'])
 const ImportIcon = icon(['M10 3.5v8', 'M6.75 8.5L10 11.75l3.25-3.25', 'M4.5 13.25v1.25A1.5 1.5 0 0 0 6 16h8a1.5 1.5 0 0 0 1.5-1.5v-1.25'])
@@ -152,6 +153,7 @@ export function menuItemFor(key, actions, subject) {
     case 'side': return { key, icon: SideIcon, label: t('Side chat'), onPick: report(() => actions.newSideChat(subject)) }
     case 'terminal': return { key, icon: TerminalIcon, label: t('Terminal'), onPick: report(() => actions.newTerminal()) }
     case 'files': return { key, icon: FolderIcon, label: t('Files'), onPick: report(() => actions.openFiles()) }
+    case 'start': return { key, icon: PanelStartIcon, label: t('Start page'), onPick: report(() => actions.openRightStart()) }
     default: return { sep: true }
   }
 }
@@ -325,6 +327,7 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
     canSide: Boolean(bot),
     canTerminal: actions.canOpenTerminal?.() === true,
     canFiles: actions.canOpenFiles?.() === true,
+    canStart: actions.canOpenRightStart?.() === true,
   }).map(key => menuItemFor(key, actions, key === 'browser' || key === 'new-tab' ? browserId : subject))
   const extraItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : []
   const items = extraItems.length > 0

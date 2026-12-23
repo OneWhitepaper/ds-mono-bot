@@ -7,7 +7,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, REPLY_KIND, SOURCE_KIND, TEXT_KEPT } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { headOf, textOf } from './text.js'
-import { serviceOf } from './services.js'
+import { canReadSessionEvents, readSessionEvents, serviceOf } from './services.js'
 import { isMissingSessionError, logicalAddressOf, parseLogicalAddress, resolveLogicalSession, returnAddress } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
 import { answerSender, BLOCKING_CODES } from './turns.js'
@@ -233,7 +233,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
       continue
     }
 
-    if (!ownEvent) continue
+    if (!ownEvent || event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') continue
 
     if (event.type === 'turn/start') {
       currentTurn = event.data?.turn
@@ -1047,14 +1047,14 @@ export function install(rt) {
         obs?.[Symbol.dispose]?.()
       }
     }
-    if (typeof ctx.sessionController?.page === 'function') {
+    if (canReadSessionEvents(ctx.sessionController)) {
       const pages = []
       let beforeSeq
       let truncated = false
       const effectiveSignal = signal ?? new AbortController().signal
       try {
         for (let i = 0; i < 20; i += 1) {
-          const page = await ctx.sessionController.page({
+          const page = await readSessionEvents(ctx.sessionController, {
             address: { kind: 'session', sessionId },
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
             maxMessages: 200,
@@ -2138,7 +2138,7 @@ export function install(rt) {
       }
     }
     if (typeof sessionQuery?.observeSession === 'function') return true
-    if (typeof ctx.sessionController?.page === 'function') return true
+    if (canReadSessionEvents(ctx.sessionController)) return true
     return false
   }
 
@@ -3940,8 +3940,11 @@ export function install(rt) {
     return { stopped: Boolean(settledResult?.settled || sessionId), work: settledResult?.work }
   }
 
+  const coldObservations = new Map()
   ctx.effect?.(() => () => {
     disposed = true
+    for (const flight of coldObservations.values()) flight.controller.abort()
+    coldObservations.clear()
     offAdopted?.()
     clearRetryTimer()
     clearReconcileTimer()
@@ -3969,6 +3972,66 @@ export function install(rt) {
     dispatchErrorListeners.clear()
     workSettledListeners.clear()
   }, 'ds-bot: dsh adapter')
+
+  const observationAborted = signal => ({
+    status: 'error',
+    error: Object.assign(new Error('Reading session history was interrupted. Try again.', { cause: signal.reason }), {
+      code: 'bot/unavailable',
+    }),
+  })
+
+  async function observeEvidence(query, sessionId, signal) {
+    let observation
+    try {
+      if (signal?.aborted) return observationAborted(signal)
+      observation = await query.observeSession(sessionId, { projectionMode: 'none', signal })
+      const events = Array.isArray(observation?.events) ? [...observation.events] : []
+      const persisted = observation?.source === 'prepared'
+      const source = persisted ? 'persisted' : observation?.source === 'live' ? 'live' : 'unknown'
+      return { status: 'ok', events, persisted, source }
+    } catch (error) {
+      if (signal?.aborted) return observationAborted(signal)
+      if (isMissingSessionError(error) || isNotFoundSessionError(error)) {
+        return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+      }
+      return { status: 'error', error }
+    } finally {
+      try { observation?.[Symbol.dispose]?.() } catch {}
+    }
+  }
+
+  function observeColdEvidence(query, sessionId, signal) {
+    if (signal?.aborted) return Promise.resolve(observationAborted(signal))
+    let flight = coldObservations.get(sessionId)
+    if (flight !== undefined && flight.query !== query) return observeEvidence(query, sessionId, signal)
+    if (flight === undefined) {
+      const controller = new AbortController()
+      flight = { query, controller, waiters: 0, running: true }
+      coldObservations.set(sessionId, flight)
+      const started = flight
+      flight.result = observeEvidence(query, sessionId, controller.signal).finally(() => {
+        started.running = false
+        if (coldObservations.get(sessionId) === started) coldObservations.delete(sessionId)
+      })
+    }
+
+    flight.waiters += 1
+    const waiting = signal === undefined ? flight.controller.signal : AbortSignal.any([signal, flight.controller.signal])
+    let disconnected
+    return new Promise(resolve => {
+      disconnected = () => resolve(observationAborted(waiting))
+      if (waiting.aborted) disconnected()
+      else waiting.addEventListener('abort', disconnected, { once: true })
+      void flight.result.then(resolve)
+    }).finally(() => {
+      waiting.removeEventListener('abort', disconnected)
+      flight.waiters -= 1
+      if (flight.waiters === 0 && flight.running) {
+        if (coldObservations.get(sessionId) === flight) coldObservations.delete(sessionId)
+        flight.controller.abort()
+      }
+    })
+  }
 
   // Shared durable session evidence reader used by `bot-tasks.js` and `channel.js`.
   // Works on official DSH (`sessionQuery.observeSession` / `inspectSession` / `readSession`,
@@ -4006,21 +4069,10 @@ export function install(rt) {
     // `obs.source` ('prepared' vs 'live') so durability callers never mistake a mid-read
     // live-preferred switch for persisted disk evidence.
     if (typeof query?.observeSession === 'function') {
-      let obs
-      try {
-        obs = await query.observeSession(sessionId, { projectionMode: 'none', signal })
-        const events = Array.isArray(obs?.events) ? [...obs.events] : []
-        const isPrepared = obs?.source === 'prepared'
-        const source = isPrepared ? 'persisted' : (obs?.source === 'live' ? 'live' : 'unknown')
-        return preferLiveIfNewer({ status: 'ok', events, persisted: isPrepared, source })
-      } catch (error) {
-        if (isMissingSessionError(error) || isNotFoundSessionError(error)) {
-          return preferLiveIfNewer({ status: 'not_found', events: [], persisted: true, source: 'persisted' })
-        }
-        return { status: 'error', error }
-      } finally {
-        try { obs?.[Symbol.dispose]?.() } catch {}
-      }
+      const observed = getLiveSession() === undefined
+        ? await observeColdEvidence(query, sessionId, signal)
+        : await observeEvidence(query, sessionId, signal)
+      return preferLiveIfNewer(observed)
     }
     const persistence = serviceOf(ctx, 'sessionPersistence')
     if (typeof persistence?.open === 'function' && getLiveSession() === undefined) {
@@ -4079,7 +4131,7 @@ export function install(rt) {
         return { status: 'error', error }
       }
     }
-    if (typeof ctx.sessionController?.page === 'function' && typeof rt.eventsBackwards === 'function') {
+    if (canReadSessionEvents(ctx.sessionController) && typeof rt.eventsBackwards === 'function') {
       try {
         const collected = []
         const read = {}

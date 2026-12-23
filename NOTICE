@@ -19,6 +19,15 @@ The desktop changes cover login-shell PATH, host and window recovery,
 the updater proxy and response timeout, conversation history, group activity,
 and UI fixes.
 
+Additional changes adapt DS-Bot v0.4.16-alpha.7 (development source
+faae47904cc7a8d60d7d8023d83df8793dd7cd14) under Apache License 2.0.
+These cover messaging, connectors, memory, cold prompt context, workflow capture, Bot creation,
+the Start page, desktop uploads and recovery, browser connection and approval
+lifecycle, AppImage relaunch, macOS
+runtime packaging, Windows installation and update handoff, the cross-platform
+source launcher, and phone composer, document attachments, and model selection.
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.7
+
 The MoMo Agent inline message editor adapts focus and textarea sizing from
 OpenMausBot's src/components/BubbleEditor.tsx at
 https://github.com/milind-soni/OpenMausBot/blob/0c5a629c71f1cc20d97e11b84dcf508238b3e872/src/components/BubbleEditor.tsx
@@ -64,6 +73,10 @@ Android document previews use these MIT-licensed dependencies:
 
 DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness)
 MIT License, Copyright (c) 2026 DeepSeek
+
+  - ds-bot/src/host/connectors/import-mcp.js adapts source locations and
+    transport rules from packages/experimental/client-ui-connectors/src/import/
+    at dsh-v0.4.0-alpha.1 for Kimi Code, ZCode and Antigravity.
 
   - app/ui/src/native-turn-rail.js, native-turn-rail.css and
     turn-navigation-items.js adapt TurnNavigator.tsx, TurnNavigator.module.css
@@ -143,6 +156,8 @@ MIT License, Copyright (c) 2026 DeepSeek
     app/engine/preset-minimal.patch.yml, and app/engine/preset-cordis.patch.yml
     copy its built-in presets (presets/{standard,ptc,minimal,cordis}.patch.yml),
     including the plan-mode prompt text.
+    app/engine/preset-chat.patch.yml adapts presets/chat.patch.yml from
+    dsh-v0.4.0-alpha.1 and uses the MoMo assistant persona.
   - .agents/skills/record-browser-gif/ comes from the skill of the same name
     in DeepSeek Harness (.agents/skills/record-browser-gif/): SKILL.md is
     adapted and translated for this repository; scripts/encode_gif.py and

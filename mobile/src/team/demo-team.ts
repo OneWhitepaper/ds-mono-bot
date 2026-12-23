@@ -16,7 +16,7 @@ const BOTS: Bot[] = [
   { id: 'b-writer', name: 'Writer', role: 'Words and docs', color: 'violet', avatar: { shape: 'moon' }, model: 'deepseek-official/deepseek-flash', workDir: '~/ds-bot/docs', sessionId: 's-writer', createdAt: T - 60 * 86400e3, lastAt: T - 2400e3, preview: 'Draft is attached for review' },
   { id: 'b-coder', name: 'Coder', role: 'Builds and fixes', color: 'cyan', avatar: { shape: 'hex' }, sessionId: 's-coder', createdAt: T - 55 * 86400e3 },
   { id: 'b-researcher', name: 'Researcher', role: 'Reads and compares', color: 'green', avatar: { shape: 'pebbles' }, sessionId: 's-researcher', createdAt: T - 50 * 86400e3 },
-  { id: 'b-designer', name: 'Designer', role: 'Interface and brand', color: 'magenta', avatar: { shape: 'star' }, sessionId: 's-designer', pinned: true, createdAt: T - 45 * 86400e3, lastAt: T - 7200e3, preview: 'New avatar set is in' },
+  { id: 'b-designer', name: 'Designer', role: 'Interface and brand', color: 'magenta', avatar: { shape: 'star' }, model: 'local-codex-cli/default', engine: 'local-codex-cli', sessionId: 's-designer', pinned: true, createdAt: T - 45 * 86400e3, lastAt: T - 7200e3, preview: 'New avatar set is in' },
 ]
 
 const ROOMS: Room[] = [
@@ -96,7 +96,8 @@ export function demoData(): DemoData {
     models: [
       { ref: 'deepseek-official/deepseek-v4.1', name: 'DeepSeek v4.1' },
       { ref: 'deepseek-official/deepseek-flash', name: 'DeepSeek Flash' },
-      { ref: 'openrouter/auto', name: 'OpenRouter Auto' },
+      { ref: 'openrouter/auto', name: 'OpenRouter Auto', providerName: 'OpenRouter', needsKey: true },
+      { ref: 'local-codex-cli/default', id: 'default', name: 'CLI default', providerName: 'Codex' },
     ],
     defaultModel: 'deepseek-official/deepseek-v4.1',
     mainBotId: 'b-chief',

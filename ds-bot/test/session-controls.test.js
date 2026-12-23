@@ -954,6 +954,29 @@ test('session-queue-update supports edit/remove/steer, rejects editing non-text 
   assert.equal(h.updateQueueCalls.length, beforeUpdateCount, 'raw sessionController.updateQueue was not called on Bot steer')
 })
 
+test('resuming a stopped queue wakes only an owned idle Agent with pending user messages', async t => {
+  const row = { id: 'q1', content: [{ type: 'text', text: 'pending' }], source: { kind: 'user' } }
+  const h = makeHarness({ inboxBySession: { 'classic-1': [row], m1: [row] } })
+  t.after(h.stop)
+  const wakes = []
+  h.ctx.sessionController.resumeQueue = async ({ sessionId }) => {
+    wakes.push(sessionId)
+    return { accepted: true }
+  }
+  const resume = sessionId => h.call('session-queue-update', { sessionId, action: { kind: 'resume' } })
+  const agent = h.liveAgents.get('classic-1')
+  agent.status = 'running'
+  assert.deepEqual((await resume('classic-1')).body.value, { accepted: false })
+  assert.equal((await resume('m1')).body.error.code, 'bot/refused')
+  assert.equal((await resume('unknown')).body.error.code, 'bot/not-found')
+  agent.status = 'idle'
+  assert.deepEqual((await resume('classic-1')).body.value, { accepted: true })
+  assert.deepEqual(agent.inbox.nextTurn, [row], 'resumption leaves the original queued row intact')
+  agent.inbox.nextTurn.length = 0
+  assert.deepEqual((await resume('classic-1')).body.value, { accepted: false })
+  assert.deepEqual(wakes, ['classic-1'])
+})
+
 test('read-only window rejects session control writes', async (t) => {
   const h = makeHarness({ readOnly: true })
   t.after(h.stop)

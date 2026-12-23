@@ -57,14 +57,21 @@ export function installAgentSideSessions(rt, { record, writeCheck, agentOf }) {
   async function createAgentSideSession(sessionId, signal) {
     writeCheck()
     const { owner, rootSessionId } = sourceOf(sessionId)
-    if (typeof ctx.sessionController.fork !== 'function') throw refused('Side conversations are unavailable on this host')
+    const controller = ctx.sessionController
+    if (typeof controller.forkSession !== 'function' && typeof controller.fork !== 'function') throw refused('Side conversations are unavailable on this host')
     const listed = await summaries(signal)
     const parent = listed.get(sessionId)
     if (parent === undefined || parent.origin === 'subagent') throw refused('The source conversation is unavailable')
     if (sessionId !== rootSessionId || parent.origin === 'side') {
       throw refused('Start a new side conversation from the main conversation')
     }
-    const { sessionId: child } = await ctx.sessionController.fork({ sessionId, origin: 'side' })
+    const result = typeof controller.forkSession === 'function'
+      ? await controller.forkSession(sessionId, () => ({
+        cut: { kind: 'latest-started' },
+        meta: { origin: 'side', parentSession: sessionId },
+      }))
+      : await controller.fork({ sessionId, origin: 'side' })
+    const { sessionId: child } = result
     if (typeof child !== 'string' || !SESSION_ID.test(child) || child === sessionId || agentOf(child) !== undefined) {
       throw refused('The host did not create a new side conversation')
     }

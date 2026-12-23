@@ -25,6 +25,7 @@ import {
 
 const CONNECT_TIMEOUT_MS = 15_000
 const MAX_UPSTREAM_HEADER_BYTES = 16 * 1024
+const MAX_CONNECT_EARLY_DATA_BYTES = 64 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -81,6 +82,7 @@ function parseConnectAuthority(raw) {
 // not the streams2 unshift queue), corrupting or hanging the forwarded response.
 function readExact(socket, count, timeoutMs) {
   return new Promise((resolve, reject) => {
+    if (socket.destroyed) { reject(new Error('Proxy connection closed during handshake')); return }
     let buffered = Buffer.alloc(0)
     const timer = setTimeout(() => {
       cleanup()
@@ -119,6 +121,7 @@ function readExact(socket, count, timeoutMs) {
 // socket's internal buffer (see readExact for why that matters).
 function readHeaderBlock(socket, timeoutMs) {
   return new Promise((resolve, reject) => {
+    if (socket.destroyed) { reject(new Error('Upstream proxy closed before CONNECT completed')); return }
     let buf = Buffer.alloc(0)
     const timer = setTimeout(() => {
       cleanup()
@@ -161,9 +164,16 @@ function readHeaderBlock(socket, timeoutMs) {
   })
 }
 
-function connectSocket(options, timeoutMs, useTls = false) {
+function connectSocket(options, timeoutMs, useTls = false, signal) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
     const socket = useTls ? tls.connect(options) : net.connect(options)
+    // Buffer handoffs between the dialer, the handshake reader and the client request
+    // can leave a socket briefly without an owner for its error event.
+    socket.on('error', () => socket.destroy())
+    const onAbort = () => socket.destroy()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    socket.once('close', () => signal?.removeEventListener('abort', onAbort))
     const event = useTls ? 'secureConnect' : 'connect'
     const timer = setTimeout(() => {
       cleanup()
@@ -172,13 +182,16 @@ function connectSocket(options, timeoutMs, useTls = false) {
     }, timeoutMs)
     const onConnect = () => { cleanup(); socket.setNoDelay(true); resolve(socket) }
     const onError = (error) => { cleanup(); socket.destroy(); reject(error) }
+    const onClose = () => { cleanup(); reject(signal?.reason ?? new Error('Connection closed')) }
     function cleanup() {
       clearTimeout(timer)
       socket.off(event, onConnect)
       socket.off('error', onError)
+      socket.off('close', onClose)
     }
     socket.once(event, onConnect)
     socket.once('error', onError)
+    socket.once('close', onClose)
   })
 }
 
@@ -188,13 +201,14 @@ function ipv6ToBuffer(address) {
   return Buffer.from(bytes)
 }
 
-async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs) {
+async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, signal) {
   const useTls = candidate.type === 'https'
   const servername = tlsServername(candidate.host)
   const socket = await connectSocket(
     useTls ? { host: candidate.host, port: candidate.port, ...(servername ? { servername } : {}) } : { host: candidate.host, port: candidate.port },
     timeoutMs,
     useTls,
+    signal,
   )
   try {
     const authority = `${formatHost(targetHost)}:${String(targetPort)}`
@@ -217,8 +231,8 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs) {
   }
 }
 
-async function dialSocks5(candidate, targetHost, targetPort, timeoutMs) {
-  const socket = await connectSocket({ host: candidate.host, port: candidate.port }, timeoutMs)
+async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, signal) {
+  const socket = await connectSocket({ host: candidate.host, port: candidate.port }, timeoutMs, false, signal)
   try {
     const hasAuth = Boolean(candidate.username || candidate.password)
     socket.write(hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]))
@@ -274,8 +288,8 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs) {
   }
 }
 
-async function dialSocks4(candidate, targetHost, targetPort, timeoutMs) {
-  const socket = await connectSocket({ host: candidate.host, port: candidate.port }, timeoutMs)
+async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, signal) {
+  const socket = await connectSocket({ host: candidate.host, port: candidate.port }, timeoutMs, false, signal)
   try {
     const bareHost = stripBrackets(targetHost)
     const portBuf = Buffer.alloc(2)
@@ -298,28 +312,29 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs) {
   }
 }
 
-async function dialCandidate(candidate, targetHost, targetPort, timeoutMs) {
+async function dialCandidate(candidate, targetHost, targetPort, timeoutMs, signal) {
   if (candidate.type === 'direct') {
-    const socket = await connectSocket({ host: targetHost, port: targetPort }, timeoutMs)
+    const socket = await connectSocket({ host: targetHost, port: targetPort }, timeoutMs, false, signal)
     return { socket }
   }
   if (candidate.type === 'http' || candidate.type === 'https') {
-    return dialHttpConnect(candidate, targetHost, targetPort, timeoutMs)
+    return dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, signal)
   }
   if (candidate.type === 'socks5') {
-    return dialSocks5(candidate, targetHost, targetPort, timeoutMs)
+    return dialSocks5(candidate, targetHost, targetPort, timeoutMs, signal)
   }
   if (candidate.type === 'socks4') {
-    return dialSocks4(candidate, targetHost, targetPort, timeoutMs)
+    return dialSocks4(candidate, targetHost, targetPort, timeoutMs, signal)
   }
   throw new Error(`Unsupported proxy candidate type: ${String(candidate.type)}`)
 }
 
-async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs) {
+async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, signal) {
   let lastError
   for (const candidate of candidates) {
+    signal.throwIfAborted()
     try {
-      return await dialCandidate(candidate, targetHost, targetPort, timeoutMs)
+      return await dialCandidate(candidate, targetHost, targetPort, timeoutMs, signal)
     } catch (error) {
       lastError = error
     }
@@ -581,33 +596,71 @@ export async function createProxyBridge({
       clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
+    if (head.length > MAX_CONNECT_EARLY_DATA_BYTES) {
+      clientSocket.end('HTTP/1.1 413 Content Too Large\r\nConnection: close\r\n\r\n')
+      return
+    }
+    const controller = new AbortController()
+    const earlyData = head.length ? [head] : []
+    let earlyBytes = head.length
+    const stopEarlyRead = () => {
+      clientSocket.pause()
+      clientSocket.off('data', collectEarlyData)
+      clientSocket.off('end', onEarlyEnd)
+    }
+    const fail = (status = '502 Bad Gateway') => {
+      stopEarlyRead()
+      earlyData.length = 0
+      if (!closed && !clientSocket.destroyed && !clientSocket.writableEnded) {
+        clientSocket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`)
+      }
+    }
+    const deadline = setTimeout(() => { controller.abort(); fail() }, timeoutMs)
+    deadline.unref()
+    function collectEarlyData(chunk) {
+      earlyBytes += chunk.length
+      if (earlyBytes <= MAX_CONNECT_EARLY_DATA_BYTES) {
+        earlyData.push(chunk)
+        return
+      }
+      controller.abort()
+      fail('413 Content Too Large')
+    }
+    function onEarlyEnd() { clientSocket.destroy() }
+    clientSocket.once('close', () => {
+      clearTimeout(deadline)
+      controller.abort()
+      stopEarlyRead()
+      earlyData.length = 0
+    })
+    clientSocket.once('end', onEarlyEnd)
+    clientSocket.on('data', collectEarlyData)
+    clientSocket.resume()
     void (async () => {
       const targetUrl = `https://${formatHost(authority.host)}:${String(authority.port)}`
       const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:')
-      const { socket: upstream } = await dialWithFallback(candidates, authority.host, authority.port, timeoutMs)
+      if (closed || clientSocket.destroyed) return
+      const { socket: upstream } = await dialWithFallback(candidates, authority.host, authority.port, timeoutMs, controller.signal)
       trackSocket(upstream)
-      if (closed || clientSocket.destroyed) {
+      if (closed || clientSocket.destroyed || controller.signal.aborted) {
         upstream.destroy()
         return
       }
+      stopEarlyRead()
       clientSocket.setNoDelay(true)
       upstream.setNoDelay(true)
       upstream.on('error', () => { clientSocket.destroy(); upstream.destroy() })
       clientSocket.on('error', () => { upstream.destroy(); clientSocket.destroy() })
-      clientSocket.on('close', () => { upstream.destroy() })
       upstream.on('close', () => { clientSocket.destroy() })
 
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       // Any bytes the upstream target sent while the handshake was being read (paused mode)
       // never left the socket's internal buffer, so piping flushes them ahead of live data.
-      if (head && head.length > 0) upstream.write(head)
+      for (const chunk of earlyData) upstream.write(chunk)
+      earlyData.length = 0
       clientSocket.pipe(upstream)
       upstream.pipe(clientSocket)
-    })().catch(() => {
-      if (!clientSocket.destroyed) {
-        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
-      }
-    })
+    })().catch(() => fail()).finally(() => clearTimeout(deadline))
   })
 
   await new Promise((resolve, reject) => {

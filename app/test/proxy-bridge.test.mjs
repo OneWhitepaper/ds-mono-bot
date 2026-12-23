@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { generateKeyPairSync, sign } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -931,4 +932,56 @@ test('the update header timeout closes stalled proxy sockets and preserves strea
     await bridge?.close()
     await Promise.all([closeServer(silentProxy), closeServer(server)])
   }
+})
+
+function requestTunnel(bridge) {
+  const { username, password } = new URL(bridge.proxyUrl)
+  const authorization = Buffer.from(`${username}:${password}`).toString('base64')
+  const client = net.createConnection(bridge.port, '127.0.0.1')
+  client.once('connect', () => {
+    client.write(`CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\nProxy-Authorization: Basic ${authorization}\r\n\r\n`)
+  })
+  return client
+}
+
+test('CONNECT releases an in-flight upstream handshake when its client disconnects', { timeout: 5_000 }, async (t) => {
+  const upstream = net.createServer()
+  const port = await listen(upstream)
+  const bridge = await createProxyBridge({ getPrefs: () => ({ mode: 'custom', url: `http://127.0.0.1:${port}` }) })
+  const connected = once(upstream, 'connection')
+  const client = requestTunnel(bridge)
+  t.after(async () => {
+    client.destroy()
+    await bridge.close()
+    await closeServer(upstream)
+  })
+  const [socket] = await connected
+  t.after(() => socket.destroy())
+  const upstreamClosed = once(socket, 'close')
+  await once(socket, 'data')
+  client.end()
+  await upstreamClosed
+})
+
+test('the CONNECT deadline ends slow system proxy lookup without a late dial', { timeout: 5_000 }, async (t) => {
+  let connections = 0
+  const upstream = net.createServer(socket => { connections += 1; socket.destroy() })
+  const port = await listen(upstream)
+  const { promise: lookup, resolve: finishLookup } = Promise.withResolvers()
+  const bridge = await createProxyBridge({
+    getEnvProxy: () => ({}),
+    resolveSystemProxy: () => lookup,
+    timeoutMs: 100,
+  })
+  const client = requestTunnel(bridge)
+  t.after(async () => {
+    client.destroy()
+    await bridge.close()
+    await closeServer(upstream)
+  })
+  const [data] = await once(client, 'data')
+  assert.match(data.toString(), /^HTTP\/1\.1 502\b/)
+  finishLookup(`PROXY 127.0.0.1:${port}`)
+  await delay(80)
+  assert.equal(connections, 0)
 })

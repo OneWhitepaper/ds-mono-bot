@@ -999,7 +999,8 @@ export function TeamSidebar(props) {
     }
     state.springs.set({ slide: targetSlide, margin: targetMargin, pane: paneOffset }, curves, false)
   }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, leadingWidth, paneOffset, frameSnap.viewport])
-  useEffect(() => () => {
+  // Release the old geometry before a replacement sidebar's layout effect writes it.
+  useLayoutEffect(() => () => {
     activeDrag.current?.cancel(false)
     slideRef.current?.stop(true)
     if (typeof document !== 'undefined') chatRoom.setLeft(null)

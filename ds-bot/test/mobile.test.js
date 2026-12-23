@@ -2,7 +2,7 @@ import { fileChunks } from '../src/shared/file-chunks.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,9 +18,8 @@ import { shrink } from '../src/host/preview-worker.js'
 // A team with no model: Sessions are made in memory, a group round runs on answers
 // played back through the session/event listeners, and `history` holds the events
 // each Session's page reads, oldest first.
-function start(config = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-mobile-'))
-  const ctx = fakeContext({ services: { attachments: fakeAttachments(config.attachmentDirectory) } })
+function start(config = {}, { home = mkdtempSync(join(tmpdir(), 'ds-bot-mobile-')), sessionPersistence } = {}) {
+  const ctx = fakeContext({ services: { attachments: fakeAttachments(config.attachmentDirectory), sessionPersistence } })
   const sent = []
   const history = {}
   const inboxes = new Map()
@@ -89,8 +88,8 @@ function start(config = {}) {
     const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
   }
-  const emit = async (sessionId, event) => {
-    for (const listener of ctx.listeners.get('session/event') ?? []) await listener({ id: sessionId }, event)
+  const emit = async (sessionId, event, session = { id: sessionId }) => {
+    for (const listener of ctx.listeners.get('session/event') ?? []) await listener(session, event)
   }
   const relay = (roomId, callId) => ctx.registeredTools.get('group_relay')
     .execute({}, { agent: { id: roomId, inbox: inboxOf(roomId) }, callId, signal: new AbortController().signal })
@@ -100,9 +99,9 @@ function start(config = {}) {
     await emit(sessionId, { type: 'assistant/message', data: { turn, message: { content: [{ type: 'text', text }] } } })
     await emit(sessionId, { type: 'turn/end', data: { reason: { kind: 'stop' } } })
   }
-  const stop = async () => {
+  const stop = async ({ keep = false } = {}) => {
     await ctx.dispose()
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    if (!keep) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
   return { ctx, rt, call, emit, relay, answer, sent, history, routes, stop }
 }
@@ -590,6 +589,7 @@ test('stage-file validates inputs, uploads via fileUploads after handoffForegrou
   const payload = Buffer.from('hello world\n', 'utf8').toString('base64')
 
   // Without fileUploads service, stage-file fails closed with bot/refused.
+  assert.equal((await call('hello', {})).value.capabilities.includes('send-files'), false)
   assert.equal((await call('stage-file', { name: 'notes.txt', data: payload })).error.code, 'bot/refused')
 
   const uploads = []
@@ -606,6 +606,7 @@ test('stage-file validates inputs, uploads via fileUploads after handoffForegrou
     }
     : prevGet(name))
 
+  assert.equal((await call('hello', {})).value.capabilities.includes('send-files'), true)
   // Invalid names and oversized payloads are refused.
   assert.equal((await call('stage-file', { name: '..', data: payload })).error.code, 'bot/invalid')
   assert.equal((await call('stage-file', { name: 'bad.txt', data: 'not-base64!' })).error.code, 'bot/invalid')
@@ -873,6 +874,68 @@ test('cold chatTail reads latestTurn from sessionController.projections when ava
   assert.equal(row.lastAt, 3000)
   assert.equal(row.latestTurn, 7)
   await stop()
+})
+
+test('durable previews stay separate across a Bot’s conversations and skip replay only at the verified revision', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-chat-tail-'))
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-chat-tail-workspace-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const heads = new Map()
+  const sessionPersistence = { stat: async id => heads.get(id) }
+  const setHead = (id, revision, eventCount) => heads.set(id, { header: { id }, revision, eventCount })
+  const file = id => join(home, 'chat-tail', `${createHash('sha256').update(id).digest('hex')}.json`)
+  const first = start({}, { home, sessionPersistence })
+  let second
+  t.after(() => (second ?? first).stop())
+  const bot = (await first.call('create-bot', { name: 'PreviewBot', workDir })).value
+  const created = await first.call('bot-conversation-create', { botId: bot.id, title: 'Separate preview' })
+  assert.equal(created.ok, true)
+  const parent = first.rt.chatOf(bot.id)
+  const thread = created.value.conversation.sessionId
+  assert.notEqual(parent, thread)
+  setHead(parent, 'parent-1')
+  setHead(thread, 'thread-1', 2)
+  first.history[parent] = [user(1, 'Main preview', 11)]
+  first.history[thread] = [user(1, 'Previous thread preview', 21)]
+  first.rt.chatTail(parent)
+  first.rt.chatTail(thread)
+  await waitFor(() => existsSync(file(parent)) && existsSync(file(thread)))
+  await first.stop({ keep: true })
+
+  second = start({}, { home, sessionPersistence })
+  second.history[parent] = first.history[parent]
+  second.history[thread] = [user(1, 'Updated thread preview', 30)]
+  setHead(thread, 'thread-2', 2)
+  const paged = new Set()
+  const page = second.ctx.sessionController.page
+  second.ctx.sessionController.page = async (request, signal) => {
+    paged.add(request.address.sessionId)
+    return page(request, signal)
+  }
+  await second.rt.load()
+  assert.equal((await waitFor(() => second.rt.chatTail(parent))).preview, 'Main preview')
+  assert.equal((await waitFor(() => second.rt.chatTail(thread))).preview, 'Updated thread preview')
+  assert.equal(paged.has(parent), false)
+  assert.equal(paged.has(thread), true)
+
+  second.rt.redactSecrets = text => text.replaceAll('fixture credential', '[hidden]')
+  const message = user(2, 'Completed with fixture credential', 40)
+  const end = { type: 'turn/end', seq: 3, time: 50, data: { turn: 3, reason: { kind: 'stop' } } }
+  second.history[parent].push(message, end)
+  second.ctx.sessions.flush = async () => { setHead(parent, 'parent-2') }
+  await second.emit(parent, message)
+  await second.emit(parent, end, { id: parent, seq: 4 })
+  const newCache = await waitFor(() => {
+    const candidate = JSON.parse(readFileSync(file(parent), 'utf8'))
+    return candidate.revision === 'parent-2' && candidate
+  })
+  assert.equal(newCache.tail.preview, 'Completed with [hidden]')
+  assert.equal(newCache.tail.latestTurn, 3)
+
+  const updated = await second.call('update-bot', { id: bot.id, private: true })
+  assert.equal(updated.ok, true, updated.error?.message)
+  assert.equal(existsSync(file(parent)), false)
+  assert.equal(existsSync(file(thread)), false)
 })
 
 test('room-chat reads the current part after a group chat moves to a fresh part, and pages back to earlier parts', async (t) => {

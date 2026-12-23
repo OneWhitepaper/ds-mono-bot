@@ -308,7 +308,7 @@ export function install(rt) {
           return
         }
         let provider
-        let config = process.platform === 'darwin' ? { agentPreset: false } : {}
+        let config = process.platform === 'darwin' ? { agentPreset: false, blockSystemInput: true } : {}
         const momoDesktop = process.platform === 'darwin' && process.env.DS_BOT_APP === '1'
         if (momoDesktop) {
           const { DS_BOT_MOMO_COMPUTER_BUNDLE: bundle, DS_BOT_COMPUTER_HELPER_HOME: home } = process.env
@@ -879,8 +879,8 @@ export function install(rt) {
       const win = windowId === undefined ? undefined : geoMapOf(sessionId).get(windowId)
       if (win === undefined || !Number.isFinite(win.x) || !Number.isFinite(win.y) || !Number.isFinite(win.w) || !Number.isFinite(win.h)) return
       const common = { pid: win.pid, windowId }
-      const hasPoint = Number.isFinite(params.x) && Number.isFinite(params.y)
-      if (hasPoint && params.relative === true) {
+      const hasPoint = params.moveBy !== true && Number.isFinite(params.x) && Number.isFinite(params.y)
+      if (hasPoint && (params.normalized === true || params.relative === true)) {
         // Thousandths of the window — verified against the real provider.
         publishCursor(botId, { ...common, x: win.x + params.x * win.w / 999, y: win.y + params.y * win.h / 999, mode: 'point', ripple: RIPPLE_METHODS.has(call.method) })
         return

@@ -26,6 +26,8 @@ import { inkColor, radius, shadow, type as typeScale, useTheme } from '../ui/tok
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
+import { isLocalRoute } from '../team/model-picker.ts'
+import { newPartBody } from './chat/new-part.ts'
 
 export const SHAPES = PICKER_SHAPES
 export const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray', 'aurora']
@@ -212,8 +214,8 @@ function useOpenWhenListed(navigation: any) {
 
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
-  const { team } = useTeam()
-  const { run, error } = useWrite()
+  const { team, refresh } = useTeam()
+  const { run, once, error, busy } = useWrite()
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -255,8 +257,17 @@ export function BotDetails({ route, navigation }: any) {
           <Pressable accessibilityRole="tab" onPress={() => navigation.navigate('BotBrowser', { bot })} style={styles.tab}><Text style={[typeScale.small, { color: p.ink2 }]}>{t('Browser')}</Text></Pressable>
         </View>
         {error ? <Text style={[typeScale.small, { color: p.danger, marginTop: 10 }]}>{error}</Text> : null}
+        {Platform.OS !== 'web' ? (
+          <Pressable accessibilityRole="button" disabled={busy}
+            onPress={() => void once('new-part', newPartBody(bot.id, bot.sessionId), () => {
+              refresh?.()
+              openChat(navigation, { kind: 'bot', id: bot.id })
+            })} style={[styles.dropdown, { marginTop: 12, backgroundColor: p.card, borderColor: p.line }]}>
+            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Start a new part')}</Text>
+          </Pressable>
+        ) : null}
         <DetailTitle text={t('Model')} />
-        <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
+        <ModelMenu bot={bot} inlineEffort onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
         {permissions?.options && permissions.options.length > 0 ? (
           <>
             <DetailTitle text={t('Permissions')} />
@@ -523,7 +534,10 @@ export function NewBot({ navigation }: any) {
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
   const models = team?.models ?? []
-  const [model, setModel] = useState<string | undefined>(() => (models.find(m => m.ref === team?.defaultModel) ?? models[0])?.ref)
+  const [model, setModel] = useState<string | undefined>(() => {
+    const available = models.filter(item => !isLocalRoute(item.ref) && !item.needsKey)
+    return (available.find(item => item.ref === team?.defaultModel) ?? available[0])?.ref
+  })
   const [busy, setBusy] = useState(false)
   const open = useOpenWhenListed(navigation)
   const finalName = name.trim() || t('New Bot')

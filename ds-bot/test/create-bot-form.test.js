@@ -38,11 +38,13 @@ const rerender = () => { idx = 0; concrete = expand(module.exports.CreateBot(pro
 let modelMenuProps = null
 let presetMenuProps = null
 let cliListProps = null
+let folderMenuProps = null
 const react = {
   createElement: (type, p, ...children) => {
     if (typeof type === 'function' && type.name === 'ModelMenu') modelMenuProps = p
     if (typeof type === 'function' && type.name === 'AgentPresetMenu') presetMenuProps = p
     if (typeof type === 'function' && type.name === 'CliList') cliListProps = p
+    if (typeof type === 'function' && type.name === 'FolderMenu') folderMenuProps = p
     return { type, props: { ...p, children } }
   },
   Fragment: 'fragment',
@@ -100,9 +102,9 @@ const MODELS = [
   { ref: 'local-codex-cli/default', provider: 'local-codex-cli', id: 'default', name: 'CLI default', providerName: 'Codex CLI' },
 ]
 
-test('the form opens on Built-in engine and can create at once', () => {
+test('the form opens on Model API and can create at once', () => {
   render({ models: MODELS })
-  assert.equal(button('Built-in engine').props['aria-pressed'], true)
+  assert.equal(button('Model API').props['aria-pressed'], true)
   assert.equal(button('Local agent').props['aria-pressed'], false)
   assert.equal(button('Create').props.disabled, false)
 })
@@ -137,7 +139,7 @@ test('on Local agent, Create waits for a CLI', () => {
   assert.equal(button('Local agent').props['aria-pressed'], true)
   assert.match(flatten(concrete).join(' '), /Looking for agent CLIs/)
   assert.equal(button('Create').props.disabled, true)
-  button('Built-in engine').props.onClick()
+  button('Model API').props.onClick()
   assert.equal(presetPickers().length, 1)
   assert.equal(button('Create').props.disabled, false)
 })
@@ -303,18 +305,21 @@ test('the Settings form shows Label and Instructions directly without helper not
   assert.equal(created[0].instructions, 'Find sources.')
 })
 
-test('the New chat form has no label or instructions and sends none', async () => {
+test('the New chat form sends the label, instructions and workspace together', async () => {
   const created = []
   render({ models: MODELS })
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } } }
   rerender()
   const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
   assert.equal(button('What does it do?'), undefined)
-  assert.equal(field('Label'), undefined)
-  assert.equal(field('Instructions'), undefined)
+  field('Label').props.onChange({ target: { value: ' Research ' } })
+  field('Instructions').props.onChange({ target: { value: 'Find sources.' } })
+  folderMenuProps.onCommit({ workDir: '/work/main', extraDirs: ['/work/extra', '/work/main', '/work/extra'] })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 1)
-  assert.equal('role' in created[0], false)
-  assert.equal('instructions' in created[0], false)
+  assert.equal(created[0].role, 'Research')
+  assert.equal(created[0].instructions, 'Find sources.')
+  assert.equal(created[0].workDir, '/work/main')
+  assert.deepEqual([...created[0].extraDirs], ['/work/extra'])
 })

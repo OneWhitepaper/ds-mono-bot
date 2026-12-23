@@ -1037,6 +1037,17 @@ export function apply(ctx) {
     }
   }
 
+  actions.canOpenRightStart = () => typeof readServiceMember(ctx, 'sidebarRight', 'openTab') === 'function'
+    && ctx.get('sidebarRightTabs')?.get('guide') !== undefined
+  actions.openRightStart = () => {
+    actions.closePanel()
+    try {
+      callServiceMethod(ctx, 'sidebarRight', 'openTab', 'guide')
+    } catch (error) {
+      actions.reportError(error, 'right-sidebar')
+    }
+  }
+
   // The drawer and DSH's right column never share the window: whichever the
   // user asked for last wins. The column's state is read off the frame's
   // attributes through a MutationObserver. `mounted` moves before the DOM of a

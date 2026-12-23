@@ -27,6 +27,15 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { canonicalExecPath } from './canonical-path.mjs'
+import {
+  acquireSingleInstanceLock,
+  clearUpdateHandoffMarker,
+  detectUpdateHandoff,
+  formatLockFailureDiagnostic,
+  formatLockRecoveryLog,
+  resolveLockTiming,
+  writeUpdateHandoffMarker,
+} from './single-instance.mjs'
 import { attachContextMenu } from './context-menu.mjs'
 import { disk } from './copy-tree.mjs'
 import { MOMO_DESKTOP_THEME } from './desktop-theme.mjs'
@@ -349,21 +358,16 @@ app.on('login', (event, _webContents, details, authInfo, callback) => {
   else callback()
 })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
-app.once('will-quit', () => { clearPendingMenuActions(); shell.dispose(); botViews?.dispose(); updates?.stop(); webFetch?.close(); void chatgpt?.close(); void momoAccount?.close(); void proxyBridge?.close(); clearTimeout(cloudRelaunchTimer) })
+app.once('will-quit', () => { if (relaunching || shell.isSessionEnding()) updates?.disarmQuitInstall?.(); clearPendingMenuActions(); shell.dispose(); botViews?.dispose(); updates?.stop(); webFetch?.close(); void chatgpt?.close(); void momoAccount?.close(); void proxyBridge?.close(); clearTimeout(cloudRelaunchTimer) })
 
-// A packaged app started through an 8.3 short path or a junction restarts once on the
-// canonical path: the lock below and every path the Host sees then agree with the long
-// form, and the profile patch layer stops mixing the two.
-const canonical = app.isPackaged ? canonicalExecPath(process.execPath) : undefined
-if (canonical !== undefined) {
-  app.relaunch({ execPath: canonical, args: process.argv.slice(1) })
-  app.exit(0)
-} else if (!app.requestSingleInstanceLock()) {
-  app.exit(0)
-} else {
+function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
+  clearUpdateHandoffMarker(app.getPath('userData'))
   logs = new LogFile({ dir: join(app.getPath('userData'), 'logs') })
   rawOutput = captureStdio(logs)
   console.log(`MoMo bot ${app.getVersion()} (${process.platform} ${process.arch}), Electron ${process.versions.electron}`)
+  if (lockRecovery !== undefined) console.log(lockRecovery)
+  // Quit is emitted after the Host and log drains have reached their exit path.
+  app.once('quit', () => { app.releaseSingleInstanceLock?.() })
   const bannerAt = Date.now()
   startWindow = new StartWindow({
     electron: { BrowserWindow, ipcMain, screen, shell: electronShell, clipboard, nativeTheme, systemPreferences },
@@ -397,7 +401,10 @@ if (canonical !== undefined) {
   })
   // A second launch shows the window that is showing: the start window until the hand-off
   // (also after a failed start), then the team window, built anew when it is gone.
-  app.on('second-instance', () => { if (!startWindow.focus()) shell.open() })
+  app.on('second-instance', (_event, _argv, _cwd, details) => {
+    if (shell.isQuitting() || details?.handoffRetry === true) return
+    if (!startWindow.focus()) shell.open()
+  })
   // An error that nothing caught would get Electron's own message box (start-window §7: nothing
   // native). Until the team window shows, the failure page says it; after that it is logged, and
   // the team goes on.
@@ -452,13 +459,69 @@ if (canonical !== undefined) {
       })
   })
   quitLogs = flushBeforeQuit(app, logs)
-  app.whenReady().then(async () => {
+  const finishReady = async () => {
     startupStep('whenReady', bannerAt)
     const trayAt = Date.now()
     shell.install()
     startupStep('shell.install', trayAt)
     await start()
-  }).catch(fail)
+  }
+  const ready = readyAlready ? finishReady() : app.whenReady().then(finishReady)
+  ready.catch(fail)
+}
+
+async function waitForUpdateHandoff(handoff, userData) {
+  const controller = new AbortController()
+  const abort = () => { controller.abort() }
+  app.once('before-quit', abort)
+  try {
+    // Electron can leave whenReady pending if a pre-ready lock attempt failed.
+    await app.whenReady()
+    const result = await acquireSingleInstanceLock({
+      requestLock: attempt => app.requestSingleInstanceLock({ handoff: handoff.reason, handoffRetry: attempt > 1 }),
+      retry: true,
+      backoff: true,
+      ...resolveLockTiming(),
+      signal: controller.signal,
+    })
+    if (result.aborted) return
+    if (!result.acquired) {
+      clearUpdateHandoffMarker(userData)
+      const message = formatLockFailureDiagnostic({ ...result, handoff, version: app.getVersion() })
+      const diagnostic = new LogFile({ dir: join(userData, 'logs') })
+      diagnostic.write('main', `${message}\n`)
+      diagnostic.close()
+      console.error(message)
+      app.exit(0)
+      return
+    }
+    const lockRecovery = result.attempts > 1 ? formatLockRecoveryLog({ ...result, handoff }) : undefined
+    bootPrimaryInstance({ readyAlready: true, lockRecovery })
+  } finally {
+    app.off('before-quit', abort)
+  }
+}
+
+// A packaged app started through an 8.3 short path or a junction restarts once on the
+// canonical path so the lock and the Host agree on paths.
+const canonical = app.isPackaged ? canonicalExecPath(process.execPath) : undefined
+if (canonical !== undefined) {
+  app.relaunch({ execPath: canonical, args: process.argv.slice(1) })
+  app.exit(0)
+} else {
+  const userData = app.getPath('userData')
+  const handoff = detectUpdateHandoff({ userData })
+  if (handoff !== null) {
+    void waitForUpdateHandoff(handoff, userData).catch(error => {
+      console.error('MoMo bot: update handoff startup failed', error)
+      app.releaseSingleInstanceLock?.()
+      app.exit(1)
+    })
+  } else if (app.requestSingleInstanceLock()) {
+    bootPrimaryInstance()
+  } else {
+    app.exit(0)
+  }
 }
 
 const startupStep = (step, since) => {
@@ -507,7 +570,7 @@ function ensureMoMoAccount() {
         // A fresh process also closes browser partitions and local-agent credentials.
         // Leave the host time to deliver the successful account operation's reply.
         clearTimeout(cloudRelaunchTimer)
-        cloudRelaunchTimer = setTimeout(() => { relaunching = true; app.relaunch(); app.quit() }, 250)
+        cloudRelaunchTimer = setTimeout(() => { relaunchApp(); app.quit() }, 250)
       },
     }),
     fetch: routedFetch, openExternal: url => electronShell.openExternal(url),
@@ -1930,6 +1993,16 @@ async function moveRefused(to, workspace) {
   return true
 }
 
+function relaunchApp() {
+  relaunching = true
+  updates?.disarmQuitInstall?.()
+  writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
+  // The running AppImage mount disappears when the app quits.
+  const appImage = process.platform === 'linux' && app.isPackaged ? process.env.APPIMAGE : undefined
+  if (appImage && isAbsolute(appImage)) app.relaunch({ execPath: appImage, args: process.argv.slice(1) })
+  else app.relaunch()
+}
+
 // The move itself, on the start window's moving page. What keeps it from going through is said on
 // a card there, 「没有搬成」, and the app starts again on the old folder: a folder that cannot be
 // used after all, another DSH on the data (the move goes on by itself once it is closed), a copy
@@ -1949,7 +2022,7 @@ async function runMove(to, workspace) {
     const reason = moveReason(to, workspace)
     if (reason !== undefined) {
       await askCard({ ...stay, why: 'place', place: reason, path: to }, { signal })
-      if (!signal.aborted) { relaunching = true; app.relaunch() }
+      if (!signal.aborted) relaunchApp()
       return
     }
     // Another DSH on the same data would go on writing while the copy is made.
@@ -1958,7 +2031,7 @@ async function runMove(to, workspace) {
       const answer = await askCard({ ...stay, why: 'inUse' }, { signal, settle: until(() => !teamInUse(from), free.signal) })
       free.abort()
       if (answer !== 'settled') {
-        if (!signal.aborted) { relaunching = true; app.relaunch() }
+        if (!signal.aborted) relaunchApp()
         return
       }
       startWindow.card(undefined)
@@ -1988,8 +2061,7 @@ async function runMove(to, workspace) {
         setProgress(-1)
       }
     }
-    relaunching = true
-    app.relaunch()
+    relaunchApp()
   })()
   await copying
   copying = undefined
@@ -2006,6 +2078,11 @@ function startUpdates() {
   const throwaway = Boolean(process.env.DS_BOT_HOME)
   if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
   const autoUpdate = readAutoUpdate(updatePrefsFile())
+  const beforeInstall = () => {
+    shell.beginQuit()
+    writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'update' })
+    return stopHost()
+  }
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {
@@ -2022,7 +2099,7 @@ function startUpdates() {
       })
       return watchUpdates({
         updater: macUpdater, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
-        beforeInstall: () => { shell.beginQuit(); return stopHost() },
+        beforeInstall,
       })
     }
     console.log(`MoMo bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
@@ -2053,7 +2130,7 @@ function startUpdates() {
     // installer replaces its files.
     return watchUpdates({
       updater: electronUpdater.autoUpdater, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
-      beforeInstall: () => { shell.beginQuit(); return stopHost() },
+      beforeInstall,
     })
   }
   return undefined

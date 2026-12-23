@@ -1,3 +1,4 @@
+import { canReadSessionEvents, readSessionEvents } from './services.js'
 // Group chats: the room ledger, members' group Sessions, 3-way message protocol
 // (`visible` / `invite` / `call`), SQLite-backed Bot-to-Bot delegations (`room_work`
 // + `calls` + `waits`), group report-back, and group tools (`group_relay`,
@@ -286,12 +287,14 @@ export function install(rt) {
     }
     room.seen ??= {}
     if (!reconciled.has(room)) {
-      reconciled.add(room)
-      const ahead = rt.ledger.after(bookOf(room.id), room.seq)
-      if (ahead.length > 0) {
-        room.seq = Math.max(room.seq, ...ahead.map(record => record.seq))
-        room.log = [...room.log, ...ahead.filter(memberLine).map(record => cutLine(record))].slice(-ROOM_LOG_MAX)
+      const book = bookOf(room.id)
+      const last = rt.ledger.lastSeq(book)
+      if (last > room.seq) {
+        const ahead = rt.ledger.tail(book, { after: room.seq, limit: ROOM_LOG_MAX, filter: memberLine })
+        room.log = [...room.log, ...ahead.map(record => cutLine(record))].slice(-ROOM_LOG_MAX)
+        room.seq = last
       }
+      reconciled.add(room)
     }
   }
 
@@ -315,6 +318,8 @@ export function install(rt) {
   function dropGroupLines(roomId) {
     clearPresented(roomId)
     backfilled.delete(roomId)
+    backfilling.get(roomId)?.abort.abort()
+    backfilling.delete(roomId)
     // Deleting the key being visited is safe: Map iteration only skips entries removed before
     // it reaches them.
     for (const key of atHintAt.keys()) {
@@ -340,44 +345,45 @@ export function install(rt) {
   const backfilling = new Map()
   async function sessionEvents(sessionId, signal) {
     const agent = await rt.resolveAgent(sessionId).catch(() => undefined)
+    signal.throwIfAborted()
     const throughSeq = agent?.session?.seq !== undefined ? Number(agent.session.seq) - 1 : undefined
     if (throughSeq !== undefined && throughSeq < 0) return []
     const pages = []
     let beforeSeq
     for (;;) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEvents(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         ...(throughSeq === undefined ? {} : { throughSeq }),
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
         maxMessages: HISTORY_PAGE,
       }, signal)
+      signal.throwIfAborted()
       const events = (page.records ?? []).map(record => record.event).filter(Boolean)
       if (events.length > 0) pages.push(events)
       if (!page.hasMore || events.length === 0) break
-      beforeSeq = events[0].seq
+      const next = events[0].seq
+      if (!Number.isInteger(next) || (beforeSeq !== undefined && next >= beforeSeq)) {
+        throw new Error('Session history did not advance')
+      }
+      beforeSeq = next
     }
     return pages.reverse().flat()
   }
 
   async function backfillGroupLog(roomId, since) {
-    if (since === undefined || backfilled.has(roomId)) return
+    if (since === undefined || backfilled.has(roomId) || disposed || rt.deletingRooms?.has(roomId)) return
     const pending = backfilling.get(roomId)
-    if (pending !== undefined) return pending
+    if (pending !== undefined) return pending.run
+    const room = rt.roomOf(roomId)
+    if (room === undefined || !canReadSessionEvents(ctx.sessionController)) return
+    ensureRoomLog(room)
+    const book = bookOf(roomId)
+    const oldestSeq = rt.ledger.firstSeq(book)
+    if (oldestSeq !== undefined ? oldestSeq <= since + 1 : room.seq <= since) return
+    const abort = new AbortController()
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
     const run = (async () => {
-      const room = rt.roomOf(roomId)
-      if (room === undefined) return
-      ensureRoomLog(room)
-      const book = bookOf(roomId)
-      const records = rt.ledger.records(book)
-      let oldestSeq
-      for (const record of records) {
-        if (Number.isInteger(record.seq) && (oldestSeq === undefined || record.seq < oldestSeq)) oldestSeq = record.seq
-      }
-      if (oldestSeq !== undefined && oldestSeq <= since + 1) return
-      if (oldestSeq === undefined && room.seq <= since) return
-      if (typeof ctx.sessionController?.page !== 'function') return
       const partIds = [...(room.parts ?? []).map(segment => segment.sessionId), rt.sessionOfRoom(room)].filter(Boolean)
-      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
       const botNameOf = botId => rt.botOf(botId)?.name
       const partLines = []
       let lostError
@@ -385,6 +391,7 @@ export function install(rt) {
         try {
           partLines.unshift(extractGroupSessionLines(await sessionEvents(partIds[i], signal), botNameOf))
         } catch (error) {
+          if (abort.signal.aborted) return
           if (lostSession(error)) {
             lostError ??= error
             partLines.unshift([{ gap: true }])
@@ -393,8 +400,13 @@ export function install(rt) {
           throw new Error(`its Session history could not be read: ${error?.message ?? error}`, { cause: error })
         }
       }
+      if (abort.signal.aborted) return
+      signal.throwIfAborted()
+      if (rt.roomOf(roomId) !== room || rt.deletingRooms?.has(roomId)) {
+        throw new Error('the group changed while reading its Session history')
+      }
       const sessionLines = partLines.flat()
-      const kept = records.filter(record => Number.isInteger(record.seq))
+      const kept = rt.ledger.records(book).filter(record => Number.isInteger(record.seq))
       const recovered = alignGroupSessionLines(sessionLines, kept)
       // The room counts as backfilled only once the recovered lines are on disk. A failed
       // write takes them out of the book again, so the caller hears of it, and the room
@@ -411,10 +423,8 @@ export function install(rt) {
         await rt.ledger.written(book).catch((error) => { unsaved = { error } })
         if (unsaved !== undefined) throw new Error(`the lines recovered from its Session could not be saved: ${unsaved.error?.message ?? unsaved.error}`)
       }
-      let earliestSeq = oldestSeq
-      for (const record of rt.ledger.records(book)) {
-        if (Number.isInteger(record.seq) && (earliestSeq === undefined || record.seq < earliestSeq)) earliestSeq = record.seq
-      }
+      if (abort.signal.aborted || rt.roomOf(roomId) !== room || rt.deletingRooms?.has(roomId)) return
+      const earliestSeq = rt.ledger.firstSeq(book)
       const missing = (earliestSeq ?? (room.seq + 1)) - since - 1
       if (missing > 0) {
         if (lostError !== undefined) {
@@ -425,9 +435,9 @@ export function install(rt) {
       }
       backfilled.add(roomId)
     })().finally(() => {
-      if (backfilling.get(roomId) === run) backfilling.delete(roomId)
+      if (backfilling.get(roomId)?.run === run) backfilling.delete(roomId)
     })
-    backfilling.set(roomId, run)
+    backfilling.set(roomId, { run, abort })
     return run
   }
 
@@ -4069,6 +4079,8 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    for (const { abort } of backfilling.values()) abort.abort()
+    backfilling.clear()
     presented.clear()
     explicitCallsByExchange.clear()
     pendingResumedRoomWorks.clear()
@@ -4884,6 +4896,7 @@ export function install(rt) {
       if (rt.botOf(self) === undefined) return 'Only Bots on the team can read group chats.'
       const { room, error } = rt.pickRoom(args.group, self)
       if (error) return error
+      if (rt.deletingRooms?.has(room.id)) return `The group "${room.name}" is being deleted.`
       ensureRoomLog(room)
       if (args.seq !== undefined) {
         const seq = Number(args.seq)
@@ -4893,6 +4906,7 @@ export function install(rt) {
         let unrecovered
         if (kept === undefined && Number.isInteger(seq) && seq >= 1 && seq <= room.seq) {
           await backfillGroupLog(room.id, seq - 1).catch((error) => { unrecovered = error })
+          if (rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id)) return `The group "${room.name}" changed. Try again.`
           kept = await rt.groupLine(room.id, seq).catch(() => undefined)
         }
         // A recovery that failed is not a message that does not exist: a later read may find it.
@@ -4917,17 +4931,7 @@ export function install(rt) {
       if (args.before_seq !== undefined) {
         const before = Number(args.before_seq)
         if (!Number.isInteger(before) || before < 1) return 'before_seq must be a positive integer.'
-        const collectBefore = () => {
-          const all = rt.ledger.records(bookOf(room.id))
-          const collected = []
-          for (let i = all.length - 1; i >= 0; i -= 1) {
-            const record = all[i]
-            if (!memberLine(record) || !Number.isInteger(record.seq) || record.seq >= before) continue
-            collected.push(record)
-            if (collected.length > ROOM_READ_MAX) break
-          }
-          return collected
-        }
+        const collectBefore = () => rt.ledger.tail(bookOf(room.id), { before, limit: ROOM_READ_MAX + 1, filter: memberLine })
         let collected = collectBefore()
         if (collected.length <= ROOM_READ_MAX && before > 1) {
           try {
@@ -4935,10 +4939,11 @@ export function install(rt) {
           } catch (error) {
             return `Messages in "${room.name}" before #${before} could not be recovered just now (${error?.message ?? error}). Try again later.`
           }
+          if (rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id)) return `The group "${room.name}" changed. Try again.`
           collected = collectBefore()
         }
         const hasMore = collected.length > ROOM_READ_MAX
-        const page = collected.slice(0, ROOM_READ_MAX).reverse()
+        const page = collected.slice(-ROOM_READ_MAX)
         if (page.length === 0) return `No earlier messages in "${room.name}" before #${before}.`
         const body = page.map(line => `#${line.seq} ${lineText(projectRoomLine(room, line), short(line))}`).join('\n')
         const footer = hasMore ? `\n(Older messages exist; pass before_seq: ${page[0].seq} to read earlier.)` : ''
@@ -4953,14 +4958,7 @@ export function install(rt) {
         if (oldestLedgerSeq !== undefined && oldestLedgerSeq > 1) {
           hasEarlier = true
         } else if (oldestLedgerSeq !== undefined && oldestLedgerSeq < lines[0].seq) {
-          const { bySeq } = rt.ledger.open(book)
-          for (let seq = lines[0].seq - 1; seq >= oldestLedgerSeq; seq -= 1) {
-            const record = bySeq.get(seq)
-            if (record !== undefined && memberLine(record)) {
-              hasEarlier = true
-              break
-            }
-          }
+          hasEarlier = rt.ledger.tail(book, { before: lines[0].seq, limit: 1, filter: memberLine }).length > 0
         }
       }
       const footer = hasEarlier ? `\n(Showing messages #${lines[0].seq}–#${lines.at(-1).seq}; pass before_seq: ${lines[0].seq} to read earlier.)` : ''

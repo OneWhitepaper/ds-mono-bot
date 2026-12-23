@@ -326,6 +326,8 @@ export function install(rt) {
   const note = (view, record, at) => {
     if (Number.isInteger(record.seq)) {
       if (record.seq <= view.last) view.ascending = false
+      if (view.ascending) view.ordered.push(record)
+      else if (view.ordered.length > 0) view.ordered = []
       view.first = Math.min(view.first, record.seq)
       view.last = Math.max(view.last, record.seq)
     }
@@ -336,7 +338,7 @@ export function install(rt) {
   }
   const viewOf = (entry) => {
     if (entry.view !== undefined) return entry.view
-    const view = { ascending: true, first: Infinity, last: -Infinity, anchors: new Map(), anchorEntries: [] }
+    const view = { ascending: true, ordered: [], first: Infinity, last: -Infinity, anchors: new Map(), anchorEntries: [] }
     entry.records.forEach((record, at) => note(view, record, at))
     entry.view = view
     return view
@@ -1131,6 +1133,30 @@ export function install(rt) {
     records: book => open(book).records,
     record: (book, seq) => open(book).bySeq.get(seq),
     after: (book, since) => (since === undefined ? [...open(book).records] : ledger.range(book, Math.floor(since) + 1)),
+    // Both bounds are exclusive. The numbered index seeks directly to older pages,
+    // skipping unnumbered events and gaps. Legacy rows retain their file order.
+    tail: (book, { after = -Infinity, before = Infinity, limit, filter }) => {
+      const entry = open(book)
+      const view = viewOf(entry)
+      const rows = view.ascending ? view.ordered : entry.records
+      let end = rows.length
+      if (view.ascending && before <= view.last) {
+        let start = 0
+        while (start < end) {
+          const mid = Math.floor((start + end) / 2)
+          if (rows[mid].seq < before) start = mid + 1
+          else end = mid
+        }
+      }
+      const page = []
+      for (let at = end - 1; at >= 0 && page.length < limit; at -= 1) {
+        const record = rows[at]
+        if (view.ascending && record.seq <= after) break
+        if (!Number.isInteger(record.seq) || !(record.seq > after && record.seq < before)) continue
+        if (filter === undefined || filter(record)) page.push(record)
+      }
+      return page.reverse()
+    },
     range: (book, from, to) => {
       const entry = open(book)
       const view = viewOf(entry)

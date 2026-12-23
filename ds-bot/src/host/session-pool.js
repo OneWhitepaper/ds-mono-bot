@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { rootOf, serviceOf, unwrapService } from './services.js'
+import { rootOf, serviceOf, unwrapService, workspaceMainDirectory } from './services.js'
 
 const DSH_AGENT_PKG = '@deepseek-ai/dsh-agent'
 const DSH_FORK_PKG = '@deepseek-ai/dsh-session'
@@ -102,7 +102,7 @@ function latestCompletedPrefixBoundary(events) {
   if (lastTurnEnd === undefined) return undefined
   let boundary = lastTurnEnd.seq
   for (const next of events.slice(boundary + 1)) {
-    if (next.type === 'turn/start'
+    if (next.type === 'turn/start' || next.type === 'step/start'
       || (next.type === 'user/message' && next.surfaceOp === 'append')
       || next.type === 'agent/inbox/spliced') break
     boundary = next.seq
@@ -555,7 +555,7 @@ export function install(rt) {
         throw Object.assign(new Error(`workspace "${workspaceId}" not found`), { code: 'workspace/not-found' })
       }
     }
-    const targetCwd = workspace?.path ?? cwd
+    const targetCwd = workspaceMainDirectory(ctx.workspaceRegistry, workspace) ?? cwd
     if (typeof targetCwd !== 'string' || targetCwd === '') {
       return ctx.sessionController.create(sessionRequest)
     }
@@ -633,8 +633,11 @@ export function install(rt) {
   async function forkManagedSession(request = {}, edit) {
     assertActiveContext()
     const { sessionId: fromSessionId, atSeq, allowMigration, settledAtReply = false } = request
-    const buildForkSeed = await loadBuildForkSeed()
-    if (request.origin !== undefined || !canOwnAgents() || buildForkSeed === undefined) {
+    const dataService = service('sessionData')
+    const modernFork = typeof ctx.sessionController.forkSession === 'function'
+      && typeof dataService?.open === 'function' && typeof ownerAgents()?.createFromData === 'function'
+    const buildForkSeed = modernFork ? undefined : await loadBuildForkSeed()
+    if (request.origin !== undefined || !canOwnAgents() || (!modernFork && buildForkSeed === undefined)) {
       if (edit) throw new RemoteError('session/edit-unavailable', 'Message editing is not available on this host')
       if (settledAtReply) throw new RemoteError('session/fork-unavailable', 'Message branching is not available on this host')
       return ctx.sessionController.fork(request)
@@ -670,9 +673,12 @@ export function install(rt) {
       if (settledAtReply && source.events[atSeq]?.type !== 'turn/end') {
         throw new RemoteError('session/fork-unavailable', 'This reply is no longer available to branch from')
       }
-      const boundary = edit ? agentEditPrefixBoundary(source.events, edit.beforeUserSeq)
-        : atSeq ?? latestCompletedPrefixBoundary(source.events)
-      if (boundary === undefined || (!(edit && boundary === -1) && source.events[boundary]?.seq !== boundary)) {
+      const sourceData = modernFork ? (source.data ?? await dataService.open(fromSessionId, { mode: 'read' })) : undefined
+      const storedEventCount = sourceData?.persistedEventCount ?? source.events.length
+      const storedEvents = source.events.slice(0, storedEventCount)
+      const boundary = edit ? agentEditPrefixBoundary(storedEvents, edit.beforeUserSeq)
+        : atSeq ?? latestCompletedPrefixBoundary(storedEvents)
+      if (boundary === undefined || (!(edit && boundary === -1) && storedEvents[boundary]?.seq !== boundary)) {
         throw new RemoteError(
           'session/fork-unavailable',
           atSeq === undefined
@@ -681,7 +687,7 @@ export function install(rt) {
           { sessionId: fromSessionId },
         )
       }
-      const seed = boundary === -1 ? [] : buildForkSeed(source.events, boundary)
+      const inheritedEvents = boundary < 0 ? [] : storedEvents.slice(0, boundary + 1)
       const workspace = await forkWorkspace(source.header)
       assertActiveContext()
       // A separate branch preserves its historical route. An edit keeps the model
@@ -689,7 +695,7 @@ export function install(rt) {
       const liveSource = edit ? liveAgent(fromSessionId) : undefined
       const recordedSelection = edit
         ? selectionOf(liveSource?.model?.current?.()) ?? recordedModelSelection(source.projections?.values?.modelSelection, source.events)
-        : recordedModelSelection(undefined, seed)
+        : recordedModelSelection(undefined, inheritedEvents)
       const permissionPresets = edit ? service('permissionPresets') : undefined
       const permission = (liveSource && permissionPresets?.current?.(liveSource.session)) ?? source.projections?.values?.permissions?.currentValue
       if (edit && permission === 'custom') {
@@ -703,15 +709,11 @@ export function install(rt) {
       assertActiveContext()
       const agents = ownerAgents()
       const childId = edit?.executionId ?? `session-${randomUUID()}`
-      const handle = await runWithoutInitiator(agents, () => agents.create({
-        sessionId: childId,
-        seed,
-        inheritedEventCount: boundary + 1,
-        meta: {
-          ...(cwd !== undefined ? { cwd } : {}),
-          ...(boundary >= 0 ? { isSeeded: true } : {}),
-          ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
-        },
+      const meta = {
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
+      }
+      const startOptions = {
         agentOptions: agentOptions(recordedSelection),
         setup: settledAtReply || edit ? async (agentCtx, agent) => {
           const commit = await composition.setup(agentCtx, agent)
@@ -727,7 +729,21 @@ export function install(rt) {
           }
           return commit
         } : composition.setup,
-      }))
+      }
+      const handle = await runWithoutInitiator(agents, async () => {
+        if (boundary < 0) return agents.create({ sessionId: childId, meta, ...startOptions })
+        if (modernFork) {
+          const child = await sourceData.fork(childId, { at: boundary, meta })
+          return agents.createFromData(child, startOptions)
+        }
+        return agents.create({
+          sessionId: childId,
+          meta: { ...meta, isSeeded: true },
+          seed: buildForkSeed(storedEvents, boundary),
+          inheritedEventCount: boundary + 1,
+          ...startOptions,
+        })
+      })
       try {
         // The inherited prefix replays every `agent-preset/selected` the source logged
         // over the child header, so a composition that fell back past the source's dead

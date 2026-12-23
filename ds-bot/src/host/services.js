@@ -14,6 +14,32 @@ export function serviceOf(ctx, name) {
   }
 }
 
+export function workspaceMainDirectory(registry, workspace) {
+  if (workspace === undefined || workspace === null) return undefined
+  if (workspace.defaultEnvironmentId !== undefined) {
+    return registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+  }
+  return workspace.path
+}
+
+export function canReadSessionEvents(controller) {
+  return typeof controller?.events === 'function' || typeof controller?.page === 'function'
+}
+
+export function readSessionEvents(controller, request, signal) {
+  if (typeof controller.events === 'function') return controller.events(request, signal)
+  return controller.page(request, signal)
+}
+
+export function onModelRequestFailure(ctx, listener, options) {
+  ctx.on?.('agent/request-error', listener, options)
+  return ctx.on?.('agent/request-finish', (payload, next) => {
+    const { reason, config } = payload
+    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
+    return listener({ ...payload, failure: reason.failure, provider: config.provider }, next)
+  }, options)
+}
+
 const CORDIS_ROOT = Symbol.for('cordis.root')
 const CORDIS_ORIGINAL = Symbol.for('cordis.original')
 

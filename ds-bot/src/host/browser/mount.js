@@ -355,10 +355,12 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
           }
           const sessionEntry = session
           session = await session
-          const gate = authorize ? async action => {
-            exec.signal?.throwIfAborted()
-            await authorize(exec, botId, action)
-            exec.signal?.throwIfAborted()
+          const gate = authorize ? async (action, gateSignal) => {
+            const signals = [exec.signal, session?.signal, gateSignal].filter(Boolean)
+            const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+            signal?.throwIfAborted()
+            await authorize(signal === exec.signal ? exec : { ...exec, signal }, botId, action)
+            signal?.throwIfAborted()
           } : undefined
           // A Bot shares one browser across Sessions. Keep its action and any
           // delayed download inside the call that owns the approval context.

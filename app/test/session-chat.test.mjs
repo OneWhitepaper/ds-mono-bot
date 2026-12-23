@@ -249,7 +249,7 @@ const sandbox = {
     if (name === 'react-dom') return { createPortal: (node, target) => { portalTargets.push(target); return node } }
     throw new Error(`no platform module ${name}`)
   },
-  AbortController, TextDecoder, URLSearchParams,
+  AbortController, AbortSignal, TextDecoder, URLSearchParams,
   console: { error() {}, warn() {}, log() {} },
   window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 },
   document: { querySelector: () => null, body: { toggleAttribute() {}, removeAttribute() {} }, activeElement: null, addEventListener() {}, removeEventListener() {}, documentElement: { addEventListener() {}, removeEventListener() {} } },
@@ -707,7 +707,7 @@ test('openSessionFollow handles split CRLF frames, reader cancel on end, backoff
     fetchCtrl.latest().close()
     await tick()
     await tick()
-    assert.equal(recordedTimers[1], 1000, 'non-terminal SSE error must keep escalating backoff')
+    assert.equal(recordedTimers.at(-1), 1000, 'non-terminal SSE error must keep escalating backoff')
 
     // Next attempt returns HTTP 400 / terminal bot/not-found; callback calls reopen() synchronously once,
     // which must trigger attempt 5 instead of being swallowed, then attempt 5 stops terminally.
@@ -1047,12 +1047,12 @@ test('openSessionFollow stops reconnecting and surfaces a terminal error when a 
       },
     },
   }))
-  const handle = openSessionFollow({ sessionId: 'b1' }, (event, data) => events.push([event, data]))
+  const handle = openSessionFollow({ sessionId: 'b1', openingTimeoutMs: 5000 }, (event, data) => events.push([event, data]))
   try {
     await tick()
     await tick()
     assert.equal(cancelled, true)
-    assert.equal(recordedTimers.length, 0, 'oversized session SSE frame must not schedule a retry')
+    assert.deepEqual(recordedTimers, [5000], 'oversized session SSE frame must not schedule a retry')
     assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow'), true)
   } finally {
     handle.close()

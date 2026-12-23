@@ -976,6 +976,41 @@ test('Fix #6: Global double-Esc to stop and document-level clipboard paste', asy
   }
 })
 
+test('the idle Agent composer resumes pending messages from the main send button', async () => {
+  let release
+  const woken = []
+  const roster = makeRoster()
+  const props = {
+    sessionId: 'classic-1', placeholder: 'Message Agent', disabled: false, running: false,
+    onSend: async () => assert.fail('resume should not send a new prompt'),
+    actions: {
+      resumeSessionQueue: id => { woken.push(id); return new Promise(resolve => { release = resolve }) },
+      canReferenceChat: () => false, speech: () => null,
+      canOpenFiles: () => false, canOpenTerminal: () => false,
+    },
+    useUi: select => select({}),
+    useRoster: select => select(roster),
+    useWork: select => select({ bots: {}, approvals: [] }),
+    useSessions: select => select({ ids: [], byId: {} }),
+    useSessionQueues: select => select({ 'classic-1': [{ id: 'q1', source: { kind: 'user' }, content: [{ type: 'text', text: 'queued' }] }] }),
+  }
+  const inst = mount(Composer, props)
+  const send = tree => all(tree, node => node.type === 'button' && node.props?.className === 'dsb-send')[0]
+  try {
+    const button = send(inst.render())
+    assert.equal(button.props['aria-label'], 'Resume queued messages')
+    assert.equal(button.props.disabled, false)
+    button.props.onClick()
+    button.props.onClick()
+    assert.deepEqual(woken, ['classic-1'])
+    assert.equal(send(inst.render()).props.disabled, true)
+    release({ accepted: true })
+    await tick()
+    assert.equal(send(inst.render()).props.disabled, false)
+    assert.equal(send(inst.render({ ...props, running: true })).props['aria-label'], 'Queue for next turn')
+  } finally { inst.unmount() }
+})
+
 test('Fix #9: @file Tab drill vs Enter select & breadcrumb, running Send labels & steer hint, Continue button, and workspace file drag drop', async () => {
   // 1. @file Tab drills into directory (@src/) with breadcrumb; Enter selects (@src/ ); Shift+Tab dismisses.
   const roster = makeRoster({ prefs: { enterToSend: false, runningEnter: 'steer' } })

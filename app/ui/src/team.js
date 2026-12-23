@@ -1027,6 +1027,7 @@ export function createTeam() {
     dismissUserQuestion: (sessionId, requestId) => after(call('session-question-dismiss', { sessionId, requestId })),
     holdUserQuestion: (sessionId, requestId, held = true) => after(call('session-question-hold', { sessionId, requestId, held })),
     updateSessionQueue: (sessionId, itemId, action) => after(call('session-queue-update', { sessionId, itemId, action })),
+    resumeSessionQueue: sessionId => after(call('session-queue-update', { sessionId, action: { kind: 'resume' } })),
     steerSessionQueue: (sessionId, itemIds) => after(call('session-queue-update', {
       sessionId,
       ...(Array.isArray(itemIds) && itemIds.length > 0 ? { itemIds } : {}),
@@ -1073,6 +1074,12 @@ export function createTeam() {
       await refreshClassicSessions()
       return result
     },
+    updateAgentWorkspace: async (id, directories, expected) => {
+      if (roster.getSnapshot().readOnly) return
+      const result = await call('engine-classic-workspace-directories-set', { id, directories, expected })
+      await refreshClassicSessions()
+      return result
+    },
     refreshLocale: () => pull().catch(() => {}),
     refreshClassicSessions: async () => {
       await pull().catch(() => {})
@@ -1116,6 +1123,8 @@ export function createTeam() {
     hasRightSidebar: () => true,
     canOpenFiles: () => true,
     canOpenTerminal: () => !roster.getSnapshot().readOnly,
+    canOpenRightStart: () => true,
+    openRightStart: () => openWorkspaceTab('start'),
     openAgentSubagents: (sessionId) => {
       if (!isShownRootAgentSession(sessionId)) return false
       openWorkspaceTab('agent-subagents', prev => ({ ...prev, agentSubagents: { sessionId } }), sessionId)

@@ -6,6 +6,21 @@
    rules give the frame the sizes the views have in DSH. Colors come from the --bt-* variables. */
 html,body,#root{height:100%;margin:0;overflow:hidden}
 body{--bt-reply-font-default:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;color-scheme:light;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif);-webkit-font-smoothing:antialiased}
+html,body,#root{overscroll-behavior:none}
+body{-webkit-user-select:none;user-select:none}
+img:not([draggable="true"]),a:not([draggable="true"]){-webkit-user-drag:none}
+/* Keep conversation, preview, and error text selectable inside the desktop shell. */
+:is(input,textarea,[contenteditable]:not([contenteditable="false"]),[data-text-interaction-source],[role="alert"],
+  .bt-bubble,.bt-ububble,.bt-ubody,.bt-think-text,.bt-msg,.bt-note,.bt-error,.bt-toast,.bt-dialog-log,.bt-about-version,
+  .bt-fail-reason,.bt-fail-tech,.bt-fail-row-details,.bt-task-code-preview,.bt-q-error,.bt-q-summary,.bt-q-expand,.bt-q-kv-val,
+  .bt-card-error-min,:not(.bt-q-fold)>.bt-q-text,.dv-view-body,.dsb-dsh-user-bubble,.dsb-dsh-asst-body,.dsb-dsh-plugin-surface,
+  .md_markdown,pre,code,.dsb-quote-note,.dsb-quote-full,.dsb-lightbox-cap,.dsb-tool-body,.dsb-code-box,.dsb-json-body,
+  .dsb-diff-file,.dsb-term-cwd,.dsb-pv-path,.dsb-pv-body,.dsb-office-preview-content,.dsb-deliverables,
+  .dsb-chg-body,.dsb-modal-body,.dsb-preset-code,.dsb-engine-readonly,.dsb-engine-val,.dsb-worktree-location,
+  .dsb-forge-comment-body,.dsb-composer-error,.dsb-failed-meta,.dsb-composer-notice-text,.dsb-tool-errline)
+  {-webkit-user-select:text;user-select:text}
+:is(button,summary,[role="tab"],[role="switch"],[role="menuitem"],.bt-q-fold,.bt-q-fold .bt-q-text)
+  {-webkit-user-select:none;user-select:none}
 body[data-ds-dark-theme]{color-scheme:dark}
 ::-webkit-scrollbar{width:12px;height:12px}
 ::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:12px;background:var(--bt-line-2) content-box}
@@ -49,7 +64,8 @@ html[data-windows-titlebar] body .bt-leftcol:not([data-left=rail]){padding-top:v
 html[data-windows-titlebar] body .bt-leftcol:not([data-left=rail]) .bt-side-top{height:48px;padding:0 2px 0 0;margin:0;justify-content:flex-start;-webkit-app-region:no-drag;app-region:no-drag}
 html[data-dsb-desktop][data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-leftcol:not([data-left=rail]) .bt-side-top .bt-brand{display:inline-flex}
 html[data-dsb-desktop][data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-leftcol:not([data-left=rail]) .bt-side-top{justify-content:flex-start}
-html[data-dsb-desktop] .bt-title-toggle{z-index:37;-webkit-app-region:no-drag;app-region:no-drag}
+/* The shared sidebar styles load later. Keep the toggle above the desktop navigation rail. */
+html[data-dsb-desktop] body .bt-title-toggle{z-index:37;-webkit-app-region:no-drag;app-region:no-drag}
 .dsb-navigation-rail>.dsb-nav-tool,.dsb-navigation-rail .bt-account{-webkit-app-region:no-drag;app-region:no-drag}
 .dsb-inbox-page{display:flex;flex:1 1 0;min-height:0;min-width:0;padding-top:var(--dsb-band)}
 .dsb-inbox-page .bt-ib-page{min-height:0}
@@ -96,12 +112,25 @@ html[data-windows-titlebar] body[data-bt-os=macos][data-bt-material=on] .bt-sett
 
 /* Conversation: a floating header pill over the transcript, and the composer below. */
 .dsb-main{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bt-pane,var(--bt-main));--bt-chat-w:min(960px,100%);--dsb-composer-w:min(992px,100%)}
-.dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding:16px 0 0;pointer-events:none}
+.dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding:calc(16px + env(safe-area-inset-top,0px)) 0 0;pointer-events:none}
 .dsb-head::before{content:"";position:absolute;inset:0 0 auto;height:calc(84px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(34px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(59px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
 body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
-.dsb-head .bt-head[data-model]{--bt-head-caption-end:var(--dsb-buttons-w)}
-body:has(.bt-panel:not([data-overlay]):not([data-leaving])) .dsb-head .bt-head[data-model]{--bt-head-caption-end:0px}
+/* The overlay rectangle ends where the Windows caption buttons begin. Subtract
+   any space the conversation already gives the right panel. */
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head:not(.dsb-head-classic){
+  --dsb-caption-end:max(0px,calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) - var(--dsb-chat-right-gap,0px)));
+  padding-top:max(0px,calc(env(titlebar-area-y,0px) + (env(titlebar-area-height,var(--dsb-band)) - 40px) / 2));
+  padding-inline:12px calc(12px + var(--dsb-caption-end));
+}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head[data-model]{gap:8px}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-title{align-self:flex-start}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-tools{right:0}
+@container bt-header (max-width:760px){
+  /* The compact tools share the row with the title at the minimum window width. */
+  html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-title{flex:1;max-width:none}
+  html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-tools{position:static}
+}
 .dsb-chat{position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 /* A thin gutter kept for the scrollbar, so the column does not move when one appears. */
 .dsb-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;margin-right:2px;padding:76px 11px 16px 16px;--bt-composer-inset:0px}
@@ -133,6 +162,7 @@ body:has(.bt-panel:not([data-overlay]):not([data-leaving])) .dsb-head .bt-head[d
 .dsb-dropzone-card{padding:10px 18px;border-radius:999px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-size:14px;line-height:20px;font-weight:500}
 
 .dsb-composer-root{display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 11px 13px 16px}
+.dsb-composer-root .bt-model-dock>.bt-astack{align-self:stretch}
 .dsb-composer-root>.bt-workflow-capture{width:calc(100% - 17px);align-self:flex-end;margin-right:17px}
 @media(max-width:760px){.dsb-composer-root>.bt-workflow-capture{width:calc(100% + 5px);margin-right:-1px}}
 .dsb-composer-wrap{position:relative;width:100%;max-width:var(--dsb-composer-w)}
@@ -226,7 +256,7 @@ body[data-bt-theme=deepseek] .bt-leftcol :is(.bt-row,.bt-tile)[aria-current=page
 .dsb-ufile-icon svg{width:15px;height:15px}
 .dsb-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
 .dsb-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.dsb-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
+.dsb-uimg{display:block;max-width:100%;max-height:220px;width:auto;height:auto;object-fit:cover}
 .dsb-lightbox{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.72)}
 .dsb-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .dsb-lightbox-save{position:fixed;top:16px;right:60px;height:36px;padding:0 14px;border-radius:18px;display:inline-flex;align-items:center;gap:6px;background:var(--bt-card);color:var(--bt-ink);font-size:13px;font-weight:500;text-decoration:none;box-shadow:var(--bt-glass-shadow)}
@@ -260,7 +290,9 @@ body[data-bt-theme=deepseek] .bt-leftcol :is(.bt-row,.bt-tile)[aria-current=page
 .md_markdown blockquote>p{margin:0}
 .md_markdown blockquote>*+*{margin-top:6px}
 .md_markdown hr{border:0;border-top:1px solid var(--bt-line-2);margin:14px 0}
-.md_markdown img{max-width:100%;border-radius:6px}
+.md_markdown img{max-width:100%;height:auto;border-radius:6px}
+[data-bt-img-pending]{overflow-anchor:none}
+:is(.bt-ufile,.dsb-md-img-fallback,.dsb-timg-placeholder)[data-bt-img-pending]{box-sizing:border-box}
 .md_markdown ul.contains-task-list{list-style:none;padding-left:2px}
 .md_markdown li.task-list-item>input[type=checkbox]{margin:0 7px 0 0;vertical-align:-2px;accent-color:var(--bt-accent)}
 .bt-think-text .md_markdown :is(h1,h2,h3,h4,h5,h6){font-size:inherit;line-height:inherit;font-weight:600;padding-bottom:0;border-bottom:0;letter-spacing:0;color:inherit}
@@ -530,7 +562,7 @@ a.dsb-web-link:focus-visible,.dsb-web-url:focus-visible{outline:2px solid var(--
 .dsb-timg-label{display:block;padding:4px 8px;background:var(--bt-card);border-top:1px solid var(--bt-line);font-size:11px;line-height:15px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsb-timg-meta{font-size:11px;line-height:15px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .dsb-timg-placeholder{display:inline-flex;align-items:center;gap:8px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-3);font-size:12px;line-height:16px}
-.dsb-timg-placeholder.is-compact{flex-direction:column;justify-content:center;width:136px;height:140px;text-align:center;box-sizing:border-box}
+.dsb-timg-placeholder.is-compact{flex-direction:column;justify-content:center;width:136px;height:172px;text-align:center;box-sizing:border-box}
 .dsb-timg-ph-ico{display:inline-flex;color:var(--bt-ink-3)}
 .dsb-timg-ph-ico svg{width:16px;height:16px}
 .dsb-timg-ph-meta{font-size:11px;color:var(--bt-ink-3)}
@@ -669,6 +701,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .d
 .dsb-ws-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 .dsb-ws-pane{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 .dsb-ws-pane[hidden]{display:none}
+.dsb-ws-start{align-items:flex-start;gap:8px;overflow:auto;padding:12px}
+.dsb-ws-start .bt-soft{display:inline-flex;align-items:center;gap:8px}
 
 .dsb-rp-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;flex:1 1 auto;padding:28px 20px;text-align:center;font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .dsb-rp-empty p{margin:0}
@@ -1068,6 +1102,10 @@ body[data-ds-dark-theme] .dsb-pv-md{color:color-mix(in srgb,var(--bt-ink) 86%,tr
 .dsb-workspace-folder>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .dsb-workspace-folder-copy{display:flex;flex-direction:column;gap:2px}
 .dsb-workspace-folder-path,.dsb-workspace-here{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.dsb-workspace-directories{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.dsb-workspace-directory-row{display:flex;align-items:center;gap:4px;padding-block:4px}
+.dsb-workspace-directory-row>.dsb-workspace-folder-copy{flex:1;min-width:0}
+.dsb-workspace-directory-row>.bt-icon-btn{flex:none}
 .dsb-workspace-browser{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--bt-line);border-radius:12px}
 @media(max-width:600px){.dsb-workspace-path{flex-wrap:wrap}.dsb-workspace-path .bt-input{flex-basis:100%}.dsb-workspace-foot{flex-wrap:wrap}}
 @media (hover:none){
@@ -1620,7 +1658,6 @@ body[data-bt-effects=off] :is(.dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb
 .dsb-scroll{padding:calc(76px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) 16px calc(16px + env(safe-area-inset-left,0px))}
 body[data-bt-goal] .dsb-main:not([data-classic]) .dsb-scroll{padding-top:calc(102px + env(safe-area-inset-top,0px))}
 body[data-bt-goal="2"] .dsb-main:not([data-classic]) .dsb-scroll{padding-top:calc(132px + env(safe-area-inset-top,0px))}
-.dsb-head{padding-top:calc(16px + env(safe-area-inset-top,0px))}
 .dsb-main[data-classic] .dsb-head{padding-top:env(safe-area-inset-top,0px)}
 
 @media (max-width:768px){

@@ -7,9 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolBash from '@deepseek-ai/dsh-tool-bash'
 import * as toolExecutorNative from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
@@ -21,7 +19,7 @@ import { install as installSteer } from '../src/host/steer.js'
 import { turnOf } from '../src/host/resume.js'
 import { install as installSecrets } from '../src/host/secrets.js'
 import { fakeContext } from './fake-ctx.js'
-import { createTestSession } from './session-fixture.js'
+import { mountTestSystemPrompt, createTestSession } from './session-fixture.js'
 import { SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 
 // A user steer in a private Bot chat detaches a running shell call into a
@@ -721,8 +719,7 @@ test('setPrefs validates backgroundAfterSec bounds and integer requirement', asy
 // handling instead of mocking bash's internal behavior.
 async function startRealBash({ approveDelayMs = 0, maxConcurrentJobsPerOwner = 10, delayJobsPlugin = false, wireToolsChange = false, redactSecrets, shellPlugin = toolBash, toolName = 'bash', agentScoped = false, presetParent = false, beforeShadow, vaultHome, approve = () => 'allowed-once' } = {}) {
   const ctx = new Context()
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SystemPrompt)
+  await mountTestSystemPrompt(ctx)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(toolExecutorNative)
   const agents = new Map()
@@ -1716,8 +1713,7 @@ test('createRuntime with pre-existing live agent: steerShellExecute defers until
   }))
 
   ctx = new Context()
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SystemPrompt)
+  await mountTestSystemPrompt(ctx)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(toolExecutorNative)
   await ctx.plugin(LocalJobRegistry, { pumpPollMs: 10 })

@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { open as openFile, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HEADING, MAIN, MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, entryId, formatEntry, insertEntry, isExpired, isPinned, joinLines, parseMemory, removeLink } from './memory-entries.js'
+import { HEADING, MAIN, MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, entryId, formatEntry, insertEntry, isExpired, isPinned, joinLines, parseMemory, removeLink, teamRepoNoiseProblem } from './memory-entries.js'
 import { tidyRequest, tidySystem } from './memory-copy.js'
 import { inlineUntrusted } from '../shared/quoted-text-fence.js'
 
@@ -269,6 +269,7 @@ export function installTidy(rt, memory) {
         const lines = draft.get(`${name}.md`)
         const text = cleanEntry(change.text).slice(0, NOTE_MAX)
         if (name === undefined || lines === undefined || text === '' || entryProblem(text) !== undefined) continue
+        if (job.scope.kind === 'team' && teamRepoNoiseProblem(text) !== undefined) continue
         const kept = lines.filter(line => !/^>\s*\S/.test(line))
         const title = kept.findIndex(line => HEADING.test(line))
         while (title !== -1 && kept[title + 1] === '' && kept[title + 2] === '') kept.splice(title + 1, 1)
@@ -284,6 +285,7 @@ export function installTidy(rt, memory) {
         // dropped within the guard window, or a removed entry would come back
         // laundered through the tidy itself.
         if (entries.length < 2 || entries.length > budget.left || entryProblem(text) !== undefined) continue
+        if (job.scope.kind === 'team' && teamRepoNoiseProblem(text, entries.map(entry => entry.text)) !== undefined) continue
         if (await readdGuarded?.(job.scope, text, { liveInputs: entries.map(entry => ({ id: entryId(entry), text: entry.text })) }) !== undefined) continue
         budget.left -= entries.length
         const [first, ...rest] = entries

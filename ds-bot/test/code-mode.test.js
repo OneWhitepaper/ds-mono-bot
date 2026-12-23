@@ -22,7 +22,7 @@ const missingRegistries = ['@deepseek-ai/dsh-tool-registry-native', '@deepseek-a
 })
 const skip = missingRegistries.length > 0 && `code-mode requires DSH >= 0.2.3-alpha.3; host lacks ${missingRegistries.join(', ')}`
 const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { createLiveSession, mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
+const { createLiveSession, mountAgentLoopTestDependencies, provideWorkingDirectoryFixture, registerTestAgent } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
 const [{ PtcRuntime }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
   ? [{}, {}, {}, {}]
   : await Promise.all([
@@ -318,7 +318,7 @@ test('plugin.js mounts code-mode when ptcRuntime arrives asynchronously and keep
   await root.plugin({ inject: ['tools', 'systemPrompt'], apply(loopCtx) { botScope = createScope(loopCtx, botAgent) } })
   botAgent.ctx = botScope.ctx
   t.after(() => botScope.dispose())
-  root.agents.register(botAgent)
+  registerTestAgent(root, botAgent)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, mainBotIds: ['a'],
     bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },

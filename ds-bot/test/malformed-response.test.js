@@ -70,7 +70,10 @@ async function boot(t, recover, provider = openAI, { retryPolicy } = {}) {
   const failures = []
   if (recover) install({ ctx, state: { bots: {} }, isBotSession: () => true, warn() {} })
   if (retryPolicy || recover) ctx.plugin(llmRetry)
-  ctx.on('agent/request-error', async (payload, next) => { failures.push(payload.failure); return next() }, { prepend: true })
+  ctx.on('agent/request-finish', async ({ reason }, next) => {
+    if (reason.kind === 'error' || reason.kind === 'aborted') failures.push(reason.failure)
+    return next()
+  }, { prepend: true })
   const harness = await mountAgentLoopTestHarness(ctx)
   const agent = await harness.create(SessionId('malformed'), { provider: 'mock', model: 'mock' })
   const idle = new Promise(resolve => {
@@ -93,7 +96,7 @@ async function probeMalformedStream(t) {
   return result
 }
 
-test('the real pi-ai malformed stream reaches agent/request-error as MALFORMED_RESPONSE', async t => {
+test('the real pi-ai malformed stream reaches agent/request-finish as MALFORMED_RESPONSE', async t => {
   const result = await probeMalformedStream(t)
   if (result === undefined) return
   assert.equal(result.attempts, 1, JSON.stringify(result.failures))

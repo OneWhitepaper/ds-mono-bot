@@ -26,7 +26,7 @@ const TEAM = {
   questions: {},
 }
 
-function start({ follow, page, team = TEAM, services = {}, vault } = {}) {
+function start({ follow, page, team = TEAM, services = {}, vault, config = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-follow-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   if (vault !== undefined) writeFileSync(join(home, 'secrets.json'), JSON.stringify(vault), { mode: 0o600 })
@@ -49,7 +49,7 @@ function start({ follow, page, team = TEAM, services = {}, vault } = {}) {
     routes[options.path] = options
     return register(options)
   }
-  const rt = apply(ctx, { home })
+  const rt = apply(ctx, { ...config, home })
   const call = async (endpoint, payload) => {
     const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -1046,4 +1046,21 @@ test('session-page reads an earlier page through the channel', async (t) => {
   assert.equal((await call('session-page', { sessionId: 'session-main', throughSeq: -1 })).ok, true)
   assert.equal(asked.page.at(-1).throughSeq, -1)
   assert.equal((await call('session-nope', {})).error.code, 'bot/not-found')
+})
+
+test('a stalled opening releases the session follow and reports unavailable', async (t) => {
+  let signal
+  const { open, stop } = start({
+    config: { sessionFollowOpeningTimeoutMs: 20 },
+    follow(_request, openingSignal) {
+      signal = openingSignal
+      return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }
+    },
+  })
+  t.after(stop)
+  const items = await events(await open('id=m1'))
+  assert.equal(items[0].event, 'error')
+  assert.equal(items[0].data.code, 'bot/unavailable')
+  assert.match(items[0].data.message, /Opening session snapshot timed out/)
+  assert.equal(signal.aborted, true)
 })

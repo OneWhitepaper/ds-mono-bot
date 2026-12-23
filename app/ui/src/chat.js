@@ -703,7 +703,9 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   const onContinueFailure = useMemo(() => {
     if (readOnly || isRoom) return null
     if (botId && typeof actions.resume === 'function') return () => actions.resume(botId)
-    if (isAgent) return () => send(t('Continue'))
+    if (isAgent) return failure => send(failure?.interrupted
+      ? t('Continue from where you stopped. Check any unfinished tool work before repeating it.')
+      : t('Continue'))
     return null
   }, [readOnly, isRoom, botId, isAgent, actions, send])
 

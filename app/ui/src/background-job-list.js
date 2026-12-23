@@ -4,6 +4,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 const EMPTY_LIST = []
 
 export const isActiveBackgroundJob = item => item?.status === 'running' || item?.status === 'stopping'
+export const backgroundJobTitle = item => item.description || item.label || item.id
 
 export function useClassicBackgroundJobs(sessionId, feed, enabled = true) {
   const [snapshot, setSnapshot] = useState(null)

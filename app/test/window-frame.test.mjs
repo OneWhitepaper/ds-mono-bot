@@ -83,7 +83,10 @@ test('the frameless tool strip and conversation list keep a drag band above thei
   assert.match(css, /\.dsb-navigation-rail\{[^}]*padding:calc\(var\(--dsb-band\) \+ 6px\)/u)
   assert.match(css, /html\[data-windows-titlebar\] body \.bt-leftcol:not\(\[data-left=rail\]\)\{padding-top:var\(--dsb-band\)\}/u)
   assert.match(css, /\.bt-leftcol:not\(\[data-left=rail\]\) \.bt-side-top\{[^}]*-webkit-app-region:no-drag;/u)
-  assert.match(css, /html\[data-dsb-desktop\] \.bt-title-toggle\{z-index:37;-webkit-app-region:no-drag;app-region:no-drag\}/u)
+  const rail = /\.dsb-navigation-rail\{[^}]*z-index:(\d+);/u.exec(css)
+  const toggle = /html\[data-dsb-desktop\] body \.bt-title-toggle\{z-index:(\d+);-webkit-app-region:no-drag;app-region:no-drag\}/u.exec(css)
+  assert.ok(rail && toggle)
+  assert.ok(Number(toggle[1]) > Number(rail[1]), 'the sidebar toggle sits above the navigation rail')
 })
 
 test('modal cards, pickers and app-shell dialogs keep a top drag strip in frameless windows', () => {
@@ -148,12 +151,20 @@ test('side panels and panes do not double-offset Windows caption buttons horizon
 
 test('floating header pill keeps optical vertical balance with synced fade mask and scroll clearances', () => {
   const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
-  assert.match(appCss, /\.dsb-head\{[^}]*padding:16px 0 0/)
+  assert.match(appCss, /\.dsb-head\{[^}]*padding:calc\(16px \+ env\(safe-area-inset-top,0px\)\) 0 0/)
   assert.match(appCss, /\.dsb-head::before\{[^}]*height:calc\(84px \+ env\(safe-area-inset-top,0px\)\);background:linear-gradient\(to bottom,var\(--bt-main\) 0%,var\(--bt-main\) calc\(34px \+ env\(safe-area-inset-top,0px\)\),color-mix\(in srgb,var\(--bt-main\) 78%,transparent\) calc\(59px \+ env\(safe-area-inset-top,0px\)\),color-mix\(in srgb,var\(--bt-main\) 0%,transparent\) 100%\)/)
-  assert.match(appCss, /\.dsb-head\{padding-top:calc\(16px \+ env\(safe-area-inset-top,0px\)\)\}/)
   assert.match(appCss, /\.dsb-scroll\{padding:calc\(76px \+ env\(safe-area-inset-top,0px\)\)/)
   assert.match(appCss, /body\[data-bt-goal\] \.dsb-main:not\(\[data-classic\]\) \.dsb-scroll\{padding-top:calc\(102px \+ env\(safe-area-inset-top,0px\)\)\}/)
   assert.match(appCss, /body\[data-bt-goal="2"\] \.dsb-main:not\(\[data-classic\]\) \.dsb-scroll\{padding-top:calc\(132px \+ env\(safe-area-inset-top,0px\)\)\}/)
   assert.match(appCss, /\.dsb-head-conn\{[^}]*top:calc\(16px \+ env\(safe-area-inset-top,0px\)\)/)
   assert.match(appCss, /\.dsb-mobile-menu\{[^}]*top:calc\(18px \+ env\(safe-area-inset-top,0px\)\)/)
+})
+
+test('the Windows Bot header reserves the native overlay only while windowed', () => {
+  const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const rule = /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.dsb-head:not\(\.dsb-head-classic\)\{([^}]*)\}/u.exec(css)
+  assert.ok(rule)
+  assert.match(rule[1], /--dsb-caption-end:max\(0px,calc\(100vw - env\(titlebar-area-x,0px\) - env\(titlebar-area-width,100vw\) - var\(--dsb-chat-right-gap,0px\)\)\)/u)
+  assert.match(rule[1], /padding-inline:12px calc\(12px \+ var\(--dsb-caption-end\)\)/u)
+  assert.match(rule[1], /padding-top:[^;]*env\(titlebar-area-height,var\(--dsb-band\)\)/u)
 })

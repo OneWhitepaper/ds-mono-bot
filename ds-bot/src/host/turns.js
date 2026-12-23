@@ -952,7 +952,7 @@ export function install(rt) {
     const running = scope.filter(id => live.get(id)?.turn !== undefined)
     for (const sid of running) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sid).catch(() => undefined)
-      agent?.cancel?.({ kind: 'user' })
+      agent?.cancel?.({ kind: 'user' }, { keepInbox: true })
     }
     return running.length > 0
   }
@@ -2097,6 +2097,7 @@ export function install(rt) {
       }
       case 'user/message': {
         const source = event.data?.source
+        if (source?.archived === true && event.surfaceOp?.op === 'replace') break
         // Forward every user/message (including silent notes with coordNoteSeq) to dsh-adapter
         // before filtering pure context notices so SQLite inbox acks happen at durable commit time.
         rt.notifyTurnLifecycle?.({

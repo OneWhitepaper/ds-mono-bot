@@ -23,6 +23,7 @@ import { stripReasoning } from './text.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
+const OPENING_SNAPSHOT_TIMEOUT_MS = 30_000
 // A window that stops reading is let go once this many frames wait for it; it opens again.
 const MAX_QUEUED = 512
 const SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown'])
@@ -428,23 +429,48 @@ export function install(rt) {
   }
 
   async function* resumedFollow(request, after, signal) {
-    const stream = controller().follow(request, signal)
-    const iterator = stream[Symbol.asyncIterator]()
+    const configuredTimeout = rt.config?.sessionFollowOpeningTimeoutMs
+    const openingTimeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+      ? configuredTimeout
+      : OPENING_SNAPSHOT_TIMEOUT_MS
+    const timeout = new AbortController()
+    const openingSignal = signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal])
+    const iterator = controller().follow(request, openingSignal)[Symbol.asyncIterator]()
+    let timer
+    let abortOpening
     try {
-      const first = await iterator.next()
-      if (first.done) return
-      const opening = first.value
-      if (opening?.type === 'snapshot' && after !== undefined) {
-        for (const frame of await gapBefore(request.address, after, opening, request.maxMessages, signal)) yield frame
+      const deadline = new Promise((resolve, reject) => {
+        abortOpening = () => reject(openingSignal.reason)
+        if (openingSignal.aborted) abortOpening()
+        else openingSignal.addEventListener('abort', abortOpening, { once: true })
+        timer = setTimeout(() => timeout.abort(Object.assign(
+          new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' },
+        )), openingTimeout)
+      })
+      const readOpening = async () => {
+        const first = await iterator.next()
+        const opening = first.value
+        const gap = !first.done && opening?.type === 'snapshot' && after !== undefined
+          ? await gapBefore(request.address, after, opening, request.maxMessages, openingSignal)
+          : []
+        return { first, gap }
       }
-      yield opening
+      const { first, gap } = await Promise.race([deadline, readOpening()])
+      clearTimeout(timer)
+      openingSignal.removeEventListener('abort', abortOpening)
+      if (first.done) return
+      for (const frame of gap) yield frame
+      yield first.value
       for (;;) {
         const next = await iterator.next()
         if (next.done) return
         yield next.value
       }
     } finally {
-      await iterator.return?.()
+      clearTimeout(timer)
+      openingSignal.removeEventListener('abort', abortOpening)
+      const closing = Promise.resolve().then(() => iterator.return?.()).catch(() => {})
+      if (!openingSignal.aborted) await closing
     }
   }
 

@@ -160,7 +160,7 @@ export function CliList({ agents, known, scanning, refresh, selected, onPick, ac
 }
 
 export const RunModeSwitch = ({ mode, setMode }) => h(Segmented, { label: t('Engine'), value: mode },
-  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Built-in engine')),
+  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Model API')),
   h('button', { type: 'button', 'aria-pressed': mode === 'local', onClick: () => setMode('local') }, t('Local agent')))
 
 export const ReadingModels = () => h('span', { className: 'bt-loading' },
@@ -198,7 +198,7 @@ export function RunModeCard({ bot, roster, actions, run, Card, disabled = false,
   return h(Card, { title: t('Engine') },
     h('div', { className: 'bt-set-row bt-bs-row' },
       h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-bs-label' }, bot.engine === undefined ? t('Built-in engine') : engineName, bot.engine === undefined ? null : h(AgentBadge, { engine: bot.engine }))),
+        h('span', { className: 'bt-bs-label' }, bot.engine === undefined ? t('Model API') : engineName, bot.engine === undefined ? null : h(AgentBadge, { engine: bot.engine }))),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, 'aria-expanded': open, onClick: () => (open ? setOpen(false) : start()) }, open ? t('Cancel') : t('Switch'))),
     open ? h('div', { className: 'bt-runmode' },
       h(RunModeSwitch, { mode, setMode: switchMode }),

@@ -11,6 +11,7 @@ import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { App, preloadChat } from './app.js'
 import { DesktopBrand } from './desktop-brand.js'
+import { installShortInputSpellcheck } from './desktop-native.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
@@ -97,6 +98,7 @@ globalThis.dsBotPlugins = pluginRuntime
 document.documentElement.lang = guessedLang
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
 document.documentElement.dataset.dsbDesktop = ''
+installShortInputSpellcheck(document)
 // macOS puts the window buttons at the band's left end, over the sidebar (app.css).
 if (/mac/iu.test(navigator.userAgentData?.platform ?? navigator.platform)) document.documentElement.dataset.mac = ''
 

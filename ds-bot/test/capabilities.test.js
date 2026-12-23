@@ -652,6 +652,41 @@ test('capability Bot tools refuse DSH Agent sessions', async t => {
   assert.match(await list.execute({}, { agent: { id: 'outside' } }), /Only Bots on the team/)
 })
 
+test('a Main Bot sees public peer assignments and status without private peers or peer error details', async t => {
+  const state = team()
+  state.bots.helper.private = true
+  state.capabilities = { items: {
+    echo: { ...mcp('echo', 'fixture-hidden-command'), approved: true, args: ['fixture-hidden-arg'] },
+    guide: { name: 'guide', kind: 'skill', content: 'Fixture skill instructions' },
+    team: { name: 'team', kind: 'pack', items: ['guide'] },
+    catalog: { name: 'catalog', kind: 'pack', items: ['guide'] },
+  } }
+  state.bots.worker.capabilities = ['echo', 'team']
+  state.bots.worker.packs = ['catalog']
+  state.bots.helper.capabilities = ['echo']
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const worker = testAgent('worker', env.mounts, env.skills, {
+    awaitMount: async record => {
+      if (record.config.command === 'fixture-hidden-command') throw new Error('Fixture peer failure in a local folder')
+    },
+  })
+  await created(env)({ agent: worker, source: 'startup' })
+  const list = env.rt.teamTools.find(tool => tool.name === 'list_capabilities')
+  const read = (bot, peer) => list.execute(peer === undefined ? {} : { bot: peer }, { agent: { id: bot } })
+  const targeted = await read('chief', 'Worker')
+  assert.match(targeted, /^Capabilities for Worker:/)
+  assert.match(targeted, /echo \(mcp\).*attached to Worker \(error\)/)
+  assert.match(targeted, /guide \(skill\).*included through team/)
+  assert.match(targeted, /catalog \(pack\).*in Worker’s catalog/)
+  assert.doesNotMatch(targeted, /fixture-hidden|Fixture peer failure|Fixture skill instructions/)
+  const teamView = await read('chief')
+  assert.match(teamView, /attached to Worker/)
+  assert.doesNotMatch(teamView, /Helper|Fixture peer failure/)
+  assert.match(await read('chief', 'Helper'), /private Bot; other Bots cannot inspect/)
+  assert.match(await read('helper', 'Helper'), /attached to you/)
+})
+
 test('capability tool descriptions and attach results explain approval', async t => {
   const env = await setup()
   t.after(() => env.dispose())
@@ -986,6 +1021,7 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(mounts.filter(mount => mount.plugin === mcpPlugin).length, 2)
   assert.equal(mounts.find(mount => mount.config?.serverName === 'echo').config.headers.Authorization, 'Bearer fake-secret-value')
+  assert.equal(mounts.find(mount => mount.config?.serverName === 'echo').config.toolLoading, undefined)
   assert.equal(skills.get('chief').has('guide'), true)
   assert.deepEqual(mounts.filter(mount => mount.plugin === mcpPlugin).map(mount => mount.sessionId), ['chief', 'room-chief'])
   assert.equal(JSON.stringify(rt.state.capabilities).includes('fake-secret-value'), false)
@@ -999,10 +1035,11 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   assert.equal(mounts.some(mount => mount.config?.serverName === 'blocked' && mount.sessionId === 'worker'), true)
   const first = mounts.find(mount => mount.config?.serverName === 'echo')
   const firstSkill = mounts.find(mount => mount.sessionId === 'chief' && mount.plugin.inject?.includes('skills'))
-  await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer changed' } }, { botId: 'chief' })
+  await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer changed' }, toolLoading: 'on-demand' }, { ui: true })
   await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'How to work', content: 'Changed capability marker.' }, { botId: 'chief' })
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(first.disposed, true)
+  assert.equal(mounts.findLast(mount => mount.config?.serverName === 'echo').config.toolLoading, 'on-demand')
   assert.equal(firstSkill.disposed, true)
   assert.equal(skills.get('chief').get('guide').content, 'Changed capability marker.')
   assert.equal(mounts.filter(mount => mount.plugin === mcpPlugin && mount.config.serverName === 'echo').length, 5)

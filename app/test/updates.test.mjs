@@ -712,6 +712,21 @@ describe('watchUpdates', () => {
     assert.deepEqual(updates.state(), { phase: 'downloaded', version: '0.1.9', autoInstall: false, autoUpdate: true })
   })
 
+  test('internal relaunch disarms a downloaded update and any outstanding install prompt', async (t) => {
+    const updater = new FakeUpdater()
+    const question = Promise.withResolvers()
+    const updates = watchUpdates({ updater, beforeInstall: async () => {}, ask: () => question.promise, log: quietLog() })
+    t.after(updates.stop)
+    updater.emit('update-downloaded', { version: '0.1.9' })
+    assert.equal(updates.state().autoInstall, true)
+    updates.disarmQuitInstall()
+    assert.equal(updater.autoInstallOnAppQuit, false)
+    assert.equal(updates.state().autoInstall, false)
+    question.resolve(true)
+    await sleep(0)
+    assert.deepEqual(updater.installs, [])
+  })
+
   test('turning autoUpdate off cancels an active background download and disarms quit-install', async (t) => {
     let cancelled = 0
     const updater = new FakeUpdater()

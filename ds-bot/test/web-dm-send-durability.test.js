@@ -252,7 +252,7 @@ async function readAllHistoryEvents(host, sessionId) {
   const events = []
   let beforeSeq
   for (;;) {
-    const page = await host.root.sessionController.page({
+    const page = await host.root.sessionController.events({
       address: { kind: 'session', sessionId },
       ...(beforeSeq !== undefined ? { beforeSeq } : {}),
       maxMessages: 50,

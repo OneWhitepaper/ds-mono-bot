@@ -232,6 +232,11 @@ export function install(rt) {
     }
     if (kind === 'mcp') {
       const transport = body.transport === 'streamable-http' ? 'streamable-http' : 'stdio'
+      const toolLoading = body.toolLoading ?? previous?.toolLoading
+      if (toolLoading !== undefined && toolLoading !== 'eager' && toolLoading !== 'on-demand') {
+        throw new Error('MCP tool loading must be eager or on-demand.')
+      }
+      if (toolLoading === 'on-demand') item.toolLoading = toolLoading
       if (transport === 'stdio') {
         const command = String(body.command ?? '').trim()
         if (command === '') throw new Error('Enter a command for the MCP server.')
@@ -592,12 +597,22 @@ export function install(rt) {
       if (byItem.size === 0) sessionStatuses.delete(botId)
     }
   }
-  const statusFor = (botId, name) => {
-    const values = [...(sessionStatuses.get(botId)?.get(name)?.values() ?? [])]
+  const statusFor = (botId, name, sessionId) => {
+    const bySession = sessionStatuses.get(botId)?.get(name)
+    if (sessionId !== undefined) return bySession?.get(sessionId)
+    const values = [...(bySession?.values() ?? [])]
     if (values.some(status => status.state === 'error')) return values.find(status => status.state === 'error')
     if (values.some(status => status.state === 'needs-approval')) return { state: 'needs-approval' }
     if (values.some(status => status.state === 'connecting')) return { state: 'connecting' }
     return values.length > 0 ? { state: 'ready' } : undefined
+  }
+  const statusOfItem = (botId, item, sessionId) => {
+    if (item.kind !== 'pack') return statusFor(botId, item.name, sessionId)
+    const children = (item.items ?? []).map(child => statusFor(botId, child, sessionId)).filter(Boolean)
+    return children.find(status => status.state === 'error')
+      ?? children.find(status => status.state === 'needs-approval')
+      ?? children.find(status => status.state === 'connecting')
+      ?? children[0]
   }
   const capabilityStatusesView = () => {
     // The returned view is shared and cached; callers must not mutate it.
@@ -615,16 +630,7 @@ export function install(rt) {
       for (const name of bot.capabilities ?? []) {
         const item = own(library(), name)
         if (!item) continue
-        if (item.kind !== 'pack') {
-          const status = statusFor(bot.id, name)
-          if (status) statuses[name] = status
-          continue
-        }
-        const children = (item.items ?? []).map(child => statusFor(bot.id, child)).filter(Boolean)
-        const status = children.find(status => status.state === 'error')
-          ?? children.find(status => status.state === 'needs-approval')
-          ?? children.find(status => status.state === 'connecting')
-          ?? children[0]
+        const status = statusOfItem(bot.id, item)
         if (status) statuses[name] = status
       }
       result[bot.id] = statuses
@@ -669,8 +675,9 @@ export function install(rt) {
   const resolveList = (list, botId, item) => (list ?? []).map(raw => replaceSecretReferences(raw, name => secretFor(name, botId, item)))
   const configFor = (item, botId) => {
     if (item.kind === 'skill') return { name: item.name, description: item.description, content: item.content }
-    if (item.transport === 'stdio') return { transport: 'stdio', serverName: item.name, command: item.command, args: resolveList(item.args, botId, item), env: resolveValues(item.env, botId, item), failOnStartupError: true }
-    return { transport: 'streamable-http', serverName: item.name, url: resolveUrl(item.url, botId, item), headers: resolveValues(item.headers, botId, item), failOnStartupError: true }
+    const loading = item.toolLoading === 'on-demand' ? { toolLoading: item.toolLoading } : {}
+    if (item.transport === 'stdio') return { transport: 'stdio', serverName: item.name, command: item.command, args: resolveList(item.args, botId, item), env: resolveValues(item.env, botId, item), failOnStartupError: true, ...loading }
+    return { transport: 'streamable-http', serverName: item.name, url: resolveUrl(item.url, botId, item), headers: resolveValues(item.headers, botId, item), failOnStartupError: true, ...loading }
   }
   // Disposal can race the host unloading the agent scope this mount registered its
   // tools into: calling the unregister after the fiber is gone throws INACTIVE_EFFECT.
@@ -1168,6 +1175,10 @@ export function install(rt) {
     capabilityEndpoint,
     capabilityLibraryView: libraryView,
     capabilityStatusesView,
+    capabilityStateInChat: (botId, item) => {
+      const sessionId = rt.chatOf(botId)
+      return sessionId === undefined ? undefined : statusOfItem(botId, item, sessionId)?.state
+    },
     reconcileCapabilities: reconcile,
     scheduleCapabilitiesReconcile: scheduleReconcile,
     ensureCapabilities,

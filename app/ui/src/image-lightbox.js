@@ -8,7 +8,7 @@ import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, Down
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
-import { decodeBase64ToBytes, fileSizeText, previewImageCache, revokeBlobUrl } from './image-cache.js'
+import { decodeBase64ToBytes, fileSizeText, previewImageCache, revokeBlobUrl, thumbnailSize } from './image-cache.js'
 
 const MIME_TO_EXT = {
   'image/png': 'png',
@@ -580,12 +580,20 @@ export function ToolImageThumb({
   const caption = [label || attachment?.name || alt, meta].filter(Boolean).join(' · ')
   const title = alt || label || attachment?.name || t('Image')
   const downloadName = defaultImageFilename(src, title, attachment?.name)
+  const width = attachment?.width
+  const height = attachment?.height
+  const size = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+    ? { width, height }
+    : undefined
 
   if (state === 'loading') {
+    const placeholder = compact ? undefined : thumbnailSize(size ?? { width: 176, height: 112 }, 360, 220)
     return h('div', {
       className: compact ? 'dsb-timg-placeholder is-compact' : 'dsb-timg-placeholder',
       role: 'status',
       'aria-label': t('Loading image…'),
+      'data-bt-img-pending': '',
+      style: placeholder ? { width: placeholder.width, minHeight: placeholder.height, maxWidth: '100%' } : undefined,
     },
     h('span', { className: 'dsb-timg-ph-ico', 'aria-hidden': true }, h(ImageIcon)),
     h('span', { className: 'dsb-timg-ph-text' }, t('Loading image…')))
@@ -612,7 +620,9 @@ export function ToolImageThumb({
           setCtxMenu({ x: event.clientX, y: event.clientY })
         },
       },
-      h('img', { className: 'dsb-timg', src, alt: title, loading: 'lazy', draggable: false }),
+      h('img', { className: 'dsb-timg', src, alt: title, loading: 'lazy', draggable: false, ...size,
+        'data-bt-img-pending': !compact && size === undefined ? '' : undefined,
+        onLoad: event => event.currentTarget.removeAttribute('data-bt-img-pending') }),
       label ? h('span', { className: 'dsb-timg-label' }, label) : null),
       showMeta && meta && !compact ? h('div', { className: 'dsb-timg-meta' }, meta) : null),
     h(ImageContextMenu, {

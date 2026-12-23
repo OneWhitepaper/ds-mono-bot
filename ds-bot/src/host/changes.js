@@ -1,3 +1,4 @@
+import { readSessionEvents } from './services.js'
 // Group change rows and reviews use the documented workspaceChanges service.
 const EVENT = 'workspace/changes'
 const MAX_FILES = 8
@@ -9,7 +10,7 @@ export function install(rt) {
   const { ctx } = rt
   // Per-session LRU ring buffer tracking live observed turns (`seen`), latest turn number,
   // and announced `workspace/changes` seqs keyed by turn. Tracking `seen` prevents live
-  // unchanged turns from triggering an unnecessary `sessionController.page()` I/O call while
+  // unchanged turns from triggering an unnecessary `Session history` I/O call while
   // still allowing cold/forgotten/evicted turns to fall back to the session log.
   const sessions = new Map()
 
@@ -67,7 +68,7 @@ export function install(rt) {
       if (seq !== undefined) return { seq, turn: targetTurn }
       if (entry?.seen.has(targetTurn)) return undefined
       try {
-        const page = await ctx.sessionController.page({ address: { kind: 'session', sessionId }, maxMessages: PAGE_EVENTS }, AbortSignal.timeout(4000))
+        const page = await readSessionEvents(ctx.sessionController, { address: { kind: 'session', sessionId }, maxMessages: PAGE_EVENTS }, AbortSignal.timeout(4000))
         const events = page.records.map(record => record.event)
         const event = events.findLast(item => item.type === EVENT && Number.isInteger(item.seq) && item.data?.turn === targetTurn)
         if (event !== undefined) {
@@ -96,7 +97,7 @@ export function install(rt) {
       return { seq: lastSeq, turn: lastTurn }
     }
     try {
-      const page = await ctx.sessionController.page({ address: { kind: 'session', sessionId }, maxMessages: PAGE_EVENTS }, AbortSignal.timeout(4000))
+      const page = await readSessionEvents(ctx.sessionController, { address: { kind: 'session', sessionId }, maxMessages: PAGE_EVENTS }, AbortSignal.timeout(4000))
       const events = page.records.map(record => record.event)
       const event = events.findLast(item => item.type === EVENT && Number.isInteger(item.seq))
       const turn = event?.data?.turn

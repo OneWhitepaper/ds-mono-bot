@@ -46,6 +46,8 @@ function makeFakeJobs() {
     owner: job.owner,
     kind: job.kind,
     label: job.label,
+    description: job.description,
+    attached: job.attached,
     status: job.status,
     detail: job.detail,
     startedAt: job.startedAt,
@@ -148,9 +150,11 @@ test('group job output masks split vault matches and does not expose raw spill p
     const job = env.jobs.store.get('job-1')
     job.owner = 'gm1'
     job.label = 'JOB_KEY'
+    job.description = 'Process JOB_KEY'
     job.chunks = [{ at: 0, text: 'synthetic job ', channel: 'stdout' }, { at: 14, text: 'value\n', channel: 'stdout' }]
     const listed = await env.call('job-list', { sessionId: 'gm1' })
     assert.equal(listed.value.jobs[0].label, '[secret]')
+    assert.equal(listed.value.jobs[0].description, 'Process [secret]')
     assert.equal(listed.value.jobs[0].output.spillPaths, undefined)
     const read = await env.call('job-read', { sessionId: 'gm1', jobId: 'job-1' })
     assert.equal(read.value.text, '[secret]\n')
@@ -169,12 +173,17 @@ test('group job output masks split vault matches and does not expose raw spill p
 test('job-list, non-consuming job-read (preserving channel, gapBefore, spillPaths), and job-kill work through api/bot', async () => {
   const env = startHarness()
   try {
+    const foreground = { ...env.jobs.store.get('job-1'), id: 'foreground', attached: true, description: 'Check the build' }
+    env.jobs.store.set(foreground.id, foreground)
     const listed = await env.call('job-list', { sessionId: 'm1' })
     assert.equal(listed.ok, true)
     assert.equal(listed.value.jobs.length, 1)
     assert.equal(listed.value.jobs[0].id, 'job-1')
     assert.equal(listed.value.jobs[0].status, 'running')
     assert.deepEqual(listed.value.jobs[0].output, { earliest: 0, total: 2, spillPaths: ['/tmp/job-1.log'] })
+    foreground.attached = undefined
+    const promoted = await env.call('job-list', { sessionId: 'm1' })
+    assert.equal(promoted.value.jobs.find(job => job.id === foreground.id)?.description, 'Check the build')
 
     const read1 = await env.call('job-read', { sessionId: 'm1', jobId: 'job-1', from: 0 })
     assert.equal(read1.ok, true)

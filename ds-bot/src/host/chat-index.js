@@ -1,3 +1,4 @@
+import { readSessionEvents } from './services.js'
 // Reading a Bot's own chat: Session history pages, the SQLite FTS5 index, and the
 // multi-mode archive queries (overview, search, browse, around, tool search/recall)
 // behind read_own_chat.
@@ -279,7 +280,7 @@ export function install(rt) {
   let indexOpening
 
   // A Session's events from newest to oldest, also for an archived part.
-  // Uses non-hydrating live lookup or DSH's cold sessionController.page so archived
+  // Uses non-hydrating live lookup or DSH's cold Session history so archived
   // parts never wake live ReactLoopAgents and stay readable if their workDir is gone.
   async function* eventsBackwards(sessionId, signal, maxPages = HISTORY_PAGES_MAX, read, maxSeq) {
     if (read !== undefined) Object.assign(read, { complete: false, capped: false })
@@ -306,7 +307,7 @@ export function install(rt) {
       }
       let page
       try {
-        page = await ctx.sessionController.page({
+        page = await readSessionEvents(ctx.sessionController, {
           address: { kind: 'session', sessionId },
           ...(throughSeq === undefined ? {} : { throughSeq }),
           ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -1080,7 +1081,7 @@ export function install(rt) {
       if (beforeSeq <= 0) {
         let hasLater = false
         try {
-          const probe = await ctx.sessionController.page({
+          const probe = await readSessionEvents(ctx.sessionController, {
             address: { kind: 'session', sessionId: part.sessionId },
             ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
             maxMessages: 1,
@@ -1095,7 +1096,7 @@ export function install(rt) {
         return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed }
       }
       try {
-        const probe = await ctx.sessionController.page({
+        const probe = await readSessionEvents(ctx.sessionController, {
           address: { kind: 'session', sessionId: part.sessionId },
           ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
           maxMessages: 1,

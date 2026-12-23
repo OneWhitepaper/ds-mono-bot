@@ -5613,6 +5613,19 @@ var init_zh = __esm({
     init_copy();
     COPY = localeCopy("zh");
     ZH = {
+      "Continue from where you stopped. Check any unfinished tool work before repeating it.": "从中断处继续。重复工具操作前先检查上次未完成的操作。",
+      "Resume queued messages": "继续发送排队消息",
+      "Auxiliary model": "辅助模型",
+      "Auxiliary models": "辅助模型设置",
+      "Session titles": "会话标题",
+      "Translation": "翻译",
+      "Timeline reports": "时间线报告",
+      "Enter a valid JSON value": "请输入有效的 JSON 值",
+      "Start page": "开始页",
+      "Reading session history was interrupted. Try again.": "读取会话历史时中断，请重试。",
+      "Remote MCP unavailable": "暂不支持远程连接",
+      "{name} remote MCP requires an approved client.": "{name} 远程 MCP 仅对获批客户端开放。",
+      "Add the desktop local server under Custom:": "请在「自定义」下添加桌面端本地服务：",
       "Read aloud": "朗读",
       "Stop reading": "停止朗读",
       "Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.": "在 Bot 或 Agent 模式下，点击已完成回复旁的扬声器即可朗读。语音对话共用此设置。",
@@ -7752,6 +7765,12 @@ var init_zh = __esm({
       "Up to {count} extra folders.": "最多可添加 {count} 个额外文件夹。",
       Multiple: "多选",
       "Workspace folders": "工作区文件夹",
+      "Edit workspace folders": "编辑工作区文件夹",
+      "Edit folders in {name}": "编辑 {name} 的文件夹",
+      "Primary folder": "主文件夹",
+      "Move folder up": "上移文件夹",
+      "Remove folder": "移除文件夹",
+      "Choose each workspace folder only once.": "请勿重复选择工作区文件夹。",
       "Workspace folder: {folder}": "工作区文件夹：{folder}",
       "New terminal options": "新建终端选项",
       Current: "当前",
@@ -7933,7 +7952,9 @@ var init_zh = __esm({
       "Server address": "服务器地址",
       "Command, e.g. npx -y some-mcp": "命令,例如 npx -y some-mcp",
       "Scanning…": "扫描中…",
-      "No MCP servers found in Claude Desktop, Cursor, or VS Code settings.": "未在 Claude Desktop、Cursor 或 VS Code 设置中找到 MCP 服务器。",
+      "No MCP servers found in supported apps.": "未在支持的应用中找到 MCP 服务器。",
+      "Tool loading": "工具加载",
+      "On demand": "按需加载",
       "Import {count}": "导入 {count} 个",
       "All": "全部",
       "Developer": "开发",
@@ -8441,6 +8462,7 @@ var init_zh = __esm({
       "No matching fonts": "没有匹配的字体",
       'Use "{font}"': "使用「{font}」",
       "Built-in engine": "内置引擎",
+      "Model API": "模型 API",
       "No newline at end of file": "文件末尾无换行符",
       "Binary": "二进制",
       "Large": "大文件",
@@ -9442,6 +9464,9 @@ var init_zh_tw = __esm({
     init_traditional_chinese();
     COPY2 = localeCopy("zh-TW");
     DICT_OVERRIDES = {
+      "No MCP servers found in supported apps.": "未在支援的應用程式中找到 MCP 伺服器。",
+      "Tool loading": "工具載入",
+      "On demand": "按需載入",
       "The model endpoint or model was not found (404). Check the base URL and model ID in model settings.": "找不到模型服務端點或模型（404）。請在模型設定中檢查基底網址與模型識別碼。",
       "Read aloud": "朗讀",
       "Stop reading": "停止朗讀",
@@ -9495,6 +9520,25 @@ var init_ja = __esm({
     init_copy();
     COPY3 = localeCopy("ja");
     JA = {
+      "Continue from where you stopped. Check any unfinished tool work before repeating it.": "中断したところから続けてください。ツールの操作を繰り返す前に、未完了の作業を確認してください。",
+      "Resume queued messages": "待機中のメッセージの送信を再開",
+      "Reading session history was interrupted. Try again.": "セッション履歴の読み込みが中断されました。もう一度お試しください。",
+      "Remote MCP unavailable": "リモート MCP を利用できません",
+      "{name} remote MCP requires an approved client.": "{name} のリモート MCP には承認済みクライアントが必要です。",
+      "Add the desktop local server under Custom:": "「カスタム」にデスクトップのローカルサーバーを追加:",
+      "Edit workspace folders": "作業フォルダーを編集",
+      "Edit folders in {name}": "{name} のフォルダーを編集",
+      "Primary folder": "メインフォルダー",
+      "Move folder up": "フォルダーを上へ移動",
+      "Remove folder": "フォルダーを削除",
+      "Choose each workspace folder only once.": "同じ作業フォルダーを重複して選択できません。",
+      "Auxiliary model": "補助モデル",
+      "Auxiliary models": "補助モデル設定",
+      "Session titles": "セッションのタイトル",
+      "Translation": "翻訳",
+      "Timeline reports": "タイムラインレポート",
+      "Enter a valid JSON value": "有効な JSON 値を入力してください",
+      "Start page": "スタートページ",
       "Read aloud": "読み上げ",
       "Stop reading": "読み上げを停止",
       "Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.": "Bot または Agent モードで、完了した返信の横にあるスピーカーを押すと読み上げます。音声チャットでも同じ設定を使います。",
@@ -11702,7 +11746,9 @@ var init_ja = __esm({
       "Server address": "サーバーアドレス",
       "Command, e.g. npx -y some-mcp": "コマンド（例: npx -y some-mcp）",
       "Scanning…": "スキャン中…",
-      "No MCP servers found in Claude Desktop, Cursor, or VS Code settings.": "Claude Desktop、Cursor、VS Code の設定に MCP サーバーが見つかりませんでした。",
+      "No MCP servers found in supported apps.": "対応するアプリに MCP サーバーが見つかりませんでした。",
+      "Tool loading": "ツールの読み込み",
+      "On demand": "必要に応じて",
       "Import {count}": "{count} 件をインポート",
       "All": "すべて",
       "Developer": "開発",
@@ -12488,6 +12534,7 @@ var init_ja = __esm({
       "No matching fonts": "一致するフォントがありません",
       'Use "{font}"': "「{font}」を使用",
       "Built-in engine": "内蔵エンジン",
+      "Model API": "モデル API",
       "No newline at end of file": "ファイル末尾に改行がありません",
       "Binary": "バイナリ",
       "Large": "大容量",
@@ -13805,6 +13852,25 @@ var init_ko = __esm({
     init_copy();
     COPY4 = localeCopy("ko");
     KO = {
+      "Continue from where you stopped. Check any unfinished tool work before repeating it.": "중단한 지점부터 계속하세요. 완료되지 않은 도구 작업은 다시 실행하기 전에 먼저 확인하세요.",
+      "Resume queued messages": "대기 중인 메시지 전송 재개",
+      "Reading session history was interrupted. Try again.": "세션 기록을 읽는 중에 중단되었습니다. 다시 시도하세요.",
+      "Remote MCP unavailable": "원격 MCP를 사용할 수 없음",
+      "{name} remote MCP requires an approved client.": "{name}의 원격 MCP에는 승인된 클라이언트가 필요합니다.",
+      "Add the desktop local server under Custom:": "사용자 지정에 데스크톱 로컬 서버 추가:",
+      "Edit workspace folders": "작업 공간 폴더 편집",
+      "Edit folders in {name}": "{name}의 폴더 편집",
+      "Primary folder": "기본 폴더",
+      "Move folder up": "폴더 위로 이동",
+      "Remove folder": "폴더 제거",
+      "Choose each workspace folder only once.": "같은 작업 공간 폴더를 두 번 선택할 수 없습니다.",
+      "Auxiliary model": "보조 모델",
+      "Auxiliary models": "보조 모델 설정",
+      "Session titles": "세션 제목",
+      "Translation": "번역",
+      "Timeline reports": "타임라인 보고서",
+      "Enter a valid JSON value": "올바른 JSON 값을 입력하세요",
+      "Start page": "시작 페이지",
       "Read aloud": "소리 내어 읽기",
       "Stop reading": "읽기 중지",
       "Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.": "Bot 또는 Agent 모드에서 완료된 답변 옆의 스피커를 누르면 읽어 줍니다. 음성 대화에도 같은 설정이 적용됩니다.",
@@ -16054,7 +16120,9 @@ var init_ko = __esm({
       "Server address": "서버 주소",
       "Command, e.g. npx -y some-mcp": "명령어 (예: npx -y some-mcp)",
       "Scanning…": "스캔 중…",
-      "No MCP servers found in Claude Desktop, Cursor, or VS Code settings.": "Claude Desktop, Cursor 또는 VS Code 설정에서 MCP 서버를 찾지 못했습니다.",
+      "No MCP servers found in supported apps.": "지원되는 앱에서 MCP 서버를 찾지 못했습니다.",
+      "Tool loading": "도구 로드",
+      "On demand": "필요할 때",
       "Import {count}": "{count}개 가져오기",
       "All": "전체",
       "Developer": "개발",
@@ -16842,6 +16910,7 @@ var init_ko = __esm({
       "No matching fonts": "일치하는 글꼴 없음",
       'Use "{font}"': '"{font}" 사용',
       "Built-in engine": "내장 엔진",
+      "Model API": "모델 API",
       "No newline at end of file": "파일 끝에 줄바꿈이 없습니다",
       "Binary": "바이너리",
       "Large": "대용량",
@@ -18160,6 +18229,25 @@ var init_es = __esm({
     init_copy();
     COPY5 = localeCopy("es");
     ES = {
+      "Continue from where you stopped. Check any unfinished tool work before repeating it.": "Continúa desde donde te detuviste. Comprueba las operaciones pendientes antes de repetirlas.",
+      "Resume queued messages": "Reanudar el envío de mensajes en cola",
+      "Reading session history was interrupted. Try again.": "Se interrumpió la lectura del historial de la sesión. Inténtalo de nuevo.",
+      "Remote MCP unavailable": "MCP remoto no disponible",
+      "{name} remote MCP requires an approved client.": "El MCP remoto de {name} requiere un cliente autorizado.",
+      "Add the desktop local server under Custom:": "Añade el servidor local de escritorio en Personalizados:",
+      "Edit workspace folders": "Editar carpetas del espacio de trabajo",
+      "Edit folders in {name}": "Editar carpetas en {name}",
+      "Primary folder": "Carpeta principal",
+      "Move folder up": "Subir carpeta",
+      "Remove folder": "Quitar carpeta",
+      "Choose each workspace folder only once.": "Selecciona cada carpeta del espacio de trabajo una sola vez.",
+      "Auxiliary model": "Modelo auxiliar",
+      "Auxiliary models": "Modelos auxiliares",
+      "Session titles": "Títulos de sesión",
+      "Translation": "Traducción",
+      "Timeline reports": "Informes de la cronología",
+      "Enter a valid JSON value": "Introduce un valor JSON válido",
+      "Start page": "Página de inicio",
       "Read aloud": "Leer en voz alta",
       "Stop reading": "Detener lectura",
       "Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.": "Pulsa el altavoz junto a una respuesta terminada en modo Bot o Agent para escucharla. El chat de voz usa la misma selección.",
@@ -20409,7 +20497,9 @@ var init_es = __esm({
       "Server address": "Dirección del servidor",
       "Command, e.g. npx -y some-mcp": "Comando, p. ej., npx -y some-mcp",
       "Scanning…": "Escaneando…",
-      "No MCP servers found in Claude Desktop, Cursor, or VS Code settings.": "No se encontraron servidores MCP en los ajustes de Claude Desktop, Cursor o VS Code.",
+      "No MCP servers found in supported apps.": "No se encontraron servidores MCP en las aplicaciones compatibles.",
+      "Tool loading": "Carga de herramientas",
+      "On demand": "Bajo demanda",
       "Import {count}": "Importar {count}",
       "All": "Todo",
       "Developer": "Desarrollador",
@@ -21197,6 +21287,7 @@ var init_es = __esm({
       "No matching fonts": "No hay fuentes coincidentes",
       'Use "{font}"': "Usar «{font}»",
       "Built-in engine": "Motor integrado",
+      "Model API": "API de modelos",
       "No newline at end of file": "Sin salto de línea al final del archivo",
       "Binary": "Binario",
       "Large": "Grande",
@@ -22515,6 +22606,25 @@ var init_fr = __esm({
     init_copy();
     COPY6 = localeCopy("fr");
     FR = {
+      "Continue from where you stopped. Check any unfinished tool work before repeating it.": "Reprenez là où vous vous êtes arrêté. Vérifiez les opérations inachevées avant de les répéter.",
+      "Resume queued messages": "Reprendre l’envoi des messages en attente",
+      "Reading session history was interrupted. Try again.": "La lecture de l’historique de la session a été interrompue. Réessayez.",
+      "Remote MCP unavailable": "MCP distant indisponible",
+      "{name} remote MCP requires an approved client.": "Le MCP distant de {name} exige un client approuvé.",
+      "Add the desktop local server under Custom:": "Ajoutez le serveur local de l’application dans Personnalisés:",
+      "Edit workspace folders": "Modifier les dossiers du projet",
+      "Edit folders in {name}": "Modifier les dossiers dans {name}",
+      "Primary folder": "Dossier principal",
+      "Move folder up": "Remonter le dossier",
+      "Remove folder": "Retirer le dossier",
+      "Choose each workspace folder only once.": "Ne sélectionnez chaque dossier du projet qu’une seule fois.",
+      "Auxiliary model": "Modèle auxiliaire",
+      "Auxiliary models": "Modèles auxiliaires",
+      "Session titles": "Titres des sessions",
+      "Translation": "Traduction",
+      "Timeline reports": "Rapports de la chronologie",
+      "Enter a valid JSON value": "Saisissez une valeur JSON valide",
+      "Start page": "Page de démarrage",
       "Read aloud": "Lire à voix haute",
       "Stop reading": "Arrêter la lecture",
       "Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.": "Appuyez sur le haut-parleur près d’une réponse terminée en mode Bot ou Agent pour l’écouter. Le chat vocal utilise le même réglage.",
@@ -24722,7 +24832,9 @@ var init_fr = __esm({
       "Server address": "Adresse du serveur",
       "Command, e.g. npx -y some-mcp": "Commande, ex. npx -y some-mcp",
       "Scanning…": "Analyse…",
-      "No MCP servers found in Claude Desktop, Cursor, or VS Code settings.": "Aucun serveur MCP trouvé dans les paramètres de Claude Desktop, Cursor ou VS Code.",
+      "No MCP servers found in supported apps.": "Aucun serveur MCP trouvé dans les applications compatibles.",
+      "Tool loading": "Chargement des outils",
+      "On demand": "À la demande",
       "Import {count}": "Importer {count}",
       "All": "Tout",
       "Developer": "Développement",
@@ -25508,6 +25620,7 @@ var init_fr = __esm({
       "No matching fonts": "Aucune police correspondante",
       'Use "{font}"': "Utiliser « {font} »",
       "Built-in engine": "Moteur intégré",
+      "Model API": "API de modèles",
       "No newline at end of file": "Aucune nouvelle ligne en fin de fichier",
       "Binary": "Binaire",
       "Large": "Volumineux",
@@ -26825,6 +26938,25 @@ var init_de = __esm({
     init_copy();
     COPY7 = localeCopy("de");
     DE = {
+      "Continue from where you stopped. Check any unfinished tool work before repeating it.": "Setze die Arbeit an der unterbrochenen Stelle fort. Prüfe offene Werkzeugaktionen, bevor du sie wiederholst.",
+      "Resume queued messages": "Senden wartender Nachrichten fortsetzen",
+      "Reading session history was interrupted. Try again.": "Das Lesen des Sitzungsverlaufs wurde unterbrochen. Versuche es erneut.",
+      "Remote MCP unavailable": "Remote-MCP nicht verfügbar",
+      "{name} remote MCP requires an approved client.": "Für das Remote-MCP von {name} ist ein zugelassener Client erforderlich.",
+      "Add the desktop local server under Custom:": "Füge den lokalen Desktopserver unter Benutzerdefiniert hinzu:",
+      "Edit workspace folders": "Arbeitsbereichsordner bearbeiten",
+      "Edit folders in {name}": "Ordner in {name} bearbeiten",
+      "Primary folder": "Hauptordner",
+      "Move folder up": "Ordner nach oben verschieben",
+      "Remove folder": "Ordner entfernen",
+      "Choose each workspace folder only once.": "Wähle jeden Arbeitsbereichsordner nur einmal aus.",
+      "Auxiliary model": "Hilfsmodell",
+      "Auxiliary models": "Hilfsmodelle",
+      "Session titles": "Sitzungstitel",
+      "Translation": "Übersetzung",
+      "Timeline reports": "Zeitleistenberichte",
+      "Enter a valid JSON value": "Gib einen gültigen JSON-Wert ein",
+      "Start page": "Startseite",
       "Read aloud": "Vorlesen",
       "Stop reading": "Vorlesen beenden",
       "Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.": "Drücke im Bot- oder Agent-Modus den Lautsprecher neben einer fertigen Antwort, um sie vorzulesen. Der Sprachchat verwendet dieselbe Auswahl.",
@@ -29074,7 +29206,9 @@ var init_de = __esm({
       "Server address": "Serveradresse",
       "Command, e.g. npx -y some-mcp": "Befehl, z. B. npx -y some-mcp",
       "Scanning…": "Wird gesucht…",
-      "No MCP servers found in Claude Desktop, Cursor, or VS Code settings.": "Keine MCP-Server in den Einstellungen von Claude Desktop, Cursor oder VS Code gefunden.",
+      "No MCP servers found in supported apps.": "Keine MCP-Server in unterstützten Apps gefunden.",
+      "Tool loading": "Werkzeuge laden",
+      "On demand": "Bei Bedarf",
       "Import {count}": "{count} importieren",
       "All": "Alle",
       "Developer": "Entwicklung",
@@ -29862,6 +29996,7 @@ var init_de = __esm({
       "No matching fonts": "Keine passenden Schriften",
       'Use "{font}"': "„{font}“ verwenden",
       "Built-in engine": "Integrierte Engine",
+      "Model API": "Modell-API",
       "No newline at end of file": "Kein Zeilenumbruch am Dateiende",
       "Binary": "Binär",
       "Large": "Groß",
@@ -58847,7 +58982,7 @@ function startModel(roster) {
   const fallback = usable.find((model) => !model.pickerHidden);
   return (adjustableCloudAlternative(fallback, usable) ?? fallback)?.ref ?? "";
 }
-function createPayload({ name, look, image: image2, model, effort, brief, role, instructions, agentPreset, ownLook = false, sectionId, pickModel = false }) {
+function createPayload({ name, look, image: image2, model, effort, brief, role, instructions, workDir, extraDirs = [], agentPreset, ownLook = false, sectionId, pickModel = false }) {
   const badge = !image2 && !ownLook && isLocalRoute(model) ? agentAvatar(String(model).split("/")[0]) : void 0;
   const payload = { name, color: look.color, avatar: image2 ? { shape: look.shape, image: image2 } : badge !== void 0 ? { shape: look.shape, image: badge.image } : { shape: look.shape } };
   if (model) payload.model = model;
@@ -58858,6 +58993,10 @@ function createPayload({ name, look, image: image2, model, effort, brief, role, 
   if (cleanRole) payload.role = cleanRole;
   const cleanInstructions = String(instructions ?? "").trim();
   if (cleanInstructions) payload.instructions = cleanInstructions;
+  const folder = typeof workDir === "string" ? workDir.trim() : "";
+  if (folder) payload.workDir = folder;
+  const extras = [...new Set(extraDirs.map((path2) => path2.trim()).filter((path2) => path2 && path2 !== folder))];
+  if (extras.length > 0) payload.extraDirs = extras;
   if (agentPreset !== void 0) payload.agentPreset = agentPreset;
   if (sectionId) payload.sectionId = sectionId;
   return payload;
@@ -59047,7 +59186,7 @@ function CliList({ agents, known, scanning, refresh, selected, onPick, actions }
 var RunModeSwitch = ({ mode, setMode }) => (0, import_react40.createElement)(
   Segmented,
   { label: t("Engine"), value: mode },
-  (0, import_react40.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Built-in engine")),
+  (0, import_react40.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Model API")),
   (0, import_react40.createElement)("button", { type: "button", "aria-pressed": mode === "local", onClick: () => setMode("local") }, t("Local agent"))
 );
 var ReadingModels = () => (0, import_react40.createElement)(
@@ -59095,7 +59234,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: Card2, disabled = 
       (0, import_react40.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react40.createElement)("span", { className: "bt-bs-label" }, bot.engine === void 0 ? t("Built-in engine") : engineName, bot.engine === void 0 ? null : (0, import_react40.createElement)(AgentBadge, { engine: bot.engine }))
+        (0, import_react40.createElement)("span", { className: "bt-bs-label" }, bot.engine === void 0 ? t("Model API") : engineName, bot.engine === void 0 ? null : (0, import_react40.createElement)(AgentBadge, { engine: bot.engine }))
       ),
       (0, import_react40.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, "aria-expanded": open, onClick: () => open ? setOpen(false) : start() }, open ? t("Cancel") : t("Switch"))
     ),
@@ -59250,7 +59389,8 @@ function FolderMenu({
   wide = false,
   disabled = false,
   label,
-  renderTrigger
+  renderTrigger,
+  portalRef
 }) {
   const committedSel = normalizeSelection(value, extraDirs);
   const allowMultiple = multiple && !team && typeof onCommit === "function";
@@ -59835,7 +59975,7 @@ function FolderMenu({
       { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": label ?? (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0, inert: leaving || void 0 },
       shownView,
       problem ? (0, import_react41.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem) : null
-    ), document.body) : null
+    ), portalRef?.current ?? document.body) : null
   );
 }
 function WorkingFolders({
@@ -60626,6 +60766,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose, requireComma
     let payload;
     try {
       payload = { name: draft.name.trim(), kind: draft.kind, description: draft.description };
+      if (draft.kind === "mcp" && draft.toolLoading !== void 0) payload.toolLoading = draft.toolLoading;
       if (draft.kind === "mcp" && draft.transport === "stdio") {
         payload.transport = "stdio";
         payload.command = draft.command;
@@ -60680,6 +60821,22 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose, requireComma
           { value: "streamable-http", label: t("HTTP server") }
         ],
         onChange: (value) => set("transport", value)
+      })
+    ) : null,
+    draft.kind === "mcp" ? (0, import_react43.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row" },
+      (0, import_react43.createElement)("span", { className: "bt-set-copy" }, (0, import_react43.createElement)("span", { className: "bt-bs-label" }, t("Tool loading"))),
+      (0, import_react43.createElement)(SelectMenu, {
+        className: "bt-task-bot",
+        "aria-label": t("Tool loading"),
+        value: draft.toolLoading ?? "eager",
+        disabled,
+        options: [
+          { value: "eager", label: t("Always on") },
+          { value: "on-demand", label: t("On demand") }
+        ],
+        onChange: (value) => set("toolLoading", value)
       })
     ) : null,
     draft.kind === "mcp" && draft.transport === "stdio" ? (0, import_react43.createElement)(
@@ -63788,6 +63945,7 @@ function ConnectorMark({ connector }) {
   return (0, import_react51.createElement)("span", { className: "bt-connector-mono", style: { "--bt-hue": hash % 360 }, "aria-hidden": true }, (connector.name ?? "?").slice(0, 1).toUpperCase());
 }
 function statusText2(connector) {
+  if ((connector.state === "off" || connector.state === "needs-sign-in") && connector.auth?.allowlist && !connector.auth.client?.id) return t("Remote MCP unavailable");
   if (connector.state === "connecting") return connector.pending ? t("Waiting for sign-in…") : t("Connecting…");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
@@ -63960,6 +64118,7 @@ function ConnectorRow({ connector, actions, readOnly = false }) {
   };
   const on = connector.state !== "off" && connector.state !== "needs-client";
   const pending = connector.pending;
+  const allowlist = (connector.state === "off" || connector.state === "needs-sign-in") && !connector.auth?.client?.id ? connector.auth?.allowlist : void 0;
   const locked = busy || readOnly;
   const row = (0, import_react51.useRef)(null);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
@@ -63980,6 +64139,7 @@ function ConnectorRow({ connector, actions, readOnly = false }) {
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
+  else if (allowlist) actionsNode = on ? button2(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button2(t("Sign in again"), signIn), button2(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (connector.state === "error") actionsNode = [button2(t("Try again"), () => void run2(actions.connectorRetry(connector.id))), button2(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on) actionsNode = button2(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
@@ -64025,6 +64185,23 @@ function ConnectorRow({ connector, actions, readOnly = false }) {
       setForm(null);
       setError(null);
     } }) : null,
+    allowlist && !pending?.kind ? (0, import_react51.createElement)(
+      "div",
+      { className: "bt-connector-form" },
+      (0, import_react51.createElement)("p", null, t("{name} remote MCP requires an approved client.", { name: connector.name })),
+      (0, import_react51.createElement)(
+        "div",
+        { className: "bt-connector-setup" },
+        (0, import_react51.createElement)("span", null, t("Add the desktop local server under Custom:")),
+        (0, import_react51.createElement)("code", { className: "bt-connector-uri" }, allowlist.localUrl)
+      ),
+      (0, import_react51.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react51.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(allowlist.docsUrl) }, t("Official help")),
+        (0, import_react51.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(allowlist.localUrl) }, t("Copy"))
+      )
+    ) : null,
     error ? (0, import_react51.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(error)) : null
   );
 }
@@ -64291,6 +64468,14 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? (0, import_react51.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
+var IMPORT_SOURCE_NAMES = {
+  claude: "Claude Desktop",
+  cursor: "Cursor",
+  vscode: "VS Code",
+  "kimi-code": "Kimi Code",
+  zcode: "ZCode",
+  antigravity: "Antigravity"
+};
 function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, readOnly = false }) {
   const [kind, setKind] = (0, import_react51.useState)(initialKind);
   const [name, setName] = (0, import_react51.useState)("");
@@ -64301,6 +64486,21 @@ function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, read
   const [picked, setPicked] = (0, import_react51.useState)([]);
   const row = (0, import_react51.useRef)(null);
   useMorph(row, `${kind}:${found === null}`);
+  (0, import_react51.useEffect)(() => {
+    if (kind !== "import" || found !== null || readOnly) return;
+    let active = true;
+    Promise.resolve().then(() => actions.connectorImportScan()).then(
+      (list) => {
+        if (active) setFound(Array.isArray(list) ? list : list?.items ?? []);
+      },
+      () => {
+        if (active) setFound([]);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [actions, kind, found, readOnly]);
   const reset = () => {
     setKind(initialKind);
     setName("");
@@ -64314,7 +64514,6 @@ function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, read
   const choose = (next) => {
     setKind(next);
     if (next !== "url") setOauth(false);
-    if (next === "import" && found === null) void Promise.resolve(actions.connectorImportScan()).then((list) => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]));
   };
   const key = (item) => `${item.source}:${item.name}`;
   const ready = name.trim() !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
@@ -64325,12 +64524,7 @@ function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, read
       "div",
       { className: "bt-connector-head" },
       (0, import_react51.createElement)("span", { className: "bt-connector-mark" }, (0, import_react51.createElement)(ConnectorMark, { connector: { id: "custom", name: "+" } })),
-      (0, import_react51.createElement)(
-        "span",
-        { className: "bt-connector-text" },
-        (0, import_react51.createElement)("span", { className: "bt-connector-name" }, t("Other MCP server")),
-        (0, import_react51.createElement)("span", { className: "bt-connector-status" }, t("An address, a command, or one from Claude Desktop, Cursor, or VS Code"))
-      ),
+      (0, import_react51.createElement)("span", { className: "bt-connector-name" }, t("Other MCP server")),
       kind === null ? (0, import_react51.createElement)("span", { className: "bt-connector-actions" }, (0, import_react51.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => {
         if (!readOnly) choose("url");
       } }, t("Add"))) : null
@@ -64345,14 +64539,18 @@ function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, read
           if (!readOnly) choose(id);
         } }, label))
       ),
-      kind === "import" ? found === null ? (0, import_react51.createElement)("span", { className: "bt-set-hint" }, t("Scanning…")) : found.length === 0 ? (0, import_react51.createElement)("span", { className: "bt-set-hint" }, t("No MCP servers found in Claude Desktop, Cursor, or VS Code settings.")) : (0, import_react51.createElement)("div", { className: "bt-mail-rules" }, found.map((item) => (0, import_react51.createElement)(
+      kind === "import" ? found === null ? (0, import_react51.createElement)("span", { className: "bt-set-hint" }, t("Scanning…")) : found.length === 0 ? (0, import_react51.createElement)("span", { className: "bt-set-hint" }, t("No MCP servers found in supported apps.")) : (0, import_react51.createElement)("div", { className: "bt-mail-rules" }, found.map((item) => (0, import_react51.createElement)(
         "div",
         { key: key(item), className: "bt-mail-rule" },
         (0, import_react51.createElement)(
           "span",
           { className: "bt-connector-text" },
           (0, import_react51.createElement)("span", { className: "bt-mail-rule-name" }, item.name),
-          (0, import_react51.createElement)("span", { className: "bt-connector-status" }, `${item.source} · ${item.url ?? item.command}`)
+          (0, import_react51.createElement)("span", { className: "bt-connector-status" }, [
+            IMPORT_SOURCE_NAMES[item.source] ?? item.source,
+            item.url ?? item.command,
+            item.disabled ? t("Disabled") : void 0
+          ].filter(Boolean).join(" · "))
         ),
         (0, import_react51.createElement)(Switch, { label: item.name, disabled: readOnly, on: picked.some((p) => key(p) === key(item)), onChange: (on) => setPicked((list) => on ? [...list, { source: item.source, name: item.name }] : list.filter((p) => key(p) !== key(item))) })
       ))) : [
@@ -71984,7 +72182,7 @@ function TeamSidebar(props) {
     }
     state.springs.set({ slide: targetSlide, margin: targetMargin, pane: paneOffset }, curves, false);
   }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, leadingWidth, paneOffset, frameSnap.viewport]);
-  (0, import_react66.useEffect)(() => () => {
+  (0, import_react66.useLayoutEffect)(() => () => {
     activeDrag.current?.cancel(false);
     slideRef.current?.stop(true);
     if (typeof document !== "undefined") chatRoom.setLeft(null);
@@ -82907,7 +83105,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
 // src/client/connectors-page.js
 var import_react97 = require("react");
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
-var FEATURED = ["github", "mail", "notion", "linear", "figma", "slack"];
+var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
 var matches = (query, ...texts2) => query === "" || texts2.join(" ").toLowerCase().includes(query.toLowerCase());
 function useJustConnected(state) {
@@ -82927,12 +83125,16 @@ function AppIcon({ app, size = 36 }) {
   return (0, import_react97.createElement)("span", { className: "bt-app-icon", style: { width: size, height: size } }, (0, import_react97.createElement)(ConnectorMark, { connector: app }));
 }
 function tileStatus(app) {
+  if (remoteRestricted(app)) return t("Remote MCP unavailable");
   if (app.state === "ready") return app.account ?? null;
   if (app.state === "connecting") return app.pending ? t("Waiting for sign-in…") : t("Connecting…");
   if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
   return null;
+}
+function remoteRestricted(app) {
+  return (app.state === "off" || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
 }
 function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false }) {
   const [busy, setBusy] = (0, import_react97.useState)(false);
@@ -82959,9 +83161,11 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   };
   const ready = app.state === "ready";
   const off = app.state === "off";
+  const restricted = remoteRestricted(app);
   const status = error ? hostText(error) : tileStatus(app);
-  const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : app.state === "error" ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
+  const label = busy ? t("Connecting…") : restricted ? t("Open") : ready ? t("Connected") : off ? t("Connect") : app.state === "error" ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
   const press = () => {
+    if (restricted) return onOpen();
     if (readOnly && (off || app.state === "error")) return void 0;
     if (off) return connect2();
     if (app.state === "error") return void run2(actions.connectorRetry(app.id));
@@ -82986,7 +83190,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     ),
     signIn ? null : (0, import_react97.createElement)(
       "button",
-      { type: "button", className: ready ? "bt-app-btn bt-app-btn-done" : "bt-app-btn", disabled: busy || readOnly && (off || app.state === "error"), onClick: press },
+      { type: "button", className: ready ? "bt-app-btn bt-app-btn-done" : "bt-app-btn", disabled: busy || readOnly && !restricted && (off || app.state === "error"), onClick: press },
       ready ? (0, import_react97.createElement)(CheckIcon) : null,
       label
     ),
@@ -83260,6 +83464,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [reading, readModels, probedModels, modelError] = useAgentModels(actions, mode === "local" ? routeOf(agentModel) : "");
   const [role, setRole] = (0, import_react98.useState)("");
   const [instructions, setInstructions] = (0, import_react98.useState)("");
+  const [folders, setFolders] = (0, import_react98.useState)({ workDir: "", extraDirs: [] });
   const local = mode === "local";
   const model = modelPick?.ref ?? startModel(roster);
   const chosen = local ? agentModel : model;
@@ -83271,13 +83476,35 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
   const problem = nameProblem(finalName);
   const blocked = busy || clash || Boolean(problem) || local && chosen === "";
+  const runFolder = async (task) => {
+    try {
+      return await task;
+    } catch (failure) {
+      setError(failure?.message ?? String(failure));
+      return false;
+    }
+  };
   const create = async () => {
     if (blocked) return;
     setError("");
     setBusy(true);
     try {
       const pickModel = !local && !chosen && (roster.models ?? []).some((entry) => entry.pickerHidden);
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image: image2, model: chosen, effort: chosenEffort, brief, role: inline ? role : void 0, instructions: inline ? instructions : void 0, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId, pickModel }));
+      const bot = await actions.createBot(createPayload({
+        name: finalName,
+        look,
+        image: image2,
+        model: chosen,
+        effort: chosenEffort,
+        brief,
+        role,
+        instructions,
+        ...folders,
+        agentPreset: local ? void 0 : pickedPreset,
+        ownLook,
+        sectionId: start?.sectionId,
+        pickModel
+      }));
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -83311,7 +83538,6 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const card = (0, import_react98.createElement)(
     "div",
     { className: "bt-create-card" },
-    (0, import_react98.createElement)(RunModeSwitch, { mode, setMode }),
     (0, import_react98.createElement)(
       "div",
       { className: "bt-create-preview" },
@@ -83380,19 +83606,35 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       }),
       problem ? (0, import_react98.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem)) : clash ? (0, import_react98.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
     ),
-    // Only the Settings entry asks what the Bot does; New chat keeps its short form.
-    inline ? (0, import_react98.createElement)(
+    (0, import_react98.createElement)(
       "label",
       { className: "bt-field" },
       (0, import_react98.createElement)("span", { className: "bt-field-label" }, t("Label")),
       (0, import_react98.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
-    ) : null,
-    inline ? (0, import_react98.createElement)(
+    ),
+    (0, import_react98.createElement)(
       "label",
       { className: "bt-field" },
       (0, import_react98.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
       (0, import_react98.createElement)("textarea", { className: "bt-input bt-input-area", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
-    ) : null,
+    ),
+    (0, import_react98.createElement)(
+      "div",
+      { className: "bt-field" },
+      (0, import_react98.createElement)("span", { className: "bt-field-label" }, t("Working folder")),
+      (0, import_react98.createElement)(FolderMenu, {
+        value: folders.workDir,
+        extraDirs: folders.extraDirs,
+        multiple: true,
+        wide: true,
+        portalRef,
+        actions,
+        onCommit: setFolders,
+        run: runFolder,
+        disabled: busy
+      })
+    ),
+    (0, import_react98.createElement)(RunModeSwitch, { mode, setMode }),
     local ? (0, import_react98.createElement)(
       "div",
       { className: "bt-field" },
@@ -95613,30 +95855,35 @@ function createConnectionFeedback(onChange, {
 var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
 function hasContextProperty(ctx, name) {
   const props = ctx?.reflect?.props;
-  return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
+  return Boolean(props && (Object.hasOwn(props, name) || Object.hasOwn(props, name.replaceAll(".", ":"))));
+}
+function associatedKey(ctx, serviceName, propName) {
+  const key = `${serviceName}:${propName}`;
+  return hasContextProperty(ctx, key) ? key : `${serviceName}.${propName}`;
 }
 function readServiceMember(ctx, serviceName, propName) {
-  const dotted = `${serviceName}.${propName}`;
-  const direct = ctx?.get?.(dotted);
+  const key = associatedKey(ctx, serviceName, propName);
+  const direct = ctx?.get?.(key);
   if (direct !== void 0) return direct;
-  if (hasContextProperty(ctx, dotted)) return void 0;
+  if (hasContextProperty(ctx, key)) return void 0;
   return ctx?.get?.(serviceName)?.[propName];
 }
 function callServiceMethod(ctx, serviceName, methodName, ...args) {
-  const dotted = `${serviceName}.${methodName}`;
-  const direct = ctx?.get?.(dotted);
+  const key = associatedKey(ctx, serviceName, methodName);
+  const direct = ctx?.get?.(key);
   if (typeof direct === "function") return direct(...args);
-  if (hasContextProperty(ctx, dotted)) return void 0;
+  if (hasContextProperty(ctx, key)) return void 0;
   const service2 = ctx?.get?.(serviceName);
   return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
 }
 function createSessionStatusSource(ctx) {
   const uiSession = ctx.uiSession;
+  const key = associatedKey(ctx, "uiSession", "sessionStatus");
   const listeners5 = /* @__PURE__ */ new Set();
   let disposed = false;
   let active = null;
   let unsubActive = null;
-  let dottedSource = null;
+  let associatedSource = null;
   let fallbackSource = null;
   const emit = () => {
     if (disposed) return;
@@ -95644,7 +95891,7 @@ function createSessionStatusSource(ctx) {
   };
   const rebind = () => {
     if (disposed) return;
-    const next = dottedSource ?? fallbackSource ?? null;
+    const next = associatedSource ?? fallbackSource ?? null;
     if (next === active) return;
     unsubActive?.();
     unsubActive = null;
@@ -95654,20 +95901,20 @@ function createSessionStatusSource(ctx) {
     }
     emit();
   };
-  const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
+  const associatedFiber = typeof ctx.inject === "function" ? ctx.inject([key], (scope) => {
     scope.effect(() => {
       if (disposed) return () => {
       };
-      const status = scope["uiSession.sessionStatus"];
-      dottedSource = status && typeof status.getSnapshot === "function" ? status : null;
+      const status = scope[key];
+      associatedSource = status && typeof status.getSnapshot === "function" ? status : null;
       rebind();
       return () => {
-        dottedSource = null;
+        associatedSource = null;
         rebind();
       };
-    }, "ds-bot: uiSession.sessionStatus");
+    }, "ds-bot: Session status");
   }) : null;
-  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
+  if (!hasContextProperty(ctx, key)) {
     const direct = uiSession?.sessionStatus;
     if (direct && typeof direct.getSnapshot === "function") {
       fallbackSource = direct;
@@ -95692,10 +95939,10 @@ function createSessionStatusSource(ctx) {
       unsubActive?.();
       unsubActive = null;
       active = null;
-      dottedSource = null;
+      associatedSource = null;
       fallbackSource = null;
       listeners5.clear();
-      dottedFiber?.dispose?.();
+      associatedFiber?.dispose?.();
     }
   };
 }
@@ -99460,17 +99707,18 @@ async function submitSide({ call: call2, roster, sessionId, args, attachments, o
   return { kind: "success" };
 }
 var panelHasStrip = (canBrowse, tabCount, sideCount, hasTask = false, workspaceCount = 0) => canBrowse === true && tabCount > 0 || sideCount > 0 || hasTask === true || workspaceCount > 0;
-function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles }) {
+function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles, canStart }) {
   const keys2 = [];
   if (canBrowse === true) keys2.push("new-tab");
   if (canSide === true) keys2.push("side");
   const tail2 = [];
   if (canTerminal === true) tail2.push("terminal");
   if (canFiles === true) tail2.push("files");
+  if (canStart === true) tail2.push("start");
   if (keys2.length > 0 && tail2.length > 0) keys2.push("sep");
   return [...keys2, ...tail2];
 }
-function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) {
+function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles, canStart }) {
   const keys2 = [];
   if (bot === true && canBrowse === true) keys2.push("browser");
   if (bot === true) keys2.push("side");
@@ -99478,6 +99726,7 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) 
   if (bot === true || room2 === true) {
     if (canTerminal === true) tail2.push("terminal");
     if (canFiles === true) tail2.push("files");
+    if (canStart === true) tail2.push("start");
   }
   if (keys2.length > 0 && tail2.length > 0) keys2.push("sep");
   return [...keys2, ...tail2];
@@ -103963,7 +104212,8 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, a
     room: room2 !== void 0,
     canBrowse: bot !== void 0 && roster.browser === true && actions.openBrowser !== void 0,
     canTerminal: actions.canOpenTerminal?.() === true,
-    canFiles: actions.canOpenFiles?.() === true
+    canFiles: actions.canOpenFiles?.() === true,
+    canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, sessionId));
   const top = (0, import_react145.createElement)(
     "div",
@@ -104119,6 +104369,7 @@ var ForwardIcon = icon2(["M7.5 4.5L13 10l-5.5 5.5"]);
 var ReloadIcon = icon2(["M15.5 10a5.5 5.5 0 1 1-1.6-3.9", "M15.5 3.5v3.5H12"]);
 var StopIcon2 = icon2(["M5.5 5.5l9 9M14.5 5.5l-9 9"]);
 var CloseIcon3 = icon2(["M5.5 5.5l9 9M14.5 5.5l-9 9"]);
+var PanelStartIcon = icon2(["M3.5 4.5h13v11h-13z", "M3.5 7.5h13", "M7 11h2m2 0h2"]);
 var PlusTabIcon = icon2(["M10 4.5v11M4.5 10h11"], 1.75);
 var LockIcon2 = icon2(["M6.5 9V7a3.5 3.5 0 0 1 7 0v2", "M5.5 9h9v7h-9z"]);
 var ImportIcon = icon2(["M10 3.5v8", "M6.75 8.5L10 11.75l3.25-3.25", "M4.5 13.25v1.25A1.5 1.5 0 0 0 6 16h8a1.5 1.5 0 0 0 1.5-1.5v-1.25"]);
@@ -104235,6 +104486,8 @@ function menuItemFor(key, actions, subject) {
       return { key, icon: TerminalIcon, label: t("Terminal"), onPick: report(() => actions.newTerminal()) };
     case "files":
       return { key, icon: FolderIcon, label: t("Files"), onPick: report(() => actions.openFiles()) };
+    case "start":
+      return { key, icon: PanelStartIcon, label: t("Start page"), onPick: report(() => actions.openRightStart()) };
     default:
       return { sep: true };
   }
@@ -104390,7 +104643,8 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     canBrowse,
     canSide: Boolean(bot),
     canTerminal: actions.canOpenTerminal?.() === true,
-    canFiles: actions.canOpenFiles?.() === true
+    canFiles: actions.canOpenFiles?.() === true,
+    canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, key === "browser" || key === "new-tab" ? browserId : subject));
   const extraItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : [];
   const items = extraItems.length > 0 ? baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems : baseItems;
@@ -108862,6 +109116,15 @@ ${rules.join("\n")}` : rules.join("\n");
     actions.closePanel();
     try {
       callServiceMethod(ctx, "sidebarRight", "openTab", "files");
+    } catch (error) {
+      actions.reportError(error, "right-sidebar");
+    }
+  };
+  actions.canOpenRightStart = () => typeof readServiceMember(ctx, "sidebarRight", "openTab") === "function" && ctx.get("sidebarRightTabs")?.get("guide") !== void 0;
+  actions.openRightStart = () => {
+    actions.closePanel();
+    try {
+      callServiceMethod(ctx, "sidebarRight", "openTab", "guide");
     } catch (error) {
       actions.reportError(error, "right-sidebar");
     }

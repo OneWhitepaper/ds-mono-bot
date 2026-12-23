@@ -1,3 +1,5 @@
+import { workspaceMainDirectory } from './services.js'
+
 const error = (code, message) => Object.assign(new Error(message), { code: `bot/${code}` })
 const invalid = message => error('invalid', message)
 const refused = message => error('refused', message)
@@ -43,7 +45,12 @@ export function installAgentAutomations(rt, desktop = process.env.DS_BOT_APP ===
   const agentSession = id => ownerOf(id) !== undefined && !teamSession(id) && !archive(id)
   const actorFor = (owner, preferred) => [preferred, ...(owner?.sessions ?? [])].find(id => agentSession(id) && ownerOf(id).id === owner?.id)
   const defaultOwner = () => Object.values(rt.state?.agents ?? {}).find(owner => owner.sessions?.some(agentSession))
-  const workspaceEntries = () => ctx.workspaceRegistry?.list?.() ?? []
+  const registry = ctx.workspaceRegistry
+  const workspaceEntries = () => (registry?.list?.() ?? []).map(workspace => ({
+    id: workspace.id,
+    title: workspace.title,
+    path: workspaceMainDirectory(registry, workspace),
+  }))
   const reservations = () => Array.isArray(rt.state?.agentAutomationReservations) ? rt.state.agentAutomationReservations : []
 
   async function saveReservation(task, owner) {
@@ -94,9 +101,11 @@ export function installAgentAutomations(rt, desktop = process.env.DS_BOT_APP ===
   function taskFor(task, owner) {
     const { involvedSessionIds: _, target, lastDelivery, ...rest } = task
     const receipt = deliveryFor(lastDelivery, owner)
+    const matches = target.create?.cwd === undefined ? [] : workspaceEntries().filter(item => item.path === target.create.cwd)
+    const workspaceId = target.create?.workspaceId ?? (matches.length === 1 ? matches[0].id : undefined)
     return {
       ...rest,
-      target: target.kind === 'session' ? target : { kind: target.kind, workspaceId: workspaceEntries().find(item => item.path === target.create?.cwd)?.id },
+      target: target.kind === 'session' ? target : { kind: target.kind, workspaceId },
       lastDelivery: receipt,
       actorSessionId: actorFor(owner, task.involvedSessionIds?.[0]),
     }
@@ -119,11 +128,20 @@ export function installAgentAutomations(rt, desktop = process.env.DS_BOT_APP ===
     if ((raw.kind !== 'new' && raw.kind !== 'new_once') || Object.keys(raw).some(key => key !== 'kind' && key !== 'workspaceId')) {
       throw invalid('Choose where the task will run.')
     }
-    const cwd = raw.workspaceId === undefined ? rt.teamFolder?.() : ctx.workspaceRegistry?.get(raw.workspaceId)?.path
+    const workspace = raw.workspaceId === undefined ? undefined : registry?.get(raw.workspaceId)
+    const cwd = raw.workspaceId === undefined ? rt.teamFolder?.() : workspaceMainDirectory(registry, workspace)
     if (typeof cwd !== 'string' || typeof rt.cleanWorkDir !== 'function') throw refused('Choose an available workspace.')
     try {
       const resolved = await rt.cleanWorkDir(cwd)
       if (await rt.privateClash?.(resolved ?? cwd)) throw new Error('Private workspace')
+      if (workspace?.defaultEnvironmentId !== undefined) {
+        const environment = registry.environments.get(workspace.defaultEnvironmentId)
+        for (const { path } of environment.resources) {
+          const verified = await rt.cleanWorkDir(path)
+          if (await rt.privateClash?.(verified ?? path)) throw new Error('Private workspace')
+        }
+        return { kind: raw.kind, create: { workspaceId: workspace.id } }
+      }
       return { kind: raw.kind, create: { cwd: resolved ?? cwd } }
     } catch {
       throw refused('Choose an available workspace.')

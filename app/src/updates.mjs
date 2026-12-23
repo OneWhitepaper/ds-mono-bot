@@ -328,6 +328,7 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
   let cancelling = null
   let manualDownload = false
   let autoInstallReady = false
+  let quitInstallDisarmed = false
   updater.autoDownload = auto
   updater.autoInstallOnAppQuit = auto
   if (feed) updater.setFeedURL({ provider: 'generic', url: feed })
@@ -342,8 +343,9 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     try { cancel?.cancel?.() } catch { /* ignore */ }
   }
   const install = async () => {
+    if (quitInstallDisarmed) return
     await beforeInstall()
-    updater.quitAndInstall(true, true)
+    if (!quitInstallDisarmed) updater.quitAndInstall(true, true)
   }
   let asked
   let pendingNotes = ''
@@ -383,7 +385,8 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     // armed and reads autoInstallOnAppQuit dynamically at quit.
     autoInstallReady = autoInstallReady || updater.autoInstallOnAppQuit === true
     log.info(`MoMo bot: update ${version} downloaded`)
-    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady, ...(notes ? { notes } : {}) })
+    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady && !quitInstallDisarmed, ...(notes ? { notes } : {}) })
+    if (quitInstallDisarmed) return
     if (!auto || ask === undefined || asked === version) return
     asked = version
     void (notes ? ask(version, { notes }) : ask(version)).then(now => (now ? install() : undefined))
@@ -471,7 +474,7 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     if (next === auto) return holder.state()
     auto = next
     updater.autoDownload = auto
-    updater.autoInstallOnAppQuit = auto
+    updater.autoInstallOnAppQuit = auto && !quitInstallDisarmed
     if (auto) startTimer()
     else {
       stopTimer()
@@ -494,7 +497,7 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     } else if (current.phase === 'idle' || current.phase === 'failed') {
       run()
     } else if (current.phase === 'downloaded') {
-      set({ phase: 'downloaded', version: current.version, autoInstall: autoInstallReady })
+      set({ phase: 'downloaded', version: current.version, autoInstall: autoInstallReady && !quitInstallDisarmed })
     } else {
       set(current)
     }
@@ -504,5 +507,11 @@ export function watchUpdates({ updater, beforeInstall, ask, feed, log = console,
     run()
     startTimer()
   }
-  return { stop: stopTimer, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate }
+  const disarmQuitInstall = () => {
+    quitInstallDisarmed = true
+    updater.autoInstallOnAppQuit = false
+    const current = holder.state()
+    if (current.phase === 'downloaded' && current.autoInstall === true) set({ ...current, autoInstall: false })
+  }
+  return { stop: stopTimer, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, disarmQuitInstall }
 }

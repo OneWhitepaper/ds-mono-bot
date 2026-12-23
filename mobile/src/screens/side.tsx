@@ -12,11 +12,11 @@ import { Markdown } from './chat/markdown.tsx'
 interface SideEntry { id: string; question?: string; answer?: string; status?: string; failure?: string }
 interface SideChat { chatId: string; entries?: SideEntry[] }
 
-export function Side({ bot, sessionId, navigation }: { bot: Bot; sessionId: string; navigation: any }) {
+export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; sessionId: string; initialChatId?: string; navigation: any }) {
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
   const { team, call } = useTeam()
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(initialChatId ?? null)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -26,7 +26,7 @@ export function Side({ bot, sessionId, navigation }: { bot: Bot; sessionId: stri
   const running = entries.some(e => e.status === 'answering')
   const send = async () => {
     const text = draft.trim()
-    if (text === '' || busy) return
+    if (text === '' || busy || (openId !== null && chat === undefined)) return
     setBusy(true)
     try {
       if (chat === undefined) {
@@ -65,7 +65,12 @@ export function Side({ bot, sessionId, navigation }: { bot: Bot; sessionId: stri
         </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, paddingBottom: 10 }}>
-        {chat === undefined ? (
+        {openId !== null && chat === undefined ? (
+          <View style={{ alignItems: 'center', gap: 12, marginTop: 30 }}>
+            <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Loading…')}</Text>
+            <Pressable accessibilityRole="button" onPress={() => setOpenId(null)}><Text style={{ color: p.ink2 }}>{t('Back')}</Text></Pressable>
+          </View>
+        ) : chat === undefined ? (
           <>
             {chats.map(item => {
               const last = (item.entries ?? []).at(-1)

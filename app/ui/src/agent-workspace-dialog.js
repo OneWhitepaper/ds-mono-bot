@@ -2,12 +2,13 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 import { t, hostText } from '../../../ds-bot/src/client/i18n.js'
-import { ChevronRightIcon, CloseIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
+import { ArrowUpIcon, ChevronRightIcon, CloseIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { DialogSurface } from '../../../ds-bot/src/client/ui/dialog.js'
 
-export function AgentWorkspaceDialog({ actions, onClose, onAdded, readOnly = false, leaving = false }) {
+export function AgentWorkspaceDialog({ actions, onClose, onAdded, workspace, readOnly = false, leaving = false }) {
   const [path, setPath] = useState('')
+  const [directories, setDirectories] = useState(() => workspace?.directories ?? [])
   const [info, setInfo] = useState(null)
   const [listing, setListing] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -72,12 +73,40 @@ export function AgentWorkspaceDialog({ actions, onClose, onAdded, readOnly = fal
       if (alive.current && next) setPath(next)
     })
   }
+  const addDirectory = () => {
+    const folder = path.trim()
+    if (!folder) return
+    if (directories.includes(folder)) {
+      setProblem(t('Choose each workspace folder only once.'))
+      return
+    }
+    setDirectories([...directories, folder])
+    setPath('')
+    setListing(null)
+    setProblem('')
+    input.current?.focus()
+  }
+  const moveUp = index => {
+    const next = [...directories]
+    const [directory] = next.splice(index, 1)
+    next.splice(index - 1, 0, directory)
+    setDirectories(next)
+    setProblem('')
+  }
+  const directoriesChanged = workspace && (directories.length !== workspace.directories.length
+    || directories.some((directory, index) => directory !== workspace.directories[index]))
   const save = (event) => {
     event.preventDefault()
     const folder = path.trim()
-    if (!folder) return
+    if (workspace && folder && directories.includes(folder)) {
+      setProblem(t('Choose each workspace folder only once.'))
+      return
+    }
+    if (!folder && !directoriesChanged) return
     return run(async () => {
-      const result = await actions.addAgentWorkspace(folder)
+      const result = workspace
+        ? await actions.updateAgentWorkspace(workspace.id, folder ? [...directories, folder] : directories, workspace.directories)
+        : await actions.addAgentWorkspace(folder)
       if (alive.current && result) onAdded(result)
     })
   }
@@ -99,21 +128,34 @@ export function AgentWorkspaceDialog({ actions, onClose, onAdded, readOnly = fal
   const entries = listing?.entries?.filter(entry => !entry.hidden) ?? []
   const choose = folder => { setPath(folder); setListing(null); setProblem(''); input.current?.focus() }
   const pickerLabel = t(info?.picker === 'browse' ? 'Browse folders…' : 'Choose a folder…')
+  const title = t(workspace ? 'Edit workspace folders' : 'Add project workspace')
 
   return createPortal(h('div', { className: 'bt-palette-layer dsb-workspace-layer', 'data-leaving': leaving || undefined, inert: leaving || undefined },
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
     h(DialogSurface, {
       as: 'form', dialogRef: dialog, className: 'bt-palette dsb-workspace-dialog',
-      'aria-label': t('Add project workspace'), 'aria-busy': busy, tabIndex: -1, onSubmit: save, onKeyDown: trapKeys,
+      'aria-label': title, 'aria-busy': busy, tabIndex: -1, onSubmit: save, onKeyDown: trapKeys,
     },
     h('div', { className: 'dsb-workspace-head' },
-      h('h2', null, t('Add project workspace')),
+      h('h2', null, title),
       h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), disabled: busy || leaving, onClick: close }, h(CloseIcon))),
     h('div', { className: 'dsb-workspace-body' },
+      workspace ? h('ol', { className: 'dsb-workspace-directories', 'aria-label': t('Workspace folders') },
+        directories.map((directory, index) => h('li', { className: 'dsb-workspace-directory-row', key: directory },
+          h('div', { className: 'dsb-workspace-folder-copy' },
+            index === 0 ? h('span', null, t('Primary folder')) : null,
+            h('span', { className: 'dsb-workspace-folder-path' }, directory)),
+          h('button', { type: 'button', className: 'bt-icon-btn', disabled: disabled || index === 0,
+            'aria-label': t('Move folder up'), title: t('Move folder up'), onClick: () => moveUp(index) }, h(ArrowUpIcon)),
+          h('button', { type: 'button', className: 'bt-icon-btn', disabled: disabled || directories.length === 1,
+            'aria-label': t('Remove folder'), title: t('Remove folder'), onClick: () => {
+              setDirectories(directories.filter(entry => entry !== directory)); setProblem('')
+            } }, h(CloseIcon))))) : null,
       h('label', { className: 'dsb-workspace-field' }, t('Folder path'),
         h('div', { className: 'dsb-workspace-path' },
           h('input', { ref: input, className: 'bt-input', value: path, disabled, spellCheck: false, 'aria-label': t('Folder path'), placeholder: t('Full path of a folder'), onChange: event => { setPath(event.target.value); setProblem('') } }),
-          h('button', { type: 'button', className: 'bt-soft', disabled: disabled || !info?.picker, 'aria-label': pickerLabel, onClick: pick }, h(FolderIcon), pickerLabel))),
+          h('button', { type: 'button', className: 'bt-soft', disabled: disabled || !info?.picker, 'aria-label': pickerLabel, onClick: pick }, h(FolderIcon), pickerLabel),
+          workspace ? h('button', { type: 'button', className: 'bt-soft', disabled: disabled || !path.trim(), onClick: addDirectory }, t('Add folder')) : null)),
       !info ? h('p', { className: 'bt-note', role: 'status' }, t('Loading…')) : null,
       listing ? h('div', { className: 'dsb-workspace-browser' },
         h('div', { className: 'dsb-workspace-here' }, listing.path),
@@ -129,5 +171,6 @@ export function AgentWorkspaceDialog({ actions, onClose, onAdded, readOnly = fal
       problem ? h('p', { className: 'bt-error', role: 'alert' }, problem) : null),
     h('div', { className: 'dsb-workspace-foot' },
       h('button', { type: 'button', className: 'bt-soft', disabled: busy || leaving, onClick: close }, t('Cancel')),
-      h('button', { type: 'submit', className: 'bt-send', disabled: disabled || !path.trim() }, t('Add project workspace'))))), document.body)
+      h('button', { type: 'submit', className: 'bt-send', disabled: disabled || (!path.trim() && !directoriesChanged) },
+        workspace ? t('Save') : title)))), document.body)
 }

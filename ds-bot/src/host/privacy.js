@@ -4112,6 +4112,7 @@ export function install(rt) {
   // Cross-Bot host directories whose entries may not carry a Bot/Session id in their filename.
   const sharedDirs = memo => Promise.all([
     join(rt.home, 'api-uploads'),
+    join(rt.home, 'chat-tail'),
     join(rt.home, 'task-reports'),
     join(rt.home, 'reports'),
     join(rt.home, 'transfer-wal'),
@@ -5571,7 +5572,7 @@ export function install(rt) {
       join(rt.home, '.env'),
       ...dshRoots.flatMap(root => [join(root, '.credentials.yaml'), join(root, '.env')]),
     ].filter(Boolean)
-    const rawDirs = dshRoots.map(root => join(root, 'credentials'))
+    const rawDirs = [join(rt.home, 'chat-tail'), ...dshRoots.map(root => join(root, 'credentials'))]
     const rawContainers = [rt.home, ...dshRoots].filter(Boolean)
     const [fileLists, dirLists, containerLists] = await Promise.all([
       Promise.all([...new Set(rawFiles)].map(file => spellings(file, memo))),
@@ -5725,7 +5726,7 @@ export function install(rt) {
         }
         // Only apply bare-filename substring fallback when cwd is the exact protected root
         // itself (never an ancestor like `$HOME`), and never for generic `.env` prose strings.
-        const homeFileNames = ['secrets.json', 'secrets.lock', 'state.json', 'state.lock', 'chat-index.sqlite', 'usage.sqlite']
+        const homeFileNames = ['secrets.json', 'secrets.lock', 'state.json', 'state.lock', 'chat-index.sqlite', 'chat-tail', 'usage.sqlite']
         const dshFileNames = ['.credentials.yaml', 'credentials']
         const mentionsHomeFile = flats.some(flat => homeFileNames.some(f => flat.includes(f)))
         const mentionsDshFile = flats.some(flat => dshFileNames.some(f => flat.includes(f)))

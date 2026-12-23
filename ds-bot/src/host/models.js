@@ -4,7 +4,7 @@
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
-import { serviceOf } from './services.js'
+import { onModelRequestFailure, serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { CHATGPT_PROVIDER } from './chatgpt.js'
 import { adjustableCloudAlternative } from '../shared/cloud-model-routes.js'
@@ -135,7 +135,7 @@ function canRetryPolicy(policy, code, retry) {
 }
 
 // Auxiliary calls (memory, learning, handoff, steward, OCR, side chats, browser_task)
-// bypass the agent loop's `agent/request-error` hook, so `dsh-llm-retry` never sees
+// bypass the agent loop's request-finish hook, so `dsh-llm-retry` never sees
 // their transport, stream-idle or malformed-response failures. Retry those transient codes on the same
 // route with the provider's own retry policy, discarding partial chunks from failed attempts.
 export async function assembleLlmStream(ctx, options, { signal, backoff, random = Math.random } = {}) {
@@ -291,7 +291,7 @@ export function install(rt) {
       singleToolRetries.set(signal, agent.id)
     }
   }
-  ctx.on?.('agent/request-error', async (payload, next) => {
+  onModelRequestFailure(ctx, async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
     if (!signal?.aborted && code === INPUT_CONTENT_BLOCKED && rt.isBotSession(agent.id)) return undefined

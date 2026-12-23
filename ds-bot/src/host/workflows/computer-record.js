@@ -16,8 +16,8 @@ const number = value => typeof value === 'number' && Number.isFinite(value) ? va
 const pos = value => number(value) > 0 ? value : undefined
 const APP = new Set(['appHandle', 'windowId', 'snapshotId', 'elementId'])
 const CUA_ARGS = {
-  click: ['mouseButton', 'clickCount', 'modifiers', 'x', 'y', 'relative', 'useSystemInput'], invoke: [], setValue: ['value'],
-  typeText: ['text'], pressKey: ['key', 'modifiers', 'useSystemInput'], scroll: ['x', 'y', 'relative', 'deltaLinesX', 'deltaLinesY'],
+  click: ['mouseButton', 'clickCount', 'modifiers', 'x', 'y', 'relative', 'normalized', 'useSystemInput'], invoke: [], setValue: ['value'],
+  typeText: ['text'], pressKey: ['key', 'modifiers', 'useSystemInput'], scroll: ['x', 'y', 'relative', 'normalized', 'deltaLinesX', 'deltaLinesY'],
 }
 const DRIVER_ARGS = {
   click: ['button', 'count', 'modifier', 'x', 'y'], double_click: [], right_click: ['modifier'],
@@ -132,11 +132,12 @@ export function createComputerRecorder(rt) {
     if (!action) return { reason: 'This computer operation cannot be repeated safely.' }
     if (args.x !== undefined || args.y !== undefined) {
       if (target || number(args.x) === undefined || number(args.y) === undefined || !window.width || !window.height) return { reason: 'The recorded pointer location has no reliable window geometry.' }
-      const screen = args.relative === true ? undefined : memory.shots.get(native ? `${handle}|${windowId}` : `driver|${handle}|${windowId}`)
-      if (args.relative !== true && !screen) return { reason: 'The pointer location has no successful screenshot geometry.' }
-      const size = args.relative === true ? { width: 1000, height: 1000 } : screen
+      const normalized = args.normalized === true || args.relative === true
+      const screen = normalized ? undefined : memory.shots.get(native ? `${handle}|${windowId}` : `driver|${handle}|${windowId}`)
+      if (!normalized && !screen) return { reason: 'The pointer location has no successful screenshot geometry.' }
+      const size = normalized ? { width: 1000, height: 1000 } : screen
       if (args.x < 0 || args.y < 0 || args.x >= size.width || args.y >= size.height) return { reason: 'The recorded pointer location is outside the observed window.' }
-      action = { ...action, point: { x: args.x, y: args.y }, ...(args.relative === true ? { relative: true } : {}), ...(screen ? { screen } : {}) }
+      action = { ...action, point: { x: args.x, y: args.y }, ...(normalized ? { relative: true } : {}), ...(screen ? { screen } : {}) }
     }
     if (!target && !action.point) return { reason: 'The computer action has no stable element or checked pointer location.' }
     const reason = safeComputerAction(rt, action)

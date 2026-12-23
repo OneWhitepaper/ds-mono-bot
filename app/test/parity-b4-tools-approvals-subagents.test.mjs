@@ -741,7 +741,7 @@ test('ClassicHeader keeps the three approved controls and the separate Jobs view
     if (endpoint === 'job-list') {
       return {
         jobs: [
-          { id: 'job-1', status: 'running', label: 'npm run dev', startedAt: Date.now() - 3000 },
+          { id: 'job-1', status: 'running', label: 'npm run dev', description: 'Start the development server', startedAt: Date.now() - 3000 },
         ],
       }
     }
@@ -805,7 +805,7 @@ test('ClassicHeader keeps the three approved controls and the separate Jobs view
   jobsInst.render()
   await tick()
   const jobsTree = jobsInst.render()
-  assert.match(h.textOf(jobsTree), /npm run dev/)
+  assert.match(h.textOf(jobsTree), /Start the development server/)
   assert.match(h.textOf(jobsTree), /1 running/)
   const [jobToggle] = h.all(jobsTree, n => n.props?.className === 'dsb-classic-job-toggle')
   jobToggle.props.onClick()

@@ -618,12 +618,19 @@ const NON_RETRYABLE_CLASSIC_CODES = new Set([
 ])
 const PAUSED_FAILURE_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
 
-function latestRetryableFailure(events, { bot, roster, sessionId, isAgent }) {
+export function latestRetryableFailure(events, { bot, roster, sessionId, isAgent }) {
   if (!Array.isArray(events) || events.length === 0) return null
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]
     if (!ev) continue
-    if (ev.type === 'turn/start' || ev.type === 'turn/end') return null
+    if (ev.type === 'turn/start') return null
+    if (ev.type === 'turn/end') {
+      const reason = ev.data?.reason
+      if (isAgent && (reason?.kind === 'interrupted' || (reason?.kind === 'aborted' && reason.reason?.kind === 'disposed'))) {
+        return { turn: ev.data?.turn, paused: true, interrupted: true }
+      }
+      return null
+    }
     if (ev.type === 'turn/error') {
       const data = ev.data ?? {}
       const host = bot?.failures?.[sessionId]
@@ -976,7 +983,8 @@ export const Transcript = memo(function Transcript({
     const top = node.scrollTop ?? 0
     const delta = top - lastScrollTopRef.current
     const end = scrollEnd(node)
-    const grew = end > lastScrollEndRef.current
+    const previousEnd = lastScrollEndRef.current
+    const grew = end > previousEnd
     lastScrollTopRef.current = top
     lastScrollEndRef.current = end
     const dist = end - top
@@ -984,6 +992,11 @@ export const Transcript = memo(function Transcript({
     if (follow.current && keep.current === null && grew && delta >= 0 && dist > 1) {
       pinTail(node, end)
       return
+    }
+    // Dragging the scrollbar can leave the tail by less than FOLLOW_PX, without a wheel event.
+    if (delta < -0.5 && end >= previousEnd - 1 && dist > 1) {
+      smoothScrollRef.current = null
+      userBrokeFollowRef.current = true
     }
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
     const atBottom = (end === 0 && keep.current === null) || (userBrokeFollowRef.current

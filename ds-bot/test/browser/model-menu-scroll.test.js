@@ -65,7 +65,7 @@ test('a bottom-of-form model picker stays open for search and selection without 
       await page.addScriptTag({ content: outputFiles[0].text })
       await page.getByRole('button', { name: 'Local agent', exact: true }).click()
       await page.locator('.bt-cli-pick').filter({ hasText: 'Claude Code' }).click()
-      const trigger = page.locator('.bt-create .bt-model-trigger')
+      const trigger = page.locator('.bt-create').getByRole('button', { name: /^Model:/ })
       await trigger.click()
       const fable = page.locator('[role="menuitemradio"][aria-description="local-claude-code/claude-fable-5-2"]')
       await fable.focus({ timeout: 3000 })
@@ -82,7 +82,7 @@ test('a bottom-of-form model picker stays open for search and selection without 
       await page.mouse.move(box.x + box.width - 24, box.y + 80)
       await page.mouse.wheel(0, -80)
       await page.waitForFunction(before => document.querySelector('.bt-create-body').scrollTop !== before, formTop, { timeout: 3000 })
-      await page.waitForFunction(() => document.querySelector('.bt-model-trigger').getAttribute('aria-expanded') === 'false', null, { timeout: 3000 })
+      await trigger.and(page.locator('[aria-expanded="false"]')).waitFor({ timeout: 3000 })
       assert.deepEqual(errors, [])
     } catch (error) {
       const report = await page.evaluate(() => ({ boxes: [...document.querySelectorAll('.bt-pane,.bt-create,.bt-create-body,.bt-create-card')].map(node => ({

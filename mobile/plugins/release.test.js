@@ -7,7 +7,7 @@ const { patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES 
 const { versionCode } = require('../app.config.js')
 
 // app/build.gradle as `expo prebuild` of Expo 58 writes it.
-const gradle = readFileSync(join(__dirname, 'fixtures', 'expo-58-app-build.gradle'), 'utf8')
+const gradle = readFileSync(join(__dirname, 'fixtures', 'expo-58-app-build.gradle'), 'utf8').replaceAll('\r\n', '\n')
 
 test('the release build signs with the upload key when the build names one, else with the debug key', () => {
   const signed = sign(gradle)
@@ -17,6 +17,7 @@ test('the release build signs with the upload key when the build names one, else
   assert.match(release, /debug \{\n\s*signingConfig signingConfigs\.debug\n/)
   assert.match(signed, /withBuildType\("release"\)[\s\S]*variant\.packaging\.jniLibs\.excludes\.addAll\(\["\*\*\/x86\/\*\*", "\*\*\/x86_64\/\*\*"\]\)/)
   assert.equal(sign(signed), signed)
+  assert.equal(sign(gradle.replaceAll('\n', '\r\n')), signed)
 })
 
 test('incremental prebuild upgrades an older v2-only signing block in place', () => {

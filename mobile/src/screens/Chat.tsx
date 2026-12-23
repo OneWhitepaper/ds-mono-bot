@@ -24,11 +24,15 @@ import { ActionRow, Dock, ViewJumpStrip } from './chat/dock.tsx'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type Photo } from './chat/composer.tsx'
+import { stageDocuments, type DocumentAttachment } from './chat/document-attachments.ts'
+import { isArchivedPart, newPartBody, newPartCommand, newPartRepairs } from './chat/new-part.ts'
+import { commandParts, mentionChoices, skillChoices, type Choice } from './chat/composer-picker.ts'
 import { DocumentView } from './chat/document-view'
 import { Actions, Item, keysOf, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRef } from './chat/items.tsx'
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
 import { isComputerHandoff } from '../../../ds-bot/src/client/mark-states.js'
 import { ownWorkOf, workMarkState } from '../team/mark-state.ts'
+import { ModelSheetContent } from './model-menu.tsx'
 
 // Feed events refresh the chat as things happen; the poll only catches what a
 // dropped event missed, so it runs rarely.
@@ -113,7 +117,7 @@ export function prefetchChat(call: (endpoint: string, payload?: unknown) => Prom
 // Messages the phone sent that the chat has not shown back yet, per chat. They live
 // outside the screen so a send keeps going, and stays visible, across chat switches.
 // `agentId` with no `sessionId`: a MoMo agent whose Sessions are all archived.
-interface Outgoing { item: ChatItem; photos: Photo[]; sessionId: string; agentId?: string; known?: Set<string> }
+interface Outgoing { item: ChatItem; photos: Photo[]; documents: DocumentAttachment[]; sessionId: string; agentId?: string; known?: Set<string> }
 const outbox = new Map<string, Outgoing[]>()
 const outboxListeners = new Set<() => void>()
 const EMPTY: Outgoing[] = []
@@ -125,10 +129,11 @@ function setOutbox(key: string, update: (list: Outgoing[]) => Outgoing[]) {
 }
 const subscribeOutbox = (listener: () => void) => { outboxListeners.add(listener); return () => { outboxListeners.delete(listener) } }
 
-// The same message as the phone sent: the text the computer keeps (trimmed) and as many photos.
+// Match an admitted message to the phone's optimistic row while it is still in transit.
 const sameMessage = (item: ChatItem, sent: ChatItem) =>
   item.kind === 'user' && (item.text ?? '').trim() === (sent.text ?? '').trim()
   && (item.imageRefs?.length ?? item.images ?? 0) === (sent.localImages?.length ?? 0)
+  && (item.files?.length ?? 0) === (sent.files?.length ?? 0)
 
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
@@ -322,6 +327,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     if (focus !== undefined) setExpandedKey(focus)
   }, [focus, focusToken])
   const [menuText, setMenuText] = useState<string | null>(null)
+  const [modelPickerKey, setModelPickerKey] = useState<string | null>(null)
+  const [modelPickerBusy, setModelPickerBusy] = useState(false)
+  const modelPickerOpen = modelPickerKey === chatKey && bot !== undefined
   const [readerText, setReaderText] = useState<string | null>(null)
   const [readerTitle, setReaderTitle] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -405,6 +413,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [isFocused, hostId, id, bot !== undefined, room !== undefined, latestAt])
   // Back online after a drop or opening a chat: read what was missed and reconcile team pending state.
   useEffect(() => { refreshTeam?.() }, [refreshTeam, chatKey])
+  const newerBotPart = isArchivedPart(page?.sessionId, bot?.sessionId, bot?.parts) ? bot?.sessionId : undefined
+  useEffect(() => {
+    if (newerBotPart !== undefined) void latest.current(generation.current)
+  }, [newerBotPart])
   const wasOnline = useRef(online)
   useEffect(() => {
     if (online && !wasOnline.current) { void refresh(generation.current); refreshTeam?.() }
@@ -442,23 +454,24 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const botMax = chatWidth === 0 ? 0 : Math.round(Math.min(botSpan * (narrow ? 0.93 : width / 100), botSpan - (narrow ? 8 : 40)))
   const userMax = Math.round(chatWidth * (narrow ? 0.86 : width / 100))
 
-  // Sending: the message shows at once and the composer clears; photos travel one
+  // Sending: the message shows at once and the composer clears; attachments travel one
   // by one, then the message names them. It stays until the chat shows it back.
   const pending = useSyncExternalStore(subscribeOutbox, () => outboxOf(chatKey))
   const deliver = useCallback(async (key: string, entry: Outgoing) => {
     const localId = entry.item.localId!
     const mark = (local: ChatItem['local'], known?: Set<string>) => setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, item: { ...o.item, local }, known: known ?? o.known } : o))
     mark('sending')
+    const kept = pages.get(key)
+    const all = [...(kept?.older ?? []), ...(kept?.page.items ?? [])]
+    const known = entry.known ?? new Set(keysOf(all))
     try {
       const images: string[] = []
       for (const photo of entry.photos) images.push(((await call('stage-image', { mediaType: photo.mediaType, data: photo.data })) as { id: string }).id)
+      const files = await stageDocuments(call, entry.documents)
       const target = entry.sessionId !== '' || entry.agentId === undefined ? entry.sessionId : await agentSession(call, entry.agentId)
-      await call('send', { sessionId: target, text: entry.item.text ?? '', requestId: localId, ...(images.length > 0 ? { images } : {}) })
-      // What the chat already holds, so only a new row of the same text counts as this one.
-      const kept = pages.get(key)
-      const all = [...(kept?.older ?? []), ...(kept?.page.items ?? [])]
-      const keys = keysOf(all)
-      mark('sending', new Set(all.map((item, index) => keys[index])))
+      await call('send', { sessionId: target, text: entry.item.text ?? '', requestId: localId,
+        ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) })
+      mark('sending', known)
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
       if (key === latestKey.current) void latest.current(generation.current)
     } catch (failure) {
@@ -468,9 +481,97 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [call])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
-  const send = async (text: string, photos: Photo[]) => {
+  const startedPart = useRef<{ key: string; sessionId: string } | null>(null)
+  useEffect(() => {
+    if (startedPart.current?.sessionId === page?.sessionId) startedPart.current = null
+  }, [page?.sessionId])
+  const startingPart = useRef(new Set<string>())
+  const [commandError, setCommandError] = useState<{ key: string; message: string } | null>(null)
+  const mentions = mentionChoices(kind, bot, room, team?.bots ?? [], t('Everyone'))
+  const commands: Choice[] = []
+  const addCommand = (id: string, label: string) => commands.push({ id, label: t(label), text: '/' + id })
+  if (bot !== undefined && sessionId !== '') {
+    addCommand('side', 'Side chat')
+    addCommand('scheduled-task', 'Scheduled tasks')
+    if (Platform.OS !== 'web') addCommand('new-part', 'Start a new part')
+  }
+  if (bot !== undefined || room !== undefined) {
+    addCommand('details', 'Details')
+    if (team?.memory !== false) addCommand('memory', 'Memory')
+  }
+  const commandItems = [...commands, ...skillChoices(bot ? [bot] : (team?.bots ?? []).filter(entry => room?.members?.includes(entry.id)), team?.capabilities ?? [])
+    .filter(skill => !commands.some(command => command.text.toLowerCase() === skill.text.toLowerCase()))]
+  const sendPart = () => {
+    const started = startedPart.current
+    if (started?.key === chatKey && !isArchivedPart(started.sessionId, bot?.sessionId, bot?.parts)) return started.sessionId
+    return newerBotPart ?? sessionId
+  }
+  const runCommand = (text: string, attachmentCount: number): Promise<boolean> | undefined => {
+    const action = newPartCommand(text, kind, attachmentCount, Platform.OS !== 'web')
+    if (action === 'none') {
+      setCommandError(null)
+      const [name, argument] = commandParts(text)
+      if (!commands.some(command => command.id === name)) return undefined
+      const report = (message: string) => {
+        setCommandError({ key: chatKey, message: t(message) })
+        return Promise.resolve(false)
+      }
+      if (attachmentCount > 0) return report('Send this command without attachments.')
+      if (name === 'side' && bot !== undefined) {
+        if (argument === '') return report('Write a question.')
+        if (startingPart.current.has(chatKey)) return Promise.resolve(false)
+        startingPart.current.add(chatKey)
+        const selectedPart = sendPart()
+        return call('side-ask', { sessionId: selectedPart, recent: true, text: argument }).then(value => {
+          const opened = (value as { chatId?: string } | undefined)?.chatId
+          refreshTeam?.()
+          if (focusedRef.current && latestKey.current === chatKey && opened) {
+            navigation.navigate('Side', { bot, sessionId: selectedPart, chatId: opened })
+          }
+          return true
+        }).catch(error => latestKey.current === chatKey
+          ? report(error instanceof Error ? error.message : String(error))
+          : false).finally(() => startingPart.current.delete(chatKey))
+      }
+      if (argument !== '') return report('Send this command on its own.')
+      if (name === 'details') {
+        if (bot) navigation.navigate('BotDetails', { botId: bot.id })
+        else if (room) navigation.navigate('GroupDetails', { roomId: room.id })
+      } else if (name === 'memory') {
+        if (bot) navigation.navigate('Memory', { id: bot.id, name: bot.name, group: false })
+        else if (room) navigation.navigate('Memory', { id: room.id, name: roomTitle(room), group: true })
+      } else if (name === 'scheduled-task' && bot) {
+        navigation.navigate('Schedules', { botId: bot.id, name: bot.name, sessionId: sendPart() })
+      }
+      return Promise.resolve(true)
+    }
+    const key = chatKey
+    if (action !== 'run') {
+      setCommandError({ key, message: t(action) })
+      return Promise.resolve(false)
+    }
+    if (bot === undefined || startingPart.current.has(key)) return Promise.resolve(false)
+    startingPart.current.add(key)
+    setCommandError(null)
+    return call('new-part', newPartBody(bot.id, sendPart())).then(value => {
+      const next = (value as { sessionId?: string } | undefined)?.sessionId
+      if (key === latestKey.current && typeof next === 'string' && next !== '') {
+        startedPart.current = { key, sessionId: next }
+        void latest.current(generation.current)
+      }
+      refreshTeam?.()
+      return true
+    }).catch(failure => {
+      if (key === latestKey.current) setCommandError({ key, message: t(failure instanceof Error ? failure.message : String(failure)) })
+      return false
+    }).finally(() => startingPart.current.delete(key))
+  }
+  const send = async (text: string, photos: Photo[], documents: DocumentAttachment[]) => {
     const localId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const entry: Outgoing = { item: { kind: 'user', text, local: 'sending', localId, time: Date.now(), ...(photos.length > 0 ? { localImages: photos.map(photo => photo.uri) } : {}) }, photos, sessionId, ...(agent !== undefined ? { agentId: agent.id } : {}) }
+    const item: ChatItem = { kind: 'user', text, local: 'sending', localId, time: Date.now(),
+      ...(photos.length > 0 ? { localImages: photos.map(photo => photo.uri) } : {}),
+      ...(documents.length > 0 ? { files: documents.map(({ name, bytes }, index) => ({ name, bytes, index })) } : {}) }
+    const entry: Outgoing = { item, photos, documents, sessionId: sendPart(), ...(agent !== undefined ? { agentId: agent.id } : {}) }
     setOutbox(chatKey, list => [...list, entry])
     // Once the new row is laid out, bring the latest messages into view.
     setTimeout(() => list.current?.scrollToOffset({ offset: 0, animated: true }), 60)
@@ -638,7 +739,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
                 initialNumToRender={14}
                 maxToRenderPerBatch={10}
                 windowSize={11}
-                onEndReached={() => void loadMore()}
+                onEndReached={() => { if (page.items.length > 0 || older.length > 0 || kind !== 'bot') void loadMore() }}
                 onEndReachedThreshold={0.6}
                 maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: awayFromLatest ? undefined : 60 }}
                 onContentSizeChange={() => {
@@ -678,7 +779,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </Pressable>
         ) : null}
       </View>
-      {bot?.blocked != null ? <BlockedCard bot={bot} p={p} /> : null}
+      {bot?.blocked != null ? <BlockedCard bot={bot} p={p} onPickModel={() => setModelPickerKey(chatKey)}
+        onNewPart={Platform.OS === 'web' ? undefined : () => runCommand('/new-part', 0)} /> : null}
       {bot !== undefined || room !== undefined ? <ComputerCards bot={bot} room={room} p={p} /> : null}
       {running && doingBot ? <ActionRow bot={doingBot} doing={doingText} state={workMarkState(doing ?? roomWork[0])} p={p} dark={dark} /> : null}
       <ViewJumpStrip
@@ -692,7 +794,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       <Dock questions={questions} sessionId={sessionId} approvals={approvals} learning={learning} secrets={secrets} connectorRequests={connectorRequests} mailRequests={mailRequests} botName={bot?.name} onOpenConnector={connectorId => { if (connectorCanConnectOnMobile(connectorId)) navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false }) }} btw={btw} handoff={browserHold} views={dockViews} onViewSettled={handleViewSettled} call={call} p={p} expanded={expandedKey} onExpand={setExpandedKey} />
       {fileError ? <Text style={[type.small, { color: p.danger, textAlign: 'center', marginBottom: 4 }]} accessibilityRole="alert">{fileError}</Text> : null}
       {page !== null && loadError !== null ? <Text style={[type.small, { color: p.danger, textAlign: 'center', marginBottom: 4, marginHorizontal: 16 }]} accessibilityRole="alert">{loadError}</Text> : null}
-      <Composer key={chatKey} chatKey={chatKey} name={bot?.name ?? (room && roomTitle(room)) ?? (agent && agentName(agent)) ?? ''} running={running} canStop={canStop} sends={sends} canAttach={hello?.capabilities?.includes('send-images') === true} onSend={send} onStop={stop} p={p} />
+      {commandError?.key === chatKey ? <Text style={[type.small, { color: p.danger, textAlign: 'center', marginBottom: 4, marginHorizontal: 16 }]} accessibilityRole="alert">{commandError.message}</Text> : null}
+      <Composer key={chatKey} chatKey={chatKey} name={bot?.name ?? (room && roomTitle(room)) ?? (agent && agentName(agent)) ?? ''}
+        running={running} canStop={canStop} sends={sends} canAttach={hello?.capabilities?.includes('send-images') === true}
+        canAttachFiles={hello?.capabilities?.includes('send-files') === true} onSend={send} onCommand={runCommand} mentions={mentions} commands={commandItems} onStop={stop} p={p} />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
         onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
@@ -722,6 +827,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
                   : <ScrollView contentContainerStyle={{ padding: 20 }}><Text selectable style={[type.bubble, { color: p.ink }]}>{preview.body.content}</Text></ScrollView>}
           </View>
         ) : null}
+      </Modal>
+      <Modal visible={modelPickerOpen} transparent animationType="slide" onRequestClose={() => { if (!modelPickerBusy) setModelPickerKey(null) }}>
+        {modelPickerOpen ? <ModelSheetContent key={chatKey} bot={bot} fallback={team?.defaultModel}
+          onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
+          onBusyChange={setModelPickerBusy} onClose={() => setModelPickerKey(null)} /> : null}
       </Modal>
       <PhotoViewer open={photos} onClose={() => setPhotos(null)} />
     </KeyboardAvoidingView>
@@ -868,20 +978,24 @@ function failureText(code: string, name: string, provider: string, status?: numb
   }
 }
 
-function BlockedCard({ bot, p }: { bot: Bot; p: ReturnType<typeof useTheme>['p'] }) {
+function BlockedCard({ bot, p, onPickModel, onNewPart }: {
+  bot: Bot; p: ReturnType<typeof useTheme>['p']; onPickModel: () => void; onNewPart?: () => Promise<boolean> | undefined
+}) {
   const navigation = useNavigation<any>()
   const { team } = useTeam()
   const blocked = bot.blocked!
   const provider = (team?.models ?? []).find(model => model.ref.split('/')[0] === blocked.provider)?.providerName ?? blocked.provider ?? ''
   const key = ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH'].includes(blocked.code)
   const topUp = blocked.code === 'QUOTA' && blocked.provider === 'deepseek-official' || blocked.code === 'ACCOUNT_QUOTA'
+  const newPart = onNewPart !== undefined && newPartRepairs(blocked.code)
   return (
     <View style={[styles.blocked, { backgroundColor: p.card, borderColor: p.line }]} accessibilityRole="alert">
       <Text style={[type.settingsRow, { color: p.ink }]}>{failureText(blocked.code, bot.name, provider, blocked.status)}</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
         {key ? <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} style={[styles.fix, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk, fontWeight: '600' }}>{blocked.code === 'MISSING_CREDENTIAL' ? t('Enter API key') : t('Enter the key again')}</Text></Pressable> : null}
         {topUp ? <Pressable accessibilityRole="button" onPress={() => void Linking.openURL('https://platform.deepseek.com/top_up')} style={[styles.fix, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk, fontWeight: '600' }}>{t('Top up ↗')}</Text></Pressable> : null}
-        <Pressable accessibilityRole="button" onPress={() => navigation.navigate('BotDetails', { botId: bot.id })} style={[styles.fix, { backgroundColor: p.hover }]}><Text style={{ color: p.ink }}>{t('Pick another model')}</Text></Pressable>
+        {newPart ? <Pressable accessibilityRole="button" onPress={() => void onNewPart()} style={[styles.fix, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk }}>{t('Start a new part')}</Text></Pressable> : null}
+        <Pressable accessibilityRole="button" onPress={onPickModel} style={[styles.fix, { backgroundColor: key || topUp || newPart ? p.hover : p.accent }]}><Text style={{ color: key || topUp || newPart ? p.ink : p.accentInk }}>{t('Pick another model')}</Text></Pressable>
       </View>
     </View>
   )

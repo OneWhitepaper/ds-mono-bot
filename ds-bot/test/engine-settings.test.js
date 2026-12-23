@@ -1,3 +1,4 @@
+import { mountTestSystemPrompt } from './session-fixture.js'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,8 +7,6 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as PluginManagerTools from '@deepseek-ai/dsh-plugin-manager/tools'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import Schema from '@deepseek-ai/schemastery'
@@ -1170,8 +1169,7 @@ test('Auto review may be selected only in an ordinary session and cannot be disa
 
 test('Harness tool calls cannot disable, remove, or replace Auto review', async (t) => {
   const ctx = new Context()
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SystemPrompt)
+  await mountTestSystemPrompt(ctx)
   await ctx.plugin(ToolRuntime)
   const bundleName = '@deepseek-ai/dsh-experimental-auto-review'
   const entryId = 'include:auto-review'

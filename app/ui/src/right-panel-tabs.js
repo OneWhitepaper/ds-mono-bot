@@ -1,7 +1,7 @@
 // Lightweight workspace tab & plugin menu builders split out of right-panel.js so
 // App never parses right-panel.js / file-preview.js / changes-review.js during cold start.
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { DiffIcon, FileIcon, FolderIcon, SearchIcon, SideIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { DiffIcon, FileIcon, FolderIcon, HomeIcon, SearchIcon, SideIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { SubagentRobotIcon } from './agent-subagents-model.js'
 import { summaryText } from './agent-summary-copy.js'
 
@@ -99,7 +99,10 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
   const seen = new Set()
   for (const id of openTabIds(panel)) {
     if (seen.has(id)) continue
-    if (id === 'files') {
+    if (id === 'start') {
+      seen.add(id)
+      tabs.push({ id, label: t('Start page'), icon: HomeIcon, closable: true })
+    } else if (id === 'files') {
       seen.add(id)
       tabs.push({ id: 'files', label: t('Files'), icon: FolderIcon, closable: true })
     } else if (previewById.has(id)) {

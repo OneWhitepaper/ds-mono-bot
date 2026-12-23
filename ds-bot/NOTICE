@@ -16,6 +16,17 @@ browser and API lifecycle, input and context handling, local agent session
 compatibility, and their tests.
 See docs/plans/2026-12-11-upstream-compatibility.md in the source repository.
 
+Messaging, connector, group, memory, cold prompt context, workflow capture,
+Bot creation, browser approval, phone attachment staging, and Start page
+changes adapt DS-Bot v0.4.16-alpha.7 (development source
+faae47904cc7a8d60d7d8023d83df8793dd7cd14) under Apache License 2.0.
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.7
+
+ds-bot/src/host/connectors/import-mcp.js adapts source locations and
+transport rules from DeepSeek Harness dsh-v0.4.0-alpha.1.
+Source: https://github.com/deepseek-ai/deepseek-harness
+MIT License, Copyright (c) 2026 DeepSeek. See the MIT terms below.
+
 MoMo plush-cat artwork
 The repository owner supplied "紫色背景毛绒猫咪图标.png" and the MoMo bot IP
 model sheet for this distribution. Source copies are preserved in

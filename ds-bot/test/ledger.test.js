@@ -66,6 +66,24 @@ test('prepend moves the anchors it finds', (t) => {
   assert.deepEqual(rt.ledger.range('group-r1', 1, 3).map(record => record.seq), [1, 2, 3])
 })
 
+test('tail seeks within numbered rows, keeps file order for legacy books, and sees new rows', async (t) => {
+  const { rt } = host(t)
+  const book = 'group-r1'
+  const filter = record => record.kind !== 'working'
+  rt.ledger.append(book, { seq: 4 })
+  rt.ledger.append(book, { event: 'anchor', id: 'a', from: 8 })
+  rt.ledger.append(book, { seq: 8, kind: 'working' })
+  rt.ledger.append(book, { seq: 12 })
+  rt.ledger.append(book, { seq: 70_000_000 })
+  assert.deepEqual(rt.ledger.tail(book, { after: 1, before: 70_000_000, limit: 2, filter }).map(record => record.seq), [4, 12])
+  rt.ledger.append(book, { seq: 70_000_001 })
+  assert.deepEqual(rt.ledger.tail(book, { limit: 2, filter }).map(record => record.seq), [70_000_000, 70_000_001])
+  rt.ledger.append(book, { seq: 12 })
+  rt.ledger.append(book, { seq: 5 })
+  assert.deepEqual(rt.ledger.tail(book, { before: 70_000_000, limit: 3, filter }).map(record => record.seq), [12, 12, 5])
+  await rt.ledger.flush(book)
+})
+
 test('a line cut by an interruption is left out, and the book goes on after it', async (t) => {
   const { rt, home, file } = host(t)
   mkdirSync(join(home, 'ledger'), { recursive: true })

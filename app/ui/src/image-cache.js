@@ -180,6 +180,31 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
 
 export const previewImageCache = createImageCache()
 
+const imageSizes = new Map()
+const IMAGE_SIZE_LIMIT = 512
+
+export function readImageSize(key) {
+  const size = imageSizes.get(key)
+  if (size === undefined) return undefined
+  imageSizes.delete(key)
+  imageSizes.set(key, size)
+  return size
+}
+
+export function rememberImageSize(key, image) {
+  const { naturalWidth: width, naturalHeight: height } = image
+  if (key === undefined || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+  imageSizes.delete(key)
+  imageSizes.set(key, { width, height })
+  if (imageSizes.size > IMAGE_SIZE_LIMIT) imageSizes.delete(imageSizes.keys().next().value)
+}
+
+export function thumbnailSize(size, maxWidth, maxHeight) {
+  const { width, height } = size ?? { width: maxWidth, height: maxHeight }
+  const scale = Math.min(1, maxWidth / width, maxHeight / height)
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
+
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB']
 export function fileSizeText(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return ''

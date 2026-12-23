@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { demoUsage } from './demo-usage.ts'
 import { demoData } from './demo-team.ts'
+import { engineOfRef, isEngineSwitch } from './model-picker.ts'
 import { demoFolderListing, demoUpdateRoom } from './demo-folders.ts'
 import { ensureUnlock } from './gate'
 import { validateViewAnswer } from 'deep-view/core'
@@ -10,13 +11,15 @@ import type { ChatItem } from '../screens/chat/items.tsx'
 // Demo mode (EXPO_PUBLIC_DSB_DEMO=1): no computer, no link. The fixture answers
 // with exactly the shapes the real host returns (channel.js `state` view + live(),
 // parts.js `chat` pages). Only compiled in when the env var is set at bundle time.
-export const DEMO_HELLO = { api: 1, min: 1, capabilities: ['state', 'state-avatar-refs', 'avatar', 'room-avatars', 'chat', 'room-chat', 'agents', 'send', 'feed', 'feed-room', 'notices', 'questions', 'views', 'approvals', 'stop-member-work', 'memory', 'memory-edit', 'usage-summary', 'stop-chat', 'stop-agent', 'row-meta', 'chat-steps', 'link-feed', 'images', 'write-state'], boot: 'demo', seq: 0 }
+export const DEMO_HELLO = { api: 1, min: 1, capabilities: ['state', 'state-avatar-refs', 'avatar', 'room-avatars', 'chat', 'room-chat', 'agents', 'send', 'send-files', 'feed', 'feed-room', 'notices', 'questions', 'views', 'approvals', 'stop-member-work', 'memory', 'memory-edit', 'usage-summary', 'stop-chat', 'stop-agent', 'row-meta', 'chat-steps', 'link-feed', 'images', 'write-state'], boot: 'demo', seq: 0 }
 
 export function useDemoLink() {
   const data = useMemo(demoData, [])
   const [, setTick] = useState(0)
   const stateRef = useRef(data.state)
   const chatsRef = useRef(data.chats)
+  const filesRef = useRef(new Map<string, { name: string; data: string }>())
+  const fileSequence = useRef(0)
   const bump = () => setTick(value => value + 1)
 
   const DEMO_IMG_1 = 'iVBORw0KGgoAAAANSUhEUgAAAPAAAADwCAYAAAA+VemSAAAACXBIWXMAAAsTAAALEwEAmpwYAAAOnUlEQVR4nO2d6XPVRRaG+QdbQQTK+TAuzCeEsJlyA1xAwaiMo0jYIlJMKVsAmapRWcYpnREFoyOguBFZAgncEPwLzpk696o1MkIW7s053f18eKsoCEnu2+9zTv+W7p6RHhZFeEAGJEsPZnj/AggPyIAAMCGgEKQKPaADBxgEhAcJgAkBhUCq84AOHGAQEB4kACYEFAKpzgM6cIBBQHiQAJgQUAikOg/owAEGAeFBAmBCQCGQ6jygAwcYBIQHCYAJAYVAqvOADhxgEBAeJAAmBBQCqc4DOnCAQUB4kACYEFAIpDoP6MABBgHhQQJgQkAhkOo8oAMHGASEBwmACQGFQKrzgA4cYBAQHiQAJgQUAqnOAzpwgEFAeJAAmBBQCKQ6D+jAAQYB4UECYEJAIZDqPKADBxgEhAcJgAkBhUCq84AOHGAQEB4kACYEFAKpzgM6cIBBQHiQAJgQUAikOg/owAEGAeFBAmBCQCGQ6jygAwcYBIQHCYAJAYVAqvOADhxgEBAeJAAmBBQCqc4DOnCAQUB4kACYEFAIpDoP6MABBgHhQQJgQkAhkOo8oAMHGASEBwmACQGFQKrzgA4cYBAQHiQAJgQUAqnOAzpwgEFAeJAAmBBQCKQ6D+jAAQYB4UEC4DpCMHe56JJ1os9tFt28R7T/iOqxT1Q/PaV65gfV85dVL42oDjdUx35qyf5sf2f/Zl9jX3v0uDb/76Y9oms2t77nnGX+nw/JpDygAwcOzZyloo+uF+3rlyZw3/6oev1nKDsh+97fDLbg3tbf+tn2O3j7gASAcwjBzEWiy3tEd7wjOvC1auNG52CdqBpjqp99pfrmQdFlPaJ3L/L3CcmvHtCBvaHtEl3xquihD1rTXG9gx5P9jva72u9sv7u3f6lyAbCT8QufE913OA9ob6WLw6p739fmZ/EOcqpUADyNZt+zWPSl7a3psTd87dbAV6ovbhedRVdWAC5Mf+iW5k2hH4f8Qeu0BodUt+wVva/b3/dUgejAHTTXHsts2i06lPE0eaq6ck115yHReY/4hzwVLADugKmzl0izC9UI7s2ya3x71myXD95hTwUKgNts6MrXpPm81hucaPr+guq6baJ3LfQPfSpIANwmI+evEv33F/6gRNdHA6rzV/oHPxUiAG7Dyxd2nTsy6g9HLrJXOzfu4qWQBMC+1e/BFaKffOkPRK46eUabMxfvLpYyFh14isb19IlevuYPQe4autq6NvYGIWUqAJ6kYXY39cBR/+CXpr/9U5t3772BSJkJgCdh1v1PSHPa5x32UvXFWdWHVvhDkTISAE/QKFsva+tpvUNeuuz9alv15A1GykQAPAGTnn5dfrNAHnXWg6ujqqs3+cORMhAAj2PQKztFRwOsy61N5vn6Hf6ApOAC4NuY07tbOroDBrq9B+a9PS/2hiQFFgDfwhhbPQRgMYqMvVfuDUoKKgD+HVM2vAW80WSzIW9YUkAB8O9c8zJtjjmd5ppYAPh21eyZXm5YRb+xZU8EvLteCiQ68M9GLF7Lo6IcZItGlr7gD04KIgD+eVECL2nkI9ua6IEn/eGJoOoBtnebS9xkrobXLmfz7jQAHzzmH0Y0NQ/2H1X3DuitGbUvCQSevAvI2q3+OQJgBxNsWxdbi+odQHTnu1/Or3hTgBm1boNz4jTwlFI8Pj2l1Z7ZVCXAtoeVd+hQez3Y+LZ/rgB4Gkz40yo2oCuxeAw36pxKV9WBbU/if33uHzbUGQ8+HKjvrnRVANsiceApu4A8XdmrltUAbA/9vz3vHzDUWQ++GdSqjnGpBmBbUwo8dRSQ3oqWHlYB8LzlkvVB2mhyHgyNaDWnIlYB8I536L61FYG+/f65A+A2Ha7NCQr1aehqHV24+A7cx95W1WpLBXtpFQ3wrC7RwSH/ICG/dcP3FH5HumiAX9zOtW/txaOnzz+HADxFEz5nob7WrpNnyn47q9gOvGA13dcbnih6eI1/HgF4kibsO+wfHBTDgz3vlduFi+zAM7ukecqdd3BQDA8uXNHmGnDvXALwBE1Y+RrTZ29oounxV/xhA+AJmnDoA//AoFgeHDhW5jS6uCm0TZV479kfmGi6OFzmtjvFAby8h+mzNyxRtWSdfz4BeBwTWLjgD0pU9RW4wKG4DswpC/6gRNXJ0+VdBxcF8Jyloo0x/6CgmB40xrSZEe+cAvAtTHhsPde/3pBEV/fL/tAB8C1MYOmgPyDRtaWwJYZFTaGPfeIfEBTbgyMfl3UdXBTA7DrpD0h0nR0E4JCau1z0eoCAoNgejN4o60ZWMR3YHtJ7hwPl4UHX8/55BeCbTHhuMwB7g5GLnu31Bw+AbzJh8x4A9gYjF/UWtPF7MVPo/iP+wUB5eLD3/XJuZBUDMI+Q/MHIRUcKepRUDMB2Srt3MFAeHhz/EoDD6etz/sFAeXhw5nsADqfzl/2DgfLwYHAIgMPJTqTzDgbKw4NLIwAcTiOj/sFAeXgw3ADgcGrc8A8GysODxg0AdgcWgP1ByFUNAPYHlim0Pwi5apgpdDxxE8sfjFx0iZtY8cRjJH8wctEgj5Hi6cwP/sFAeXhw6jtuYoUTr1L6g5GLPv4PAIfT0eP+wUB5eHCYxQzxxHJCfzBy0V6WE8YTC/r9wchFvSzojye21PEHIxc9y5Y68cSmdv5g5KJFbGoXT3OWsa2sNxi5bCt7L9vKxtQ3g/4BQbE9OHuunEdIRW2pY+JRkj8g0XW4oEdIxQG8rZ+tZb0Bia4tHG4WV49yvKg7INHV/ZJ/Ttupojqw3ZzggG9/SKLq2pjq7CX+OQXg25gw8JV/UFBMD06cLuv6t7gObHrzINfB3qBEVd9+/3wC8DgmLOsBYG9QomrxWn/gAHgcE2YukuaOC95hQbE8uHBF9a6F/sAB8ARMeOcf/oFBsTzYf7S8698ir4FNK15lGu0NTDQ9tt4/lwA8QRNmdoleHPYPDYrhwfnL2ry08oYNgCdhgi3a9g4OiuHBrnfLnD4XO4U2LVjNNNobnChasNo/jwA8BRMGvvYPD/L14GSBL29U0YFNPW/QhWsvID19/jkE4CmaMKtL9Nwl/xAhHw/OXdLmDU1vyAD4DkzYuo8uXGsB2VTQ5nVVTqFN93WLDl3tfFiujqru+rvq4nWi9xa24qUdMk/Mm93vtrzq9HgMjajOW+7/uTut4gE2bT/Q2S587qLqwwXf6Wy3Fq6RpmedHJO+fv/POR2qAmCrxJ16scO6CfBODeJOdeKLw6pzK+i+1QBs2rSnM13Yps3eny1X7Xm3MwBv3OX/2aZL1QBsdyPPdmDXyhKXqOW8l/fZQW0+ffD+bNOlagA2PdPb/sCUtMfwdMu8a/d4rNrg/7mmU1UBbPpoAICjaO6y9gL8wYn6LmeqA/jBFaLDDabQpU2hhxuq81f6f6bpVnUAm+x0unYFx55ren+eXNXOm1gb3vL/PB6qEmBbG/rpqfYExx6F2CMR78+Um8yza9fbMwbHv1S9u9D1vuOpSoBND61o3xta9lICEPu8yDE0os3LIu88ealagE3rtrVvKm3dxKaEdl3Hnen/99o8WfpCa9rcrs479pPqms3+OfJU1QCbDhxtX5jQ9Hqw933uP1QPsD30/4zTHLJcqD+rohc26MC3MeGBJ0V/HPIPJZr4Ot8/PuEPTwRV34F/MaLr+fY+H0ad8WBktHWfwRucFEQA/D9mrHxNtHED+KIWn9Ebqk+97g9NCiQAvsmQ9TtErwcIK/qtBzYmL273ByYFEwD/jimv/pVteKIVkJqWCCYAvnNjtuwF4iiysfAGJQUVHfg25vxlJ9Np72nz62/7Q5ICC4AncE3Mja3ph9c855pXALgdVe6pDTximk547XGePRHw7m4pA9GBJ2iUbZ3Dyx6dh3dwSJvP5L3BSJkIgCdhlr39c+K03zVh6bKzrB580h+KlJEAeJKG2fu3dlyld9hLU/+R8o9BSQAcR2u3Ts+JD6XL1vPWviQw3YHowHdgnk33bDcIbwhylV2OzF/lD0HKWAB8hwbaVi4b3+Yu9WTvMtseVrVug5MAOJ5sR8QP27xlbYmyrV9r3gInAXBs2fPLTpwAkbvMk9Wb/McnFSam0B26U21n03bqQLWcZB7YQgTuMAsA56Y5S1sg251Wb5CmW1euqe481DoZ0nscUsGiA0+DyfMeaa1usq1gvMHqtOwz2kmQgCsAXOLUuqdP9OQZf9A6scmcfTamykIHrkELVovufk/1whV/+Kaq85e1+VaafRZvP1OlYgod4JiXx18RPXisdcPHG8rxZAXnwDHVx/7Mc9wEwP4VLJLsxQY7veCN/a1FE40xf2CvjbXemOrb3zpN8K6F/j4h+dUDOnDgQMxeItr9sujWfaKHP249S7WdGTsFq31v+xn2s+ymW/dLrd/B2wckt/QAgDM8Y8jWy9pLEXZMqh0vcuR464S+09+1rksvjbQe4/wCpv3Z/s7+zb7Gvtb+j/1f+x72vRY9z5lOKUMBcIBBQHiQAJgQUAikOg/owAEGAeFBAmBCQCGQ6jygAwcYBIQHCYAJAYVAqvOADhxgEBAeJAAmBBQCqc4DOnCAQUB4kACYEFAIpDoP6MABBgHhQQJgQkAhkOo8oAMHGASEBwmACQGFQKrzgA4cYBAQHiQAJgQUAqnOAzpwgEFAeJAAmBBQCKQ6D+jAAQYB4UECYEJAIZDqPKADBxgEhAcJgAkBhUCq84AOHGAQEB4kACYEFAKpzgM6cIBBQHiQAJgQUAikOg/owAEGAeFBAmBCQCGQ6jygAwcYBIQHCYAJAYVAqvOADhxgEBAeJAAmBBQCqc4DOnCAQUB4kACYEFAIpDoP6MABBgHhQQJgQkAhkOo8oAMHGASEBwmACQGFQKrzgA4cYBAQHiQAJgQUAqnOAzpwgEFAeJAAmBBQCKQ6D+jAAQYB4UECYEJAIZDqPKADBxgEhAcJgAkBhUCq84AOHGAQEB4kACYEFAKpzgM6cIBBQHiQAJgQUAikOg/+C6FnVvHt2H8QAAAAAElFTkSuQmCC'
@@ -24,7 +27,7 @@ const DEMO_IMG_2 = 'iVBORw0KGgoAAAANSUhEUgAAAPAAAADwCAYAAAA+VemSAAAACXBIWXMAAAsT
 
 const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Promise<unknown> => {
     const body = payload as Record<string, unknown>
-    await ensureUnlock(endpoint)
+    if (!['local-agents', 'local-agent-models', 'local-agent-refresh'].includes(endpoint)) await ensureUnlock(endpoint)
     const state = stateRef.current
     const bots = state.bots ?? []
     const sessionOf = (id: string) => bots.find(bot => bot.id === id)?.sessionId ?? id
@@ -60,6 +63,20 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         const pages = chatsRef.current[String(body.roomId ?? '')] ?? []
         const page = pages[0] ?? { items: [], cursor: null }
         return { roomId: String(body.roomId ?? ''), items: page.items, cursor: page.cursor, running: false, speaking: null }
+      }
+      case 'new-part': {
+        const bot = bots.find(entry => entry.id === body.botId)
+        const prior = bot?.sessionId ?? bot?.id
+        if (bot === undefined || (body.sessionId !== undefined && prior !== body.sessionId)) throw new Error('Unknown conversation part')
+        if (prior && state.work?.bots?.[prior] !== undefined) throw new Error('Wait for the current turn to finish before starting a new part')
+        const pages = chatOf(bot.id) ?? []
+        const sessionId = 'demo-part-' + String(state.revision + 1)
+        bot.parts = [...new Set([...(bot.parts ?? []), ...(prior ? [prior] : [])])]
+        bot.sessionId = sessionId
+        chatsRef.current[bot.id] = [{ sessionId, items: [], cursor: pages.length > 0 ? { part: 1 } : null },
+          ...pages.map((page, index) => ({ ...page, cursor: index + 1 < pages.length ? { part: index + 2 } : null }))]
+        touch()
+        return { sessionId }
       }
       case 'stop-chat': {
         const id = sessionOf(String(body.botId ?? ''))
@@ -114,8 +131,16 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         return { mime: 'image/png', data }
       }
       case 'file-download': {
+        const file = filesRef.current.get(String(body.attachmentId ?? ''))
+        if (file !== undefined) return { name: file.name, mime: 'application/octet-stream', bytes: file.data }
         if (body.attachmentId !== 'att-1') throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
         return { name: 'release-notes.md', mime: 'text/markdown', bytes: btoa('# Release notes\n\nDemo file from MoMo bot.\n') }
+      }
+      case 'stage-file': {
+        if (typeof body.name !== 'string' || typeof body.data !== 'string') throw new Error('Choose a file to send.')
+        const id = `demo-file-${++fileSequence.current}`
+        filesRef.current.set(id, { name: body.name, data: body.data })
+        return { id }
       }
       case 'state':
         if (body.since === state.revision) return { revision: state.revision, unchanged: true, work: state.work, activity: state.activity }
@@ -131,7 +156,12 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         const id = String(body.sessionId ?? '')
         const pages = chatOf(id) ?? chatsRef.current[id]
         if (pages === undefined || pages.length === 0) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
-        const item: ChatItem = { kind: 'user', text: String(body.text ?? ''), time: Date.now(), seq: (pages[0].items.at(-1)?.seq ?? 0) + 1 }
+        const files = (Array.isArray(body.files) ? body.files : []).map((attachmentId: string) => {
+          const file = filesRef.current.get(attachmentId)
+          if (file === undefined) throw new Error('A file did not arrive. Send it again.')
+          return { attachmentId, name: file.name, bytes: atob(file.data).length }
+        })
+        const item: ChatItem = { kind: 'user', text: String(body.text ?? ''), time: Date.now(), seq: (pages[0].items.at(-1)?.seq ?? 0) + 1, ...(files.length > 0 ? { files } : {}) }
         pages[0] = { ...pages[0], items: [...pages[0].items, item] }
         // A MoMo agent works on it until stopped, so the demo shows the Stop button.
         const agent = state.agents?.find(entry => entry.sessions.includes(id))
@@ -186,8 +216,16 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'update-bot': {
         const bot = state.bots.find(b => b.id === String(body.id ?? ''))
         if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
-        const { id: _ignored, ...patch } = body as Record<string, unknown>
-        Object.assign(bot, { name: undefined, role: undefined, instructions: undefined, model: undefined, effort: undefined, color: undefined, avatar: undefined, workDir: undefined, private: undefined, permission: undefined }, patch)
+        const { id: _ignored, changeEngine, ...patch } = body as Record<string, unknown>
+        const nextModel = typeof patch.model === 'string' ? patch.model : undefined
+        if (nextModel !== undefined && isEngineSwitch(bot, nextModel) && changeEngine !== true) {
+          throw new Error('Confirm the engine change first.')
+        }
+        Object.assign(bot, patch)
+        if (nextModel !== undefined) {
+          bot.engine = engineOfRef(nextModel)
+          delete bot.blocked
+        }
         state.revision += 1; touch()
         return { ok: true }
       }
@@ -240,6 +278,11 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         return { ok: true }
       }
       case 'models': return state.models ?? []
+      case 'local-agents':
+      case 'local-agent-refresh':
+        return { detected: [{ route: 'local-codex-cli', name: 'Codex', signedIn: true }] }
+      case 'local-agent-models':
+        return (state.models ?? []).filter(model => model.ref.startsWith(`${String(body.route)}/`))
       case 'efforts': return { efforts: [{ id: 'low', name: 'Quick' }, { id: 'medium', name: 'Balanced' }, { id: 'high', name: 'Careful' }], defaultEffort: 'medium' }
       case 'memory-view': return { summary: { text: 'Chief keeps the launch plan moving.', at: Date.now() - 600e3 }, sizes: { own: 420, team: 180 }, limits: { main: 4000 }, entries: [
         { scope: 'own', topic: 'Release', text: 'Tag lands Friday once screenshots are in', added: '2 天前', by: 'Coder', source: 'chat' },
@@ -294,10 +337,21 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       }
       case 'side-ask': {
         const entry = { id: `se-${Math.random().toString(36).slice(2, 8)}`, question: String(body.text ?? ''), answer: '从目前的进展看：这一步还卡在迁移脚本上，其余都在轨。', status: 'done' }
-        const list = Object.values(state.sideChats ?? {}).flat()
-        const chat = list.find(c => c.chatId === body.chatId)
-        if (chat !== undefined) (chat.entries ??= []).push(entry)
-        return entry
+        const bot = bots.find(item => (item.sessionId ?? item.id) === body.sessionId)
+        if (bot === undefined) throw new Error('Unknown Bot')
+        const chats = ((state.sideChats ??= {})[bot.id] ??= [])
+        let chat = chats.find(item => item.chatId === body.chatId)
+        if (chat === undefined && body.chatId === undefined) {
+          chat = chats.at(-1)
+          if (chat === undefined) {
+            chat = { chatId: 'sc-' + String(state.revision + 1), entries: [] }
+            chats.push(chat)
+          }
+        }
+        if (chat === undefined) throw new Error('Unknown side chat')
+        ;(chat.entries ??= []).push(entry)
+        touch()
+        return { chatId: chat.chatId, entryId: entry.id }
       }
       case 'side-cancel': {
         const chat = Object.values(state.sideChats ?? {}).flat().find(c => c.chatId === body.chatId)

@@ -862,7 +862,7 @@ function buildSlotProps(host, entry, { sessionId = 'bot-main', extra = {} } = {}
   return { injected, props }
 }
 
-test('strict Cordis host faithfully reproduces #2383 / #2384 when reading undeclared dotted services', async (t) => {
+test('strict Cordis host faithfully reproduces #2383 / #2384 when reading undeclared associated services', async (t) => {
   const host = await createStrictClientHost(t, { splitDotted: true })
 
   // Exact failure mode of ds-bot 0.4.0 (#2383 / #2384): reading `ctx.get('uiSession')?.sessionStatus`
@@ -879,10 +879,10 @@ test('strict Cordis host faithfully reproduces #2383 / #2384 when reading undecl
         },
       })
     },
-    /cannot get property "uiSession\.sessionStatus" without inject/,
+    /cannot get property "uiSession[.:]sessionStatus" without inject/,
   )
 
-  // Verify the same strict error fires for latent dotted sub-services too.
+  // Verify the same strict error fires for other associated services too.
   for (const [serviceName, propName] of [
     ['connection', 'state'],
     ['shortcuts', 'catalog'],
@@ -899,7 +899,7 @@ test('strict Cordis host faithfully reproduces #2383 / #2384 when reading undecl
           },
         })
       },
-      new RegExp(`cannot get property "${serviceName}\\.${propName}" without inject`),
+      new RegExp(`cannot get property "${serviceName}[.:]${propName}" without inject`),
     )
   }
 

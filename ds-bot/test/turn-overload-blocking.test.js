@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { BLOCKING_CODES, install as installTurns, isOverloadFailure, normalizeFailureCode, turnFailure } from '../src/host/turns.js'
 
@@ -165,6 +168,8 @@ test('isOverloadFailure reads nested upstream error bodies (error.error.type / e
 })
 
 test('wakeFailedTurnInbox normalizes raw codes: capacity LOCAL_AGENT_ERROR wakes queued input, true blocking codes do not (#2555)', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'momo-turn-overload-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
   const listeners = new Map()
   const ctx = {
     fiber: { uid: 1 },
@@ -183,6 +188,7 @@ test('wakeFailedTurnInbox normalizes raw codes: capacity LOCAL_AGENT_ERROR wakes
   }
   const bot = { id: 'b1', sessionId: 's1', name: 'Codex' }
   const rt = {
+    home,
     ctx,
     config: {},
     state: { bots: { b1: bot }, rooms: {}, switching: {} },

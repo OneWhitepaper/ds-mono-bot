@@ -2,6 +2,7 @@ import { createContext, createElement as h, Fragment, useContext, useEffect, use
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { readImageSize, rememberImageSize, thumbnailSize } from './image-cache.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
 
 export const MarkdownImageSession = createContext(null)
@@ -81,12 +82,14 @@ function fallbackLabel(alt, path) {
   return t('Image unavailable')
 }
 
-function ImageFallback({ alt, path, loading = false, inLink = false, onRetry }) {
+function ImageFallback({ alt, path, loading = false, inLink = false, onRetry, size }) {
   const label = loading ? (typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : t('Loading image…')) : fallbackLabel(alt, path)
   const canRetry = !loading && !inLink && typeof onRetry === 'function'
   return h('span', {
     className: loading ? 'dsb-md-img-fallback is-loading' : 'dsb-md-img-fallback is-error',
     title: path || label,
+    'data-bt-img-pending': loading ? '' : undefined,
+    style: size ? { width: size.width, aspectRatio: `${size.width} / ${size.height}`, maxWidth: '100%' } : undefined,
   },
   h('span', {
     className: 'dsb-md-img-fallback-main',
@@ -106,7 +109,7 @@ function ImageFallback({ alt, path, loading = false, inLink = false, onRetry }) 
 
 // A reply image opens the shared lightbox on click, like images the model returns.
 // Inside a link the link keeps the click, so the image stays plain.
-function ZoomableImage({ src, alt, downloadName, inLink = false, onError, ...props }) {
+function ZoomableImage({ src, alt, downloadName, imageKey, inLink = false, onError, onLoad, ...props }) {
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
@@ -114,6 +117,21 @@ function ZoomableImage({ src, alt, downloadName, inLink = false, onError, ...pro
   const fail = (event) => { setFailed(true); onError?.(event) }
   if (!src) return h('img', { ...props, alt, onError, src: undefined })
   if (failed) return h(ImageFallback, { alt, path: src, inLink })
+  const size = readImageSize(imageKey)
+  const imageProps = {
+    ...props,
+    alt,
+    src,
+    width: props.width ?? size?.width,
+    height: props.height ?? size?.height,
+    'data-bt-img-pending': size === undefined ? '' : undefined,
+    onLoad: (event) => {
+      rememberImageSize(imageKey, event.currentTarget)
+      event.currentTarget.removeAttribute('data-bt-img-pending')
+      onLoad?.(event)
+    },
+    onError: fail,
+  }
   const saveName = defaultImageFilename(src, alt, downloadName)
   const onContextMenu = (event) => {
     event.preventDefault()
@@ -122,7 +140,7 @@ function ZoomableImage({ src, alt, downloadName, inLink = false, onError, ...pro
   }
   if (inLink) {
     return h(Fragment, null,
-      h('img', { ...props, alt, src, onError: fail, onContextMenu }),
+      h('img', { ...imageProps, onContextMenu }),
       h(ImageContextMenu, { menu: ctxMenu, src, filename: saveName, onClose: () => setCtxMenu(null) }))
   }
   return h(Fragment, null,
@@ -133,12 +151,13 @@ function ZoomableImage({ src, alt, downloadName, inLink = false, onError, ...pro
       'aria-label': alt ? undefined : t('Image'),
       onClick: () => setOpen(true),
       onContextMenu,
-    }, h('img', { ...props, alt, src, onError: fail })),
+    }, h('img', imageProps)),
     h(ImageContextMenu, { menu: ctxMenu, src, filename: saveName, onClose: () => setCtxMenu(null) }),
     h(ImageLightbox, { open, src, alt: alt || t('Image'), downloadName: saveName, onClose: () => setOpen(false) }))
 }
 
 function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props }) {
+  const imageKey = `workspace:${JSON.stringify([sessionId, botId, path])}`
   const [state, setState] = useState({ status: 'loading', src: undefined })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -160,12 +179,14 @@ function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props 
   }, [sessionId, botId, path, attempt])
 
   if (state.status === 'loading') {
-    return h(ImageFallback, { alt, path, loading: true, inLink })
+    const known = readImageSize(imageKey)
+    return h(ImageFallback, { alt, path, loading: true, inLink,
+      size: known ? thumbnailSize(known, 680, 600) : { width: 176, height: 108 } })
   }
   if (state.status === 'error' || !state.src) {
     return h(ImageFallback, { alt, path, inLink, onRetry: () => setAttempt(n => n + 1) })
   }
-  return h(ZoomableImage, { ...props, alt, downloadName: defaultImageFilename(path, alt), inLink, src: state.src })
+  return h(ZoomableImage, { ...props, alt, imageKey, downloadName: defaultImageFilename(path, alt), inLink, src: state.src })
 }
 
 export function MarkdownImage({ node: _node, src, ...props }) {
@@ -183,5 +204,6 @@ export function MarkdownImage({ node: _node, src, ...props }) {
       ...props,
     })
   }
-  return h(ZoomableImage, { ...props, src })
+  const imageKey = typeof src === 'string' && /^(https?:)?\/\//i.test(src) ? `markdown:${src}` : undefined
+  return h(ZoomableImage, { ...props, src, imageKey })
 }

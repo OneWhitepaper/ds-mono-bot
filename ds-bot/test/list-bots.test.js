@@ -149,3 +149,23 @@ test('a private Bot stays closed to other Bots when it is asked for by name', as
   assert.match(own, /- Diary \(Notes, private, you\) — Keep the diary of the user\./)
   assert.doesNotMatch(await list({ group: 'Desk' }, 'b'), /Diary/)
 })
+
+test('Main Bots can delete only empty sidebar sections and see exact section ids', async (t) => {
+  const { list, rt: runtime, stop } = await start()
+  t.after(stop)
+  const filled = await runtime.saveSection({ name: 'Projects', add: ['d'] })
+  const empty = await runtime.saveSection({ name: 'Empty' })
+  const deleteSection = (section, actor) => runtime.teamTools.find(tool => tool.name === 'delete_section')
+    .execute({ section_id: section.id }, { agent: { id: actor } })
+
+  const chief = await list({}, 'a')
+  assert.ok(chief.includes('Projects" [' + filled.id + '] — 1 entry'))
+  assert.ok(chief.includes('Empty" [' + empty.id + '] — 0 entries (empty)'))
+  assert.ok(!(await list({}, 'b')).includes('Sidebar sections:'))
+  assert.ok(!(await list({ bot: 'Writer' }, 'a')).includes('Sidebar sections:'))
+  assert.match(await deleteSection(empty, 'b'), /Only a Main Bot/)
+  assert.match(await deleteSection(filled, 'a'), /still has 1 entry/)
+  assert.match(await deleteSection(empty, 'a'), /Deleted empty sidebar section/)
+  assert.ok(!(await list({}, 'a')).includes(empty.id))
+  assert.ok((await list({}, 'a')).includes(filled.id))
+})

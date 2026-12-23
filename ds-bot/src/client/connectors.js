@@ -33,6 +33,7 @@ export function ConnectorMark({ connector }) {
 
 
 function statusText(connector) {
+  if ((connector.state === 'off' || connector.state === 'needs-sign-in') && connector.auth?.allowlist && !connector.auth.client?.id) return t('Remote MCP unavailable')
   if (connector.state === 'connecting') return connector.pending ? t('Waiting for sign-in…') : t('Connecting…')
   if (connector.state === 'needs-sign-in') return t('Sign in again')
   if (connector.state === 'needs-client') return t('This service needs an app client ID')
@@ -168,6 +169,9 @@ export function ConnectorRow({ connector, actions, readOnly = false }) {
   }
   const on = connector.state !== 'off' && connector.state !== 'needs-client'
   const pending = connector.pending
+  const allowlist = (connector.state === 'off' || connector.state === 'needs-sign-in') && !connector.auth?.client?.id
+    ? connector.auth?.allowlist
+    : undefined
   const locked = busy || readOnly
   const row = useRef(null)
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ''}`)
@@ -186,6 +190,7 @@ export function ConnectorRow({ connector, actions, readOnly = false }) {
   const button = (label, onClick) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) onClick() } }, label)
   let actionsNode = null
   if (pending || form || connector.state === 'needs-client') actionsNode = null
+  else if (allowlist) actionsNode = on ? button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id))) : null
   else if (connector.state === 'needs-sign-in') actionsNode = [button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
   else if (connector.state === 'error') actionsNode = [button(t('Try again'), () => void run(actions.connectorRetry(connector.id))), button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
   else if (on) actionsNode = button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))
@@ -211,6 +216,14 @@ export function ConnectorRow({ connector, actions, readOnly = false }) {
     h(SignInPanel, { connector, actions, run, onUseToken: () => { if (!readOnly) setForm('token') } }),
     !readOnly && connector.state === 'needs-client' && !pending?.kind ? h(ClientPanel, { connector, actions, run }) : null,
     !readOnly && form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
+    allowlist && !pending?.kind ? h('div', { className: 'bt-connector-form' },
+      h('p', null, t('{name} remote MCP requires an approved client.', { name: connector.name })),
+      h('div', { className: 'bt-connector-setup' },
+        h('span', null, t('Add the desktop local server under Custom:')),
+        h('code', { className: 'bt-connector-uri' }, allowlist.localUrl)),
+      h('div', { className: 'bt-connector-form-row' },
+        h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(allowlist.docsUrl) }, t('Official help')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void copyCode(allowlist.localUrl) }, t('Copy')))) : null,
     error ? h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(error)) : null)
 }
 
@@ -418,6 +431,15 @@ export function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? h(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null)
 }
 
+const IMPORT_SOURCE_NAMES = {
+  claude: 'Claude Desktop',
+  cursor: 'Cursor',
+  vscode: 'VS Code',
+  'kimi-code': 'Kimi Code',
+  zcode: 'ZCode',
+  antigravity: 'Antigravity',
+}
+
 // Your own MCP servers: an address, a command, or ones found in other apps.
 export function AddMenu({ actions, run, initialKind = null, onCancel = null, readOnly = false }) {
   const [kind, setKind] = useState(initialKind)
@@ -429,6 +451,15 @@ export function AddMenu({ actions, run, initialKind = null, onCancel = null, rea
   const [picked, setPicked] = useState([])
   const row = useRef(null)
   useMorph(row, `${kind}:${found === null}`)
+  useEffect(() => {
+    if (kind !== 'import' || found !== null || readOnly) return
+    let active = true
+    Promise.resolve().then(() => actions.connectorImportScan()).then(
+      list => { if (active) setFound(Array.isArray(list) ? list : list?.items ?? []) },
+      () => { if (active) setFound([]) },
+    )
+    return () => { active = false }
+  }, [actions, kind, found, readOnly])
   const reset = () => {
     setKind(initialKind)
     setName('')
@@ -443,27 +474,26 @@ export function AddMenu({ actions, run, initialKind = null, onCancel = null, rea
     setKind(next)
     // Only an address can sign in, so leaving that kind drops the choice with it.
     if (next !== 'url') setOauth(false)
-    if (next === 'import' && found === null) void Promise.resolve(actions.connectorImportScan()).then(list => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]))
   }
   const key = (item) => `${item.source}:${item.name}`
   const ready = name.trim() !== '' && (kind === 'url' ? url.trim() !== '' : command.trim() !== '')
   return h('div', { ref: row, className: 'bt-connector', 'data-state': 'off' },
     h('div', { className: 'bt-connector-head' },
       h('span', { className: 'bt-connector-mark' }, h(ConnectorMark, { connector: { id: 'custom', name: '+' } })),
-      h('span', { className: 'bt-connector-text' },
-        h('span', { className: 'bt-connector-name' }, t('Other MCP server')),
-        h('span', { className: 'bt-connector-status' }, t('An address, a command, or one from Claude Desktop, Cursor, or VS Code'))),
+      h('span', { className: 'bt-connector-name' }, t('Other MCP server')),
       kind === null ? h('span', { className: 'bt-connector-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) choose('url') } }, t('Add'))) : null),
     kind === null ? null : h('div', { className: 'bt-connector-form' },
       h(Segmented, { label: t('Kind of server'), value: kind },
         [['url', t('Address')], ['command', t('Command')], ['import', t('Import from other apps')]].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': kind === id, disabled: readOnly, onClick: () => { if (!readOnly) choose(id) } }, label))),
       kind === 'import'
         ? (found === null ? h('span', { className: 'bt-set-hint' }, t('Scanning…'))
-          : found.length === 0 ? h('span', { className: 'bt-set-hint' }, t('No MCP servers found in Claude Desktop, Cursor, or VS Code settings.'))
+          : found.length === 0 ? h('span', { className: 'bt-set-hint' }, t('No MCP servers found in supported apps.'))
             : h('div', { className: 'bt-mail-rules' }, found.map(item => h('div', { key: key(item), className: 'bt-mail-rule' },
               h('span', { className: 'bt-connector-text' },
                 h('span', { className: 'bt-mail-rule-name' }, item.name),
-                h('span', { className: 'bt-connector-status' }, `${item.source} · ${item.url ?? item.command}`)),
+                h('span', { className: 'bt-connector-status' }, [
+                  IMPORT_SOURCE_NAMES[item.source] ?? item.source, item.url ?? item.command, item.disabled ? t('Disabled') : undefined,
+                ].filter(Boolean).join(' · '))),
               h(Switch, { label: item.name, disabled: readOnly, on: picked.some(p => key(p) === key(item)), onChange: on => setPicked(list => on ? [...list, { source: item.source, name: item.name }] : list.filter(p => key(p) !== key(item))) })))))
         : [
           h('input', { key: 'name', className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name'), value: name, disabled: readOnly, onChange: e => setName(e.target.value) }),

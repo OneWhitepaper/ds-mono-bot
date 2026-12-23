@@ -72,6 +72,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const revision = useRef<number>(-1)
   const writes = useRef<Write[]>([])
   const liveKey = useRef<string | undefined>(undefined)
+  const modelsKey = useRef<string | undefined>(undefined)
   const pollRef = useRef<() => void>(() => {})
   const feedHandlers = useRef(new Set<FeedHandler>())
   const hostRef = useRef(computer.hostDeviceId)
@@ -83,6 +84,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     revision.current = -1
     writes.current = []
     liveKey.current = undefined
+    modelsKey.current = undefined
     setTeam(null)
     setOnline(false)
     setLinked(false)
@@ -120,6 +122,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     if (next.revision < revision.current) return
     revision.current = next.revision
     if (typeof next.liveKey === 'string') liveKey.current = next.liveKey
+    if (typeof next.modelsKey === 'string') modelsKey.current = next.modelsKey
     setTeam(prev => {
       const merged = mergeTeamState(prev, next)
       return fillPhotos(withWrites(merged, writes.current), prev)
@@ -142,7 +145,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (OPTIMISTIC.has(endpoint)) writes.current.push(write)
       setTeam(prev => optimistic(prev, endpoint, write.payload))
       try {
-        const answer = await callBotState<unknown>(client, endpoint, payload, { since: revision.current, avatars: 'ref', live: liveKey.current })
+        const answer = await callBotState<unknown>(client, endpoint, payload, { since: revision.current, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         writes.current = writes.current.filter(entry => entry !== write)
         if (answer.state !== undefined && clientRef.current === client) apply(answer.state)
         else if (PENDING_MUTATING.has(endpoint) && clientRef.current === client) pollRef.current()
@@ -176,6 +179,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     revision.current = -1
     writes.current = []
     liveKey.current = undefined
+    modelsKey.current = undefined
     const noticeCursor = createNoticeCursor()
     setTeam(null)
     setOnline(false)
@@ -224,7 +228,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (reading) { again = true; return }
       reading = true
       try {
-        const next = await callBot<TeamState>(client, 'state', { since: revision.current, avatars: 'ref', live: liveKey.current })
+        const next = await callBot<TeamState>(client, 'state', { since: revision.current, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         if (stopped || clientRef.current !== client) return
         apply(next)
         setError(null)

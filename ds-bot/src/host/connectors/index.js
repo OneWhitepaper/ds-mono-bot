@@ -5,13 +5,11 @@
 // in oauth.js, the service list in catalog.js, mail in mail/.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { readFile } from 'node:fs/promises'
-import { homedir, platform } from 'node:os'
-import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import * as oauth from './oauth.js'
 import { createGateway } from './gateway.js'
+import { readMcpImports } from './import-mcp.js'
 import { install as installMail } from './mail/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
@@ -94,6 +92,9 @@ export function install(rt) {
     if (entry === undefined || entry.id === 'github' && options === null) throw new Error('No such connector')
     return entry
   }
+  const allowlistMessage = entry => entry.auth?.allowlist && !entry.auth.client?.id
+    ? entry.name + ' remote MCP requires an approved client. Add the desktop local server under Settings → Connectors → Custom: ' + entry.auth.allowlist.localUrl
+    : undefined
   const reason = (error) => rt.redactSecrets([error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'error').slice(0, 300)
 
   // --- credentials ------------------------------------------------------
@@ -192,7 +193,7 @@ export function install(rt) {
       const env = {}
       for (const [key, raw] of Object.entries(entry.custom.env ?? {})) env[key] = resolveRefs(raw)
       const args = (entry.custom.args ?? []).map(resolveRefs)
-      return { transport: 'stdio', serverName: id, command: entry.custom.command, args, env }
+      return { transport: 'stdio', serverName: id, command: entry.custom.command, args, env, ...(entry.custom.cwd ? { cwd: entry.custom.cwd } : {}) }
     }
     const gw = await gateway()
     return { transport: 'streamable-http', serverName: id, url: gw.urlFor(id), headers: gw.headers() }
@@ -795,6 +796,8 @@ export function install(rt) {
   async function beginSignIn(id) {
     const entry = known(id)
     if (entry.auth.kind !== 'oauth') throw new Error('This connector does not sign in')
+    const restricted = allowlistMessage(entry)
+    if (restricted !== undefined) throw new Error(restricted)
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
     const currentStatus = statuses.get(id)
@@ -996,14 +999,23 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'list_connectors',
-    description: 'List the connectors the team can use: name, what it offers, whether it is connected, and whether you may use it. Connect one for yourself with request_connector.',
-    parameters: {},
+    description: 'List shared connector states and availability for visible Bots. Give bot to check one Bot. Connect one for yourself with request_connector.',
+    parameters: { bot: { type: 'string', description: 'Exact Bot name or id from list_bots' } },
     output,
-    async execute(_args, exec) {
+    async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       const bot = rt.botOf(self)
       if (!bot) return 'Only Bots on the team can use list_connectors.'
+      const ref = args.bot?.trim()
+      const target = ref ? rt.findBot(ref) : undefined
+      if (ref && target === undefined) return `No Bot named ${ref}.`
+      const visibleToCaller = candidate => candidate.private !== true || candidate.id === self
+      if (target !== undefined && !visibleToCaller(target)) return `${target.name} is a private Bot; other Bots cannot inspect its connectors.`
+      const selected = target === undefined ? Object.values(state.bots).filter(visibleToCaller) : [target]
+      const local = new Set(selected.filter(candidate => rt.contextRuntime?.isLocal?.(rt.chatOf(candidate.id)) === true
+        || rt.isLocalAgentRef?.(candidate.model ?? candidate.appliedModel) === true).map(candidate => candidate.id))
+      const clean = text => rt.redactSecrets?.(text) ?? text
       const rows = entries().filter(entry => entry.id !== 'mail' || mailHasAccounts())
       if (rows.length === 0) return 'No connectors are set up.'
       const lines = rows.map((entry) => {
@@ -1017,10 +1029,25 @@ export function install(rt) {
             if (s === 'error') return 'error'
             return 'not connected'
           })()
-        const usable = !offFor(entry.id).includes(bot.id)
-        return `- ${entry.name} (${entry.id}) — ${entry.about} — ${label}${usable ? '' : '; turned off for you'}`
+        const denied = new Set(offFor(entry.id))
+        const off = []
+        const unavailable = []
+        for (const candidate of selected) {
+          const name = candidate.id === self ? 'you' : clean(candidate.name)
+          if (denied.has(candidate.id)) off.push(name)
+          else if (entry.id !== 'mail' && local.has(candidate.id)) unavailable.push(name)
+        }
+        const restrictions = [off.length > 0 ? `turned off for ${off.join(', ')}` : '',
+          unavailable.length > 0 ? `unavailable on local agents for ${unavailable.join(', ')}` : ''].filter(Boolean)
+        if (target !== undefined && restrictions.length === 0 && label === 'connected') {
+          restrictions.push(`enabled for ${target.id === self ? 'you' : clean(target.name)}`)
+        }
+        const purpose = entry.category === 'custom' || !entry.about ? '' : ` — ${clean(entry.about)}`
+        const suffix = restrictions.length > 0 ? `; ${restrictions.join('; ')}` : ''
+        return `- ${clean(entry.name)} (${entry.id})${purpose} — ${label}${suffix}`
       })
-      return ['Connectors:', ...lines].join('\n')
+      const title = target === undefined ? 'Connectors:' : `Connectors for ${clean(target.name)}${target.id === self ? ' (you)' : ''}:`
+      return [title, ...lines].join('\n')
     },
   }))
 
@@ -1112,6 +1139,8 @@ export function install(rt) {
       if (bot === undefined) return 'Only Bots on the team can use request_connector.'
       const connected = id === 'mail' ? mailHasAccounts() : hasCredential(id)
       const signIn = statuses.get(id)?.state === 'needs-sign-in'
+      const restricted = allowlistMessage(entry)
+      if ((!connected || signIn) && restricted !== undefined) return restricted
       if (connected && !signIn && !offFor(id).includes(bot.id)) return `${entry.name} is already connected; use its tools (mcp__${id}__*).`
       if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
       if (rt.taskOwners?.has(agentId)) return 'Background tasks cannot show connector cards. Finish or report back to your own chat so it can ask the user.'
@@ -1166,53 +1195,25 @@ export function install(rt) {
 
   // --- import -------------------------------------------------------------
 
-  const importFiles = () => {
-    const home = homedir()
-    const appData = platform() === 'win32' ? (process.env.APPDATA ?? join(home, 'AppData', 'Roaming')) : null
-    const files = [
-      { source: 'claude', key: 'mcpServers', path: platform() === 'darwin' ? join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json') : platform() === 'win32' ? join(appData, 'Claude', 'claude_desktop_config.json') : join(home, '.config', 'Claude', 'claude_desktop_config.json') },
-      { source: 'cursor', key: 'mcpServers', path: join(home, '.cursor', 'mcp.json') },
-      { source: 'vscode', key: 'servers', path: platform() === 'darwin' ? join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json') : platform() === 'win32' ? join(appData, 'Code', 'User', 'mcp.json') : join(home, '.config', 'Code', 'User', 'mcp.json') },
-    ]
-    return files
-  }
   const importScan = async () => {
-    const found = []
-    for (const file of importFiles()) {
-      let parsed
-      try { parsed = JSON.parse(await readFile(file.path, 'utf8')) } catch { continue }
-      const servers = parsed?.[file.key]
-      if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) continue
-      for (const [name, spec] of Object.entries(servers)) {
-        if (spec === null || typeof spec !== 'object') continue
-        const url = typeof spec.url === 'string' ? spec.url : typeof spec.serverUrl === 'string' ? spec.serverUrl : undefined
-        const command = typeof spec.command === 'string' ? spec.command : undefined
-        if (url === undefined && command === undefined) continue
-        found.push({
-          source: file.source,
-          name,
-          ...(url !== undefined ? { url } : { command, args: Array.isArray(spec.args) ? spec.args.filter(arg => typeof arg === 'string') : [] }),
-          envNames: Object.keys(spec.env ?? {}),
-          headersNames: Object.keys(spec.headers ?? {}),
-        })
+    return (await readMcpImports()).map(({ source, name, spec, omitUrlFromPreview }) => {
+      const url = typeof spec.url === 'string' ? spec.url : typeof spec.serverUrl === 'string' ? spec.serverUrl : undefined
+      return {
+        source,
+        name,
+        ...(url === undefined
+          ? { command: spec.command, args: (Array.isArray(spec.args) ? spec.args : []).filter(arg => typeof arg === 'string') }
+          : omitUrlFromPreview ? {} : { url }),
+        ...(omitUrlFromPreview && spec.disabled ? { disabled: true } : {}),
+        envNames: Object.keys(spec.env ?? {}),
+        headersNames: Object.keys(spec.headers ?? {}),
       }
-    }
-    return found
+    })
   }
   const importPick = async (items) => {
-    const scanned = await importScan()
     const wanted = new Set((Array.isArray(items) ? items : []).map(item => `${item?.source ?? ''}:${item?.name ?? ''}`))
-    const picked = []
-    for (const file of importFiles()) {
-      let parsed
-      try { parsed = JSON.parse(await readFile(file.path, 'utf8')) } catch { continue }
-      const servers = parsed?.[file.key] ?? {}
-      for (const [name, spec] of Object.entries(servers)) {
-        if (!wanted.has(`${file.source}:${name}`) || spec === null || typeof spec !== 'object') continue
-        if (scanned.some(entry => entry.source === file.source && entry.name === name)) picked.push({ name, spec })
-      }
-    }
-    return picked
+    if (wanted.size === 0) return []
+    return (await readMcpImports()).filter(({ source, name }) => wanted.has(`${source}:${name}`))
   }
 
   // --- view & endpoints ---------------------------------------------------
@@ -1441,7 +1442,7 @@ export function install(rt) {
     async 'connector-import'(body) {
       const picked = await importPick(body.items)
       const created = []
-      for (const { name, spec } of picked) {
+      for (const { name, spec, omitUrlFromPreview } of picked) {
         const taken = new Set(Object.keys(state.connectors ?? {}))
         const id = customId(name, taken)
         const custom = { name }
@@ -1456,6 +1457,7 @@ export function install(rt) {
         } else if (typeof spec.command === 'string') {
           custom.command = spec.command
           custom.args = Array.isArray(spec.args) ? spec.args.map(String) : []
+          if (omitUrlFromPreview && spec.cwd) custom.cwd = spec.cwd
           custom.env = {}
           for (const [envName, raw] of Object.entries(spec.env ?? {})) {
             const secretName = envSecretOf(id, envName)
@@ -1463,6 +1465,13 @@ export function install(rt) {
             custom.env[envName] = `$DSH_SECRET_${secretName}`
           }
         } else continue
+        if (omitUrlFromPreview && Object.values(state.connectors ?? {}).some(saved => {
+          const existing = saved.custom
+          if (existing?.name !== name) return false
+          if (custom.url !== undefined) return existing.url === custom.url
+          return existing.command === custom.command && (existing.cwd ?? '') === (custom.cwd ?? '')
+            && JSON.stringify(existing.args ?? []) === JSON.stringify(custom.args)
+        })) continue
         await saveState(id, { custom, connectedAt: Date.now() })
         created.push(id)
       }

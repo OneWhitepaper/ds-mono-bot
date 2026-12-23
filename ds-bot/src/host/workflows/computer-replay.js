@@ -87,7 +87,7 @@ async function nativeTarget(action, call, signal) {
     if (!extent || action.point.x < 0 || action.point.y < 0 || action.point.x >= extent.width || action.point.y >= extent.height) return denied('The pointer location is outside the observed window.')
   }
   const element = target ? { snapshotId: state.snapshotId, elementId: target.live.element_token } : {}
-  const point = action.point ? { x: action.point.x, y: action.point.y, ...(action.relative ? { relative: true } : {}) } : {}
+  const point = action.point ? { x: action.point.x, y: action.point.y, ...(action.relative ? { normalized: true } : {}) } : {}
   const pointer = { ...(action.button ? { mouseButton: action.button } : {}), ...(action.count ? { clickCount: action.count } : {}), ...(action.modifiers?.length ? { modifiers: action.modifiers } : {}) }
   const systemInput = typeof action.useSystemInput === 'boolean' ? { useSystemInput: action.useSystemInput } : {}
   // Native keyboards operate at app scope. The focused window and field above

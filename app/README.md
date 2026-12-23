@@ -1,6 +1,6 @@
 # MoMo bot desktop app
 
-The Electron app for Windows, macOS and Linux. It installs a pinned DeepSeek Harness (DSH 0.2.3-alpha.4 prerelease) and the `ds-bot` plugin of this repository, boots its own DSH profile `ds-bot` through `@deepseek-ai/dsh/profile-boot`, and keeps its data in its own `DSH_HOME`. It never writes to `~/.dsh`. Its window loads MoMo bot's own frontend (`ui/dist`), served same-origin by the pure-host `dsbot-engine` bundle (`engine/`) without DSH Web's front end. The design is in [docs/plans/2026-10-16-desktop-app.md](../docs/plans/2026-10-16-desktop-app.md) and [docs/plans/2026-11-21-own-frontend.md](../docs/plans/2026-11-21-own-frontend.md).
+The Electron app for Windows, macOS and Linux. It installs a pinned DeepSeek Harness (DSH 0.4.0-alpha.1 prerelease) and the `ds-bot` plugin of this repository, boots its own DSH profile `ds-bot` through `@deepseek-ai/dsh/profile-boot`, and keeps its data in its own `DSH_HOME`. It never writes to `~/.dsh`. Its window loads MoMo bot's own frontend (`ui/dist`), served same-origin by the pure-host `dsbot-engine` bundle (`engine/`) without DSH Web's front end. The design is in [docs/plans/2026-10-16-desktop-app.md](../docs/plans/2026-10-16-desktop-app.md) and [docs/plans/2026-11-21-own-frontend.md](../docs/plans/2026-11-21-own-frontend.md).
 
 ## Run
 
@@ -16,7 +16,7 @@ When GitHub downloads are slow, set `ELECTRON_MIRROR=https://npmmirror.com/mirro
 
 `npm run runtime` downloads the runtime payload (Python with the document libraries, a standalone Node, the Office skill assets) into `build/runtime`. On Linux, run it before `npm start`: the Host uses this plain Node to keep sharp's libvips out of Electron's process. On macOS and Windows the payload is optional for source runs; without it only the Office skills are unavailable. `beforePack` prepares the payload for every package.
 
-npm installs `ds-bot` from `../ds-bot` as a copy of its package files (`install-links` in `.npmrc`), preserving the app's DSH dependency resolution. `npm start` builds the plugin and verifies this copy against the checkout before building the frontend. When stale, it packs the current source offline with lifecycle scripts disabled, verifies the staged package, and replaces only the app's plugin copy, preserving its installed dependencies. A failed verification restores the previous copy and stops startup. This leaves other packages, the app manifest and both npm lockfiles unchanged. Run `npm ci` after changing package dependencies or CLI entries; those changes cannot use the source-only refresh. Packaging also verifies source parity. The app's direct dependencies pin DSH packages to 0.2.3-alpha.4, and its `overrides` pins Cordis to 4.2.0-alpha.3; the committed lockfile keeps transitive prerelease versions reproducible.
+npm installs `ds-bot` from `../ds-bot` as a copy of its package files (`install-links` in `.npmrc`), preserving the app's DSH dependency resolution. `npm start` builds the plugin and verifies this copy against the checkout before building the frontend. When stale, it packs the current source offline with lifecycle scripts disabled, verifies the staged package, and replaces only the app's plugin copy, preserving its installed dependencies. A failed verification restores the previous copy and stops startup. This leaves other packages, the app manifest and both npm lockfiles unchanged. Run `npm ci` after changing package dependencies or CLI entries; those changes cannot use the source-only refresh. Packaging also verifies source parity. The app's direct dependencies pin DSH packages to 0.4.0-alpha.1, and its `overrides` pins Cordis to 4.2.2-alpha.3; the committed lockfile keeps transitive prerelease versions reproducible.
 
 | Variable | What it sets | Default |
 |---|---|---|
@@ -27,19 +27,19 @@ npm installs `ds-bot` from `../ds-bot` as a copy of its package files (`install-
 
 Existing installations keep their shell data, browser logins and saved locations in place. New installations use the MoMo bot directory. A saved team workspace keeps its path; only a new workspace defaults to `~/MoMo bot`.
 
-## Run from source (Windows)
+## Run from source
 
-From the repository root, run in PowerShell (Node.js 24.22.3 or newer 24.x, or Node.js 26.13.1 or later, and npm required):
+From the repository root, use the same launcher on Windows, macOS, or Linux:
 
-```powershell
-.\start.ps1
+```sh
+node scripts/start.mjs
 ```
 
 The launcher builds the plugin, installs dependencies when they change, refreshes the app's copy of the plugin when its source changes, and starts the desktop app. The first run downloads dependencies and Electron; later runs reuse them. Configure real model providers in the app's Settings.
 
 Data persists across starts under the gitignored `.ds-bot-local/` in the repository: `data/` holds profiles, model settings, credentials, Bots and chats; `workspace` holds the Bots' files; `shell/` holds window and browser storage. The launcher does not clear these folders or import another team's data. Back up this directory before removing the checkout. Close the app before updating dependencies or launching changed source.
 
-Use `.\start.ps1 -DataRoot <folder>` for a different data root (relative paths are resolved against the repository root). The launcher always uses `data/`, `workspace` and `shell/` inside that root. It does not use the installed app's data or the user's `~/.dsh`. `-PrepareOnly` installs and builds without opening a window. If script execution is blocked, use `pwsh -NoProfile -ExecutionPolicy Bypass -File .\start.ps1`; this applies only to that process.
+Use `--data-root <folder>` for a different data root. Relative paths resolve against the repository root. Use `--prepare-only` to install and build without opening a window. With `--dev`, renderer saves trigger a rebuild. Press Ctrl+R in the app to load that build. After host changes, quit from the tray to load the new host. Ctrl+C stops the launcher and its watchers. The existing Windows `start.ps1` also remains available.
 
 ## First start and import
 

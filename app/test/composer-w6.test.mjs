@@ -780,13 +780,13 @@ test('chat follows layout growth without overriding deliberate scroll-away', (t)
   resized()
   assert.equal(scrollerNode.scrollTop, 820)
 
-  // A scrollbar drag does not need a wheel, touch or key event to stop following.
-  scrollerNode.scrollTop = 620
+  // A scrollbar drag within the follow threshold stops following without a wheel event.
+  scrollerNode.scrollTop = 816
   scroller.props.onScroll()
   scrollerNode.scrollHeight = 1500
   resized()
   scroller = renderScroller()
-  assert.equal(scrollerNode.scrollTop, 620)
+  assert.equal(scrollerNode.scrollTop, 816)
   assert.equal(scroller.props['data-bt-following-tail'], 'false')
 
   scrollerNode.scrollTop = 1100

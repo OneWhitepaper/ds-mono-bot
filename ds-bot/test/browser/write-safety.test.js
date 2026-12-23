@@ -530,6 +530,28 @@ test('POST submit clicks are gated before the server receives them', async (t) =
   assert.equal(actions.length, 2)
 })
 
+test('stopping a browser script cancels its in-flight approval before submit', { timeout: 15_000 }, async (t) => {
+  const { fixture, session } = await setup(t)
+  const snapshot = await session.open(fixture.url)
+  const ref = findRef(snapshot, 'Publish')
+  const controller = new AbortController()
+  const { promise: approvalStarted, resolve: started } = Promise.withResolvers()
+  const { promise: answer, resolve: approve } = Promise.withResolvers()
+  const running = gateScope.run((_action, approvalSignal) => {
+    started(approvalSignal)
+    return answer
+  }, () => session.runScript(`await click(${JSON.stringify(ref)})`, undefined, controller.signal))
+  const stopped = assert.rejects(running, /test turn stopped/)
+  const approvalSignal = await approvalStarted
+  assert.equal(approvalSignal.aborted, false)
+  controller.abort(new Error('test turn stopped'))
+  await stopped
+  assert.equal(approvalSignal.aborted, true)
+  approve()
+  await session.snapshotText()
+  assert.equal(fixture.counters.submit, 0)
+})
+
 test('type with submit gates POST forms but not GET forms', async (t) => {
   const { fixture, session } = await setup(t)
   const actions = []

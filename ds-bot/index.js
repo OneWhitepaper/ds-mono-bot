@@ -50,6 +50,7 @@ import * as changes from './src/host/changes.js'
 import * as images from './src/host/images.js'
 import * as avatarLibrary from './src/host/avatar-library.js'
 import * as appearance from './src/host/appearance.js'
+import * as mcpCalls from './src/host/mcp-calls.js'
 import * as browser from './src/host/browser.js'
 import * as browserPlugins from './src/host/browser-plugins.js'
 import * as computer from './src/host/computer/index.js'
@@ -109,7 +110,7 @@ export { name, inject } from './src/host/entry.js'
 // after every listener that rewrites them; privacy checks a call before tools do;
 // extraFolders answers an approval ahead of approvals, which would show it to the user.
 // parts prepends its session and workspace guards ahead of saved workflow dispatch.
-const MODULES = [diagnostics, branding, store, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, conversations, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, conversationMemory, workflows, agentTeam, parts, conversationSearch, botTasks, changes, images, avatarLibrary, appearance, secrets, connectors, capabilities, plugins, learning, capabilityInstaller, capabilityInstallTools, capabilityCenter, schedules, browser, browserPlugins, computer, inbox, chatgpt, momoAccount, imageGeneration, providerGate, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, phone, im, externalApi, library, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
+const MODULES = [diagnostics, branding, store, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, conversations, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, conversationMemory, workflows, agentTeam, parts, conversationSearch, botTasks, changes, images, avatarLibrary, appearance, mcpCalls, secrets, connectors, capabilities, plugins, learning, capabilityInstaller, capabilityInstallTools, capabilityCenter, schedules, browser, browserPlugins, computer, inbox, chatgpt, momoAccount, imageGeneration, providerGate, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, phone, im, externalApi, library, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')

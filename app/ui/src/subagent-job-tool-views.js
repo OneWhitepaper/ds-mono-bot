@@ -6,6 +6,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { PeopleIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
+import { backgroundJobTitle } from './background-job-list.js'
 import { CodeSection, formatArgs, formatResult, formatToolDuration } from './tool-card.js'
 import { ToolCardShell, compact, errorLineOf, readArgText } from './tool-view-shared.js'
 
@@ -459,7 +460,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     shownList.map(item => h('div', { key: item.id, className: 'dsb-job-row' },
       h('span', { className: 'dsb-job-id' }, item.id),
       h('span', { className: 'dsb-tool-pill', 'data-tone': jobStatusTone(item.status) }, t(JOB_STATUS_LABELS[item.status] ?? item.status)),
-      h('span', { className: 'dsb-job-label', title: item.label }, item.label),
+      h('span', { className: 'dsb-job-label', title: item.label || item.id }, backgroundJobTitle(item)),
       item.status === 'running' && !readOnly && !listUnavailable && sessionId
         ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refreshList() } })
         : null))) : null,

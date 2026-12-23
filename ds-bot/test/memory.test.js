@@ -3685,6 +3685,38 @@ test('read_group_chat asks to retry both a single message and a page after a tra
   assert.match(await tool('read_group_chat', { group: 'Launch', seq: 5 }, 'g3'), /User turn 5/)
 })
 
+test('a group history cursor that stops advancing fails without writing a guessed recovery', async (t) => {
+  const { ctx } = await startWithTransientGroupHistoryError(t, 0)
+  let pages = 0
+  ctx.sessionController.page = async () => {
+    pages += 1
+    return { records: [{ event: { seq: 25 } }], hasMore: true }
+  }
+  await assert.rejects(rt.backfillGroupLog('r1', 4), /Session history did not advance/)
+  assert.equal(pages, 2)
+  assert.equal(rt.ledger.firstSeq('group-r1'), 21)
+})
+
+test('dropping a group ledger cancels history recovery and late pages cannot recreate it', async (t) => {
+  const { ctx, home } = await startWithTransientGroupHistoryError(t, 0)
+  const page = ctx.sessionController.page
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  ctx.sessionController.page = async (args, signal) => {
+    entered.resolve(signal)
+    await resume.promise
+    return page(args, signal)
+  }
+  const recovery = rt.backfillGroupLog('r1', 4)
+  const signal = await entered.promise
+  rt.dropGroupLines('r1')
+  assert.equal(signal.aborted, true)
+  resume.resolve()
+  await recovery
+  await rt.ledger.flush('group-r1')
+  assert.equal(existsSync(join(home, 'ledger', 'group-r1.jsonl')), false)
+})
+
 test('when a group Session is gone, an old pre-ledger gap warns instead of silently skipping', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
   mkdirSync(join(home, 'memory'), { recursive: true })

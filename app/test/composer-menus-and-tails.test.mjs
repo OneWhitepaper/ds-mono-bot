@@ -46,6 +46,7 @@ const entryCode = `
   export { extractTurnFacts, buildSessionRows } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
+  export { latestRetryableFailure } from './ui/src/chat-transcript.js'
   export { createTeam } from './ui/src/team.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
   export { forgetKeptFiles } from '../ds-bot/src/client/draft-keep.js'
@@ -697,6 +698,48 @@ test('the workspace dialog stages a known folder until the user submits it', asy
   } finally { inst.unmount() }
 })
 
+test('the workspace dialog stages folder additions and primary folder changes for an existing project', async () => {
+  const updates = []
+  const saved = []
+  const workspace = { id: 'project', directories: ['/project/old', '/project/next'] }
+  const actions = {
+    folders: async () => ({ picker: null, folders: [] }),
+    updateAgentWorkspace: async (id, directories, expected) => {
+      updates.push([id, Array.from(directories), expected])
+      return { id: workspace.id }
+    },
+  }
+  const inst = mount(AgentWorkspaceDialog, { actions, workspace, onClose() {}, onAdded: result => saved.push(result) })
+  const buttons = (tree, label) => all(tree, node => node.type === 'button' && node.props['aria-label'] === label)
+  try {
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    buttons(tree, 'Move folder up')[1].props.onClick()
+    tree = inst.render()
+    const input = all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
+    input.props.onChange({ target: { value: '/project/added' } })
+    assert.deepEqual(updates, [])
+    const surface = all(inst.render(), node => node.props?.onSubmit)[0]
+    await surface.props.onSubmit({ preventDefault() {} })
+    assert.deepEqual(updates, [['project', ['/project/next', '/project/old', '/project/added'], workspace.directories]])
+    assert.deepEqual(saved, [{ id: 'project' }])
+  } finally { inst.unmount() }
+})
+
+test('only a crash or disposal offers explicit continuation of an interrupted Agent turn', () => {
+  const retry = (reason, isAgent = true, following = []) => sandbox.module.exports.latestRetryableFailure([
+    { type: 'turn/start', data: { turn: 3 } },
+    { type: 'turn/end', data: { turn: 3, reason } },
+    ...following,
+  ], { isAgent })
+  assert.equal(retry({ kind: 'interrupted' }).interrupted, true)
+  assert.equal(retry({ kind: 'aborted', reason: { kind: 'disposed' } }).paused, true)
+  assert.equal(retry({ kind: 'aborted', reason: { kind: 'user' } }), null)
+  assert.equal(retry({ kind: 'interrupted' }, false), null)
+  assert.equal(retry({ kind: 'interrupted' }, true, [{ type: 'turn/start', data: { turn: 4 } }]), null)
+})
+
 test('a native folder picker finishing after the workspace dialog unmounts cannot add a workspace', async () => {
   const added = []
   const saved = []
@@ -1222,7 +1265,7 @@ test('Bot deliverables show Save in the image viewer and keep file cards for fai
     src = preview.props.src
     assert.equal(await (await fetch(src)).text(), 'abcdef')
     assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save').length, 3)
-    preview.props.onLoad()
+    preview.props.onLoad({ currentTarget: { naturalWidth: 640, naturalHeight: 480 } })
     tree = inst.render()
     assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save').length, 2)
     assert.doesNotMatch(textOf(tree), /shot\.PNG/)

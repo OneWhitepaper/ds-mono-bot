@@ -1,3 +1,4 @@
+import { mountTestSystemPrompt } from './session-fixture.js'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,8 +9,6 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
@@ -197,8 +196,7 @@ test('reply origin: #2033 a real background job settled after its IM turn ended 
   const agents = new Map()
   jobsCtx.provide('agents', agents)
   t.after(() => jobsCtx.fiber.dispose())
-  await jobsCtx.plugin(SessionProjectionRegistry)
-  await jobsCtx.plugin(SystemPrompt)
+  await mountTestSystemPrompt(jobsCtx)
   await jobsCtx.plugin(ToolRuntime)
   await jobsCtx.plugin(LocalJobRegistry)
   await jobsCtx.plugin(toolJobs)

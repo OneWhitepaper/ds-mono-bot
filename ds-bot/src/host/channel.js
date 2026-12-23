@@ -23,6 +23,7 @@ import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
 import { windowError } from './session-follow.js'
+import { mcpCallsRoutes } from './mcp-calls.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -619,7 +620,7 @@ export function install(rt) {
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['conversation-search', 'conversation-read', 'conversation-memory-view', 'secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-side-list', 'session-mentions', 'workspace-list', 'workspace-read', 'workspace-changes', 'engine-settings-list', 'engine-runtime-options', 'engine-account-state', 'engine-plugins-list', 'engine-plugins-check-version', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail', 'engine-plugin-market-list', 'engine-plugin-market-search', 'engine-agent-permission', 'presets', 'provider-detail', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-search', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-account-running-tasks', 'engine-plugins-inventory', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog'])
+  const READS = new Set(['mcp-calls', 'conversation-search', 'conversation-read', 'conversation-memory-view', 'secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-side-list', 'session-mentions', 'workspace-list', 'workspace-read', 'workspace-changes', 'engine-settings-list', 'engine-runtime-options', 'engine-account-state', 'engine-plugins-list', 'engine-plugins-check-version', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail', 'engine-plugin-market-list', 'engine-plugin-market-search', 'engine-agent-permission', 'presets', 'provider-detail', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-search', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-account-running-tasks', 'engine-plugins-inventory', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog'])
   for (const endpoint of ['engine-inactive-sessions', 'session-trace', 'session-subagents']) READS.add(endpoint)
   READS.add('chatgpt')
   for (const name of ['status', 'models', 'model-selection', 'usage', 'connection']) READS.add(`momo-account-${name}`)
@@ -1128,7 +1129,7 @@ export function install(rt) {
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId, pickModel: !remote && body.pickModel === true })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId, pickModel: !remote && body.pickModel === true })
           return ok(bot)
         }
         case 'update-bot':
@@ -1959,6 +1960,8 @@ export function install(rt) {
         case 'diagnostics':
           await rt.load()
           return ok(await rt.diagnostics.report(body))
+        case 'mcp-calls':
+          return ok(mcpCallsRoutes(rt)['mcp-calls'].handler({ body, remote: remote || meta?.localUI !== true }))
         case 'diagnostics-log':
           return ok(await rt.diagnostics.logText())
         case 'diagnostics-clear':

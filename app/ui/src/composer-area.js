@@ -505,6 +505,7 @@ export const Composer = memo(function Composer({
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
   const [failedSends, setFailedSends] = useState(() => pendingFailedByChat.get(chatKey) ?? [])
   const [retryingFailedId, setRetryingFailedId] = useState(null)
+  const [resumingQueue, setResumingQueue] = useState(false)
   const [localControls, setLocalControls] = useState(null)
   const hasExternalControls = typeof onExternalControlsChange === 'function'
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
@@ -2026,6 +2027,21 @@ export const Composer = memo(function Composer({
     && running
     && userQueuedIds.length > 0
     && typeof actions?.steerSessionQueue === 'function'
+  const canResumeQueue = isAgentChat && !isSubagent && !readOnly && !running && !disabled
+    && text.trim() === '' && quotes.length === 0 && attachments.length === 0
+    && userQueuedIds.length > 0 && typeof actions?.resumeSessionQueue === 'function'
+  const resumeQueue = async () => {
+    if (!canResumeQueue || steeringRef.current) return
+    steeringRef.current = true
+    setResumingQueue(true)
+    setError(null)
+    try { await actions.resumeSessionQueue(sessionId) }
+    catch (failure) { if (mountedRef.current) setError(hostText(failure?.message ?? String(failure))) }
+    finally {
+      steeringRef.current = false
+      if (mountedRef.current) setResumingQueue(false)
+    }
+  }
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
     ? (enterToSend
@@ -2115,6 +2131,11 @@ export const Composer = memo(function Composer({
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
+          if (canResumeQueue) {
+            event.preventDefault()
+            void resumeQueue()
+            return
+          }
           // On an empty composer while running with queued user messages, Enter steers them now.
           if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && running && userQueuedIds.length > 0 && typeof actions?.steerSessionQueue === 'function') {
             event.preventDefault()
@@ -2137,7 +2158,7 @@ export const Composer = memo(function Composer({
       ? t('Remove or retry failed attachments')
       : running
         ? (runningEnter === 'steer' ? t('Send now') : t('Queue for next turn'))
-        : t('Send message')
+        : canResumeQueue ? t('Resume queued messages') : t('Send message')
 
   const showContinueButton = !running
     && !disabled
@@ -2145,6 +2166,7 @@ export const Composer = memo(function Composer({
     && quotes.length === 0
     && attachments.length === 0
     && Boolean(retryableFailure)
+    && !(retryableFailure?.interrupted && canResumeQueue)
     && typeof onContinueFailure === 'function'
 
   const triggerContinueFailure = async () => {
@@ -2198,11 +2220,12 @@ export const Composer = memo(function Composer({
     h('button', {
       type: 'button',
       className: 'dsb-send',
-      disabled: !canSend,
+      disabled: (!canSend && !canResumeQueue) || resumingQueue,
+      'aria-busy': resumingQueue || undefined,
       'data-blocked': attachmentSendBlocked ? '' : undefined,
       'aria-label': sendLabel,
       title: sendLabel,
-      onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
+      onClick: () => { void (canResumeQueue ? resumeQueue() : submit({ mode: running ? runningEnter : undefined })) },
     }, h(ArrowUpIcon)))
 
   const workspaceName = typeof workspaceDir === 'string' && workspaceDir

@@ -190,6 +190,17 @@ test('a group keeps only the column tabs, and nothing when they are absent', () 
   assert.equal(moreButton(drawer('g', { canOpenTerminal: () => false })), null)
 })
 
+test('the drawer opens the Start page when the host offers its guide tab', () => {
+  let opened = 0
+  const actions = { canOpenRightStart: () => true, openRightStart: () => { opened += 1 } }
+  const bot = drawer('a', actions)
+  assert.deepEqual(menuKeys(bot), ['side', 'sep', 'start'])
+  assert.deepEqual(menuKeys(drawer('g', actions)), ['start'])
+  assert.equal(moreButton(drawer('plain', actions)), null)
+  menuItem(bot, 'start').onPick()
+  assert.equal(opened, 1)
+})
+
 test('a non-team surface shows no `···`', () => {
   assert.equal(moreButton(drawer('plain', { canOpenTerminal: () => true })), null)
 })

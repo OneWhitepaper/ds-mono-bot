@@ -5,6 +5,9 @@ export { toTraditional }
 export const COPY = localeCopy('zh-TW')
 
 const DICT_OVERRIDES = {
+  'No MCP servers found in supported apps.': '未在支援的應用程式中找到 MCP 伺服器。',
+  'Tool loading': '工具載入',
+  'On demand': '按需載入',
   'The model endpoint or model was not found (404). Check the base URL and model ID in model settings.': '找不到模型服務端點或模型（404）。請在模型設定中檢查基底網址與模型識別碼。',
   'Read aloud': '朗讀',
   'Stop reading': '停止朗讀',

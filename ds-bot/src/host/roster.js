@@ -1018,8 +1018,10 @@ export function install(rt) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
-    if (flag === true) bot.private = true
-    else if (flag === false) delete bot.private
+    if (flag === true) {
+      bot.private = true
+      rt.forgetBotChatPreviews?.(bot)
+    } else if (flag === false) delete bot.private
     if (presetId !== undefined) {
       if (presetId === null) {
         delete bot.agentPreset
@@ -1177,6 +1179,45 @@ export function install(rt) {
     state.sections = next
     await rt.save()
     return state.sections
+  }
+
+  const sectionEntryCounts = () => {
+    const counts = new Map()
+    for (const entry of [...Object.values(state.bots), ...Object.values(state.rooms), ...Object.values(state.agents)]) {
+      if (entry.sectionId === undefined || entry.id === state.mainBotIds[0]) continue
+      counts.set(entry.sectionId, (counts.get(entry.sectionId) ?? 0) + 1)
+    }
+    return counts
+  }
+
+  async function deleteEmptySection(id, actorId) {
+    const error = (code, message) => Object.assign(new Error(message), { code })
+    const getEmptySection = () => {
+      if (!rt.isMain(actorId)) throw error('SECTION_FORBIDDEN', 'Only a Main Bot can delete sidebar sections.')
+      const section = (state.sections ?? []).find(entry => entry.id === id)
+      if (section === undefined) throw error('SECTION_UNKNOWN', 'Unknown section id. Call list_bots for the current sidebar sections.')
+      const count = sectionEntryCounts().get(id) ?? 0
+      if (count !== 0) throw Object.assign(error('SECTION_NOT_EMPTY', 'The sidebar section still has entries.'), { count })
+      return section
+    }
+    let removed
+    await rt.save({
+      required: true,
+      syncRename: true,
+      stage: () => {
+        getEmptySection()
+        const list = state.sections
+        state.sections = list.filter(entry => entry.id !== id)
+        return () => { state.sections = list }
+      },
+      beforeCommit: getEmptySection,
+      commit: () => {
+        removed = state.sections.find(entry => entry.id === id)
+        state.sections = state.sections.filter(entry => entry.id !== id)
+      },
+    })
+    if (removed === undefined) throw error('SECTION_NO_COMMIT', 'The sidebar section change was not saved.')
+    return removed
   }
 
   async function deleteSection(id) {
@@ -1979,7 +2020,7 @@ export function install(rt) {
     onBotDelete: hook => { botDeleteHooks.unshift(hook) },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
-    saveSection, reorderSections, deleteSection,
+    saveSection, reorderSections, deleteSection, deleteEmptySection, sectionEntryCounts,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,

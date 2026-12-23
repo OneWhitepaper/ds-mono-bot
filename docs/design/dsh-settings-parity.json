@@ -200,13 +200,6 @@
       },
       "note": "Account status and failures are shown within the MoMo account page."
     },
-    "settings.section::(no-id)::dsh-client-ui-plugin-manager": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "export function PluginsSettingsPage"
-      }
-    },
     "settings.remoteConnection.content::(no-id)::dsh-client-remote-connection": {
       "status": "excluded",
       "reason": "The DSH Web remote-host connection panel belongs to a separate web-client deployment. MoMo Desktop keeps its local engine private and exposes remote team access through Settings -> Phone; it does not run the DSH remote-host client."
@@ -334,6 +327,42 @@
         "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
+    },
+    "plugins.item::(no-id)::dsh-client-ui-settings-models": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Auxiliary models",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "id: 'auxiliary-models'"
+      }
+    },
+    "plugins.item::ui-cua::dsh-cua": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Computer use",
+      "anchor": {
+        "file": "ds-bot/src/client/computer.js",
+        "pattern": "export function ComputerPage"
+      }
+    },
+    "plugins.item.control::(no-id)::dsh-cua": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Computer use",
+      "anchor": {
+        "file": "ds-bot/src/client/computer.js",
+        "pattern": "export function ComputerPage"
+      }
+    },
+    "plugins.item.preview::(no-id)::dsh-cua": {
+      "status": "excluded",
+      "reason": "The Harness client preview row relies on its native app-casting surface. MoMo provides a separate live computer indicator and per-Bot Computer Use settings."
+    },
+    "settings.general.group.data.item::deepseek-chat-import::dsh-deepseek-chat-import": {
+      "status": "excluded",
+      "reason": "The upstream setting imports a DeepSeek Chat account export into Harness. MoMo desktop setup supports importing existing Harness teams and sessions into its isolated profile."
+    },
+    "settings.remoteConnection.extensions::devices::dsh-client-remote-connection": {
+      "status": "excluded",
+      "reason": "The upstream device extension pairs a Harness Web client with a remote host. MoMo desktop uses its own Phone pairing and local engine."
     }
   },
   "schemaFields": {
@@ -958,14 +987,6 @@
       },
       "note": "Timeline runtime configuration uses the public settings namespace and staged diagnostics form, including config-file editing for compound fields when the optional namespace is loaded. MoMo Agent keeps its own goal and plan controls."
     },
-    "dsh-timeline::reportReasoningEffort": {
-      "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "function buildDiagnosticConfigItems"
-      },
-      "note": "Timeline runtime configuration uses the public settings namespace and staged diagnostics form, including config-file editing for compound fields when the optional namespace is loaded. MoMo Agent keeps its own goal and plan controls."
-    },
     "dsh-timeline::reportsEnabled": {
       "status": "implemented",
       "anchor": {
@@ -1256,6 +1277,94 @@
         }
       ],
       "note": "Explicit settings group includes this live field even when the upstream provider opts out of automatic settings pages; changes use the public settings mutation API."
+    },
+    "dsh-auxiliary-model::model": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Auxiliary models",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "id: 'auxiliary-models'"
+      }
+    },
+    "dsh-auxiliary-model::reasoningEffort": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> Auxiliary models",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "id: 'auxiliary-models'"
+      }
+    },
+    "dsh-auxiliary-model::candidates": {
+      "status": "excluded",
+      "reason": "Harness exposes the automatic fallback list in the profile document. It does not publish candidates as a live settings field."
+    },
+    "dsh-client-ui-sidebar-documentpreview::newFilePreview": {
+      "status": "excluded",
+      "reason": "The preview toggle selects between two Harness Web implementations. MoMo renders its own Files panel and document preview."
+    },
+    "dsh-cua::enabled": {
+      "status": "implemented",
+      "location": "Settings -> Tools -> Computer use",
+      "anchor": {
+        "file": "ds-bot/src/client/computer.js",
+        "pattern": "export function ComputerPage"
+      }
+    },
+    "dsh-cua::blockPreview": {
+      "status": "excluded",
+      "reason": "The Harness Web preview and animation settings are tied to its computer-use shell. MoMo owns the capture preview and the desktop input indicators."
+    },
+    "dsh-cua::blockAnimations": {
+      "status": "excluded",
+      "reason": "The Harness Web preview and animation settings are tied to its computer-use shell. MoMo owns the capture preview and the desktop input indicators."
+    },
+    "dsh-session-log-deepseek::environmentQueryMaxOutputBytes": {
+      "status": "excluded",
+      "reason": "These limits govern uploaded session-log environment metadata in Harness. MoMo keeps session-log upload disabled."
+    },
+    "dsh-session-log-deepseek::environmentQueryTimeoutMillis": {
+      "status": "excluded",
+      "reason": "These limits govern uploaded session-log environment metadata in Harness. MoMo keeps session-log upload disabled."
+    },
+    "dsh-system-prompt::includeHarnessIdentity": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> System prompt",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "function buildDiagnosticConfigItems"
+      }
+    },
+    "dsh-system-prompt::includeRuntimeContext": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> System prompt",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "function buildDiagnosticConfigItems"
+      }
+    },
+    "dsh-system-prompt::personaPrefix": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> System prompt",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "function buildDiagnosticConfigItems"
+      }
+    },
+    "dsh-system-prompt::personaSuffix": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> System prompt",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "function buildDiagnosticConfigItems"
+      }
+    },
+    "dsh-system-prompt::toolOrder": {
+      "status": "implemented",
+      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics -> System prompt",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "path[0] === 'toolOrder'"
+      }
     }
   },
   "excludedSchemaPackages": {
@@ -1326,6 +1435,14 @@
     "dsh-plugin-market": {
       "status": "excluded",
       "reason": "Plugin marketplace index configuration; Desktop manages installed plugins in PluginsSettingsPage and leaves custom market indexes in config.yaml."
+    },
+    "dsh-app-cast": {
+      "status": "excluded",
+      "reason": "This macOS remote-window streaming service is part of the Harness client. MoMo uses its own Computer Use preview and does not mount the separate App Cast service."
+    },
+    "dsh-experimental-inspector": {
+      "status": "excluded",
+      "reason": "The Harness inspector is a separately configured developer service. MoMo diagnostics use the existing private desktop engine and UI log controls."
     }
   },
   "capabilities": {
@@ -1516,6 +1633,13 @@
           "pattern": "registerBuiltinPresetLocales(appLocale)"
         }
       ]
+    },
+    "ia.engine-plugin-management": {
+      "status": "implemented",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "export function PluginsSettingsPage"
+      }
     }
   }
 }

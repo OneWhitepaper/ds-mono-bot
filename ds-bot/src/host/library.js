@@ -7,6 +7,7 @@ import { createLibraryArtifacts } from './library-artifacts.js'
 import { createLibraryFolders } from './library-folders.js'
 import { pendingLibraryReferences } from './library-pending.js'
 import { splitRef } from './text.js'
+import { workspaceMainDirectory } from './services.js'
 import { LIBRARY_FILE_SOURCE_META, isReferenceRequest } from '../shared/file-sources.js'
 
 export { LIBRARY_REQUEST_PREFIX } from '../shared/file-sources.js'
@@ -67,7 +68,7 @@ async function recordedWorktrees(rt, sessionId, agent) {
   }
 }
 
-function projectForSession(workspaces, sessionId, records) {
+function projectForSession(registry, workspaces, sessionId, records) {
   const members = workspaces.filter(workspace => workspace.sessionIds?.includes(sessionId))
   if (members.length === 0) return
   const sourcePaths = new Map()
@@ -80,7 +81,7 @@ function projectForSession(workspaces, sessionId, records) {
 
   const projectIds = new Set()
   for (const member of members) {
-    let path = member.path
+    let path = workspaceMainDirectory(registry, member)
     const visited = new Set()
     while (sourcePaths.has(path)) {
       if (visited.has(path)) return
@@ -91,7 +92,7 @@ function projectForSession(workspaces, sessionId, records) {
     // The original Session directory continues to own its membership when the
     // active checkout changes. A Session registered to the checkout itself
     // only inherits via a recorded creation and an exact registered root.
-    const roots = visited.size === 0 ? [] : workspaces.filter(workspace => workspace.path === path)
+    const roots = visited.size === 0 ? [] : workspaces.filter(workspace => workspaceMainDirectory(registry, workspace) === path)
     if (roots.length > 1) return
     projectIds.add(roots[0]?.id ?? member.id)
   }
@@ -128,10 +129,10 @@ export async function libraryScope(rt, sessionId, { relay = false, agent, allowP
     && ((rt.activeAgentExecution?.(logicalId) ?? logicalId) === sessionId || runningEdit())
   if (!owned()) return
   const workspaces = registry?.list?.() ?? []
-  if (workspaces.length <= 1) return projectForSession(workspaces, logicalId)
+  if (workspaces.length <= 1) return projectForSession(registry, workspaces, logicalId)
   const records = await recordedWorktrees(rt, sessionId, agent)
   if (!owned()) return
-  return projectForSession(registry?.list?.() ?? [], logicalId, records)
+  return projectForSession(registry, registry?.list?.() ?? [], logicalId, records)
 }
 
 function sourceText(row) {

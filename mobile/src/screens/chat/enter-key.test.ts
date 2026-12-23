@@ -59,9 +59,21 @@ test('the browser build handles Enter itself, since react-native-web ignores sub
   assert.equal(press({ shiftKey: true }), false, 'Shift+Enter keeps the newline')
   assert.equal(press({ isComposing: true }), false, 'a composing IME does not send')
   assert.equal(press({ isComposing: false, keyCode: 229 }), false, 'a CJK IME closing Enter does not send')
+  assert.equal(press({ repeat: true }), true, 'holding Enter keeps the newline out')
   assert.deepEqual(sent, ['send'], 'only the plain Enter sent')
   assert.equal(webEnter(false, () => sent.push('no')), undefined, 'newline mode leaves the key alone')
   assert.equal(press({}, false), false)
+})
+
+test('Escape dismisses an open picker even when Enter inserts a newline', () => {
+  let dismissals = 0
+  let prevented = false
+  webEnter(false, () => assert.fail('Escape must not submit'), () => { dismissals += 1 })?.({
+    preventDefault: () => { prevented = true },
+    nativeEvent: { key: 'Escape' },
+  } as never)
+  assert.equal(dismissals, 1)
+  assert.equal(prevented, true)
 })
 
 test('the composer takes its Enter behavior from the stored mode and the computer', () => {
@@ -69,9 +81,9 @@ test('the composer takes its Enter behavior from the stored mode and the compute
   for (const source of [composer, composer.replace(/\r?\n/g, '\r\n')]) {
     assert.match(source, /from '\.\/composer\.enter'\r?\n/, 'the import omits the extension so Metro picks the platform copy, with either line ending')
   }
-  assert.match(composer, /submitProps\(sends\)/)
-  assert.match(composer, /enterHandler\(sends, send\)/)
-  assert.match(composer, /onSubmitEditing=\{sends \? send : undefined\}/, 'newline mode cannot submit')
+  assert.match(composer, /submitProps\(sends \|\| hasPicker\)/)
+  assert.match(composer, /enterHandler\(sends \|\| hasPicker, submit,/)
+  assert.match(composer, /onSubmitEditing=\{sends \|\| hasPicker \? submit : undefined\}/, 'newline mode submits only while the picker is open')
   const chat = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
   assert.match(chat, /useState\(peekPrefs\)/, 'the first render uses the phone preferences already in memory')
   assert.match(chat, /enterMode\(prefs \?\? undefined, Platform\.OS\)/)

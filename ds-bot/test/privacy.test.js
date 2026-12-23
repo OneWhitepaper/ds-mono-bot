@@ -1996,7 +1996,7 @@ test('present tool cannot expose private Bot files, host API files, or secret fi
   assert.match(secretsJsonRes.error, /DeepSeek Harness data/)
 })
 
-test('secrets.json, state.json, chat-index.sqlite*, usage.sqlite*, and DSH credentials stay protected unconditionally without any private Bot', async (t) => {
+test('host state, transcript previews, SQLite indexes and DSH credentials stay protected without a private Bot', async (t) => {
   const { run, dsh, home, team, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
   const posix = path => path.replace(/\\/g, '/')
@@ -2012,6 +2012,9 @@ test('secrets.json, state.json, chat-index.sqlite*, usage.sqlite*, and DSH crede
   writeFileSync(join(dsh, '.env'), 'DEEPSEEK_API_KEY=sk-test\n')
   mkdirSync(join(dsh, 'credentials'), { recursive: true })
   writeFileSync(join(dsh, 'credentials', 'openai.json'), '{"key":"x"}')
+  mkdirSync(join(home, 'chat-tail'), { recursive: true })
+  const previewFile = join(home, 'chat-tail', 'preview.json')
+  writeFileSync(previewFile, '{"preview":"test preview"}')
 
   const HOST_CLOSED = /host state, secret store, credential, or database/
   const HOST_OR_SECRET_CLOSED = /host state, secret store, credential, or database|holds DeepSeek Harness data, so Bots cannot work there|API token|secret/i
@@ -2038,6 +2041,9 @@ test('secrets.json, state.json, chat-index.sqlite*, usage.sqlite*, and DSH crede
     ['read', { file_path: join(home, 'chat-index.sqlite-wal') }],
     ['read', { file_path: join(home, 'chat-index.sqlite-shm') }],
     ['read', { file_path: join(home, 'chat-index.sqlite-journal') }],
+    ['read', { file_path: previewFile }],
+    ['write', { file_path: previewFile, content: '{}' }],
+    ['glob', { pattern: '*.json', path: join(home, 'chat-tail') }],
     ['read', { file_path: join(home, 'usage.sqlite') }],
     ['read', { file_path: join(home, 'usage.sqlite-wal') }],
     ['read', { file_path: join(home, 'usage.sqlite-shm') }],
@@ -2060,6 +2066,7 @@ test('secrets.json, state.json, chat-index.sqlite*, usage.sqlite*, and DSH crede
     ['bash', { command: `cat "${posix(join(home, 'secrets.json'))}"` }],
     ['bash', { command: `cat "${posix(join(home, 'state.json'))}"` }],
     ['bash', { command: `cat "${posix(join(home, 'chat-index.sqlite-wal'))}"` }],
+    ['bash', { command: `cat "${posix(previewFile)}"` }],
     ['bash', { command: `cat "${posix(join(home, 'usage.sqlite'))}"` }],
     ['bash', { command: `cat "${posix(join(dsh, '.credentials.yaml'))}"` }],
     ['bash', { command: `cat "${posix(join(dsh, '.env'))}"` }],

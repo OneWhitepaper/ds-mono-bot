@@ -18,7 +18,8 @@ import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { momoAgentName } from '../shared/brand.js'
-import { serviceOf } from './services.js'
+import { canReadSessionEvents, readSessionEvents, serviceOf } from './services.js'
+import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, observeCacheRetention, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -488,6 +489,8 @@ export function install(rt) {
   let ledger
   let opening
   let disposed = false
+  const cacheEvidenceOwner = Symbol('momo:cache-evidence')
+  const cacheIdleUnloads = new Set()
   let scanAbort
   // Metered calls that finish before the ledger opens.
   const early = []
@@ -557,6 +560,8 @@ export function install(rt) {
       }
       activeMeters.clear()
       disposed = true
+      clearPendingSentRequestsByOwner(cacheEvidenceOwner)
+      cacheIdleUnloads.clear()
       for (const timer of turnSyncTimers.values()) clearTimeout(timer)
       turnSyncTimers.clear()
       turnSyncing.clear()
@@ -790,7 +795,7 @@ export function install(rt) {
     let beforeSeq
     for (let reached = false; !reached;) {
       if (disposed || book !== ledger) return
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEvents(ctx.sessionController, {
         address,
         throughSeq: through,
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -1295,10 +1300,16 @@ export function install(rt) {
   )
   // A Session's own requests are in its log; every other request is metered here.
   ctx.on('llm/stream', (options, next) => {
+    if (disposed) return next()
     const tag = tags.get(options.messages)
     const logicalSessionId = rt.originalSessionId?.(options) ?? options.sessionId
     if (tag === undefined && logicalSessionId !== undefined && options.purpose === undefined) {
       noteSession(logicalSessionId)
+      if (rt.isBotSession?.(logicalSessionId) && !isLocalAgentRoute(options.provider)) {
+        cacheIdleUnloads.delete(logicalSessionId)
+        const seq = optionalService('sessions')?.get?.(logicalSessionId)?.seq
+        noteSentRequest(logicalSessionId, options, { atSeq: seq, owner: cacheEvidenceOwner })
+      }
       return next()
     }
     return (async function* meter() {
@@ -1344,7 +1355,7 @@ export function install(rt) {
   const scheduleTurnSync = (sessionId) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
-      || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
+      || (typeof ctx.sessionController?.projections === 'function' && canReadSessionEvents(ctx.sessionController))
     if (!hasReader) return
     if (unreadable.has(sessionId)) return
     if (turnSyncing.has(sessionId)) {
@@ -1381,9 +1392,33 @@ export function install(rt) {
     turnSyncTimers.set(sessionId, timer)
   }
   ctx.on?.('session/event', (session, event) => {
-    if (event?.type !== 'turn/end' || typeof session?.id !== 'string' || session.id === '') return
+    if (typeof session?.id !== 'string' || session.id === '') return
+    if (rt.isBotSession?.(session.id)) {
+      if (event?.type === 'assistant/message') observeCacheRetention(session)
+      if (event?.type === 'step/end' || event?.type === 'turn/end') settleSentRequests(session.id, event.time)
+    }
+    if (event?.type !== 'turn/end') return
     if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
     scheduleTurnSync(session.id)
+  })
+
+  rt.onSessionReleased?.((sessionId, { reason } = {}) => {
+    if (reason === 'idle-unload') {
+      if (cacheIdleUnloads.size >= 512) cacheIdleUnloads.delete(cacheIdleUnloads.values().next().value)
+      cacheIdleUnloads.add(sessionId)
+      clearPendingSentRequests(sessionId)
+    } else {
+      cacheIdleUnloads.delete(sessionId)
+      releaseSentRequests(sessionId)
+    }
+  })
+  ctx.on?.('session/disposed', (session) => {
+    if (cacheIdleUnloads.delete(session?.id)) clearPendingSentRequests(session.id)
+    else releaseSentRequests(session?.id)
+  })
+  ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
+    cacheIdleUnloads.delete(sessionId)
+    releaseSentRequests(sessionId)
   })
 
   // A request MoMo bot makes of a local agent CLI outside the model stream.

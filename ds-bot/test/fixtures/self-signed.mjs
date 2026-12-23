@@ -2,6 +2,7 @@
 // no openssl binary and no key file in the tree. The certificate is its own trust anchor
 // (NODE_EXTRA_CA_CERTS) and lives for two days.
 import { generateKeyPairSync, sign } from 'node:crypto'
+import { isIPv4 } from 'node:net'
 
 const der = (tag, ...parts) => {
   const body = Buffer.concat(parts)
@@ -22,8 +23,11 @@ export function selfSigned(hostname) {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const name = der(0x30, der(0x31, der(0x30, COMMON_NAME, der(0x0c, Buffer.from(hostname)))))
   const now = Date.now()
+  const host = isIPv4(hostname)
+    ? der(0x87, Buffer.from(hostname.split('.').map(Number)))
+    : der(0x82, Buffer.from(hostname))
   const extensions = der(0xa3, der(0x30,
-    der(0x30, SUBJECT_ALT_NAME, der(0x04, der(0x30, der(0x82, Buffer.from(hostname))))),
+    der(0x30, SUBJECT_ALT_NAME, der(0x04, der(0x30, host))),
     der(0x30, BASIC_CONSTRAINTS, der(0x01, Buffer.from([0xff])), der(0x04, der(0x30, der(0x01, Buffer.from([0xff]))))),
   ))
   const tbs = der(0x30,

@@ -166,8 +166,8 @@ handling, so they do not mix in one model list.
 - The run mode is derived from the Bot's model ref: a ref whose provider is a
   local-agent route runs on that CLI; any other ref runs on DS Bot models. No
   new field is stored, and routing stays on the existing LLM adapter.
-- The Create Bot form starts with a choice at its top: "DS Bot model" or
-  "Local agent". Local agent lists the CLIs found on this machine as cards with logo, name, and
+- The Create Bot form offers "Model API" or "Local agent" next to the model
+  selector. Local agent lists the CLIs found on this machine as cards with logo, name, and
   version and authentication status. The selected CLI can be tested before
   creating the Bot.
 - After creation, only the user changes the run mode, only in the Bot's

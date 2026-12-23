@@ -14,6 +14,11 @@
     personaPrefix: >-
       You are a coding agent powered by the {{model}} model.
 
+# Keep automatic titles on the conversation route unless the profile opts in.
+- id: auxiliary-model-session-title
+  config:
+    model: primary
+
 # Full-text session search stays opt-in to keep startup quiet.
 - id: session-query-sqlite
   config:
@@ -160,12 +165,6 @@
   disabled: true
 
 - id: tool-subagent-fork
-  disabled: true
-
-- id: workflow-ptc
-  disabled: true
-
-- id: tool-workflow
   disabled: true
 
 - id: agent-instructions

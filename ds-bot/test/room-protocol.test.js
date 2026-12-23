@@ -278,6 +278,7 @@ test('groups multi-round stagnation pauses on 3rd identical no-file-changes roun
         after: () => [],
         append: (_book, rec) => { records.push(rec) },
         records: () => records,
+        lastSeq: () => records.at(-1)?.seq ?? 0,
         range: () => [],
       },
     }

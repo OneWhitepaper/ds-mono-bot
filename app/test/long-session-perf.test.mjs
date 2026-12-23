@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { readImageSize, rememberImageSize, thumbnailSize } from '../ui/src/image-cache.js'
 import { installMiniDom } from './mini-dom.mjs'
 
 installMiniDom()
@@ -105,6 +106,22 @@ test('Step 5: app.css sets content-visibility: auto with intrinsic block heights
   assert.match(css, /\.dsb-dsh-asst-body\{content-visibility:auto;contain-intrinsic-block-size:auto \d+px\}/)
   assert.match(css, /\.dsb-tool\{content-visibility:auto;contain-intrinsic-block-size:auto \d+px\}/)
   assert.match(css, /\.dsb-deliverables\{content-visibility:auto;contain-intrinsic-block-size:auto \d+px\}/)
+})
+
+test('image sizes reserve a bounded thumbnail before the cached image decodes again', () => {
+  rememberImageSize('tall-thumbnail', { naturalWidth: 1200, naturalHeight: 3600 })
+  const size = readImageSize('tall-thumbnail')
+  assert.deepEqual(size, { width: 1200, height: 3600 })
+  assert.deepEqual(thumbnailSize(size, 240, 220), { width: 73, height: 220 })
+  assert.deepEqual(thumbnailSize({ width: 45, height: 30 }, 240, 220), { width: 45, height: 30 })
+  rememberImageSize('tall-thumbnail', { naturalWidth: 0, naturalHeight: 0 })
+  assert.deepEqual(readImageSize('tall-thumbnail'), size)
+
+  for (let index = 0; index < 512; index += 1) {
+    rememberImageSize(`thumbnail-${index}`, { naturalWidth: 64, naturalHeight: 64 })
+  }
+  assert.equal(readImageSize('tall-thumbnail'), undefined)
+  assert.deepEqual(readImageSize('thumbnail-511'), { width: 64, height: 64 })
 })
 
 test('Step 6: image cache derives byte budget from deviceMemory, evicts LRU by bytes, defers revocation while mounted, and reloads cleanly', () => {

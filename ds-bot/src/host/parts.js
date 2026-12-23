@@ -18,6 +18,8 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
+import { chatTailCache } from './chat-tail-cache.js'
+import { onModelRequestFailure, readSessionEvents, serviceOf } from './services.js'
 import { AUTO_SWITCH_RESUME_LIMIT, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
@@ -29,7 +31,8 @@ import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolA
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
-import { markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
+import { isSessionPrefixWarm, lastSessionUsage, markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
+import { compactColdCacheSurface, protectedColdCutoff, reloadableColdSkills } from './cold-cache-compactor.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { mergeFileSources } from '../shared/file-sources.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
@@ -4702,6 +4705,51 @@ export function install(rt) {
     return takeOverStep(agent, payload)
   }
 
+  async function compactColdHistory(agent, payload, place) {
+    if (payload.step !== 1 || payload.signal?.aborted || readOnly()) return
+    const { session } = agent
+    if (localPart(session) || !turnIsOpen(session, { allowSyntheticInTurn: true })) return
+    const latest = lastSessionUsage(session)
+    if (!Number.isFinite(latest?.time) || isSessionPrefixWarm(session)) return
+    const tools = serviceOf(ctx, 'tools')
+    if (tools?.get?.('read_own_chat', agent) === undefined) return
+    const cutoff = protectedColdCutoff(session)
+    if (cutoff === undefined) return
+    const { botId, roomId } = place
+    const taskId = rt.taskOwners?.get(agent.id)?.taskId
+    const parts = taskId !== undefined ? rt.partsOfTask?.(botId, taskId)
+      : roomId !== undefined ? rt.partsOf(botId, roomId)
+        : partsOfThread(botId, agent.id)
+    const index = parts?.findIndex(part => part.sessionId === agent.id) ?? -1
+    if (index < 0) return
+
+    const expectedSeq = session.seq
+    const stillOpen = () => !payload.signal?.aborted && !readOnly() && agent.session === session
+      && rt.isBotSession(agent.id) && turnIsOpen(session, { allowSyntheticInTurn: true })
+    let activeSkillContents
+    try {
+      activeSkillContents = await reloadableColdSkills(ctx, agent, cutoff, payload.signal)
+    } catch (error) {
+      if (payload.signal?.aborted) return
+      rt.warn('ds-bot: could not verify reloadable skills for %s: %s', agent.id, error)
+    }
+    if (!stillOpen() || session.seq !== expectedSeq || tools.get('read_own_chat', agent) === undefined) return
+    const compacted = compactColdCacheSurface(session, {
+      beforeSeq: cutoff,
+      meter: serviceOf(ctx, 'tokenMeter'),
+      fallbackMessageTokens,
+      recallScope: { groupId: roomId, taskId, partNumber: index + 1 },
+      activeSkillContents,
+      turnIsOpen: stillOpen,
+      signal: payload.signal,
+    })
+    if (compacted.replaced.length === 0) return
+    await ctx.sessions.flush(session)
+    const tokens = tokensOf(session)
+    if (tokens !== undefined) lowerPartBase(agent.id, tokens)
+    ctx.logger?.info?.('ds-bot: archived %d historical prompt nodes in %s, saving about %d tokens', compacted.replaced.length, agent.id, compacted.savedTokens)
+  }
+
   // Runs first: an earlier part hands its input on, a part past the hard line makes
   // room before the step (pruning oversized tool outputs first, then condensing in
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
@@ -4825,6 +4873,7 @@ export function install(rt) {
         return switchBeforeStep(agent, payload, { toolHistoryRepair: true, hard: true })
       }
     }
+    if (fresh === undefined) await compactColdHistory(agent, payload, place)
     const lines = await contextLines(agent.session, { route: payload.modelSelection }).catch(() => undefined)
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
@@ -5064,7 +5113,7 @@ export function install(rt) {
     }
   }
 
-  ctx.on('agent/request-error', async (payload, next) => {
+  onModelRequestFailure(ctx, async (payload, next) => {
     const failure = payload.failure
     if (!STUCK_CODES.includes(failure?.code)) return next()
     const decided = await next()
@@ -5098,7 +5147,7 @@ export function install(rt) {
     return lines !== undefined && tokens !== undefined && tokens >= lines.hard
   }
 
-  ctx.on('agent/request-error', async (payload, next) => {
+  onModelRequestFailure(ctx, async (payload, next) => {
     if (payload.signal?.aborted) return next()
     const code = payload.failure?.code
     if (code === 'LOCAL_AGENT_SESSION_LOST') {
@@ -5764,7 +5813,7 @@ export function install(rt) {
 
   async function turnBefore(sessionId, beforeSeq, signal) {
     while (Number.isInteger(beforeSeq)) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEvents(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         beforeSeq,
         maxMessages: EARLIER_PAGE,
@@ -5795,7 +5844,7 @@ export function install(rt) {
     if (boundThroughSeq !== undefined && boundThroughSeq < 0) {
       return { items: [], cursor: index > 0 ? { part: index - 1 } : null }
     }
-    const page = await ctx.sessionController.page({
+    const page = await readSessionEvents(ctx.sessionController, {
       address: { kind: 'session', sessionId: part.sessionId },
       ...(throughSeq !== undefined ? { throughSeq } : {}),
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
@@ -5932,6 +5981,51 @@ export function install(rt) {
   // preview. Read once per part, then kept by session/event.
   const PREVIEWABLE = new Set(['bot', 'user', 'answer', 'post', 'view'])
   const tails = new Map()
+  const tailReads = new Map()
+  const tailCache = chatTailCache(rt)
+  const tailOwner = (sessionId) => {
+    const botId = rt.chatOwners?.get(sessionId)
+    const bot = rt.botOf(botId)
+    if (bot === undefined || bot.private === true || bot.privacy === true || rt.taskOwners?.has(sessionId)) return undefined
+    if (rt.chatOf(botId) === sessionId) return JSON.stringify([botId])
+    const thread = conversationOfPart(bot, sessionId)
+    if (thread?.sessionId === sessionId && thread.archived !== true) return JSON.stringify([botId, thread.id])
+    return undefined
+  }
+  const tailProjectionKey = sessionId => {
+    const view = state.views?.[sessionId]
+    return JSON.stringify([
+      state.exchangeTurns[sessionId], state.closedCards?.[sessionId], state.closedCardSeqs?.[sessionId], view?.callId, view?.callSeq,
+    ])
+  }
+  const liveTailSession = sessionId => ctx.get?.('sessions')?.get?.(sessionId) ?? ctx.get?.('agents')?.get?.(sessionId)?.session
+  const validTailCount = value => Number.isSafeInteger(value) && value >= 0
+  const storedTailHead = async (sessionId, signal) => {
+    try {
+      const snapshot = await ctx.get?.('sessionPersistence')?.stat?.(sessionId, { signal })
+      if (snapshot?.header?.id !== sessionId || typeof snapshot.revision !== 'string'
+        || snapshot.formatStatus === 'migration-required') return undefined
+      return { revision: snapshot.revision, eventCount: validTailCount(snapshot.eventCount) ? snapshot.eventCount : undefined }
+    } catch { return undefined }
+  }
+  const forgetTailRead = (sessionId) => {
+    tailReads.get(sessionId)?.abort()
+    tailReads.delete(sessionId)
+  }
+  rt.forgetBotChatPreviews = (bot) => {
+    for (const sessionId of new Set([
+      rt.chatOf(bot.id), ...(bot.segments ?? []).map(part => part.sessionId),
+      ...(bot.conversations ?? []).flatMap(thread => [thread.sessionId, ...(thread.segments ?? []).map(part => part.sessionId)]),
+    ].filter(Boolean))) {
+      tails.delete(sessionId)
+      forgetTailRead(sessionId)
+      tailCache.forget(sessionId)
+    }
+  }
+  ctx.effect(() => () => {
+    for (const controller of tailReads.values()) controller.abort()
+    tailReads.clear()
+  }, 'ds-bot: chat previews')
   const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '')).replace(/\s+/g, ' ').trim()
   const isBotReplyItem = item => item.kind === 'bot' || (item.kind === 'view' && item.pending !== true)
   const positiveTurn = value => (typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined)
@@ -5968,43 +6062,88 @@ export function install(rt) {
       ...(latestTurn !== undefined ? { latestTurn } : {}),
     })
   }
-  const fillTail = async sessionId => {
+  const fillTail = async (sessionId, controller, flushSession) => {
     // Newest page back until both a previewable row and the latest turn number are known;
     // chats almost always find both on page one, and a long tool turn that splits across
     // the 60-event boundary keeps walking until it recovers its turn number.
     try {
-      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
+      const active = () => tailReads.get(sessionId) === controller && !signal.aborted
+      const owner = tailOwner(sessionId)
+      const projection = owner === undefined ? undefined : tailProjectionKey(sessionId)
+      const currentOwner = () => active() && owner !== undefined && owner === tailOwner(sessionId) && projection === tailProjectionKey(sessionId)
+      const lease = owner === undefined ? undefined : rt.teamWriteLease?.()
+      const fitsLiveSession = (count) => {
+        const session = liveTailSession(sessionId)
+        return session === undefined || session.seq === count
+      }
+      let flushedCount
+      if (flushSession !== undefined && typeof ctx.sessions?.flush === 'function') {
+        const beforeFlush = flushSession.seq
+        await ctx.sessions.flush(flushSession)
+        if (validTailCount(beforeFlush) && flushSession.seq === beforeFlush) flushedCount = beforeFlush
+      }
+      const head = owner === undefined ? undefined : await storedTailHead(sessionId, signal)
+      if (!active()) return
+      if (head !== undefined && flushSession === undefined && !rt.groupVaultUnavailable?.()) {
+        const cached = await tailCache.read(sessionId, owner, head.revision, projection)
+        if (cached !== undefined && currentOwner() && (head.eventCount === undefined || head.eventCount === cached.nextSeq)) {
+          const verified = await storedTailHead(sessionId, signal)
+          if (verified?.revision === head.revision && currentOwner() && fitsLiveSession(cached.nextSeq) && tails.get(sessionId) === null) {
+            tails.set(sessionId, cached.tail)
+            rt.notifyLive?.()
+            return
+          }
+        }
+      }
+      const agreedCount = head?.eventCount ?? flushedCount
+      const bound = agreedCount !== undefined && fitsLiveSession(agreedCount) ? agreedCount : undefined
+      const coldRead = liveTailSession(sessionId) === undefined && flushSession === undefined
       let beforeSeq
       let latest
       let lastBotAt
-      let latestTurn = await projectionLatestTurn(sessionId)
+      let nextSeq = bound
+      let endOfHistory = bound === 0
+      let scannedTurn
+      const projectedTurn = await projectionLatestTurn(sessionId)
       for (let pages = 0; pages < 10; pages += 1) {
-        const page = await ctx.sessionController.page({
+        if (!active() || endOfHistory) break
+        const page = await readSessionEvents(ctx.sessionController, {
           address: { kind: 'session', sessionId },
           ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+          ...(bound === undefined ? {} : { throughSeq: bound - 1 }),
           maxMessages: EARLIER_PAGE,
         }, signal)
-        const events = page.records.map(record => record.event)
-        for (const event of events) {
-          latestTurn = maxTurn(latestTurn, positiveTurn(event?.data?.turn))
+        const events = page.records.map(record => record.event).filter(Boolean)
+        if (pages === 0 && nextSeq === undefined) {
+          const lastSeq = events.at(-1)?.seq
+          if (validTailCount(lastSeq)) nextSeq = lastSeq + 1
+          else if (events.length === 0 && page.hasMore === false) nextSeq = 0
         }
-        if (latest === undefined) {
+        for (const event of events) {
+          scannedTurn = maxTurn(scannedTurn, positiveTurn(event.data?.turn))
+        }
+        if (latest === undefined || lastBotAt === undefined) {
           // A cold page can start inside a hidden exchange. Use its turn before showing its text.
           const seedTurn = page.hasMore && events[0]?.type !== 'turn/start' && (state.exchangeTurns[sessionId]?.length ?? 0) > 0
             ? await turnBefore(sessionId, events[0]?.seq, signal)
             : undefined
           const reversed = displayItems(sessionId, events, undefined, seedTurn).reverse()
           const found = reversed.find(item => PREVIEWABLE.has(item.kind))
-          if (found !== undefined) {
+          if (latest === undefined && found !== undefined) {
             latest = { lastAt: found.time ?? 0, preview: previewText(found) }
-            const botRow = reversed.find(isBotReplyItem)
-            if (botRow !== undefined) lastBotAt = botRow.time ?? 0
           }
+          const botRow = reversed.find(isBotReplyItem)
+          if (lastBotAt === undefined && botRow !== undefined) lastBotAt = botRow.time ?? 0
         }
-        if (latest !== undefined && latestTurn !== undefined) break
-        if (!page.hasMore || events.length === 0) break
-        beforeSeq = events[0]?.seq
+        endOfHistory = page.hasMore !== true
+        if (latest !== undefined && lastBotAt !== undefined && (scannedTurn !== undefined || head === undefined && projectedTurn !== undefined)) break
+        const next = events[0]?.seq
+        if (!Number.isInteger(next) || (beforeSeq !== undefined && next >= beforeSeq)) break
+        beforeSeq = next
       }
+      if (!active()) return
+      const latestTurn = maxTurn(scannedTurn, projectedTurn)
       const prev = tails.get(sessionId)
       const mergedTurn = maxTurn(prev?.latestTurn, latestTurn)
       const usePrev = prev !== null && prev !== undefined && (latest === undefined || prev.lastAt > latest.lastAt)
@@ -6018,12 +6157,35 @@ export function install(rt) {
         ...(mergedTurn !== undefined ? { latestTurn: mergedTurn } : {}),
       })
       if (base.lastAt > 0 || base.preview !== '' || mergedTurn !== undefined) rt.notifyLive?.()
+      if (lease !== undefined && head !== undefined && validTailCount(nextSeq) && (bound !== undefined || coldRead)
+        && currentOwner() && (endOfHistory || latest !== undefined && lastBotAt !== undefined && scannedTurn !== undefined)) {
+        const cacheCurrent = () => currentOwner() && fitsLiveSession(nextSeq) && (flushedCount === undefined || flushSession.seq === flushedCount)
+        await rt.loadSecrets?.()
+        const durable = await storedTailHead(sessionId, signal)
+        if (durable?.revision !== head.revision || !cacheCurrent()) return
+        await tailCache.write(sessionId, owner, head.revision, projection, nextSeq, {
+          ...(latest ?? { lastAt: 0, preview: '' }),
+          ...(lastBotAt === undefined ? {} : { lastBotAt }),
+          ...(scannedTurn === undefined ? {} : { latestTurn: scannedTurn }),
+        }, lease, cacheCurrent)
+      }
     } catch {
-      if (tails.get(sessionId) === null) tails.delete(sessionId)
+      if (tailReads.get(sessionId) === controller && tails.get(sessionId) === null) tails.delete(sessionId)
+    } finally {
+      if (tailReads.get(sessionId) === controller) {
+        tailReads.delete(sessionId)
+        if (tails.get(sessionId) === null) tails.delete(sessionId)
+      }
     }
   }
+  const readTail = (sessionId, flushSession) => {
+    forgetTailRead(sessionId)
+    const controller = new AbortController()
+    tailReads.set(sessionId, controller)
+    void fillTail(sessionId, controller, flushSession)
+  }
   rt.chatTail = sessionId => {
-    if (!tails.has(sessionId)) { tails.set(sessionId, null); void fillTail(sessionId); return undefined }
+    if (!tails.has(sessionId)) { tails.set(sessionId, null); readTail(sessionId); return undefined }
     return tails.get(sessionId) ?? undefined
   }
   ctx.on('session/event', (session, event) => {
@@ -6037,6 +6199,9 @@ export function install(rt) {
         }
       }
       for (const item of displayItems(session.id, [event], session)) if (PREVIEWABLE.has(item.kind)) applyTail(session.id, item)
+      if (event.type === 'turn/end' && tailOwner(session.id) !== undefined && typeof ctx.get?.('sessionPersistence')?.stat === 'function') {
+        readTail(session.id, session)
+      }
     } catch { /* a tail miss must never take out the other listeners */ }
   })
 
@@ -6397,6 +6562,7 @@ export function install(rt) {
     inFlightRouteEpoch.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)
     tails.delete(sessionId)
+    forgetTailRead(sessionId)
     clearTimeout(engineWakes.get(sessionId))
     engineWakes.delete(sessionId)
     return rt.closeLocalAgentSession?.(sessionId, 'session unloaded')
@@ -6423,6 +6589,8 @@ export function install(rt) {
     toolHistoryRecovered.delete(sessionId)
     freshParts.delete(sessionId)
     tails.delete(sessionId)
+    forgetTailRead(sessionId)
+    tailCache.forget(sessionId)
     noteFailures.delete(sessionId)
     roomRetry.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)

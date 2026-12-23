@@ -16,7 +16,7 @@ const pluginsOf = entries => entries.flatMap(entry => [entry, ...pluginsOf(
 
 test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and settings', () => {
   const files = readdirSync(engineDir).filter(name => name.startsWith('preset-') && name.endsWith('.patch.yml'))
-  assert.deepEqual(files.sort(), ['preset-cordis', 'preset-minimal', 'preset-ptc', 'preset-standard'].map(name => `${name}.patch.yml`))
+  assert.deepEqual(files.sort(), ['preset-chat', 'preset-cordis', 'preset-minimal', 'preset-ptc', 'preset-standard'].map(name => `${name}.patch.yml`))
   for (const file of files) {
     const desktop = rows(join(engineDir, file))
     const upstream = rows(join(upstreamPresets, file.slice('preset-'.length)))
@@ -40,6 +40,17 @@ test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and
       assert.match(desktopPersona.config.prefix, /<DSH_HOME>\/ui-plugins\/|dsBot\.ui/u)
       desktopPersona.config.prefix = upstreamPersona.config.prefix
     }
+    if (file === 'preset-chat.patch.yml') {
+      const config = desktop[0].config
+      assert.ok(config.name)
+      assert.ok(config.description)
+      assert.equal(config.plugins[0].config.prefix, 'You are a conversational assistant in MoMo bot.')
+      delete config.name
+      delete config.description
+      config.plugins[0].config.prefix = upstream[0].config.plugins[0].config.prefix
+    }
+    // Retain the original group id for saved MoMo preset overrides.
+    desktop[0].config.plugins = desktop[0].config.plugins.flatMap(row => row.id === 'delegation' ? row.config : [row])
     assert.deepEqual(desktop, upstream, file)
   }
 })

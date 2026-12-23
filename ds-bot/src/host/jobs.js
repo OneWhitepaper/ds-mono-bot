@@ -32,6 +32,7 @@ function cleanJobView(job) {
     id: String(job.id),
     kind: String(job.kind ?? ''),
     label: String(job.label ?? ''),
+    ...(typeof job.description === 'string' && job.description.trim() ? { description: job.description.trim() } : {}),
     status: String(job.status ?? 'running'),
     ...(typeof job.detail === 'string' && job.detail !== '' ? { detail: job.detail } : {}),
     ...(typeof job.progress === 'string' && job.progress !== '' ? { progress: job.progress } : {}),
@@ -120,6 +121,7 @@ export function install(rt) {
       if (view === null || mask === undefined) return view
       const { spillPaths: _spillPaths, ...output } = view.output
       return { ...view, label: mask(view.label), output,
+        ...(view.description === undefined ? {} : { description: mask(view.description) }),
         ...(view.detail === undefined ? {} : { detail: mask(view.detail) }),
         ...(view.progress === undefined ? {} : { progress: mask(view.progress) }) }
     }
@@ -128,9 +130,10 @@ export function install(rt) {
       const sessionId = cleanSessionId(body.sessionId)
       if (!jobs || typeof jobs.list !== 'function') return { available: false, jobs: [] }
       const list = jobs.list(sessionId)
+      const detached = Array.isArray(list) ? list.filter(job => job && job.attached !== true) : []
       return {
         available: true,
-        jobs: (Array.isArray(list) ? list : []).map(job => projectJob(sessionId, job)).filter(Boolean),
+        jobs: detached.map(job => projectJob(sessionId, job)).filter(Boolean),
       }
     }
 

@@ -1,3 +1,4 @@
+import { canReadSessionEvents } from './services.js'
 // Startup recovery & one-time legacy state migration backed by `coordination.sqlite` and DSH D2.
 //
 // Replaces the legacy `inflight.json` dual-file persistence and backward event-log guessing.
@@ -583,7 +584,7 @@ export function install(rt) {
   }
   const pendingForegroundInputs = new Set()
   rt.ctx?.on?.('session/event', (session, event) => {
-    if (disposed || typeof rt.ctx.sessionController?.page !== 'function' || rt.readOnly?.() !== undefined) return
+    if (disposed || !canReadSessionEvents(rt.ctx.sessionController) || rt.readOnly?.() !== undefined) return
     const sessionId = session?.id
     const starting = event.type === 'turn/start' && pendingForegroundInputs.delete(sessionId)
     const opened = event.type === 'user/message' && isForegroundInput(event.data?.source)
@@ -609,7 +610,7 @@ export function install(rt) {
 
   async function foregroundRecoveries(coordDb) {
     const recoveries = []
-    if (typeof rt.ctx?.sessionController?.page !== 'function' || typeof rt.eventsBackwards !== 'function') return recoveries
+    if (!canReadSessionEvents(rt.ctx?.sessionController) || typeof rt.eventsBackwards !== 'function') return recoveries
     for (const { botId, sessionId: currentSessionId, logicalAddress } of foregroundTargets()) {
       if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) break
       const tracked = coordDb.getForegroundWork(botId, logicalAddress)?.meta?.directTurn

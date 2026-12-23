@@ -415,13 +415,32 @@ export function install(rt) {
 
   rt.readClassicSessionMetadata = fetchPassiveSessionMap
 
+  const workspaceDirectories = (registry, workspace) => (
+    workspace?.defaultEnvironmentId === undefined
+      ? undefined
+      : registry?.environments?.get?.(workspace.defaultEnvironmentId)?.resources.map(resource => resource.path)
+  )
+  const workspaceEdits = new Set()
+
+  async function checkedWorkspaceDirectory(input, stored = []) {
+    const retained = stored.includes(input)
+    const path = retained ? input : marketText(input, 4096)
+    if (!isAbsolute(path)) throw invalid('Choose an absolute workspace folder.')
+    const canonical = retained ? path : await realpath(path).catch(() => undefined)
+    if (canonical === undefined || (!retained && !(await stat(canonical).then(info => info.isDirectory(), () => false)))) throw invalid('Choose an existing workspace folder.')
+    if (await rt.guarded(canonical)) throw refused('Choose a folder that does not overlap with MoMo or Harness data.')
+    return canonical
+  }
+
   function classicWorkspaces() {
     const bySession = new Map()
     const workspaces = []
-    for (const ws of ctx.workspaceRegistry?.list?.() ?? []) {
+    const registry = ctx.workspaceRegistry
+    for (const ws of registry?.list?.() ?? []) {
       if (typeof ws?.id !== 'string' || ws.kind === 'worktree') continue
       const name = typeof ws.title === 'string' ? ws.title : ''
-      if (name) workspaces.push({ id: ws.id, name })
+      const directories = ws.id === state.workspaceId ? undefined : workspaceDirectories(registry, ws)
+      if (name) workspaces.push({ id: ws.id, name, ...(directories ? { directories } : {}) })
       for (const sid of ws.sessionIds ?? []) bySession.set(sid, { id: ws.id, name })
     }
     return { bySession, workspaces }
@@ -1512,17 +1531,37 @@ export function install(rt) {
       }
       case 'classic-workspace-add': {
         writeCheck()
-        const path = marketText(body.path, 4096)
-        if (!isAbsolute(path)) throw invalid('Choose an absolute workspace folder.')
         const registry = ctx.workspaceRegistry
         if (!registry?.create) throw refused('Workspace registration is unavailable on this host.')
-        const canonical = await realpath(path).catch(() => undefined)
-        if (canonical === undefined || !(await stat(canonical).then(info => info.isDirectory(), () => false))) {
-          throw invalid('Choose an existing workspace folder.')
-        }
-        if (await rt.guarded(canonical)) throw refused('Choose a folder that does not overlap with MoMo or Harness data.')
-        const workspace = await registry.create(canonical)
+        const workspace = await registry.create(await checkedWorkspaceDirectory(body.path))
         return { id: workspace.id, name: workspace.title }
+      }
+      case 'classic-workspace-directories-set': {
+        writeCheck()
+        await rt.load()
+        const id = marketText(body.id, 4096)
+        const registry = ctx.workspaceRegistry
+        const workspace = registry?.get?.(id)
+        if (workspace === undefined || workspace.kind === 'worktree') throw notFound('This project workspace is unavailable.')
+        if (id === state.workspaceId) throw refused('The MoMo team workspace uses the folder from General settings.')
+        const current = workspaceDirectories(registry, workspace)
+        if (!current || !registry.environments.setResources) throw refused('Workspace folders cannot be changed on this host.')
+        if (!Array.isArray(body.directories) || body.directories.length === 0) throw invalid('Keep at least one workspace folder.')
+        const matchesExpected = directories => Array.isArray(body.expected)
+          && directories?.length === body.expected.length && directories.every((path, index) => path === body.expected[index])
+        if (!matchesExpected(current)) throw stale('Workspace folders changed. Close this dialog and try again.')
+        const directories = await Promise.all(body.directories.map(path => checkedWorkspaceDirectory(path, current)))
+        if (new Set(directories).size !== directories.length) throw invalid('Choose each workspace folder only once.')
+        if (workspaceEdits.has(id) || !matchesExpected(workspaceDirectories(registry, workspace))) {
+          throw stale('Workspace folders changed. Close this dialog and try again.')
+        }
+        workspaceEdits.add(id)
+        try {
+          const environment = await registry.environments.setResources(workspace.defaultEnvironmentId, directories.map(path => ({ kind: 'dir', path })))
+          return { id, name: workspace.title, directories: environment.resources.map(resource => resource.path) }
+        } finally {
+          workspaceEdits.delete(id)
+        }
       }
       case 'web-providers': {
         const web = webService()

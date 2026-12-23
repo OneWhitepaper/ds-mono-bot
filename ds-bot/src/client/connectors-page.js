@@ -12,7 +12,7 @@ import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon, SearchIcon } fr
 import { hostText, t } from './i18n.js'
 
 const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
-const FEATURED = ['github', 'mail', 'notion', 'linear', 'figma', 'slack']
+const FEATURED = ['github', 'mail', 'notion', 'linear', 'slack', 'context7']
 const PREVIEW = 6
 
 const matches = (query, ...texts) => query === '' || texts.join(' ').toLowerCase().includes(query.toLowerCase())
@@ -38,12 +38,17 @@ function AppIcon({ app, size = 36 }) {
 }
 
 function tileStatus(app) {
+  if (remoteRestricted(app)) return t('Remote MCP unavailable')
   if (app.state === 'ready') return app.account ?? null
   if (app.state === 'connecting') return app.pending ? t('Waiting for sign-in…') : t('Connecting…')
   if (app.state === 'needs-sign-in') return t('Sign in again')
   if (app.state === 'needs-client') return t('This service needs an app client ID')
   if (app.state === 'error') return t('Could not connect: {error}', { error: hostText(app.error ?? '') })
   return null
+}
+
+function remoteRestricted(app) {
+  return (app.state === 'off' || app.state === 'needs-sign-in') && Boolean(app.auth?.allowlist && !app.auth.client?.id)
 }
 
 function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false }) {
@@ -69,9 +74,11 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   }
   const ready = app.state === 'ready'
   const off = app.state === 'off'
+  const restricted = remoteRestricted(app)
   const status = error ? hostText(error) : tileStatus(app)
-  const label = busy ? t('Connecting…') : ready ? t('Connected') : off ? t('Connect') : app.state === 'error' ? t('Try again') : app.state === 'needs-sign-in' ? t('Sign in again') : t('Open')
+  const label = busy ? t('Connecting…') : restricted ? t('Open') : ready ? t('Connected') : off ? t('Connect') : app.state === 'error' ? t('Try again') : app.state === 'needs-sign-in' ? t('Sign in again') : t('Open')
   const press = () => {
+    if (restricted) return onOpen()
     if (readOnly && (off || app.state === 'error')) return undefined
     if (off) return connect()
     if (app.state === 'error') return void run(actions.connectorRetry(app.id))
@@ -86,7 +93,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       h('span', { className: 'bt-app-text' },
         h('span', { className: 'bt-app-name' }, app.name, app.custom ? h('span', { className: 'bt-tag' }, t('Added')) : null),
         status ? h('span', { className: 'bt-app-status' }, status) : null)),
-    signIn ? null : h('button', { type: 'button', className: ready ? 'bt-app-btn bt-app-btn-done' : 'bt-app-btn', disabled: busy || (readOnly && (off || app.state === 'error')), onClick: press },
+    signIn ? null : h('button', { type: 'button', className: ready ? 'bt-app-btn bt-app-btn-done' : 'bt-app-btn', disabled: busy || (readOnly && !restricted && (off || app.state === 'error')), onClick: press },
       ready ? h(CheckIcon) : null, label),
     signIn ? h(SignInPanel, { connector: app, actions, run }) : null)
 }

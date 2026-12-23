@@ -126,6 +126,7 @@ export function FolderMenu({
   disabled = false,
   label,
   renderTrigger,
+  portalRef,
 }) {
   const committedSel = normalizeSelection(value, extraDirs)
   const allowMultiple = multiple && !team && typeof onCommit === 'function'
@@ -646,7 +647,7 @@ export function FolderMenu({
     h(Caret)),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': label ?? (team ? t('Team workspace') : t('Working folder')), style: shownPlace, 'data-leaving': leaving || undefined, inert: leaving || undefined },
       shownView,
-      problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), document.body) : null)
+      problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), portalRef?.current ?? document.body) : null)
 }
 
 // Unified working-folder picker for a Bot or group: a single fixed-height control that

@@ -15,6 +15,7 @@ import { promisify } from 'node:util'
 const execFileP = promisify(execFile)
 
 process.env.DS_BOT_GITHUB_OAUTH_CLIENT_ID = 'test-gh-client'
+delete process.env.DS_BOT_FIGMA_OAUTH_CLIENT_ID
 
 const { createRuntime } = await import('../index.js')
 const { fakeContext } = await import('./fake-ctx.js')
@@ -22,8 +23,8 @@ const oauth = await import('../src/host/connectors/oauth.js')
 process.env.DS_BOT_OAUTH_CLIENT_METADATA_URL = 'https://momo.example.test/oauth/client.json'
 const { createGateway } = await import('../src/host/connectors/gateway.js')
 const { validateCapabilityName } = await import('../src/host/capabilities.js')
-const { mailSecretName } = await import('../src/host/connectors/mail/presets.js')
-const { connectImap } = await import('../src/host/connectors/mail/transport.js')
+const { mailSecretName, IMAP_ID } = await import('../src/host/connectors/mail/presets.js')
+const { connectImap, imapOptions } = await import('../src/host/connectors/mail/transport.js')
 
 const addressAt = domain => `${'me'}@${domain}`
 
@@ -40,6 +41,55 @@ const teamHome = (extra = {}) => {
 const mounts = ctx => { const list = []; ctx.plugin = (given, config) => { const m = { config, disposed: false }; list.push(m); return { await: async () => {}, dispose: () => { m.disposed = true } } }; return list }
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
 
+test('Figma explains the approved-client requirement and uses local MCP guidance without discovery', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  let requests = 0
+  const rt = createRuntime(ctx, { home, fetch: async () => {
+    requests += 1
+    throw new Error('Figma sign-in must not start')
+  } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const figma = rt.connectorsView().connectors.find(entry => entry.id === 'figma')
+  assert.equal(figma.auth.allowlist.localUrl, 'http://127.0.0.1:3845/mcp')
+  await assert.rejects(rt.connectorEndpoint('connector-connect', { id: 'figma' }), /requires an approved client/)
+  const ask = rt.teamTools.find(tool => tool.name === 'request_connector')
+  const result = await ask.execute({ id: 'figma', purpose: 'Check a design' }, { agent: { id: 'm1' } })
+  assert.match(result, /desktop local server/)
+  assert.equal(requests, 0)
+})
+
+test('connector listing reports public peer restrictions without exposing private Bot settings or connector configuration', async (t) => {
+  const home = teamHome({
+    bots: {
+      ...TEAM.bots,
+      worker: { id: 'worker', sessionId: 'worker', name: 'Worker', model: 'local/fixture', createdAt: 2 },
+      helper: { id: 'helper', sessionId: 'helper', name: 'Helper', private: true, createdAt: 3 },
+    },
+    connectors: {
+      github: { offFor: ['worker', 'helper'] },
+      custom: { custom: { name: 'Custom service', url: 'https://example.test/private-fixture-url' } },
+    },
+  })
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, fetch: async () => { throw new Error('No network during listing') } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  rt.isLocalAgentRef = ref => ref === 'local/fixture'
+  const list = rt.teamTools.find(tool => tool.name === 'list_connectors')
+  const read = (bot, peer) => list.execute(peer === undefined ? {} : { bot: peer }, { agent: { id: bot } })
+  const targeted = await read('m1', 'Worker')
+  assert.match(targeted, /^Connectors for Worker:/)
+  assert.match(targeted, /GitHub \(github\).*turned off for Worker/)
+  assert.match(targeted, /Custom service \(custom\).*unavailable on local agents for Worker/)
+  assert.doesNotMatch(targeted, /private-fixture-url|Helper/)
+  const teamView = await read('m1')
+  assert.match(teamView, /GitHub \(github\).*turned off for Worker/)
+  assert.doesNotMatch(teamView, /Helper|private-fixture-url/)
+  assert.match(await read('m1', 'Helper'), /private Bot; other Bots cannot inspect/)
+  assert.match(await read('helper', 'Helper'), /GitHub \(github\).*turned off for you/)
+})
+
 // --- oauth.js --------------------------------------------------------------
 
 const AS = {
@@ -52,9 +102,6 @@ const AS = {
   code_challenge_methods_supported: ['S256'],
 }
 const notFound = () => new Response('not found', { status: 404 })
-
-const { imapOptions } = await import('../src/host/connectors/mail/transport.js')
-const { IMAP_ID } = await import('../src/host/connectors/mail/presets.js')
 
 test('discovery follows WWW-Authenticate, well-known, and the MCP origin fallback', async () => {
   // WWW-Authenticate points at the PRM; the PRM names the AS.
@@ -1735,15 +1782,17 @@ test('an expired remote MCP session remounts only its connector without replayin
   const home = teamHome()
   const ctx = fakeContext({ services: { loader: { import: async () => plugin } } })
   const { Context } = await import('@deepseek-ai/cordis')
+  const { MemorySessionDataService } = await import('@deepseek-ai/dsh-agent-loop-testkit')
   const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
   const { default: SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
   const { default: ToolsService } = await import('@deepseek-ai/dsh-tools')
   const native = await import('@deepseek-ai/dsh-tool-registry-native')
   const toolHost = new Context()
-  await toolHost.plugin(SessionProjectionRegistry)
-  await toolHost.plugin(SystemPrompt)
-  await toolHost.plugin(ToolsService)
-  await toolHost.plugin(native)
+  await toolHost.plugin(MemorySessionDataService).await()
+  await toolHost.plugin(SessionProjectionRegistry).await()
+  await toolHost.plugin(SystemPrompt).await()
+  await toolHost.plugin(ToolsService).await()
+  await toolHost.plugin(native).await()
   t.after(() => toolHost.fiber.dispose())
   const ready = new Map()
   ctx.plugin = (mounted, config) => {
@@ -1805,7 +1854,8 @@ test('an expired remote MCP session remounts only its connector without replayin
   await rt.connectorEndpoint('connector-add', { name: 'Target', url: url + '/target' })
   const otherMount = rt.connectorsInternals.mounts.get('other')
   const priorReady = ready.get('target')
-  const probe = (id) => toolHost.tools.get(`mcp__${id}__probe`).execute({}, { signal: AbortSignal.timeout(2500) })
+  await Promise.all([ready.get('other'), priorReady])
+  const probe = (id) => toolHost.get('tools').get(`mcp__${id}__probe`).execute({}, { signal: AbortSignal.timeout(2500) })
   assert.equal((await probe('target')).content[0].text, '/target-1')
   expireSession = '/target-1'
   await Promise.all([assert.rejects(probe('target')), assert.rejects(probe('target'))])
@@ -2010,11 +2060,12 @@ test('import scan returns env names only and never writes the source files', asy
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }); rmSync(fakeHome, { recursive: true, force: true }) })
   await rt.load()
-  const realHome = process.env.HOME
-  const realAppData = process.env.APPDATA
-  process.env.HOME = fakeHome
-  process.env.APPDATA = appData
-  t.after(() => { process.env.HOME = realHome; if (realAppData === undefined) delete process.env.APPDATA; else process.env.APPDATA = realAppData })
+  const fakeEnvironment = { HOME: fakeHome, USERPROFILE: fakeHome, APPDATA: appData, KIMI_CODE_HOME: join(fakeHome, '.kimi-code') }
+  for (const [key, value] of Object.entries(fakeEnvironment)) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
   const scanned = await rt.connectorEndpoint('connector-import-scan', {})
   const jira = scanned.find(s => s.name === 'jira')
   assert.deepEqual(jira.envNames, ['JIRA_TOKEN'])
@@ -2024,6 +2075,57 @@ test('import scan returns env names only and never writes the source files', asy
   await rt.loadSecrets()
   assert.equal(rt.secretValue(`CONNECTOR_${imported.created[0].toUpperCase()}_JIRA_TOKEN`), 'RAW-SECRET')
   assert.equal(readFileSync(configPath, 'utf8'), before)
+})
+
+test('imports Kimi Code, ZCode and Antigravity transports without copying credentials', async (t) => {
+  const home = teamHome()
+  const ideHome = mkdtempSync(join(tmpdir(), 'dsb-import-'))
+  const ctx = fakeContext({ services: { loader: { import: async () => ({ name: 'mcp', apply() {} }) } } })
+  const list = mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+    rmSync(ideHome, { recursive: true, force: true })
+  })
+  await rt.load()
+  const env = { HOME: ideHome, USERPROFILE: ideHome, APPDATA: join(ideHome, 'AppData'), KIMI_CODE_HOME: join(ideHome, 'kimi') }
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
+  const command = { command: 'demo-mcp', args: ['local'], cwd: ideHome }
+  for (const [dir, file, config] of [
+    [env.KIMI_CODE_HOME, 'mcp.json', { mcpServers: {
+      'kimi-local': { transport: 'stdio', ...command, env: { DEMO: 'fixture-variable' } },
+      'remote-executor': { ...command, executor: 'cloud' },
+    } }],
+    [join(ideHome, '.zcode', 'cli'), 'config.json', { mcp: { servers: {
+      'zcode-remote': { type: 'streamableHttp', url: 'https://example.test/mcp', enable: false, headers: { Authorization: 'fixture-header' } },
+      'zcode-sse': { type: 'sse', url: 'https://example.test/sse' },
+    } } }],
+    [join(ideHome, '.gemini', 'config'), 'mcp_config.json', { mcpServers: {
+      'antigravity-remote': { serverUrl: 'https://example.test/antigravity' },
+    } }],
+  ]) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, file), JSON.stringify(config))
+  }
+  const scanned = await rt.connectorEndpoint('connector-import-scan', {})
+  assert.deepEqual(scanned.map(({ source, name, disabled, url }) => [source, name, disabled, url]), [
+    ['kimi-code', 'kimi-local', undefined, undefined],
+    ['zcode', 'zcode-remote', true, undefined],
+    ['antigravity', 'antigravity-remote', undefined, undefined],
+  ])
+  assert.ok(scanned.every(row => row.envNames.length === 0 && row.headersNames.length === 0))
+  const items = scanned.map(({ source, name }) => ({ source, name }))
+  const { created } = await rt.connectorEndpoint('connector-import', { items })
+  assert.equal(created.length, 3)
+  const config = list.find(({ config }) => config.command === command.command)?.config
+  assert.equal(config?.cwd, ideHome)
+  assert.deepEqual(config?.env, {})
+  assert.deepEqual((await rt.connectorEndpoint('connector-import', { items })).created, [])
 })
 
 // --- mail -------------------------------------------------------------------

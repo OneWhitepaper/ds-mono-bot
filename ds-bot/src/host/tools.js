@@ -333,13 +333,43 @@ export function install(rt) {
       if (Object.keys(state.bots).length === 0) return 'No Bots yet.'
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
-      return [
+      const lines = [
         'Bots:',
         ...bots.map(bot => botLine(bot, self)),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
-      ].join('\n')
+      ]
+      if (rt.isMain(self) && !args.bot && !args.group && (state.sections?.length ?? 0) > 0) {
+        const counts = rt.sectionEntryCounts()
+        lines.push('', 'Sidebar sections:')
+        for (const section of state.sections) {
+          const count = counts.get(section.id) ?? 0
+          lines.push(`- "${section.name}" [${section.id}] — ${count} ${count === 1 ? 'entry' : 'entries'}${count === 0 ? ' (empty)' : ''}`)
+        }
+      }
+      return lines.join('\n')
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_section',
+    description: 'Main Bot only. Delete an empty sidebar section when the user asks, using an exact section id from list_bots. To dissolve a section with entries, use the sidebar menu.',
+    parameters: {
+      section_id: { type: 'string', required: true, description: 'Exact sidebar section id from list_bots' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      try {
+        const removed = await rt.deleteEmptySection(args.section_id, self)
+        return `Deleted empty sidebar section "${removed.name}" [${removed.id}].`
+      } catch (error) {
+        if (error?.code === 'SECTION_UNKNOWN' || error?.code === 'SECTION_FORBIDDEN') return error.message
+        if (error?.code === 'SECTION_NOT_EMPTY') return `Section [${args.section_id}] still has ${error.count} ${error.count === 1 ? 'entry' : 'entries'}. Move its entries out first or use the sidebar menu to dissolve it.`
+        throw error
+      }
     },
   }))
 
@@ -3415,27 +3445,53 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'list_capabilities',
-    description: 'List shared MCP servers, skills, and packs, plus the capabilities attached to you.',
-    parameters: {},
+    description: 'List shared MCP servers, skills and packs, and their assignments to visible Bots. Give bot to see one Bot’s assigned capabilities and packs.',
+    parameters: { bot: { type: 'string', description: 'Exact Bot name or id from list_bots' } },
     output,
-    async execute(_args, exec) {
+    async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       const bot = rt.botOf(self)
       if (!bot) return 'Only Bots on the team can use list_capabilities.'
+      const ref = args.bot?.trim()
+      const target = ref ? rt.findBot(ref) : undefined
+      if (ref && target === undefined) return `No Bot named ${ref}. Team: ${teamNames()}`
+      if (target !== undefined && !canSeeBotDetails(target, self)) return `${target.name} is a private Bot; other Bots cannot inspect its capabilities.`
       const items = rt.capabilityLibraryView()
       if (items.length === 0) return 'No shared capabilities are saved yet.'
-      const statuses = rt.capabilityStatusesView()[bot.id] ?? {}
-      const lines = items.map((item) => {
+      const visible = target === undefined ? Object.values(state.bots).filter(candidate => canSeeBotDetails(candidate, self)) : [target]
+      const statuses = target === undefined || target.id === self ? rt.capabilityStatusesView()[self] ?? {} : {}
+      const byName = new Map(items.map(item => [item.name, item]))
+      const clean = text => rt.redactSecrets?.(text) ?? text
+      const lines = []
+      for (const item of items) {
         const extra = item.kind === 'pack' ? `; includes ${(item.items ?? []).join(', ') || 'nothing'}`
           : item.kind === 'mcp' && item.transport === 'stdio' ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
-        const itemStatus = statuses[item.name]
-        const st = itemStatus ? ` (${itemStatus.state}${itemStatus.error ? `: ${itemStatus.error}` : ''})` : ''
-        const status = bot.capabilities?.includes(item.name) ? `; attached to you${st}` : bot.packs?.includes(item.name) ? '; in your catalog' : ''
+        const assignments = []
+        for (const candidate of visible) {
+          const label = candidate.id === self ? 'you' : clean(candidate.name)
+          const attached = candidate.capabilities ?? []
+          if (attached.includes(item.name)) {
+            const ownStatus = candidate.id === self ? statuses[item.name] : undefined
+            const local = rt.contextRuntime?.isLocal?.(rt.chatOf(candidate.id)) === true || rt.isLocalAgentRef?.(candidate.model ?? candidate.appliedModel) === true
+            const state = ownStatus?.state ?? rt.capabilityStateInChat(candidate.id, item)
+            const status = local ? ' (unavailable on the local agent)' : state === undefined ? ''
+              : ` (${state}${ownStatus?.error ? `: ${clean(ownStatus.error)}` : ''})`
+            assignments.push(`attached to ${label}${status}`)
+          } else if (candidate.packs?.includes(item.name)) {
+            assignments.push(candidate.id === self ? 'in your catalog' : `in ${label}’s catalog`)
+          } else if (target !== undefined) {
+            const pack = attached.find(name => byName.get(name)?.items?.includes(item.name))
+            if (pack !== undefined) assignments.push(`included through ${pack}`)
+          }
+        }
+        if (target !== undefined && assignments.length === 0) continue
         const builtin = item.builtin ? '; built in, catalog only' : ''
-        return `- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${status}`
-      })
-      return ['Shared capabilities:', ...lines].join('\n')
+        const suffix = assignments.length === 0 ? '' : `; ${assignments.join('; ')}`
+        lines.push(`- ${item.name} (${item.kind})${item.description ? ` — ${clean(item.description)}` : ''}${extra}${builtin}${suffix}`)
+      }
+      if (target === undefined) return ['Shared capabilities:', ...lines].join('\n')
+      return [`Capabilities for ${clean(target.name)}${target.id === self ? ' (you)' : ''}:`, ...(lines.length > 0 ? lines : ['No shared capabilities or packs are assigned.'])].join('\n')
     },
   }))
   rt.teamTools.push(defineTool({

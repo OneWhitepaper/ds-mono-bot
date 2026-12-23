@@ -69,6 +69,8 @@ export function installAgentSideSessions(rt, { record, writeCheck, agentOf }) {
       ? await controller.forkSession(sessionId, () => ({
         cut: { kind: 'latest-started' },
         meta: { origin: 'side', parentSession: sessionId },
+        // The inherited log can contain messages queued for the main conversation.
+        afterPresetMount: (_ctx, child) => { child.inbox.clear() },
       }))
       : await controller.fork({ sessionId, origin: 'side' })
     const { sessionId: child } = result

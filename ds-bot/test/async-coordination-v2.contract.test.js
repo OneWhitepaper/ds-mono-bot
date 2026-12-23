@@ -745,6 +745,7 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         after: () => [],
         append: (_book, rec) => { records.push(rec) },
         records: () => records,
+        lastSeq: () => records.at(-1)?.seq ?? 0,
         range: (_book, from, to) => records.filter(r => r.seq >= from && r.seq <= to),
       },
     })
@@ -1458,6 +1459,7 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
                 after: () => [],
                 append: (_book, rec) => { outRecords.push(rec) },
                 records: () => outRecords,
+                lastSeq: () => outRecords.at(-1)?.seq ?? 0,
                 range: (_book, from, to) => outRecords.filter(r => r.seq >= from && r.seq <= to),
               },
             })
@@ -1603,6 +1605,7 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         after: () => [],
         append: (_book, rec) => { records.push(rec) },
         records: () => records,
+        lastSeq: () => records.at(-1)?.seq ?? 0,
         range: () => [],
       },
     }

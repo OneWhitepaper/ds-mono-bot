@@ -58,6 +58,23 @@ function readLog(home, file) {
     .map(line => JSON.parse(line))
 }
 
+function crashRoomLedger(home, file) {
+  const records = () => readLog(home, file)
+  return {
+    importer: () => {},
+    open: () => ({ bySeq: new Map() }),
+    after: records,
+    append: (_book, record) => { appendLog(home, file, record) },
+    records,
+    lastSeq: () => records().at(-1)?.seq ?? 0,
+    range: (_book, from, to) => records().filter(row => row.seq >= from && row.seq <= to),
+    tail: (_book, { after = -Infinity, before = Infinity, limit, filter }) => {
+      const rows = records().filter(row => row.seq > after && row.seq < before && (filter?.(row) ?? true))
+      return rows.slice(Math.max(0, rows.length - limit))
+    },
+  }
+}
+
 function walkFiles(dir) {
   if (!existsSync(dir)) return []
   const out = []
@@ -650,14 +667,7 @@ async function runWorker() {
         save: async () => {},
         deliver: async () => {},
         rememberImReplyOrigin: () => {},
-        ledger: {
-          importer: () => {},
-          open: () => ({ bySeq: new Map() }),
-          after: () => readLog(home, ledgerFile),
-          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
-          records: () => readLog(home, ledgerFile),
-          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
-        },
+        ledger: crashRoomLedger(home, ledgerFile),
       })
       installGroups(rt)
     }
@@ -743,6 +753,7 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
+          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -836,6 +847,7 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
+          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -934,14 +946,7 @@ async function runWorker() {
         save: async () => {},
         deliver: async () => {},
         rememberImReplyOrigin: () => {},
-        ledger: {
-          importer: () => {},
-          open: () => ({ bySeq: new Map() }),
-          after: () => readLog(home, ledgerFile),
-          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
-          records: () => readLog(home, ledgerFile),
-          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
-        },
+        ledger: crashRoomLedger(home, ledgerFile),
       })
       installGroups(rt)
     }
@@ -1026,6 +1031,7 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
+          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -1123,14 +1129,7 @@ async function runWorker() {
         save: async () => {},
         deliver: async () => {},
         rememberImReplyOrigin: () => {},
-        ledger: {
-          importer: () => {},
-          open: () => ({ bySeq: new Map() }),
-          after: () => readLog(home, ledgerFile),
-          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
-          records: () => readLog(home, ledgerFile),
-          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
-        },
+        ledger: crashRoomLedger(home, ledgerFile),
       })
       installGroups(rt)
     }
@@ -1256,6 +1255,7 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
+          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -1343,14 +1343,7 @@ async function runWorker() {
           onPostDeliver?.(args)
         },
         rememberImReplyOrigin: () => {},
-        ledger: {
-          importer: () => {},
-          open: () => ({ bySeq: new Map() }),
-          after: () => readLog(home, ledgerFile),
-          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
-          records: () => readLog(home, ledgerFile),
-          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
-        },
+        ledger: crashRoomLedger(home, ledgerFile),
       })
       installGroups(rt)
     }
@@ -1507,14 +1500,7 @@ async function runWorker() {
           onPostDeliver?.(args)
         },
         rememberImReplyOrigin: () => {},
-        ledger: {
-          importer: () => {},
-          open: () => ({ bySeq: new Map() }),
-          after: () => readLog(home, ledgerFile),
-          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
-          records: () => readLog(home, ledgerFile),
-          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
-        },
+        ledger: crashRoomLedger(home, ledgerFile),
       })
       installGroups(rt)
     }

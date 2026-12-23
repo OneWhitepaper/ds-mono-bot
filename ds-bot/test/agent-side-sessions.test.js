@@ -95,3 +95,33 @@ test('archiving a main conversation preserves independent side Sessions and remo
   assert.deepEqual(archived, ['root', child.sessionId])
   assert.equal(rt.state.agents.agent, undefined)
 })
+
+test('the public side fork drops inherited queues before the child is published', async () => {
+  const { rt, summaries, forks } = fixture()
+  const mainQueue = { nextTurn: ['queued turn'], nextStep: ['queued step'] }
+  const childQueue = structuredClone(mainQueue)
+  const child = {
+    inbox: {
+      clear() {
+        childQueue.nextTurn.length = 0
+        childQueue.nextStep.length = 0
+      },
+    },
+  }
+  rt.ctx.sessionController.forkSession = async (sessionId, planner) => {
+    assert.equal(sessionId, 'root')
+    const plan = await planner()
+    assert.deepEqual(plan.cut, { kind: 'latest-started' })
+    assert.deepEqual(plan.meta, { origin: 'side', parentSession: 'root' })
+    await plan.afterPresetMount?.({}, child)
+    summaries.set('side-public', { sessionId: 'side-public', origin: 'side', parentSessionId: sessionId })
+    return { sessionId: 'side-public' }
+  }
+
+  const side = await rt.createAgentSideSession('root')
+
+  assert.equal(side.sessionId, 'side-public')
+  assert.deepEqual(forks, [])
+  assert.deepEqual(childQueue, { nextTurn: [], nextStep: [] })
+  assert.deepEqual(mainQueue, { nextTurn: ['queued turn'], nextStep: ['queued step'] })
+})

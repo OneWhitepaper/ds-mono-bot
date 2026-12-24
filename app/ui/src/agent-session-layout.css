@@ -17,11 +17,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) .dsb-head-classic > .dsb-clas
   min-height: var(--bt-titlebar-h,var(--dsb-band));
 }
 .dsb-frame[data-surface=agent] .dsb-head-classic > .dsb-classic-bar {
-  padding-inline-end: calc(13px + var(--dsb-caption-end,0px) + var(--dsb-history-clearance));
-}
-/* The sidebar toggle starts 12px past the traffic lights and needs a 28px target and a 16px gap. */
-html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .dsb-head-classic > .dsb-classic-bar {
-  padding-inline-start: max(17px,calc(var(--bt-caption-start,76px) + 56px - var(--dsb-chat-left-gap,0px)));
+  padding-inline: max(17px,var(--dsb-history-clearance)) calc(13px + var(--dsb-caption-end,0px));
 }
 .dsb-frame[data-surface=agent] .dsb-classic-bar-title {
   max-width: none;

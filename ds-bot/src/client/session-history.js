@@ -18,7 +18,7 @@ export function sameNavigationTarget(a, b) {
   if (a === b) return true
   if (!a || !b || a.kind !== b.kind) return false
   if (a.kind === 'inbox') return true
-  return a.kind === 'session' && a.id === b.id && a.surface === b.surface
+  return (a.kind === 'session' || a.kind === 'page') && a.id === b.id && a.surface === b.surface
 }
 
 /**
@@ -110,12 +110,14 @@ export function hasBlockingDialog(doc) {
   return false
 }
 
-export function createNavigationHistory({ shown, roster, ui, mode, isAgentSession, active = () => true, applyTarget }) {
+export function createNavigationHistory({ shown, roster, ui, mode, isAgentSession, currentPage, canOpenPage, active = () => true, applyTarget }) {
   const history = createSessionHistory()
   const availability = createSource({ back: false, forward: false })
   let disposed = false
   let scheduled = false
-  const canReachIn = snapshot => entry => isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession })
+  const canReachIn = snapshot => entry => entry.kind === 'page'
+    ? snapshot.ready && canOpenPage(entry.id, entry.surface)
+    : isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession })
   const updateAvailability = (canReach) => {
     const back = history.canGo('back', canReach)
     const forward = history.canGo('forward', canReach)
@@ -123,11 +125,19 @@ export function createNavigationHistory({ shown, roster, ui, mode, isAgentSessio
     if (back !== current.back || forward !== current.forward) availability.set({ back, forward })
   }
   const sync = (snapshot) => {
+    if (!snapshot.ready) return
+    const state = ui.getSnapshot()
+    const surface = mode?.() ?? 'bot'
+    const page = currentPage?.(state)
+    if (page) {
+      history.sync({ kind: 'page', id: page, surface })
+      return
+    }
     const entry = canonicalNavigationTarget({
       shownId: shown(),
       roster: snapshot,
-      ui: ui.getSnapshot(),
-      surfaceMode: mode?.(),
+      ui: state,
+      surfaceMode: surface,
       isAgentSession,
     })
     if (entry) history.sync(entry)
@@ -177,7 +187,7 @@ export function createSessionHistory({
 
   const cloneEntry = entry => (entry.kind === 'inbox'
     ? { kind: 'inbox', surface: 'bot' }
-    : { kind: 'session', id: entry.id, surface: entry.surface === 'agent' ? 'agent' : 'bot' })
+    : { kind: entry.kind, id: entry.id, surface: entry.surface === 'agent' ? 'agent' : 'bot' })
 
   const compact = (isReachable, pinnedIndex) => {
     const kept = []

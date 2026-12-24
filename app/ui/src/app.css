@@ -44,7 +44,7 @@ body[data-ds-dark-theme]{color-scheme:dark}
 :root{--dsb-band:52px;--bt-overlay-top:calc(var(--dsb-band) + 8px)}
 .dsb-band{position:absolute;inset:0 0 auto;height:var(--dsb-band);pointer-events:none;-webkit-app-region:drag;app-region:drag}
 .dsb-frame :is(button,a,input,textarea,select,label,[role=button]),body>:not(#root){-webkit-app-region:no-drag;app-region:no-drag}
-:root{--dsb-tool-w:52px}
+:root{--dsb-tool-w:52px;--dsb-history-start:calc(var(--bt-caption-start,0px) + 48px);--dsb-history-width:58px}
 @media(max-width:590px){:root{--dsb-tool-w:46px}}
 .dsb-navigation-rail{grid-column:1;grid-row:1;position:relative;z-index:36;display:flex;flex-direction:column;align-items:center;gap:4px;box-sizing:border-box;min-height:0;padding:calc(var(--dsb-band) + 6px) 0 max(10px,env(safe-area-inset-bottom,0px));background:var(--bt-leftcol-fill,var(--bt-sidebar));color:var(--bt-ink)}
 .dsb-navigation-rail::after{content:"";position:absolute;inset-block:calc(var(--dsb-band) + 10px) 0;inset-inline-end:0;width:1px;background:var(--bt-line);pointer-events:none}
@@ -60,6 +60,11 @@ body[data-ds-dark-theme]{color-scheme:dark}
 .dsb-nav-tip{position:absolute;left:calc(100% + 9px);top:50%;z-index:1;translate:0 -50%;pointer-events:none;visibility:hidden;opacity:0;padding:4px 8px;border-radius:6px;background:var(--bt-ink);color:var(--bt-main);font:500 12px/18px var(--bt-font,system-ui);white-space:nowrap;transition:opacity .12s,visibility .12s}
 .dsb-nav-tool:is(:hover,:focus-visible)>.dsb-nav-tip,.dsb-nav-settings .bt-account:not([aria-expanded=true]):is(:hover,:focus-visible)+.dsb-nav-tip{visibility:visible;opacity:1;transition-delay:.22s}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.dsb-navigation-rail,.bt-leftcol:not([data-leaving]))::before{content:"";position:absolute;inset:0 0 auto;height:var(--dsb-band);pointer-events:none;-webkit-app-region:drag;app-region:drag}
+/* Chromium processes the portalled Bot sidebar after the main window's no-drag
+   buttons. Start its drag region beyond the arrows even when the list remounts. */
+html[data-windows-titlebar]:not([data-fullscreen]) .bt-leftcol:not([data-leaving])::before{
+  inset-inline-start:calc(var(--dsb-history-start) + var(--dsb-history-width) - var(--dsb-tool-w));
+}
 html[data-windows-titlebar] body .bt-leftcol:not([data-left=rail]){padding-top:var(--dsb-band)}
 html[data-windows-titlebar] body .bt-leftcol:not([data-left=rail]) .bt-side-top{height:48px;padding:0 2px 0 0;margin:0;justify-content:flex-start;-webkit-app-region:no-drag;app-region:no-drag}
 html[data-dsb-desktop][data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-leftcol:not([data-left=rail]) .bt-side-top .bt-brand{display:inline-flex}
@@ -111,13 +116,21 @@ html[data-windows-titlebar] body[data-bt-os=macos][data-bt-material=on] .bt-sett
 .dsb-side-foot{display:flex;align-items:center;gap:9px;padding:8px 6px 6px}
 
 /* Conversation: a floating header pill over the transcript, and the composer below. */
-.dsb-main{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bt-pane,var(--bt-main));--bt-chat-w:min(960px,100%);--dsb-composer-w:min(992px,100%);--dsb-history-width:58px;--dsb-history-clearance:calc(var(--dsb-history-width) + 8px)}
-.dsb-history-buttons{position:absolute;inset-block-start:calc((var(--dsb-band) - 28px) / 2 + env(safe-area-inset-top,0px));inset-inline-end:calc(13px + var(--dsb-caption-end,0px));z-index:8;width:var(--dsb-history-width);display:flex;justify-content:space-between;-webkit-app-region:no-drag;app-region:no-drag}
+.dsb-main{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bt-pane,var(--bt-main));--bt-chat-w:min(960px,100%);--dsb-composer-w:min(992px,100%)}
+/* Follow the fixed sidebar toggle (12px inset, 28px target, 8px gap). Only the
+   portion extending past the sidebar needs space in the conversation header. */
+.dsb-main{
+  --dsb-history-clearance:max(0px,calc(var(--dsb-history-start) + var(--dsb-history-width) + 12px - var(--dsb-chat-left-gap,var(--dsb-tool-w))));
+}
+.dsb-history-buttons{position:fixed;inset-block-start:calc((var(--bt-titlebar-h,var(--dsb-band)) - 28px) / 2 + env(safe-area-inset-top,0px));inset-inline-start:var(--dsb-history-start);z-index:37;width:var(--dsb-history-width);display:flex;justify-content:space-between;-webkit-app-region:no-drag;app-region:no-drag}
+.dsb-frame[data-drawer-open] .dsb-history-buttons{display:none}
+html:not([data-windows-titlebar]) .dsb-main{--dsb-history-start:56px}
+html:not([data-windows-titlebar]) :is(.dsb-side,.bt-leftcol){padding-top:var(--dsb-band)}
 .dsb-history-buttons>.bt-icon-btn{border-radius:6px}
 .dsb-history-buttons>.bt-icon-btn>svg{width:16px;height:16px}
 .dsb-history-buttons>.bt-icon-btn:disabled{opacity:.4;cursor:default;background:transparent;color:var(--bt-ink-2)}
 .dsb-history-buttons>.bt-icon-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding-block-start:calc(16px + env(safe-area-inset-top,0px));padding-inline-end:var(--dsb-history-clearance);pointer-events:none}
+.dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding-block-start:calc(16px + env(safe-area-inset-top,0px));padding-inline-start:var(--dsb-history-clearance);pointer-events:none}
 .dsb-head::before{content:"";position:absolute;inset:0 0 auto;height:calc(84px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(34px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(59px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
 body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
@@ -128,7 +141,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb
 }
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head:not(.dsb-head-classic){
   padding-top:max(0px,calc(env(titlebar-area-y,0px) + (env(titlebar-area-height,var(--dsb-band)) - 40px) / 2));
-  padding-inline:12px calc(13px + var(--dsb-caption-end) + var(--dsb-history-clearance));
+  padding-inline:max(12px,var(--dsb-history-clearance)) calc(13px + var(--dsb-caption-end));
 }
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head[data-model]{gap:8px}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-title{align-self:flex-start}
@@ -1160,7 +1173,6 @@ body[data-ds-dark-theme] .dsb-main[data-classic]{--dsb-agent-composer-shadow:0 5
 .dsb-head.dsb-head-classic{position:relative;top:auto;left:auto;right:auto;flex:none;display:block;padding:env(safe-area-inset-top,0px) 0 0;pointer-events:auto}
 .dsb-head.dsb-head-classic::before{display:none}
 .dsb-classic-bar{position:relative;display:flex;align-items:center;gap:8px;min-height:48px;padding-block:4px;padding-inline:16px 12px;background:var(--dsb-agent-bg);border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
-html[data-windows-titlebar] .dsb-frame[data-surface=agent][data-collapsed] .dsb-classic-bar{padding-inline-start:max(18px,calc(56px + var(--bt-caption-start,0px) - var(--dsb-tool-w)))}
 .dsb-classic-bar[data-blank]{background:transparent;border-bottom-color:transparent}
 .dsb-agent-history-view{min-height:36px;flex-wrap:wrap;justify-content:space-between;color:var(--bt-ink-2);font-size:12px}
 .dsb-agent-edit-history{min-height:0;max-height:50vh;overflow-y:auto;list-style:none;margin:0;padding:10px 12px 12px}
@@ -1688,8 +1700,7 @@ body[data-bt-goal="2"] .dsb-main:not([data-classic]) .dsb-scroll{padding-top:cal
   /* Frameless desktop titlebar: sit next to macOS traffic lights in the top drag band without colliding with them or messages. */
   html[data-windows-titlebar] .dsb-mobile-menu{left:calc(12px + var(--bt-caption-start,0px) - var(--dsb-tool-w));top:calc((var(--bt-titlebar-h,var(--dsb-band)) - 28px) / 2);width:28px;height:28px;border:0;border-radius:6px;corner-shape:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;color:var(--bt-ink)}
   html[data-windows-titlebar] .dsb-mobile-menu:hover{background:var(--bt-hover)}
-  .dsb-main[data-classic] .dsb-classic-bar{padding-inline-start:52px}
-  html[data-windows-titlebar] .dsb-frame[data-surface=agent] .dsb-classic-bar{padding-inline-start:max(18px,calc(56px + var(--bt-caption-start,0px) - var(--dsb-tool-w)))}
+  html:not([data-windows-titlebar]) .dsb-main{--dsb-history-start:calc(var(--dsb-tool-w) + 56px + env(safe-area-inset-left,0px))}
   .dsb-main[data-classic] .dsb-mobile-menu{top:calc(8px + env(safe-area-inset-top,0px));width:32px;height:32px;border:0;border-radius:8px;corner-shape:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none;color:var(--bt-ink-2)}
   .dsb-main[data-classic] .dsb-mobile-menu:hover{background:var(--bt-hover);color:var(--bt-ink)}
   html[data-windows-titlebar] .dsb-main[data-classic] .dsb-mobile-menu{top:calc((var(--bt-titlebar-h,var(--dsb-band)) - 28px) / 2);width:28px;height:28px;border-radius:6px;color:var(--bt-ink)}

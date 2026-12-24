@@ -229,7 +229,7 @@ export function App({ initialTeam } = {}) {
   })
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [agentPage, setAgentPage] = useState(null)
+  const agentPage = hooks.useUi(state => state.agentPage)
   const pluginCenterOpen = hooks.useUi(state => state.pluginCenterOpen === true)
   const [pluginCenterKind, setPluginCenterKind] = useState('plugins')
   const [pluginShortcutsTarget, setPluginShortcutsTarget] = useState(null)
@@ -244,14 +244,13 @@ export function App({ initialTeam } = {}) {
   const [workspaceEditor, setWorkspaceEditor] = useState(null)
   const [keptWorkspaceEditor, workspaceLeaving] = useLinger(workspaceEditor, 160)
   const [recoveryTarget, setRecoveryTarget] = useState(() => uiRecovery.takeTarget())
-  const [sidebarPanelId, setSidebarPanelId] = useState(null)
+  const sidebarPanelId = hooks.useUi(state => state.sidebarPanelId)
   const sidebarPanel = useSidebarPanel(slots, sidebarPanelId)
   const sidebarPanelOpen = Boolean(sidebarPanel)
-  const closeSidebarPanel = useCallback(() => setSidebarPanelId(null), [])
+  const { closeSidebarPanel } = actions
   useLayoutEffect(() => {
     actions.setChatCovered(sidebarPanelOpen || Boolean(agentPage) || libraryOpen || pluginCenterOpen)
   }, [actions, sidebarPanelOpen, agentPage, libraryOpen, pluginCenterOpen])
-  useEffect(() => { closeSidebarPanel() }, [shown, surfaceMode, closeSidebarPanel])
   useEffect(() => {
     if (sidebarPanelId !== null && !sidebarPanel) closeSidebarPanel()
   }, [sidebarPanelId, sidebarPanel, closeSidebarPanel])
@@ -276,22 +275,18 @@ export function App({ initialTeam } = {}) {
   const inClassicMode = surfaceMode === 'agent'
   const openPluginCenter = useCallback(() => {
     closeDrawer()
-    closeSidebarPanel()
-    setAgentPage(null)
     actions.openPluginCenter()
-  }, [actions, closeDrawer, closeSidebarPanel])
+  }, [actions, closeDrawer])
   const selectPluginCenterKind = useCallback(kind => {
     setPluginCenterKind(kind)
     closeDrawer({ restoreFocus: true })
   }, [closeDrawer])
   const openLibrary = useCallback(request => {
     if (!actions.openLibrary(request)) return false
-    closeSidebarPanel()
     closeDrawer()
-    setAgentPage(null)
     setLibraryVisited(true)
     return true
-  }, [actions, closeSidebarPanel, closeDrawer])
+  }, [actions, closeDrawer])
   const openLibrarySource = useCallback(source => {
     const room = source.kind === 'room' ? team.snapshots.roster().roomsById?.[source.id] : undefined
     const { viewSessionId, target } = librarySourceTarget(source, room)
@@ -324,26 +319,21 @@ export function App({ initialTeam } = {}) {
     if (libraryOpen && rosterReady) void actions.refreshClassicSessions?.()
   }, [actions, libraryOpen, rosterReady])
   const openInbox = useCallback(() => {
-    closeSidebarPanel()
     closeDrawer()
     return actions.openInbox?.()
-  }, [actions, closeDrawer, closeSidebarPanel])
+  }, [actions, closeDrawer])
   const openConversations = useCallback(() => {
     closeLibrary()
     closePluginCenter()
     actions.closeInbox?.()
     closeSidebarPanel()
-    setAgentPage(null)
+    actions.closeAgentPage()
     closeDrawer()
   }, [actions, closeDrawer, closeLibrary, closePluginCenter, closeSidebarPanel])
   const renderPluginRows = wide => h(SidebarSlotRows, {
     wide, activePanel: sidebarPanel?.key,
     onSelectPanel: (id) => {
-      closeLibrary()
-      closePluginCenter()
-      actions.closeInbox?.()
-      setAgentPage(null)
-      setSidebarPanelId(id)
+      actions.openSidebarPanel(id)
       closeDrawer({ restoreFocus: true })
     },
   })
@@ -372,11 +362,11 @@ export function App({ initialTeam } = {}) {
     else if (pluginCenterOpen) closePluginCenter()
     else closeLibrary()
   }, drawerOpen || libraryOpen || pluginCenterOpen, { priority: ESCAPE_PRIORITY.DRAWER })
-  useEffect(() => { setDrawerOpen(false); setAgentPage(null) }, [shown, surfaceMode])
+  useEffect(() => { setDrawerOpen(false) }, [shown, surfaceMode])
   useEffect(() => {
     if (!rosterReady || !recoveryTarget) return
     setRecoveryTarget(null)
-    if (recoveryTarget === 'agent:automations' && inClassicMode) setAgentPage({ id: 'automations' })
+    if (recoveryTarget === 'agent:automations' && inClassicMode) actions.openAutomations()
     else if (recoveryTarget.startsWith('settings.section:')) actions.openSettings(recoveryTarget.slice('settings.section:'.length))
   }, [rosterReady, recoveryTarget, inClassicMode, actions])
   useCloseLayer(() => closeDrawer({ restoreFocus: true }), drawerOpen, { priority: ESCAPE_PRIORITY.DRAWER })
@@ -426,27 +416,27 @@ export function App({ initialTeam } = {}) {
       if (isNarrow) closeDrawer({ restoreFocus: true })
       else actions.toggleLeftHidden()
     },
-    openAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); setAgentPage(null); return actions.openAgentSession(...args) },
-    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); setAgentPage(null); return actions.newAgentSession(...args) },
-    addAgent: (...args) => { closeSidebarPanel(); closeDrawer(); setAgentPage(null); return actions.addAgent(...args) },
+    openAgentSession: (...args) => { closeDrawer(); return actions.openAgentSession(...args) },
+    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); actions.closeAgentPage(); return actions.newAgentSession(...args) },
+    addAgent: (...args) => { closeSidebarPanel(); closeDrawer(); actions.closeAgentPage(); return actions.addAgent(...args) },
     openAgentWorkspace: onAdded => setWorkspaceEditor({ onAdded }),
     editAgentWorkspace: workspace => setWorkspaceEditor({ workspace }),
     addAgentWorkspace: async (path) => {
       const result = await actions.addAgentWorkspace(path)
-      if (result) { closeSidebarPanel(); closeDrawer(); setAgentPage(null) }
+      if (result) { closeSidebarPanel(); closeDrawer(); actions.closeAgentPage() }
       return result
     },
     updateAgentWorkspace: actions.updateAgentWorkspace,
     openAgentPage: (id, subTarget) => {
-      closeSidebarPanel()
-      closeLibrary()
       closeDrawer()
-      actions.closePanel()
-      if (id === 'plugins') return actions.openSettings('plugins', subTarget ? `dsh:${subTarget}` : undefined)
-      closePluginCenter()
-      setAgentPage(previous => ({ id, subTarget, navigationKey: (previous?.navigationKey ?? 0) + 1 }))
+      if (id === 'automations') return actions.openAutomations()
+      if (id === 'plugins') {
+        closeSidebarPanel()
+        actions.closePanel()
+        return actions.openSettings('plugins', subTarget ? `dsh:${subTarget}` : undefined)
+      }
     },
-  }), [actions, isNarrow, closeDrawer, closeSidebarPanel, closeLibrary, closePluginCenter, teamSidebarActions])
+  }), [actions, isNarrow, closeDrawer, closeSidebarPanel, teamSidebarActions])
   const useTeamUi = useMemo(
     () => makeTeamUiHook(hooks.useUi, isNarrow, drawerOpen),
     [hooks.useUi, isNarrow, drawerOpen],
@@ -486,9 +476,7 @@ export function App({ initialTeam } = {}) {
     if (hit === 'history-back' || hit === 'history-forward') {
       if (isShortcutRecording() || resolveActiveModal(uiSnap)) return
       if (actions.navigateHistory?.(hit === 'history-back' ? 'back' : 'forward')) {
-        closeSidebarPanel()
         closeDrawer()
-        setAgentPage(null)
       }
       return
     }
@@ -676,7 +664,7 @@ export function App({ initialTeam } = {}) {
         focusComposerSoon()
       }
     }
-  }, [team, actions, closeDrawer, openDrawer, openConversations, openInbox, closeSidebarPanel])
+  }, [team, actions, closeDrawer, openDrawer, openConversations, openInbox])
 
   const activeModalOf = useCallback(resolveActiveModal, [])
 
@@ -963,7 +951,7 @@ export function App({ initialTeam } = {}) {
   const currentTool = inboxOpen ? 'inbox'
     : libraryOpen ? (libraryRequest?.mode === 'library' ? 'library' : undefined)
       : pluginCenterOpen ? 'plugins'
-        : sidebarPanelOpen ? undefined : page?.id ?? 'conversations'
+        : sidebarPanelOpen ? undefined : page ?? 'conversations'
   const pluginCenterNav = pluginCenterOpen ? h(PluginCenterNav, {
     kind: pluginCenterKind, onSelect: selectPluginCenterKind, shortcutsRef: setPluginShortcutsTarget,
   }) : null
@@ -980,7 +968,7 @@ export function App({ initialTeam } = {}) {
   h(NavigationRail, {
     agent: inClassicMode, current: currentTool, inboxCount, settingsOpen, actions: teamSidebarActions,
     onConversations: openConversations,
-    onAutomations: () => { if (page?.id !== 'automations') classicSidebarActions.openAgentPage('automations'); else closeDrawer() },
+    onAutomations: () => { if (page !== 'automations') classicSidebarActions.openAgentPage('automations'); else closeDrawer() },
     onInbox: () => { if (!inboxOpen) openInbox(); else closeDrawer() },
     onPlugins: openPluginCenter,
     onLibrary: () => { if (currentTool !== 'library') openLibrary(); else closeDrawer() },
@@ -1050,10 +1038,10 @@ export function App({ initialTeam } = {}) {
           onStartPresetCreator: startPresetCreator,
           onOpenComfySource: openComfySource,
         }))) : null,
-    page ? h('div', { className: 'dsb-agent-page', key: page.id },
-      h(SlotErrorBoundary, { slotName: `agent:${page.id}`, resetKey: page.subTarget ?? page.id },
+    page ? h('div', { className: 'dsb-agent-page', key: page },
+      h(SlotErrorBoundary, { slotName: `agent:${page}`, resetKey: page },
         h(Suspense, { fallback: h('p', { role: 'status' }, t('Loading…')) },
-          page.id === 'automations' ? h(AgentAutomationsPage, {
+          page === 'automations' ? h(AgentAutomationsPage, {
             call, readOnly, sessionId: shown, subscribe: team.chat.on,
             onStartDraft: actions.startAutomationDraft,
             sessions: (agentRoster?.[0]?.sessions ?? []).map(id => automationSessions[id] ?? { id }),

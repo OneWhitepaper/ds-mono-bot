@@ -13,6 +13,7 @@ const stubs = {
 
 const entryCode = `
   export { createTeam } from './ui/src/team.js'
+  export { MAIN_PANEL_SLOT, slots } from './ui/src/slots.js'
   export { matchGlobalShortcut } from './ui/src/shortcuts.js'
   export { closeActiveSurface, reloadActiveSurface } from './ui/src/surface-shortcuts.js'
   export { paintMode } from './ui/src/mode.js'
@@ -275,6 +276,55 @@ test('conversation history visits secondary Bot parts, Inbox and Agent mode', as
     assert.deepEqual(availability(), { back: true, forward: false })
     assert.equal(actions.navigateHistory('forward'), false)
   } finally {
+    stop()
+  }
+})
+
+test('history follows the visible desktop page across modes and skips unregistered panels', async () => {
+  const { sandbox, exports, readHook } = createHarness()
+  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
+    revision: 1, mainBotId: 'chief',
+    bots: [{ id: 'chief', name: 'Chief', sessionId: 'chief' }], rooms: [],
+    agents: [{ id: 'agent', sessions: ['agent-chat'] }],
+  } : {}
+  const team = exports.createTeam()
+  const { actions, snapshots } = team
+  const availability = () => plain(readHook(team.hooks.useNavigationHistory))
+  const unregister = exports.slots.register({ name: exports.MAIN_PANEL_SLOT, key: 'sample' }, () => null)
+  const stop = team.start()
+  try {
+    await tick()
+    actions.openLibrary()
+    await tick()
+    assert.deepEqual(availability(), { back: true, forward: false })
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.ui().libraryRequest, null)
+    assert.equal(snapshots.shown(), 'chief')
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.ui().libraryRequest.mode, 'library')
+    await actions.setSurface('agent')
+    actions.openAutomations()
+    await tick()
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.ui().agentPage, null)
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.surface().mode, 'bot')
+    assert.equal(snapshots.ui().libraryRequest.mode, 'library')
+    actions.openSidebarPanel('sample')
+    await tick()
+    assert.equal(availability().forward, false)
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.ui().sidebarPanelId, 'sample')
+    actions.openPluginCenter()
+    await tick()
+    unregister()
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.ui().libraryRequest.mode, 'library')
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.ui().pluginCenterOpen, true)
+  } finally {
+    unregister()
     stop()
   }
 })
@@ -1505,12 +1555,14 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
   let chatCovered = false
   let libraryRequest = null
   let pluginCenterOpen = false
+  let sidebarPanelId = null
+  let agentPage = null
   const team = {
     start: () => () => {},
     sessionHook,
     chat: { on: () => () => {} },
     snapshots: {
-      ui: () => ({ inbox, libraryRequest, pluginCenterOpen }),
+      ui: () => ({ inbox, libraryRequest, pluginCenterOpen, sidebarPanelId, agentPage }),
       roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
       sessions: () => ({ byId: {}, ids: [] }),
       status: () => new Map(),
@@ -1540,9 +1592,13 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       setLeftDrawer() {},
       toggleLeftHidden() { sidebarPref = sidebarPref === 'hidden' ? 'open' : 'hidden' },
       setSurface(mode) { surfaceMode = mode; libraryRequest = null; inbox = false },
-      openLibrary(request) { libraryRequest = request ? { ...request, mode: 'reference' } : { mode: 'library' }; inbox = false; pluginCenterOpen = false; return true },
+      openSidebarPanel(id) { sidebarPanelId = id; inbox = false; libraryRequest = null; pluginCenterOpen = false; agentPage = null },
+      closeSidebarPanel() { sidebarPanelId = null },
+      openAutomations() { agentPage = 'automations'; libraryRequest = null; pluginCenterOpen = false; sidebarPanelId = null },
+      closeAgentPage() { agentPage = null },
+      openLibrary(request) { libraryRequest = request ? { ...request, mode: 'reference' } : { mode: 'library' }; inbox = false; pluginCenterOpen = false; sidebarPanelId = null; agentPage = null; return true },
       closeLibrary() { libraryRequest = null },
-      openPluginCenter() { pluginCenterOpen = true; libraryRequest = null; inbox = false },
+      openPluginCenter() { pluginCenterOpen = true; libraryRequest = null; inbox = false; sidebarPanelId = null; agentPage = null },
       closePluginCenter() { pluginCenterOpen = false },
       openSession(id) { shownId = id },
       openAgent() {},

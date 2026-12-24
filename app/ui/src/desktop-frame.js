@@ -8,16 +8,13 @@ export function useCaptionClearance(mainRef) {
   useLayoutEffect(() => {
     const main = mainRef.current
     const win = main?.ownerDocument?.defaultView
-    const platform = win?.navigator?.platform ?? ''
-    const windows = /^win/iu.test(platform) && win.navigator.windowControlsOverlay
-    if (!windows && !/^mac/iu.test(platform)) return undefined
+    if (!win?.ResizeObserver) return undefined
 
-    // On Windows the right panel moves this edge, and on macOS the left sidebar moves it.
-    const property = windows ? '--dsb-chat-right-gap' : '--dsb-chat-left-gap'
+    // The two panels independently change how much of the title bar overlaps the chat.
     const sync = () => {
       const rect = main.getBoundingClientRect()
-      const gap = Math.max(0, windows ? win.innerWidth - rect.right : rect.left)
-      main.style.setProperty(property, `${gap}px`)
+      main.style.setProperty('--dsb-chat-left-gap', `${Math.max(0, rect.left)}px`)
+      main.style.setProperty('--dsb-chat-right-gap', `${Math.max(0, win.innerWidth - rect.right)}px`)
     }
     const resize = new win.ResizeObserver(sync)
     resize.observe(main)
@@ -26,7 +23,8 @@ export function useCaptionClearance(mainRef) {
     return () => {
       resize.disconnect()
       win.removeEventListener('resize', sync)
-      main.style.removeProperty(property)
+      main.style.removeProperty('--dsb-chat-left-gap')
+      main.style.removeProperty('--dsb-chat-right-gap')
     }
   }, [mainRef])
 }

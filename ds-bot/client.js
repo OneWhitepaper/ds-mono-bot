@@ -110080,7 +110080,7 @@ function sameNavigationTarget(a, b2) {
   if (a === b2) return true;
   if (!a || !b2 || a.kind !== b2.kind) return false;
   if (a.kind === "inbox") return true;
-  return a.kind === "session" && a.id === b2.id && a.surface === b2.surface;
+  return (a.kind === "session" || a.kind === "page") && a.id === b2.id && a.surface === b2.surface;
 }
 function canonicalNavigationTarget({
   shownId = null,
@@ -110139,12 +110139,12 @@ function hasBlockingDialog(doc) {
   }
   return false;
 }
-function createNavigationHistory({ shown, roster, ui, mode, isAgentSession: isAgentSession2, active = () => true, applyTarget }) {
+function createNavigationHistory({ shown, roster, ui, mode, isAgentSession: isAgentSession2, currentPage, canOpenPage, active = () => true, applyTarget }) {
   const history = createSessionHistory();
   const availability = createSource({ back: false, forward: false });
   let disposed = false;
   let scheduled = false;
-  const canReachIn = (snapshot) => (entry) => isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession: isAgentSession2 });
+  const canReachIn = (snapshot) => (entry) => entry.kind === "page" ? snapshot.ready && canOpenPage(entry.id, entry.surface) : isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession: isAgentSession2 });
   const updateAvailability = (canReach) => {
     const back = history.canGo("back", canReach);
     const forward = history.canGo("forward", canReach);
@@ -110152,11 +110152,19 @@ function createNavigationHistory({ shown, roster, ui, mode, isAgentSession: isAg
     if (back !== current2.back || forward !== current2.forward) availability.set({ back, forward });
   };
   const sync = (snapshot) => {
+    if (!snapshot.ready) return;
+    const state = ui.getSnapshot();
+    const surface = mode?.() ?? "bot";
+    const page = currentPage?.(state);
+    if (page) {
+      history.sync({ kind: "page", id: page, surface });
+      return;
+    }
     const entry = canonicalNavigationTarget({
       shownId: shown(),
       roster: snapshot,
-      ui: ui.getSnapshot(),
-      surfaceMode: mode?.(),
+      ui: state,
+      surfaceMode: surface,
       isAgentSession: isAgentSession2
     });
     if (entry) history.sync(entry);
@@ -110199,7 +110207,7 @@ function createSessionHistory({
   let index = -1;
   let observed = null;
   let pending = null;
-  const cloneEntry = (entry) => entry.kind === "inbox" ? { kind: "inbox", surface: "bot" } : { kind: "session", id: entry.id, surface: entry.surface === "agent" ? "agent" : "bot" };
+  const cloneEntry = (entry) => entry.kind === "inbox" ? { kind: "inbox", surface: "bot" } : { kind: entry.kind, id: entry.id, surface: entry.surface === "agent" ? "agent" : "bot" };
   const compact2 = (isReachable, pinnedIndex) => {
     const kept = [];
     let nextIndex = -1;

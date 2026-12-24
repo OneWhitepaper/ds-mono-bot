@@ -44,7 +44,7 @@ import { openFeed } from './api.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { pruneFailedSends } from './failed-send-bar.js'
-import { slots } from './slots.js'
+import { MAIN_PANEL_SLOT, slots } from './slots.js'
 import {
   canonicalPreviewPath, createWorkspaceHistory, isPreviewTabId, normalizePreviewPosix,
   normalizeRightPanel, previewTabIdFor, syncActivePreviewFields,
@@ -58,7 +58,10 @@ export const CLASSIC_BROWSER_OWNER = 'classic'
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
 export function createTeam() {
-  const store = createTeamStore({ extraUi: { rightPanel: null, agentWorkspaceFolds: {}, libraryRequest: null, pluginCenterOpen: false }, initialViewport: 1280 })
+  const store = createTeamStore({
+    extraUi: { rightPanel: null, agentWorkspaceFolds: {}, libraryRequest: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: null },
+    initialViewport: 1280,
+  })
   const {
     roster,
     ui,
@@ -490,12 +493,22 @@ export function createTeam() {
       if (state.agentWorkspaceFolds[id] === collapsed) return state
       return { ...state, agentWorkspaceFolds: { ...state.agentWorkspaceFolds, [id]: collapsed } }
     }),
+    openSidebarPanel: id => {
+      actions.closeInbox()
+      ui.set(state => ({ ...state, libraryRequest: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: id }))
+    },
+    closeSidebarPanel: () => ui.set(state => state.sidebarPanelId === null ? state : { ...state, sidebarPanelId: null }),
+    openAutomations: () => {
+      actions.closePanel()
+      ui.set(state => ({ ...state, libraryRequest: null, pluginCenterOpen: false, sidebarPanelId: null, agentPage: 'automations' }))
+    },
+    closeAgentPage: () => ui.set(state => state.agentPage === null ? state : { ...state, agentPage: null }),
     openPluginCenter: () => {
       actions.closeInbox()
       actions.closeNewChat()
       actions.closePanel()
       actions.closePalette()
-      ui.set(state => state.pluginCenterOpen ? state : { ...state, groupActivity: null, libraryRequest: null, pluginCenterOpen: true })
+      ui.set(state => state.pluginCenterOpen ? state : { ...state, groupActivity: null, libraryRequest: null, agentPage: null, sidebarPanelId: null, pluginCenterOpen: true })
     },
     closePluginCenter: () => ui.set(state => state.pluginCenterOpen ? { ...state, pluginCenterOpen: false } : state),
     openLibrary: (request) => {
@@ -503,7 +516,7 @@ export function createTeam() {
       actions.closeInbox()
       actions.closeNewChat()
       actions.closePanel()
-      ui.set(state => ({ ...state, groupActivity: null, pluginCenterOpen: false, libraryRequest: request?.sessionId ? { ...request, mode: 'reference' } : { mode: 'library' } }))
+      ui.set(state => ({ ...state, groupActivity: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: null, libraryRequest: request?.sessionId ? { ...request, mode: 'reference' } : { mode: 'library' } }))
       return true
     },
     closeLibrary: expected => ui.set(state => (
@@ -517,6 +530,7 @@ export function createTeam() {
     openConnectors: () => { actions.closeLibrary(); return baseActions.openConnectors() },
     openInbox: () => {
       if (surface.getSnapshot().mode !== 'bot') return
+      actions.closeSidebarPanel()
       actions.closeLibrary()
       actions.closePluginCenter()
       baseActions.openInbox()
@@ -623,7 +637,7 @@ export function createTeam() {
       agentSideInFlight.set(sessionId, task)
       return task
     },
-    setSurface: async (mode) => {
+    setSurface: async (mode, { createSession = true } = {}) => {
       const nextMode = mode === 'agent' ? 'agent' : 'bot'
       const prevShown = shown.getSnapshot()
       if (prevShown) {
@@ -638,6 +652,8 @@ export function createTeam() {
         ...state,
         details: null,
         libraryRequest: null,
+        agentPage: null,
+        sidebarPanelId: null,
         view: 'details',
         renaming: false,
         tab: null,
@@ -671,12 +687,12 @@ export function createTeam() {
         if (agent) {
           const latest = latestAgentSession(agent.id)
           if (latest) { actions.openAgentSession(latest, { keepPluginCenter }); return }
-          if (!snap.readOnly && !keepPluginCenter) {
+          if (createSession && !snap.readOnly && !keepPluginCenter) {
             try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
           }
           return
         }
-        if (!snap.readOnly && !keepPluginCenter) {
+        if (createSession && !snap.readOnly && !keepPluginCenter) {
           try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
         }
         return
@@ -712,10 +728,12 @@ export function createTeam() {
         const rp = switched ? switchWorkspaceForSession(prevShown, next, state.rightPanel, Boolean(state.details)) : state.rightPanel
         const foldWorkspace = switched && state.view === 'workspace' && rp === null
         const pluginCenterOpen = keepPluginCenter && state.pluginCenterOpen
-        if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump && !state.agentSubagentConversation && !state.libraryRequest && pluginCenterOpen === state.pluginCenterOpen) return state
+        if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump && !state.agentSubagentConversation && !state.libraryRequest && !state.agentPage && !state.sidebarPanelId && pluginCenterOpen === state.pluginCenterOpen) return state
         return {
           ...state,
           libraryRequest: null,
+          agentPage: null,
+          sidebarPanelId: null,
           pluginCenterOpen,
           messageJump,
           agentSubagentConversation: null,
@@ -786,6 +804,8 @@ export function createTeam() {
         return {
           ...state,
           libraryRequest: null,
+          agentPage: null,
+          sidebarPanelId: null,
           pluginCenterOpen: keepPluginCenter && state.pluginCenterOpen,
           ...(keepPanel
             ? {
@@ -1501,15 +1521,26 @@ export function createTeam() {
     ui,
     mode: () => surface.getSnapshot().mode,
     isAgentSession: isAgentSessionId,
+    currentPage: state => {
+      if (state.libraryRequest?.mode === 'library') return 'library'
+      if (state.pluginCenterOpen) return 'plugins'
+      if (state.sidebarPanelId) return `panel:${state.sidebarPanelId}`
+      return state.agentPage
+    },
+    canOpenPage: id => !id.startsWith('panel:') || Boolean(slots.resolveEntry(MAIN_PANEL_SLOT, id.slice(6))),
     applyTarget: (entry) => {
-      if (entry.kind === 'inbox') {
-        if (surface.getSnapshot().mode === 'agent') void actions.setSurface('bot')
-        actions.openInbox()
-      } else if (entry.surface === 'agent') {
-        actions.openAgentSession(entry.id)
-      } else {
-        actions.openSession(entry.id)
+      if (entry.kind === 'session') {
+        if (entry.surface === 'agent') actions.openAgentSession(entry.id)
+        else actions.openSession(entry.id)
+        return
       }
+      // Restore the mode without creating a new chat that would later replace the page.
+      if (surface.getSnapshot().mode !== entry.surface) void actions.setSurface(entry.surface, { createSession: false })
+      if (entry.kind === 'inbox') actions.openInbox()
+      else if (entry.id === 'library') actions.openLibrary()
+      else if (entry.id === 'plugins') actions.openPluginCenter()
+      else if (entry.id === 'automations') actions.openAutomations()
+      else if (entry.id.startsWith('panel:')) actions.openSidebarPanel(entry.id.slice(6))
     },
   })
   for (const source of [shown, roster, ui, surface]) source.subscribe(navigationHistory.scheduleSync)
@@ -1700,6 +1731,7 @@ export function createTeam() {
       questionDrafts.reconcileBlocking(statusMap, roster.getSnapshot())
     }
     const cleanups = [
+      slots.subscribe(MAIN_PANEL_SLOT, navigationHistory.scheduleSync),
       ...(typeof window !== 'undefined' && typeof document !== 'undefined' ? [startAgentReading()] : []),
       startComputerBridge({
         call,

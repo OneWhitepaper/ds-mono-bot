@@ -132,6 +132,26 @@ try {
   const back = history.getByRole('button', { name: localizedLabel('Back in history') })
   const forward = history.getByRole('button', { name: localizedLabel('Forward in history') })
   const inbox = page.locator('.dsb-inbox-page')
+  async function checkHistoryPosition() {
+    const toggle = page.locator('.bt-title-toggle:visible, .dsb-mobile-menu:visible')
+    await toggle.waitFor()
+    const button = await toggle.boundingBox()
+    const nav = await history.boundingBox()
+    assert.ok(button && nav, 'Sidebar toggle and history buttons should be visible')
+    const gap = nav.x - button.x - button.width
+    assert.ok(gap >= 4 && gap <= 12, `History buttons should follow the sidebar toggle, got ${gap}px`)
+    assert.ok(Math.abs(nav.y + nav.height / 2 - button.y - button.height / 2) <= 1, 'Navigation controls should share a center line')
+    // Playwright's DOM clicks bypass Electron's native title bar hit testing.
+    const dragStart = await page.evaluate(() => {
+      const column = document.querySelector('.bt-leftcol:not([data-leaving])')
+      if (!column) return null
+      const band = getComputedStyle(column, '::before')
+      if (band.getPropertyValue('app-region') !== 'drag') return null
+      return column.getBoundingClientRect().left + parseFloat(band.left)
+    })
+    if (dragStart !== null) assert.ok(dragStart >= nav.x + nav.width, 'Bot sidebar drag region must clear both arrows')
+  }
+  await checkHistoryPosition()
   assert.equal(await back.isDisabled(), true)
   assert.equal(await forward.isDisabled(), true)
   await page.locator('.dsb-navigation-rail [data-tool="inbox"]').click()
@@ -145,6 +165,28 @@ try {
 
   await window.evaluate(win => { win.setSize(1320, 860) })
   await page.waitForFunction(() => window.innerWidth === 1320)
+  await checkHistoryPosition()
+  const rail = page.locator('.dsb-navigation-rail')
+  const library = page.locator('.dsb-library')
+  const plugins = page.locator('.dsb-frame[data-plugin-center-open]')
+  await rail.locator('[data-tool="library"]').click()
+  await library.waitFor()
+  await back.click()
+  await inbox.waitFor()
+  await forward.click()
+  await library.waitFor()
+  await rail.locator('[data-tool="plugins"]').click()
+  await plugins.waitFor()
+  await back.click()
+  await library.waitFor()
+  await back.click()
+  await inbox.waitFor()
+  await forward.click()
+  await library.waitFor()
+  await forward.click()
+  await plugins.waitFor()
+  await rail.locator('[data-tool="inbox"]').click()
+  await inbox.waitFor()
   await page.keyboard.press('Control+Shift+M')
   const agent = page.locator('.dsb-frame[data-surface="agent"]')
   const toolbar = agent.locator('.dsb-head-classic .dsb-classic-bar-tools')
@@ -154,8 +196,23 @@ try {
   await inbox.waitFor()
   await forward.click()
   await files.waitFor()
+  await rail.locator('[data-tool="automations"]').click()
+  const automations = rail.locator('[data-tool="automations"][aria-current="page"]')
+  await automations.waitFor()
+  await rail.locator('[data-tool="library"]').click()
+  await library.waitFor()
+  await back.click()
+  await automations.waitFor()
+  await back.click()
+  await files.waitFor()
+  await forward.click()
+  await automations.waitFor()
+  await rail.locator('[data-tool="conversations"]').click()
+  await files.waitFor()
+  assert.equal(await forward.isDisabled(), true)
 
   async function checkAgentToolbar() {
+    await checkHistoryPosition()
     const { gap, spacing } = await history.evaluate(async node => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       const overlay = navigator.windowControlsOverlay
@@ -163,16 +220,24 @@ try {
       const safeRight = overlay.visible && !fullscreen ? overlay.getTitlebarAreaRect().right : innerWidth
       const column = node.closest('.dsb-main')
       const nav = node.getBoundingClientRect()
-      const toolbarRect = column.querySelector('.dsb-classic-bar-tools').getBoundingClientRect()
+      const bar = column.querySelector('.dsb-head-classic .dsb-classic-bar')
+      const toolbarRect = bar.querySelector('.dsb-classic-bar-tools').getBoundingClientRect()
       return {
-        gap: Math.min(safeRight, column.getBoundingClientRect().right) - nav.right,
-        spacing: nav.left - toolbarRect.right,
+        gap: Math.min(safeRight, column.getBoundingClientRect().right) - toolbarRect.right,
+        spacing: bar.getBoundingClientRect().left + parseFloat(getComputedStyle(bar).paddingLeft) - nav.right,
       }
     })
-    assert.ok(gap >= 8 && gap <= 24, `History buttons should clear the caption or panel edge by one gutter, got ${gap}px`)
-    assert.ok(spacing >= 6, `Agent toolbar should clear the history buttons, got ${spacing}px`)
+    assert.ok(gap >= 8 && gap <= 24, `Agent toolbar should clear the caption or panel edge by one gutter, got ${gap}px`)
+    assert.ok(spacing >= 8, `Agent heading should clear the history buttons, got ${spacing}px`)
   }
 
+  await checkAgentToolbar()
+  const sidebarToggle = page.locator('.bt-title-toggle')
+  await sidebarToggle.click()
+  await page.waitForFunction(() => document.querySelector('.dsb-main').getBoundingClientRect().left === document.querySelector('.dsb-navigation-rail').getBoundingClientRect().right)
+  await checkAgentToolbar()
+  await sidebarToggle.click()
+  await agent.locator('.dsb-side').waitFor()
   await checkAgentToolbar()
   await files.click()
   await page.locator('.bt-panel .dsb-ft').waitFor()

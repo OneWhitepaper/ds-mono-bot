@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { agentEnv, cleanEnv, launchOf, runProbeCommand } from './discover.js'
 import { JsonRpcPeer } from './jsonrpc.js'
 import { lineSplitter } from './lines.js'
@@ -11,9 +12,24 @@ const ACP_READ_ONLY = ['plan', 'read-only', 'readonly']
 const ACP_DISABLED_TOOL = 'momo_connection_probe_disabled'
 const CODEX_DISABLED_FEATURES = ['hooks', 'codex_hooks', 'apps', 'plugins', 'shell_tool']
 const TIMEOUT_MS = 35_000
+const CLOSE_GRACE_MS = 8_000
 
 const hasText = value => typeof value === 'string' && value.trim() !== ''
 const jsonLine = value => `${JSON.stringify(value)}\n`
+
+async function cleanupWorkspace(cwd, pendingClose) {
+  const remove = () => rm(cwd, { recursive: true, force: true, maxRetries: 12, retryDelay: 50 }).catch(() => {})
+  if (pendingClose === undefined) return remove()
+  // Windows can keep a probe's cwd locked while its asynchronous taskkill runs.
+  // Keep cleanup attached to the child even if the request must return first.
+  const cleaned = pendingClose.then(remove)
+  const grace = new AbortController()
+  try {
+    await Promise.race([cleaned, delay(CLOSE_GRACE_MS, undefined, { signal: grace.signal, ref: false })])
+  } finally {
+    grace.abort()
+  }
+}
 
 function errorStatus(error, fallback) {
   const upstream = error?.data?.error ?? error?.data
@@ -209,6 +225,7 @@ export async function testLocalAgentConnection({ spec, executable, signal, timeo
   let stderr = ''
   let stage = 'launch'
   let protocol
+  let pendingClose
   const finish = (status) => {
     result ??= { status: status ?? stage }
     stop.abort()
@@ -224,6 +241,7 @@ export async function testLocalAgentConnection({ spec, executable, signal, timeo
       input: protocol.input, onStdout: protocol.onStdout,
       onStderr: chunk => { stderr = `${stderr}${chunk}`.slice(-4096) },
     })
+    pendingClose = ended.pendingClose
     if (result !== undefined) return result
     if (signal?.aborted) return { status: 'cancelled' }
     if (ended.timedOut) return { status: 'timeout' }
@@ -232,6 +250,6 @@ export async function testLocalAgentConnection({ spec, executable, signal, timeo
     return { status: signal?.aborted ? 'cancelled' : stage }
   } finally {
     protocol?.close?.()
-    if (cwd !== undefined) await rm(cwd, { recursive: true, force: true, maxRetries: 12, retryDelay: 50 }).catch(() => {})
+    if (cwd !== undefined) await cleanupWorkspace(cwd, pendingClose)
   }
 }

@@ -221,7 +221,7 @@ export function runProbeCommand(file, args, {
       signal?.removeEventListener('abort', onAbort)
     }
 
-    const finish = ({ code = null, sig = null, spawnError } = {}) => {
+    const finish = ({ code = null, sig = null, spawnError, pendingClose } = {}) => {
       if (settled) return
       settled = true
       cleanup()
@@ -238,14 +238,16 @@ export function runProbeCommand(file, args, {
             : overflowed ? 'probe output limit exceeded'
               : `probe exited${sig !== null ? ` on ${sig}` : code !== null ? ` with code ${code}` : ''}`,
       ))
-      resolve({ ok, timedOut, aborted, overflowed, stdout, stderr, code, signal: sig, error })
+      resolve({ ok, timedOut, aborted, overflowed, stdout, stderr, code, signal: sig, error, ...(pendingClose === undefined ? {} : { pendingClose }) })
     }
 
     const schedulePostKillClose = (fallbackSig) => {
       postKillTimer = setTimeout(() => {
+        // A caller that owns the child's cwd can defer its removal until close.
+        const pendingClose = processGroup ? undefined : new Promise(resolve => child.once('close', () => resolve()))
         child.stdout?.destroy()
         child.stderr?.destroy()
-        finish({ code: child.exitCode, sig: child.signalCode ?? fallbackSig })
+        finish({ code: child.exitCode, sig: child.signalCode ?? fallbackSig, pendingClose })
       }, POST_KILL_CLOSE_MS)
       postKillTimer.unref?.()
     }
@@ -255,7 +257,7 @@ export function runProbeCommand(file, args, {
       killing = true
       clearTimeout(timeoutTimer)
       if (process.platform === 'win32') {
-        signalChild(child, 'SIGKILL', { processGroup: false })
+        signalChild(child, 'SIGKILL', { spawnKiller: spawnCommand })
         schedulePostKillClose('SIGKILL')
         return
       }

@@ -119,6 +119,36 @@ test('runProbeCommand sends optional input and closes stdin without invoking a s
   assert.equal(result.stdout, input)
 })
 
+test('a Windows probe reports when its child closes after the bounded abort', { skip: process.platform !== 'win32' }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const controller = new AbortController()
+  const child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null })
+  const killer = new EventEmitter()
+  const calls = []
+  const running = runProbeCommand('fixture', [], {
+    signal: controller.signal,
+    spawnCommand(command, args) {
+      calls.push([command, args])
+      return command === 'fixture' ? child : killer
+    },
+  })
+
+  controller.abort()
+  t.mock.timers.tick(1_000)
+  const result = await running
+  assert.equal(result.aborted, true)
+  assert.deepEqual(calls, [['fixture', []], ['taskkill', ['/pid', '4242', '/T', '/F']]])
+  assert.ok(result.pendingClose instanceof Promise)
+  let closed = false
+  const observed = result.pendingClose.then(() => { closed = true })
+  await Promise.resolve()
+  assert.equal(closed, false)
+  child.emit('close', 1, null)
+  await observed
+  assert.equal(closed, true)
+  killer.emit('close', 0)
+})
+
 test('runProbeCommand handles a child that stops reading probe input', async () => {
   const result = await runProbeCommand(process.execPath, ['-e', 'process.stdin.destroy(); process.exit(0)'], {
     input: 'x'.repeat(2 * 1024 * 1024), timeoutMs: 3_000,

@@ -39,7 +39,7 @@ import {
 import { findAgentExecutable, findEngineExecutable, findEngineExecutables, findExecutable, probeAuth, probeEnv, probeVersion, refreshSearchDirs, validateExecutablePath } from './discover.js'
 import { QuotaProbes, unsupportedQuota } from './quota.js'
 import { QuotaCooldowns } from './quota-cooldown.js'
-import { createCodexDeviceLogin } from './device-login.js'
+import { browserLoginOf, createManagedLogin, globalLoginKind, managedLoginKind } from './device-login.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -177,13 +177,21 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
   const profileProbes = new Map()
   let nextProbeEpoch = 0
   let disposed = false
-  const codexLogin = createCodexDeviceLogin({
+  const managedLogin = createManagedLogin({
     async beforeChange(route) {
       const inUse = [...adapter.live.values()].some(live => live.route === route && live.state !== 'idle')
       if (inUse) throw invalid('Wait for the local agent to finish before changing its sign-in')
       await adapter.closeRoute(route, 'the local agent sign-in is changing')
     },
     async verify(route, signedIn) {
+      const kind = globalLoginKind(route)
+      if (kind !== undefined) {
+        const current = found.get(route)
+        if (current === undefined || disposed) return false
+        await probeSignIns({ force: true, only: route, browserAccountOnly: kind === 'browser' })
+        const verified = kind === 'grok' && !signedIn ? current.signedIn !== true : current.signedIn === signedIn
+        return found.get(route) === current && verified
+      }
       const { entry } = findProfile({ route })
       if (entry === undefined || disposed) return false
       await probeProfileSignIn(entry, { force: true })
@@ -358,13 +366,18 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
   }
 
   // Asked only when the list of CLIs is about to show, never at start or for a menu.
-  async function probeSignIns({ force = false } = {}) {
+  async function probeSignIns({ force = false, only, browserAccountOnly = false } = {}) {
     await Promise.all([
-      ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path)
+      ...[...found.values()].filter(entry => only === undefined || entry.route === only).map(async (entry) => {
+        const browser = browserAccountOnly ? browserLoginOf(entry.route) : undefined
+        let check = browser?.status ?? signedInFor(ENGINES[entry.route], entry.path)
         if (check === undefined) {
           setAuthState(entry, null)
           return
+        }
+        if (browserAccountOnly) {
+          const { fallback: _fallback, ...officialCheck } = check
+          check = officialCheck
         }
         if (!force) {
           const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
@@ -377,7 +390,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
           const controller = new AbortController()
           entry.signInAbort = controller
           const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { signal: controller.signal }))
+            .then(() => checkSignIn(entry.path, check, { signal: controller.signal, extraEnv: browser?.env }))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
@@ -395,7 +408,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
           await entry.signInProbe
         }
       }),
-      ...store().profiles.map(profile => probeProfileSignIn(profile, { force })),
+      ...(only === undefined ? store().profiles.map(profile => probeProfileSignIn(profile, { force })) : []),
     ])
   }
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
@@ -413,7 +426,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     await Promise.all(profiles().filter(eligible).map(profile => probeProfileSignIn(profile)))
     return profiles().filter(eligible).map(profile => profileRoute(baseRoute, profile.id))
       .filter(route => registeredRoutes.has(route) && !adapter.closingRoutes.has(route)
-        && !codexLogin.busy(route) && profileProbes.get(route)?.signedIn === true)
+        && !managedLogin.busy(route) && profileProbes.get(route)?.signedIn === true)
   }
   const adapter = new LocalAgentAdapter({
     rt,
@@ -423,7 +436,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     executableOverride,
     findExecutable,
     spawnEngine,
-    accountBusy: route => codexLogin.busy(route),
+    accountBusy: route => managedLogin.busy(route),
     quotaRoutes,
     quotaUntil: route => quotaCooldowns.until(route),
     onQuotaExhausted: (route, error, sessionId) => {
@@ -576,7 +589,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
   ctx.effect(() => async () => {
     disposed = true
     offAdopted?.()
-    await codexLogin.dispose()
+    await managedLogin.dispose()
     for (const entries of candidates.values()) for (const entry of entries.values()) entry.versionAbort?.abort()
     for (const entry of found.values()) entry.signInAbort?.abort()
     for (const entry of profileProbes.values()) {
@@ -736,6 +749,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       signIn: available ? signInFor(spec, entry.path, { exact: true }) : undefined,
       signedIn: available ? entry.signedIn ?? null : null,
       authMethod: available ? entry.authMethod ?? null : null,
+      ...(available ? { loginKind: globalLoginKind(route) } : {}),
       supportsProfiles: available && supportsProfiles(route),
       supportsQuota: available && supportsQuota(spec.quota, entry.version),
       quotaCooldownUntil: quotaCooldowns.until(route) ?? null,
@@ -760,7 +774,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       available: Boolean(baseFound && registeredRoutes.has(route)),
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      supportsDeviceLogin: profile.baseRoute === 'local-codex-cli' && profile.configDir === undefined,
+      supportsDeviceLogin: managedLoginKind(profile) !== undefined,
+      loginKind: managedLoginKind(profile),
       signIn: baseFound && signInFor(spec, baseFound.path, { exact: true }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       authMethod: baseFound ? (pState?.authMethod ?? null) : null,
@@ -785,25 +800,36 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     return { index, entry: index === -1 ? undefined : store().profiles[index] }
   }
 
-  function codexDeviceEndpoint(body) {
+  function managedLoginEndpoint(body) {
     const { route, action } = body ?? {}
+    const globalKind = globalLoginKind(route)
     const { entry } = findProfile({ route })
-    if (entry?.baseRoute !== 'local-codex-cli' || entry.configDir !== undefined) throw invalid('Choose a managed Codex CLI profile')
-    if (action === 'status') return codexLogin.view(route)
-    if (action === 'cancel') return codexLogin.cancel(route)
+    const kind = globalKind ?? managedLoginKind(entry)
+    if (kind === undefined) throw invalid('Choose a managed CLI profile with guided sign-in')
+    if (action === 'submit-code') {
+      const status = managedLogin.submit(route, body.code)
+      if (status === undefined) throw invalid('No sign-in is waiting for a valid authorization code')
+      return status
+    }
+    if (action === 'status') return managedLogin.view(route)
+    if (action === 'cancel') return managedLogin.cancel(route)
     if (action !== 'start' && action !== 'sign-out') throw invalid('Unknown sign-in action')
+    if (globalKind !== undefined && body.confirm !== true) throw invalid('Confirm changing the shared CLI sign-in')
     if (action === 'sign-out' && body.confirm !== true) throw invalid('Confirm signing out of this profile')
     const target = resolveLocalAgent(route)
-    if (!target?.executable || disposed) throw invalid('Codex CLI is unavailable')
+    if (!target?.executable || disposed) throw invalid('The local agent is unavailable')
+    if (globalKind !== undefined) {
+      return managedLogin.change(route, { ...target, spec: { ...target.spec, profileDir: rt.home } }, kind, action === 'start')
+    }
     const dir = target.spec.profileDir
     const root = join(rt.home, 'cli-profiles')
     try {
       if (lstatSync(dir).isSymbolicLink() || lstatSync(root).isSymbolicLink()
-        || realpathSync(dir) !== join(realpathSync(root), `codex-cli-${entry.id}`)) throw new Error()
+        || realpathSync(dir) !== join(realpathSync(root), `${ENGINES[entry.baseRoute].id}-${entry.id}`)) throw new Error()
     } catch {
-      throw invalid('The managed Codex profile folder is unavailable')
+      throw invalid('The managed profile folder is unavailable')
     }
-    return codexLogin.change(route, target, action === 'start')
+    return managedLogin.change(route, target, kind, action === 'start')
   }
 
   const clearRouteSessions = (route) => {
@@ -871,8 +897,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     const update = executableWrite.then(async () => {
       const { route, path: value } = body ?? {}
       if (typeof route !== 'string' || !Object.hasOwn(ENGINES, route)) throw invalid('Unknown built-in local agent')
-      if (route === 'local-codex-cli' && profileRouteId().some(codexLogin.busy)) {
-        throw invalid('Finish or cancel sign-in before changing the Codex CLI executable')
+      if (managedLogin.busy(route) || profileRouteId().some(profile => splitProfileRoute(profile)?.baseRoute === route && managedLogin.busy(profile))) {
+        throw invalid('Finish or cancel sign-in before changing the CLI executable')
       }
       const path = value === null ? undefined : validateExecutablePath(value)
       if (value !== null && path === undefined) throw invalid('Enter the absolute path to an executable file')
@@ -919,7 +945,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       case 'local-agent-test':
         return testConnection(body.route, signal)
       case 'local-agent-device-login':
-        return codexDeviceEndpoint(body)
+        return managedLoginEndpoint(body)
       case 'local-agent-models': {
         const route = String(body.route ?? '')
         const models = registeredRoutes.has(route) && adapter.specOf(route)?.kind === 'claude'
@@ -1020,7 +1046,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         const { entry } = findProfile(body)
         if (entry === undefined) throw new Error('Unknown profile')
         const route = profileRoute(entry.baseRoute, entry.id)
-        if (codexLogin.busy(route)) throw invalid('Finish or cancel sign-in before editing this profile')
+        if (managedLogin.busy(route)) throw invalid('Finish or cancel sign-in before editing this profile')
         const prevDir = entry.configDir ?? defaultProfileDir(rt.home, entry.baseRoute, entry.id)
         const prevEnv = JSON.stringify(entry.env ?? {})
         const nextConfigDir = body?.configDir === undefined ? entry.configDir : body.configDir
@@ -1063,8 +1089,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         const { index, entry } = findProfile(body)
         if (index === -1 || entry === undefined) throw new Error('Unknown profile')
         const route = profileRoute(entry.baseRoute, entry.id)
-        if (codexLogin.busy(route)) throw invalid('Finish or cancel sign-in before removing this profile')
-        codexLogin.forget(route)
+        if (managedLogin.busy(route)) throw invalid('Finish or cancel sign-in before removing this profile')
+        managedLogin.forget(route)
         store().profiles.splice(index, 1)
         quotaCooldowns.clear(route)
         const retired = store().retiredProfiles

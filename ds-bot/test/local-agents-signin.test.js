@@ -579,6 +579,9 @@ test('probeSignIn parses JSON status, auth error phrases, and credential file fa
   assert.equal(await probeSignIn(noJson, { args: [] }), false)
   assert.equal(await probeSignIn(unauth, { args: [] }), false)
   assert.equal(await probeSignIn(silent, { args: [], nonEmpty: true }), true)
+  assert.equal(await probeSignIn(silent, { args: [], statusExitCodes: true }), true)
+  const statusOut = makeScript('status-out.mjs', 'console.error("status details"); process.exitCode = 1')
+  assert.equal(await probeSignIn(statusOut, { args: [], statusExitCodes: true }), null)
 
   const home = join(root, 'home')
   mkdirSync(join(home, '.claude'), { recursive: true })

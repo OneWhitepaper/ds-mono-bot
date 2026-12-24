@@ -8,7 +8,8 @@ import { sanitizeUserSheet } from '../../../ds-bot/src/client/theme-css.js'
 import { registerShape, registerTheme } from '../../../ds-bot/src/client/themes.js'
 import { themeCssLoadsRemoteFiles, themeCssWithoutImports } from '../../../ds-bot/src/shared/theme-css.js'
 import { bustImportUrl } from './import-url.js'
-import { slots as defaultSlots } from './slots.js'
+import { RIGHT_PANE_TAB_SLOT, slots as defaultSlots } from './slots.js'
+import { SIDE_APP_ID_PREFIX, sideAppOptions } from './side-apps.js'
 
 export { bustImportUrl }
 
@@ -214,7 +215,30 @@ export function createPluginRuntime({
       return safe
     }
 
-    const registerSlot = (spec, component) => track(slots.register({ ...spec, pluginId: entry.id, runtime: runtimeRef.api }, component))
+    const registerOwnedSlot = (spec, component) => track(slots.register({ ...spec, pluginId: entry.id, runtime: runtimeRef.api }, component))
+    const registerSlot = (spec, component) => {
+      if (spec?.name === RIGHT_PANE_TAB_SLOT && [spec.id, spec.key].some(id => typeof id === 'string' && id.startsWith(SIDE_APP_ID_PREFIX))) {
+        throw new TypeError('Use registerSideApp for Side App IDs')
+      }
+      return registerOwnedSlot(spec, component)
+    }
+    const registerSideApp = ({ id, label, icon, order = 0, render, ...options } = {}) => {
+      if (typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/u.test(id)
+        || (typeof label !== 'function' && (typeof label !== 'string' || label.trim() === ''))
+        || !Number.isFinite(order) || typeof render !== 'function') {
+        throw new TypeError('A Side App requires an ID, label and render function')
+      }
+      const slotId = SIDE_APP_ID_PREFIX + encodeURIComponent(entry.id) + '/' + id
+      if (slots.list(RIGHT_PANE_TAB_SLOT).some(tab => tab.id === slotId)) {
+        throw new Error('This Side App ID is already registered')
+      }
+      return registerOwnedSlot({
+        name: RIGHT_PANE_TAB_SLOT,
+        id: slotId,
+        priority: order,
+        meta: { label, icon, sideApp: sideAppOptions(options) },
+      }, render)
+    }
     const pluginSlots = Object.freeze({
       ...slots,
       register: registerSlot,
@@ -245,6 +269,7 @@ export function createPluginRuntime({
       provide: (name, value) => track(provide(name, value)),
       slots: pluginSlots,
       slot: registerSlot,
+      registerSideApp,
       theme: (id, themeDef) => {
         if (themeDef && typeof themeDef === 'object' && typeof themeDef.css === 'string' && themeDef.css.trim() !== '') {
           const safeCss = sanitizePluginCss(themeDef.css)

@@ -56,6 +56,7 @@ async function start(team = TEAM) {
       },
       resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
       selectModel: async () => {},
+      page: async () => ({ records: [], hasMore: false }),
     },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
@@ -94,6 +95,105 @@ async function start(team = TEAM) {
   }
   return { rt, ctx, home, folder, archived, held, heldRelease, folderHeld, saved, stop }
 }
+
+test('Watch group admission is idempotent, relays as a system event, and preserves pause and privacy', async t => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  const room = rt.roomOf('r1')
+  const sent = new Map()
+  rt.queryDeliveryStatus = async (_sid, { idempotencyKey }) => ({ status: sent.has(idempotencyKey) ? 'queued' : 'not_found' })
+  rt.resolveAgent = async id => ({ status: 'idle', session: { id }, followup: (message, { idempotencyKey }) => {
+    assert.equal(sent.has(idempotencyKey), false)
+    sent.set(idempotencyKey, message)
+  } })
+  rt.canRunWatchRoomDelivery = () => true
+  const lease = rt.teamWriteLease()
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-1', 'Observed a change.', lease), 'queued')
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-1', 'Observed a change.', lease), 'queued')
+  assert.equal(sent.size, 1)
+  const { source } = sent.values().next().value
+  assert.equal(source.role, 'watch')
+  assert.notEqual(source.kind, 'user')
+  rt.state.bots.b.private = true
+  const delivered = []
+  rt.deliver = async args => {
+    delivered.push(args)
+    rt.roomWaiters.get(args.exchangeId)?.resolve('[PASS]')
+  }
+  const sid = rt.sessionOfRoom(room)
+  for (const listener of ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: sid }, { type: 'user/message', time: Date.now(), seq: 1, data: sent.values().next().value })
+  }
+  const agent = { id: sid, inbox: { nextStep: [], nextTurn: [], remove: () => false } }
+  await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'test-watch-relay' })
+  await Promise.all(rt.roomRounds('r1'))
+  assert.deepEqual(delivered.map(args => [args.toId, args.role, args.userOriginated]), [['a', 'room', undefined]])
+  assert.ok(rt.ledger.records('group-r1').some(row => row.watchKey === 'test-watch-1' && row.who === 'MoMo Watch'))
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-2', 'Observed a change.', lease), 'queued')
+  room.idlePaused = { at: Date.now() }
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-3', 'Observed a change.', lease), 'deferred')
+  const deferred = []
+  rt.deferWatchRoomDelivery = async (...args) => { deferred.push(args) }
+  for (const listener of ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: sid }, { type: 'user/message', time: Date.now(), seq: 2, data: sent.get('test-watch-2') })
+  }
+  await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'test-watch-paused-relay' })
+  await Promise.all(rt.roomRounds('r1'))
+  assert.deepEqual(deferred, [['test-watch-2', 'r1', 0]])
+  assert.equal(delivered.length, 1)
+  assert.ok(room.idlePaused)
+  delete room.idlePaused
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-2', 'Observed a change.', lease, 1), 'queued')
+  assert.equal(sent.get('test-watch-2:room:1').source.exchangeId, 'test-watch-2')
+  room.private = true
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-3', 'Observed a change.', lease), 'denied')
+  assert.equal(sent.size, 3)
+})
+
+test('a Watch retry keeps its attempt through group admission', async t => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  const room = rt.roomOf('r1')
+  const sent = new Map()
+  const deferred = []
+  let expectedAttempt = 0
+  rt.queryDeliveryStatus = async (_sid, { idempotencyKey }) => ({ status: sent.has(idempotencyKey) ? 'queued' : 'not_found' })
+  rt.resolveAgent = async id => ({ status: 'idle', session: { id }, followup: (message, { idempotencyKey }) => sent.set(idempotencyKey, message) })
+  rt.canRunWatchRoomDelivery = (_key, _roomId, attempt = 0) => attempt === expectedAttempt
+  rt.deferWatchRoomDelivery = async (...args) => { deferred.push(args) }
+  const delivered = []
+  rt.deliver = async args => {
+    delivered.push(args.toId)
+    rt.roomWaiters.get(args.exchangeId)?.resolve('[PASS]')
+  }
+  const sid = rt.sessionOfRoom(room)
+  const relay = async key => {
+    const id = expectedAttempt === 0 ? key : `${key}:room:${expectedAttempt}`
+    const message = sent.get(id)
+    assert.ok(message)
+    for (const listener of ctx.listeners.get('session/event') ?? []) {
+      if (listener.length >= 2) listener({ id: sid }, { type: 'user/message', time: Date.now(), seq: sent.size, data: message })
+    }
+    const agent = { id: sid, inbox: { nextStep: [], nextTurn: [], remove: () => false } }
+    await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: `test-${key}` })
+    return Promise.all(rt.roomRounds('r1'))
+  }
+  const lease = rt.teamWriteLease()
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-retry', 'Observed a change.', lease), 'queued')
+  room.idlePaused = { at: Date.now() }
+  await relay('test-watch-retry')
+  assert.deepEqual(deferred, [['test-watch-retry', 'r1', 0]])
+
+  expectedAttempt = 1
+  delete room.idlePaused
+  rt.state.bots.b.private = true
+  assert.equal(await rt.deliverWatchRoom('r1', 'test-watch-retry', 'Observed a change.', lease, 1), 'queued')
+  await relay('test-watch-retry')
+
+  assert.deepEqual(delivered, ['a'])
+  assert.equal(sent.has('test-watch-retry:room:1'), true)
+  assert.ok(rt.ledger.records('group-r1').some(row => row.watchKey === 'test-watch-retry'))
+})
 
 test('a Bot deleted while its group is made stays out of it, and so does the admin role it was given', async (t) => {
   const { rt, held, stop } = await start()

@@ -39,6 +39,7 @@ interface Link {
 export interface GatewayOptions {
   store: DeviceStore
   serverVersion: string
+  allowedHostId?: string
   maxSockets?: number
   maxLinks?: number
   /** Open sockets from one address. Phones behind carrier NAT share addresses, so keep this generous. */
@@ -245,6 +246,9 @@ export class Gateway {
     try { derived = deviceIdFor(p.identityKey) } catch {}
     if (derived !== p.deviceId) throw new LinkError('AUTH_INVALID')
     if (!p.protocols.includes(PROTOCOL_VERSION)) throw new LinkError('UNSUPPORTED_VERSION')
+    if (p.role === 'host' && this.options.allowedHostId !== undefined && p.deviceId !== this.options.allowedHostId) {
+      throw new LinkError('AUTH_INVALID')
+    }
     if (this.options.store.get(p.deviceId) === undefined) this.registerNew(address)
     this.options.store.admit(p.deviceId, p.role, p.identityKey, p.accessToken)
     this.disconnect(p.deviceId, 'CONNECTION_REPLACED')

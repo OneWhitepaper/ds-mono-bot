@@ -1,4 +1,4 @@
-// Generated from ../link/src by `npm run build` (scripts/build-link.mjs). Do not edit by hand.
+// Generated from ../link by `npm run build` (scripts/build-link.mjs). Do not edit by hand.
 // src/frames.ts
 var PROTOCOL_VERSION = 1;
 var LINK_PATH = "/v1/link";
@@ -1920,8 +1920,8 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
       throw new Error("Contexts/pre-hash are not supported");
     return data;
   });
-  function modN_LE(hash) {
-    return Fn2.create(bytesToNumberLE(hash));
+  function modN_LE(hash2) {
+    return Fn2.create(bytesToNumberLE(hash2));
   }
   function getPrivateScalar(key) {
     const len = lengths.secretKey;
@@ -2090,9 +2090,9 @@ function _eddsa_new_output_to_legacy(c, eddsa3) {
   return legacy;
 }
 function twistedEdwards(c) {
-  const { CURVE, curveOpts, hash, eddsaOpts } = _eddsa_legacy_opts_to_new(c);
+  const { CURVE, curveOpts, hash: hash2, eddsaOpts } = _eddsa_legacy_opts_to_new(c);
   const Point = edwards(CURVE, curveOpts);
-  const EDDSA = eddsa(Point, hash, eddsaOpts);
+  const EDDSA = eddsa(Point, hash2, eddsaOpts);
   return _eddsa_new_output_to_legacy(c, EDDSA);
 }
 
@@ -5450,8 +5450,8 @@ function dhPubKeyLen() {
 }
 
 // node_modules/@lukeburns/clatterjs/dist/protocolNames.js
-function nqProtocolName(patternName, cipher, hash) {
-  return `Noise_${patternName}_${X25519_NAME}_${cipher.name}_${hash.name}`;
+function nqProtocolName(patternName, cipher, hash2) {
+  return `Noise_${patternName}_${X25519_NAME}_${cipher.name}_${hash2.name}`;
 }
 
 // node_modules/@lukeburns/clatterjs/dist/nqHandshake.js
@@ -6544,21 +6544,21 @@ var _HMAC = class {
   canXOF = false;
   finished = false;
   destroyed = false;
-  constructor(hash, key) {
-    ahash2(hash);
+  constructor(hash2, key) {
+    ahash2(hash2);
     abytes3(key, void 0, "key");
-    this.iHash = hash.create();
+    this.iHash = hash2.create();
     if (typeof this.iHash.update !== "function")
       throw new Error("expected Hash instance");
     this.blockLen = this.iHash.blockLen;
     this.outputLen = this.iHash.outputLen;
     const blockLen = this.blockLen;
     const pad = new Uint8Array(blockLen);
-    pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
+    pad.set(key.length > blockLen ? hash2.create().update(key).digest() : key);
     for (let i = 0; i < pad.length; i++)
       pad[i] ^= 54;
     this.iHash.update(pad);
-    this.oHash = hash.create();
+    this.oHash = hash2.create();
     for (let i = 0; i < pad.length; i++)
       pad[i] ^= 54 ^ 92;
     this.oHash.update(pad);
@@ -6607,15 +6607,15 @@ var _HMAC = class {
   }
 };
 var hmac = /* @__PURE__ */ (() => {
-  const hmac_ = ((hash, key, message) => new _HMAC(hash, key).update(message).digest());
-  hmac_.create = (hash, key) => new _HMAC(hash, key);
+  const hmac_ = ((hash2, key, message) => new _HMAC(hash2, key).update(message).digest());
+  hmac_.create = (hash2, key) => new _HMAC(hash2, key);
   return hmac_;
 })();
 
 // node_modules/@lukeburns/clatterjs/dist/crypto/hash.js
-function makeHash(name, hash, hashLen, blockLen) {
-  const doHash = (data) => hash.create().update(data).digest();
-  const hmac1 = (key, data) => hmac(hash, key, data);
+function makeHash(name, hash2, hashLen, blockLen) {
+  const doHash = (data) => hash2.create().update(data).digest();
+  const hmac1 = (key, data) => hmac(hash2, key, data);
   const hmacMany = (key, parts) => hmac1(key, parts.length === 1 ? parts[0] : concatBytes2(...parts));
   return {
     name,
@@ -7724,7 +7724,7 @@ async function waitForRelayCapacity(socket, wireBytes = 0) {
     const elapsed = Date.now() - started;
     if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
     const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
-    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+    await new Promise((resolve2) => setTimeout(resolve2, sleepMs));
     waitMs = Math.min(waitMs * 2, 200);
   }
   if (wireBytes > 0) {
@@ -7732,7 +7732,7 @@ async function waitForRelayCapacity(socket, wireBytes = 0) {
     const due = Math.max(now, nextSends.get(socket) ?? now);
     const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
     nextSends.set(socket, due + interval);
-    if (due > now) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now)));
+    if (due > now) await new Promise((resolve2) => setTimeout(resolve2, Math.ceil(due - now)));
   }
   if (socket.readyState !== 1) throw new Error("Relay transport closed");
 }
@@ -7793,11 +7793,11 @@ var HostLink = class {
     while (this.currentStatus !== "online") {
       const left = timeoutMs - (Date.now() - started);
       if (left <= 0) throw new Error("The computer did not reach the Server in time.");
-      await new Promise((resolve) => {
+      await new Promise((resolve2) => {
         const done = () => {
           clearTimeout(timer);
           this.statusWaiters.delete(done);
-          resolve();
+          resolve2();
         };
         const timer = setTimeout(done, left);
         this.statusWaiters.add(done);
@@ -7845,11 +7845,11 @@ var HostLink = class {
       if (!this.running) break;
       this.setStatus("offline");
       if (reachedServer) delay = min;
-      await new Promise((resolve) => {
+      await new Promise((resolve2) => {
         const done = () => {
           clearTimeout(timer);
           if (this.wake === done) this.wake = void 0;
-          resolve();
+          resolve2();
         };
         const timer = setTimeout(done, delay * (0.8 + Math.random() * 0.4));
         this.wake = done;
@@ -7860,7 +7860,7 @@ var HostLink = class {
   }
   /** One control connection; resolves when it closes, with whether the Server accepted us. */
   connectOnce() {
-    return new Promise((resolve) => {
+    return new Promise((resolve2) => {
       let accepted = false;
       let lastHeard = Date.now();
       const socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
@@ -7906,7 +7906,7 @@ var HostLink = class {
         socket.onclose = null;
         if (this.socket === socket) this.socket = void 0;
         if (this.endAttempt === end) this.endAttempt = void 0;
-        resolve(accepted);
+        resolve2(accepted);
       };
       this.endAttempt = end;
       let closing = false;
@@ -8716,24 +8716,24 @@ var xchacha20poly1305 = /* @__PURE__ */ wrapCipher({ blockSize: 64, nonceLength:
 
 // node_modules/@noble/hashes/esm/hmac.js
 var HMAC = class extends Hash {
-  constructor(hash, _key) {
+  constructor(hash2, _key) {
     super();
     this.finished = false;
     this.destroyed = false;
-    ahash(hash);
+    ahash(hash2);
     const key = toBytes(_key);
-    this.iHash = hash.create();
+    this.iHash = hash2.create();
     if (typeof this.iHash.update !== "function")
       throw new Error("Expected instance of class which extends utils.Hash");
     this.blockLen = this.iHash.blockLen;
     this.outputLen = this.iHash.outputLen;
     const blockLen = this.blockLen;
     const pad = new Uint8Array(blockLen);
-    pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
+    pad.set(key.length > blockLen ? hash2.create().update(key).digest() : key);
     for (let i = 0; i < pad.length; i++)
       pad[i] ^= 54;
     this.iHash.update(pad);
-    this.oHash = hash.create();
+    this.oHash = hash2.create();
     for (let i = 0; i < pad.length; i++)
       pad[i] ^= 54 ^ 92;
     this.oHash.update(pad);
@@ -8779,29 +8779,29 @@ var HMAC = class extends Hash {
     this.iHash.destroy();
   }
 };
-var hmac2 = (hash, key, message) => new HMAC(hash, key).update(message).digest();
-hmac2.create = (hash, key) => new HMAC(hash, key);
+var hmac2 = (hash2, key, message) => new HMAC(hash2, key).update(message).digest();
+hmac2.create = (hash2, key) => new HMAC(hash2, key);
 
 // node_modules/@noble/hashes/esm/hkdf.js
-function extract(hash, ikm, salt) {
-  ahash(hash);
+function extract(hash2, ikm, salt) {
+  ahash(hash2);
   if (salt === void 0)
-    salt = new Uint8Array(hash.outputLen);
-  return hmac2(hash, toBytes(salt), toBytes(ikm));
+    salt = new Uint8Array(hash2.outputLen);
+  return hmac2(hash2, toBytes(salt), toBytes(ikm));
 }
 var HKDF_COUNTER = /* @__PURE__ */ Uint8Array.from([0]);
 var EMPTY_BUFFER = /* @__PURE__ */ Uint8Array.of();
-function expand(hash, prk, info, length = 32) {
-  ahash(hash);
+function expand(hash2, prk, info, length = 32) {
+  ahash(hash2);
   anumber(length);
-  const olen = hash.outputLen;
+  const olen = hash2.outputLen;
   if (length > 255 * olen)
     throw new Error("Length should be <= 255*HashLen");
   const blocks = Math.ceil(length / olen);
   if (info === void 0)
     info = EMPTY_BUFFER;
   const okm = new Uint8Array(blocks * olen);
-  const HMAC2 = hmac2.create(hash, prk);
+  const HMAC2 = hmac2.create(hash2, prk);
   const HMACTmp = HMAC2._cloneInto();
   const T = new Uint8Array(HMAC2.outputLen);
   for (let counter = 0; counter < blocks; counter++) {
@@ -8815,7 +8815,7 @@ function expand(hash, prk, info, length = 32) {
   clean(T, HKDF_COUNTER);
   return okm.slice(0, length);
 }
-var hkdf = (hash, ikm, salt, info, length) => expand(hash, extract(hash, ikm, salt), info, length);
+var hkdf = (hash2, ikm, salt, info, length) => expand(hash2, extract(hash2, ikm, salt), info, length);
 
 // src/push.ts
 var PUSH_ENVELOPE_VERSION = 1;
@@ -9131,8 +9131,8 @@ var RelayTransport = class extends BaseTransport {
     this.relayCounter = 0;
     this.closeReason = void 0;
     this.socket.binaryType = "arraybuffer";
-    this.handshake = new Promise((resolve, reject) => {
-      this.readyResolve = resolve;
+    this.handshake = new Promise((resolve2, reject) => {
+      this.readyResolve = resolve2;
       this.readyReject = reject;
       this.handshakeTimer = setTimeout(
         () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
@@ -9458,11 +9458,11 @@ var RpcClient = class {
     if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
     const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
     const request = createRpcRequest(method, params);
-    const result = new Promise((resolve, reject) => {
+    const result = new Promise((resolve2, reject) => {
       const timer = setTimeout(() => {
         this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      const pending = { method, resolve, reject, timer };
+      const pending = { method, resolve: resolve2, reject, timer };
       if (signal !== void 0) {
         const onAbort = () => {
           if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
@@ -9690,7 +9690,7 @@ var SecureTransport = class {
   }
 };
 async function waitForResponder(inner, noise, hello, timeoutMs) {
-  return await new Promise((resolve, reject) => {
+  return await new Promise((resolve2, reject) => {
     let settled = false;
     const timer = setTimeout(() => finish(new Error("The secure handshake timed out.")), timeoutMs);
     const unsubscribe = inner.onHandshake((step, data) => {
@@ -9710,7 +9710,7 @@ async function waitForResponder(inner, noise, hello, timeoutMs) {
       clearTimeout(timer);
       unsubscribe();
       unsubscribeClose?.();
-      if (error === void 0) resolve(reply);
+      if (error === void 0) resolve2(reply);
       else reject(error);
     };
     const unsubscribeClose = inner.onClose?.(() => finish(inner.closeReason ?? new Error("The link closed during the secure handshake.")));
@@ -9718,6 +9718,532 @@ async function waitForResponder(inner, noise, hello, timeoutMs) {
       finish(error instanceof Error ? error : new Error("The secure handshake failed."));
     });
   });
+}
+
+// server/server.ts
+import { createServer } from "node:http";
+
+// server/gateway.ts
+import { randomUUID } from "node:crypto";
+import { WebSocket as WebSocket2, WebSocketServer } from "ws";
+
+// server/store.ts
+import { createHash, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+var LinkError = class extends Error {
+  code;
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+};
+var MAX_DEVICES = 1e5;
+var DeviceStore = class {
+  devices = /* @__PURE__ */ new Map();
+  file;
+  saveTimer;
+  constructor(file) {
+    this.file = file;
+    if (file === void 0) return;
+    try {
+      const saved = JSON.parse(readFileSync(file, "utf8"));
+      for (const [id, record] of Object.entries(saved)) this.devices.set(id, record);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  get(deviceId) {
+    return this.devices.get(deviceId);
+  }
+  /** Forgets devices not seen for `maxAgeMs`. A forgotten device claims its id again on its next hello. */
+  prune(maxAgeMs, now = Date.now()) {
+    let removed = 0;
+    for (const [id, record] of this.devices) {
+      if (now - record.lastSeen > maxAgeMs) {
+        this.devices.delete(id);
+        removed += 1;
+      }
+    }
+    if (removed > 0) this.scheduleSave();
+    return removed;
+  }
+  /** Checks a hello and records the device on first sight. */
+  admit(deviceId, role, identityKey, accessToken) {
+    const tokenHash = hash(accessToken);
+    const known = this.devices.get(deviceId);
+    if (known !== void 0) {
+      if (known.role !== role || known.identityKey !== identityKey || !sameHash(known.tokenHash, tokenHash)) {
+        throw new LinkError("AUTH_INVALID");
+      }
+      known.lastSeen = Date.now();
+      this.scheduleSave();
+      return known;
+    }
+    if (this.devices.size >= MAX_DEVICES) throw new LinkError("SERVER_FULL");
+    const record = { role, identityKey, tokenHash, firstSeen: Date.now(), lastSeen: Date.now() };
+    this.devices.set(deviceId, record);
+    this.scheduleSave();
+    return record;
+  }
+  flush() {
+    if (this.saveTimer !== void 0) clearTimeout(this.saveTimer);
+    this.saveTimer = void 0;
+    if (this.file === void 0) return;
+    mkdirSync(dirname(this.file), { recursive: true });
+    const temp = `${this.file}.tmp`;
+    writeFileSync(temp, `${JSON.stringify(Object.fromEntries(this.devices))}
+`, { mode: 384 });
+    renameSync(temp, this.file);
+  }
+  scheduleSave() {
+    if (this.file === void 0 || this.saveTimer !== void 0) return;
+    this.saveTimer = setTimeout(() => this.flush(), 1e3);
+    this.saveTimer.unref();
+  }
+};
+function hash(token) {
+  return createHash("sha256").update(token).digest("base64url");
+}
+function sameHash(a, b) {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+// server/gateway.ts
+var RELAY_CAPABILITY3 = "transport.relay";
+var HEARTBEAT_MS = 25e3;
+var HOUR_MS = 36e5;
+var DEFAULT_MAX_BYTES_PER_HOUR = 512 * 1024 * 1024;
+var Gateway = class {
+  peers = /* @__PURE__ */ new Map();
+  links = /* @__PURE__ */ new Map();
+  wss = new WebSocketServer({ noServer: true, maxPayload: MAX_RELAY_FRAME_BYTES, perMessageDeflate: false });
+  heartbeat;
+  options;
+  sockets = /* @__PURE__ */ new Map();
+  registrations = /* @__PURE__ */ new Map();
+  traffic = /* @__PURE__ */ new Map();
+  lastPrune = 0;
+  constructor(options) {
+    this.options = options;
+    this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_MS);
+    this.heartbeat.unref();
+    this.prune();
+  }
+  handleUpgrade(req, socket, head) {
+    const address = this.addressOf(req);
+    const open = this.sockets.get(address) ?? 0;
+    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024) || !sameOrigin(req)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    if (open >= (this.options.maxSocketsPerAddress ?? 256)) {
+      socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    this.sockets.set(address, open + 1);
+    socket.once("close", () => this.release(address));
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, address));
+  }
+  close() {
+    clearInterval(this.heartbeat);
+    for (const ws of this.wss.clients) ws.terminate();
+    this.wss.close();
+  }
+  addressOf(req) {
+    const forwarded = req.headers["x-forwarded-for"];
+    if (this.options.trustProxy && typeof forwarded === "string") {
+      const last = forwarded.split(",").at(-1)?.trim();
+      if (last) return last;
+    }
+    return req.socket.remoteAddress ?? "unknown";
+  }
+  release(address) {
+    const open = (this.sockets.get(address) ?? 1) - 1;
+    if (open > 0) this.sockets.set(address, open);
+    else this.sockets.delete(address);
+  }
+  registerNew(address) {
+    const now = Date.now();
+    let window = this.registrations.get(address);
+    if (window === void 0 || now - window.start >= HOUR_MS) {
+      window = { start: now, count: 0 };
+      this.registrations.set(address, window);
+    }
+    if (window.count >= (this.options.maxNewDevicesPerHour ?? 20)) throw new LinkError("RATE_LIMITED");
+    window.count += 1;
+  }
+  chargeBytes(address, size) {
+    const now = Date.now();
+    let window = this.traffic.get(address);
+    if (window === void 0 || now - window.start >= HOUR_MS) {
+      window = { start: now, bytes: 0 };
+      this.traffic.set(address, window);
+    }
+    window.bytes += size;
+    if (window.bytes > (this.options.maxBytesPerHour ?? DEFAULT_MAX_BYTES_PER_HOUR)) throw new LinkError("RATE_LIMITED");
+  }
+  prune() {
+    const now = Date.now();
+    for (const [address, window] of this.registrations) if (now - window.start >= HOUR_MS) this.registrations.delete(address);
+    for (const [address, window] of this.traffic) if (now - window.start >= HOUR_MS) this.traffic.delete(address);
+    if (this.options.deviceTtlMs === void 0 || now - this.lastPrune < HOUR_MS) return;
+    this.lastPrune = now;
+    this.options.store.prune(this.options.deviceTtlMs, now);
+  }
+  beat() {
+    this.prune();
+    for (const peer of this.peers.values()) {
+      if (Date.now() - peer.lastPong > 3 * HEARTBEAT_MS) {
+        this.disconnect(peer.id, "CONNECTION_FAILED");
+        continue;
+      }
+      peer.nonce = randomUUID();
+      this.send(peer, createControlFrame("ping", { nonce: peer.nonce }));
+    }
+    for (const link of this.links.values()) {
+      if (link.stage !== "ready" && Date.now() - link.created > 3e4) this.drop(link, "CONNECTION_FAILED");
+    }
+  }
+  send(peer, frame) {
+    if (peer.ws.readyState !== WebSocket2.OPEN) return;
+    if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) {
+      this.disconnect(peer.id, "SLOW_CONSUMER");
+      return;
+    }
+    peer.ws.send(JSON.stringify(frame));
+  }
+  drop(link, code) {
+    if (!this.links.delete(link.id)) return;
+    for (const id of [link.host, link.client]) {
+      const peer = this.peers.get(id);
+      if (peer !== void 0) this.send(peer, createControlFrame("error", { code, message: code, connectionId: link.id, retryable: true }));
+    }
+  }
+  disconnect(id, code) {
+    const peer = this.peers.get(id);
+    this.peers.delete(id);
+    for (const link of this.links.values()) if (link.host === id || link.client === id) this.drop(link, code);
+    if (peer !== void 0) {
+      peer.ws.close(code === "CONNECTION_REPLACED" ? 4003 : 4001, code);
+      setTimeout(() => peer.ws.terminate(), 1e3).unref();
+    }
+  }
+  accept(ws, address) {
+    let peer;
+    const deadline = setTimeout(() => ws.terminate(), 5e3);
+    let windowStart = Date.now();
+    let frames = 0;
+    let bytes = 0;
+    ws.on("error", () => {
+    });
+    ws.on("close", () => {
+      clearTimeout(deadline);
+      if (peer !== void 0 && this.peers.get(peer.id) === peer) this.disconnect(peer.id, "CONNECTION_FAILED");
+    });
+    ws.on("message", (raw, binary) => {
+      if (ws.readyState !== WebSocket2.OPEN) return;
+      let frame;
+      try {
+        if (binary) throw new LinkError("INVALID_MESSAGE");
+        const text = raw.toString();
+        const size = Buffer.byteLength(text);
+        if (Date.now() - windowStart >= 1e3) {
+          windowStart = Date.now();
+          frames = 0;
+          bytes = 0;
+        }
+        if (++frames > MAX_RELAY_FRAMES_PER_SECOND || (bytes += size) > MAX_RELAY_BYTES_PER_SECOND) throw new LinkError("RATE_LIMITED");
+        this.chargeBytes(address, size);
+        frame = decodeControlFrame(text, { maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES, maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES });
+        if (peer === void 0) {
+          peer = this.hello(ws, frame, address);
+          clearTimeout(deadline);
+          return;
+        }
+        if (this.peers.get(peer.id) !== peer) throw new LinkError("AUTH_INVALID");
+        this.handle(peer, frame);
+      } catch (error) {
+        const code = error instanceof LinkError ? error.code : "INVALID_MESSAGE";
+        const connectionId = frame?.payload?.connectionId;
+        if (peer !== void 0 && typeof connectionId === "string" && code !== "RATE_LIMITED") {
+          const link = this.links.get(connectionId);
+          if (link !== void 0 && (link.host === peer.id || link.client === peer.id)) this.drop(link, code);
+          else this.send(peer, createControlFrame("error", { code, message: code, connectionId, retryable: false }));
+          return;
+        }
+        if (ws.readyState === WebSocket2.OPEN) ws.send(JSON.stringify(createControlFrame("error", { code, message: code, retryable: false })));
+        if (peer !== void 0) this.disconnect(peer.id, code);
+        else {
+          ws.close(4001, code);
+          setTimeout(() => ws.terminate(), 1e3).unref();
+        }
+      }
+    });
+  }
+  hello(ws, frame, address) {
+    if (frame.type !== "hello") throw new LinkError("AUTH_REQUIRED");
+    const p = frame.payload;
+    if (p.role !== "host" && p.role !== "client" || typeof p.deviceId !== "string" || typeof p.identityKey !== "string" || typeof p.accessToken !== "string" || p.accessToken.length < 32 || p.accessToken.length > 256 || !Array.isArray(p.protocols) || !Array.isArray(p.capabilities) || !p.capabilities.every((item) => typeof item === "string")) {
+      throw new LinkError("AUTH_INVALID");
+    }
+    let derived;
+    try {
+      derived = deviceIdFor(p.identityKey);
+    } catch {
+    }
+    if (derived !== p.deviceId) throw new LinkError("AUTH_INVALID");
+    if (!p.protocols.includes(PROTOCOL_VERSION)) throw new LinkError("UNSUPPORTED_VERSION");
+    if (p.role === "host" && this.options.allowedHostId !== void 0 && p.deviceId !== this.options.allowedHostId) {
+      throw new LinkError("AUTH_INVALID");
+    }
+    if (this.options.store.get(p.deviceId) === void 0) this.registerNew(address);
+    this.options.store.admit(p.deviceId, p.role, p.identityKey, p.accessToken);
+    this.disconnect(p.deviceId, "CONNECTION_REPLACED");
+    const peer = { ws, id: p.deviceId, role: p.role, capabilities: p.capabilities, lastPong: Date.now() };
+    this.peers.set(peer.id, peer);
+    this.send(peer, createControlFrame("hello.ack", {
+      protocol: PROTOCOL_VERSION,
+      serverVersion: this.options.serverVersion,
+      connectionSessionId: randomUUID(),
+      heartbeatIntervalMs: HEARTBEAT_MS,
+      maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+      maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
+      capabilities: peer.capabilities.includes(RELAY_CAPABILITY3) ? [RELAY_CAPABILITY3] : []
+    }));
+    return peer;
+  }
+  handle(peer, frame) {
+    const p = frame.payload;
+    if (frame.type === "ping") {
+      this.send(peer, createControlFrame("pong", { nonce: p.nonce }));
+      return;
+    }
+    if (frame.type === "pong") {
+      if (peer.nonce !== void 0 && p.nonce === peer.nonce) {
+        peer.lastPong = Date.now();
+        peer.nonce = void 0;
+      }
+      return;
+    }
+    if (frame.type === "connect.request") {
+      this.connectRequest(peer, frame.payload);
+      return;
+    }
+    const link = typeof p.connectionId === "string" ? this.links.get(p.connectionId) : void 0;
+    if (link === void 0 || peer.id !== link.host && peer.id !== link.client) throw new LinkError("CONNECTION_NOT_FOUND");
+    const otherId = peer.id === link.host ? link.client : link.host;
+    const other = this.peers.get(otherId);
+    if (other === void 0) throw new LinkError("CONNECTION_FAILED");
+    if (frame.type === "connect.accepted") {
+      if (peer.id !== link.host || link.stage !== "pending") throw new LinkError("INVALID_MESSAGE");
+      link.stage = "accepted";
+      this.send(other, frame);
+      return;
+    }
+    if (frame.type === "connect.rejected") {
+      if (peer.id !== link.host) throw new LinkError("INVALID_MESSAGE");
+      this.links.delete(link.id);
+      this.send(other, frame);
+      return;
+    }
+    if (p.targetDeviceId !== otherId) throw new LinkError("CONNECTION_NOT_FOUND");
+    if (frame.type === "secure.handshake") {
+      const { step, data } = frame.payload;
+      if (typeof data !== "string") throw new LinkError("INVALID_MESSAGE");
+      if (step === 1 && peer.id === link.client && link.stage === "accepted") link.stage = "handshake";
+      else if (step === 2 && peer.id === link.host && link.stage === "handshake") link.stage = "ready";
+      else throw new LinkError("INVALID_MESSAGE");
+    } else if (frame.type === "relay") {
+      const { counter, ciphertext } = frame.payload;
+      if (link.stage !== "ready" || !Number.isSafeInteger(counter) || typeof ciphertext !== "string" || counter <= (link.counters.get(peer.id) ?? -1)) {
+        throw new LinkError("INVALID_MESSAGE");
+      }
+      link.counters.set(peer.id, counter);
+    } else {
+      throw new LinkError("INVALID_MESSAGE");
+    }
+    this.send(other, frame);
+  }
+  connectRequest(peer, request) {
+    if (peer.role !== "client") throw new LinkError("INVALID_MESSAGE");
+    const host = typeof request.hostDeviceId === "string" ? this.peers.get(request.hostDeviceId) : void 0;
+    if (host === void 0 || host.role !== "host") {
+      this.send(peer, createControlFrame("error", { code: "HOST_OFFLINE", message: "The computer is offline.", retryable: true }));
+      return;
+    }
+    if (!peer.capabilities.includes(RELAY_CAPABILITY3) || !host.capabilities.includes(RELAY_CAPABILITY3)) {
+      throw new LinkError("CAPABILITY_NOT_SUPPORTED");
+    }
+    for (const old of this.links.values()) if (old.client === peer.id) this.drop(old, "CONNECTION_REPLACED");
+    if (this.links.size >= (this.options.maxLinks ?? 1024)) throw new LinkError("RATE_LIMITED");
+    const link = { id: randomUUID(), host: host.id, client: peer.id, stage: "pending", created: Date.now(), counters: /* @__PURE__ */ new Map() };
+    this.links.set(link.id, link);
+    this.send(host, createControlFrame("connect.incoming", {
+      connectionId: link.id,
+      clientDeviceId: peer.id,
+      clientIdentityKey: this.options.store.get(peer.id).identityKey
+    }));
+  }
+};
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (origin === void 0) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+// server/web.ts
+import { readFile, realpath, stat } from "node:fs/promises";
+import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { isIP } from "node:net";
+var contentTypes = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".map": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json"
+};
+function inside(root, file) {
+  const path = relative(root, file);
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+function plainHost(host) {
+  const match = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?$/i.exec(host);
+  if (!match || match[2] !== void 0 && Number(match[2]) > 65535) return false;
+  const name = match[1];
+  if (name.startsWith("[")) return isIP(name.slice(1, -1)) === 6;
+  if (/^[0-9.]+$/.test(name)) return isIP(name) === 4;
+  return name.length <= 253 && name.replace(/\.$/, "").split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+function serveWeb(req, res, directory) {
+  const pathname = (req.url ?? "").split("?")[0];
+  if (req.method !== "GET" && req.method !== "HEAD" || pathname !== "/web" && !pathname.startsWith("/web/")) return false;
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  const host = req.headers.host ?? "";
+  if (!plainHost(host)) {
+    res.writeHead(400).end();
+    return true;
+  }
+  res.setHeader("Content-Security-Policy", `default-src 'self'; connect-src 'self' ws://${host} wss://${host}; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'`);
+  if (pathname === "/web") {
+    res.writeHead(308, { location: "/web/" }).end();
+    return true;
+  }
+  void sendFile().catch(() => {
+    res.writeHead(500).end();
+  });
+  return true;
+  async function sendFile() {
+    let path;
+    try {
+      path = decodeURIComponent(pathname.slice("/web/".length));
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    if (path.includes("\\") || path.includes("\0") || path.split("/").includes("..") || isAbsolute(path)) {
+      res.writeHead(403).end();
+      return;
+    }
+    try {
+      const root = await realpath(directory);
+      async function locate(name) {
+        const file2 = await realpath(resolve(root, name));
+        if (!inside(root, file2)) throw Object.assign(new Error("Outside web directory"), { code: "EACCES" });
+        if (!(await stat(file2)).isFile()) throw Object.assign(new Error("Not a file"), { code: "ENOENT" });
+        return file2;
+      }
+      let file;
+      try {
+        file = await locate(path || "index.html");
+      } catch (error) {
+        if (error.code !== "ENOENT" || extname(path)) throw error;
+        file = await locate("index.html");
+      }
+      const body = await readFile(file);
+      const headers = {
+        "content-type": contentTypes[extname(file).toLowerCase()] ?? "application/octet-stream",
+        "content-length": body.length
+      };
+      if (relative(root, file) === "index.html") headers["cache-control"] = "no-cache";
+      res.writeHead(200, headers).end(req.method === "HEAD" ? void 0 : body);
+    } catch (error) {
+      const code = error.code;
+      res.writeHead(code === "ENOENT" || code === "ENOTDIR" ? 404 : code === "EACCES" ? 403 : 500).end();
+    }
+  }
+}
+
+// server/server.ts
+var VERSION = "ds-bot-link/0.1.0";
+function startPrivateRelayServer({ port, identity, accessToken }) {
+  const store = new DeviceStore();
+  store.admit(identity.deviceId, "host", identity.publicKey, accessToken);
+  return listenRelay({ port, host: "127.0.0.1", maxSockets: 64 }, store, identity.deviceId);
+}
+async function listenRelay(options, store, allowedHostId) {
+  const { port: listenPort, host, dataFile: _, webDir, ...limits } = options;
+  const gateway = new Gateway({ ...limits, store, serverVersion: VERSION, allowedHostId });
+  const server = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/healthz") {
+      res.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
+      return;
+    }
+    if (webDir && serveWeb(req, res, webDir)) return;
+    res.writeHead(404).end();
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (new URL(req.url ?? "/", "http://local").pathname !== LINK_PATH) {
+      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    gateway.handleUpgrade(req, socket, head);
+  });
+  try {
+    await new Promise((resolve2, reject) => {
+      server.once("error", reject);
+      server.listen(listenPort ?? 0, host ?? "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve2();
+      });
+    });
+  } catch (error) {
+    gateway.close();
+    throw error;
+  }
+  const { address, port } = server.address();
+  const shown = address.includes(":") ? `[${address}]` : address;
+  return {
+    url: `ws://${shown}:${port}${LINK_PATH}`,
+    async close() {
+      gateway.close();
+      store.flush();
+      await new Promise((resolve2) => {
+        server.close(() => resolve2());
+        server.closeAllConnections();
+      });
+    }
+  };
 }
 export {
   BaseTransport,
@@ -9768,6 +10294,7 @@ export {
   parsePushEnvelope,
   randomToken,
   sealPushEnvelope,
+  startPrivateRelayServer,
   toBase64Url,
   utf8ByteLength,
   waitForRelayCapacity

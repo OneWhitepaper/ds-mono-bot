@@ -14,6 +14,8 @@ async function launchBrowser() {
 
 const modules = new Map([
   ['/html-preview.js', new URL('../../../app/ui/src/html-preview.js', import.meta.url)],
+  ['/canvas-preview.js', new URL('../../../app/ui/src/canvas-preview.js', import.meta.url)],
+  ['/ds-bot/src/shared/canvas-assets.js', new URL('../../src/shared/canvas-assets.js', import.meta.url)],
   ['/ds-bot/src/shared/theme-css.js', new URL('../../src/shared/theme-css.js', import.meta.url)],
   ['/ds-bot/src/client/theme-css.js', new URL('../../src/client/theme-css.js', import.meta.url)],
 ])
@@ -211,5 +213,53 @@ test('Canvas opens HTML fragment links inside static and interactive preview fra
     await frame.waitForFunction(() => window.scrollY > 0)
     assert.equal(frame.url(), 'about:srcdoc#target')
   }
+  assert.deepEqual(attacks, [])
+})
+
+test('Canvas renders approved sibling assets and navigates via a trusted user click', async (t) => {
+  const { attacks, page, port } = await withAttackServer(t, `
+    import { canvasLinkFromMessage, prepareCanvasHtml } from '/canvas-preview.js'
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const css = "body{color:rgb(12,34,56)} .logo{background-image:url('../images/pixel.png')} @import url('http://127.0.0.1:PORT/evil-import');"
+    const files = new Map([
+      ['site/css/theme.css', { mime: 'text/css', base64: btoa(css) }],
+      ['site/images/pixel.png', { mime: 'image/png', base64: png }],
+      ['site/pages/next.html', { mime: 'text/html' }],
+      ['site/index.html', { mime: 'text/html' }],
+    ])
+    const entry = 'site/index.html'
+    const load = async paths => paths.flatMap(path => files.has(path) ? [{ path, ...files.get(path) }] : [])
+    const root = '<link rel="stylesheet" href="css/theme.css"><h1>Home</h1><img class="logo" src="images/pixel.png"><a href="pages/next.html#target">Next</a><a href="http://127.0.0.1:PORT/evil-link">Outside</a><script>window.fileScriptRan=true<\\/script>'
+    const next = '<a href="../index.html">Back</a><div style="height:900px"></div><h2 id="target">Target</h2>'
+    const frame = document.createElement('iframe')
+    let preview
+    const show = async (current, fragment = '') => {
+      preview = await prepareCanvasHtml(current === entry ? root : next, { entry, current, fragment, load })
+      frame.setAttribute('sandbox', preview.hasBridge ? 'allow-scripts' : '')
+      frame.srcdoc = preview.html
+    }
+    window.addEventListener('message', event => {
+      const link = canvasLinkFromMessage(event, frame, preview)
+      if (link) void show(link.path, link.fragment)
+    })
+    await show(entry)
+    document.body.append(frame)
+    window.ready = true
+  `)
+  await page.goto(`http://127.0.0.1:${port}/`)
+  await page.waitForFunction(() => window.ready)
+  const preview = page.frames()[1]
+  await preview.getByRole('heading', { name: 'Home' }).waitFor()
+  assert.equal(await preview.evaluate(() => window.fileScriptRan), undefined)
+  assert.equal(await preview.evaluate(() => document.querySelector('img').naturalWidth), 1)
+  assert.equal(await preview.evaluate(() => getComputedStyle(document.body).color), 'rgb(12, 34, 56)')
+  assert.match(await preview.evaluate(() => getComputedStyle(document.querySelector('.logo')).backgroundImage), /^url\("data:image\/png/u)
+  await preview.evaluate(() => document.querySelector('a').click())
+  await preview.getByRole('heading', { name: 'Home' }).waitFor()
+  await preview.getByRole('link', { name: 'Next' }).click()
+  await preview.getByRole('heading', { name: 'Target' }).waitFor()
+  await preview.waitForURL('about:srcdoc#target')
+  await preview.getByRole('link', { name: 'Back' }).click()
+  await preview.getByRole('heading', { name: 'Home' }).waitFor()
   assert.deepEqual(attacks, [])
 })

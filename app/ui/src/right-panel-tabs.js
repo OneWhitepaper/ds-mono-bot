@@ -4,27 +4,11 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DiffIcon, FileIcon, FolderIcon, HomeIcon, SearchIcon, SideIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { SubagentRobotIcon } from './agent-subagents-model.js'
 import { summaryText } from './agent-summary-copy.js'
-
-function resolvePluginTabs(pluginEntries) {
-  if (!Array.isArray(pluginEntries)) return []
-  return pluginEntries
-    .filter(entry => entry && typeof entry.id === 'string' && entry.component)
-    .map(entry => ({
-      id: `plugin:${entry.id}`,
-      slotId: entry.id,
-      pluginId: entry.pluginId ?? entry.meta?.pluginId ?? null,
-      runtime: entry.runtime ?? entry.meta?.runtime ?? null,
-      onRetry: typeof entry.onRetry === 'function' ? entry.onRetry : null,
-      label: typeof entry.meta?.label === 'function' ? entry.meta.label() : (entry.meta?.label ?? entry.id),
-      icon: entry.meta?.icon ?? FileIcon,
-      component: entry.component,
-      closable: true,
-    }))
-}
+import { resolvePluginTabs } from './side-apps.js'
 
 export function buildWorkspacePluginMenuItems(pluginEntries = [], onOpen = null) {
   const plugins = resolvePluginTabs(pluginEntries)
-  return plugins.map(plugin => ({
+  return plugins.filter(plugin => !plugin.files).map(plugin => ({
     key: plugin.id,
     icon: plugin.icon,
     label: plugin.label,
@@ -133,7 +117,7 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
     } else if (pluginById.has(id)) {
       seen.add(id)
       const plugin = pluginById.get(id)
-      tabs.push({ id: plugin.id, label: plugin.label, icon: plugin.icon, closable: true })
+      if (!plugin.files) tabs.push({ id: plugin.id, label: plugin.label, icon: plugin.icon, closable: true, width: plugin.width })
     }
   }
   return tabs

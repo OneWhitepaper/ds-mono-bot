@@ -1,6 +1,6 @@
-// Network-isolated HTML document preview. The preview never runs scripts and serves no
-// sibling files, so the document is reduced to static markup before it enters a sandboxed
-// iframe; the CSP and the shell's subframe-navigation guard are the layers behind it.
+// Network-isolated HTML preview. The workspace Canvas resolves verified assets before
+// passing the document through this sanitizer, with the sandbox and frame-navigation guard
+// enforcing the same isolation when it renders.
 import { themeCssLoadsRemoteFiles, themeCssValueFetches, themeCssWithoutImports } from '../../../ds-bot/src/shared/theme-css.js'
 import { sanitizeStyleDeclarations, sanitizeUserSheet } from '../../../ds-bot/src/client/theme-css.js'
 
@@ -40,7 +40,8 @@ export const HTML_INTERACTIVE_CSP = [
 
 const META = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">`
 const DATA_IMAGE = /^data:image\/(?:png|gif|jpe?g|webp|avif)\s*[;,]/i
-const previewCssUrl = content => content.startsWith('#') || DATA_IMAGE.test(content)
+const DATA_FONT = /^data:font\/woff2?;base64,[a-z0-9+/]+=*$/iu
+const previewCssUrl = content => content.startsWith('#') || DATA_IMAGE.test(content) || DATA_FONT.test(content)
 const URI_ATTRIBUTES = new Set(['src', 'href', 'xlink:href', 'xml:base', 'action', 'formaction', 'poster', 'background', 'data', 'codebase', 'usemap', 'profile', 'manifest', 'longdesc'])
 const LIST_ATTRIBUTES = new Set(['srcset', 'imagesrcset'])
 const SVG_URL_ATTRIBUTES = new Set(['filter', 'fill', 'stroke', 'clip-path', 'mask', 'marker', 'marker-start', 'marker-mid', 'marker-end', 'cursor'])

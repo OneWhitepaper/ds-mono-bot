@@ -3,16 +3,19 @@ import qrcode from 'qrcode-generator'
 import { Switch } from './bot-settings.js'
 import { dateLocale, t } from './i18n.js'
 import { browserPairingUrl } from './phone-browser.js'
+import { Choice } from './ui/controls.js'
 
 const OFF = { server: '', on: false, status: 'off', phones: [], pairing: null }
+const DEFAULT_LOCAL_PORT = '8788'
 // The quiet zone around a QR code is part of the code: scanners need it to find the edges.
 const QUIET = 4
 
 function statusText(phone) {
-  if (phone.error) return phone.error
+  if (phone.error) return t(phone.error)
   if (!phone.on) return t('Off')
   if (phone.status === 'online') {
-    return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
+    if ((phone.phones ?? []).some(entry => entry.connected)) return t('Phone online')
+    return phone.privateTunnel?.active ? t('Local relay ready') : t('Ready')
   }
   if (phone.status === 'offline') return t('Cannot reach the Server. Trying again…')
   return t('Connecting…')
@@ -50,7 +53,12 @@ const APP_DOWNLOAD = 'https://github.com/OneWhitepaper/ds-mono-bot/releases/late
 export function PhonePage({ roster, actions, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
+  const privateTunnel = phone.privateTunnel
+  const activeMode = privateTunnel?.active ? 'private' : 'relay'
+  const [mode, setMode] = useState(activeMode)
   const [server, setServer] = useState(phone.server)
+  const [tunnelServer, setTunnelServer] = useState(privateTunnel?.server ?? '')
+  const [port, setPort] = useState(String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT))
   const [editingServer, setEditingServer] = useState(false)
   const [wantPair, setWantPair] = useState(false)
   const wantPairRef = useRef(false)
@@ -60,7 +68,6 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const copyTimer = useRef(null)
   const prevState = useRef({ on: phone.on, status: phone.status, error: phone.error })
   const [, tick] = useState(0)
-  useEffect(() => { setServer(phone.server) }, [phone.server])
   useEffect(() => () => clearTimeout(copyTimer.current), [])
   useEffect(() => {
     setCopied(false)
@@ -73,7 +80,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
     setBusy(true)
     setError(null)
     return Promise.resolve(task)
-      .then(() => true, (failure) => { setError(failure?.message ?? String(failure)); return false })
+      .then(() => true, (failure) => { setError(t(failure?.message ?? String(failure))); return false })
       .finally(() => setBusy(false))
   }
   // One-click pairing: turning on phone access from the Pair button starts pairing as soon as online.
@@ -95,10 +102,24 @@ export function PhonePage({ roster, actions, Section, Row }) {
     }
   }, [wantPair, phone.on, phone.status, phone.pairing, phone.error])
 
-  const saveServer = () => {
-    if (readOnly || busy || server.trim() === phone.server) return
-    void run(actions.phoneSet({ server })).then((ok) => { if (ok) setEditingServer(false) })
+  const editServer = () => {
+    if (readOnly) return
+    setMode(activeMode)
+    setServer(phone.server)
+    setTunnelServer(privateTunnel?.server ?? '')
+    setPort(String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT))
+    setEditingServer(!editingServer)
   }
+  const tunnelSelected = mode === 'private'
+  const serverChanged = mode !== activeMode || (tunnelSelected
+    ? tunnelServer.trim() !== privateTunnel?.server || port !== String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT)
+    : server.trim() !== phone.server)
+  const saveServer = () => {
+    if (readOnly || busy || !serverChanged) return
+    const settings = tunnelSelected ? { privateTunnel: { server: tunnelServer, port } } : { server, privateTunnel: false }
+    void run(actions.phoneSet(settings)).then((ok) => { if (ok) setEditingServer(false) })
+  }
+  const saveOnEnter = event => { if (event.key === 'Enter') saveServer() }
   const startPair = () => {
     if (readOnly || busy) return
     if (phone.on && phone.status === 'online') {
@@ -141,11 +162,20 @@ export function PhonePage({ roster, actions, Section, Row }) {
             void run(actions.phoneSet({ on }))
           },
         })),
-      h(Row, { label: t('Server'), hint: serverHost(phone.server), tour: 'phone-server' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) setEditingServer(open => !open) } }, editingServer ? t('Hide') : t('Edit'))),
-      editingServer && !readOnly ? h('div', { className: 'bt-set-row bt-phone-server' },
-        h('input', { className: 'bt-input', value: server, placeholder: 'wss://relay.example.com/v1/link', spellCheck: false, 'aria-label': t('Server'), onChange: event => setServer(event.target.value), onKeyDown: event => { if (event.key === 'Enter') saveServer() } }),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || server.trim() === phone.server, onClick: saveServer }, t('Save'))) : null),
+      h(Row, { label: t(activeMode === 'private' ? 'Private tunnel' : 'Server'), hint: serverHost(activeMode === 'private' ? privateTunnel.server : phone.server), tour: 'phone-server' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: editServer }, editingServer ? t('Hide') : t('Edit'))),
+      editingServer && !readOnly ? [
+        h(Row, { key: 'mode', label: t('Connection method') }, h(Choice, {
+          label: t('Connection method'), value: mode, options: [['relay', 'Relay server'], ['private', 'Private tunnel']], pick: setMode, disabled: busy,
+        })),
+        tunnelSelected ? h(Row, { key: 'tunnel', label: t('Tunnel address'), hint: t('Use Tailscale Serve or a trusted TLS proxy over SSH.') },
+          h('input', { className: 'bt-input', value: tunnelServer, placeholder: 'wss://computer.example.ts.net/v1/link', spellCheck: false, 'aria-label': t('Tunnel address'), onChange: event => setTunnelServer(event.target.value), onKeyDown: saveOnEnter })) : null,
+        h('div', { key: mode, className: 'bt-set-row bt-phone-server' },
+          tunnelSelected
+            ? h('label', { className: 'bt-phone-server bt-set-control' }, t('Local port'), h('input', { className: 'bt-input', value: port, inputMode: 'numeric', maxLength: 5, onChange: event => setPort(event.target.value), onKeyDown: saveOnEnter }))
+            : h('input', { className: 'bt-input', value: server, placeholder: 'wss://relay.example.com/v1/link', spellCheck: false, 'aria-label': t('Server'), onChange: event => setServer(event.target.value), onKeyDown: saveOnEnter }),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !serverChanged, onClick: saveServer }, t('Save'))),
+      ] : null),
     error ? h('div', { className: 'bt-connector-error bt-phone-error', role: 'alert' }, error) : null,
     h(Section, { title: t('Pair a phone'), tour: 'phone-pair' }, phone.pairing
       ? h('div', { className: 'bt-phone-pair' },

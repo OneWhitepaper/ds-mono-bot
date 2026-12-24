@@ -8,7 +8,7 @@ import { PlusIcon, TrashIcon } from './icons.js'
 import { call } from './api.js'
 import { dateLocale, t } from './i18n.js'
 import { SelectMenu, SwitchRow } from './ui/controls.js'
-import { CodexDeviceLogin } from './local-agent-device-login.js'
+import { ManagedLogin } from './local-agent-device-login.js'
 
 
 function AgentForm({ initial, submit, close }) {
@@ -347,9 +347,10 @@ export function LocalAgentsPage({ run, readOnly = false }) {
               key, agent, close: () => setEditing(null),
               submit: saveExecutable,
             })
-            : h(agent.supportsQuota === true ? AgentQuotaRow : AgentSignInRow, {
-              key, agent, readOnly, onConfigure: readOnly ? undefined : () => { setArmedRemove(null); setEditing(key) },
-            })
+            : h('div', { key }, h(agent.supportsQuota === true ? AgentQuotaRow : AgentSignInRow, {
+              agent, readOnly, onConfigure: readOnly ? undefined : () => { setArmedRemove(null); setEditing(key) },
+            }), !readOnly && agent.available && agent.loginKind !== undefined
+              ? h(ManagedLogin, { profile: agent, onChanged: () => load('local-agents') }) : null)
         }),
         editing === 'executable:new' && !readOnly ? h(ExecutableForm, {
           key: 'executable:new', outsidePath, close: () => setEditing(null), submit: saveExecutable,
@@ -387,7 +388,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             },
             onBlurRemove: () => { if (armedRemove === `profile:${profile.route}`) setArmedRemove(null) },
           }), !readOnly && profile.available !== false && profile.supportsDeviceLogin
-            ? h(CodexDeviceLogin, { profile, onChanged: () => load('local-agents') }) : null))),
+            ? h(ManagedLogin, { profile, onChanged: () => load('local-agents') }) : null))),
         editing === 'profile:new' && !readOnly
           ? h(ProfileForm, {
             key: 'profile:new',

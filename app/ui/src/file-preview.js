@@ -14,6 +14,7 @@ import { Switch } from '../../../ds-bot/src/client/ui/controls.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
+import { canvasLinkFromMessage, prepareCanvasHtml } from './canvas-preview.js'
 import { decodeBase64ToBytes } from './image-cache.js'
 import { OfficePreview, spreadsheetSelectionText } from './office-preview.js'
 import { ReaderToolbar, useReaderPreview } from './reader-preview.js'
@@ -1504,14 +1505,25 @@ export function HtmlPreviewNotice({ interactive = false } = {}) {
     'data-interactive': interactive ? '' : undefined,
   }, interactive
     ? t('Interactive mode enabled: local scripts run in an isolated sandbox')
-    : t('Scripts and external or local resources are blocked in this preview'))
+    : t('Document scripts and unapproved resources are blocked in this preview'))
 }
 
-export function HtmlPreviewFrame({ html, title, interactive = false, width = null }) {
+export function HtmlPreviewFrame({ html, title, interactive = false, width = null, canvas = null, onCanvasLink }) {
+  const frame = useRef(null)
+  useLayoutEffect(() => {
+    if (!canvas?.hasBridge || typeof onCanvasLink !== 'function') return undefined
+    const receive = event => {
+      const link = canvasLinkFromMessage(event, frame.current, canvas)
+      if (link) onCanvasLink(link)
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [canvas, onCanvasLink])
   return h('div', { className: 'dsb-pv-html-wrap', 'data-viewport': width ? '' : undefined },
     h('iframe', {
+      ref: frame,
       className: 'dsb-pv-frame dsb-pv-html',
-      sandbox: interactive ? 'allow-scripts' : '',
+      sandbox: interactive || canvas?.hasBridge ? 'allow-scripts' : '',
       referrerPolicy: 'no-referrer',
       srcDoc: html,
       style: width ? { width } : undefined,
@@ -1575,6 +1587,9 @@ export function FilePreview({
   visible = true,
   onQuotePassage = null,
   onSendPassage = null,
+  loadCanvasAssets = null,
+  canvasEntry = null,
+  canvasFragment = '',
   line = null,
   endLine = null,
   lineNonce = 0,
@@ -1595,6 +1610,9 @@ export function FilePreview({
   openApps = [],
   defaultAppId = null,
   onOpenInApp = null,
+  sideApps = [],
+  customPreview = null,
+  onOpenSideApp = null,
 }) {
   const [mode, setMode] = useState('preview')
   const [wordWrap, setWordWrap] = useState(readSavedWrap)
@@ -1617,10 +1635,37 @@ export function FilePreview({
   const moreMenu = useAnchoredMenu(216, 'right')
   const closeMoreMenuRef = useRef(moreMenu.close)
   closeMoreMenuRef.current = moreMenu.close
-  const htmlPreview = useMemo(
-    () => (visible && mode === 'preview' && file?.kind === 'html' ? prepareHtmlPreview(file.text, { interactive: interactiveHtml }) : null),
-    [visible, mode, file?.kind, file?.text, interactiveHtml],
-  )
+  const [canvasResult, setCanvasResult] = useState(null)
+  const previewRoot = file?.root
+  const previewPath = file?.path
+  const sourceEntry = canvasEntry ?? previewPath
+  const renderingHtml = visible && mode === 'preview' && file?.kind === 'html'
+  const canvasInput = useMemo(() => (renderingHtml && loadCanvasAssets && previewRoot && completeText !== null && typeof DOMParser === 'function'
+    ? { source: completeText, interactive: interactiveHtml } : null),
+      [renderingHtml, loadCanvasAssets, sessionId, botId, previewRoot, previewPath, sourceEntry, canvasFragment, completeText, interactiveHtml])
+  const basicPreview = useMemo(() => (renderingHtml && !canvasInput ? prepareHtmlPreview(file.text, { interactive: interactiveHtml }) : null),
+    [renderingHtml, canvasInput, file?.text, interactiveHtml])
+  useEffect(() => {
+    if (!canvasInput) return undefined
+    const abort = new AbortController()
+    void prepareCanvasHtml(canvasInput.source, {
+      entry: sourceEntry, current: previewPath, fragment: canvasFragment, interactive: canvasInput.interactive,
+      load: (paths, signal) => loadCanvasAssets({ sessionId, botId, root: previewRoot, entry: sourceEntry, paths }, signal),
+      signal: abort.signal,
+    }).then(prepared => {
+      if (!abort.signal.aborted) setCanvasResult({ input: canvasInput, prepared })
+    }).catch(() => {
+      if (!abort.signal.aborted) setCanvasResult({ input: canvasInput, prepared: prepareHtmlPreview(canvasInput.source, { interactive: canvasInput.interactive }) })
+    })
+    return () => abort.abort()
+  }, [canvasInput])
+  const pendingCanvas = canvasInput !== null && canvasResult?.input !== canvasInput
+  const htmlPreview = canvasInput && !pendingCanvas ? canvasResult.prepared : basicPreview
+  const openCanvasLink = link => {
+    if (visible && previewRoot && onOpenFile) onOpenFile({
+      path: link.path, root: previewRoot, sessionId, botId, canvasEntry: sourceEntry, canvasFragment: link.fragment,
+    })
+  }
 
   useEffect(() => {
     setMode(Number.isInteger(line) && line > 0 && (file?.kind === 'markdown' || file?.kind === 'html' || file?.kind === 'table' || file?.kind === 'svg') ? 'source' : 'preview')
@@ -1693,7 +1738,8 @@ export function FilePreview({
   const hasAutoRefresh = typeof onToggleAutoRefresh === 'function'
   const canUseImage = typeof onUseImage === 'function' && file.kind === 'image' && Boolean(file.base64)
     && /^image\/(?:png|jpeg|webp)$/.test(file.mime)
-  const hasTopMenuActions = canOpenApp || canDownload || canUseImage
+  const hasSideApps = sideApps.length > 0 && typeof onOpenSideApp === 'function'
+  const hasTopMenuActions = canOpenApp || canDownload || canUseImage || hasSideApps
   const hasMoreMenu = hasTopMenuActions || hasAutoRefresh
 
   const badge = file.convertedFrom ? file.convertedFrom.slice(1).toUpperCase()
@@ -1860,6 +1906,19 @@ export function FilePreview({
     },
     h(OpenExternalSmallIcon),
     h('span', { className: 'bt-menu-label' }, t('Open in browser'))) : null,
+    hasSideApps ? sideApps.map(app => h('button', {
+      key: app.id,
+      type: 'button',
+      role: 'menuitem',
+      className: 'bt-menu-item',
+      onClick: () => { moreMenu.close(); setMode('preview'); onOpenSideApp(app.id) },
+    }, h(app.icon), h('span', { className: 'bt-menu-label' }, t('Open in {app}', { app: app.label })))) : null,
+    customPreview ? h('button', {
+      type: 'button',
+      role: 'menuitem',
+      className: 'bt-menu-item',
+      onClick: () => { moreMenu.close(); setMode('preview'); onOpenSideApp(null) },
+    }, h('span', { className: 'bt-menu-label' }, t('Preview'))) : null,
     hasAppListOpen
       ? (openApps.length > 1
         ? h('div', { className: 'dsb-pv-menu-group', role: 'group', 'aria-label': t('Open in app') },
@@ -1952,7 +2011,8 @@ export function FilePreview({
       ? h(HtmlPreviewNotice, { interactive: interactiveHtml })
       : null,
     h('div', { className: 'dsb-pv-body', ref: reader.viewport },
-      comparable && mode === 'changes' ? h(FilePreviewChanges, { baseline, source: completeText, path: file.path })
+      customPreview && mode === 'preview' ? customPreview
+      : comparable && mode === 'changes' ? h(FilePreviewChanges, { baseline, source: completeText, path: file.path })
       : file.kind === 'markdown'
         ? (mode === 'source' ? h(CodeLines, { text: file.text, language: 'markdown', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name }) : h('div', { className: 'dsb-pv-md', ref: reader.article }, h(MarkdownText, {
           text: file.text,
@@ -1971,8 +2031,8 @@ export function FilePreview({
             ? (mode === 'source'
                 ? h(CodeLines, { text: file.text, language: 'xml', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name })
                 : !visible ? null : htmlPreview === null
-                  ? h('div', { className: 'dsb-pv-html-wrap' }, h('div', { className: 'dsb-rp-empty' }, t('Preview unavailable in this environment')))
-                  : h(HtmlPreviewFrame, { html: htmlPreview.html, title: file.name, interactive: interactiveHtml, width: htmlWidth }))
+                  ? h('div', { className: 'dsb-pv-html-wrap' }, h('div', { className: 'dsb-rp-empty' }, pendingCanvas ? t('Loading…') : t('Preview unavailable in this environment')))
+                  : h(HtmlPreviewFrame, { html: htmlPreview.html, title: file.name, interactive: interactiveHtml, width: htmlWidth, canvas: htmlPreview, onCanvasLink: openCanvasLink }))
             : file.kind === 'svg'
               ? (mode === 'source' || !file.base64 ? h(CodeLines, { text: file.text, language: 'xml', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name }) : h(ImagePreview, { file }))
               : file.kind === 'image'

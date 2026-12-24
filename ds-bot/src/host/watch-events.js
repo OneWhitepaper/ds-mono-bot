@@ -55,7 +55,7 @@ export async function writeWatchEvent(rt, event, rows) {
   if (!hasWatchEvent(rt, event.id, event.time)) {
     ledger.append(book, {
       ...event, recordKind: 'event', seq: ledger.lastSeq(book) + 1,
-      deliveryPlan: rows.map(row => ({ botId: row.botId, mode: row.mode, deliveryKey: row.id, targetKey: row.targetKey })),
+      deliveryPlan: rows.map(row => ({ botId: row.botId || undefined, roomId: row.targetRoomId, mode: row.mode, deliveryKey: row.id, targetKey: row.targetKey })),
     })
   }
   await ledger.written(book)

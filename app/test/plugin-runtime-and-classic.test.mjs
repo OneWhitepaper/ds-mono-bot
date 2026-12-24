@@ -22,6 +22,7 @@ const stubs = {
 
 const entryCode = `
   export { bustImportUrl, createPluginRuntime, sanitizePluginCss } from './ui/src/plugin-runtime.js'
+  export { matchingFileSideApps, resolvePluginTabs, sideAppOptions } from './ui/src/side-apps.js'
   export {
     getUiPluginsMeta,
     loadExternalUiPlugins,
@@ -334,6 +335,55 @@ test('plugin slot registrations are scoped and unsupported slots allow settings 
   slots.declare('example.delayed', { kind: 'list', scope: 'root' })
   assert.equal(runtime.getSnapshot().find(p => p.id === 'delayed-sidebar').error, 'bad delayed sidebar')
   assert.equal(slots.entries('example.delayed').length, 0)
+})
+
+test('Side Apps share the right-pane slot, namespace IDs, and stop when the plugin unloads', () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const slot = 'sidebar.right.pane.tab'
+  const render = () => null
+  const builtin = slots.register({ name: slot, id: 'files' }, render)
+  const unload = runtime.use({ id: 'notes-plugin' }, ctx => {
+    ctx.registerSideApp({ id: 'files', label: 'Review notes', order: 1, render, files: true, extensions: ['.md', '.MDX'], width: { min: 380, initial: 520, max: 700 } })
+    assert.throws(() => ctx.registerSideApp({ id: 'files', label: 'Duplicate', render }), /already registered/)
+    assert.throws(() => ctx.registerSideApp({ id: '../x', label: 'Invalid', render }), /requires an ID/)
+    assert.throws(() => ctx.registerSideApp({ id: 'invalid-width', label: 'Invalid width', render, width: { min: 520, initial: 480 } }), /width requires/)
+  })
+  const second = runtime.use({ id: 'other-plugin' }, ctx =>
+    ctx.registerSideApp({ id: 'files', label: 'Other notes', order: -1, render }))
+  assert.deepEqual(Array.from(slots.list(slot), entry => entry.id), ['side-app:other-plugin/files', 'files', 'side-app:notes-plugin/files'])
+  assert.equal(slots.list(slot)[2].meta.label, 'Review notes')
+  assert.deepEqual(Array.from(slots.list(slot)[2].meta.sideApp.extensions), ['.md', '.mdx'])
+  const width = slots.list(slot)[2].meta.sideApp.width
+  assert.deepEqual([width.min, width.initial, width.max], [380, 520, 700])
+  runtime.use({ id: 'legacy-prefix' }, ctx => ctx.slot({ name: slot, id: 'side-app:legacy-prefix/files' }, render))
+  assert.equal(runtime.getSnapshot().find(plugin => plugin.id === 'legacy-prefix').status, 'error')
+  unload()
+  assert.deepEqual(Array.from(slots.list(slot), entry => entry.id), ['side-app:other-plugin/files', 'files'])
+  second()
+  builtin()
+  assert.equal(slots.list(slot).length, 0)
+})
+
+test('Side App descriptors keep file renderers separate from ordinary workspace tabs', () => {
+  const { mod } = loadMod()
+  assert.throws(() => mod.sideAppOptions({ extensions: ['.md'] }), /file Side App/)
+  assert.throws(() => mod.sideAppOptions({ files: true }), /file Side App/)
+  const normalized = mod.sideAppOptions({ files: true, extensions: ['.CSV', '.csv'] })
+  assert.equal(normalized.files, true)
+  assert.deepEqual(Array.from(normalized.extensions), ['.csv'])
+  const render = () => null
+  const tabs = mod.resolvePluginTabs([
+    { id: 'side-app:reader/files', component: render, meta: { sideApp: { files: true, extensions: ['.md'] } } },
+    { id: 'side-app:palette/tools', component: render, meta: { sideApp: { files: false } } },
+  ])
+  const fileApps = mod.matchingFileSideApps(tabs, { path: 'docs/Guide.MD', text: '# Guide' })
+  assert.deepEqual(Array.from(fileApps, app => app.id), ['plugin:side-app:reader/files'])
+  assert.deepEqual(Array.from(mod.matchingFileSideApps(tabs, { path: 'docs/Guide.md', text: '# Guide', truncated: true }), app => app.id), ['plugin:side-app:reader/files'])
+  assert.equal(mod.matchingFileSideApps(tabs, { path: 'docs/Guide.md', kind: 'markdown' }).length, 0)
+  assert.equal(tabs[0].slotId, 'side-app:reader/files')
+  assert.equal(tabs[0].component, render)
 })
 
 test('sidebar slots render ordered rows, keyed panels and footer actions with owner props', () => {

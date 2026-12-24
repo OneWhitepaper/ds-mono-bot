@@ -275,6 +275,24 @@ In the standalone Desktop App (`dsbot-engine` + `app/ui/`), DSH Web frontend bun
 ```
 
 - **ESM UI plugin (`entry: "./index.js"`):** exports `apply(ctx)` (or `default(ctx)`). `ctx` provides `ctx.slot(spec, Component)` (compatible slots: `tool.call.toolview`, `conversation.chat.node`, `sidebar.right.pane.tab`, `settings.section`, `settings.general.item`, `shell.overlay`), `ctx.theme(id, themeDef)`, `ctx.shape(id, shapeDef)`, `ctx.style(cssText)` (CSSOM-sanitized and auto-disposed), `ctx.get('react')`, `ctx.get('slots')`, and `ctx.effect(fn)`.
+
+Desktop UI plugins can register a right-pane tab with
+`ctx.registerSideApp({ id, label, render, icon, order })`. The label can be
+a string or a function for localized text. The render component receives
+`sessionId`, `team` and `actions` from the same slot used by native right-pane
+plugins. The tab appears in the workspace tools menu. Registration is scoped
+to the plugin and ends when the plugin unloads. Call the returned disposer to
+remove the tab early.
+
+To handle text files, add `files: true` and an `extensions` array such as
+`['.csv', '.tsv']`. MoMo lists matching handlers in the file preview's More
+menu. A selected file renderer receives `sessionId` and a frozen `file` object
+with `path`, `text` and `truncated`. It is offered only for a verified text
+preview in the active workspace. File handlers keep the existing file tab,
+Source and Changes controls, and use the workspace pane's current width.
+Ordinary workspace tabs can set `width: { min, initial, max }` in pixels.
+Their initial width and resize bounds follow the app's existing workspace
+layout constraints.
 - **Migrating DSH Web skins:** DSH Web theme plugins targeting `--dsw-*` tokens or `@deepseek-ai/dsh-client-ui-theme` do not mount in Desktop. Move color/background/font/CSS customizations into **Settings → Appearance** (supports custom themes, VS Code theme import, and `--bt-*` CSS) or package them as a `<DSH_HOME>/ui-plugins/<name>/` theme plugin above. Users who depend on full DSH Web frontend plugins can also run `ds-bot` inside DSH Desktop / DSH Web.
 
 ---

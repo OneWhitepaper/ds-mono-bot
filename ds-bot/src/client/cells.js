@@ -1487,7 +1487,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.handoff === true) return h(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments })
       // Group turns belong to the group chat; the member's own chat stays one-to-one.
       // Background task handoff notices and computer handback notices are model-only context.
-      if (source.role === 'kickoff' || source.role === 'room' || source.role === 'goal' || source.role === 'task-handoff' || source.role === 'handback') return null
+      if (['kickoff', 'room', 'goal', 'watch', 'task-handoff', 'handback'].includes(source.role)) return null
       // The secret card itself shows what the user did; the note to the Bot stays out.
       if (source.role === 'secret' || deferred) return null
       if (source.role === 'note' || source.role === 'cancelled' || source.silent === true) return null

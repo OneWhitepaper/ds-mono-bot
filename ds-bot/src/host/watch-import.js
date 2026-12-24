@@ -73,9 +73,12 @@ export function watchImportForms(rt, entry, keyId) {
   const config = entry.config && typeof entry.config === 'object' ? entry.config : { match: entry.match }
   const source = entry.kind ?? 'push'
   const destinations = list(entry.targets ?? entry.target)
-  if (destinations.length === 0 || destinations.some(target => target?.kind !== 'bot')) return []
-  const targets = destinations.map(target => ({ botId: target.botId ?? target.id, conversationId: target.conversationId,
-    mode: modeOf(target.mode) ?? modeOf(entry.mode) ?? 'wake' }))
+  if (destinations.length === 0 || destinations.some(target => !['bot', 'room', 'group'].includes(target?.kind))) return []
+  const targets = destinations.map(target => ({
+    ...(target.kind === 'bot' ? { botId: target.botId ?? target.id, conversationId: target.conversationId }
+      : { targetRoomId: target.roomId ?? target.groupId ?? target.id }),
+    mode: modeOf(target.mode) ?? modeOf(entry.mode) ?? 'wake',
+  }))
   const siteConfig = entry.fastPath ?? config.fastPath ?? {}
   const quiet = siteConfig.quietHours
   const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 80) : 'Imported watch'

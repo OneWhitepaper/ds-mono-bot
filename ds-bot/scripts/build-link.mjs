@@ -1,10 +1,10 @@
-// Builds link.js, the phone link that src/host/phone.js runs, from the shared code in ../link/src.
+// Builds link.js, the computer's phone link, from the shared code and relay in ../link.
 //
 //   node scripts/build-link.mjs           writes link.js
 //   node scripts/build-link.mjs --check   exits 1 when link.js differs from a fresh build
 //
-// link.js is committed with its crypto libraries inside, so the plugin installs with no
-// dependencies of its own, as client.js does. The build needs `npm ci` in ../link.
+// link.js bundles the crypto libraries and uses ws from the plugin's dependencies.
+// The build needs `npm ci` in ../link.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,8 +16,9 @@ const OUTPUT = join(PLUGIN, 'link.js')
 export async function bundleLink() {
   const result = await build({
     absWorkingDir: join(PLUGIN, '..', 'link'),
-    entryPoints: ['src/index.ts'],
+    entryPoints: ['server/plugin.ts'],
     bundle: true,
+    external: ['ws'],
     format: 'esm',
     platform: 'node',
     target: 'node22',
@@ -27,7 +28,7 @@ export async function bundleLink() {
     logLevel: 'silent',
   })
   if (result.warnings.length > 0) throw new Error(`esbuild warnings:\n${result.warnings.map(warning => warning.text).join('\n')}`)
-  return `// Generated from ../link/src by \`npm run build\` (scripts/build-link.mjs). Do not edit by hand.\n${result.outputFiles[0].text}`
+  return `// Generated from ../link by \`npm run build\` (scripts/build-link.mjs). Do not edit by hand.\n${result.outputFiles[0].text}`
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

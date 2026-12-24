@@ -169,6 +169,38 @@ test('shared group activity queues a wake in the chosen conversation through the
   assert.equal(db.listInbox(work.workId).length, 1)
 })
 
+test('a Watch can wake a shared group through a system-originated room round', async t => {
+  const calls = []
+  const app = harness(t, {
+    deliverWatchRoom: async (roomId, key, text, _lease, attempt = 0) => {
+      calls.push({ roomId, key, text, attempt })
+      return 'queued'
+    },
+  }, { bots: {
+    observer: { id: 'observer', conversations: [{ id: 'review', sessionId: 'review-1' }] },
+    Worker: { id: 'Worker' },
+    outsider: { id: 'outsider' },
+  } })
+  const { id } = (await app.create({ source: 'session', sourceBotId: 'outsider', targetRoomId: 'room', mode: 'wake',
+    once: true, maxPerHour: 1 })).rules[0]
+  await app.run('check', { id })
+  app.seq(13)
+  const view = await app.run('check', { id })
+  assert.equal(view.records.find(row => row.status === 'queued').status, 'queued')
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].roomId, 'room')
+  assert.match(calls[0].text, /evidence only/i)
+  assert.equal(view.rules[0].pauseReason, 'completed')
+  assert.equal(await app.rt.deferWatchRoomDelivery(calls[0].key, 'room', 0), true)
+  assert.equal(await app.rt.deferWatchRoomDelivery(calls[0].key, 'room', 0), false)
+  assert.equal(app.run('list').rules[0].active, true)
+  assert.equal(app.run('list').records.find(row => row.id === calls[0].key).status, 'deferred')
+  app.advance(60)
+  await app.tick()
+  assert.deepEqual(calls, [calls[0], { ...calls[0], attempt: 1 }])
+  assert.equal(app.run('list').rules[0].pauseReason, 'completed')
+})
+
 test('one observation stages all destinations and independently retries only the unfinished target', async t => {
   const ledger = eventBooks()
   const attempts = []
@@ -267,14 +299,14 @@ test('legacy Watch and subscription imports preserve supported settings, stay pa
       config: { botId: 'Worker', events: ['error', 'reply'] } },
     { kind: 'http', name: 'Page watch', target, mode: 'context', config: { url: 'https://example.org', mode: 'change' } },
     { kind: 'http', target, config: { url: 'https://127.0.0.1/private' } },
-    { kind: 'room', target: { kind: 'room', roomId: 'room' }, config: { roomId: 'room' } },
+    { kind: 'room', target: { kind: 'room', roomId: 'room' }, mode: 'notify', config: { roomId: 'room' } },
   ] }
   const document = JSON.stringify(json)
   const imported = await app.run('import', { document })
-  assert.deepEqual(imported.importSummary, { imported: 3, duplicates: 0, skipped: 2 })
-  assert.deepEqual(imported.rules.map(row => row.signal ?? row.httpMode), ['error', 'reply', 'content'])
+  assert.deepEqual(imported.importSummary, { imported: 4, duplicates: 0, skipped: 1 })
+  assert.deepEqual(imported.rules.map(row => row.signal ?? row.httpMode ?? row.targetRoomId), ['error', 'reply', 'content', 'room'])
   assert.equal(imported.rules.every(row => !row.active), true)
-  assert.deepEqual((await app.run('import', { document })).importSummary, { imported: 0, duplicates: 3, skipped: 2 })
+  assert.deepEqual((await app.run('import', { document })).importSummary, { imported: 0, duplicates: 4, skipped: 1 })
   const subscription = JSON.stringify({ subscriptions: [{ name: 'Legacy build', target, enabled: true, mode: 'wake',
     match: { sourceKind: 'api', sourceId: 'pipeline', eventTypes: ['build.done'], threadKey: 'production' },
     fastPath: { coalesceMs: 1_500, maxPerHour: 3, quietHours: { start: '22:00', end: '07:00', tz: 'Asia/Tokyo', action: 'drop' } } }] })

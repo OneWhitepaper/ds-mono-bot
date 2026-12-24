@@ -1045,6 +1045,37 @@ test('the Canvas device viewport preserves the interactive iframe sandbox', () =
   }
 })
 
+test('FilePreview offers matching Side Apps and returns to its built-in preview', () => {
+  const chosen = []
+  const fileAppId = 'plugin:side-app:reader/markdown'
+  const view = mount(() => {
+    const [current, setCurrent] = react.useState(null)
+    return react.createElement(FilePreview, {
+      file: { kind: 'markdown', name: 'Guide.md', path: '/repo/Guide.md', root: '/repo', size: 12, text: '# Guide' },
+      sideApps: [{ id: fileAppId, label: 'Reader', icon: () => null }],
+      customPreview: current ? react.createElement('div', { 'data-reader': '' }, 'Reader content') : null,
+      onOpenSideApp: id => { chosen.push(id); setCurrent(id) },
+    })
+  })
+  try {
+    let tree = openPreviewMore(view, view.render())
+    const reader = all(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && /Open in Reader/.test(textOf(node)))[0]
+    assert.ok(reader)
+    reader.props.onClick()
+    assert.deepEqual(chosen, [fileAppId])
+    assert.equal(all(view.render(), node => node.props?.['data-reader'] !== undefined).length, 1)
+
+    tree = openPreviewMore(view, view.render())
+    const builtIn = all(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && /^Preview$/.test(textOf(node).trim()))[0]
+    assert.ok(builtIn)
+    builtIn.props.onClick()
+    assert.deepEqual(chosen, [fileAppId, null])
+    assert.equal(all(view.render(), node => node.props?.['data-reader'] !== undefined).length, 0)
+  } finally {
+    view.unmount()
+  }
+})
+
 test('Office preview expands, presents slides, and reports fullscreen fallback without losing the document', async () => {
   const view = mount(({ file }) => react.createElement(OfficePreview, { file }, 'PDF content'), { file: { kind: 'pdf', name: 'slides.pptx', path: '/work/slides.pptx', convertedFrom: '.pptx' } })
   try {
@@ -1105,7 +1136,7 @@ test('HtmlPreviewFrame keeps the iframe isolated and the blocked notice outside 
     const tree = notice.render()
     const banner = all(tree, n => n.props?.className === 'dsb-pv-banner')[0]
     assert.ok(banner)
-    assert.match(textOf(tree), /external or local resources are blocked/)
+    assert.match(textOf(tree), /Document scripts and unapproved resources are blocked/)
     assert.equal(all(tree, n => n.type === 'iframe').length, 0, 'notice is outside the iframe')
   } finally {
     notice.unmount()

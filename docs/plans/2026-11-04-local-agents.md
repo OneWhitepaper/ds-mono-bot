@@ -99,6 +99,18 @@ and model changes all work the same way.
   one-time code to the local window. Codex owns credential handling. Cancelling
   stops that profile's sign-in process. Confirmed account changes invalidate
   the profile's cached CLI thread bindings and quota state.
+  Managed Claude Code profiles use the official browser sign-in. If the CLI
+  prompts for a code, MoMo passes it directly to the active login process.
+  The same profile restrictions and invalidation apply to Claude Code.
+  Grok CLI uses its official device authorization for the shared CLI account.
+  Users confirm before MoMo starts sign-in or sign-out because the terminal also
+  uses that account. MoMo refreshes the route status and clears saved CLI thread
+  bindings after the CLI confirms the change.
+  For the shared Cursor, Devin and Antigravity accounts, MoMo starts the
+  selected CLI's browser sign-in or sign-out after owner confirmation. The CLI
+  opens the browser and handles authorization without passing login data to
+  MoMo. Completion is checked with the CLI's status command. Use the CLI in a
+  terminal if it needs manual authorization or lacks the browser commands.
   Test connection runs a short request through the selected executable in a
   temporary folder, using the CLI's default model and user or profile
   configuration. Project-specific settings apply only to the actual Bot run.

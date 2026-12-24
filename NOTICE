@@ -46,6 +46,11 @@ CLI quota failover (DS-Bot #3628), the QuickJS-ng browser script process, and th
 alpha.8 schedule service attach fix.
 Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.8
 
+The compatibility work follows the same release for Watch group delivery and
+IM forwarding, Canvas page and asset navigation, and Side App registration.
+MoMo implements these through its own group ledger, IM bindings, Files panel
+and desktop plugin SDK.
+
 The browser script runtime includes quickjs-emscripten-core and
 @jitl/quickjs-ng-wasmfile-release-sync 0.32.0, copyright 2019–2024 Jake
 Teton-Landis under the MIT License. Their packages carry the license text.

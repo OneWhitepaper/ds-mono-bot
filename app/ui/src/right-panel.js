@@ -16,7 +16,9 @@ import { SessionTrace } from './session-trace.js'
 import { defaultSlots, RIGHT_PANE_TAB_SLOT, SlotErrorBoundary, useSlotEntries } from './slots.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { setActiveWorkspaceDrag } from './workspace-drag.js'
+import { matchingFileSideApps, resolvePluginTabs } from './side-apps.js'
 export { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
+const loadCanvasAssets = ({ root, ...body }, signal) => call('workspace-canvas', { ...body, root, expectedRoot: root }, signal)
 const WorkspaceTerminal = createRetryableLazy(
   createChunkLoader(() => import('./workspace-terminal.js'), /\/workspace-terminal(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.WorkspaceTerminal,
@@ -123,23 +125,6 @@ function joinDisplayPath(root, rel) {
   const cleanRoot = root.replace(/[\\/]+$/, '')
   const cleanRel = rel.replace(/^[\\/]+/, '').split('/').join(sep)
   return `${cleanRoot}${sep}${cleanRel}`
-}
-
-function resolvePluginTabs(pluginEntries) {
-  if (!Array.isArray(pluginEntries)) return []
-  return pluginEntries
-    .filter(entry => entry && typeof entry.id === 'string' && entry.component)
-    .map(entry => ({
-      id: `plugin:${entry.id}`,
-      slotId: entry.id,
-      pluginId: entry.pluginId ?? entry.meta?.pluginId ?? null,
-      runtime: entry.runtime ?? entry.meta?.runtime ?? null,
-      onRetry: typeof entry.onRetry === 'function' ? entry.onRetry : null,
-      label: typeof entry.meta?.label === 'function' ? entry.meta.label() : (entry.meta?.label ?? entry.id),
-      icon: entry.meta?.icon ?? FileIcon,
-      component: entry.component,
-      closable: true,
-    }))
 }
 
 function isPreviewTabId(id) {
@@ -1858,6 +1843,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   fileStatesRef.current = fileStates
   const [autoRefresh, setAutoRefresh] = useState(readSavedAutoRefresh)
   const [mountedPluginIds, setMountedPluginIds] = useState(() => new Set())
+  const [fileAppSelection, setFileAppSelection] = useState(null)
   const [previewOpenApps, setPreviewOpenApps] = useState([])
   const [previewDefaultAppId, setPreviewDefaultAppId] = useState(null)
   const [fileTreeRefreshNonce, setFileTreeRefreshNonce] = useState(0)
@@ -1908,7 +1894,17 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   }, [sessionId, hasFiles, hasTerminal, folderScopeKey])
 
   const pluginTabs = useMemo(() => resolvePluginTabs(pluginEntries), [pluginEntries])
-  const pluginById = useMemo(() => new Map(pluginTabs.map(tab => [tab.id, tab])), [pluginTabs])
+  const pluginById = useMemo(() => new Map(pluginTabs.filter(tab => !tab.files).map(tab => [tab.id, tab])), [pluginTabs])
+  useEffect(() => {
+    if (!fileAppSelection) return
+    const entry = previewEntries.find(item => item.id === fileAppSelection.tabId)
+    const state = fileStates[fileAppSelection.tabId]
+    const selectedApp = !entry?.virtual && state?.data && !state.error && !state.outsideWorkspace
+      && fileAppSelection.scope === folderScopeKey
+      ? matchingFileSideApps(pluginTabs, state.data).find(app => app.id === fileAppSelection.appId)
+      : null
+    if (!selectedApp) setFileAppSelection(null)
+  }, [fileAppSelection, fileStates, folderScopeKey, pluginTabs, previewEntries])
   const rawTab = panel?.tab ?? openIds[0] ?? null
   const activePreview = previewEntries.find(entry => entry.id === rawTab) ?? null
   const activeTab = isPreviewTabId(rawTab) && !activePreview
@@ -1983,6 +1979,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       path: prev.data.path || entry.path,
       offset: nextOffset,
       byteLimit: PREVIEW_CHUNK_BYTES,
+      ...(entry.canvasEntry ? { canvasEntry: entry.canvasEntry } : {}),
       ...(entry.botId ? { botId: entry.botId } : {}),
       ...(entryRoot ? { root: entryRoot, expectedRoot: entryRoot } : {}),
     })
@@ -2032,7 +2029,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     const effectiveSessionId = entry.sessionId ?? sessionId
     const entryKey = entry.virtual
       ? `virtual:${entry.id}:${entry.path}:${entry.text?.length ?? 0}`
-      : `${effectiveSessionId ?? ''}:${entry.botId ?? ''}:${entry.root ?? ''}:${entry.path}`
+      : `${effectiveSessionId ?? ''}:${entry.botId ?? ''}:${entry.root ?? ''}:${entry.path}:${entry.canvasEntry ?? ''}`
     loadedKeysRef.current.set(entry.id, entryKey)
     if (entry.virtual) {
       const content = typeof entry.text === 'string' ? entry.text : ''
@@ -2068,11 +2065,12 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         },
       }))
     }
-    const expectedRoot = !retry && entry.root ? entry.root : undefined
+    const expectedRoot = (!retry || entry.canvasEntry) && entry.root ? entry.root : undefined
     const requestedRoot = entry.root || undefined
     return call('workspace-read', {
       sessionId: effectiveSessionId,
       path: entry.path,
+      ...(entry.canvasEntry ? { canvasEntry: entry.canvasEntry } : {}),
       ...(entry.botId ? { botId: entry.botId } : {}),
       ...(requestedRoot ? { root: requestedRoot } : {}),
       ...(expectedRoot ? { expectedRoot } : {}),
@@ -2156,7 +2154,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const effectiveSessionId = entry.sessionId ?? sessionId
       const entryKey = entry.virtual
         ? `virtual:${entry.id}:${entry.path}:${entry.text?.length ?? 0}`
-        : `${effectiveSessionId ?? ''}:${entry.botId ?? ''}:${entry.root ?? ''}:${entry.path}`
+        : `${effectiveSessionId ?? ''}:${entry.botId ?? ''}:${entry.root ?? ''}:${entry.path}:${entry.canvasEntry ?? ''}`
       if (loadedKeysRef.current.get(entry.id) !== entryKey) {
         loadPreviewEntry(entry, { silent: false, retry: false })
       }
@@ -2440,6 +2438,25 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     previewEntries.map((entry) => {
       const state = fileStates[entry.id] ?? { data: null, loading: true, error: '', updated: false }
       const active = visible && activeTab === entry.id
+      const fileApps = active && !entry.virtual && !state.loading && !state.error && !state.outsideWorkspace
+        ? matchingFileSideApps(pluginTabs, state.data) : []
+      const fileApp = fileAppSelection?.key === state.key && fileAppSelection?.tabId === entry.id && fileAppSelection?.scope === folderScopeKey
+        ? fileApps.find(app => app.id === fileAppSelection.appId) : undefined
+      const customPreview = fileApp ? h(SlotErrorBoundary, {
+        slotName: `${RIGHT_PANE_TAB_SLOT}:${fileApp.slotId}`,
+        resetKey: `${fileApp.id}:${state.key}`,
+        pluginId: fileApp.pluginId,
+        runtime: fileApp.runtime,
+        onRetry: (typeof fileApp.component?.reset === 'function' || typeof fileApp.onRetry === 'function')
+          ? () => {
+            fileApp.component?.reset?.()
+            fileApp.onRetry?.()
+          }
+          : undefined,
+      }, h(fileApp.component, {
+        sessionId: entry.sessionId ?? sessionId,
+        file: Object.freeze({ path: state.data.path, text: state.data.text, truncated: state.data.truncated === true || state.data.hasMore === true }),
+      })) : null
       const canUseDraft = active && !readOnly && !state.outsideWorkspace
         && workspaceDraft?.chatSessionId === sessionId
         && (entry.sessionId == null || entry.sessionId === sessionId || entry.sessionId === workspaceDraft.sessionId)
@@ -2460,6 +2477,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         botId: entry.botId ?? null,
         file: state.data,
         visible: active,
+        loadCanvasAssets: !entry.virtual && !state.outsideWorkspace ? loadCanvasAssets : null,
+        canvasEntry: entry.canvasEntry ?? null,
+        canvasFragment: entry.canvasFragment ?? '',
         onQuotePassage: canQuotePassage ? (text, note) => workspaceDraft.addQuote(workspaceDraft.sessionId, text, quoteContext(note)) : null,
         onSendPassage: canSendPassage ? (text, note) => workspaceDraft.sendQuote(workspaceDraft.sessionId, text, quoteContext(note)) : null,
         line: entry.line ?? null,
@@ -2480,6 +2500,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         onOpenInDefaultApp: entry.virtual || state.outsideWorkspace ? null : () => runPreviewOpenAction(entry, state, 'open'),
         onRevealInFolder: entry.virtual || state.outsideWorkspace ? null : () => runPreviewOpenAction(entry, state, 'reveal'),
         openApps: !entry.virtual && entry.id === activePreviewId ? previewOpenApps : [],
+        sideApps: fileApps,
+        customPreview,
+        onOpenSideApp: appId => setFileAppSelection(appId === null ? null : { appId, tabId: entry.id, key: state.key, scope: folderScopeKey }),
         defaultAppId: !entry.virtual && entry.id === activePreviewId ? previewDefaultAppId : null,
         onOpenInApp: entry.virtual || state.outsideWorkspace ? null : (appId => openPreviewInApp(appId, entry, state)),
       }))

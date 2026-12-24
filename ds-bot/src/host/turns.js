@@ -2241,6 +2241,14 @@ export function install(rt) {
             ...(source.called ? { called: true } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
+        } else if (source?.kind === SOURCE_KIND && source.role === 'watch' && rt.roomOf(id)) {
+          const room = rt.roomOf(id)
+          const key = source.exchangeId ?? source.idempotencyKey
+          const watchAttempt = source.watchAttempt ?? 0
+          if (source.roomId === room.id && typeof key === 'string' && Number.isSafeInteger(watchAttempt)
+            && rt.canRunWatchRoomDelivery?.(key, room.id, watchAttempt)) {
+            queueRoomMessage(room.id, { watchKey: key, exchangeId: key, watchAttempt, text: textOf(event.data.content) })
+          }
         } else if (source?.kind === SOURCE_KIND && source.role === 'kickoff' && rt.roomOf(id)) {
           queueRoomMessage(rt.roomOf(id).id, { text: '', kickoff: true })
         } else if (source?.kind === SOURCE_KIND && source.role === 'goal' && rt.roomOf(id)) {

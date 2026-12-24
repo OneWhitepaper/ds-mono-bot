@@ -570,6 +570,7 @@ export function install(rt) {
     const bot = botId === undefined ? undefined : rt.botOf(botId)
     const who = { botId, name: bot?.name ?? (record.kind === 'notice' ? record.names?.[0] : record.who), color: bot?.color }
     const time = record.time
+    if (record.watchKey) return { ...who, text: record.text, time, roomSeq: record.seq }
     if (record.kind === undefined) {
       const mentions = record.mentionRefs === undefined ? {} : { mentionRefs: record.mentionRefs }
       if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...mentions, ...(record.via ? { via: record.via } : {}) }
@@ -3251,6 +3252,8 @@ export function install(rt) {
     invitePosterId,
     dedupExcludeExchangeId,
     userOriginated = false,
+    watchKey,
+    watchAttempt,
   } = {}) {
     if (callees.length === 0) return { ok: true }
     // An invite (no explicit delegation call, no result, no resume) wakes its members
@@ -3259,7 +3262,7 @@ export function install(rt) {
     // invite arrived — a user post, or a Bot-authored mention dequeued from a cold or warm
     // round. `invitePosterId` keeps the strict privacy filter honest: a private Bot's
     // invite matches only for the poster that caused it.
-    if (by === undefined && !resultOnly && resumeWorkId === undefined && typeof inviteText === 'string' && inviteText.trim() !== '') {
+    if (!watchKey && by === undefined && !resultOnly && resumeWorkId === undefined && typeof inviteText === 'string' && inviteText.trim() !== '') {
       registerInvites(round.roomId, callees.map(peer => peer.id), { posterId: invitePosterId, text: inviteText, round })
     }
     const room = rt.roomOf(round.roomId)
@@ -3308,6 +3311,8 @@ export function install(rt) {
       slot.note = note
       slot.activityGoal = goalText
       slot.activitySeq = activitySeq
+      slot.watchKey = watchKey
+      slot.watchAttempt = watchAttempt
       slot.batch = round.batches
       if (userOriginated === true) slot.userOriginated = true
       if (workId !== undefined) slot.workId = workId
@@ -3574,6 +3579,11 @@ export function install(rt) {
       ? { names: [...(slot.finished.names ?? [])], results: [...(slot.finished.results ?? [])] }
       : undefined
     const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
+    if (slot.watchKey && (isPrivateBot(rt.botOf(slot.id)) || !watchRoomAvailable(room)
+      || watchRoomHeld(room) || !rt.canRunWatchRoomDelivery?.(slot.watchKey, room.id, slot.watchAttempt))) {
+      slot.status = 'cancelled'
+      return
+    }
     round.shown?.push(member.id)
     const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
     const said = []
@@ -3778,6 +3788,32 @@ export function install(rt) {
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
+  const watchRoomMembers = room => room.members.map(rt.botOf).filter(bot => bot && !isPrivateBot(bot))
+  const stoppingWatchRooms = new Map()
+  const watchRoomAvailable = room => room && !disposed && !room.private && !rt.deletingRooms?.has(room.id)
+    && !stoppingWatchRooms.has(room.id) && !rt.groupVaultUnavailable?.() && watchRoomMembers(room).length > 0
+  const watchRoomHeld = room => Boolean(room.idlePaused
+    || existingDb()?.listWorks({ kind: 'room_work', roomId: room.id, statuses: ['paused', 'needs_verification', 'stopping'], limit: 1 }).length)
+
+  rt.deliverWatchRoom = async (roomId, key, text, lease, watchAttempt = 0) => {
+    const room = rt.roomOf(roomId)
+    if (!watchRoomAvailable(room)) return 'denied'
+    if (watchRoomHeld(room) || rt.roomActive(roomId)) return 'deferred'
+    const sid = rt.sessionOfRoom(room)
+    const query = { idempotencyKey: watchAttempt === 0 ? key : `${key}:room:${watchAttempt}` }
+    const agent = await rt.resolveAgent(sid)
+    const status = await rt.queryDeliveryStatus(sid, query, { liveStatus: agent.status })
+    if (status.status !== 'not_found') return status.consumed || status.status === 'queued' ? 'queued' : 'retry'
+    rt.assertTeamWriteLease?.(lease)
+    if (!watchRoomAvailable(room) || rt.roomOf(roomId) !== room || !rt.canRunWatchRoomDelivery?.(key, roomId, watchAttempt)) return 'denied'
+    if (watchRoomHeld(room) || rt.roomActive(roomId)) return 'deferred'
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'watch', roomId, exchangeId: key, watchAttempt, ...query },
+    }), query)
+    await ctx.sessions.flush(agent.session)
+    return 'queued'
+  }
   // A post whose line landed after its round closed waits here for the next round, which
   // opens right away when nothing else is running. The line is already on the book, so the
   // post carries `logged` and the relay says it without numbering it again.
@@ -3816,6 +3852,10 @@ export function install(rt) {
     const members = everyone.filter(bot => bot.id !== opener.botId)
     const admin = members.find(bot => rt.isAdminOf(room, bot.id))
     const at = (speakers, kind = 'invite', ordered = false) => ({ speakers, kind, ordered })
+    if (opener.watchKey) {
+      const speakers = watchRoomMembers(room)
+      return at(speakers)
+    }
     if (opener.kickoff) return at(admin ? [admin] : [], 'invite')
     if (opener.quiet) return at([], 'visible')
     if (opener.route) {
@@ -4023,7 +4063,7 @@ export function install(rt) {
         }
         continue
       }
-      const own = round.kickoff || post.kickoff || post.goal !== undefined || post.images !== undefined || (post.references?.length ?? 0) > 0
+      const own = round.kickoff || post.kickoff || post.watchKey || post.goal !== undefined || post.images !== undefined || (post.references?.length ?? 0) > 0
       if (own) {
         // Back into a scanned queue: leave the in-flight lane before the transfer, so the
         // post is never double-counted (or invisible) while it moves.
@@ -4200,7 +4240,22 @@ export function install(rt) {
   }
 
   async function runRoundFrom(room, queued, agent, key, signal, holder) {
-    const filtered = queued.filter(post => !isStoppedRelay(post))
+    const seenWatches = new Set()
+    const heldWatches = []
+    const filtered = queued.filter(post => {
+      if (isStoppedRelay(post)) return false
+      if (!post.watchKey) return true
+      if (seenWatches.has(post.watchKey) || !watchRoomAvailable(room)
+        || !rt.canRunWatchRoomDelivery?.(post.watchKey, room.id, post.watchAttempt)
+        || rt.ledger.records(bookOf(room.id)).some(row => row.watchKey === post.watchKey)) return false
+      seenWatches.add(post.watchKey)
+      if (watchRoomHeld(room)) {
+        heldWatches.push(post)
+        return false
+      }
+      return true
+    })
+    for (const post of heldWatches) await rt.deferWatchRoomDelivery?.(post.watchKey, room.id, post.watchAttempt)
     if (queued.length > 0 && filtered.length === 0) return
     const posts = filtered.length > 0 ? filtered : [{ text: '' }]
     // Every post this round took out of the queues is visible to admission dedup from THIS
@@ -4217,19 +4272,20 @@ export function install(rt) {
     }
     const startSeq = Math.min(room.seq + 1, ...posts.map(post => post.logged).filter(seq => typeof seq === 'number'))
     const event = item => item.failed || item.resumed || item.stopped || item.done || item.resumedPause || pendingResumedRoomWorks.has(item.exchangeId) || item.goal === 'nudge' || item.goal === 'resume'
-    const userPost = post => post.botId === undefined && post.kickoff !== true && !event(post)
+    const userPost = post => post.botId === undefined && !post.watchKey && post.kickoff !== true && !event(post)
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
 
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
+      const who = post.watchKey ? 'MoMo Watch' : post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       const presented = presentedFiles(post.presented)
       say(room, {
         who,
         ...(post.botId ? { botId: post.botId } : {}),
         ...(post.botId && post.exchangeId ? { exchangeId: post.exchangeId } : {}),
         ...(post.route ? { route: post.route } : {}),
+        ...(post.watchKey ? { watchKey: post.watchKey } : {}),
         text,
         ...(post.eventSeq === undefined ? {} : { eventSeq: post.eventSeq }),
         ...(post.eventSession === undefined ? {} : { eventSession: post.eventSession }),
@@ -4242,7 +4298,7 @@ export function install(rt) {
         ...(post.claims === undefined ? {} : { claims: post.claims }),
         ...(post.changes === undefined ? {} : { changes: post.changes }),
         ...(post.duration === undefined ? {} : { duration: post.duration }),
-        ...(post.goal === 'draft' ? {} : { session: true }),
+        ...(post.goal === 'draft' || post.watchKey ? {} : { session: true }),
         ...(post.botId !== undefined && post.late !== true && post.progress !== true ? { openingPost: true } : {}),
       }, post.references, { externalPost: post.externalPost === true })
       post._afterSeq = room.seq + 1
@@ -4250,6 +4306,7 @@ export function install(rt) {
     await rt.save()
 
     const userPosts = posts.filter(userPost)
+    if (posts.some(post => post.watchKey)) rt.taintRoomImOrigin?.(room.id, undefined)
     const hasUserPost = userPosts.length > 0
     if (hasUserPost) {
       const roomIm = rt.captureImOrigin?.(rt.sessionOfRoom(room))
@@ -4357,6 +4414,7 @@ export function install(rt) {
           : post.goal === 'draft' ? 'the user wants to set a goal for this group'
           : post.goal === 'nudge' ? 'goal check'
           : post.goal === 'resume' ? 'the user resumed the goal'
+          : post.watchKey ? 'MoMo Watch observed a change'
           : post.done ? `${post.name ?? 'a member'} finished the work you asked for`
           : undefined
         if (kind === 'result') {
@@ -4433,6 +4491,8 @@ export function install(rt) {
             ordered,
             inviteText: post.fullText ?? post.text ?? '',
             activitySeq: afterSeq - 1,
+            watchKey: post.watchKey,
+            watchAttempt: post.watchAttempt,
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
           })
@@ -5827,8 +5887,8 @@ export function install(rt) {
     const cancelPending = (list) => {
       const kept = []
       for (const post of list) {
-        if (isBotPendingPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
+        if (post.watchKey || isBotPendingPost(post)) {
+          rememberStoppedRelay(post.watchKey ?? post.exchangeId)
           rememberStoppedRelay(post.reportId)
         } else {
           kept.push(post)
@@ -5849,7 +5909,7 @@ export function install(rt) {
           for (const message of Array.from(lane ?? [])) {
             const src = message?.source
             const cancelable = src?.kind === SOURCE_KIND
-              && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))
+              && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft') || src.role === 'watch')
             if (!cancelable) continue
             rememberStoppedRelay(src.exchangeId)
             rememberStoppedRelay(src.reportId)
@@ -5929,7 +5989,12 @@ export function install(rt) {
     if (failures.length > 0) throw failures[0]
     return round || stopped
   }
-  rt.stopRoomWork = stopRoomWork
+  rt.stopRoomWork = roomId => {
+    if (stoppingWatchRooms.has(roomId)) return stoppingWatchRooms.get(roomId)
+    const stopped = stopRoomWork(roomId).finally(() => stoppingWatchRooms.delete(roomId))
+    stoppingWatchRooms.set(roomId, stopped)
+    return stopped
+  }
 
   Object.assign(rt, {
     workingInRoom: workingIn,
@@ -6030,7 +6095,7 @@ export function install(rt) {
         return
       }
       const opens = message => message.role === 'user'
-        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal')))
+        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && ['post', 'kickoff', 'goal', 'watch'].includes(message.source.role)))
       const latest = [...options.messages].reverse()
         .find(message => message.role === 'assistant' || message.role === 'tool' || opens(message))
       if (latest?.role !== 'user') {

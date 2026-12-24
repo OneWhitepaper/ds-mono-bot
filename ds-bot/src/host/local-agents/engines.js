@@ -87,18 +87,22 @@ const CLIS = {
     // (`gemini:antigravity`) on Windows. When the OS keyring is unavailable or
     // locked, it falls back to file-backed token storage.
     signedIn: {
-      macKeychain: { service: 'gemini', account: 'antigravity' },
+      args: ['login', '--status'],
+      statusExitCodes: true,
       fallback: {
-        winCred: { target: 'gemini:antigravity' },
+        macKeychain: { service: 'gemini', account: 'antigravity' },
         fallback: {
-          platformFile: {
-            default: { path: ['.gemini', 'antigravity-cli', 'antigravity-oauth-token'] },
-            stringGroups: [[['refresh_token']], [['token', 'refresh_token']]],
-          },
+          winCred: { target: 'gemini:antigravity' },
           fallback: {
             platformFile: {
-              default: { path: ['.gemini', 'antigravity-acp', 'acp_token.json'] },
+              default: { path: ['.gemini', 'antigravity-cli', 'antigravity-oauth-token'] },
               stringGroups: [[['refresh_token']], [['token', 'refresh_token']]],
+            },
+            fallback: {
+              platformFile: {
+                default: { path: ['.gemini', 'antigravity-acp', 'acp_token.json'] },
+                stringGroups: [[['refresh_token']], [['token', 'refresh_token']]],
+              },
             },
           },
         },

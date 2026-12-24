@@ -2,7 +2,7 @@
 // direct chats reach that Bot, platform group chats can be bound to a MoMo bot group.
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from '../files.js'
@@ -386,6 +386,7 @@ export function install(rt) {
         runtime: data?.runtime !== null && typeof data?.runtime === 'object' ? data.runtime : {},
         cards,
         sent: data?.sent !== null && typeof data?.sent === 'object' ? data.sent : {},
+        watchNotices: Array.isArray(data?.watchNotices) ? data.watchNotices.slice(-1_000) : [],
         viewCodeSeq,
         legacyViewCodeCutoff: hasLegacyCutoff ? data.legacyViewCodeCutoff : viewCodeSeq,
         privacyCardsScrubbed: true,
@@ -427,6 +428,7 @@ export function install(rt) {
     // the empty object. Reading still defaults a missing `sent` to {}.
     const { runtime, cards, sent } = held.data
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
+    if (held.data.watchNotices.length > 0) data.watchNotices = held.data.watchNotices
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
     data.legacyViewCodeCutoff = held.data.legacyViewCodeCutoff
     if (held.data.privacyCardsScrubbed === true) data.privacyCardsScrubbed = true
@@ -726,6 +728,7 @@ export function install(rt) {
   // Groups that started a live non-IM (Web/Desktop) round in this process; cleared once
   // the room becomes idle or an IM chat claims it.
   const roomWebRounds = new Set()
+  const roomWatchRounds = new Map()
   // Coordination work/call ids whose IM origin was tainted/mixed during this process.
   const taintedCoordWorks = new Set()
   const markCoordTainted = (id) => {
@@ -1086,7 +1089,10 @@ export function install(rt) {
     if (room !== undefined) roomWebRounds.delete(room.id)
   }
   const clearRoomWebRound = (roomId) => {
-    if (roomId !== undefined) roomWebRounds.delete(roomId)
+    if (roomId !== undefined) {
+      roomWebRounds.delete(roomId)
+      roomWatchRounds.delete(roomId)
+    }
   }
   const taintRoomImOrigin = (roomId, incomingOrigin) => {
     const room = rt.roomOf(roomId)
@@ -1295,6 +1301,11 @@ export function install(rt) {
           continue
         }
         const job = queue.jobs[0]
+        if (job.canSend && !job.canSend()) {
+          queue.jobs.shift()
+          await Promise.resolve(job.onDrop?.()).catch(() => {})
+          continue
+        }
         queue.sending = true
         let sent
         try {
@@ -1502,6 +1513,58 @@ export function install(rt) {
     if (target?.botId !== undefined && rt.botOf(target.botId) !== undefined) return target
     if (target?.roomId !== undefined && rt.roomOf(target.roomId) !== undefined) return target
     return undefined
+  }
+
+  const watchImTarget = (conn, chatKey, active = true, id) => {
+    const chat = conn?.chats?.[chatKey]
+    const target = chat && resolveTarget(conn, chat)
+    if (target?.botId !== undefined) {
+      const bot = rt.botOf(target.botId)
+      if (bot && !bot.private && !bot.privacy && (!active || !mixed.has(rt.chatOf(bot.id)))) return `bot:${bot.id}`
+    } else if (target?.roomId !== undefined) {
+      const room = rt.roomOf(target.roomId)
+      if (room && !room.private && !rt.groupVaultUnavailable?.()
+        && (!active || !mixed.has(rt.sessionOfRoom(room))
+          && (!hasActiveWebWork(room) || roomWatchRounds.get(room.id) === id))) return `room:${room.id}`
+    }
+    return undefined
+  }
+
+  const watchImPeer = (conn, chatKey) => {
+    const chat = conn.chats?.[chatKey]
+    if (!chat) return undefined
+    const sender = chat.pairedSenderId ?? (chat.kind === 'direct' ? chatKey : undefined)
+    return conn.paired?.find(peer => peer.id === sender)
+  }
+
+  const imDeliverWatchNotice = async ({ id, botId, roomId, at, body, lease, canSend: allowed }) => {
+    const target = roomId ? `room:${roomId}` : `bot:${botId}`
+    for (const conn of Object.values(connections())) {
+      for (const chatKey of Object.keys(conn.chats ?? {})) {
+        const permission = conn.chats[chatKey].watchNotices
+        const canSend = () => {
+          const current = connections()[conn.id]
+          if (stopped || rt.readOnly() !== undefined || !allowed?.() || !current || current.enabled === false || !runners.has(conn.id)
+            || !permission || permission.binding !== target || permission.at > at || current.chats?.[chatKey]?.watchNotices?.id !== permission.id
+            || watchImTarget(current, chatKey, true, id) !== target
+            || !current.paired?.some(peer => peer.id === permission.senderId && peer.at === permission.pairedAt)) return false
+          try { rt.assertTeamWriteLease?.(lease); return true } catch { return false }
+        }
+        if (!canSend()) continue
+        const key = createHash('sha256').update(JSON.stringify([chatKey, id])).digest('hex')
+        const data = await dataOf(conn.id)
+        if (!canSend() || data.watchNotices.includes(key)) continue
+        // IM providers do not share a durable idempotency API. Keep restarted hosts from
+        // repeating an admitted alert even if transport completion could not be observed.
+        const previous = data.watchNotices
+        data.watchNotices = [...previous, key].slice(-1_000)
+        try { await writeRuntime(conn.id) }
+        catch (error) { data.watchNotices = previous; throw error }
+        if (!canSend()) continue
+        const { kind, title } = conn.chats[chatKey]
+        enqueueAfterStage(conn, chatKey, { chat: { key: chatKey, kind, title }, text: body, canSend })
+      }
+    }
   }
 
   const rememberWeixinRequest = async (conn, requestId, chatKey, senderId) => {
@@ -1753,6 +1816,11 @@ export function install(rt) {
       // A group rename (or a first title after the chat was recorded by an older
       // build): keep the stored name fresh so the settings page shows the real one.
       conn.chats[msg.chat.key].title = msg.chat.title
+      await rt.save()
+    }
+    const savedChat = conn.chats[msg.chat.key]
+    if (!paired(conn, savedChat.pairedSenderId)) {
+      savedChat.pairedSenderId = msg.sender.id
       await rt.save()
     }
     const raw = String(msg.text ?? '')
@@ -2509,6 +2577,7 @@ export function install(rt) {
           if (idx !== -1) past.splice(idx, 1)
           past.push(conn.botId)
           while (past.length > 16) past.shift()
+          for (const chat of Object.values(conn.chats ?? {})) if (chat.kind === 'direct' && !chat.target) delete chat.watchNotices
         }
         conn.botId = bot.id
       }
@@ -2521,6 +2590,7 @@ export function install(rt) {
           if (field.secret && check[field.key] === undefined) check[field.key] = rt.secretValue(conn.secrets[field.key])
         }
         const { account } = await checkAccount(platform, check, env)
+        if (conn.account?.id !== account?.id) for (const chat of Object.values(conn.chats ?? {})) delete chat.watchNotices
         conn.account = account
         await saveSecrets(conn, platform, fields)
         for (const field of platform.fields) {
@@ -2560,6 +2630,7 @@ export function install(rt) {
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
         conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        conn.chats[request.chatKey].pairedSenderId = request.id
         await rt.save()
         const chat = conn.chats[request.chatKey]
         const target = resolveTarget(conn, chat)
@@ -2581,8 +2652,40 @@ export function install(rt) {
     async 'im-chat'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      const chat = conn.chats?.[String(body.chatKey ?? '')]
+      const chatKey = String(body.chatKey ?? '')
+      const chat = conn.chats?.[chatKey]
       if (chat === undefined) throw new Error('No such chat')
+      if (body.watchNotices !== undefined) {
+        if (typeof body.watchNotices !== 'boolean' || body.remove === true || body.target !== undefined) {
+          throw new Error('Change the Watch forwarding switch separately.')
+        }
+        const binding = watchImTarget(conn, chatKey, false)
+        const peer = watchImPeer(conn, chatKey)
+        const allowed = body.watchNotices
+        const check = () => {
+          if (connections()[conn.id]?.chats?.[chatKey] !== chat
+            || (allowed && (!binding || !peer || watchImTarget(conn, chatKey, false) !== binding || watchImPeer(conn, chatKey) !== peer))) {
+            throw new Error('Bind a shared Bot or group and send a message from a paired account first.')
+          }
+        }
+        const permission = allowed && peer ? { id: randomUUID(), binding, senderId: peer.id, pairedAt: peer.at, at: Date.now() } : undefined
+        const set = value => {
+          if (value === undefined) delete chat.watchNotices
+          else chat.watchNotices = value
+        }
+        await rt.save({
+          required: true,
+          stage: () => {
+            check()
+            const previous = chat.watchNotices
+            set(permission)
+            return () => set(previous)
+          },
+          beforeCommit: check,
+          commit: () => set(permission),
+        })
+        return true
+      }
       const rememberPastTarget = (prevTarget) => {
         const prevRef = prevTarget?.botId ?? prevTarget?.roomId
         if (typeof prevRef !== 'string' || prevRef === '') return
@@ -2593,7 +2696,6 @@ export function install(rt) {
         while (past.length > 16) past.shift()
       }
       if (body.remove === true) {
-        const chatKey = String(body.chatKey ?? '')
         delete conn.chats[chatKey]
         // The messages kept for quoting belong to that chat only.
         const data = await dataOf(conn.id)
@@ -2604,6 +2706,7 @@ export function install(rt) {
       } else if (body.target === null) {
         rememberPastTarget(resolveTarget(conn, chat))
         delete chat.target
+        delete chat.watchNotices
       } else if (body.target !== undefined) {
         const target = body.target
         if (target.botId !== undefined && rt.botOf(target.botId) === undefined) throw new Error('Choose a Bot or a group')
@@ -2612,6 +2715,7 @@ export function install(rt) {
         const prevTarget = resolveTarget(conn, chat)
         if ((prevTarget?.botId ?? prevTarget?.roomId) !== (nextTarget.botId ?? nextTarget.roomId)) {
           rememberPastTarget(prevTarget)
+          delete chat.watchNotices
         }
         chat.target = nextTarget
       }
@@ -2942,6 +3046,16 @@ export function install(rt) {
     }
     if (event.type === 'user/message') {
       const source = event.data?.source
+      const watchRoom = rt.roomOf(session.id)
+      if (watchRoom && !isContextOnlySource(source)) {
+        const key = source?.kind === SOURCE_KIND && source.role === 'watch' && (source.exchangeId ?? source.idempotencyKey)
+        if (key && rt.canRunWatchRoomDelivery?.(key, watchRoom.id, source.watchAttempt ?? 0)
+          && !hasActiveWebWork(watchRoom) && !origins.has(session.id)) {
+          roomWatchRounds.set(watchRoom.id, key)
+        } else {
+          roomWatchRounds.delete(watchRoom.id)
+        }
+      }
       if (typeof source?.rpcId === 'string' && consumedRequests.has(source.rpcId)) return
       const savedRequest = weixinRequestOf(source, session.id)
       if (savedRequest?.entry.consumedOn !== undefined) return
@@ -3279,7 +3393,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource, imDeliverWatchNotice,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }

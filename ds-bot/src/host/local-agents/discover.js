@@ -313,7 +313,7 @@ export function runProbeCommand(file, args, {
       stderrBytes += size
       const content = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk)
       if (onStderr !== undefined) {
-        try { onStderr(content) } catch (error) { inputError = error; beginKill() }
+        try { onStderr(content, inputControls) } catch (error) { inputError = error; beginKill() }
       } else if (onStdout === undefined) stderr += content
     })
 
@@ -981,6 +981,8 @@ function probeOne(executable, check, { home, platform, env, extraEnv, isolated, 
     }).then((result) => {
       if (result.timedOut || result.aborted || result.overflowed) return null
       const auth = classifySignIn(result.ok ? null : result.error, result.stdout, result.stderr, check)
+      if (auth === null && check.statusExitCodes === true && (result.code === 0 || result.code === 1)
+        && (result.code === 0 || (result.stdout + result.stderr).trim() === '')) return result.code === 0
       // A custom endpoint can use project credentials the inventory has no way to inspect.
       return codexAuth === null && auth === false ? null : auth
     })

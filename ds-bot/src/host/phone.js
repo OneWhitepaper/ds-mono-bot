@@ -1,6 +1,6 @@
 // Phone link: the computer's end of the MoMo bot phone app. A paired phone calls the same
 // api/bot endpoints as this window, end to end encrypted through a Relay Server that only
-// forwards (link/). The computer only connects out, so it needs no open port.
+// forwards (link/). A private tunnel can use the same protocol on a loopback relay.
 //
 // phone.json keeps this computer's identity key, its Server token and the paired phones.
 // Only the dsh that owns the team runs the link: two would push each other off the Server.
@@ -22,12 +22,14 @@ import {
   pairingUri,
   randomToken,
   sealPushEnvelope,
+  startPrivateRelayServer,
 } from '../../link.js'
 import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
 
 const FILE = 'phone.json'
 const SERVER = /^wss?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/i
+const PRIVATE_SERVER = /^wss:\/\/[^\s/?#@\\]+(?:\/(?:v1\/link)?)?$/i
 const MAX_PUSH_QUEUE = 16
 const PUSH_TIMEOUT_MS = 5_000
 const PUSH_TEXT_MAX_BYTES = 600
@@ -132,6 +134,14 @@ const AGENT_MEDIA = new Set(['image', 'file-download', 'markdown-image'])
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
+function privateTunnelSettings(value) {
+  const server = typeof value?.server === 'string' ? value.server.trim() : ''
+  const port = typeof value?.port === 'number' || (typeof value?.port === 'string' && /^\d+$/.test(value.port)) ? Number(value.port) : NaN
+  if (!PRIVATE_SERVER.test(server) || !URL.canParse(server)) throw invalid('Enter a wss:// address for the private tunnel')
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw invalid('Enter a local port from 1 to 65535')
+  return { server: new URL(server).origin + LINK_PATH, port }
+}
+
 export function remoteState(state, { browser = false } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
@@ -140,9 +150,10 @@ export function remoteState(state, { browser = false } = {}) {
     delete next.userQuestions
     delete next.sessionQueues
   }
-  if (next.phone && Object.hasOwn(next.phone, 'pairing')) {
+  if (next.phone && (Object.hasOwn(next.phone, 'pairing') || Object.hasOwn(next.phone, 'privateTunnel'))) {
     const phone = { ...next.phone }
     delete phone.pairing
+    delete phone.privateTunnel
     next = { ...next, phone }
   }
   if (Array.isArray(next.work?.approvals)) {
@@ -182,6 +193,8 @@ export function install(rt) {
   let link = null
   let feedUntap = null
   let linkServer
+  let privateRelay = null
+  let relayClosed = Promise.resolve()
   let serve = null
   let pairing = null
   let blocked
@@ -425,9 +438,15 @@ export function install(rt) {
     return state === undefined ? result : { ...result, state: remoteState(state, { browser }) }
   }
 
-  const stop = () => {
+  const closePairing = () => {
+    registry?.closePairing()
+    pairing = null
+  }
+
+  const stopLink = () => {
     const running = link
     link = null
+    if (running !== null) closePairing()
     readyCount = 0
     pushAbort.abort()
     pushAbort = new AbortController()
@@ -436,19 +455,53 @@ export function install(rt) {
     feedUntap = null
     return running?.stop()
   }
+
+  const stopPrivateRelay = () => {
+    if (privateRelay === null) return relayClosed
+    const { started } = privateRelay
+    privateRelay = null
+    relayClosed = started.then(server => server.close(), () => {})
+    return relayClosed
+  }
+
   const reconcile = () => {
     read()
+    const tunnel = data.usePrivateTunnel === true ? data.privateTunnel : undefined
+    const remoteUrl = tunnel?.server ?? serverUrl()
     blocked = !data.on ? undefined
-      : serverUrl() === '' ? 'Configure your relay server before turning on phone access'
+      : remoteUrl === '' ? 'Configure your relay server before turning on phone access'
         : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
         : typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
           : undefined
     const want = data.on === true && serve !== null && blocked === undefined
-    if (link !== null && (!want || linkServer !== serverUrl())) void stop()
+    const binding = tunnel === undefined ? remoteUrl : `loopback:${tunnel.port}`
+    if (link !== null && (!want || linkServer !== binding)) void stopLink()
+    if (privateRelay !== null && (!want || privateRelay.port !== tunnel?.port)) void stopPrivateRelay()
     if (!want || link !== null) return
-    link = new HostLink({
-      url: serverUrl(),
-      identity: identity(),
+
+    const hostIdentity = identity()
+    let url = remoteUrl
+    if (tunnel !== undefined) {
+      if (privateRelay === null) {
+        const options = { port: tunnel.port, identity: hostIdentity, accessToken: data.accessToken }
+        const started = relayClosed.then(() => startPrivateRelayServer(options))
+        const relay = { port: tunnel.port, started, server: null, failed: false }
+        privateRelay = relay
+        void started.then(server => {
+          if (privateRelay !== relay) return
+          relay.server = server
+          reconcile()
+        }, () => { relay.failed = true })
+      }
+      if (privateRelay.failed) {
+        blocked = 'Could not start the private tunnel. Check that the local port is free.'
+      }
+      if (privateRelay.server === null) return
+      url = privateRelay.server.url
+    }
+    const nextLink = new HostLink({
+      url,
+      identity: hostIdentity,
       accessToken: data.accessToken,
       name: hostname(),
       admits: (deviceId, key) => registry.admits(deviceId, key),
@@ -457,11 +510,13 @@ export function install(rt) {
       // Feed events ride the link while a phone is connected, and also when an
       // offline phone has an E2E push subscription registered.
       onReadyCount: count => {
+        if (link !== nextLink) return
         readyCount = count
         reconcileFeed()
       },
     })
-    linkServer = serverUrl()
+    linkServer = binding
+    link = nextLink
     link.start()
     reconcileFeed()
   }
@@ -473,6 +528,7 @@ export function install(rt) {
     const reason = blocked ?? link?.error
     return {
       server: serverUrl(),
+      ...(data.privateTunnel === undefined ? {} : { privateTunnel: { ...data.privateTunnel, active: data.usePrivateTunnel === true } }),
       on: data.on === true,
       status: link?.status ?? 'off',
       ...(reason === undefined ? {} : { error: reason }),
@@ -492,16 +548,24 @@ export function install(rt) {
     read()
     switch (endpoint) {
       case 'phone-set': {
+        const privateTunnel = body.privateTunnel === undefined || body.privateTunnel === false
+          ? body.privateTunnel
+          : privateTunnelSettings(body.privateTunnel)
+        let server
         if (body.server !== undefined) {
           const entered = String(body.server).trim().replace(/\/+$/, '')
-          if (entered !== '' && !SERVER.test(entered)) throw invalid('The Server address must start with ws:// or wss://')
+          if (entered !== '' && (!SERVER.test(entered) || !URL.canParse(entered))) throw invalid('The Server address must start with ws:// or wss://')
           // A bare host means this relay; the Server only serves LINK_PATH.
-          const server = entered !== '' && new URL(entered).pathname === '/' ? entered + LINK_PATH : entered
-          data.server = server
-          pairing = null
-          registry?.closePairing()
+          server = entered !== '' && new URL(entered).pathname === '/' ? entered + LINK_PATH : entered
+        }
+        if (server !== undefined) data.server = server
+        if (privateTunnel !== undefined) {
+          data.usePrivateTunnel = privateTunnel !== false
+          if (privateTunnel !== false) data.privateTunnel = privateTunnel
+          if (privateRelay?.failed) void stopPrivateRelay()
         }
         if (body.on !== undefined) data.on = body.on === true
+        if (server !== undefined || privateTunnel !== undefined || body.on === false) closePairing()
         identity()
         write()
         break
@@ -510,13 +574,15 @@ export function install(rt) {
         reconcile()
         if (link === null) throw invalid(blocked ?? 'Turn on phone access first')
         const { code, browserCode, expiresAt } = registry.openPairing()
-        const offer = { server: serverUrl(), hostDeviceId: data.identity.deviceId, hostKey: data.identity.publicKey, name: hostname() }
-        pairing = { uri: pairingUri({ ...offer, code }), browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }), expiresAt }
+        const tunnel = data.usePrivateTunnel === true ? data.privateTunnel : undefined
+        const offer = { server: tunnel?.server ?? serverUrl(), hostDeviceId: data.identity.deviceId, hostKey: data.identity.publicKey, name: hostname() }
+        pairing = { uri: pairingUri({ ...offer, code }), expiresAt,
+          ...(tunnel === undefined ? { browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }) } : {}),
+        }
         break
       }
       case 'phone-pair-cancel':
-        registry.closePairing()
-        pairing = null
+        closePairing()
         break
       case 'phone-remove': {
         const id = String(body.id ?? '')
@@ -537,7 +603,10 @@ export function install(rt) {
     serve = handle
     rt.ctx.effect(() => {
       void rt.load().then(reconcile, () => {})
-      return () => stop()
+      return async () => {
+        serve = null
+        await Promise.all([stopLink(), stopPrivateRelay()])
+      }
     }, 'ds-bot: phone link')
   }
 }

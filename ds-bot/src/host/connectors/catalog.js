@@ -84,6 +84,11 @@ export const CATALOG = [
     remote: { url: 'https://mcp.amap.com/mcp' },
     auth: { kind: 'key', query: 'key', keyUrl: 'https://lbs.amap.com/api/mcp-server/create' },
   },
+  {
+    id: 'x-search', name: 'X Search (xAI API)', category: 'search',
+    about: 'Search public posts on X with your xAI developer key. xAI bills API usage.',
+    auth: { kind: 'key', keyUrl: 'https://console.x.ai/' },
+  },
   { id: 'mail', name: 'Mailbox', category: 'mail', about: 'Read and send email over IMAP and SMTP', auth: { kind: 'none' } },
 ]
 

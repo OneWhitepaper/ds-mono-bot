@@ -116,6 +116,56 @@ test('open_document authorizes the current chat workspace and sends a one-shot d
   await resumed.cancel()
 })
 
+test('Canvas assets are limited to the entry directory, admitted MIME and the active workspace', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-canvas-workspace-'))
+  const workDir = join(root, 'workspace')
+  const site = join(workDir, 'site')
+  const profile = join(root, 'profile')
+  mkdirSync(join(site, 'pages'), { recursive: true })
+  mkdirSync(profile)
+  mkdirSync(join(site, '.cache'))
+  writeFileSync(join(site, 'index.html'), '<p>Home</p>')
+  writeFileSync(join(site, 'pages', 'next.html'), '<p>Next page</p>')
+  writeFileSync(join(site, 'theme.css'), 'p { color: green }')
+  const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex')
+  writeFileSync(join(site, 'logo.png'), png)
+  writeFileSync(join(site, 'invalid.png'), '<html>no PNG signature</html>')
+  writeFileSync(join(site, 'script.js'), 'console.log("still blocked")')
+  writeFileSync(join(site, 'credentials.css'), 'p { color: red }')
+  writeFileSync(join(site, '.cache', 'theme.css'), 'p { color: grey }')
+  writeFileSync(join(site, 'large.css'), Buffer.alloc(2 * 1024 * 1024 + 1, ' '))
+  writeFileSync(join(workDir, 'outside.html'), '<p>Outside the entry directory</p>')
+  mkdirSync(join(workDir, 'outside'))
+  try { symlinkSync(join(workDir, 'outside'), join(site, 'linked'), process.platform === 'win32' ? 'junction' : 'dir') } catch {}
+  writeFileSync(join(workDir, 'outside', 'remote.html'), '<p>Linked folder file</p>')
+  const { rt } = createRuntime(workDir, { dshHome: profile })
+  t.after(async () => {
+    await rt.terminalDispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const workspace = realpathSync(workDir)
+  const request = { sessionId: 'b1', root: workspace, expectedRoot: workspace, entry: 'site/index.html' }
+  const files = await rt.workspaceEndpoint('canvas', { ...request, paths: [
+    'site/theme.css', 'site/logo.png', 'site/pages/next.html', 'outside.html', 'site/../outside.html',
+    'site/invalid.png', 'site/script.js', 'site/credentials.css', 'site/.cache/theme.css',
+    'site/large.css', 'site/linked/remote.html',
+  ] })
+  assert.deepEqual(files, [
+    { path: 'site/theme.css', mime: 'text/css', base64: Buffer.from('p { color: green }').toString('base64') },
+    { path: 'site/logo.png', mime: 'image/png', base64: png.toString('base64') },
+    { path: 'site/pages/next.html', mime: 'text/html' },
+  ])
+  const navigation = { ...request, canvasEntry: request.entry }
+  const page = await rt.workspaceEndpoint('read', { ...navigation, path: 'site/pages/next.html' })
+  assert.equal(page.text, '<p>Next page</p>')
+  assert.equal(page.totalBytes, Buffer.byteLength(page.text))
+  await assert.rejects(rt.workspaceEndpoint('read', { ...navigation, path: 'outside.html' }), { code: 'bot/refused' })
+  await assert.rejects(rt.workspaceEndpoint('read', { ...navigation, path: 'site/linked/remote.html' }), { code: 'bot/refused' })
+  await assert.rejects(rt.workspaceEndpoint('read', { ...navigation, sessionId: 'unowned', path: 'site/pages/next.html' }), { code: 'bot/invalid' })
+  await assert.rejects(rt.workspaceEndpoint('canvas', { ...request, sessionId: 'unowned', paths: ['site/theme.css'] }), { code: 'bot/invalid' })
+  await assert.rejects(rt.workspaceEndpoint('canvas', { ...request, expectedRoot: profile, paths: ['site/theme.css'] }), { code: 'bot/stale' })
+})
+
 test('workspace-list and workspace-read enforce containment, skip symlink cycles & escapes, preserve whitespace paths, and classify formats', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'dsb-wp-work-'))
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-wp-out-'))

@@ -16,6 +16,7 @@ import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { output } from '../tools.js'
 import { observeWatchNetwork } from '../watch-network.js'
+import { X_SEARCH_CONNECTOR, xSearchTool } from '../x-search.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
@@ -118,8 +119,20 @@ export function install(rt) {
     const entry = entryFor(id)
     if (entry === undefined) return false
     if (entry.auth.kind === 'none') return state.connectors?.[id] !== undefined
+    if (id === X_SEARCH_CONNECTOR && state.connectors?.[id]?.connectedAt === undefined) return false
     return credentialOf(id) !== undefined
   }
+
+  const xSearchBlocked = (botId) => {
+    const bot = rt.botOf(botId)
+    return bot === undefined || bot.private === true || rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true
+      || rt.contextRuntime?.isLocal?.(rt.chatOf(bot.id)) === true
+  }
+  const xSearch = xSearchTool(rt, agentId => {
+    const botId = rt.selfOf(agentId)
+    if (stopped || rt.readOnly() !== undefined || !hasCredential(X_SEARCH_CONNECTOR) || xSearchBlocked(botId) || (state.connectors?.[X_SEARCH_CONNECTOR]?.offFor ?? []).includes(botId)) return undefined
+    return credentialOf(X_SEARCH_CONNECTOR)?.key
+  })
 
   // Header names are case-insensitive (RFC 9110 §5.1), but object keys are not:
   // a typed `authorization` must be replaced by the sign-in token, not kept next
@@ -260,7 +273,8 @@ export function install(rt) {
     const status = statuses.get(id)
     const connected = hasCredential(id)
     const failedMount = connected && mount !== undefined && mount.fiber === undefined
-    const state_ = status?.state ?? (!connected ? 'off' : mount?.fiber !== undefined && mount.connecting !== true ? 'ready' : failedMount ? 'error' : 'connecting')
+    const ready = id === X_SEARCH_CONNECTOR || mount?.fiber !== undefined && mount.connecting !== true
+    const state_ = status?.state ?? (!connected ? 'off' : ready ? 'ready' : failedMount ? 'error' : 'connecting')
     const error = status?.error ?? (status === undefined && failedMount ? mount.error : undefined)
     return { state: state_, error }
   }
@@ -360,12 +374,15 @@ export function install(rt) {
 
   async function reconcile(force = false) {
     await resolveConnectorSecrets()
+    if (stopped) return
+    if (hasCredential(X_SEARCH_CONNECTOR)) rt.addTeamTool?.(xSearch)
+    else rt.removeTeamTool?.(xSearch.name)
     for (const id of mounts.keys()) {
       const missing = !hasCredential(id)
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || !hasCredential(entry.id)) continue
+      if (entry.id === 'mail' || entry.id === X_SEARCH_CONNECTOR || !hasCredential(entry.id)) continue
       await mountOne(entry.id)
     }
   }
@@ -1033,13 +1050,16 @@ export function install(rt) {
         const denied = new Set(offFor(entry.id))
         const off = []
         const unavailable = []
+        const privateXSearch = []
         for (const candidate of selected) {
           const name = candidate.id === self ? 'you' : clean(candidate.name)
           if (denied.has(candidate.id)) off.push(name)
+          else if (entry.id === X_SEARCH_CONNECTOR && candidate.private === true) privateXSearch.push(name)
           else if (entry.id !== 'mail' && local.has(candidate.id)) unavailable.push(name)
         }
         const restrictions = [off.length > 0 ? `turned off for ${off.join(', ')}` : '',
-          unavailable.length > 0 ? `unavailable on local agents for ${unavailable.join(', ')}` : ''].filter(Boolean)
+          unavailable.length > 0 ? `unavailable on local agents for ${unavailable.join(', ')}` : '',
+          privateXSearch.length > 0 ? `unavailable for private Bots: ${privateXSearch.join(', ')}` : ''].filter(Boolean)
         if (target !== undefined && restrictions.length === 0 && label === 'connected') {
           restrictions.push(`enabled for ${target.id === self ? 'you' : clean(target.name)}`)
         }
@@ -1138,6 +1158,7 @@ export function install(rt) {
       const agentId = exec.agent?.id
       const bot = rt.botOf(rt.selfOf(agentId))
       if (bot === undefined) return 'Only Bots on the team can use request_connector.'
+      if (id === X_SEARCH_CONNECTOR && xSearchBlocked(bot.id)) return 'X Search is not available to this Bot.'
       const connected = id === 'mail' ? mailHasAccounts() : hasCredential(id)
       const signIn = statuses.get(id)?.state === 'needs-sign-in'
       const restricted = allowlistMessage(entry)
@@ -1236,7 +1257,7 @@ export function install(rt) {
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)
-    const remote = entry.custom === undefined || entry.custom.url !== undefined
+    const remote = entry.remote !== undefined || entry.custom?.url !== undefined
     return {
       id: entry.id,
       name: entry.name,
@@ -1251,7 +1272,7 @@ export function install(rt) {
       // entry with no sign-in keeps the switch off.
       ...(remote && connected && (entry.auth.kind === 'oauth' || entry.auth.kind === 'key' || (entry.custom !== undefined && entry.auth.kind === 'custom')) ? { readOnly: saved?.readOnly === true } : {}),
       offFor: saved?.offFor ?? [],
-      tools: gateways.gw?.toolCount?.(entry.id) ?? 0,
+      tools: entry.id === X_SEARCH_CONNECTOR && connected ? 1 : gateways.gw?.toolCount?.(entry.id) ?? 0,
       ...(entry.custom !== undefined ? { custom: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       // The client form shows this address: the service's app must answer on it.
@@ -1286,9 +1307,13 @@ export function install(rt) {
         const rawKey = typeof body.key === 'string' ? body.key.trim() : ''
         if (refInput !== '' || matchSecretRefs(rawKey).length > 0) throw new Error(HTTP_SECRET_REF_ERROR)
         if (rawKey === '') throw new Error('Paste a key first')
-        await writeSecret(keySecretOf(entry.id), rawKey, `${entry.name} connector`)
-        await saveState(entry.id, { connectedAt: Date.now() })
+        if (entry.id === X_SEARCH_CONNECTOR && !/^[\x21-\x7E]+$/.test(rawKey)) throw new Error('Paste an xAI developer API key without spaces')
+        await updateCredentials(entry.id, async () => {
+          await writeSecret(keySecretOf(entry.id), rawKey, `${entry.name} connector`)
+          await saveState(entry.id, { connectedAt: Date.now() })
+        })
         await sync()
+        if (entry.id === X_SEARCH_CONNECTOR) await settleRequests(entry.id)
         return connectorsView()
       }
       const tokenRef = typeof body.secretRef === 'string' ? body.secretRef.trim() : typeof body.tokenRef === 'string' ? body.tokenRef.trim() : ''
@@ -1527,6 +1552,7 @@ export function install(rt) {
     void rt.load().then(() => rt.loadSecrets()).then(() => sync())
     return () => {
       stopped = true
+      rt.removeTeamTool?.(xSearch.name)
       const released = [...pendings.values()].map(pending => {
         if (pending.timer !== undefined) clearTimeout(pending.timer)
         return closeListener(pending.listener)
@@ -1547,7 +1573,8 @@ export function install(rt) {
     connectorOffFor: (botId) => {
       const prefixes = []
       for (const entry of entries()) {
-        if (!offFor(entry.id).includes(botId)) continue
+        const blocked = entry.id === X_SEARCH_CONNECTOR && hasCredential(entry.id) && xSearchBlocked(botId)
+        if (!offFor(entry.id).includes(botId) && !blocked) continue
         if (entry.id === 'mail') prefixes.push('mail_')
         else prefixes.push(`mcp__${entry.id}__`)
       }

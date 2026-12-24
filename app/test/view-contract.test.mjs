@@ -26,6 +26,7 @@ const DESKTOP_ACTION_ALLOWLIST = {
   editAgentWorkspace: 'App wraps ClassicSidebar actions with the project workspace dialog state.',
   openAgentWorkspace: 'App wraps ClassicSidebar actions with the project workspace dialog state.',
   openHarnessOnboarding: 'Plugin-only DSH SettingsShell onboarding dialog; desktop handles API keys via inline ModelKeyCard and Settings → Models (openModels).',
+  browserPreview: 'The standalone app disables the DSH browser preview bridge; its browser development page provides local preview, picking and console tools.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; desktop passes renderUserText directly as a component prop.',
   seatAccount: 'Plugin-only DSH settings.launcher seat negotiation; desktop renders AccountLauncher with seat=false inside TeamSidebar.',
   signInEntry: 'Only the Harness plugin supplies a slot for DeepSeek sign-in.',
@@ -33,6 +34,7 @@ const DESKTOP_ACTION_ALLOWLIST = {
 
 const PLUGIN_ACTION_ALLOWLIST = {
   createClassicSession: 'Desktop-only Classic Agent session creator used by CommandPalette in the standalone window.',
+  browserPreview: 'The DSH Web plugin does not connect the owner-only DSH browser preview bridge; this plugin uses the desktop development page.',
   getMoMoAccountStatus: 'The account menu reads MoMo status only in the standalone desktop window.',
   hasPluginMic: 'Desktop-only composer capability check; plugin mode inspects ctx.get("remote.speech") via actions.speech.',
   listAgentSessionApps: 'The Agent session menu derives the installed applications from the MoMo desktop bridge when available.',

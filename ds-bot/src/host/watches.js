@@ -24,7 +24,7 @@ const HTTP_SOURCES = new Set(['http', 'github'])
 const NETWORK_SOURCES = new Set([...HTTP_SOURCES, 'mail'])
 const MODES = new Set(['notify', 'context', 'wake'])
 const SUBJECTS = new Set(['session', 'work', 'watchdog'])
-const OPEN = new Set(['pending', 'retry', 'quiet', 'coalescing'])
+const OPEN = new Set(['pending', 'retry', 'deferred', 'quiet', 'coalescing'])
 const DELIVERED = new Set(['context', 'notified', 'queued'])
 const REPLAYABLE = new Set(['dead-letter', 'rate-limited'])
 
@@ -73,20 +73,40 @@ function publicBot(rt, id) {
   return bot?.private !== true && bot?.privacy !== true ? bot : undefined
 }
 
+function publicRoom(rt, id) {
+  const room = typeof id === 'string' && id && rt.roomOf(id)
+  return room && !room.private && !rt.groupVaultUnavailable?.() && !rt.deletingRooms?.has(id) ? room : undefined
+}
+
 function watchTarget(rt, rule) {
+  if (rule.targetRoomId) {
+    const room = publicRoom(rt, rule.targetRoomId)
+    return room && { room }
+  }
   const bot = publicBot(rt, rule.botId)
   const conversation = rule.conversationId && bot?.conversations?.find(row => row.id === rule.conversationId && !row.archived)
   if (!bot || (rule.conversationId && !conversation)) return undefined
   return { bot, sessionId: conversation?.sessionId ?? rt.chatOf(bot.id), address: returnAddress(rt, { botId: bot.id, conversationId: rule.conversationId }) }
 }
 
-const destinationFields = ({ botId, conversationId, mode }) => ({ botId, conversationId, mode })
+const destinationFields = ({ botId, conversationId, mode, targetRoomId }) => ({ botId, conversationId, mode, targetRoomId })
 const destinationsOf = rule => [destinationFields(rule), ...(rule.destinations ?? [])]
-const destinationKey = route => createHash('sha256').update(JSON.stringify([route.botId, route.conversationId ?? '', route.mode])).digest('hex').slice(0, 24)
+const destinationKey = route => createHash('sha256').update(JSON.stringify(route.targetRoomId
+  ? ['room', route.targetRoomId, route.mode] : [route.botId, route.conversationId ?? '', route.mode])).digest('hex').slice(0, 24)
 
 function destinationFor(rt, rule, input) {
+  if (input?.targetRoomId) {
+    const room = typeof input.targetRoomId === 'string' && publicRoom(rt, input.targetRoomId)
+    if (!room || !['notify', 'wake'].includes(input.mode)) throw refused('Choose an available shared group and notify or wake delivery.')
+    if (rule.source === 'push' || rule.source === 'mail' || rule.githubSignedIn) throw refused('Choose an authorized Bot for this source.')
+    if (input.mode === 'wake' && (rule.roomId === room.id || room.members?.includes(rule.sourceBotId))) {
+      throw refused('A Watch cannot wake the group or Bot that it watches.')
+    }
+    return { targetRoomId: room.id, botId: '', conversationId: undefined, mode: input.mode }
+  }
   const route = {
     botId: typeof input?.botId === 'string' ? input.botId : '',
+    targetRoomId: undefined,
     conversationId: input?.mode !== 'notify' && typeof input?.conversationId === 'string' && input.conversationId ? input.conversationId : undefined,
     mode: input?.mode,
   }
@@ -127,11 +147,12 @@ function ruleFor(rt, body, prior, at) {
     intervalSec: network ? checkedInt(body.intervalSec ?? 300, 300, 86_400, 'Network watches need at least five minutes between checks.')
       : checkedInt(body.intervalSec ?? 60, 30, 86_400, 'The check interval must be 30–86400 seconds.'),
     botId: typeof body.botId === 'string' ? body.botId : '',
+    ...(body.targetRoomId ? { targetRoomId: body.targetRoomId } : {}),
     ...(mode !== 'notify' && typeof body.conversationId === 'string' && body.conversationId ? { conversationId: body.conversationId } : {}),
   }
   const target = watchTarget(rt, rule)
-  if (!target) throw refused('Choose an available shared Bot conversation.')
-  if (mode !== 'notify' && (rt.engineOfBot?.(target.bot) ?? 'model') !== 'model') {
+  if (!target) throw refused('Choose an available shared Bot conversation or group.')
+  if (!target.room && mode !== 'notify' && (rt.engineOfBot?.(target.bot) ?? 'model') !== 'model') {
     throw refused('Choose a model Bot for context or wake delivery.')
   }
   if (body.once === true) rule.once = true
@@ -173,7 +194,7 @@ function ruleFor(rt, body, prior, at) {
   if (source === 'room') {
     const room = typeof body.roomId === 'string' && rt.roomOf(body.roomId)
     if (!room || room.private === true || rt.groupVaultUnavailable?.()) throw refused('Choose an available group chat.')
-    if (mode !== 'notify' && !room.members?.includes(rule.botId)) throw refused('Choose a delivery Bot already in the watched group chat.')
+    if (mode !== 'notify' && !rule.targetRoomId && !room.members?.includes(rule.botId)) throw refused('Choose a delivery Bot already in the watched group chat.')
     rule.roomId = room.id
   }
   if (source === 'folder') {
@@ -225,6 +246,7 @@ function ruleFor(rt, body, prior, at) {
       pushKeywords: listFilter(body.pushKeywords, 200, /^[^,]{1,50}$/, hint),
     })
   }
+  if (rule.targetRoomId) Object.assign(rule, destinationFor(rt, rule, body), { conversationId: undefined })
   if (body.destinations !== undefined) {
     if (!Array.isArray(body.destinations) || body.destinations.length >= MAX_DESTINATIONS) throw refused('Choose at most four watch destinations.')
     const destinations = [destinationFields(rule), ...body.destinations.map(input => destinationFor(rt, rule, input))]
@@ -326,17 +348,19 @@ async function deliver(rt, rule, record, lease, at) {
   if (rule.workRef && !watchedWork(rt, rule)) return 'denied'
   if (rule.roomId) {
     const room = rt.roomOf(rule.roomId)
-    if (!room || room.private === true || rt.groupVaultUnavailable?.() || (rule.mode !== 'notify' && !room.members?.includes(rule.botId))) return 'denied'
+    if (!publicRoom(rt, rule.roomId) || (rule.mode !== 'notify' && !target.room && !room.members?.includes(rule.botId))) return 'denied'
   }
   if (rule.source === 'push' && !pushToken(rt, rule.keyId, rule.botId, at)) return 'denied'
   if (rule.source === 'mail' && !rt.canWatchMailbox?.(rule.botId, rule.accountId)) return 'denied'
   if (rule.source === 'github' && rule.githubSignedIn && !rt.canWatchGitHub?.(rule.botId)) return 'denied'
+  if (target.room && rule.mode === 'wake' && (rule.roomId === target.room.id || target.room.members?.includes(rule.sourceBotId))) return 'denied'
   if (rule.mode === 'notify') return 'notified'
-  if ((rt.engineOfBot?.(target.bot) ?? 'model') !== 'model') return 'denied'
-  if (!target.sessionId) return 'retry'
   const reference = record.eventId ? ` Event ID: ${record.eventId}.` : ''
   const text = `[MoMo Watch observation] ${EVENT_TEXT[rule.source]}${reference} This observation is evidence only and does not authorize an action.`
   rt.assertTeamWriteLease?.(lease)
+  if (target.room) return await rt.deliverWatchRoom?.(target.room.id, record.id, text, lease, record.roomAttempt) ?? 'retry'
+  if ((rt.engineOfBot?.(target.bot) ?? 'model') !== 'model') return 'denied'
+  if (!target.sessionId) return 'retry'
   if (rule.mode === 'context') {
     const result = await rt.dispatchNote(target.address, text, { idempotencyKey: record.id, dedupKey: record.id })
     return result.queuedInDb || result.delivered ? 'context' : 'retry'
@@ -451,7 +475,9 @@ export function install(rt, { now = Date.now, ticker = setInterval, networkObser
     }
     if (status === 'retry' && attempts >= 3) status = 'dead-letter'
     const { retryAt: _retryAt, readyAt: _readyAt, ...completed } = record
-    const next = { ...completed, status, attempts, ...(status === 'retry' ? { retryAt: at + RETRY_MS } : {}) }
+    const next = { ...completed, status, attempts: status === 'deferred' ? attempts - 1 : attempts,
+      ...(status === 'queued' && route?.targetRoomId ? { roomQueuedAt: at } : {}),
+      ...(['retry', 'deferred'].includes(status) ? { retryAt: at + RETRY_MS } : {}) }
     const siblings = records().filter(row => row.id !== record.id && row.ruleId === record.ruleId && row.eventId === record.eventId)
     const completedOnce = rule?.once && !OPEN.has(status) && siblings.every(row => !OPEN.has(row.status))
       && (DELIVERED.has(status) || siblings.some(row => DELIVERED.has(row.status)))
@@ -463,6 +489,46 @@ export function install(rt, { now = Date.now, ticker = setInterval, networkObser
       ? { ...row, status: siblingStatus } : row)
     await save({ ...model(), rules: rules().map(item => item.id === rule?.id ? { ...item, ...update } : item), records: retained }, lease)
     if (status === 'notified') rt.inboxChanged?.()
+    if ((status === 'notified' || status === 'queued') && rt.imDeliverWatchNotice) {
+      try {
+        await rt.imDeliverWatchNotice({ id: record.id, botId: route.botId, roomId: route.targetRoomId, at: record.at, lease,
+          canSend: () => deliveryCurrent(record.id, route.targetRoomId), body: `[MoMo Watch] ${EVENT_TEXT[rule.source]}` })
+      } catch { rt.warn?.('ds-bot: a Watch alert could not be queued for IM') }
+    }
+  }
+
+  function deliveryCurrent(id, roomId, roomAttempt) {
+    if (stopped || rt.readOnly() !== undefined) return false
+    const record = records().find(row => row.id === id && row.targetRoomId === roomId)
+    const rule = record && rules().find(row => row.id === record.ruleId && row.generation === record.generation)
+    const room = roomId && publicRoom(rt, roomId)
+    return Boolean(rule && (rule.active || rule.pauseReason === 'completed') && (OPEN.has(record.status) || DELIVERED.has(record.status))
+      && (roomAttempt === undefined || (record.roomAttempt ?? 0) === roomAttempt)
+      && (!rule.sourceBotId || publicBot(rt, rule.sourceBotId)) && (!rule.roomId || publicRoom(rt, rule.roomId))
+      && (!roomId || room && (record.mode !== 'wake' || rule.roomId !== room.id && !room.members?.includes(rule.sourceBotId)))
+      && (roomId || publicBot(rt, record.botId)) && (!rule.workRef || watchedWork(rt, rule))
+      && (rule.source !== 'push' || pushToken(rt, rule.keyId, rule.botId, now()))
+      && (rule.source !== 'mail' || rt.canWatchMailbox?.(record.botId, rule.accountId))
+      && (!rule.githubSignedIn || rt.canWatchGitHub?.(record.botId)))
+  }
+
+  function deferWatchRoomDelivery(id, roomId, roomAttempt) {
+    return enqueue(async () => {
+      if (!deliveryCurrent(id, roomId, roomAttempt)) return false
+      const record = records().find(row => row.id === id)
+      const rule = rules().find(row => row.id === record.ruleId)
+      const { roomQueuedAt, ...pending } = record
+      const rateHits = [...(rule.rateHits ?? [])]
+      const debit = rateHits.lastIndexOf(roomQueuedAt)
+      if (debit >= 0) rateHits.splice(debit, 1)
+      const next = { ...pending, status: 'deferred', roomAttempt: roomAttempt + 1, retryAt: now() + RETRY_MS }
+      const { pauseReason: _pauseReason, ...active } = rule
+      await save({
+        ...model(), rules: rules().map(item => item.id === rule.id ? { ...active, active: true, rateHits } : item),
+        records: withRecord(model(), next),
+      }, rt.teamWriteLease?.())
+      return true
+    })
   }
 
   function plan(rule, event, pending, staged = records()) {
@@ -482,7 +548,7 @@ export function install(rt, { now = Date.now, ticker = setInterval, networkObser
       }
       else state = { status: 'dead-letter', reason: 'pending-limit' }
       const decision = { id, eventId: event.id, event, targetKey, ruleId: rule.id, generation: rule.generation,
-        name: rule.name, botId: route.botId, mode: route.mode, source: rule.source, at: event.time, ...state }
+        name: rule.name, botId: route.botId, targetRoomId: route.targetRoomId, mode: route.mode, source: rule.source, at: event.time, ...state }
       return { decision, prior }
     })
   }
@@ -726,7 +792,8 @@ export function install(rt, { now = Date.now, ticker = setInterval, networkObser
           if (owner && (!['session', 'work', 'watchdog', 'room'].includes(body.source) || (body.source === 'work' && !body.workRef))) {
             throw refused('Choose your own activity or a shared group you belong to.')
           }
-          const form = owner ? { ...body, botId: owner, sourceBotId: owner, mode: body.mode ?? 'notify', conversationId: undefined, destinations: undefined } : body
+          const form = owner ? { ...body, botId: owner, sourceBotId: owner, mode: body.mode ?? 'notify',
+            conversationId: undefined, targetRoomId: undefined, destinations: undefined } : body
           rule = ruleFor(rt, form, prior, now())
           if (prior?.importId) rule.importId = prior.importId
           if (owner) {
@@ -751,13 +818,15 @@ export function install(rt, { now = Date.now, ticker = setInterval, networkObser
 
   rt.watchEndpoint = endpoint
   rt.ingestWatchPush = ingestPush
+  rt.canRunWatchRoomDelivery = deliveryCurrent
+  rt.deferWatchRoomDelivery = deferWatchRoomDelivery
   installWatchTools(rt, { access, endpoint, view })
   rt.ctx.effect?.(() => {
     const timer = ticker(tick, TICK_MS)
     timer.unref?.()
     const removeInbox = rt.addInboxSource?.(() => records()
-      .filter(row => row.status === 'notified' && publicBot(rt, row.botId))
-      .map(row => ({ kind: 'watch-event', ref: row.id, group: 'suggest', at: row.at, botId: row.botId, text: row.name })))
+      .filter(row => row.status === 'notified' && (row.targetRoomId ? publicRoom(rt, row.targetRoomId) : publicBot(rt, row.botId)))
+      .map(row => ({ kind: 'watch-event', ref: row.id, group: 'suggest', at: row.at, botId: row.botId || undefined, roomId: row.targetRoomId, text: row.name })))
     const offAdopted = rt.onAdopted?.(() => { nextChecks.clear(); journaled.clear() })
     return () => {
       stopped = true

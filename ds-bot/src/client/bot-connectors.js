@@ -48,7 +48,7 @@ export function BotConnectors({ bot, roster, actions, run, Card, disabled = fals
         ...(note ? [note] : []),
         ...list.map(connector => switchFor(connector, { blocked: true })),
       ]
-    : [...list, ...mailRow].map(connector => switchFor(connector))
+    : [...list, ...mailRow].map(connector => switchFor(connector, { blocked: connector.id === 'x-search' && bot.private === true }))
   if (Card) return h(Card, { title: t('Connectors') }, content)
   return h('div', { className: 'bt-drawer-model' },
     h('div', { key: 't', className: 'bt-section-title' }, t('Connectors')),

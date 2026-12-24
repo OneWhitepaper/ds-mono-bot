@@ -108,7 +108,7 @@ test('managed Codex device login refreshes its own account and invalidates saved
   const endpoint = (body) => rt.localAgentsEndpoint('local-agent-device-login', body)
   const { route, configDir, supportsDeviceLogin } = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute, name: 'Device' })
   assert.equal(supportsDeviceLogin, true)
-  await assert.rejects(rt.localAgentsEndpoint('local-agent-device-login', { route: baseRoute, action: 'start' }), /managed Codex/)
+  await assert.rejects(rt.localAgentsEndpoint('local-agent-device-login', { route: baseRoute, action: 'start' }), /managed CLI profile/)
   rt.state.localAgents.sessions.old = { route, cliSessionId: 'previous-device' }
   const expectState = async state => {
     for (let elapsed = 0; elapsed < 5000; elapsed += 20) {
@@ -125,6 +125,134 @@ test('managed Codex device login refreshes its own account and invalidates saved
   assert.deepEqual(await endpoint({ route, action: 'sign-out', confirm: true }), { state: 'signing-out' })
   await expectState('signed-out')
   assert.equal(existsSync(join(configDir, 'mock-signed-in')), false)
+})
+
+test('managed Claude Code sign-in submits to the selected process and leaves sibling profiles alone', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-claude-account-'))
+  const home = join(root, 'bot-home')
+  const baseRoute = 'local-claude-code'
+  const oldEngines = { ...ENGINES }
+  const cli = makeNodeScript(root, 'mock-claude.mjs', `
+    import { existsSync, writeFileSync, rmSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { createInterface } from 'node:readline'
+    const args = process.argv.slice(2)
+    if (args[0] === '--version') {
+      console.log('2.1.316 (Claude Code)')
+    } else {
+      const folder = process.env.CLAUDE_CONFIG_DIR
+      if (!folder?.includes('bot-home')) process.exit(3)
+      const state = join(folder, 'mock-signed-in')
+      if (args.join(' ') === 'auth login') {
+        process.stderr.write('Paste code here if prompted: ')
+        for await (const code of createInterface({ input: process.stdin })) {
+          if (code !== 'fixture-code#state') process.exit(4)
+          writeFileSync(state, '')
+        }
+      } else if (args.join(' ') === 'auth logout') {
+        rmSync(state)
+      } else if (args.join(' ') === 'auth status') {
+        const loggedIn = existsSync(state)
+        console.log(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none' }))
+      } else {
+        process.exit(5)
+      }
+    }
+  `)
+  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
+  ENGINES[baseRoute] = { ...oldEngines[baseRoute], command: cli, commands: [cli] }
+  const owner = new Context()
+  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
+  const rt = { ctx, home, state: { localAgents: { custom: [], profiles: [], sessions: {} }, bots: {} }, save: async () => {} }
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    Object.assign(ENGINES, oldEngines)
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
+  })
+  installLocalAgents(rt)
+  const add = name => rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute, name })
+  const profile = await add('Work')
+  const sibling = await add('Personal')
+  assert.equal(profile.loginKind, 'claude')
+  const endpoint = (action, payload = {}) => rt.localAgentsEndpoint('local-agent-device-login', { route: profile.route, action, ...payload })
+  const expectState = async state => {
+    for (let i = 0; i < 250; i++) {
+      const status = await endpoint('status')
+      if (status.state === state) return status
+      await delay(20)
+    }
+    assert.equal((await endpoint('status')).state, state)
+  }
+  assert.deepEqual(await endpoint('start'), { state: 'starting' })
+  assert.deepEqual(await expectState('waiting'), { state: 'waiting', acceptsCode: true })
+  await assert.rejects(endpoint('submit-code', { route: sibling.route, code: 'fixture-code#state' }), /No sign-in is waiting/)
+  assert.deepEqual(await endpoint('submit-code', { code: 'fixture-code#state' }), { state: 'submitting' })
+  await expectState('done')
+  assert.equal(existsSync(join(profile.configDir, 'mock-signed-in')), true)
+  assert.equal(existsSync(join(sibling.configDir, 'mock-signed-in')), false)
+  await assert.rejects(endpoint('sign-out'), /Confirm signing out/)
+  assert.deepEqual(await endpoint('sign-out', { confirm: true }), { state: 'signing-out' })
+  await expectState('signed-out')
+  assert.equal(existsSync(join(profile.configDir, 'mock-signed-in')), false)
+})
+
+test('guided global Cursor sign-in requires confirmation and verifies with the selected CLI', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-global-account-'))
+  const route = 'local-cursor-cli'
+  const stateFile = join(root, 'mock-signed-in')
+  const oldEngines = { ...ENGINES }
+  const cli = makeNodeScript(root, 'mock-cursor.mjs', `
+    import { existsSync, writeFileSync, rmSync } from 'node:fs'
+    const state = ${JSON.stringify(stateFile)}
+    const command = process.argv.slice(2).join(' ')
+    if (command === '--version') console.log('cursor-agent 1.0.0')
+    else if (command === 'login') {
+      if (process.env.NO_OPEN_BROWSER || process.env.CURSOR_API_KEY) process.exit(2)
+      writeFileSync(state, '')
+    } else if (command === 'logout') rmSync(state)
+    else if (command === 'status') {
+      const signedIn = existsSync(state)
+      console.log(signedIn ? 'Logged in' : 'Not logged in')
+      process.exitCode = signedIn ? 0 : 1
+    } else process.exitCode = 2
+  `)
+  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
+  ENGINES[route] = { ...oldEngines[route], command: cli, commands: [cli] }
+  const owner = new Context()
+  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
+  const rt = {
+    ctx, home: root,
+    state: { localAgents: { custom: [], profiles: [], sessions: { old: { route, cliSessionId: 'previous-account' } } }, bots: {} },
+    save: async () => {},
+  }
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    Object.assign(ENGINES, oldEngines)
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
+  })
+  installLocalAgents(rt)
+  const endpoint = (action, confirm) => rt.localAgentsEndpoint('local-agent-device-login', { route, action, confirm })
+  const expectState = async state => {
+    for (let i = 0; i < 250; i++) {
+      if ((await endpoint('status')).state === state) return
+      await delay(20)
+    }
+    assert.equal((await endpoint('status')).state, state)
+  }
+  await assert.rejects(endpoint('start'), /Confirm changing the shared CLI sign-in/)
+  assert.equal(existsSync(stateFile), false)
+  const list = await rt.localAgentsEndpoint('local-agents')
+  assert.equal(list.detected.find(agent => agent.route === route)?.loginKind, 'browser')
+  assert.deepEqual(await endpoint('start', true), { state: 'starting' })
+  await expectState('done')
+  assert.equal(rt.state.localAgents.sessions.old, undefined)
+  await assert.rejects(endpoint('sign-out'), /Confirm changing the shared CLI sign-in/)
+  assert.equal(existsSync(stateFile), true)
+  assert.deepEqual(await endpoint('sign-out', true), { state: 'signing-out' })
+  await expectState('signed-out')
+  assert.equal(existsSync(stateFile), false)
 })
 
 test('profile route parsing, validation, env isolation, and sign-in hints', (t) => {

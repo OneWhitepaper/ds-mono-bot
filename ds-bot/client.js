@@ -45,6 +45,45 @@ var init_momo_copy = __esm({
   "src/client/locales/momo-copy.js"() {
     MOMO_COPY = {
       "zh": {
+        "{name} account": "{name} 账号",
+        "Starting sign-in…": "正在启动登录…",
+        "Checking the CLI account…": "正在检查 CLI 账号…",
+        "Signed in.": "已登录。",
+        "Signed out.": "已退出登录。",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "无法更改 CLI 登录状态。请检查 CLI 或使用登录命令。",
+        "This changes the CLI account shared with your terminal.": "此操作会更改与终端共用的 CLI 账号。",
+        "Sign in with browser": "通过浏览器登录",
+        "Grok CLI account": "Grok CLI 账号",
+        "Starting Grok sign-in…": "正在启动 Grok 登录…",
+        "Checking the Grok account…": "正在检查 Grok 账号…",
+        "Grok signed in.": "Grok 已登录。",
+        "Grok signed out.": "Grok 已退出登录。",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "无法更改 Grok 登录状态。请检查 CLI，或使用登录命令。",
+        "This changes the Grok account shared with your terminal.": "此操作会更改与终端共用的 Grok 账号。",
+        "Sign in with Grok": "使用 Grok 登录",
+        "Confirm sign in": "确认登录",
+        "Private tunnel": "私有隧道",
+        "Connection method": "连接方式",
+        "Relay server": "中转服务器",
+        "Tunnel address": "隧道地址",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "使用 Tailscale Serve 或经 SSH 连接的可信 TLS 代理。",
+        "Local port": "本地端口",
+        "Local relay ready": "本机中转已就绪",
+        "Enter a wss:// address for the private tunnel": "请输入私有隧道的 wss:// 地址",
+        "Enter a local port from 1 to 65535": "请输入 1 到 65535 之间的本地端口",
+        "Could not start the private tunnel. Check that the local port is free.": "无法启动私有隧道。请检查本地端口是否被占用。",
+        "Claude Code account": "Claude Code 账号",
+        "Starting Claude Code sign-in…": "正在启动 Claude Code 登录…",
+        "Complete sign-in in your browser.": "请在浏览器中完成登录。",
+        "If the browser shows a code, enter it here.": "如果浏览器显示验证码，请在此输入。",
+        "Completing sign-in…": "正在完成登录…",
+        "Checking the Claude Code account…": "正在检查 Claude Code 账号…",
+        "Claude Code signed in.": "Claude Code 已登录。",
+        "Claude Code signed out.": "Claude Code 已退出登录。",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "无法更改 Claude Code 登录状态。请检查 CLI，或使用登录命令。",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "要退出此 Claude Code 配置的登录吗？重新登录后，MoMo 会创建新的 CLI 会话。",
+        "Submit code": "提交授权码",
+        "Sign in with Claude": "使用 Claude 登录",
         "Codex account": "Codex 账号",
         "Starting Codex sign-in…": "正在启动 Codex 登录…",
         "Enter this code in your browser.": "请在浏览器中输入此验证码。",
@@ -816,6 +855,35 @@ var init_momo_copy = __esm({
         "MoMo bot is shutting down": "MoMo bot 正在关闭"
       },
       "zh-TW": {
+        "{name} account": "{name} 帳號",
+        "Starting sign-in…": "正在啟動登入…",
+        "Checking the CLI account…": "正在檢查 CLI 帳號…",
+        "Signed in.": "已登入。",
+        "Signed out.": "已登出。",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "無法變更 CLI 登入狀態。請檢查 CLI 或使用登入指令。",
+        "This changes the CLI account shared with your terminal.": "此操作會變更與終端機共用的 CLI 帳號。",
+        "Sign in with browser": "透過瀏覽器登入",
+        "Grok CLI account": "Grok CLI 帳號",
+        "Starting Grok sign-in…": "正在啟動 Grok 登入…",
+        "Checking the Grok account…": "正在檢查 Grok 帳號…",
+        "Grok signed in.": "Grok 已登入。",
+        "Grok signed out.": "Grok 已登出。",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "無法更改 Grok 登入狀態。請檢查 CLI，或使用登入指令。",
+        "This changes the Grok account shared with your terminal.": "此操作會更改與終端機共用的 Grok 帳號。",
+        "Sign in with Grok": "使用 Grok 登入",
+        "Confirm sign in": "確認登入",
+        "Claude Code account": "Claude Code 帳號",
+        "Starting Claude Code sign-in…": "正在啟動 Claude Code 登入…",
+        "Complete sign-in in your browser.": "請在瀏覽器中完成登入。",
+        "If the browser shows a code, enter it here.": "如果瀏覽器顯示驗證碼，請在此輸入。",
+        "Completing sign-in…": "正在完成登入…",
+        "Checking the Claude Code account…": "正在檢查 Claude Code 帳號…",
+        "Claude Code signed in.": "Claude Code 已登入。",
+        "Claude Code signed out.": "Claude Code 已登出。",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "無法更改 Claude Code 登入狀態。請檢查 CLI，或使用登入指令。",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "要登出此 Claude Code 設定檔嗎？重新登入後，MoMo 將建立新的 CLI 工作階段。",
+        "Submit code": "送出授權碼",
+        "Sign in with Claude": "使用 Claude 登入",
         "Codex account": "Codex 帳號",
         "Starting Codex sign-in…": "正在啟動 Codex 登入…",
         "Enter this code in your browser.": "請在瀏覽器中輸入此驗證碼。",
@@ -1584,9 +1652,59 @@ var init_momo_copy = __esm({
         "MoMo bot is still loading this chat.": "MoMo bot 還在加載這個對話。",
         "This is not a photo MoMo bot can send": "這不是 MoMo bot 能傳送的照片",
         "This is not a file MoMo bot can send": "這不是 MoMo bot 能傳送的文件",
-        "MoMo bot is shutting down": "MoMo bot 正在關閉"
+        "MoMo bot is shutting down": "MoMo bot 正在關閉",
+        "Private tunnel": "私有通道",
+        "Connection method": "連線方式",
+        "Relay server": "中繼伺服器",
+        "Tunnel address": "通道位址",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "使用 Tailscale Serve 或經由 SSH 連線的可信 TLS 代理。",
+        "Local port": "本機連接埠",
+        "Local relay ready": "本機中繼已就緒",
+        "Enter a wss:// address for the private tunnel": "請輸入私有通道的 wss:// 位址",
+        "Enter a local port from 1 to 65535": "請輸入 1 到 65535 之間的本機連接埠",
+        "Could not start the private tunnel. Check that the local port is free.": "無法啟動私有通道。請檢查本機連接埠是否已被占用。",
+        "Document scripts and unapproved resources are blocked in this preview": "此預覽已阻止文件腳本及未經授權的資源"
       },
       "ja": {
+        "{name} account": "{name} アカウント",
+        "Starting sign-in…": "ログインを開始しています…",
+        "Checking the CLI account…": "CLI アカウントを確認しています…",
+        "Signed in.": "ログインしました。",
+        "Signed out.": "ログアウトしました。",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "CLI のログイン状態を変更できませんでした。CLI を確認するか、ログインコマンドを使用してください。",
+        "This changes the CLI account shared with your terminal.": "ターミナルと共有する CLI アカウントが変更されます。",
+        "Sign in with browser": "ブラウザーでログイン",
+        "Grok CLI account": "Grok CLI アカウント",
+        "Starting Grok sign-in…": "Grok へのログインを開始しています…",
+        "Checking the Grok account…": "Grok アカウントを確認しています…",
+        "Grok signed in.": "Grok にログインしました。",
+        "Grok signed out.": "Grok からログアウトしました。",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "Grok のログイン状態を変更できませんでした。CLI を確認するか、ログインコマンドを使ってください。",
+        "This changes the Grok account shared with your terminal.": "ターミナルと共有している Grok アカウントが変更されます。",
+        "Sign in with Grok": "Grok でログイン",
+        "Confirm sign in": "ログインを確認",
+        "Claude Code account": "Claude Code アカウント",
+        "Starting Claude Code sign-in…": "Claude Code へのログインを開始しています…",
+        "Complete sign-in in your browser.": "ブラウザーでログインを完了してください。",
+        "If the browser shows a code, enter it here.": "ブラウザーにコードが表示された場合は、ここに入力してください。",
+        "Completing sign-in…": "ログインを完了しています…",
+        "Checking the Claude Code account…": "Claude Code アカウントを確認しています…",
+        "Claude Code signed in.": "Claude Code にログインしました。",
+        "Claude Code signed out.": "Claude Code からログアウトしました。",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "Claude Code のログイン状態を変更できませんでした。CLI を確認するか、ログインコマンドを使ってください。",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "この Claude Code プロファイルからログアウトしますか？ 再ログイン後、MoMo は新しい CLI セッションを開始します。",
+        "Submit code": "コードを送信",
+        "Sign in with Claude": "Claude でログイン",
+        "Private tunnel": "プライベートトンネル",
+        "Connection method": "接続方法",
+        "Relay server": "リレーサーバー",
+        "Tunnel address": "トンネルのアドレス",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "Tailscale Serve または SSH 経由の信頼できる TLS プロキシを使用してください。",
+        "Local port": "ローカルポート",
+        "Local relay ready": "ローカルリレーの準備完了",
+        "Enter a wss:// address for the private tunnel": "プライベートトンネルの wss:// アドレスを入力してください",
+        "Enter a local port from 1 to 65535": "1〜65535 のローカルポートを入力してください",
+        "Could not start the private tunnel. Check that the local port is free.": "プライベートトンネルを起動できませんでした。ローカルポートが空いているか確認してください。",
         "Codex account": "Codex アカウント",
         "Starting Codex sign-in…": "Codex のログインを開始しています…",
         "Enter this code in your browser.": "ブラウザーにこのコードを入力してください。",
@@ -2361,6 +2479,45 @@ var init_momo_copy = __esm({
         "Mark as read": "既読にする"
       },
       "ko": {
+        "{name} account": "{name} 계정",
+        "Starting sign-in…": "로그인 시작 중…",
+        "Checking the CLI account…": "CLI 계정 확인 중…",
+        "Signed in.": "로그인했습니다.",
+        "Signed out.": "로그아웃했습니다.",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "CLI 로그인 상태를 변경할 수 없습니다. CLI를 확인하거나 로그인 명령을 사용하세요.",
+        "This changes the CLI account shared with your terminal.": "터미널과 공유하는 CLI 계정이 변경됩니다.",
+        "Sign in with browser": "브라우저에서 로그인",
+        "Grok CLI account": "Grok CLI 계정",
+        "Starting Grok sign-in…": "Grok 로그인 시작 중…",
+        "Checking the Grok account…": "Grok 계정 확인 중…",
+        "Grok signed in.": "Grok에 로그인했습니다.",
+        "Grok signed out.": "Grok에서 로그아웃했습니다.",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "Grok 로그인 상태를 변경할 수 없습니다. CLI를 확인하거나 로그인 명령을 사용하세요.",
+        "This changes the Grok account shared with your terminal.": "터미널과 공유하는 Grok 계정이 변경됩니다.",
+        "Sign in with Grok": "Grok으로 로그인",
+        "Confirm sign in": "로그인 확인",
+        "Claude Code account": "Claude Code 계정",
+        "Starting Claude Code sign-in…": "Claude Code 로그인 시작 중…",
+        "Complete sign-in in your browser.": "브라우저에서 로그인을 완료하세요.",
+        "If the browser shows a code, enter it here.": "브라우저에 코드가 표시되면 여기에 입력하세요.",
+        "Completing sign-in…": "로그인 완료 중…",
+        "Checking the Claude Code account…": "Claude Code 계정 확인 중…",
+        "Claude Code signed in.": "Claude Code에 로그인했습니다.",
+        "Claude Code signed out.": "Claude Code에서 로그아웃했습니다.",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "Claude Code 로그인 상태를 변경할 수 없습니다. CLI를 확인하거나 로그인 명령을 사용하세요.",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "이 Claude Code 프로필에서 로그아웃할까요? 다시 로그인하면 MoMo가 새 CLI 세션을 시작합니다.",
+        "Submit code": "코드 제출",
+        "Sign in with Claude": "Claude로 로그인",
+        "Private tunnel": "비공개 터널",
+        "Connection method": "연결 방식",
+        "Relay server": "릴레이 서버",
+        "Tunnel address": "터널 주소",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "Tailscale Serve 또는 SSH를 통한 신뢰할 수 있는 TLS 프록시를 사용하세요.",
+        "Local port": "로컬 포트",
+        "Local relay ready": "로컬 릴레이 준비 완료",
+        "Enter a wss:// address for the private tunnel": "비공개 터널의 wss:// 주소를 입력하세요",
+        "Enter a local port from 1 to 65535": "1~65535 사이의 로컬 포트를 입력하세요",
+        "Could not start the private tunnel. Check that the local port is free.": "비공개 터널을 시작할 수 없습니다. 로컬 포트가 사용 중인지 확인하세요.",
         "Codex account": "Codex 계정",
         "Starting Codex sign-in…": "Codex 로그인 시작 중…",
         "Enter this code in your browser.": "브라우저에 이 코드를 입력하세요.",
@@ -3136,6 +3293,45 @@ var init_momo_copy = __esm({
         "Mark as read": "읽음으로 표시"
       },
       "es": {
+        "{name} account": "Cuenta de {name}",
+        "Starting sign-in…": "Iniciando sesión…",
+        "Checking the CLI account…": "Comprobando la cuenta de la CLI…",
+        "Signed in.": "Sesión iniciada.",
+        "Signed out.": "Sesión cerrada.",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "No se pudo cambiar la sesión de la CLI. Revisa la CLI o usa el comando de inicio de sesión.",
+        "This changes the CLI account shared with your terminal.": "Esto cambia la cuenta de la CLI que compartes con el terminal.",
+        "Sign in with browser": "Iniciar sesión con el navegador",
+        "Grok CLI account": "Cuenta de Grok CLI",
+        "Starting Grok sign-in…": "Iniciando sesión en Grok…",
+        "Checking the Grok account…": "Comprobando la cuenta de Grok…",
+        "Grok signed in.": "Sesión iniciada en Grok.",
+        "Grok signed out.": "Sesión cerrada en Grok.",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "No se pudo cambiar el estado de la sesión de Grok. Comprueba la CLI o usa el comando de inicio de sesión.",
+        "This changes the Grok account shared with your terminal.": "Esto cambia la cuenta de Grok que compartes con el terminal.",
+        "Sign in with Grok": "Iniciar sesión con Grok",
+        "Confirm sign in": "Confirmar inicio de sesión",
+        "Claude Code account": "Cuenta de Claude Code",
+        "Starting Claude Code sign-in…": "Iniciando sesión en Claude Code…",
+        "Complete sign-in in your browser.": "Completa el inicio de sesión en tu navegador.",
+        "If the browser shows a code, enter it here.": "Si el navegador muestra un código, introdúcelo aquí.",
+        "Completing sign-in…": "Completando el inicio de sesión…",
+        "Checking the Claude Code account…": "Comprobando la cuenta de Claude Code…",
+        "Claude Code signed in.": "Sesión iniciada en Claude Code.",
+        "Claude Code signed out.": "Sesión cerrada en Claude Code.",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "No se pudo cambiar el estado de la sesión de Claude Code. Comprueba la CLI o usa el comando de inicio de sesión.",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "¿Cerrar la sesión de este perfil de Claude Code? MoMo iniciará nuevas sesiones de CLI cuando vuelvas a iniciar sesión.",
+        "Submit code": "Enviar código",
+        "Sign in with Claude": "Iniciar sesión con Claude",
+        "Private tunnel": "Túnel privado",
+        "Connection method": "Método de conexión",
+        "Relay server": "Servidor de retransmisión",
+        "Tunnel address": "Dirección del túnel",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "Usa Tailscale Serve o un proxy TLS de confianza a través de SSH.",
+        "Local port": "Puerto local",
+        "Local relay ready": "Retransmisión local lista",
+        "Enter a wss:// address for the private tunnel": "Introduce una dirección wss:// para el túnel privado",
+        "Enter a local port from 1 to 65535": "Introduce un puerto local del 1 al 65535",
+        "Could not start the private tunnel. Check that the local port is free.": "No se pudo iniciar el túnel privado. Comprueba que el puerto local esté libre.",
         "Codex account": "Cuenta de Codex",
         "Starting Codex sign-in…": "Iniciando sesión en Codex…",
         "Enter this code in your browser.": "Introduce este código en el navegador.",
@@ -3910,6 +4106,45 @@ var init_momo_copy = __esm({
         "Mark as read": "Marcar como leída"
       },
       "fr": {
+        "{name} account": "Compte {name}",
+        "Starting sign-in…": "Démarrage de la connexion…",
+        "Checking the CLI account…": "Vérification du compte CLI…",
+        "Signed in.": "Connecté.",
+        "Signed out.": "Déconnecté.",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "Impossible de modifier la connexion à la CLI. Vérifiez la CLI ou utilisez la commande de connexion.",
+        "This changes the CLI account shared with your terminal.": "Cette action modifie le compte CLI partagé avec votre terminal.",
+        "Sign in with browser": "Se connecter dans le navigateur",
+        "Grok CLI account": "Compte Grok CLI",
+        "Starting Grok sign-in…": "Démarrage de la connexion à Grok…",
+        "Checking the Grok account…": "Vérification du compte Grok…",
+        "Grok signed in.": "Connecté à Grok.",
+        "Grok signed out.": "Déconnecté de Grok.",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "Impossible de modifier la connexion à Grok. Vérifiez la CLI ou utilisez la commande de connexion.",
+        "This changes the Grok account shared with your terminal.": "Cela modifie le compte Grok partagé avec votre terminal.",
+        "Sign in with Grok": "Se connecter avec Grok",
+        "Confirm sign in": "Confirmer la connexion",
+        "Claude Code account": "Compte Claude Code",
+        "Starting Claude Code sign-in…": "Démarrage de la connexion à Claude Code…",
+        "Complete sign-in in your browser.": "Terminez la connexion dans votre navigateur.",
+        "If the browser shows a code, enter it here.": "Si le navigateur affiche un code, saisissez-le ici.",
+        "Completing sign-in…": "Connexion en cours…",
+        "Checking the Claude Code account…": "Vérification du compte Claude Code…",
+        "Claude Code signed in.": "Connecté à Claude Code.",
+        "Claude Code signed out.": "Déconnecté de Claude Code.",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "Impossible de modifier la connexion à Claude Code. Vérifiez la CLI ou utilisez la commande de connexion.",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "Se déconnecter de ce profil Claude Code ? MoMo ouvrira de nouvelles sessions CLI après la reconnexion.",
+        "Submit code": "Envoyer le code",
+        "Sign in with Claude": "Se connecter avec Claude",
+        "Private tunnel": "Tunnel privé",
+        "Connection method": "Mode de connexion",
+        "Relay server": "Serveur relais",
+        "Tunnel address": "Adresse du tunnel",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "Utilisez Tailscale Serve ou un proxy TLS de confiance via SSH.",
+        "Local port": "Port local",
+        "Local relay ready": "Relais local prêt",
+        "Enter a wss:// address for the private tunnel": "Saisissez une adresse wss:// pour le tunnel privé",
+        "Enter a local port from 1 to 65535": "Saisissez un port local entre 1 et 65535",
+        "Could not start the private tunnel. Check that the local port is free.": "Impossible de démarrer le tunnel privé. Vérifiez que le port local est libre.",
         "Codex account": "Compte Codex",
         "Starting Codex sign-in…": "Connexion à Codex en cours…",
         "Enter this code in your browser.": "Saisissez ce code dans votre navigateur.",
@@ -4685,6 +4920,45 @@ var init_momo_copy = __esm({
         "Mark as read": "Marquer comme lue"
       },
       "de": {
+        "{name} account": "{name}-Konto",
+        "Starting sign-in…": "Anmeldung wird gestartet…",
+        "Checking the CLI account…": "CLI-Konto wird geprüft…",
+        "Signed in.": "Angemeldet.",
+        "Signed out.": "Abgemeldet.",
+        "Could not change the CLI sign-in. Check the CLI or use the sign-in command.": "Die CLI-Anmeldung konnte nicht geändert werden. Prüfe die CLI oder verwende den Anmeldebefehl.",
+        "This changes the CLI account shared with your terminal.": "Dadurch wird das CLI-Konto geändert, das du mit deinem Terminal teilst.",
+        "Sign in with browser": "Im Browser anmelden",
+        "Grok CLI account": "Grok CLI-Konto",
+        "Starting Grok sign-in…": "Grok-Anmeldung wird gestartet…",
+        "Checking the Grok account…": "Grok-Konto wird geprüft…",
+        "Grok signed in.": "Bei Grok angemeldet.",
+        "Grok signed out.": "Von Grok abgemeldet.",
+        "Could not change the Grok sign-in. Check the CLI or use the sign-in command.": "Der Grok-Anmeldestatus konnte nicht geändert werden. Prüfe die CLI oder nutze den Anmeldebefehl.",
+        "This changes the Grok account shared with your terminal.": "Damit änderst du das mit deinem Terminal gemeinsam genutzte Grok-Konto.",
+        "Sign in with Grok": "Mit Grok anmelden",
+        "Confirm sign in": "Anmeldung bestätigen",
+        "Claude Code account": "Claude Code-Konto",
+        "Starting Claude Code sign-in…": "Claude Code-Anmeldung wird gestartet…",
+        "Complete sign-in in your browser.": "Schließe die Anmeldung im Browser ab.",
+        "If the browser shows a code, enter it here.": "Wenn der Browser einen Code anzeigt, gib ihn hier ein.",
+        "Completing sign-in…": "Anmeldung wird abgeschlossen…",
+        "Checking the Claude Code account…": "Claude Code-Konto wird geprüft…",
+        "Claude Code signed in.": "Bei Claude Code angemeldet.",
+        "Claude Code signed out.": "Von Claude Code abgemeldet.",
+        "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command.": "Der Claude Code-Anmeldestatus konnte nicht geändert werden. Prüfe die CLI oder nutze den Anmeldebefehl.",
+        "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again.": "Von diesem Claude Code-Profil abmelden? MoMo startet nach der erneuten Anmeldung neue CLI-Sitzungen.",
+        "Submit code": "Code senden",
+        "Sign in with Claude": "Mit Claude anmelden",
+        "Private tunnel": "Privater Tunnel",
+        "Connection method": "Verbindungsmethode",
+        "Relay server": "Relay-Server",
+        "Tunnel address": "Tunneladresse",
+        "Use Tailscale Serve or a trusted TLS proxy over SSH.": "Verwende Tailscale Serve oder einen vertrauenswürdigen TLS-Proxy über SSH.",
+        "Local port": "Lokaler Port",
+        "Local relay ready": "Lokaler Relay bereit",
+        "Enter a wss:// address for the private tunnel": "Gib eine wss://-Adresse für den privaten Tunnel ein",
+        "Enter a local port from 1 to 65535": "Gib einen lokalen Port von 1 bis 65535 ein",
+        "Could not start the private tunnel. Check that the local port is free.": "Der private Tunnel konnte nicht gestartet werden. Prüfe, ob der lokale Port frei ist.",
         "Codex account": "Codex-Konto",
         "Starting Codex sign-in…": "Codex-Anmeldung wird gestartet…",
         "Enter this code in your browser.": "Gib diesen Code im Browser ein.",
@@ -6030,6 +6304,9 @@ var init_zh = __esm({
       "Workspace folder changes": "工作区文件夹变化",
       "Workspace-relative folder": "相对于工作区的文件夹",
       "Bot to watch": "监控的 Bot",
+      "Watch destination": "监控投递目标",
+      "Wake the group": "唤醒整个群聊",
+      "Forward Watch alerts": "转发 Watch 提醒",
       "Delivery Bot": "接收的 Bot",
       "Delivery conversation": "接收会话",
       "Delivery mode": "投递方式",
@@ -8696,7 +8973,7 @@ var init_zh = __esm({
       "Preview truncated for size": "因体积过大，预览已截断",
       "Converted from {ext}": "已从 {ext} 转换",
       "Preview unavailable in this environment": "当前环境暂不支持预览",
-      "Scripts and external or local resources are blocked in this preview": "此预览已阻止脚本以及外部或本地资源",
+      "Document scripts and unapproved resources are blocked in this preview": "此预览已阻止文档脚本及未经授权的资源",
       "Select a file to preview": "选择一个文件进行预览",
       "Preview": "预览",
       "File truncated for preview": "文件较大，仅展示预览片段",
@@ -9934,6 +10211,9 @@ var init_zh_tw = __esm({
       "Additional watch destination": "額外的監控傳送目標",
       "Add watch destination": "新增監控傳送目標",
       "Watch event history": "監控事件記錄",
+      "Watch destination": "監控投遞目標",
+      "Wake the group": "喚醒整個群聊",
+      "Forward Watch alerts": "轉發 Watch 提醒",
       "Load Watch events": "載入監控事件",
       "Watch event scope": "監控事件範圍",
       "Shared events": "共享事件",
@@ -10194,6 +10474,9 @@ var init_ja = __esm({
       "Workspace folder changes": "ワークスペースのフォルダー変更",
       "Workspace-relative folder": "ワークスペースからの相対フォルダー",
       "Bot to watch": "監視する Bot",
+      "Watch destination": "監視の配信先",
+      "Wake the group": "グループ全体を起動",
+      "Forward Watch alerts": "Watch 通知を転送",
       "Delivery Bot": "配信先の Bot",
       "Delivery conversation": "配信先の会話",
       "Delivery mode": "配信方法",
@@ -13025,7 +13308,7 @@ var init_ja = __esm({
       "Preview truncated for size": "サイズ制限のためプレビューを省略しました",
       "Converted from {ext}": "{ext} から変換済み",
       "Preview unavailable in this environment": "この環境ではプレビューできません",
-      "Scripts and external or local resources are blocked in this preview": "このプレビューではスクリプトと外部またはローカルのリソースがブロックされています",
+      "Document scripts and unapproved resources are blocked in this preview": "このプレビューでは文書のスクリプトと承認されていないリソースがブロックされています",
       "Select a file to preview": "プレビューするファイルを選択",
       "Preview": "プレビュー",
       "File truncated for preview": "プレビュー用に一部のみ表示しています",
@@ -14696,6 +14979,9 @@ var init_ko = __esm({
       "Workspace folder changes": "작업 공간 폴더 변경",
       "Workspace-relative folder": "작업 공간 기준 상대 폴더",
       "Bot to watch": "모니터링할 Bot",
+      "Watch destination": "Watch 전달 대상",
+      "Wake the group": "그룹 전체 깨우기",
+      "Forward Watch alerts": "Watch 알림 전달",
       "Delivery Bot": "수신 Bot",
       "Delivery conversation": "수신 대화",
       "Delivery mode": "전달 방식",
@@ -17571,7 +17857,7 @@ var init_ko = __esm({
       "Preview truncated for size": "크기 제한으로 미리 보기가 일부 생략되었습니다",
       "Converted from {ext}": "{ext}에서 변환됨",
       "Preview unavailable in this environment": "이 환경에서는 미리 보기를 사용할 수 없습니다",
-      "Scripts and external or local resources are blocked in this preview": "이 미리 보기에서는 스크립트와 외부 또는 로컬 리소스가 차단됩니다",
+      "Document scripts and unapproved resources are blocked in this preview": "이 미리 보기에서는 문서 스크립트와 승인되지 않은 리소스가 차단됩니다",
       "Select a file to preview": "미리 볼 파일을 선택하세요",
       "Preview": "미리 보기",
       "File truncated for preview": "미리 보기를 위해 파일 일부만 표시됩니다",
@@ -19243,6 +19529,9 @@ var init_es = __esm({
       "Workspace folder changes": "Cambios en la carpeta del espacio de trabajo",
       "Workspace-relative folder": "Carpeta relativa al espacio de trabajo",
       "Bot to watch": "Bot que se supervisa",
+      "Watch destination": "Destino de entrega de Watch",
+      "Wake the group": "Activar todo el grupo",
+      "Forward Watch alerts": "Reenviar alertas de Watch",
       "Delivery Bot": "Bot destinatario",
       "Delivery conversation": "Conversación de destino",
       "Delivery mode": "Modo de entrega",
@@ -22118,7 +22407,7 @@ var init_es = __esm({
       "Preview truncated for size": "Vista previa truncada por tamaño",
       "Converted from {ext}": "Convertido de {ext}",
       "Preview unavailable in this environment": "Vista previa no disponible en este entorno",
-      "Scripts and external or local resources are blocked in this preview": "Los scripts y los recursos externos o locales están bloqueados en esta vista previa",
+      "Document scripts and unapproved resources are blocked in this preview": "Los scripts del documento y los recursos no autorizados están bloqueados en esta vista previa",
       "Select a file to preview": "Selecciona un archivo para previsualizar",
       "Preview": "Vista previa",
       "File truncated for preview": "Archivo truncado para la vista previa",
@@ -23790,6 +24079,9 @@ var init_fr = __esm({
       "Workspace folder changes": "Modifications du dossier de travail",
       "Workspace-relative folder": "Dossier relatif à l’espace de travail",
       "Bot to watch": "Bot à surveiller",
+      "Watch destination": "Destination de livraison Watch",
+      "Wake the group": "Réveiller tout le groupe",
+      "Forward Watch alerts": "Transférer les alertes Watch",
       "Delivery Bot": "Bot destinataire",
       "Delivery conversation": "Conversation de destination",
       "Delivery mode": "Mode de remise",
@@ -26621,7 +26913,7 @@ var init_fr = __esm({
       "Preview truncated for size": "Aperçu tronqué en raison de la taille",
       "Converted from {ext}": "Converti depuis {ext}",
       "Preview unavailable in this environment": "Aperçu indisponible dans cet environnement",
-      "Scripts and external or local resources are blocked in this preview": "Les scripts et les ressources externes ou locales sont bloqués dans cet aperçu",
+      "Document scripts and unapproved resources are blocked in this preview": "Les scripts du document et les ressources non autorisées sont bloqués dans cet aperçu",
       "Select a file to preview": "Sélectionnez un fichier à prévisualiser",
       "Preview": "Aperçu",
       "File truncated for preview": "Fichier tronqué pour l'aperçu",
@@ -28292,6 +28584,9 @@ var init_de = __esm({
       "Workspace folder changes": "Ordneränderungen im Arbeitsbereich",
       "Workspace-relative folder": "Relativer Ordner im Arbeitsbereich",
       "Bot to watch": "Überwachter Bot",
+      "Watch destination": "Watch-Zustellziel",
+      "Wake the group": "Die ganze Gruppe aktivieren",
+      "Forward Watch alerts": "Watch-Meldungen weiterleiten",
       "Delivery Bot": "Empfänger-Bot",
       "Delivery conversation": "Zielgespräch",
       "Delivery mode": "Zustellmodus",
@@ -31167,7 +31462,7 @@ var init_de = __esm({
       "Preview truncated for size": "Vorschau aus Größengründen gekürzt",
       "Converted from {ext}": "Aus {ext} konvertiert",
       "Preview unavailable in this environment": "Vorschau in dieser Umgebung nicht verfügbar",
-      "Scripts and external or local resources are blocked in this preview": "Skripte sowie externe oder lokale Ressourcen sind in dieser Vorschau blockiert",
+      "Document scripts and unapproved resources are blocked in this preview": "Dokumentskripte und nicht autorisierte Ressourcen sind in dieser Vorschau blockiert",
       "Select a file to preview": "Datei für Vorschau auswählen",
       "Preview": "Vorschau",
       "File truncated for preview": "Datei für Vorschau gekürzt",
@@ -49176,6 +49471,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-la-path{font-size:12px;line-height:16px;font-family:var(--bt-mono);color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-la-note{margin-top:2px}
 .bt-la-actions{gap:8px;flex-wrap:wrap}
+.bt-la-actions form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bt-set-input{min-width:160px;max-width:240px}
 .bt-la-test{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none;max-width:100%}
 .bt-la-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-la-state[data-state=true] .bt-cli-dot{background:var(--bt-green)}
@@ -64928,7 +65225,7 @@ function BotConnectors({ bot, roster, actions, run: run2, Card: Card2, disabled 
     ...mailRow.map((connector) => switchFor(connector)),
     ...note ? [note] : [],
     ...list.map((connector) => switchFor(connector, { blocked: true }))
-  ] : [...list, ...mailRow].map((connector) => switchFor(connector));
+  ] : [...list, ...mailRow].map((connector) => switchFor(connector, { blocked: connector.id === "x-search" && bot.private === true }));
   if (Card2) return (0, import_react50.createElement)(Card2, { title: t("Connectors") }, content);
   return (0, import_react50.createElement)(
     "div",
@@ -70400,7 +70697,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   function triggerBody() {
     if (source.kind === "bot") {
       if (source.handoff === true) return (0, import_react62.createElement)(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments });
-      if (source.role === "kickoff" || source.role === "room" || source.role === "goal" || source.role === "task-handoff" || source.role === "handback") return null;
+      if (["kickoff", "room", "goal", "watch", "task-handoff", "handback"].includes(source.role)) return null;
       if (source.role === "secret" || deferred) return null;
       if (source.role === "note" || source.role === "cancelled" || source.silent === true) return null;
       if (source.role === "update") return (0, import_react62.createElement)("div", { className: "bt-event" }, t("Profile updated"));
@@ -81790,6 +82087,7 @@ var STATUSES2 = {
   "source-error": "Source unavailable",
   retry: "Retry scheduled",
   "dead-letter": "Delivery failed",
+  deferred: "Waiting for the group",
   "rate-limited": "Wake limit reached",
   cancelled: "Cancelled",
   quiet: "Waiting for quiet hours to end",
@@ -81805,6 +82103,7 @@ var blank2 = () => ({
   path: ".",
   mode: "notify",
   botId: "",
+  targetRoomId: "",
   conversationId: "",
   intervalSec: 60,
   staleAfterSec: 900,
@@ -81845,6 +82144,14 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
   const bots = (roster.bots ?? []).filter((bot) => bot.private !== true && bot.privacy !== true);
   const rooms = (roster.rooms ?? []).filter((room2) => room2.private !== true);
   const botOptions = bots.map((bot) => ({ value: bot.id, label: bot.name }));
+  const groupAllowed = !["push", "mail"].includes(draft.source) && !(draft.source === "github" && draft.githubSignedIn);
+  const routeOptions = [
+    ...botOptions.map((bot) => ({ ...bot, value: `bot:${bot.value}` })),
+    ...groupAllowed ? rooms.map((room2) => ({ value: `room:${room2.id}`, label: `${t("Group chat")} · ${room2.name}` })) : []
+  ];
+  const modeOptions = (route) => options2(route.targetRoomId ? { notify: MODES3.notify, wake: "Wake the group" } : MODES3);
+  const routeValue = (route) => route.targetRoomId ? `room:${route.targetRoomId}` : route.botId ? `bot:${route.botId}` : "";
+  const selectRoute = (route, value) => value.startsWith("room:") ? { targetRoomId: value.slice(5), botId: "", conversationId: "", mode: route.mode === "context" ? "notify" : route.mode } : { targetRoomId: "", botId: value.slice(4), conversationId: "" };
   const target2 = bots.find((bot) => bot.id === draft.botId);
   const conversations = (target2?.conversations ?? []).filter((row) => row.id !== draft.botId && !row.archived);
   const tokenOptions = (roster.api?.tokens ?? []).filter((token) => !token.paused && !token.revoked && token.scopes.includes("event:ingest") && (token.expiresAt == null || token.expiresAt > Date.now()) && (token.targetScope === "all_public" || token.botIds.includes(draft.botId))).map((token) => ({ value: token.keyId, label: token.name }));
@@ -81862,6 +82169,10 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
       ...current2.source === "push" ? { destinations: current2.destinations.map((route) => ({ ...route, botId: value, conversationId: "" })) } : {}
     } : {},
     ...key === "source" ? { signal: "", workRef: "", ...value === "push" ? { destinations: [] } : {} } : {},
+    ...key === "source" && ["push", "mail"].includes(value) || key === "githubSignedIn" && value ? {
+      targetRoomId: "",
+      destinations: key === "source" && value === "push" ? [] : current2.destinations.filter((route) => !route.targetRoomId)
+    } : {},
     ...key === "source" && isNetwork(value) ? { intervalSec: Math.max(300, current2.intervalSec) } : {}
   }));
   const changeDestination = (index, patch) => edit((current2) => ({
@@ -81972,8 +82283,22 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
       ...sourceFields,
       draft.source === "watchdog" || draft.source === "work" && draft.signal === "stale" ? input("Stall threshold in seconds", "staleAfterSec", { type: "number", min: 60, max: 86400 }) : null,
       draft.source === "push" ? null : input("Check interval in seconds", "intervalSec", { type: "number", min: network ? 300 : 30, max: 86400 }),
-      select("Delivery mode", "mode", options2(MODES3)),
-      select("Delivery Bot", "botId", botOptions),
+      routeSelect(
+        "Watch destination",
+        routeValue(draft),
+        routeOptions,
+        (value) => edit((current2) => {
+          const route = selectRoute(current2, value);
+          return {
+            ...current2,
+            ...route,
+            keyId: "",
+            accountId: "",
+            ...current2.source === "push" ? { destinations: current2.destinations.map((destination) => ({ ...destination, botId: route.botId, conversationId: "" })) } : {}
+          };
+        })
+      ),
+      select("Delivery mode", "mode", modeOptions(draft)),
       draft.source === "push" ? select("Event API token", "keyId", tokenOptions) : null,
       draft.source === "mail" ? select("Mailbox", "accountId", mailAccounts.map((account) => ({ value: account.id, label: account.address }))) : null,
       draft.mode !== "notify" && conversations.length > 0 ? select("Delivery conversation", "conversationId", [{ value: "", label: t("Main chat") }, ...conversations.map((row) => ({ value: row.id, label: row.title || t("Chat") }))]) : null,
@@ -81986,8 +82311,13 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
             title: t("Additional watch destination"),
             action: button2("Remove", () => edit((current2) => ({ ...current2, destinations: current2.destinations.filter((_row, position) => position !== index) })), busy)
           },
-          draft.source !== "push" ? routeSelect("Delivery Bot", route.botId, botOptions, (botId) => changeDestination(index, { botId, conversationId: "" })) : null,
-          routeSelect("Delivery mode", route.mode, options2(MODES3), (mode) => changeDestination(index, { mode })),
+          draft.source !== "push" ? routeSelect(
+            "Watch destination",
+            routeValue(route),
+            routeOptions,
+            (value) => changeDestination(index, selectRoute(route, value))
+          ) : null,
+          routeSelect("Delivery mode", route.mode, modeOptions(route), (mode) => changeDestination(index, { mode })),
           route.mode !== "notify" && rows6.length > 0 ? routeSelect(
             "Delivery conversation",
             route.conversationId,
@@ -82019,7 +82349,7 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
       (0, import_react93.createElement)(SettingRow, null, button2("Cancel", cancel, busy), button2(
         "Save",
         void 0,
-        busy || !draft.botId || draft.destinations.some((route) => !route.botId) || missingSource,
+        busy || !routeValue(draft) || draft.destinations.some((route) => !routeValue(route)) || missingSource,
         "submit"
       ))
     )
@@ -82142,8 +82472,13 @@ function WatchesPage({ actions, roster }) {
       !ready ? (0, import_react93.createElement)(EmptyState, null, t(error ? "Watch settings unavailable" : "Loading…")) : rules.length === 0 ? (0, import_react93.createElement)(EmptyState, null, t("No watches yet")) : rules.map((rule) => {
         const ruleBusy = busy || readOnly || Boolean(draft);
         const state = rule.pauseReason === "completed" ? "Watch completed" : rule.pauseReason === "rate-limit" ? "Wake limit reached" : rule.pauseReason === "bot-access-revoked" ? "Bot Watch access removed" : null;
-        const deliveries = [rule, ...rule.destinations ?? []].map((route) => (roster.bots ?? []).find((bot) => bot.id === route.botId)?.name);
-        const hint2 = [t(SOURCES2[rule.source]), t(MODES3[rule.mode]), ...deliveries, state ? t(state) : null].filter(Boolean).join(" · ");
+        const deliveries = [rule, ...rule.destinations ?? []].map((route) => route.targetRoomId ? (roster.rooms ?? []).find((room2) => room2.id === route.targetRoomId)?.name : (roster.bots ?? []).find((bot) => bot.id === route.botId)?.name);
+        const hint2 = [
+          t(SOURCES2[rule.source]),
+          t(rule.targetRoomId && rule.mode === "wake" ? "Wake the group" : MODES3[rule.mode]),
+          ...deliveries,
+          state ? t(state) : null
+        ].filter(Boolean).join(" · ");
         return (0, import_react93.createElement)(
           SettingRow,
           { key: rule.id, label: rule.name, hint: hint2, stack: true },
@@ -88992,6 +89327,12 @@ function DetailView({ conn, status, roster, actions, onBack }) {
             "span",
             { className: "bt-set-control" },
             chat.kind === "group" ? (0, import_react105.createElement)(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t("Bound to"), disabled: busy || readOnly, onPick: (target2) => run2(actions.imChat(conn.id, { chatKey: key, target: target2 })) }) : null,
+            (0, import_react105.createElement)(Switch, {
+              on: Boolean(chat.watchNotices),
+              label: t("Forward Watch alerts"),
+              disabled: busy || readOnly,
+              onChange: (watchNotices) => run2(actions.imChat(conn.id, { chatKey: key, watchNotices }))
+            }),
             (0, import_react105.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", "data-confirm": confirm === `c:${key}` || void 0, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t("Remove?") : t("Remove"))
           )
         ))
@@ -89196,8 +89537,7 @@ function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row
 
 // src/client/local-agent-device-login.js
 var import_react107 = require("react");
-var waiting = /* @__PURE__ */ new Set(["starting", "waiting", "signing-out", "verifying"]);
-var loginUrl = "https://auth.openai.com/codex/device";
+var waiting = /* @__PURE__ */ new Set(["starting", "waiting", "submitting", "signing-out", "verifying"]);
 var statusText3 = {
   starting: "Starting Codex sign-in…",
   waiting: "Enter this code in your browser.",
@@ -89209,14 +89549,46 @@ var statusText3 = {
   expired: "Sign-in timed out.",
   failed: "Could not change the Codex sign-in. Check the CLI or use the sign-in command."
 };
-function CodexDeviceLogin({ profile, onChanged: onChanged2 }) {
+function ManagedLogin({ profile, onChanged: onChanged2 }) {
   const [status, setStatus] = (0, import_react107.useState)(null);
   const [confirm, setConfirm] = (0, import_react107.useState)(false);
+  const [confirmStart, setConfirmStart] = (0, import_react107.useState)(false);
   const [error, setError] = (0, import_react107.useState)("");
   const [sending, setSending] = (0, import_react107.useState)(false);
   const state = status?.state;
   const busy = waiting.has(state);
   const changed = (0, import_react107.useRef)(onChanged2);
+  const codeInput = (0, import_react107.useRef)(null);
+  const claude = profile.loginKind === "claude";
+  const grok = profile.loginKind === "grok";
+  const browser = profile.loginKind === "browser";
+  const global = grok || browser;
+  const params = browser ? { name: profile.name } : void 0;
+  const labels2 = browser ? {
+    ...statusText3,
+    starting: "Starting sign-in…",
+    waiting: "Complete sign-in in your browser.",
+    verifying: "Checking the CLI account…",
+    done: "Signed in.",
+    "signed-out": "Signed out.",
+    failed: "Could not change the CLI sign-in. Check the CLI or use the sign-in command."
+  } : claude ? {
+    ...statusText3,
+    starting: "Starting Claude Code sign-in…",
+    waiting: status?.acceptsCode ? "If the browser shows a code, enter it here." : "Complete sign-in in your browser.",
+    submitting: "Completing sign-in…",
+    verifying: "Checking the Claude Code account…",
+    done: "Claude Code signed in.",
+    "signed-out": "Claude Code signed out.",
+    failed: "Could not change the Claude Code sign-in. Check the CLI or use the sign-in command."
+  } : grok ? {
+    ...statusText3,
+    starting: "Starting Grok sign-in…",
+    verifying: "Checking the Grok account…",
+    done: "Grok signed in.",
+    "signed-out": "Grok signed out.",
+    failed: "Could not change the Grok sign-in. Check the CLI or use the sign-in command."
+  } : statusText3;
   const { route } = profile;
   (0, import_react107.useEffect)(() => {
     changed.current = onChanged2;
@@ -89241,17 +89613,27 @@ function CodexDeviceLogin({ profile, onChanged: onChanged2 }) {
       controller.abort();
     };
   }, [route, status, busy, sending]);
-  const act = async (action) => {
+  const act = async (action, data = {}) => {
     setSending(true);
     setError("");
     setConfirm(false);
+    setConfirmStart(false);
     try {
-      setStatus(await call("local-agent-device-login", { route, action, ...action === "sign-out" ? { confirm: true } : {} }));
+      const confirmed = action === "sign-out" || global && action === "start";
+      setStatus(await call("local-agent-device-login", { route, action, ...data, ...confirmed ? { confirm: true } : {} }));
     } catch (failure) {
       setError(failure.message);
     } finally {
       setSending(false);
     }
+  };
+  const submitCode = (event) => {
+    event.preventDefault();
+    const input = codeInput.current;
+    if (!input || sending || input.value.trim() === "") return;
+    const code = input.value.trim();
+    input.value = "";
+    void act("submit-code", { code });
   };
   const button4 = (label, onClick) => (0, import_react107.createElement)("button", {
     type: "button",
@@ -89259,25 +89641,48 @@ function CodexDeviceLogin({ profile, onChanged: onChanged2 }) {
     disabled: sending,
     onClick
   }, t(label));
-  const signedIn = profile.signedIn === true && profile.authMethod === "account";
+  const signedIn = profile.signedIn === true && (global || profile.authMethod === "account");
   return (0, import_react107.createElement)(
     "div",
     { className: "bt-set-row bt-la-row" },
     (0, import_react107.createElement)(
       "div",
       { className: "bt-set-copy bt-la-copy" },
-      (0, import_react107.createElement)("span", null, t("Codex account")),
-      statusText3[state] ? (0, import_react107.createElement)("span", { className: "bt-set-hint", role: "status" }, t(statusText3[state])) : null,
-      state === "waiting" ? (0, import_react107.createElement)("code", null, status.code) : null,
-      confirm ? (0, import_react107.createElement)("span", { className: "bt-set-hint" }, t("Sign out of this Codex profile? MoMo will start new CLI threads after you sign in again.")) : null,
+      (0, import_react107.createElement)("span", null, t(browser ? "{name} account" : claude ? "Claude Code account" : grok ? "Grok CLI account" : "Codex account", params)),
+      labels2[state] ? (0, import_react107.createElement)("span", { className: "bt-set-hint", role: "status" }, t(labels2[state])) : null,
+      state === "waiting" && status.code ? (0, import_react107.createElement)("code", null, status.code) : null,
+      global && (confirmStart || confirm) ? (0, import_react107.createElement)("span", { className: "bt-set-hint" }, t(browser ? "This changes the CLI account shared with your terminal." : "This changes the Grok account shared with your terminal.")) : null,
+      confirm && !global ? (0, import_react107.createElement)("span", { className: "bt-set-hint" }, t(claude ? "Sign out of this Claude Code profile? MoMo will start new CLI threads after you sign in again." : "Sign out of this Codex profile? MoMo will start new CLI threads after you sign in again.")) : null,
       error ? (0, import_react107.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, error) : null
     ),
     (0, import_react107.createElement)(
       "div",
       { className: "bt-set-control bt-la-actions" },
-      state === "waiting" && status.url === loginUrl ? (0, import_react107.createElement)("a", { className: "bt-soft bt-soft-sm", href: status.url, target: "_blank", rel: "noopener noreferrer" }, t("Open sign-in page")) : null,
-      state === "waiting" || state === "starting" ? button4("Cancel", () => void act("cancel")) : null,
-      !busy && !signedIn ? button4("Sign in with ChatGPT", () => void act("start")) : null,
+      state === "waiting" && status.url ? (0, import_react107.createElement)("a", { className: "bt-soft bt-soft-sm", href: status.url, target: "_blank", rel: "noopener noreferrer" }, t("Open sign-in page")) : null,
+      state === "waiting" && status.acceptsCode ? (0, import_react107.createElement)(
+        "form",
+        { className: "bt-la-actions", onSubmit: submitCode },
+        (0, import_react107.createElement)("input", {
+          ref: codeInput,
+          className: "bt-set-input",
+          type: "password",
+          autoComplete: "off",
+          "aria-label": t("Authorization code"),
+          maxLength: 2048,
+          required: true
+        }),
+        (0, import_react107.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: sending }, t("Submit code"))
+      ) : null,
+      ["waiting", "starting", "submitting"].includes(state) ? button4("Cancel", () => void act("cancel")) : null,
+      !busy && !signedIn && !confirmStart ? button4(
+        browser ? "Sign in with browser" : claude ? "Sign in with Claude" : grok ? "Sign in with Grok" : "Sign in with ChatGPT",
+        () => {
+          if (global) setConfirmStart(true);
+          else void act("start");
+        }
+      ) : null,
+      confirmStart ? button4("Cancel", () => setConfirmStart(false)) : null,
+      confirmStart ? button4("Confirm sign in", () => void act("start")) : null,
       !busy && signedIn && !confirm ? button4("Sign out", () => setConfirm(true)) : null,
       confirm ? button4("Cancel", () => setConfirm(false)) : null,
       confirm ? button4("Confirm sign out", () => void act("sign-out")) : null
@@ -89753,15 +90158,14 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
             agent,
             close: () => setEditing(null),
             submit: saveExecutable
-          }) : (0, import_react108.createElement)(agent.supportsQuota === true ? AgentQuotaRow : AgentSignInRow, {
-            key,
+          }) : (0, import_react108.createElement)("div", { key }, (0, import_react108.createElement)(agent.supportsQuota === true ? AgentQuotaRow : AgentSignInRow, {
             agent,
             readOnly,
             onConfigure: readOnly ? void 0 : () => {
               setArmedRemove(null);
               setEditing(key);
             }
-          });
+          }), !readOnly && agent.available && agent.loginKind !== void 0 ? (0, import_react108.createElement)(ManagedLogin, { profile: agent, onChanged: () => load("local-agents") }) : null);
         }),
         editing === "executable:new" && !readOnly ? (0, import_react108.createElement)(ExecutableForm, {
           key: "executable:new",
@@ -89819,7 +90223,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           onBlurRemove: () => {
             if (armedRemove === `profile:${profile.route}`) setArmedRemove(null);
           }
-        }), !readOnly && profile.available !== false && profile.supportsDeviceLogin ? (0, import_react108.createElement)(CodexDeviceLogin, { profile, onChanged: () => load("local-agents") }) : null)),
+        }), !readOnly && profile.available !== false && profile.supportsDeviceLogin ? (0, import_react108.createElement)(ManagedLogin, { profile, onChanged: () => load("local-agents") }) : null)),
         editing === "profile:new" && !readOnly ? (0, import_react108.createElement)(ProfileForm, {
           key: "profile:new",
           detected: profileCapable,
@@ -89909,12 +90313,14 @@ function browserPairingUrl(server, browserUri) {
 // src/client/phone-page.js
 var import_react109 = require("react");
 var OFF2 = { server: "", on: false, status: "off", phones: [], pairing: null };
+var DEFAULT_LOCAL_PORT = "8788";
 var QUIET2 = 4;
 function statusText4(phone) {
-  if (phone.error) return phone.error;
+  if (phone.error) return t(phone.error);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
-    return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
+    if ((phone.phones ?? []).some((entry) => entry.connected)) return t("Phone online");
+    return phone.privateTunnel?.active ? t("Local relay ready") : t("Ready");
   }
   if (phone.status === "offline") return t("Cannot reach the Server. Trying again…");
   return t("Connecting…");
@@ -89952,7 +90358,12 @@ var APP_DOWNLOAD = "https://github.com/OneWhitepaper/ds-mono-bot/releases/latest
 function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
+  const privateTunnel = phone.privateTunnel;
+  const activeMode = privateTunnel?.active ? "private" : "relay";
+  const [mode, setMode] = (0, import_react109.useState)(activeMode);
   const [server, setServer] = (0, import_react109.useState)(phone.server);
+  const [tunnelServer, setTunnelServer] = (0, import_react109.useState)(privateTunnel?.server ?? "");
+  const [port, setPort] = (0, import_react109.useState)(String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT));
   const [editingServer, setEditingServer] = (0, import_react109.useState)(false);
   const [wantPair, setWantPair] = (0, import_react109.useState)(false);
   const wantPairRef = (0, import_react109.useRef)(false);
@@ -89962,9 +90373,6 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const copyTimer = (0, import_react109.useRef)(null);
   const prevState = (0, import_react109.useRef)({ on: phone.on, status: phone.status, error: phone.error });
   const [, tick] = (0, import_react109.useState)(0);
-  (0, import_react109.useEffect)(() => {
-    setServer(phone.server);
-  }, [phone.server]);
   (0, import_react109.useEffect)(() => () => clearTimeout(copyTimer.current), []);
   (0, import_react109.useEffect)(() => {
     setCopied(false);
@@ -89977,7 +90385,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     setBusy(true);
     setError(null);
     return Promise.resolve(task).then(() => true, (failure) => {
-      setError(failure?.message ?? String(failure));
+      setError(t(failure?.message ?? String(failure)));
       return false;
     }).finally(() => setBusy(false));
   };
@@ -90004,11 +90412,25 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       void run2(actions.phonePair());
     }
   }, [wantPair, phone.on, phone.status, phone.pairing, phone.error]);
+  const editServer = () => {
+    if (readOnly) return;
+    setMode(activeMode);
+    setServer(phone.server);
+    setTunnelServer(privateTunnel?.server ?? "");
+    setPort(String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT));
+    setEditingServer(!editingServer);
+  };
+  const tunnelSelected = mode === "private";
+  const serverChanged = mode !== activeMode || (tunnelSelected ? tunnelServer.trim() !== privateTunnel?.server || port !== String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT) : server.trim() !== phone.server);
   const saveServer = () => {
-    if (readOnly || busy || server.trim() === phone.server) return;
-    void run2(actions.phoneSet({ server })).then((ok) => {
+    if (readOnly || busy || !serverChanged) return;
+    const settings = tunnelSelected ? { privateTunnel: { server: tunnelServer, port } } : { server, privateTunnel: false };
+    void run2(actions.phoneSet(settings)).then((ok) => {
       if (ok) setEditingServer(false);
     });
+  };
+  const saveOnEnter = (event) => {
+    if (event.key === "Enter") saveServer();
   };
   const startPair = () => {
     if (readOnly || busy) return;
@@ -90072,19 +90494,29 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react109.createElement)(
         Row4,
-        { label: t("Server"), hint: serverHost(phone.server), tour: "phone-server" },
-        (0, import_react109.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => {
-          if (!readOnly) setEditingServer((open) => !open);
-        } }, editingServer ? t("Hide") : t("Edit"))
+        { label: t(activeMode === "private" ? "Private tunnel" : "Server"), hint: serverHost(activeMode === "private" ? privateTunnel.server : phone.server), tour: "phone-server" },
+        (0, import_react109.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: editServer }, editingServer ? t("Hide") : t("Edit"))
       ),
-      editingServer && !readOnly ? (0, import_react109.createElement)(
-        "div",
-        { className: "bt-set-row bt-phone-server" },
-        (0, import_react109.createElement)("input", { className: "bt-input", value: server, placeholder: "wss://relay.example.com/v1/link", spellCheck: false, "aria-label": t("Server"), onChange: (event) => setServer(event.target.value), onKeyDown: (event) => {
-          if (event.key === "Enter") saveServer();
-        } }),
-        (0, import_react109.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly || server.trim() === phone.server, onClick: saveServer }, t("Save"))
-      ) : null
+      editingServer && !readOnly ? [
+        (0, import_react109.createElement)(Row4, { key: "mode", label: t("Connection method") }, (0, import_react109.createElement)(Choice, {
+          label: t("Connection method"),
+          value: mode,
+          options: [["relay", "Relay server"], ["private", "Private tunnel"]],
+          pick: setMode,
+          disabled: busy
+        })),
+        tunnelSelected ? (0, import_react109.createElement)(
+          Row4,
+          { key: "tunnel", label: t("Tunnel address"), hint: t("Use Tailscale Serve or a trusted TLS proxy over SSH.") },
+          (0, import_react109.createElement)("input", { className: "bt-input", value: tunnelServer, placeholder: "wss://computer.example.ts.net/v1/link", spellCheck: false, "aria-label": t("Tunnel address"), onChange: (event) => setTunnelServer(event.target.value), onKeyDown: saveOnEnter })
+        ) : null,
+        (0, import_react109.createElement)(
+          "div",
+          { key: mode, className: "bt-set-row bt-phone-server" },
+          tunnelSelected ? (0, import_react109.createElement)("label", { className: "bt-phone-server bt-set-control" }, t("Local port"), (0, import_react109.createElement)("input", { className: "bt-input", value: port, inputMode: "numeric", maxLength: 5, onChange: (event) => setPort(event.target.value), onKeyDown: saveOnEnter })) : (0, import_react109.createElement)("input", { className: "bt-input", value: server, placeholder: "wss://relay.example.com/v1/link", spellCheck: false, "aria-label": t("Server"), onChange: (event) => setServer(event.target.value), onKeyDown: saveOnEnter }),
+          (0, import_react109.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || !serverChanged, onClick: saveServer }, t("Save"))
+        )
+      ] : null
     ),
     error ? (0, import_react109.createElement)("div", { className: "bt-connector-error bt-phone-error", role: "alert" }, error) : null,
     (0, import_react109.createElement)(
@@ -107115,7 +107547,14 @@ var savedWidth = (key = WIDTH_KEY, minimum = DETAILS_WIDTH) => {
     return null;
   }
 };
-var widthRange = (view, room2, layout) => view === "browser" || view === "workspace" ? [layout?.minWidth ?? MIN_WIDTH, room2 - (layout?.minChatWidth ?? MIN_CHAT)] : [DETAILS_WIDTH, Math.min(DETAILS_MAX, room2 - MIN_CHAT)];
+var widthRange = (view, room2, layout, tabWidth) => {
+  if (view !== "browser" && view !== "workspace") return [DETAILS_WIDTH, Math.min(DETAILS_MAX, room2 - MIN_CHAT)];
+  const minimum = layout?.minWidth ?? MIN_WIDTH;
+  const available = room2 - (layout?.minChatWidth ?? MIN_CHAT);
+  if (!tabWidth) return [minimum, available];
+  const upper = Math.max(minimum, Math.min(available, tabWidth.max ?? Infinity));
+  return [Math.min(upper, Math.max(minimum, tabWidth.min)), upper];
+};
 var fitWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
 var attrValue = (value) => String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 var isBlankUrl = (url) => !url || url === "about:blank" || String(url).startsWith("about:blank#");
@@ -108001,13 +108440,14 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const [resizing, setResizing] = (0, import_react151.useState)(false);
   const instant = dragging || resizing;
   const [reading, setReading] = (0, import_react151.useState)(false);
-  const defaultWidth = layout?.defaultWidthRatio ? Math.max(layout.minWidth, Math.min(layout.maxDefaultWidth, viewport * layout.defaultWidthRatio)) : view === "browser" ? DEFAULT_WIDTH : view === "workspace" ? DEFAULT_WORKSPACE_WIDTH : DETAILS_WIDTH;
-  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room2, layout));
+  const activeTabWidth = view === "workspace" ? activeWsTab?.width : void 0;
+  const defaultWidth = activeTabWidth?.initial ?? (layout?.defaultWidthRatio ? Math.max(layout.minWidth, Math.min(layout.maxDefaultWidth, viewport * layout.defaultWidthRatio)) : view === "browser" ? DEFAULT_WIDTH : view === "workspace" ? DEFAULT_WORKSPACE_WIDTH : DETAILS_WIDTH);
+  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room2, layout, activeTabWidth));
   (0, import_react151.useLayoutEffect)(() => {
-    if (width !== null || layout) return;
+    if (width !== null || layout || activeTabWidth) return;
     if (view === "browser") setWidth(DEFAULT_WIDTH);
     else if (view === "workspace") setWidth(DEFAULT_WORKSPACE_WIDTH);
-  }, [view, width, layout]);
+  }, [view, width, layout, activeTabWidth]);
   (0, import_react151.useLayoutEffect)(() => {
     chatRoom.hold(instant);
   }, [instant]);
@@ -108183,7 +108623,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     const panel = root.current;
     const grip = event.currentTarget;
     grip.setPointerCapture?.(event.pointerId);
-    const range = widthRange(view, room2, layout);
+    const range = widthRange(view, room2, layout, activeTabWidth);
     const from = { x: event.clientX, width: panelWidth };
     let next = panelWidth;
     setDragging(true);

@@ -346,6 +346,8 @@ function DetailView({ conn, status, roster, actions, onBack }) {
             chat.kind === 'group'
               ? h(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t('Bound to'), disabled: busy || readOnly, onPick: target => run(actions.imChat(conn.id, { chatKey: key, target })) })
               : null,
+            h(Switch, { on: Boolean(chat.watchNotices), label: t('Forward Watch alerts'), disabled: busy || readOnly,
+              onChange: watchNotices => run(actions.imChat(conn.id, { chatKey: key, watchNotices })) }),
             h('button', { type: 'button', className: 'bt-mini bt-im-danger', 'data-confirm': confirm === `c:${key}` || undefined, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t('Remove?') : t('Remove'))))))) : null,
     h('div', { className: 'bt-set-card' },
       h('button', { type: 'button', className: 'bt-set-row bt-im-remove', 'data-confirm': confirm === 'conn' || undefined, disabled: busy || readOnly, onClick: () => ask('conn', () => Promise.resolve(actions.imRemove(conn.id)).then(onBack)) },

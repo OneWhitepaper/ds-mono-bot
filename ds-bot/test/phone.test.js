@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { apply } from '../index.js'
-import { RelayTransport, RpcClient, SecureTransport, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
+import { PROTOCOL_VERSION, RelayTransport, RpcClient, SecureTransport, createControlFrame, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
 import { startRelayServer } from '../../link/server/server.ts'
 import { fakeContext } from './fake-ctx.js'
 import { BROWSER_ALLOWED, DEFAULT_SERVER, install as installPhone, remoteAccessError } from '../src/host/phone.js'
@@ -104,6 +104,92 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
 
   await desk.call('phone-set', { on: false })
   assert.equal((await desk.call('state', {})).value.phone.status, 'off')
+})
+
+test('private tunnel advertises WSS and confines pairing, reconnect and revocation to the computer relay', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-private-tunnel-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  let desk = open(home)
+  t.after(async () => { await desk.ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const occupied = await startRelayServer()
+  const loopback = occupied.url
+  const port = new URL(loopback).port
+  const server = 'wss://momo.example.ts.net'
+  const settings = { privateTunnel: { server, port }, on: true }
+  const listen = () => desk.call('phone-set', settings)
+  const view = async () => (await desk.call('state', {})).value.phone
+  for (const invalidServer of ['ws://momo.example.ts.net', `${server}/wrong`, `${server}?query=value`, `${server}#fragment`, 'wss://person@momo.example.ts.net']) {
+    assert.equal((await desk.call('phone-set', { privateTunnel: { server: invalidServer, port }, on: true })).error.code, 'bot/invalid')
+  }
+  assert.equal((await desk.call('phone-set', { privateTunnel: { server, port: 0 } })).error.code, 'bot/invalid')
+  try {
+    assert.equal((await listen()).ok, true)
+    await until(view, phone => phone.error?.includes('local port') === true)
+    assert.equal((await desk.call('phone-pair', {})).error.code, 'bot/invalid')
+  } finally {
+    await occupied.close()
+  }
+
+  assert.equal((await listen()).ok, true)
+  const ready = await until(view, phone => phone.status === 'online')
+  assert.deepEqual(ready.privateTunnel, { server: `${server}/v1/link`, port: Number(port), active: true })
+  const paired = await desk.call('phone-pair', {})
+  assert.equal(Object.hasOwn(paired.value.pairing, 'browserUri'), false)
+  const offer = parsePairingUri(paired.value.pairing.uri)
+  assert.equal(offer.server, `${server}/v1/link`)
+
+  // Connect to the same relay as the proxy would, without needing a real tailnet.
+  const viaLoopback = { ...offer, server: loopback }
+  const first = phone(viaLoopback, { pairingCode: offer.code, name: 'Phone' })
+  await first.client.connect()
+  const state = await first.client.rpc('bot', { endpoint: 'state' })
+  assert.equal(state.ok, true)
+  assert.equal(Object.hasOwn(state.value.phone, 'privateTunnel'), false)
+  const refused = await first.client.rpc('bot', { endpoint: 'phone-set', payload: { on: false } })
+  assert.equal(refused.error.code, 'bot/refused')
+  const registered = await view()
+  assert.equal(registered.phones[0].connected, true)
+  await first.client.close()
+
+  const keys = generateKeyPair()
+  const otherHost = { deviceId: deviceIdFor(keys.publicKey), identityKey: keys.publicKey }
+  for (const identity of [otherHost, { deviceId: offer.hostDeviceId, identityKey: offer.hostKey }]) {
+    const socket = new WebSocket(loopback)
+    try {
+      const response = await new Promise((resolve, reject) => {
+        socket.onopen = () => socket.send(JSON.stringify(createControlFrame('hello', {
+          ...identity, role: 'host', accessToken: randomToken(), protocols: [PROTOCOL_VERSION], capabilities: ['transport.relay'],
+        })))
+        socket.onmessage = event => resolve(JSON.parse(event.data))
+        socket.onclose = () => reject(new Error('The connection closed without a reply'))
+        socket.onerror = reject
+      })
+      assert.equal(response.type, 'error')
+      assert.equal(response.payload.code, 'AUTH_INVALID')
+      assert.equal((await view()).status, 'online')
+    } finally {
+      socket.close()
+    }
+  }
+
+  await desk.ctx.dispose()
+  desk = open(home)
+  await until(view, phone => phone.status === 'online')
+  const again = phone(viaLoopback, {}, first.keys, first.token)
+  await again.client.connect()
+  const closed = new Promise(resolve => again.client.onClose(resolve))
+  const removed = await desk.call('phone-remove', { id: registered.phones[0].id })
+  assert.deepEqual(removed.value.phones, [])
+  await closed
+  await assert.rejects(phone(viaLoopback, {}, first.keys, first.token).client.connect(), { code: 'NOT_PAIRED' })
+
+  assert.equal((await desk.call('phone-set', { on: false })).value.status, 'off')
+  const replacement = await until(
+    () => startRelayServer({ port: Number(port) }).catch(() => null),
+    value => value !== null,
+  )
+  await replacement.close()
 })
 
 test('local agent quota is readable in a read-only computer window', async t => {

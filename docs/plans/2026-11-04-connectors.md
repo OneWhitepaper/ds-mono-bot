@@ -32,6 +32,10 @@ OAuth 登录的顺序是定的：目录里写的客户端 → CIMD → DCR → �
 
 按地址域名选预设：QQ（含 foxmail）、163、126、Gmail、iCloud、其他（自填主机端口）。163/126 不发 IMAP `ID` 命令会回 Unsafe Login，所以每个账号都带 `ID`（name/version/vendor）。QQ 限频繁登录，一个账号复用一条连接。加账号先登录验证一次（IMAP + SMTP）再保存，验证码错误只报干净的错。工具：`mail_search / mail_read / mail_draft / mail_send / mail_update`，只在有账号时注册。附件保存进 Bot 的工作文件夹，文件名清理防目录穿越；发送的附件限工作文件夹内（realpath 校验），卡片显示名字和大小。Gmail 也支持 Google 登录（Gmail API，`openid + userinfo.email + gmail.modify`），client 由 `DS_BOT_GOOGLE_OAUTH_CLIENT_ID/SECRET` 提供，缺一则按钮隐藏——应用过 Google 审核前只有测试账号能登。不落任何 Google secret 进仓。
 
+## X Search
+
+在「设置 → 连接器」连接 **X Search (xAI API)**，使用自己的 xAI 开发者密钥。搜索由 [xAI 的 Responses API](https://docs.grok.com/developers/tools/x-search) 计费。连接时只保存密钥，搜索时才请求 xAI。模型 Bot 在用户要求查询 X 公开信息时可调用 `mcp__x-search__search_public`，可按账号和日期过滤，并返回附有公开 X 来源的答案。用户可以在 Bot 详情中关闭它；私有 Bot 和本地 CLI Bot 无法调用。此连接器使用独立的加密密钥，不会成为通用联网搜索的自动候选，也不会使用 Grok 订阅。
+
 ## 导入与自定义
 
 自己加的远程服务器可以在添加时打开「Sign in」（`connector-add` 带 `oauth: true`，存成 `custom.oauth`）：`entryFor` 把它当成带 `remote.url` 的 `oauth` 条目，凭据、挂载、401 刷新和行内状态直接复用目录 OAuth 的那一套；没打开的、以及这个开关之前的自定义条目仍是 `custom`，照旧带固定 header 连。命令型自定义服务器没有可以授权的地址，不能打开。服务器不发布 OAuth 元数据时不走浏览器（显示 client 表单，或干脆用固定 header / 密钥）。`custom` 条目过去总被算作「已连接」，现在和目录条目一样按 auth 种类判断（`none` 看有没有保存过，其余看有没有令牌），「只读」开关和连接状态由此才准。

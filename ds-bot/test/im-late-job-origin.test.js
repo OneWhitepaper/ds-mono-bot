@@ -169,6 +169,57 @@ const pairedConn = async (s) => {
   return { conn, one }
 }
 
+test('Watch IM alerts require explicit pairing and consent and deduplicate across restart', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedConn(s)
+  await dm(s, 'u1', '/start')
+  await s.rt.imWhenIdle()
+  const send = async (host, id, target = { botId: 'a' }) => {
+    await host.rt.imDeliverWatchNotice({ id, ...target, at: Date.now(), body: 'Observed a change.',
+      canSend: () => true, lease: host.rt.teamWriteLease() })
+    await host.rt.imWhenIdle()
+  }
+  const notices = host => host.fake.sent.filter(job => job.text === 'Observed a change.')
+  await send(s, 'default')
+  assert.equal(notices(s).length, 0)
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'dm-u1', watchNotices: true })
+  await send(s, 'once')
+  await send(s, 'once')
+  assert.equal(notices(s).length, 1)
+  assert.equal(notices(s)[0].chat.key, 'dm-u1')
+  s.rt.state.bots.a.private = true
+  await send(s, 'private')
+  assert.equal(notices(s).length, 1)
+  s.rt.state.bots.a.private = false
+  await s.rt.save()
+  await s.close()
+
+  const restarted = await start({ home: s.home })
+  t.after(restarted.close)
+  await restarted.rt.load()
+  for (let retry = 0; !restarted.fake.handlers && retry < 20; retry++) await restarted.flush()
+  assert.ok(restarted.fake.handlers)
+  await send(restarted, 'once')
+  assert.equal(notices(restarted).length, 0)
+  await send(restarted, 'new')
+  assert.equal(notices(restarted).length, 1)
+  await restarted.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'dm-u1', target: { botId: 'b' } })
+  await send(restarted, 'rebound', { botId: 'b' })
+  assert.equal(notices(restarted).length, 1)
+  await gm(restarted, 'u1', '/start')
+  await restarted.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { roomId: 'r1' } })
+  await restarted.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', watchNotices: true })
+  restarted.rt.roomActive = () => true
+  restarted.rt.taintRoomImOrigin('r1', undefined)
+  await send(restarted, 'web-round', { roomId: 'r1' })
+  assert.equal(notices(restarted).length, 1)
+  restarted.rt.roomActive = () => false
+  await send(restarted, 'idle-group', { roomId: 'r1' })
+  assert.equal(notices(restarted).length, 2)
+  assert.equal(notices(restarted).at(-1).chat.key, 'g1')
+})
+
 const reply = (s, text, sessionId = 'a') =>
   s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text }] } })
 const endTurn = (s, turn, sessionId = 'a') => s.emitEvent(sessionId, 'turn/end', { turn, reason: { kind: 'completed' } })

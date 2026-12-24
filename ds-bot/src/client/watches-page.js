@@ -21,6 +21,7 @@ const STATUSES = {
   baseline: 'Baseline recorded', pending: 'Awaiting delivery', notified: 'Inbox notified',
   context: 'Context queued', queued: 'Bot turn queued', denied: 'Delivery refused',
   'source-error': 'Source unavailable', retry: 'Retry scheduled', 'dead-letter': 'Delivery failed',
+  deferred: 'Waiting for the group',
   'rate-limited': 'Wake limit reached', cancelled: 'Cancelled', quiet: 'Waiting for quiet hours to end',
   'quiet-dropped': 'Skipped during quiet hours',
   coalesced: 'Combined with an earlier event',
@@ -28,7 +29,7 @@ const STATUSES = {
 }
 const blank = () => ({
   name: '', source: 'session', sourceBotId: '', roomId: '', path: '.', mode: 'notify',
-  botId: '', conversationId: '', intervalSec: 60, staleAfterSec: 900, keyId: '', pushSource: '', eventType: '',
+  botId: '', targetRoomId: '', conversationId: '', intervalSec: 60, staleAfterSec: 900, keyId: '', pushSource: '', eventType: '',
   url: '', httpMode: 'content', repository: '', githubMode: 'issues', pullNumber: '', githubSignedIn: false,
   extensions: '', ignoredEntries: '', maxDepth: 8, maxEntries: 1_000, pushThreadKey: '', pushKeywords: '', signal: '', workRef: '',
   accountId: '', mailFolder: 'INBOX', mailFrom: '', mailSubject: '', mailUnreadOnly: true,
@@ -41,6 +42,14 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
   const bots = (roster.bots ?? []).filter(bot => bot.private !== true && bot.privacy !== true)
   const rooms = (roster.rooms ?? []).filter(room => room.private !== true)
   const botOptions = bots.map(bot => ({ value: bot.id, label: bot.name }))
+  const groupAllowed = !['push', 'mail'].includes(draft.source) && !(draft.source === 'github' && draft.githubSignedIn)
+  const routeOptions = [...botOptions.map(bot => ({ ...bot, value: `bot:${bot.value}` })),
+    ...(groupAllowed ? rooms.map(room => ({ value: `room:${room.id}`, label: `${t('Group chat')} · ${room.name}` })) : [])]
+  const modeOptions = route => options(route.targetRoomId ? { notify: MODES.notify, wake: 'Wake the group' } : MODES)
+  const routeValue = route => route.targetRoomId ? `room:${route.targetRoomId}` : route.botId ? `bot:${route.botId}` : ''
+  const selectRoute = (route, value) => value.startsWith('room:')
+    ? { targetRoomId: value.slice(5), botId: '', conversationId: '', mode: route.mode === 'context' ? 'notify' : route.mode }
+    : { targetRoomId: '', botId: value.slice(4), conversationId: '' }
   const target = bots.find(bot => bot.id === draft.botId)
   const conversations = (target?.conversations ?? []).filter(row => row.id !== draft.botId && !row.archived)
   const tokenOptions = (roster.api?.tokens ?? []).filter(token => !token.paused && !token.revoked && token.scopes.includes('event:ingest')
@@ -56,6 +65,9 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
     ...(key === 'botId' ? { conversationId: '', keyId: '', accountId: '',
       ...(current.source === 'push' ? { destinations: current.destinations.map(route => ({ ...route, botId: value, conversationId: '' })) } : {}) } : {}),
     ...(key === 'source' ? { signal: '', workRef: '', ...(value === 'push' ? { destinations: [] } : {}) } : {}),
+    ...((key === 'source' && ['push', 'mail'].includes(value) || key === 'githubSignedIn' && value) ? {
+      targetRoomId: '', destinations: key === 'source' && value === 'push' ? [] : current.destinations.filter(route => !route.targetRoomId),
+    } : {}),
     ...(key === 'source' && isNetwork(value) ? { intervalSec: Math.max(300, current.intervalSec) } : {}),
   }))
   const changeDestination = (index, patch) => edit(current => ({
@@ -124,8 +136,13 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
       draft.source === 'watchdog' || (draft.source === 'work' && draft.signal === 'stale')
         ? input('Stall threshold in seconds', 'staleAfterSec', { type: 'number', min: 60, max: 86_400 }) : null,
       draft.source === 'push' ? null : input('Check interval in seconds', 'intervalSec', { type: 'number', min: network ? 300 : 30, max: 86_400 }),
-      select('Delivery mode', 'mode', options(MODES)),
-      select('Delivery Bot', 'botId', botOptions),
+      routeSelect('Watch destination', routeValue(draft), routeOptions,
+        value => edit(current => {
+          const route = selectRoute(current, value)
+          return { ...current, ...route, keyId: '', accountId: '',
+            ...(current.source === 'push' ? { destinations: current.destinations.map(destination => ({ ...destination, botId: route.botId, conversationId: '' })) } : {}) }
+        })),
+      select('Delivery mode', 'mode', modeOptions(draft)),
       draft.source === 'push' ? select('Event API token', 'keyId', tokenOptions) : null,
       draft.source === 'mail' ? select('Mailbox', 'accountId', mailAccounts.map(account => ({ value: account.id, label: account.address }))) : null,
       draft.mode !== 'notify' && conversations.length > 0
@@ -134,8 +151,9 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
         const rows = (bots.find(bot => bot.id === route.botId)?.conversations ?? []).filter(row => row.id !== route.botId && !row.archived)
         return h(SettingSection, { key: index, title: t('Additional watch destination'),
           action: button('Remove', () => edit(current => ({ ...current, destinations: current.destinations.filter((_row, position) => position !== index) })), busy) },
-        draft.source !== 'push' ? routeSelect('Delivery Bot', route.botId, botOptions, botId => changeDestination(index, { botId, conversationId: '' })) : null,
-        routeSelect('Delivery mode', route.mode, options(MODES), mode => changeDestination(index, { mode })),
+        draft.source !== 'push' ? routeSelect('Watch destination', routeValue(route), routeOptions,
+          value => changeDestination(index, selectRoute(route, value))) : null,
+        routeSelect('Delivery mode', route.mode, modeOptions(route), mode => changeDestination(index, { mode })),
         route.mode !== 'notify' && rows.length > 0 ? routeSelect('Delivery conversation', route.conversationId,
           [{ value: '', label: t('Main chat') }, ...rows.map(row => ({ value: row.id, label: row.title || t('Chat') }))],
           conversationId => changeDestination(index, { conversationId })) : null)
@@ -155,7 +173,7 @@ function WatchEditor({ roster, draft, edit, busy, save, cancel }) {
         h(Switch, { label: t('Skip deliveries during quiet hours'), on: draft.quietAction === 'drop', disabled: busy,
           onChange: drop => set('quietAction', drop ? 'drop' : 'defer') })) : null,
       h(SettingRow, null, button('Cancel', cancel, busy), button('Save', undefined,
-        busy || !draft.botId || draft.destinations.some(route => !route.botId) || missingSource, 'submit'))))
+        busy || !routeValue(draft) || draft.destinations.some(route => !routeValue(route)) || missingSource, 'submit'))))
 }
 
 function WatchHistory({ actions, roster }) {
@@ -252,8 +270,11 @@ export function WatchesPage({ actions, roster }) {
             const ruleBusy = busy || readOnly || Boolean(draft)
             const state = rule.pauseReason === 'completed' ? 'Watch completed' : rule.pauseReason === 'rate-limit' ? 'Wake limit reached'
               : rule.pauseReason === 'bot-access-revoked' ? 'Bot Watch access removed' : null
-            const deliveries = [rule, ...(rule.destinations ?? [])].map(route => (roster.bots ?? []).find(bot => bot.id === route.botId)?.name)
-            const hint = [t(SOURCES[rule.source]), t(MODES[rule.mode]), ...deliveries, state ? t(state) : null].filter(Boolean).join(' · ')
+            const deliveries = [rule, ...(rule.destinations ?? [])].map(route => route.targetRoomId
+              ? (roster.rooms ?? []).find(room => room.id === route.targetRoomId)?.name
+              : (roster.bots ?? []).find(bot => bot.id === route.botId)?.name)
+            const hint = [t(SOURCES[rule.source]), t(rule.targetRoomId && rule.mode === 'wake' ? 'Wake the group' : MODES[rule.mode]),
+              ...deliveries, state ? t(state) : null].filter(Boolean).join(' · ')
             return h(SettingRow, { key: rule.id, label: rule.name, hint, stack: true },
               h(Switch, { label: rule.name, on: rule.active, disabled: ruleBusy, onChange: active => perform(() => actions.toggleWatch(rule.id, active)) }),
               rule.source === 'push' ? null : button('Check now', () => perform(() => actions.checkWatch(rule.id)), ruleBusy || !rule.active),

@@ -1194,6 +1194,8 @@ export function createTeam() {
       const fileLine = Number.isInteger(path?.line) && path.line > 0 ? path.line : null
       const fileEndLine = Number.isInteger(path?.endLine) && path.endLine > 0 ? path.endLine : null
       const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
+      const fileCanvasEntry = typeof path?.canvasEntry === 'string' ? path.canvasEntry : null
+      const fileCanvasFragment = typeof path?.canvasFragment === 'string' && /^#[^\p{Cc}]{0,299}$/u.test(path.canvasFragment) ? path.canvasFragment : ''
       const currentPanel = ui.getSnapshot().rightPanel
       const existingEntries = Object.values(currentPanel?.previews ?? {})
       const normTarget = normalizePreviewPosix(target)
@@ -1243,13 +1245,14 @@ export function createTeam() {
           [tabId]: {
             id: tabId,
             path: matchedExisting && prevEntry?.root && !fileRoot ? prevEntry.path : target,
-            line: fileLine ?? prevEntry?.line ?? null,
-            endLine: fileLine !== null ? fileEndLine : (prevEntry?.endLine ?? null),
+            line: fileCanvasEntry ? null : fileLine ?? prevEntry?.line ?? null,
+            endLine: fileCanvasEntry ? null : fileLine !== null ? fileEndLine : (prevEntry?.endLine ?? null),
             lineNonce: nextLineNonce,
             sessionId: fileSessionId ?? prevEntry?.sessionId ?? null,
             botId: fileBotId ?? prevEntry?.botId ?? null,
             root: fileRoot ?? (matchedExisting ? (prevEntry?.root ?? null) : null),
             fallback: fileFallback ?? prevEntry?.fallback ?? null,
+            ...(fileCanvasEntry ? { canvasEntry: fileCanvasEntry, canvasFragment: fileCanvasFragment } : {}),
           },
         }
         return syncActivePreviewFields({ ...prev, previews: nextPreviews })

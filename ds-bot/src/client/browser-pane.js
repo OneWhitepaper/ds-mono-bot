@@ -77,9 +77,14 @@ const savedWidth = (key = WIDTH_KEY, minimum = DETAILS_WIDTH) => {
 // `room` is what the panel and the conversation share: the viewport minus the
 // left column's footprint (frame-layout.js). The panel never takes the last
 // MIN_CHAT px of it; below that it covers the conversation instead.
-const widthRange = (view, room, layout) => (view === 'browser' || view === 'workspace'
-  ? [layout?.minWidth ?? MIN_WIDTH, room - (layout?.minChatWidth ?? MIN_CHAT)]
-  : [DETAILS_WIDTH, Math.min(DETAILS_MAX, room - MIN_CHAT)])
+const widthRange = (view, room, layout, tabWidth) => {
+  if (view !== 'browser' && view !== 'workspace') return [DETAILS_WIDTH, Math.min(DETAILS_MAX, room - MIN_CHAT)]
+  const minimum = layout?.minWidth ?? MIN_WIDTH
+  const available = room - (layout?.minChatWidth ?? MIN_CHAT)
+  if (!tabWidth) return [minimum, available]
+  const upper = Math.max(minimum, Math.min(available, tabWidth.max ?? Infinity))
+  return [Math.min(upper, Math.max(minimum, tabWidth.min)), upper]
+}
 const fitWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)))
 const attrValue = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 // The address as the bar shows it while not editing: no scheme, no trailing slash.
@@ -815,16 +820,17 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   const instant = dragging || resizing
   const [reading, setReading] = useState(false)
 
-  const defaultWidth = layout?.defaultWidthRatio
+  const activeTabWidth = view === 'workspace' ? activeWsTab?.width : undefined
+  const defaultWidth = activeTabWidth?.initial ?? (layout?.defaultWidthRatio
     ? Math.max(layout.minWidth, Math.min(layout.maxDefaultWidth, viewport * layout.defaultWidthRatio))
-    : view === 'browser' ? DEFAULT_WIDTH : view === 'workspace' ? DEFAULT_WORKSPACE_WIDTH : DETAILS_WIDTH
-  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room, layout))
+    : view === 'browser' ? DEFAULT_WIDTH : view === 'workspace' ? DEFAULT_WORKSPACE_WIDTH : DETAILS_WIDTH)
+  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room, layout, activeTabWidth))
   // Once the browser or workspace has shown, the Bot page keeps its width (up to DETAILS_MAX).
   useLayoutEffect(() => {
-    if (width !== null || layout) return
+    if (width !== null || layout || activeTabWidth) return
     if (view === 'browser') setWidth(DEFAULT_WIDTH)
     else if (view === 'workspace') setWidth(DEFAULT_WORKSPACE_WIDTH)
-  }, [view, width, layout])
+  }, [view, width, layout, activeTabWidth])
   useLayoutEffect(() => { chatRoom.hold(instant) }, [instant])
   // A view switch that changes the width holds the guest back and pins both views to
   // the final width until the panel edge has settled. It is set while rendering, so the
@@ -997,7 +1003,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     const panel = root.current
     const grip = event.currentTarget
     grip.setPointerCapture?.(event.pointerId)
-    const range = widthRange(view, room, layout)
+    const range = widthRange(view, room, layout, activeTabWidth)
     const from = { x: event.clientX, width: panelWidth }
     let next = panelWidth
     setDragging(true)

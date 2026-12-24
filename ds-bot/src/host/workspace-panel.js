@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { watch as fsWatch, constants as fsConstants } from 'node:fs'
 import { access, copyFile, mkdtemp, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { canvasAssets, canvasPage, verifyCanvasHandle } from './canvas-assets.js'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -239,9 +240,15 @@ function createFileBodyStream(fh, { start = 0, end } = {}, signal) {
   })
 }
 
-async function readBoundedBytes(filePath, maxBytes, offset = 0) {
+async function readBoundedBytes(filePath, maxBytes, offset = 0, canvasFile) {
   const handle = await open(filePath, 'r')
   try {
+    const checkCanvas = async () => {
+      if (canvasFile && !await verifyCanvasHandle(canvasFile, handle).catch(() => false)) {
+        throw refused('The Canvas page changed during preview')
+      }
+    }
+    if (canvasFile) await checkCanvas()
     const buf = Buffer.allocUnsafe(maxBytes + 1)
     let total = 0
     while (total < buf.length) {
@@ -249,6 +256,7 @@ async function readBoundedBytes(filePath, maxBytes, offset = 0) {
       if (bytesRead <= 0) break
       total += bytesRead
     }
+    if (canvasFile) await checkCanvas()
     const truncated = total > maxBytes
     return { bytes: buf.subarray(0, truncated ? maxBytes : total), truncated }
   } finally {
@@ -1712,6 +1720,13 @@ export function install(rt) {
       }
     }
 
+    if (name === 'canvas' || (name === 'read' && body.canvasEntry !== undefined)) {
+      const scope = resolveSessionScope(sessionId, botIdHint)
+      const belongsToSession = scope.botId !== undefined || scope.roomId !== undefined || rt.agentOf?.(sessionId) !== undefined
+      if (!belongsToSession || requestedRoot === '' || body.expectedRoot !== requestedRoot) throw invalid('A Canvas workspace is required')
+      if (name === 'canvas') return canvasAssets(realRoot, body.entry, body.paths, isProtectedData, signal)
+    }
+
     const allowedRoots = roots.map(entry => entry.path)
 
     if (name === 'list') {
@@ -1798,9 +1813,18 @@ export function install(rt) {
 
     if (name === 'read') {
       if (typeof body.path !== 'string' || body.path === '') throw invalid('A file path is required')
-      const browse = await resolveBrowseTarget(realRoot, body.path, allowedRoots)
+      let browse
+      let canvasFile
+      if (body.canvasEntry !== undefined) {
+        canvasFile = await canvasPage(realRoot, body.canvasEntry, body.path, isProtectedData)
+        if (!canvasFile) throw refused('The Canvas page is outside the preview scope')
+        browse = { target: canvasFile.target, lexical: resolve(realRoot, body.path) }
+      } else {
+        browse = await resolveBrowseTarget(realRoot, body.path, allowedRoots)
+      }
       const target = browse.target
-      const info = await stat(target)
+      const info = canvasFile?.info ?? await stat(target)
+      const size = Number(info.size)
       const fileName = basename(target) || basename(realRoot) || realRoot
       const relPath = toPosixRel(realRoot, browse.lexical)
       const withRoot = payload => ({ ...payload, root: realRoot })
@@ -1866,15 +1890,15 @@ export function install(rt) {
       if (!Number.isSafeInteger(rawLimit) || rawLimit < 1) throw invalid('byteLimit must be a positive integer')
       const byteLimit = Math.min(rawLimit, MAX_TEXT_BYTES)
 
-      const { bytes: rawBytes, truncated: rawTruncated } = await readBoundedBytes(target, byteLimit, rawOffset)
+      const { bytes: rawBytes, truncated: rawTruncated } = await readBoundedBytes(target, byteLimit, rawOffset, canvasFile)
       if (rawOffset === 0 && hasNullByte(rawBytes)) {
-        return withRoot({ kind: 'binary', name: fileName, path: relPath, size: info.size, ext })
+        return withRoot({ kind: 'binary', name: fileName, path: relPath, size, ext })
       }
       const bytes = rawTruncated ? trimIncompleteUtf8Tail(rawBytes) : rawBytes
       const nextOffset = rawOffset + bytes.length
-      const hasMore = rawTruncated || nextOffset < info.size
+      const hasMore = rawTruncated || nextOffset < size
       const truncated = hasMore
-      const paging = { offset: rawOffset, nextOffset, totalBytes: info.size, hasMore }
+      const paging = { offset: rawOffset, nextOffset, totalBytes: size, hasMore }
       const text = bytes.toString('utf8')
       if (ext === '.svg') {
         const base64 = rawOffset === 0 && info.size <= MAX_BINARY_BYTES && !truncated ? bytes.toString('base64') : null
@@ -1884,7 +1908,7 @@ export function install(rt) {
         return withRoot({ kind: 'markdown', name: fileName, path: relPath, size: info.size, text, truncated, ...paging })
       }
       if (HTML_EXTS.has(ext)) {
-        return withRoot({ kind: 'html', name: fileName, path: relPath, size: info.size, text, truncated, ...paging })
+        return withRoot({ kind: 'html', name: fileName, path: relPath, size, text, truncated, ...paging })
       }
       if (TABLE_DELIMITERS.has(ext)) {
         return withRoot({ kind: 'table', name: fileName, path: relPath, size: info.size, delimiter: TABLE_DELIMITERS.get(ext), text, truncated, ...paging })

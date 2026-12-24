@@ -22,6 +22,15 @@ The Server speaks plain `ws://`. Put it behind a TLS proxy and give phones the `
 
 For browser remote, build the client with `npm ci && npm run export:web` in `mobile/` and set `DSBOT_LINK_WEB_DIR` to the absolute `mobile/dist` path before starting the Server. It serves the app at `/web/`. Browser clients trust the Server's page as well as the encrypted transport; use a trusted Server and HTTPS/WSS outside localhost. The browser has no background notifications and restricts sensitive operations to the native app or computer.
 
+## Private tunnel
+
+In MoMo's Settings → Connect → Phone, edit the connection, choose **Private tunnel**, and enter an externally reachable WSS address and a local port. Turning on phone access starts an embedded relay bound to `127.0.0.1`, with port `8788` proposed in the editor. The QR code uses the WSS address. Mobile pairing and revocation work through the existing device registry.
+
+- With [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), join the computer and the phone to a tailnet with the appropriate access policy. From the computer, `tailscale serve --bg http://127.0.0.1:8788` shares the loopback service with the tailnet. Enter the HTTPS hostname shown by Serve as `wss://<computer>.<tailnet>.ts.net/v1/link` in MoMo. Use an available Serve listener that forwards `/v1/link` to the same path on the local relay.
+- With a self-managed SSH tunnel, have a TLS reverse proxy reachable by the phone forward `/v1/link` and its WebSocket upgrade through SSH to `127.0.0.1:8788` on the MoMo computer. Use a certificate the phone trusts and restrict access to your private network. Enter that proxy's WSS endpoint in MoMo.
+
+**Local relay ready** confirms the connection within the computer. Pair with the native phone app to confirm the tunnel is reachable. With an existing device, repeat pairing if the connection address changes. Browser pairing is available through a stand-alone relay that serves the web app.
+
 Settings, all optional:
 
 | Variable | Default | |

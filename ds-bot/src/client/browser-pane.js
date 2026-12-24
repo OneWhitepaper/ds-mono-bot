@@ -4,7 +4,7 @@
 // Electron webviews kept in a body-level layer by bot-browsers.js; the panel
 // draws the strip and the toolbar and reports the rectangle the shown webview
 // covers.
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { STORAGE } from './storage.js'
@@ -16,7 +16,8 @@ import { DetailsDrawer } from './details-drawer.js'
 import { SideChatView } from './side-chat.js'
 import { TaskReaderView } from './bot-tasks.js'
 import { panelHasStrip, sideChatsOf, stripMenuKeys } from './side-model.js'
-import { FolderIcon, SideIcon, TerminalIcon } from './icons.js'
+import { FolderIcon, PuzzleIcon, SideIcon, TerminalIcon } from './icons.js'
+import { emptySideApps } from './side-app-launcher.js'
 import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost, useCookieImportFlow } from './cookie-import-ui.js'
 import { t } from './i18n.js'
 import { rectsOverlap } from './browser-overlap.js'
@@ -164,6 +165,16 @@ export function menuItemFor(key, actions, subject) {
     case 'start': return { key, icon: PanelStartIcon, label: t('Start page'), onPick: report(() => actions.openRightStart()) }
     default: return { sep: true }
   }
+}
+
+export function useSideAppMenuItems(actions, enabled) {
+  const source = (enabled && actions.sideApps) || emptySideApps
+  return useSyncExternalStore(source.subscribe, source.getSnapshot).map(entry => ({
+    key: `harness-side-app:${JSON.stringify([entry.providerId, entry.id])}`,
+    icon: entry.icon ?? PuzzleIcon,
+    label: entry.title(),
+    onPick: entry.open,
+  }))
 }
 
 // A side chat tab names itself after its first question.
@@ -337,7 +348,9 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true,
   }).map(key => menuItemFor(key, actions, key === 'browser' || key === 'new-tab' ? browserId : subject))
-  const extraItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : []
+  const sideAppItems = useSideAppMenuItems(actions, Boolean(bot || roomSubject))
+  const workspaceItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : []
+  const extraItems = [...sideAppItems, ...workspaceItems]
   const items = extraItems.length > 0
     ? (baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems)
     : baseItems

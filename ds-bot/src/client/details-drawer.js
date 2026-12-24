@@ -3,7 +3,7 @@ import { isMainOf, conversationFor, currentConversationPart } from './sources.js
 import { runStatsOf, usageOf } from './text.js'
 import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { toolState, botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotMark, BotAvatar } from './mark.js'
-import { GlobeIcon, Favicon, PanelMenu, menuItemFor } from './browser-pane.js'
+import { GlobeIcon, Favicon, PanelMenu, menuItemFor, useSideAppMenuItems } from './browser-pane.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
 import { drawerMenuKeys } from './side-model.js'
 import { BotSettingsForm, InlineText } from './bot-settings.js'
@@ -254,6 +254,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   useEscape(cancelRename, editing)
   const [error, setError] = useState('')
   const bot = owner
+  const sideAppItems = useSideAppMenuItems(actions, Boolean(bot || room))
   const chatTasks = bot || room ? tasksForChat({ bot, room, roster, conversationId: conversation?.id }) : []
   const activeTaskCount = chatTasks.filter(isActiveTask).length
   // Tab sets: Tasks appears as its own clean tab only when this chat has background tasks.
@@ -319,6 +320,8 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true,
   }).map(key => menuItemFor(key, actions, sessionId))
+  if (more.length > 0 && sideAppItems.length > 0) more.push({ sep: true })
+  more.push(...sideAppItems)
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
     more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,

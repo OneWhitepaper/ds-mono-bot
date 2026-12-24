@@ -119,6 +119,7 @@ import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
 import { watchInboxReads } from './inbox-read-watch.js'
 import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember } from './host-service.js'
+import { createSideAppLauncher } from './side-app-launcher.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout']
 
@@ -1020,36 +1021,24 @@ export function apply(ctx) {
   actions.canOpenTerminal = () => ctx.get('sidebarRight') !== undefined && ctx.get('sidebarRightTabs')?.get('terminal') !== undefined
   // The tabs of the terminals a shown Bot starts, as DSH's own header opens them.
   actions.watchAgentTerminals = sessionId => watchAgentTerminals(ctx.slots, sessionId, error => actions.reportError(error, 'right-sidebar'))
-  actions.newTerminal = () => {
+  const openRightTab = (kind) => {
     // The column takes the drawer's space: hand it over first.
     actions.closePanel()
     try {
-      callServiceMethod(ctx, 'sidebarRight', 'openTab', 'terminal')
+      callServiceMethod(ctx, 'sidebarRight', 'openTab', kind)
     } catch (error) {
       actions.reportError(error, 'right-sidebar')
     }
   }
+  actions.newTerminal = () => openRightTab('terminal')
   // The same hand-off for DSH's files tab, where that plugin registered it.
   actions.canOpenFiles = () => ctx.get('sidebarRight') !== undefined && ctx.get('sidebarRightTabs')?.get('files') !== undefined
-  actions.openFiles = () => {
-    actions.closePanel()
-    try {
-      callServiceMethod(ctx, 'sidebarRight', 'openTab', 'files')
-    } catch (error) {
-      actions.reportError(error, 'right-sidebar')
-    }
-  }
+  actions.openFiles = () => openRightTab('files')
 
   actions.canOpenRightStart = () => typeof readServiceMember(ctx, 'sidebarRight', 'openTab') === 'function'
     && ctx.get('sidebarRightTabs')?.get('guide') !== undefined
-  actions.openRightStart = () => {
-    actions.closePanel()
-    try {
-      callServiceMethod(ctx, 'sidebarRight', 'openTab', 'guide')
-    } catch (error) {
-      actions.reportError(error, 'right-sidebar')
-    }
-  }
+  actions.openRightStart = () => openRightTab('guide')
+  actions.sideApps = createSideAppLauncher(ctx, openRightTab)
 
   // The drawer and DSH's right column never share the window: whichever the
   // user asked for last wins. The column's state is read off the frame's

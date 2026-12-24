@@ -107112,6 +107112,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, a
   useEscape(cancelRename, editing);
   const [error, setError] = (0, import_react149.useState)("");
   const bot = owner;
+  const sideAppItems = useSideAppMenuItems(actions, Boolean(bot || room2));
   const chatTasks = bot || room2 ? tasksForChat({ bot, room: room2, roster, conversationId: conversation?.id }) : [];
   const activeTaskCount = chatTasks.filter(isActiveTask).length;
   const tabs = [
@@ -107186,6 +107187,8 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, a
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, sessionId));
+  if (more.length > 0 && sideAppItems.length > 0) more.push({ sep: true });
+  more.push(...sideAppItems);
   const top = (0, import_react149.createElement)(
     "div",
     { className: "bt-drawer-top", "data-move": side2, "data-window-drag": !hasStrip || void 0 },
@@ -107307,6 +107310,45 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, a
       bot && activeTab === "browser" ? (0, import_react149.createElement)(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null
     )
   ];
+}
+
+// src/client/side-app-launcher.js
+var EMPTY6 = [];
+var BUILTIN_MENU_KINDS = /* @__PURE__ */ new Set(["files", "terminal", "guide"]);
+var emptySideApps = createSource(EMPTY6);
+function createSideAppLauncher(ctx, openTab) {
+  const source = createSource(EMPTY6);
+  ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
+    scope.effect(() => {
+      const tabs = scope.get("sidebarRightTabs");
+      const canOpen = () => typeof readServiceMember(scope, "sidebarRight", "openTab") === "function";
+      if (typeof tabs?.guide !== "function" || typeof tabs.get !== "function" || typeof tabs.subscribe !== "function" || !canOpen()) return;
+      let live = true;
+      const refresh = () => {
+        const items = [];
+        for (const entry of tabs.guide()) {
+          if (BUILTIN_MENU_KINDS.has(entry.kind)) continue;
+          const provider = tabs.get(entry.kind);
+          if (!provider || provider.id !== entry.providerId || (provider.priority ?? "extension") !== "extension") continue;
+          items.push({
+            ...entry,
+            open: () => {
+              if (live && tabs.get(entry.kind) === provider && canOpen()) openTab(entry.kind);
+            }
+          });
+        }
+        source.set(items.length > 0 ? items : EMPTY6);
+      };
+      const unsubscribe = tabs.subscribe(refresh);
+      refresh();
+      return () => {
+        live = false;
+        unsubscribe();
+        source.set(EMPTY6);
+      };
+    }, "ds-bot: Harness Side Apps");
+  });
+  return source;
 }
 
 // src/client/browser-overlap.js
@@ -107659,6 +107701,15 @@ function menuItemFor(key, actions, subject) {
       return { sep: true };
   }
 }
+function useSideAppMenuItems(actions, enabled) {
+  const source = enabled && actions.sideApps || emptySideApps;
+  return (0, import_react151.useSyncExternalStore)(source.subscribe, source.getSnapshot).map((entry) => ({
+    key: `harness-side-app:${JSON.stringify([entry.providerId, entry.id])}`,
+    icon: entry.icon ?? PuzzleIcon,
+    label: entry.title(),
+    onPick: entry.open
+  }));
+}
 var sideTitle = (chat) => chat?.entries?.[0]?.question?.trim() || t("Side chat");
 var syncStripOverflow = (box) => {
   if (!box?.dataset) return;
@@ -107813,7 +107864,9 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, key === "browser" || key === "new-tab" ? browserId : subject));
-  const extraItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : [];
+  const sideAppItems = useSideAppMenuItems(actions, Boolean(bot || roomSubject));
+  const workspaceItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : [];
+  const extraItems = [...sideAppItems, ...workspaceItems];
   const items = extraItems.length > 0 ? baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems : baseItems;
   return (0, import_react151.createElement)(
     "div",
@@ -112613,32 +112666,20 @@ ${rules.join("\n")}` : rules.join("\n");
   };
   actions.canOpenTerminal = () => ctx.get("sidebarRight") !== void 0 && ctx.get("sidebarRightTabs")?.get("terminal") !== void 0;
   actions.watchAgentTerminals = (sessionId) => watchAgentTerminals(ctx.slots, sessionId, (error) => actions.reportError(error, "right-sidebar"));
-  actions.newTerminal = () => {
+  const openRightTab = (kind) => {
     actions.closePanel();
     try {
-      callServiceMethod(ctx, "sidebarRight", "openTab", "terminal");
+      callServiceMethod(ctx, "sidebarRight", "openTab", kind);
     } catch (error) {
       actions.reportError(error, "right-sidebar");
     }
   };
+  actions.newTerminal = () => openRightTab("terminal");
   actions.canOpenFiles = () => ctx.get("sidebarRight") !== void 0 && ctx.get("sidebarRightTabs")?.get("files") !== void 0;
-  actions.openFiles = () => {
-    actions.closePanel();
-    try {
-      callServiceMethod(ctx, "sidebarRight", "openTab", "files");
-    } catch (error) {
-      actions.reportError(error, "right-sidebar");
-    }
-  };
+  actions.openFiles = () => openRightTab("files");
   actions.canOpenRightStart = () => typeof readServiceMember(ctx, "sidebarRight", "openTab") === "function" && ctx.get("sidebarRightTabs")?.get("guide") !== void 0;
-  actions.openRightStart = () => {
-    actions.closePanel();
-    try {
-      callServiceMethod(ctx, "sidebarRight", "openTab", "guide");
-    } catch (error) {
-      actions.reportError(error, "right-sidebar");
-    }
-  };
+  actions.openRightStart = () => openRightTab("guide");
+  actions.sideApps = createSideAppLauncher(ctx, openRightTab);
   ctx.inject(["sidebarRight"], (scope) => {
     scope.effect(() => {
       let open = rightColumnOpen(document);

@@ -293,6 +293,16 @@ Source and Changes controls, and use the workspace pane's current width.
 Ordinary workspace tabs can set `width: { min, initial, max }` in pixels.
 Their initial width and resize bounds follow the app's existing workspace
 layout constraints.
+
+In DSH Web, use the [Harness right-sidebar extension API][harness-right-sidebar]
+to register a tab type with a `guide` entry and a keyed `sidebar.right.pane.tab`
+body. The guide entry appears in the **New tab** menu of a Bot or group details
+drawer. Selecting it opens the Harness right sidebar, where Harness handles the
+body and its lifecycle. Unregistering the type removes the menu entry and
+unmounts its body. Harness may keep the open tab with an unavailable message.
+
+[harness-right-sidebar]: https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages/client/ui-sidebar-right/README.md#extension-seats
+
 - **Migrating DSH Web skins:** DSH Web theme plugins targeting `--dsw-*` tokens or `@deepseek-ai/dsh-client-ui-theme` do not mount in Desktop. Move color/background/font/CSS customizations into **Settings → Appearance** (supports custom themes, VS Code theme import, and `--bt-*` CSS) or package them as a `<DSH_HOME>/ui-plugins/<name>/` theme plugin above. Users who depend on full DSH Web frontend plugins can also run `ds-bot` inside DSH Desktop / DSH Web.
 
 ---

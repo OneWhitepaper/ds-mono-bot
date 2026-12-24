@@ -7,6 +7,10 @@ MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
 
+Managed phone tunnel discovery and SSH process lifecycle adapt
+DS-Bot v0.4.16-alpha.8 under Apache License 2.0.
+Source: https://github.com/Fei-Craft/DS-Bot/blob/96583b3b50d7af7ad86d5fecc7bca6ec2b627ad0/ds-bot/src/host/phone-transports.js
+
 The restartable Playwright worker and IPC client adapt DS-Bot
 v0.4.16-alpha.8 under Apache License 2.0.
 Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.8

@@ -192,6 +192,56 @@ test('private tunnel advertises WSS and confines pairing, reconnect and revocati
   await replacement.close()
 })
 
+test('managed phone tunnel gates pairing on readiness, keeps settings private and stops on disable', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-managed-tunnel-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 0 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {} }
+  const tunnel = Promise.withResolvers()
+  const stopped = Promise.withResolvers()
+  const advertised = 'wss://phone.example.test/v1/link'
+  installPhone(rt, {
+    manageTunnel(settings, localPort, { signal, onState }) {
+      onState({ status: 'connecting' })
+      tunnel.resolve({ settings, localPort, onState })
+      return new Promise(resolve => signal.addEventListener('abort', () => { stopped.resolve(); resolve() }, { once: true }))
+    },
+  })
+  rt.phoneServe(async () => ({ ok: true, value: { phone: rt.phoneView() } }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.phoneEndpoint('phone-set', { privateTunnel: { mode: 'ssh', server: advertised, target: 'momo@proxy' }, on: true })
+  const { settings, localPort, onState } = await tunnel.promise
+  assert.ok(localPort > 0)
+  assert.equal(settings.target, 'momo@proxy')
+  assert.equal(rt.phoneView().status, 'connecting')
+  await assert.rejects(rt.phoneEndpoint('phone-pair', {}), { code: 'bot/invalid' })
+  assert.equal(rt.phoneView().pairing, null)
+
+  onState({ status: 'online', server: advertised })
+  await until(() => rt.phoneView(), value => value.status === 'online')
+  const paired = await rt.phoneEndpoint('phone-pair', {})
+  assert.equal(paired.pairing.browserUri, undefined)
+  const offer = parsePairingUri(paired.pairing.uri)
+  assert.equal(offer.server, advertised)
+  const handset = phone({ ...offer, server: `ws://127.0.0.1:${localPort}/v1/link` }, { pairingCode: offer.code })
+  await handset.client.connect()
+  const reply = await handset.client.rpc('bot', { endpoint: 'state' })
+  assert.equal(reply.ok, true)
+  assert.equal(Object.hasOwn(reply.value.phone, 'privateTunnel'), false)
+  await handset.client.close()
+
+  await rt.phoneEndpoint('phone-pair', {})
+  onState({ status: 'offline', error: 'Tunnel disconnected' })
+  assert.equal(rt.phoneView().pairing, null)
+  await assert.rejects(rt.phoneEndpoint('phone-pair', {}), { message: 'Tunnel disconnected' })
+  await rt.phoneEndpoint('phone-set', { on: false })
+  await stopped.promise
+  const replacement = await until(
+    () => startRelayServer({ port: localPort }).catch(() => null),
+    value => value !== null,
+  )
+  await replacement.close()
+})
+
 test('local agent quota is readable in a read-only computer window', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-quota-'))
   const { ctx, rt, call } = open(home)

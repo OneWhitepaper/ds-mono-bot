@@ -69,6 +69,33 @@ var init_momo_copy = __esm({
         "Use Tailscale Serve or a trusted TLS proxy over SSH.": "使用 Tailscale Serve 或经 SSH 连接的可信 TLS 代理。",
         "Local port": "本地端口",
         "Local relay ready": "本机中转已就绪",
+        "Private tunnel ready": "私有隧道已就绪",
+        "SSH tunnel": "SSH 隧道",
+        "Tailscale HTTPS port": "Tailscale HTTPS 端口",
+        "Requires Tailscale 1.92 or later, MagicDNS, and HTTPS. The phone must be on the same tailnet.": "需要 Tailscale 1.92 或更新版本，并启用 MagicDNS 和 HTTPS。手机必须连接到同一 tailnet。",
+        "SSH host": "SSH 主机",
+        "Enter a host or user@host with a trusted host key and key-based sign-in.": "输入主机或 user@host。请预先信任主机密钥，并配置密钥登录。",
+        "SSH port": "SSH 端口",
+        "Remote loopback port": "远程回环端口",
+        "The SSH server must use GatewayPorts no or clientspecified with a loopback bind.": "SSH 服务器必须将 GatewayPorts 设为 no，或设为 clientspecified 并允许绑定回环地址。",
+        "SSH identity file (optional)": "SSH 私钥文件（可选）",
+        "Use the WSS address of a trusted TLS proxy that forwards the remote loopback port.": "使用可信 TLS 代理的 WSS 地址，将请求转发到远程回环端口。",
+        "Choose a Tailscale Serve port other than 443, 8443, or 10000": "请选择 443、8443 和 10000 以外的 Tailscale Serve 端口。",
+        "Enter an SSH host or user@host": "请输入 SSH 主机或 user@host。",
+        "Enter an absolute SSH identity file path": "请输入 SSH 私钥文件的绝对路径。",
+        "Could not read the Tailscale status": "无法读取 Tailscale 状态。",
+        "Tailscale CLI is not installed": "未安装 Tailscale CLI。",
+        "Sign in to Tailscale and enable MagicDNS first": "请先登录 Tailscale 并启用 MagicDNS。",
+        "Update the Tailscale daemon to 1.92 or later": "请将 Tailscale 服务更新到 1.92 或更新版本。",
+        "Enable HTTPS certificates for this device in Tailscale": "请在 Tailscale 为此设备启用 HTTPS 证书。",
+        "Could not verify Tailscale Serve routes": "无法核验 Tailscale Serve 路由。",
+        "That Tailscale Serve port is already in use": "此 Tailscale Serve 端口已被占用。",
+        "Could not start Tailscale Serve": "无法启动 Tailscale Serve。",
+        "Could not verify the private Tailscale Serve route": "无法核验 Tailscale Serve 的私有路由。",
+        "Set GatewayPorts to no or clientspecified on the SSH server": "请将 SSH 服务器的 GatewayPorts 设为 no 或 clientspecified。",
+        "Could not open the SSH tunnel. Check the host key, SSH authentication, and remote port.": "无法打开 SSH 隧道。请检查主机密钥、SSH 身份验证和远程端口。",
+        "The private tunnel disconnected. Trying again…": "私有隧道已断开，正在重试…",
+        "Wait for the private tunnel to connect": "请等待私有隧道连通。",
         "Enter a wss:// address for the private tunnel": "请输入私有隧道的 wss:// 地址",
         "Enter a local port from 1 to 65535": "请输入 1 到 65535 之间的本地端口",
         "Could not start the private tunnel. Check that the local port is free.": "无法启动私有隧道。请检查本地端口是否被占用。",
@@ -1660,6 +1687,33 @@ var init_momo_copy = __esm({
         "Use Tailscale Serve or a trusted TLS proxy over SSH.": "使用 Tailscale Serve 或經由 SSH 連線的可信 TLS 代理。",
         "Local port": "本機連接埠",
         "Local relay ready": "本機中繼已就緒",
+        "Private tunnel ready": "私有通道已就緒",
+        "SSH tunnel": "SSH 通道",
+        "Tailscale HTTPS port": "Tailscale HTTPS 連接埠",
+        "Requires Tailscale 1.92 or later, MagicDNS, and HTTPS. The phone must be on the same tailnet.": "需要 Tailscale 1.92 或更新版本，並啟用 MagicDNS 和 HTTPS。手機必須連到同一 tailnet。",
+        "SSH host": "SSH 主機",
+        "Enter a host or user@host with a trusted host key and key-based sign-in.": "輸入主機或 user@host。請事先信任主機金鑰，並設定金鑰登入。",
+        "SSH port": "SSH 連接埠",
+        "Remote loopback port": "遠端迴路連接埠",
+        "The SSH server must use GatewayPorts no or clientspecified with a loopback bind.": "SSH 伺服器必須將 GatewayPorts 設為 no，或設為 clientspecified 並允許綁定迴路位址。",
+        "SSH identity file (optional)": "SSH 私密金鑰檔案（選填）",
+        "Use the WSS address of a trusted TLS proxy that forwards the remote loopback port.": "使用受信任 TLS 代理的 WSS 位址，將請求轉送到遠端迴路連接埠。",
+        "Choose a Tailscale Serve port other than 443, 8443, or 10000": "請選擇 443、8443 和 10000 以外的 Tailscale Serve 連接埠。",
+        "Enter an SSH host or user@host": "請輸入 SSH 主機或 user@host。",
+        "Enter an absolute SSH identity file path": "請輸入 SSH 私密金鑰檔案的絕對路徑。",
+        "Could not read the Tailscale status": "無法讀取 Tailscale 狀態。",
+        "Tailscale CLI is not installed": "尚未安裝 Tailscale CLI。",
+        "Sign in to Tailscale and enable MagicDNS first": "請先登入 Tailscale 並啟用 MagicDNS。",
+        "Update the Tailscale daemon to 1.92 or later": "請將 Tailscale 服務更新至 1.92 或更新版本。",
+        "Enable HTTPS certificates for this device in Tailscale": "請在 Tailscale 為此裝置啟用 HTTPS 憑證。",
+        "Could not verify Tailscale Serve routes": "無法驗證 Tailscale Serve 路由。",
+        "That Tailscale Serve port is already in use": "此 Tailscale Serve 連接埠已在使用中。",
+        "Could not start Tailscale Serve": "無法啟動 Tailscale Serve。",
+        "Could not verify the private Tailscale Serve route": "無法驗證 Tailscale Serve 的私有路由。",
+        "Set GatewayPorts to no or clientspecified on the SSH server": "請將 SSH 伺服器的 GatewayPorts 設為 no 或 clientspecified。",
+        "Could not open the SSH tunnel. Check the host key, SSH authentication, and remote port.": "無法開啟 SSH 通道。請檢查主機金鑰、SSH 驗證和遠端連接埠。",
+        "The private tunnel disconnected. Trying again…": "私有通道已中斷，正在重試…",
+        "Wait for the private tunnel to connect": "請等待私有通道連線。",
         "Enter a wss:// address for the private tunnel": "請輸入私有通道的 wss:// 位址",
         "Enter a local port from 1 to 65535": "請輸入 1 到 65535 之間的本機連接埠",
         "Could not start the private tunnel. Check that the local port is free.": "無法啟動私有通道。請檢查本機連接埠是否已被占用。",
@@ -90307,16 +90361,27 @@ function browserPairingUrl(server, browserUri) {
 var import_react109 = require("react");
 var OFF2 = { server: "", on: false, status: "off", phones: [], pairing: null };
 var DEFAULT_LOCAL_PORT = "8788";
+var METHODS = [["relay", "Relay server"], ["private", "Private tunnel"], ["tailscale", "Tailscale Serve"], ["ssh", "SSH tunnel"]];
 var QUIET2 = 4;
 function statusText4(phone) {
   if (phone.error) return t(phone.error);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     if ((phone.phones ?? []).some((entry) => entry.connected)) return t("Phone online");
+    if (phone.privateTunnel?.active && phone.privateTunnel.mode) return t("Private tunnel ready");
     return phone.privateTunnel?.active ? t("Local relay ready") : t("Ready");
   }
   if (phone.status === "offline") return t("Cannot reach the Server. Trying again…");
   return t("Connecting…");
+}
+function managedValues(tunnel) {
+  return {
+    servePort: String(tunnel?.servePort ?? "7443"),
+    target: tunnel?.target ?? "",
+    sshPort: String(tunnel?.sshPort ?? "22"),
+    identityFile: tunnel?.identityFile ?? "",
+    remotePort: String(tunnel?.remotePort ?? "8787")
+  };
 }
 function serverHost(value) {
   const raw = String(value ?? "").trim();
@@ -90352,11 +90417,12 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
   const privateTunnel = phone.privateTunnel;
-  const activeMode = privateTunnel?.active ? "private" : "relay";
+  const activeMode = privateTunnel?.active ? privateTunnel.mode ?? "private" : "relay";
   const [mode, setMode] = (0, import_react109.useState)(activeMode);
   const [server, setServer] = (0, import_react109.useState)(phone.server);
   const [tunnelServer, setTunnelServer] = (0, import_react109.useState)(privateTunnel?.server ?? "");
   const [port, setPort] = (0, import_react109.useState)(String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT));
+  const [managed, setManaged] = (0, import_react109.useState)(() => managedValues(privateTunnel));
   const [editingServer, setEditingServer] = (0, import_react109.useState)(false);
   const [wantPair, setWantPair] = (0, import_react109.useState)(false);
   const wantPairRef = (0, import_react109.useRef)(false);
@@ -90411,13 +90477,20 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     setServer(phone.server);
     setTunnelServer(privateTunnel?.server ?? "");
     setPort(String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT));
+    setManaged(managedValues(privateTunnel));
     setEditingServer(!editingServer);
   };
-  const tunnelSelected = mode === "private";
-  const serverChanged = mode !== activeMode || (tunnelSelected ? tunnelServer.trim() !== privateTunnel?.server || port !== String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT) : server.trim() !== phone.server);
+  const tunnelAddressSelected = mode === "private" || mode === "ssh";
+  const saved2 = managedValues(privateTunnel);
+  const managedFields = mode === "tailscale" ? ["servePort"] : mode === "ssh" ? ["target", "sshPort", "identityFile", "remotePort"] : [];
+  const serverChanged = mode !== activeMode || mode === "relay" && server.trim() !== phone.server || tunnelAddressSelected && tunnelServer.trim() !== privateTunnel?.server || mode === "private" && port !== String(privateTunnel?.port ?? DEFAULT_LOCAL_PORT) || managedFields.some((key) => managed[key].trim() !== saved2[key]);
   const saveServer = () => {
     if (readOnly || busy || !serverChanged) return;
-    const settings = tunnelSelected ? { privateTunnel: { server: tunnelServer, port } } : { server, privateTunnel: false };
+    const settings = { privateTunnel: false };
+    if (mode === "relay") settings.server = server;
+    else if (mode === "private") settings.privateTunnel = { server: tunnelServer, port };
+    else if (mode === "tailscale") settings.privateTunnel = { mode, servePort: managed.servePort };
+    else settings.privateTunnel = { mode, server: tunnelServer, ...Object.fromEntries(managedFields.map((key) => [key, managed[key]])) };
     void run2(actions.phoneSet(settings)).then((ok) => {
       if (ok) setEditingServer(false);
     });
@@ -90425,6 +90498,19 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const saveOnEnter = (event) => {
     if (event.key === "Enter") saveServer();
   };
+  const managedField = (key, label, options3 = {}) => (0, import_react109.createElement)(
+    Row4,
+    { key, label: t(label), hint: options3.hint && t(options3.hint) },
+    (0, import_react109.createElement)("input", {
+      className: "bt-input",
+      value: managed[key],
+      "aria-label": t(label),
+      spellCheck: false,
+      ...options3.numeric ? { inputMode: "numeric", maxLength: 5 } : {},
+      onChange: (event) => setManaged((value) => ({ ...value, [key]: event.target.value })),
+      onKeyDown: saveOnEnter
+    })
+  );
   const startPair = () => {
     if (readOnly || busy) return;
     if (phone.on && phone.status === "online") {
@@ -90433,7 +90519,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     }
     wantPairRef.current = true;
     setWantPair(true);
-    if (!phone.on) {
+    if (!phone.on || privateTunnel?.active && privateTunnel.mode && phone.status === "offline") {
       void run2(actions.phoneSet({ on: true })).then((ok) => {
         if (!ok) {
           wantPairRef.current = false;
@@ -90487,26 +90573,47 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react109.createElement)(
         Row4,
-        { label: t(activeMode === "private" ? "Private tunnel" : "Server"), hint: serverHost(activeMode === "private" ? privateTunnel.server : phone.server), tour: "phone-server" },
+        {
+          label: t(activeMode === "relay" ? "Server" : METHODS.find(([id]) => id === activeMode)?.[1] ?? "Private tunnel"),
+          hint: activeMode !== "tailscale" || privateTunnel?.server ? serverHost(activeMode === "relay" ? phone.server : privateTunnel?.server) : void 0,
+          tour: "phone-server"
+        },
         (0, import_react109.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: editServer }, editingServer ? t("Hide") : t("Edit"))
       ),
       editingServer && !readOnly ? [
         (0, import_react109.createElement)(Row4, { key: "mode", label: t("Connection method") }, (0, import_react109.createElement)(Choice, {
           label: t("Connection method"),
           value: mode,
-          options: [["relay", "Relay server"], ["private", "Private tunnel"]],
+          options: METHODS,
           pick: setMode,
           disabled: busy
         })),
-        tunnelSelected ? (0, import_react109.createElement)(
+        mode === "tailscale" ? managedField("servePort", "Tailscale HTTPS port", {
+          numeric: true,
+          hint: "Requires Tailscale 1.92 or later, MagicDNS, and HTTPS. The phone must be on the same tailnet."
+        }) : null,
+        ...mode === "ssh" ? [
+          managedField("target", "SSH host", { hint: "Enter a host or user@host with a trusted host key and key-based sign-in." }),
+          managedField("sshPort", "SSH port", { numeric: true }),
+          managedField("remotePort", "Remote loopback port", {
+            numeric: true,
+            hint: "The SSH server must use GatewayPorts no or clientspecified with a loopback bind."
+          }),
+          managedField("identityFile", "SSH identity file (optional)")
+        ] : [],
+        tunnelAddressSelected ? (0, import_react109.createElement)(
           Row4,
-          { key: "tunnel", label: t("Tunnel address"), hint: t("Use Tailscale Serve or a trusted TLS proxy over SSH.") },
+          {
+            key: "tunnel",
+            label: t("Tunnel address"),
+            hint: t(mode === "ssh" ? "Use the WSS address of a trusted TLS proxy that forwards the remote loopback port." : "Use Tailscale Serve or a trusted TLS proxy over SSH.")
+          },
           (0, import_react109.createElement)("input", { className: "bt-input", value: tunnelServer, placeholder: "wss://computer.example.ts.net/v1/link", spellCheck: false, "aria-label": t("Tunnel address"), onChange: (event) => setTunnelServer(event.target.value), onKeyDown: saveOnEnter })
         ) : null,
         (0, import_react109.createElement)(
           "div",
           { key: mode, className: "bt-set-row bt-phone-server" },
-          tunnelSelected ? (0, import_react109.createElement)("label", { className: "bt-phone-server bt-set-control" }, t("Local port"), (0, import_react109.createElement)("input", { className: "bt-input", value: port, inputMode: "numeric", maxLength: 5, onChange: (event) => setPort(event.target.value), onKeyDown: saveOnEnter })) : (0, import_react109.createElement)("input", { className: "bt-input", value: server, placeholder: "wss://relay.example.com/v1/link", spellCheck: false, "aria-label": t("Server"), onChange: (event) => setServer(event.target.value), onKeyDown: saveOnEnter }),
+          mode === "private" ? (0, import_react109.createElement)("label", { className: "bt-phone-server bt-set-control" }, t("Local port"), (0, import_react109.createElement)("input", { className: "bt-input", value: port, inputMode: "numeric", maxLength: 5, onChange: (event) => setPort(event.target.value), onKeyDown: saveOnEnter })) : mode === "relay" ? (0, import_react109.createElement)("input", { className: "bt-input", value: server, placeholder: "wss://relay.example.com/v1/link", spellCheck: false, "aria-label": t("Server"), onChange: (event) => setServer(event.target.value), onKeyDown: saveOnEnter }) : null,
           (0, import_react109.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || !serverChanged, onClick: saveServer }, t("Save"))
         )
       ] : null

@@ -26,6 +26,7 @@ import {
 } from '../../link.js'
 import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
+import { managePhoneTunnel, managedTunnelSettings } from './phone-transports.js'
 
 const FILE = 'phone.json'
 const SERVER = /^wss?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/i
@@ -134,13 +135,24 @@ const AGENT_MEDIA = new Set(['image', 'file-download', 'markdown-image'])
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
-function privateTunnelSettings(value) {
-  const server = typeof value?.server === 'string' ? value.server.trim() : ''
-  const port = typeof value?.port === 'number' || (typeof value?.port === 'string' && /^\d+$/.test(value.port)) ? Number(value.port) : NaN
+function privateServerUrl(value) {
+  const server = typeof value === 'string' ? value.trim() : ''
   if (!PRIVATE_SERVER.test(server) || !URL.canParse(server)) throw invalid('Enter a wss:// address for the private tunnel')
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw invalid('Enter a local port from 1 to 65535')
-  return { server: new URL(server).origin + LINK_PATH, port }
+  return new URL(server).origin + LINK_PATH
 }
+
+function privateTunnelSettings(value) {
+  let managed
+  try { managed = managedTunnelSettings(value) } catch (error) { throw invalid(error.message) }
+  if (managed?.mode === 'tailscale') return managed
+  if (managed?.mode === 'ssh') return { ...managed, server: privateServerUrl(value.server) }
+  const port = typeof value?.port === 'number' || (typeof value?.port === 'string' && /^\d+$/.test(value.port)) ? Number(value.port) : NaN
+  const server = privateServerUrl(value?.server)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw invalid('Enter a local port from 1 to 65535')
+  return { server, port }
+}
+
+const isManagedTunnel = tunnel => tunnel?.mode === 'tailscale' || tunnel?.mode === 'ssh'
 
 export function remoteState(state, { browser = false } = {}) {
   if (!state || typeof state !== 'object') return state
@@ -186,7 +198,7 @@ function remoteFolders(value) {
   return copy
 }
 
-export function install(rt) {
+export function install(rt, { manageTunnel = managePhoneTunnel } = {}) {
   const path = join(rt.home, FILE)
   let data
   let registry
@@ -458,41 +470,60 @@ export function install(rt) {
 
   const stopPrivateRelay = () => {
     if (privateRelay === null) return relayClosed
-    const { started } = privateRelay
+    const relay = privateRelay
     privateRelay = null
-    relayClosed = started.then(server => server.close(), () => {})
+    relay.controller.abort()
+    relayClosed = Promise.allSettled([relay.managing, relay.started.then(server => server.close(), () => {})]).then(() => {})
     return relayClosed
+  }
+
+  const startPrivateRelay = (tunnel, binding) => {
+    const relay = { binding, server: null, failed: false, controller: new AbortController() }
+    const managed = isManagedTunnel(tunnel)
+    relay.started = relayClosed.then(() => startPrivateRelayServer({
+      port: managed ? 0 : tunnel.port,
+      identity: identity(),
+      accessToken: data.accessToken,
+    }))
+    privateRelay = relay
+    void relay.started.then(server => {
+      if (privateRelay !== relay) return
+      relay.server = server
+      if (managed) {
+        const onState = transport => {
+          if (privateRelay !== relay) return
+          if (relay.transport?.server !== undefined && relay.transport.server !== transport.server) closePairing()
+          relay.transport = transport
+        }
+        const signal = relay.controller.signal
+        relay.managing = manageTunnel(tunnel, Number(new URL(server.url).port), { signal, onState }).catch(() => {
+          if (!signal.aborted) onState({ status: 'offline', error: 'Could not start the private tunnel' })
+        })
+      }
+      reconcile()
+    }, () => { relay.failed = true })
   }
 
   const reconcile = () => {
     read()
     const tunnel = data.usePrivateTunnel === true ? data.privateTunnel : undefined
-    const remoteUrl = tunnel?.server ?? serverUrl()
+    const remoteUrl = tunnel === undefined ? serverUrl() : tunnel.server
     blocked = !data.on ? undefined
-      : remoteUrl === '' ? 'Configure your relay server before turning on phone access'
+      : tunnel === undefined && remoteUrl === '' ? 'Configure your relay server before turning on phone access'
         : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
         : typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
           : undefined
     const want = data.on === true && serve !== null && blocked === undefined
-    const binding = tunnel === undefined ? remoteUrl : `loopback:${tunnel.port}`
+    const binding = tunnel === undefined ? remoteUrl
+      : isManagedTunnel(tunnel) ? JSON.stringify(tunnel) : `loopback:${tunnel.port}`
     if (link !== null && (!want || linkServer !== binding)) void stopLink()
-    if (privateRelay !== null && (!want || privateRelay.port !== tunnel?.port)) void stopPrivateRelay()
+    if (privateRelay !== null && (!want || privateRelay.binding !== binding)) void stopPrivateRelay()
     if (!want || link !== null) return
 
     const hostIdentity = identity()
     let url = remoteUrl
     if (tunnel !== undefined) {
-      if (privateRelay === null) {
-        const options = { port: tunnel.port, identity: hostIdentity, accessToken: data.accessToken }
-        const started = relayClosed.then(() => startPrivateRelayServer(options))
-        const relay = { port: tunnel.port, started, server: null, failed: false }
-        privateRelay = relay
-        void started.then(server => {
-          if (privateRelay !== relay) return
-          relay.server = server
-          reconcile()
-        }, () => { relay.failed = true })
-      }
+      if (privateRelay === null) startPrivateRelay(tunnel, binding)
       if (privateRelay.failed) {
         blocked = 'Could not start the private tunnel. Check that the local port is free.'
       }
@@ -525,12 +556,17 @@ export function install(rt) {
     reconcile()
     if (pairing !== null && !registry.pairingOpen()) pairing = null
     const connected = new Set(link?.connectedDevices() ?? [])
-    const reason = blocked ?? link?.error
+    const transport = privateRelay?.transport
+    const reason = blocked ?? transport?.error ?? link?.error
     return {
       server: serverUrl(),
-      ...(data.privateTunnel === undefined ? {} : { privateTunnel: { ...data.privateTunnel, active: data.usePrivateTunnel === true } }),
+      ...(data.privateTunnel === undefined ? {} : {
+        privateTunnel: {
+          ...data.privateTunnel, ...(transport?.server ? { server: transport.server } : {}), active: data.usePrivateTunnel === true,
+        },
+      }),
       on: data.on === true,
-      status: link?.status ?? 'off',
+      status: transport && transport.status !== 'online' ? transport.status : link?.status ?? 'off',
       ...(reason === undefined ? {} : { error: reason }),
       phones: registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({
         id: deviceId,
@@ -562,9 +598,13 @@ export function install(rt) {
         if (privateTunnel !== undefined) {
           data.usePrivateTunnel = privateTunnel !== false
           if (privateTunnel !== false) data.privateTunnel = privateTunnel
-          if (privateRelay?.failed) void stopPrivateRelay()
         }
         if (body.on !== undefined) data.on = body.on === true
+        if ((privateTunnel !== undefined || body.on === true)
+          && (privateRelay?.failed || privateRelay?.transport?.status === 'offline')) {
+          void stopLink()
+          void stopPrivateRelay()
+        }
         if (server !== undefined || privateTunnel !== undefined || body.on === false) closePairing()
         identity()
         write()
@@ -573,9 +613,16 @@ export function install(rt) {
       case 'phone-pair': {
         reconcile()
         if (link === null) throw invalid(blocked ?? 'Turn on phone access first')
-        const { code, browserCode, expiresAt } = registry.openPairing()
         const tunnel = data.usePrivateTunnel === true ? data.privateTunnel : undefined
-        const offer = { server: tunnel?.server ?? serverUrl(), hostDeviceId: data.identity.deviceId, hostKey: data.identity.publicKey, name: hostname() }
+        const transport = privateRelay?.transport
+        if (isManagedTunnel(tunnel) && transport?.status !== 'online') {
+          throw invalid(transport?.error ?? 'Wait for the private tunnel to connect')
+        }
+        const { code, browserCode, expiresAt } = registry.openPairing()
+        const offer = {
+          server: transport?.server ?? tunnel?.server ?? serverUrl(),
+          hostDeviceId: data.identity.deviceId, hostKey: data.identity.publicKey, name: hostname(),
+        }
         pairing = { uri: pairingUri({ ...offer, code }), expiresAt,
           ...(tunnel === undefined ? { browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }) } : {}),
         }

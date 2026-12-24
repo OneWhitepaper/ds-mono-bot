@@ -272,7 +272,7 @@ npm test                                 # unit tests
 npm run lint                             # oxlint from dev/harness or DSH_HARNESS (.oxlintrc.json)
 dev/bench.sh dev 3100 8800 start         # Web test bench: mock model + dsh Web, data in ../.dsh-test-dev
 dev/desktop-linux/desktop.sh dev start   # Desktop test bench: mock model + dsh Desktop in Xvfb
-CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3101 8801 reset && node dev/smoke.mjs smoke 3101
+CONTEXT_WINDOW=100000 CHECK_RATIO=0.53 dev/bench.sh smoke 3101 8801 reset && node dev/smoke.mjs smoke 3101
 dev/check.sh                             # all checks (see below)
 ```
 

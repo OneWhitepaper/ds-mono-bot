@@ -4,7 +4,7 @@
 // line is low enough for a few long replies to cross it, yet well above the ~16k tokens
 // of system prompt and tools, so a condensed part can fall back below it:
 //
-//   CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096
+//   CONTEXT_WINDOW=100000 CHECK_RATIO=0.53 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096
 //
 // `--out <file>` writes a normalized transcript (names instead of ids, sorted where the
 // order depends on timing), so two runs, before and after a refactor, can be diffed.
@@ -351,8 +351,11 @@ await step('the big view survives the switch to an earlier part', async () => {
 const writerParts = () => (botNamed('Writer').segments ?? []).length
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
-for (const round of [1, 2, 3]) {
-  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 30 阶段未完 第${round}节`))
+// Short replies leave room for the retained context after compaction.
+const condensedMarker = '首节压缩探针'
+for (const round of [1, 2, 3, 4, 5, 6]) {
+  const section = round === 1 ? condensedMarker : `第${round}节`
+  await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 12 阶段未完 ${section}`))
 }
 await step('Writer condensed in place, not switched', () => api('state'), () => {
   const calls = mockLog().slice(workMark)
@@ -361,7 +364,7 @@ await step('Writer condensed in place, not switched', () => api('state'), () => 
     ?? expect(!saidText(calls, /backend 提示词/), 'the backend\'s own summary ran for a Bot')
     ?? expect(writerParts() === partsBeforeWork, `Writer switched (${partsBeforeWork} -> ${writerParts()} earlier parts)`)
 })
-await step('Writer finds a condensed message', () => send(botNamed('Writer').id, '查记录 阶段未完 第1节'), (_value, calls) => expect(saidText(calls, /聊过 [1-9]\d* 条.*第1节/), 'read_own_chat lost the condensed message'))
+await step('Writer finds a condensed message', () => send(botNamed('Writer').id, `查记录 ${condensedMarker}`), (_value, calls) => expect(saidText(calls, /聊过 [1-9]\d* 条.*首节压缩探针/), 'read_own_chat lost the condensed message'))
 const wrapMark = mockLog().length
 for (const round of [1, 2, 3, 4]) {
   await step(`Writer wraps up ${round}`, () => send(botNamed('Writer').id, `长文 30 收尾 第${round}节`), round < 4 ? undefined : () => {

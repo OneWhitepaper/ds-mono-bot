@@ -38,7 +38,7 @@ npm run build                          # src/client → client.js
 npm test                               # unit tests; also fail if client.js is stale
 node scripts/build-client.mjs --check  # client.js matches src/client
 npm run lint                           # oxlint
-CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096   # smoke test
+CONTEXT_WINDOW=100000 CHECK_RATIO=0.53 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096   # smoke test
 dev/bench.sh smoke 3096 8796 stop
 ```
 

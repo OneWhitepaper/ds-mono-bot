@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createSource } from '../src/client/sources.js'
 
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(import.meta.dirname, '../dev/harness'), 'package.json'))('jsdom')
 const hook = registerHooks({
@@ -27,8 +26,7 @@ test('the plugin shows recovery only for a corrupt session and starts a separate
   const copied = []
   const props = {
     sessionId: 'broken',
-    session: createSource({ openState: 'open', openError: null }),
-    hooks: { roster: createSource({ byId: { broken: { id: 'bot' } } }) },
+    useRoster: select => select({ byId: { broken: { id: 'bot' } } }),
     actions: { recoverCorruptConversation: async (...args) => { opened.push(args) } },
   }
   const browser = {
@@ -57,12 +55,13 @@ test('the plugin shows recovery only for a corrupt session and starts a separate
     }
     dom.window.close()
   })
-  await act(() => { root.render(h(SessionRecoveryDock, props)) })
+  const renderSession = session => act(() => { root.render(h(SessionRecoveryDock, { ...props, session })) })
+  await renderSession({ openState: 'open', openError: null })
   assert.equal(document.querySelector('[data-session-recovery]'), null)
   assert.deepEqual(requests, [])
-  await act(() => props.session.set({ openState: 'error', openError: { code: 'session/not-found' } }))
+  await renderSession({ openState: 'error', openError: { code: 'session/not-found' } })
   assert.equal(document.querySelector('[data-session-recovery]'), null)
-  await act(() => props.session.set({ openState: 'error', openError: { code: 'session/log_unreadable' } }))
+  await renderSession({ openState: 'error', openError: { code: 'session/log_unreadable' } })
   const card = document.querySelector('[data-session-recovery]')
   assert.ok(card)
   assert.equal(card.querySelector('details').open, false)
@@ -76,6 +75,8 @@ test('the plugin shows recovery only for a corrupt session and starts a separate
   assert.deepEqual(copied, ['ds-bot repair-session example.jsonl.zstd example.jsonl.zstd.repaired'])
   await click('Start a new chat')
   assert.deepEqual(opened, [['bot', 'broken']])
-  await act(() => props.session.set({ openState: 'open', openError: null }))
+  await renderSession({ openState: 'open', openError: null })
   assert.equal(document.querySelector('[data-session-recovery]'), null)
+  await renderSession({ openState: 'open', promptError: { error: { code: 'session/log_unreadable' } } })
+  assert.ok(document.querySelector('[data-session-recovery]'))
 })

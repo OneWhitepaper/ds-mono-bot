@@ -1,12 +1,10 @@
-import { createElement as h, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
 import { isCorruptSessionError } from '../shared/session-corruption.js'
 import { call } from './api.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { t } from './i18n.js'
 import { OpeningCover } from './opening.js'
 import { ActionCard } from './ui/card.js'
-
-const noSubscription = () => () => {}
 
 export const SESSION_RECOVERY_CSS = `
 .bt-recovery-steps{display:grid;gap:8px;padding:8px 16px;color:var(--bt-ink-2);font-size:13px}
@@ -83,17 +81,12 @@ export function SessionRecoveryCard({ sessionId, record, botId, actions, onRetry
   ) : null)
 }
 
-export function SessionRecoveryDock({ sessionId, session, hooks, actions }) {
-  const subscribe = useCallback(listener => session?.subscribe(listener) ?? noSubscription(), [session])
-  const getCorruption = useCallback(() => {
-    const state = session?.getSnapshot()
-    return isCorruptSessionError(state?.openError) || isCorruptSessionError(state?.promptError?.error)
-  }, [session])
-  const corrupt = useSyncExternalStore(subscribe, getCorruption)
-  const roster = useSyncExternalStore(hooks.roster.subscribe, hooks.roster.getSnapshot)
+export function SessionRecoveryDock({ sessionId, session, useRoster, actions }) {
+  const corrupt = isCorruptSessionError(session?.openError) || isCorruptSessionError(session?.promptError?.error)
+  const botId = useRoster(roster => roster.readOnly ? undefined : roster.byId?.[sessionId]?.id)
   const record = useSessionRecovery(sessionId, corrupt)
   return corrupt ? h(SessionRecoveryCard, {
-    key: sessionId, sessionId, record, botId: roster.readOnly ? undefined : roster.byId?.[sessionId]?.id, actions,
+    key: sessionId, sessionId, record, botId, actions,
   }) : null
 }
 

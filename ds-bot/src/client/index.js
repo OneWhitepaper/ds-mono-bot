@@ -1379,10 +1379,7 @@ export function apply(ctx) {
   ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, 'workflows'), 'ds-bot: workflow styles')
   ctx.effect(() => installCompiledStyles(AGENT_WORK_CSS, 'agent-work'), 'ds-bot: Agent team work styles')
   ctx.effect(() => installCompiledStyles(SESSION_RECOVERY_CSS, 'session-recovery'), 'ds-bot: session recovery styles')
-  shadow('conversation.input.dock', {
-    id: 'momo-session-recovery', order: -140,
-    inject: sessionId => ({ ...face(), session: ctx.sessions.binding(sessionId)?.session }),
-  }, SessionRecoveryDock)
+  shadow('conversation.input.dock', { id: 'momo-session-recovery', order: -140, inject: face }, SessionRecoveryDock)
   shadow('conversation.input.dock', { id: 'momo-agent-work', order: -87, inject: face }, AgentWorkDock)
   shadow('conversation.chat.turnTail', { id: 'momo-agent-work', order: 880, inject: workflowFace }, AgentWorkTurnTail)
   shadow('shell.overlay', { id: 'momo-agent-work-notifications', order: 49, inject: face }, AgentWorkNotifications)

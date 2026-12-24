@@ -40984,8 +40984,6 @@ var CARD_CSS = `
 
 // src/client/session-recovery-card.js
 var import_react12 = require("react");
-var noSubscription = () => () => {
-};
 var SESSION_RECOVERY_CSS = `
 .bt-recovery-steps{display:grid;gap:8px;padding:8px 16px;color:var(--bt-ink-2);font-size:13px}
 .bt-recovery-steps>summary{cursor:pointer}
@@ -41068,20 +41066,15 @@ function SessionRecoveryCard({ sessionId, record, botId, actions, onRetry }) {
     (0, import_react12.createElement)(Command, { label: t("Copy repair command"), text: record.recoveryCommand })
   ) : null);
 }
-function SessionRecoveryDock({ sessionId, session, hooks, actions }) {
-  const subscribe3 = (0, import_react12.useCallback)((listener) => session?.subscribe(listener) ?? noSubscription(), [session]);
-  const getCorruption = (0, import_react12.useCallback)(() => {
-    const state = session?.getSnapshot();
-    return isCorruptSessionError(state?.openError) || isCorruptSessionError(state?.promptError?.error);
-  }, [session]);
-  const corrupt = (0, import_react12.useSyncExternalStore)(subscribe3, getCorruption);
-  const roster = (0, import_react12.useSyncExternalStore)(hooks.roster.subscribe, hooks.roster.getSnapshot);
+function SessionRecoveryDock({ sessionId, session, useRoster, actions }) {
+  const corrupt = isCorruptSessionError(session?.openError) || isCorruptSessionError(session?.promptError?.error);
+  const botId = useRoster((roster) => roster.readOnly ? void 0 : roster.byId?.[sessionId]?.id);
   const record = useSessionRecovery(sessionId, corrupt);
   return corrupt ? (0, import_react12.createElement)(SessionRecoveryCard, {
     key: sessionId,
     sessionId,
     record,
-    botId: roster.readOnly ? void 0 : roster.byId?.[sessionId]?.id,
+    botId,
     actions
   }) : null;
 }
@@ -113004,11 +112997,7 @@ ${rules.join("\n")}` : rules.join("\n");
   ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, "workflows"), "ds-bot: workflow styles");
   ctx.effect(() => installCompiledStyles(AGENT_WORK_CSS, "agent-work"), "ds-bot: Agent team work styles");
   ctx.effect(() => installCompiledStyles(SESSION_RECOVERY_CSS, "session-recovery"), "ds-bot: session recovery styles");
-  shadow("conversation.input.dock", {
-    id: "momo-session-recovery",
-    order: -140,
-    inject: (sessionId) => ({ ...face2(), session: ctx.sessions.binding(sessionId)?.session })
-  }, SessionRecoveryDock);
+  shadow("conversation.input.dock", { id: "momo-session-recovery", order: -140, inject: face2 }, SessionRecoveryDock);
   shadow("conversation.input.dock", { id: "momo-agent-work", order: -87, inject: face2 }, AgentWorkDock);
   shadow("conversation.chat.turnTail", { id: "momo-agent-work", order: 880, inject: workflowFace }, AgentWorkTurnTail);
   shadow("shell.overlay", { id: "momo-agent-work-notifications", order: 49, inject: face2 }, AgentWorkNotifications);

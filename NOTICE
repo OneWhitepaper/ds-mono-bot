@@ -7,6 +7,10 @@ MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
 
+The restartable Playwright worker and IPC client adapt DS-Bot
+v0.4.16-alpha.8 under Apache License 2.0.
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.8
+
 Selected upstream DS-Bot changes were incorporated from v0.4.8
 (910097d5dd79a6fc3e0f7b8cdc599bf54115d2b3), v0.4.9
 (26ea17e6f12b216b5e9c3ddc1e78042bd3cc3a70), and the development commits
@@ -14,6 +18,8 @@ through 7230a6e0e912bd39405210dcdb436ac2f1cc9003. The plugin changes
 cover group activity and scheduling, conversation history, foreground recovery,
 browser and API lifecycle, input and context handling, local agent session
 compatibility, and their tests.
+MoMo adapts the local CLI quota cooldown and same-engine failover behavior
+from DS-Bot pull request #3628 to its own isolated account profiles.
 See docs/plans/2026-12-11-upstream-compatibility.md in the source repository.
 The desktop changes cover login-shell PATH, host and window recovery,
 the updater proxy and response timeout, conversation history, group activity,
@@ -27,6 +33,28 @@ lifecycle, AppImage relaunch, macOS
 runtime packaging, Windows installation and update handoff, the cross-platform
 source launcher, and phone composer, document attachments, and model selection.
 Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.7
+The mouse-button and conversation history implementation adapts DS-Bot #3450.
+Source: https://github.com/Fei-Craft/DS-Bot/pull/3450
+
+The follow-up integration adapts the pinned DS-Bot release for session recovery,
+Watch, scheduled checks, per-Bot code mode, MCP discovery, provider presets,
+localhost preview links and mobile Live Activities. The mobile native bridges
+and widget code derive from mobile/plugins at the pinned release. MoMo uses its
+own notification mark and avatar art.
+Additional adaptations include Reader and Canvas, local browser preview tools,
+CLI quota failover (DS-Bot #3628), the QuickJS-ng browser script process, and the
+alpha.8 schedule service attach fix.
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.8
+
+The browser script runtime includes quickjs-emscripten-core and
+@jitl/quickjs-ng-wasmfile-release-sync 0.32.0, copyright 2019–2024 Jake
+Teton-Landis under the MIT License. Their packages carry the license text.
+Source: https://github.com/justjake/quickjs-emscripten
+
+The Linux AppImage CLI mount lifecycle adapts apps/desktop/src/linux-command.ts
+from DeepSeek Harness dsh-v0.4.0-alpha.1. Copyright (c) 2026 DeepSeek, MIT.
+Source: https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-alpha.1
+MoMo uses the published DeepSeek Chat import service from the same release.
 
 The MoMo Agent inline message editor adapts focus and textarea sizing from
 OpenMausBot's src/components/BubbleEditor.tsx at

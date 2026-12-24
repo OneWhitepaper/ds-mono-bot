@@ -12,12 +12,14 @@ import { access, copyFile, mkdtemp, open, readdir, readFile, realpath, rm, stat 
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { HISTORY_TIMEOUT_MS } from './constants.js'
 import { pathToFileURL } from 'node:url'
 import { within } from './folders.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
+import { output } from './tools.js'
 
 const MAX_LIST_ENTRIES = 500
 const PARALLEL_LIST_INSPECTS = 8
@@ -1951,6 +1953,45 @@ export function install(rt) {
     }
     return { root: realRoot, target, dir, isDirectory }
   }
+
+  if (process.env.DS_BOT_APP === '1') rt.teamTools?.push(defineTool({
+    name: 'open_document',
+    description: 'Show a workspace HTML or Markdown file in the Files panel beside your current MoMo desktop conversation. Use this when the user asks to see a document or an HTML preview.',
+    parameters: {
+      path: { type: 'string', required: true, description: 'Path of an HTML or Markdown file in the conversation workspace. Relative paths start at its working folder.' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const sessionId = exec.agent?.id
+      const botId = rt.chatOwners.get(sessionId)
+      if (!botId || rt.taskOwners?.has(sessionId)) return 'Open a document from your own chat conversation.'
+      if (!rt.localFeedClientCount?.()) return 'Open your chat in the MoMo desktop window to show this document.'
+      const path = typeof args.path === 'string' ? args.path : ''
+      if (path.trim() === '' || path.length > 4096) return 'Give a path to a workspace HTML or Markdown file.'
+      let file
+      try {
+        file = await resolveWorkspaceTarget({ sessionId, path })
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('bot/')) return 'This document cannot be opened from the conversation workspace.'
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return 'This document could not be found in the conversation workspace.'
+        throw error
+      }
+      const ext = extname(file.target).toLowerCase()
+      if (file.isDirectory || !withinRoot(file.target, file.root) || (!HTML_EXTS.has(ext) && !MARKDOWN_EXTS.has(ext))) {
+        return 'Choose an HTML or Markdown file in the conversation workspace.'
+      }
+      if (disposed || exec.signal?.aborted || rt.chatOwners.get(sessionId) !== botId || rt.taskOwners?.has(sessionId)) {
+        return 'The document preview request was cancelled.'
+      }
+      const sent = rt.publishLocalAction?.('workspace-document-preview', {
+        sessionId, botId, root: file.root, path: toPosixRel(file.root, file.target),
+      })
+      return sent
+        ? 'The document was offered to the MoMo desktop window. It opens if this conversation is in view.'
+        : 'Open your chat in the MoMo desktop window to show this document.'
+    },
+  }))
 
   // Private Electron main <-> Host parent-child Node IPC channel (`DS_BOT_APP=1`).
   // Unreachable from renderer pages, `/api/bot`, phone links, remote relays, or API tokens.

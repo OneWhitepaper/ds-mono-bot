@@ -4591,16 +4591,16 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'read_own_chat',
-    description: 'Explore your own saved history archive (private chat parts, your own background tasks via `task`, or your own earlier parts in a joined group via `group`), including earlier parts and condensed messages. Supports: `view: "overview"` (catalog of all parts, counts, handoff notes, background tasks, and groups), `query` (full-text search across messages and/or tool calls via `scope`), `view: "tools"` or `tool`/`file`/`only_errors` (search past tool calls, file history, and errors to find `call_id`s), `view: "browse"` or `before_seq`/`after_seq` (sequential pagination through any part, optionally with `include_tools: true`), `around` + `offset` (read around an anchor and paginate past long messages), `part` alone (closing handoff note of that part), and `call_id` + `offset` (full saved output of any tool call). In a group chat, looking outside that group is visible to the group, so share only what the group needs.',
+    description: 'Explore your own saved history archive (private chat parts, your own background tasks via `task`, or your own earlier parts in a joined group via `group`), including earlier parts and condensed messages. Supports: `view: "overview"` (catalog of all parts, counts, handoff notes, background tasks, and groups), `query` (full-text search across messages and/or tool calls via `scope`), `view: "tools"` or `tool`/`file`/`only_errors` (search past tool calls, file history, and errors to find `call_id`s), `view: "browse"` or `before_seq`/`after_seq` (sequential pagination through any part, optionally with `include_tools: true`), `around` + `offset` (read around an anchor and paginate past long messages), `part` alone (closing handoff note of that part), `call_id` + `offset` (full saved output of any tool call), and `view: "script_run"` + `call_id` (output and nested tool activity of a completed `run_code`). In a group chat, looking outside that group is visible to the group, so share only what the group needs.',
     parameters: {
-      view: { type: 'string', enum: ['overview', 'browse', 'tools'], description: '"overview": catalog of parts (counts, notes), background tasks, and groups; "browse": paginate sequentially through a part; "tools": search or list past tool calls and outputs' },
+      view: { type: 'string', enum: ['overview', 'browse', 'tools', 'script_run'], description: '"overview": catalog of parts (counts, notes), background tasks, and groups; "browse": paginate sequentially through a part; "tools": search or list past tool calls and outputs; "script_run": inspect a completed run_code call and its nested tool activity' },
       query: { type: 'string', description: 'Words to look for, separated by spaces. Matches all words first, then best partial matches. Omit to read latest messages or list filtered tool calls' },
       scope: { type: 'string', enum: ['messages', 'tools', 'all'], description: 'What `query` searches: "messages" (default), "tools" (tool names, args, file paths, and outputs), or "all" (both)' },
       around: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows that message in full and nearby messages; also pins `call_id` pagination' },
-      part: { type: 'integer', description: 'Part number: alone shows that part\'s closing handoff note; combined with `query`, `view`, `before_seq`/`after_seq`, `tool`, `file`, or `only_errors` restricts the query to that part' },
-      before_seq: { type: 'integer', description: 'Paginate backwards through a part: read messages before this seq (oldest first)' },
+      part: { type: 'integer', description: 'Part number: alone shows that part\'s closing handoff note; restricts browse and search queries to that part. For a specific tool result, use `around`' },
+      before_seq: { type: 'integer', description: 'Paginate backwards through a part, or through `script_run` activity, by the seq of the oldest result in the current page' },
       after_seq: { type: 'integer', description: 'Paginate forwards through a part: read messages after this seq (oldest first); pass -1 to start from the beginning of a part' },
-      limit: { type: 'integer', description: 'Maximum results to return for search, browse, or tool queries (1–50, default 20)' },
+      limit: { type: 'integer', description: 'Maximum results to return for search, browse, tool queries, or script activity (1–50, default 20)' },
       include_tools: { type: 'boolean', description: 'With `view: "browse"` (or `before_seq`/`after_seq`), interleave compact tool call markers (with call_id) in chronological order' },
       tool: { type: 'string', description: 'Filter past tool calls by tool name (case-insensitive substring, e.g. "bash", "edit")' },
       file: { type: 'string', description: 'Filter past tool calls by file path or filename (e.g. "parts.js" or "src/host/"); with `scope: "all"` also searches messages' },
@@ -4705,6 +4705,27 @@ export function install(rt) {
         targetRoomId !== undefined ? `, group: ${JSON.stringify(targetRoom.name)}` : '',
         targetTaskId !== undefined ? `, task: ${JSON.stringify(targetTaskId)}` : '',
       ].join('')
+
+      if (view === 'script_run') {
+        if (callId === '') return 'Pass the call_id of a completed run_code call.'
+        const run = await rt.recallScriptRun?.(botId, callId, { ...scopeOpts, around, beforeSeq, limit, offset })
+        const warn = warnSuffix(run?.failedParts)
+        if (!run?.found) return `No saved tool output with call_id "${callId}" was found in ${scopeLabel.toLowerCase()}.${warn}${partsNote}`
+        if (!run.scriptRun) return `The saved result for "${callId}" does not identify a completed run_code call.${warn}`
+        const anchor = `part ${run.partNumber} #${run.seq}`
+        const status = run.ok ? 'ok' : 'error'
+        const header = `Saved script run [${anchor} · ${rt.clock(run.time)}] (${run.callId}, ${status})`
+        const calls = run.scriptCalls.map(row => {
+          const line = `[part ${run.partNumber} #${row.seq}] ${row.name} → ${row.status} [call_id: ${row.callId}]`
+          return row.snippet ? `${line}\n  ${row.snippet}` : line
+        })
+        const log = run.scriptLogIncomplete ? 'The script start is unavailable in the saved history.'
+          : calls.length === 0 ? 'No nested tool activity was recorded in this range.' : calls.join('\n')
+        const more = run.nextBeforeSeq === undefined ? ''
+          : `\nEarlier activity: pass view: "script_run", call_id: ${JSON.stringify(run.callId)}, around: ${JSON.stringify(anchor)}, before_seq: ${run.nextBeforeSeq}${extraHint}.`
+        const recall = calls.length === 0 ? '' : '\nFor the full saved output of a nested call, pass its call_id and around anchor without view.'
+        return `${header}\n${run.text}\n\n${log}${more}${recall}${warn}`
+      }
 
       // 1) Recall full saved tool output by call_id.
       if (callId !== '') {

@@ -295,6 +295,7 @@ export function install(rt) {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
     if (!signal?.aborted && code === INPUT_CONTENT_BLOCKED && rt.isBotSession(agent.id)) return undefined
+    if (code === 'LOCAL_AGENT_QUOTA' && rt.isBotSession(agent.id)) return undefined
     const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0

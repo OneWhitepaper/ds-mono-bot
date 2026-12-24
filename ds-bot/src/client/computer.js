@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { BotAvatar } from './mark.js'
 import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
+import { computerIndicatorRows, computerPausedLabel } from './computer-status.js'
 import { CellEmpty } from './cell-empty.js'
 import { ActionCard, SettledCard } from './ui/card.js'
 import { lookOf } from './characters.js'
@@ -127,10 +128,10 @@ export function ComputerView({ bot, actions, hooks }) {
   const controlLabel = { idle: 'Idle', bot: 'Operating', user: 'You have the computer', waiting: 'Waiting for you' }[entry.state] ?? 'Idle'
   return h('div', { className: 'bt-cview' },
     h('div', { className: 'bt-cview-head' },
-      h('span', { className: 'bt-cview-state', 'data-state': entry.state }, t(controlLabel)),
+      h('span', { className: 'bt-cview-state', 'data-state': entry.state }, computerPausedLabel(entry) ?? t(controlLabel)),
       entry.app ? h('span', { className: 'bt-cview-app' }, entry.app) : null),
     shot?.dataUrl ? h('img', { className: 'bt-cview-shot', src: shot.dataUrl, alt: t('Latest screenshot') }) : null,
-    entry.waitingFor === 'user-idle'
+    !entry.pausedFor && entry.waitingFor === 'user-idle'
       ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerAllowForeground(bot.id) }, t('Let it continue'))
       : null,
     h('div', { className: 'bt-cview-actions' },
@@ -326,9 +327,8 @@ export function SettledComputerHandoff({ handoff }) {
 export function ComputerIndicator({ useComputer, useRoster, actions }) {
   const live = useComputer?.(map => map) ?? {}
   const roster = useRoster(value => value)
-  const leases = live.leases ?? []
-  const waiting = Object.entries(live.bots ?? {}).filter(([, entry]) => entry.waitingFor === 'user-idle')
-  if (leases.length === 0 && waiting.length === 0) return null
+  const entries = computerIndicatorRows(live)
+  if (entries.length === 0) return null
   const botOf = id => roster.byId[id]
   const nameOf = id => botOf(id)?.name ?? t('a Bot')
   const avatarOf = (id) => {
@@ -336,10 +336,6 @@ export function ComputerIndicator({ useComputer, useRoster, actions }) {
     if (typeof look.image === 'string' && look.image.startsWith('data:image/')) return h('img', { className: 'bt-cbar-ava', src: look.image, alt: '' })
     return h('span', { className: 'bt-cbar-ava bt-cbar-ava-dot', style: { background: inkFill(look.color) } }, String(nameOf(id)).slice(0, 1))
   }
-  const entries = [
-    ...leases.map(entry => ({ key: `l:${entry.botId}`, botId: entry.botId, waiting: false, app: entry.kind === 'foreground' ? t('In the foreground') : entry.appName })),
-    ...waiting.map(([botId]) => ({ key: `w:${botId}`, botId, waiting: true, app: t('waits for the computer') })),
-  ]
   return h('div', { className: 'bt-cbar', role: 'status' },
     h('span', { className: 'bt-cbar-live', title: t('Computer use') }),
     ...entries.flatMap((entry, index) => [
@@ -354,7 +350,7 @@ export function ComputerIndicator({ useComputer, useRoster, actions }) {
           : h('button', { type: 'button', className: 'bt-cbar-stop', 'aria-label': t('Stop'), title: t('Stop'), onClick: () => void actions.computerStop(entry.botId) },
               h('span', { className: 'bt-cbar-stopsq' }))),
     ]),
-    leases.length > 1 ? h('button', { type: 'button', className: 'bt-cbar-all', onClick: () => void actions.computerStop(null, true) }, t('Stop all')) : null)
+    entries.filter(entry => !entry.waiting).length > 1 ? h('button', { type: 'button', className: 'bt-cbar-all', onClick: () => void actions.computerStop(null, true) }, t('Stop all')) : null)
 }
 
 export const COMPUTER_CSS = `

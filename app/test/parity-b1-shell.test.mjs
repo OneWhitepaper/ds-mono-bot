@@ -266,6 +266,16 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
 
     // 5) Approval notifications respect chatCovered (Settings open) and clicking a notification closes Settings & Memory.
     team.actions.openSession('b1')
+    const documentTarget = { sessionId: 'b1', botId: 'b1', root: '/project', path: 'site/index.html' }
+    sandbox.__feedCb('workspace-document-preview', { ...documentTarget, sessionId: 'unrelated' })
+    assert.equal(team.snapshots.ui().rightPanel.tab, 'files')
+    sandbox.__feedCb('workspace-document-preview', documentTarget)
+    const previewPanel = team.snapshots.ui().rightPanel
+    const preview = previewPanel.previews[previewPanel.tab]
+    assert.equal(preview.path, documentTarget.path)
+    assert.equal(preview.root, documentTarget.root)
+    assert.equal(preview.sessionId, documentTarget.sessionId)
+    team.actions.closeWorkspaceTab(previewPanel.tab)
     team.actions.openSettings('general')
     team.actions.openMemory('b1')
     // Inject a pending approval via state refresh.

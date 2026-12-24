@@ -29,8 +29,13 @@ DSH alpha.4 pin and MoMo release configuration.
 - The combined model picker, automatic quota probes, Local Agent Account Center,
   and Alpha provider catalog change the same routing and credential surfaces as
   MoMo API publishing, balance billing and local CLI profiles. Keep MoMo's model
-  and sign-in interfaces. Automatic local account switching in #3628 uses the
-  upstream account pool and budget model, so MoMo keeps its current account routing.
+  and sign-in interfaces. MoMo adapts the same-engine quota handling from #3628
+  using its existing isolated CLI profiles. The owner can authorize a profile as a
+  backup for the default account. Fresh conversations can use a signed-in backup
+  when the default is cooling down or rejects the first request before starting
+  work. The conversation then keeps that account for its part, including across
+  restart. Explicit profiles remain fixed and a changed or removed backup uses
+  the existing conversation recovery flow.
 - The upstream Canvas/Reader workbench has its own document routes, file mounts
   and navigation lifecycle. Keep MoMo's preview and Library paths.
 - Group `/new-part` changes part archiving, delivery locks and group read cursors.

@@ -23,6 +23,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { createRuntime } from '../index.js'
 import { CodeModeRegistry, inject as codeModeServices } from '../src/host/code-mode.js'
+import { buildSessionRecoveryCommands } from '../src/host/session-recovery.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import {
   diagnoseV4Log,
@@ -34,6 +35,16 @@ import { fakeContext } from './fake-ctx.js'
 
 const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
 const HARNESS_LOADER = new URL('./harness-resolve.mjs', import.meta.url).href
+
+test('offline recovery quotes paths as shell data and leaves unsupported paths without a command', () => {
+  const posix = buildSessionRecoveryCommands("/tmp/log 'quoted' $HOME.jsonl.zstd", 'linux')
+  assert.equal(posix.checkCommand, "ds-bot repair-session --check '/tmp/log '\\''quoted'\\'' $HOME.jsonl.zstd'")
+  assert.ok(posix.recoveryCommand.endsWith(".jsonl.zstd.repaired'"))
+  const pwsh = buildSessionRecoveryCommands("C:\\momo\\O'Neil’`$env.jsonl.zstd", 'win32')
+  assert.equal(pwsh.checkCommand, "ds-bot repair-session --check 'C:\\momo\\O''Neil’’`$env.jsonl.zstd'")
+  assert.deepEqual(buildSessionRecoveryCommands('/tmp/sessions.sqlite', 'linux'), {})
+  assert.deepEqual(buildSessionRecoveryCommands('/tmp/line\nbreak.jsonl', 'linux'), {})
+})
 
 function runCli(...args) {
   return spawnSync(process.execPath, ['--import', HARNESS_LOADER, CLI_PATH, ...args], { encoding: 'utf8' })

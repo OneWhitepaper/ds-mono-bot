@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { WebSocket } from 'ws'
 import { BotViews, isBotId } from '../src/bot-views.mjs'
+import { ELEMENT_PICK_CANCEL, ELEMENT_PICK_SCRIPT } from '../src/browser-element-picker.mjs'
 
 // Windows makes a junction to a folder without special rights; elsewhere it is a plain
 // symbolic link to the folder.
@@ -31,7 +32,8 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
         isAttached() { return this.attached },
         attach() { this.attached = true; this.attachCount += 1 },
         detach() { this.attached = false; this.detachCount += 1 },
-        async sendCommand(method) {
+        async sendCommand(method, params) {
+          this.lastCommand = { method, params }
           if (!this.attached) throw new Error('Debugger is not attached')
           if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-a', url: 'https://example.com/' } } }
           return { method }
@@ -45,6 +47,8 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     canGoForward() { return false }
     isDestroyed() { return false }
     setAudioMuted(muted) { this.audioMuted = muted }
+    setZoomMode(mode) { this.zoomMode = mode }
+    setZoomFactor(factor) { this.zoomFactor = factor }
     async loadURL(url) { this.url = url; this.loadedUrls.push(url) }
     reload() { this.reloadCount += 1 }
     async executeJavaScript(script) { return script }
@@ -72,6 +76,59 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
   return { manager, handlers, views, changes, added, removed, setWindow: (next) => { window = next }, setZoom: (value) => { zoom = value } }
 }
 
+test('preview controls and picked elements stay scoped to the owned browser tab', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const url = 'http://127.0.0.1:5122/example?private=value#previous'
+  manager.create('a', { tabId: 'A', url })
+  manager.create('a', { tabId: 'B', url })
+  const contents = views[0].webContents
+  await assert.rejects(() => manager.preview('b', 'A', 'pick'), /does not belong/u)
+  assert.equal(await manager.preview('a', 'A', 'pick'), false)
+  assert.equal(await manager.preview('a', 'A', 'zoom', 333), false)
+  assert.equal(await manager.preview('a', 'A', 'zoom', 200), true)
+  assert.equal(contents.zoomMode, 'isolated')
+  assert.equal(contents.zoomFactor, 2)
+  assert.equal(views[1].webContents.zoomFactor, undefined)
+  await manager.preview('a', 'A', 'appearance', 'dark')
+  assert.deepEqual(contents.debugger.lastCommand, {
+    method: 'Emulation.setEmulatedMedia', params: { features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
+  })
+  manager.place('A', { left: 0, top: 0, width: 400, height: 500 }, true)
+  let resolvePick
+  const scripts = []
+  contents.executeJavaScriptInIsolatedWorld = (world, [{ code }]) => {
+    assert.ok(world > 999)
+    scripts.push(code)
+    if (code === ELEMENT_PICK_CANCEL) return Promise.resolve()
+    return new Promise(resolve => { resolvePick = resolve })
+  }
+  const selection = manager.preview('a', 'A', 'pick')
+  resolvePick({ selector: 'button#save', width: 30, height: 20 })
+  assert.deepEqual(await selection, { selector: 'button#save', width: 30, height: 20, url: 'http://127.0.0.1:5122/example' })
+  const cancelled = manager.preview('a', 'A', 'pick')
+  manager.place('A', null, false)
+  assert.equal(await cancelled, null)
+  assert.deepEqual(scripts, [ELEMENT_PICK_SCRIPT, ELEMENT_PICK_SCRIPT, ELEMENT_PICK_CANCEL])
+})
+
+test('preview console errors are deduplicated, bounded, and discarded on navigation', t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'A', url: 'https://example.test/' })
+  const contents = views[0].webContents
+  contents.mainFrame = {}
+  const event = { level: 'error', sourceId: 'https://example.test/script.js?id=secret#ref', lineNumber: 5, frame: contents.mainFrame }
+  for (let i = 0; i < 12; i++) contents.emit('console-message', { ...event, message: 'Error ' + i })
+  contents.emit('console-message', { ...event, message: 'Error 11' })
+  contents.emit('console-message', { ...event, message: 'Unrelated frame', frame: {} })
+  const errors = manager.sync('a')[0].previewErrors
+  assert.equal(errors.length, 8)
+  assert.deepEqual(errors.at(-1), { message: 'Error 11', line: 5, source: 'https://example.test/script.js' })
+  contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  assert.deepEqual(manager.sync('a')[0].previewErrors, [])
+})
+
 test('pane placement converts CSS pixels to window DIPs at the current page zoom', t => {
   const { manager, views, setZoom } = fixture({ zoom: 2 })
   t.after(() => manager.dispose())
@@ -89,6 +146,29 @@ test('pane placement converts CSS pixels to window DIPs at the current page zoom
   assert.equal(views[0].visible, false)
   assert.deepEqual(views[0].bounds, { x: 120, y: 40, width: 400, height: 300 })
   assert.equal(manager.place('missing', rect, true), false)
+})
+
+test('browser side-button navigation stays inside visible or focused guest views', t => {
+  const { manager, views } = fixture({ zoom: 2 })
+  t.after(() => manager.dispose())
+  manager.create('bot', { tabId: 'tab' })
+  const contents = views[0].webContents
+  const clicks = []
+  contents.isFocused = () => false
+  contents.canGoBack = contents.canGoForward = () => true
+  contents.goBack = () => clicks.push('back')
+  contents.goForward = () => clicks.push('forward')
+  assert.equal(manager.navigateActiveView('back', { x: 220, y: 40 }), false)
+  manager.place('tab', { left: 100, top: 10, width: 200, height: 240 }, true)
+  assert.equal(manager.navigateActiveView('back', { x: 220, y: 40 }), true)
+  assert.equal(manager.navigateActiveView('back', { x: 180, y: 40 }), false)
+  contents.isFocused = () => true
+  assert.equal(manager.navigateActiveView('forward'), true)
+  assert.equal(manager.hasFocusedView(), true)
+  manager.cover(true)
+  assert.equal(manager.navigateActiveView('back', { x: 220, y: 40 }), false)
+  assert.equal(manager.hasFocusedView(), false)
+  assert.deepEqual(clicks, ['back', 'forward'])
 })
 
 test('Bot endpoint identifiers follow DSH session.create IDs', () => {

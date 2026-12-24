@@ -416,7 +416,7 @@ test('Overlays wraps every overlay and watcher child in an OverlayBoundary', () 
     'group-search', 'exchange', 'voice', 'menu', 'settings', 'memory',
   ])
   const openingBoundary = children.find(child => child.props.name === 'opening')
-  assert.equal(openingBoundary.props.children.props.onNewSession, undefined)
+  assert.equal(openingBoundary.props.children.props.actions.recoverOpening, undefined)
   const panelBoundary = children.find(child => child.props.name === 'panel')
   assert.equal(panelBoundary.props.children.props.covered, true)
 
@@ -439,7 +439,7 @@ test('only full-column overlay state covers the conversation', () => {
   assert.equal(coversConversation({ newChat: null, inbox: false, details: 'bot-1', palette: {} }), false)
 })
 
-test('Overlays passes actions.recoverOpening as onNewSession through the opening OverlayBoundary', () => {
+test('Overlays passes actions.recoverOpening to the recovery-aware cover through the opening OverlayBoundary', () => {
   const { react } = createRuntime()
   const { Overlays, OverlayBoundary } = loadModule(react)
   const recoverOpening = () => {}
@@ -464,7 +464,7 @@ test('Overlays passes actions.recoverOpening as onNewSession through the opening
   })
   const openingBoundary = tree.props.children.filter(Boolean).find(child => child.type === OverlayBoundary && child.props.name === 'opening')
   assert.ok(openingBoundary, 'opening OverlayBoundary is mounted')
-  assert.equal(openingBoundary.props.children.props.onNewSession, recoverOpening)
+  assert.equal(openingBoundary.props.children.props.actions.recoverOpening, recoverOpening)
 })
 
 test('Overlays derives distinct panel reset keys for different background tasks', () => {

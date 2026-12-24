@@ -46,6 +46,7 @@
     "@deepseek-ai/dsh-compaction-basic": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-compaction-tool-result-pruner": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-cordis-host-runner": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-deepseek-chat-import": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-deliverable-file-references": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-file-reference-local": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-host-directory-picker-browse": "0.4.0-alpha.1",

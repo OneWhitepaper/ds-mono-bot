@@ -232,6 +232,6 @@ export async function testLocalAgentConnection({ spec, executable, signal, timeo
     return { status: signal?.aborted ? 'cancelled' : stage }
   } finally {
     protocol?.close?.()
-    if (cwd !== undefined) await rm(cwd, { recursive: true, force: true }).catch(() => {})
+    if (cwd !== undefined) await rm(cwd, { recursive: true, force: true, maxRetries: 12, retryDelay: 50 }).catch(() => {})
   }
 }

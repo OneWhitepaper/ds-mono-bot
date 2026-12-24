@@ -1829,7 +1829,7 @@ const useNoRoster = selector => selector(EMPTY_ROSTER)
  * mounted while their tabs stay open so expanded folders, preview state, live PTY sessions,
  * and plugin state survive switching across Details, Side chat, Browser, and workspace tabs.
  */
-export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, onOpenAgentPlugins, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null, imageDraft = null, agentSubagents = null }) {
+export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, onOpenAgentPlugins, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null, workspaceDraft = null, agentSubagents = null }) {
   const { actions, chat: feed } = team
   const useRosterHook = typeof team?.useRoster === 'function' ? team.useRoster : useNoRoster
   const folderScopeKey = useRosterHook((roster) => {
@@ -2439,20 +2439,29 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       : null,
     previewEntries.map((entry) => {
       const state = fileStates[entry.id] ?? { data: null, loading: true, error: '', updated: false }
-      const canUseImage = visible && !readOnly && activeTab === entry.id && !entry.virtual && !state.outsideWorkspace
-        && imageDraft?.chatSessionId === sessionId && typeof imageDraft?.addImage === 'function'
-        && (entry.sessionId == null || entry.sessionId === sessionId || entry.sessionId === imageDraft.sessionId)
-        && (entry.botId == null || entry.botId === imageDraft.botId)
+      const active = visible && activeTab === entry.id
+      const canUseDraft = active && !readOnly && !state.outsideWorkspace
+        && workspaceDraft?.chatSessionId === sessionId
+        && (entry.sessionId == null || entry.sessionId === sessionId || entry.sessionId === workspaceDraft.sessionId)
+        && (entry.botId == null || entry.botId === workspaceDraft.botId)
+      const canUseImage = canUseDraft && !entry.virtual && typeof workspaceDraft.addImage === 'function'
+      const canQuotePassage = canUseDraft && typeof workspaceDraft.addQuote === 'function'
+      const canSendPassage = canQuotePassage && typeof workspaceDraft.sendQuote === 'function'
+      const quoteSource = state.data?.path || state.data?.name || ''
+      const quoteContext = note => [quoteSource, note?.trim()].filter(Boolean).join('\n\n')
       return h('div', {
         key: entry.id,
         className: 'dsb-ws-pane',
         'data-preview-tab': entry.id,
-        hidden: !visible || activeTab !== entry.id,
+        hidden: !active,
       },
       h(FilePreview, {
         sessionId: entry.sessionId ?? sessionId,
         botId: entry.botId ?? null,
         file: state.data,
+        visible: active,
+        onQuotePassage: canQuotePassage ? (text, note) => workspaceDraft.addQuote(workspaceDraft.sessionId, text, quoteContext(note)) : null,
+        onSendPassage: canSendPassage ? (text, note) => workspaceDraft.sendQuote(workspaceDraft.sessionId, text, quoteContext(note)) : null,
         line: entry.line ?? null,
         endLine: entry.endLine ?? null,
         lineNonce: entry.lineNonce ?? 0,
@@ -2465,7 +2474,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         autoRefresh,
         onToggleAutoRefresh: entry.virtual ? null : toggleAutoRefresh,
         onRetry: entry.virtual || state.outsideWorkspace ? null : () => loadPreviewEntry(entry, { silent: false, retry: true }),
-        onUseImage: canUseImage ? image => imageDraft.addImage(imageDraft.sessionId, image) : null,
+        onUseImage: canUseImage ? image => workspaceDraft.addImage(workspaceDraft.sessionId, image) : null,
         onOpenFile: openWorkspaceFile,
         onRevealFolder: revealWorkspaceFolder,
         onOpenInDefaultApp: entry.virtual || state.outsideWorkspace ? null : () => runPreviewOpenAction(entry, state, 'open'),

@@ -196,6 +196,7 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
     const LazyArchivedSessionsSection = createRetryableLazy(loadWithRetry, mod => mod.ArchivedSessionsPage)
     const LazyDefaultPermissionItem = createRetryableLazy(loadWithRetry, mod => mod.DefaultPermissionPresetItem)
     const LazyNotificationsItem = createRetryableLazy(loadWithRetry, mod => mod.NotificationsRow)
+    const LazyChatImportItem = createRetryableLazy(() => import('./chat-import.js'), mod => mod.ChatImportRow)
 
     ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)
     ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'plugins', priority: 20, meta: { labelKey: 'Plugins' } }, LazyPluginsSection)
@@ -205,6 +206,7 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
     ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
     ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5 }, LazyNotificationsItem)
     ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'permission', priority: 10 }, LazyDefaultPermissionItem)
+    ctx.slot({ name: SETTINGS_GENERAL_GROUP_SLOTS[3], id: 'deepseek-chat-import', priority: 15 }, LazyChatImportItem)
     ctx.slot({ name: SETTINGS_ACTION_SLOT, id: 'open-document', priority: 0, meta: { sync: true } }, OpenDocumentAction)
   })
 }

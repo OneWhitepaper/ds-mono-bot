@@ -17,6 +17,7 @@ import {
   TASK_HIDDEN_TEAM_TOOLS,
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
+  WATCH_TOOLS,
 } from './constants.js'
 import { within } from './folders.js'
 import { missingFileRefs } from './claims.js'
@@ -2231,7 +2232,7 @@ export function install(rt) {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${rt.canUseCheckSchedule?.(id) ? 1 : 0}:${rt.canManageWatchesInSession?.(id) ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2241,6 +2242,8 @@ export function install(rt) {
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
+    if (!rt.canUseCheckSchedule?.(id)) hidden.add('schedule_script')
+    if (!rt.canManageWatchesInSession?.(id)) for (const name of WATCH_TOOLS) hidden.add(name)
     if (!groupVaultShell(id)) hidden.add(VAULT_SHELL_TOOL)
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)

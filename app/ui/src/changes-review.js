@@ -144,7 +144,7 @@ function renderDiffText(text, tokens, keyPrefix) {
   return text || '\u00a0'
 }
 
-function TextDiffBody({ diff, filePath, viewMode, wrap }) {
+export function TextDiffBody({ diff, filePath, viewMode, wrap }) {
   const { hunks, truncated: lineCapTruncated } = useMemo(
     () => capRenderedHunks(diff?.hunks),
     [diff?.hunks],

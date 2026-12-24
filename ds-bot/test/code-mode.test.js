@@ -410,8 +410,59 @@ test('hybrid registers native entries plus run_code; code-only registers only ru
   for (const tool of fixture) { hybrid.register(tool.name); only.register(tool.name) }
   assert.deepEqual(hybrid.ctx.tools.getAll(hybrid.agent).map(tool => tool.name), [...fixture.map(tool => tool.name), 'run_code'])
   assert.deepEqual(only.ctx.tools.getAll(only.agent).map(tool => tool.name), ['run_code'])
-  assert.deepEqual(Config({}), { mode: 'hybrid', maxResultChars: 8000 })
+  assert.deepEqual(Config({}), { mode: 'hybrid', foldMcpInHybrid: false, maxResultChars: 8000 })
   for (const config of [{ mode: 'wrong' }, { maxResultChars: 0 }, { maxResultChars: 255 }, { maxResultChars: 1.5 }]) assert.throws(() => Config(config))
+})
+
+test('a running Bot keeps its tool mode until idle, then adopts its saved mode without rebuilding the registry', async t => {
+  const { ctx, agent, register, run } = await boot(t, {}, undefined, false)
+  const id = agent.session.id
+  const bot = {}
+  let rt
+  let local = false
+  register('read', async () => 'file')
+  register('mcp__server__lookup', async () => 'answer')
+  register('message_bot')
+  agent.status = 'idle'
+  await ctx.plugin({ inject: codeMode.inject, apply(child) {
+    rt = {
+      ctx: child, onSaved: () => () => {}, isBotSession: sid => sid === id,
+      selfOf: sid => sid, botOf: sid => sid === id ? bot : undefined,
+      isLocalAgentSession: () => local,
+    }
+    installBotCodeMode(rt, { plugin: codeMode, config: Config({ mode: 'off', foldMcpInHybrid: true }) })
+  } })
+  const names = () => ctx.tools.getAll(agent).map(tool => tool.name).sort()
+  const change = mode => {
+    bot.codeMode = mode
+    rt.scopeCodeMode(agent)
+  }
+  assert.equal(rt.scopeCodeMode(agent), undefined)
+  assert.equal(ctx.tools.get('run_code', agent), undefined)
+  agent.status = 'running'
+  change('hybrid')
+  assert.equal(ctx.tools.get('run_code', agent), undefined)
+  agent.status = 'idle'
+  ctx.emit('agent/status', { agent })
+  assert.deepEqual(names(), ['message_bot', 'read', 'run_code'])
+  const registry = rt.codeModeRegistryFor(agent)
+  assert.equal(content(await run([program('return await tools.mcp__server__lookup({});')])), 'answer')
+  agent.status = 'running'
+  change('script')
+  assert.deepEqual(names(), ['message_bot', 'read', 'run_code'])
+  agent.status = 'idle'
+  ctx.emit('agent/status', { agent })
+  assert.deepEqual(names(), ['message_bot', 'run_code'])
+  assert.equal(content(await run([program('return await tools.read({});')])), 'file')
+  change('code-only')
+  assert.deepEqual(names(), ['run_code'])
+  change('off')
+  assert.deepEqual(names(), ['mcp__server__lookup', 'message_bot', 'read'])
+  assert.equal(rt.codeModeRegistryFor(agent), registry)
+  local = true
+  await rt.scopeCodeMode(agent)
+  assert.equal(rt.codeModeRegistryFor(agent), undefined)
+  assert.equal(content(await run([call('read')])), 'file')
 })
 
 test('hybrid preserves inactive and restricted names for toolOrder without exposing schemas', async t => {

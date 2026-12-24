@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
+const require = createRequire(import.meta.url)
 const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
 
 const { outputFiles } = await build({
@@ -50,6 +52,9 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'b4-stubs',
     setup(bundler) {
+      bundler.onResolve({ filter: /^decode-named-character-reference$/ }, () => ({
+        path: require.resolve('decode-named-character-reference'),
+      }))
       bundler.onResolve({ filter: /\/api\.js$/ }, (args) => {
         if (args.path.includes('ds-bot/src/client/api.js') || args.importer.includes('ds-bot/src/client')) {
           return { path: 'client-api', namespace: 'b4-stub' }

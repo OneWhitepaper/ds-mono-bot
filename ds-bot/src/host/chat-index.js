@@ -1654,6 +1654,57 @@ export function install(rt) {
     return { found: false, failedParts: mergedFailedParts }
   }
 
+  async function recallScriptRun(botId, callId, { beforeSeq, limit = BROWSE_DEFAULT_LIMIT, ...options } = {}) {
+    const run = await recallToolOutput(botId, callId, { ...options, maxChars: 2_000 })
+    if (!run.found || run.name !== 'run_code') return run
+    const pageSize = Math.max(1, Math.min(BROWSE_MAX_LIMIT, limit))
+    const rows = []
+    const seen = new Set()
+    let outerResult = false
+    let reachedStart = false
+    try {
+      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      for await (const event of eventsBackwards(run.session, signal, HISTORY_SCAN_PAGES, undefined, run.seq)) {
+        const data = event.data
+        if (event.seq === run.seq) {
+          outerResult = event.type === 'tool/result' && data?.message?.toolCallId === run.callId
+            && !isReplacementToolResult(event)
+          continue
+        }
+        if (!outerResult || event.type === 'step/start' || event.type === 'turn/start') break
+        if (event.type === 'tool/call' && data?.callId === run.callId) {
+          reachedStart = data.name === 'run_code'
+          break
+        }
+        if (event.type === 'tool/result' && data?.message?.toolCallId === run.callId && !isReplacementToolResult(event)) break
+        if (event.type !== 'tool/ptc-dispatch-start' && event.type !== 'tool/ptc-dispatch') continue
+        if ((data?.rootCallId ?? data?.parentCallId) !== run.callId) continue
+        const id = data.subCallId ?? data.callId
+        if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+        seen.add(id)
+        if ((beforeSeq !== undefined && event.seq >= beforeSeq) || rows.length > pageSize) continue
+        const started = event.type === 'tool/ptc-dispatch-start'
+        const record = started ? decodeToolStart(event, run.session) : decodeToolEnd(event, run.session)
+        if (record === undefined) continue
+        const name = String(record.name ?? record.fallbackName ?? 'tool')
+        rows.push({
+          callId: id,
+          seq: event.seq,
+          name,
+          status: started ? 'no saved result' : record.ok ? 'ok' : 'error',
+          snippet: started || vaultTool(name) ? '' : excerpt(record.body.replace(/\s+/g, ' ').trim(), '', TOOL_SNIPPET_MAX),
+        })
+      }
+    } catch (error) {
+      rt.warn('ds-bot: reading script log %s in %s failed: %s', run.callId, run.session, error)
+    }
+    // A missing start cannot distinguish this run from an older one with the same call ID.
+    if (!reachedStart) return { ...run, scriptRun: outerResult, scriptCalls: [], scriptLogIncomplete: outerResult }
+    const page = rows.slice(0, pageSize)
+    const nextBeforeSeq = rows.length > pageSize ? page.at(-1).seq : undefined
+    return { ...run, scriptRun: true, scriptCalls: page.reverse(), nextBeforeSeq }
+  }
+
   // Without the index: what the user, other Bots, and the Bot itself said, across all
   // parts, oldest first, by reading the logs.
   async function scanOwnChat(botId, query, limit, askingId, { roomId, taskId, partNumber } = {}) {
@@ -1793,6 +1844,7 @@ export function install(rt) {
     latestOwnChat,
     aroundOwnChat,
     recallToolOutput,
+    recallScriptRun,
     forgetChatIndexSession,
     checkpointChatIndex,
     partIndex,

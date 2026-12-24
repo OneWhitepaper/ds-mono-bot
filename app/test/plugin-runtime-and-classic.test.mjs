@@ -562,7 +562,7 @@ test('Engine settings plugin registers all sections + language item, and Appeara
   }
   const botBridge = renderTree(Probe, { surfaceMode: 'bot' })
   assert.deepEqual(Array.from(botBridge.props.ids), ['web-search', 'plugins', 'engine-diagnostics', 'agent-presets'])
-  assert.deepEqual(Array.from(botBridge.props.items), ['language', 'notifications', 'permission'])
+  assert.deepEqual(Array.from(botBridge.props.items), ['language', 'notifications', 'permission', 'deepseek-chat-import'])
   const agentBridge = renderTree(Probe, { surfaceMode: 'agent' })
   assert.deepEqual(Array.from(agentBridge.props.ids), ['web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
 

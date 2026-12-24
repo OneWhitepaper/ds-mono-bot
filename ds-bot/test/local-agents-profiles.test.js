@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
@@ -67,6 +68,64 @@ async function collect(stream) {
 }
 
 const userMsg = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
+
+test('managed Codex device login refreshes its own account and invalidates saved CLI bindings', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-device-account-'))
+  const home = join(root, 'bot-home')
+  const baseRoute = 'local-codex-cli'
+  const oldEngines = { ...ENGINES }
+  const cli = makeNodeScript(root, 'mock-codex.mjs', `
+    import { existsSync, writeFileSync, rmSync } from 'node:fs'
+    import { join } from 'node:path'
+    if (process.argv.includes('--version')) {
+      console.log('codex 0.174.0')
+    } else {
+      const folder = process.env.CODEX_HOME
+      if (!folder?.includes('bot-home')) process.exit(3)
+      const state = join(folder, 'mock-signed-in')
+      if (process.argv.includes('--device-auth')) writeFileSync(state, '')
+      else if (process.argv.includes('logout')) rmSync(state)
+      else if (existsSync(state)) console.log('Logged in using ChatGPT')
+      else { console.log('Not logged in'); process.exitCode = 1 }
+    }
+  `)
+  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
+  ENGINES[baseRoute] = { ...oldEngines[baseRoute], command: cli, commands: [cli] }
+  const owner = new Context()
+  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
+  const rt = {
+    ctx, home,
+    state: { localAgents: { custom: [], profiles: [], sessions: {} }, bots: {} },
+    save: async () => {},
+  }
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    Object.assign(ENGINES, oldEngines)
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
+  })
+  installLocalAgents(rt)
+  const endpoint = (body) => rt.localAgentsEndpoint('local-agent-device-login', body)
+  const { route, configDir, supportsDeviceLogin } = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute, name: 'Device' })
+  assert.equal(supportsDeviceLogin, true)
+  await assert.rejects(rt.localAgentsEndpoint('local-agent-device-login', { route: baseRoute, action: 'start' }), /managed Codex/)
+  rt.state.localAgents.sessions.old = { route, cliSessionId: 'previous-device' }
+  const expectState = async state => {
+    for (let elapsed = 0; elapsed < 5000; elapsed += 20) {
+      if ((await endpoint({ route, action: 'status' })).state === state) return
+      await delay(20)
+    }
+    assert.deepEqual(await endpoint({ route, action: 'status' }), { state })
+  }
+  assert.deepEqual(await endpoint({ route, action: 'start' }), { state: 'starting' })
+  await expectState('done')
+  assert.equal(existsSync(join(configDir, 'mock-signed-in')), true)
+  assert.equal(rt.state.localAgents.sessions.old, undefined)
+  await assert.rejects(endpoint({ route, action: 'sign-out' }), /Confirm signing out/)
+  assert.deepEqual(await endpoint({ route, action: 'sign-out', confirm: true }), { state: 'signing-out' })
+  await expectState('signed-out')
+  assert.equal(existsSync(join(configDir, 'mock-signed-in')), false)
+})
 
 test('profile route parsing, validation, env isolation, and sign-in hints', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-prof-home-'))
@@ -601,14 +660,23 @@ test('profile CRUD endpoints create 0o700 dirs, register routes, probe independe
 
   const owner = new Context()
   const llm = new LlmRuntime(owner)
+  const register = llm.registerAdapter.bind(llm)
+  let adapter
+  llm.registerAdapter = (routes, impl) => {
+    adapter = impl
+    return register(routes, impl)
+  }
   const ctx = fakeContext({ services: { llm } })
   let saves = 0
   let catalogRefreshes = 0
+  let readOnly = false
   const seenProbeEnvs = []
   const rt = {
     ctx,
     home,
     state: { bots: {}, localAgents: { custom: [], profiles: [], sessions: {} } },
+    isTeamSession: id => id === 'team-session',
+    readOnly: () => readOnly ? 'read-only' : undefined,
     save: async () => { saves += 1 },
     catalog: async (opts) => { if (opts?.fresh) catalogRefreshes += 1; return [] },
   }
@@ -655,6 +723,7 @@ test('profile CRUD endpoints create 0o700 dirs, register routes, probe independe
   assert.equal(added.configDir, join(home, 'cli-profiles', 'claude-code-work'))
   assert.equal(added.available, true)
   assert.equal(added.signedIn, false)
+  assert.equal(added.quotaBackup, false)
   assert.equal(added.version, 'claude 2.0.0')
   assert.ok(added.signIn.includes(added.configDir))
   assert.equal(existsSync(added.configDir), true)
@@ -752,6 +821,18 @@ test('profile CRUD endpoints create 0o700 dirs, register routes, probe independe
   assert.equal(updated.customConfigDir, customDir)
   assert.deepEqual(updated.env, { TEAM_ORG: 'acme' })
   assert.equal(updated.signedIn, true)
+  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'team-session'), [])
+  const enabled = await rt.localAgentsEndpoint('local-agent-profile-update', { route: added.route, quotaBackup: true })
+  assert.equal(enabled.quotaBackup, true)
+  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'team-session'), [added.route])
+  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'ordinary-dsh-session'), [])
+  readOnly = true
+  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'team-session'), [])
+  readOnly = false
+  adapter.deps.onQuotaExhausted(added.baseRoute, { retryAfterMs: 20_000 }, 'ordinary-dsh-session')
+  assert.equal(adapter.deps.quotaUntil(added.baseRoute), undefined)
+  adapter.deps.onQuotaExhausted(added.baseRoute, { retryAfterMs: 20_000 }, 'team-session')
+  assert.ok(adapter.deps.quotaUntil(added.baseRoute) > Date.now())
   if (process.platform !== 'win32') {
     assert.equal(statSync(customDir).mode & 0o777, 0o755, 'updating to an existing custom dir must preserve its permissions')
   }

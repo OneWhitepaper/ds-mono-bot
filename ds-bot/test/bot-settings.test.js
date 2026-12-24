@@ -50,6 +50,22 @@ test('the primary Main Bot keeps its name and avatar editing controls', () => {
   assert.equal(roster.mainBotId, chief.id)
 })
 
+test('the code mode picker saves the Bot override and clears it for the profile default', () => {
+  const writes = []
+  const roster = {
+    mainBotIds: [], rooms: [], models: [],
+    botCodeMode: { defaultMode: 'off', modes: ['off', 'hybrid', 'script', 'code-only'] },
+  }
+  const actions = { updateBot: (id, patch) => writes.push([id, patch]) }
+  const pick = value => walk(BotSettingsForm({ bot: value, roster, actions, run: x => x }))
+    .find(node => node.props?.label === 'Code mode' && node.props?.options)
+  assert.deepEqual(Array.from(pick(bot).props.options, option => option.value), ['', 'off', 'hybrid', 'script', 'code-only'])
+  pick(bot).props.onChange('script')
+  pick({ ...bot, codeMode: 'script' }).props.onChange('')
+  assert.equal(JSON.stringify(writes), JSON.stringify([[bot.id, { codeMode: 'script' }], [bot.id, { codeMode: null }]]))
+  assert.equal(pick({ ...bot, engine: { name: 'Local CLI' } }), undefined)
+})
+
 test('group photo reset and removal only clear the group avatar', () => {
   const writes = []
   const actions = { updateRoom: (id, patch) => writes.push([id, patch]) }

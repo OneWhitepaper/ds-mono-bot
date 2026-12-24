@@ -26,12 +26,13 @@ const emptyViews = `
   export const ConversationSearch = () => null
   export const ConversationMemoryPanel = () => null
   export const OpeningCover = () => null
+  export const RecoveryOpeningCover = () => null
   export const openingModel = () => null
   export const preloadSettingsDialog = () => {}
 `
 
 async function loadHost(entry) {
-  const views = /\/(notifications|notification-watcher|new-chat|inbox|exchange|voice|settings-entry|settings-entry-lazy|privacy-page|release-notes-dialog|context-menu|memory-panel|group-search|group-activity|palette|bot-conversations|conversation-search|conversation-memory-panel|opening|opening-model)\.js$/
+  const views = /\/(notifications|notification-watcher|new-chat|inbox|exchange|voice|settings-entry|settings-entry-lazy|privacy-page|release-notes-dialog|context-menu|memory-panel|group-search|group-activity|palette|bot-conversations|conversation-search|conversation-memory-panel|opening|opening-model|session-recovery-card)\.js$/
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
     bundle: true, format: 'cjs', write: false, external: ['react', 'react-dom'],

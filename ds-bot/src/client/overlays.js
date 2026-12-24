@@ -17,7 +17,8 @@ import { PANEL_LINGER_MS, BotPanel } from './browser-pane.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
 import { MemoryDialog } from './memory-panel.js'
 import { reducedMotion, useLinger } from './motion.js'
-import { OpeningCover, openingModel } from './opening.js'
+import { openingModel } from './opening.js'
+import { RecoveryOpeningCover } from './session-recovery-card.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { ConversationEditor } from './bot-conversations.js'
 import { ConversationSearch } from './conversation-search.js'
@@ -235,7 +236,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, covered: ui.chatCovered === true || coversConversation(ui), actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
-      createPortal(h(OpeningCover, { model: opening, column: layout.column, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening }), document.body)) : null,
+      createPortal(h(RecoveryOpeningCover, { model: opening, column: layout.column, actions }), document.body)) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,

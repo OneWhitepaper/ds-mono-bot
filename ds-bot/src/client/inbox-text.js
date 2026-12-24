@@ -10,6 +10,7 @@ const TAGS = {
   computer: 'Computer', handoff: 'Hand-off', goal: 'Goal', blocked: 'Stopped', model: 'No model', paused: 'Paused',
   'room-paused': 'Paused', learning: 'Proposal',
   'agent-work': 'Team work',
+  'watch-event': 'Watch event',
 }
 
 /** The item's tag key, before `t`: what kind of thing waits. */

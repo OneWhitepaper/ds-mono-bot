@@ -7,6 +7,10 @@ MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
 
+The restartable Playwright worker and IPC client adapt DS-Bot
+v0.4.16-alpha.8 under Apache License 2.0.
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.8
+
 Selected upstream DS-Bot changes were incorporated from v0.4.8
 (910097d5dd79a6fc3e0f7b8cdc599bf54115d2b3), v0.4.9
 (26ea17e6f12b216b5e9c3ddc1e78042bd3cc3a70), and the development commits
@@ -21,6 +25,20 @@ Bot creation, browser approval, phone attachment staging, and Start page
 changes adapt DS-Bot v0.4.16-alpha.7 (development source
 faae47904cc7a8d60d7d8023d83df8793dd7cd14) under Apache License 2.0.
 Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.7
+The mouse-button and conversation history implementation adapts DS-Bot #3450.
+Source: https://github.com/Fei-Craft/DS-Bot/pull/3450
+
+Session recovery, Watch, scheduled checks, per-Bot code mode, MCP discovery,
+and provider presets adapt the pinned DS-Bot release under Apache License 2.0.
+Additional adaptations include local browser preview tools, CLI quota failover
+(DS-Bot #3628), the QuickJS-ng browser script process, and the alpha.8 schedule
+service attach fix.
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.16-alpha.8
+
+The browser script runtime includes quickjs-emscripten-core and
+@jitl/quickjs-ng-wasmfile-release-sync 0.32.0, copyright 2019–2024 Jake
+Teton-Landis under the MIT License. Their packages carry the license text.
+Source: https://github.com/justjake/quickjs-emscripten
 
 ds-bot/src/host/connectors/import-mcp.js adapts source locations and
 transport rules from DeepSeek Harness dsh-v0.4.0-alpha.1.

@@ -50,3 +50,4 @@ export const unregisterUnifiedPush = async () => {}
 export const getBackgroundStatus = async (): Promise<BackgroundStatus | null> => null
 export const onUnifiedPushEvent: (listener: (event: UnifiedPushEvent) => void) => () => void = () => () => {}
 export const onStopKeepalive: (listener: () => void) => () => void = () => () => {}
+export const refreshNotificationChannels: (locale: 'zh' | 'en') => Promise<void> = async () => {}

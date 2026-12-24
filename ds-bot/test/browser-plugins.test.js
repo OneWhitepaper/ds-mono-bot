@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { apply, createRuntime } from '../index.js'
 import { defaultBrowserHeadless } from '../src/host/browser-plugins.js'
@@ -268,42 +269,40 @@ test('the mount passes its download grace to the injected session opener', async
 })
 
 // The whole config path, not just createSession's own argument: config → install
-// → mount → openBotBrowser → createSession. The configured 20 ms grace is far below
-// the 300 ms default, so a download that starts 200 ms after the click must find the
-// batch closed: it is canceled and named in the next snapshot. Were the setting
-// dropped, the default 300 ms window is still open at 200 ms and the download is
-// captured (and its approval path entered) instead.
+// → mount → worker → openBotBrowser → createSession. A download after 200 ms is
+// too late for the configured 20 ms grace, but within the default 300 ms grace.
 test('browserDownloadGraceMs from the config reaches the browser session', async (t) => {
-  let saved = false
-  let canceled = 0
-  let resolveCanceled
-  const wasCanceled = new Promise(resolve => { resolveCanceled = resolve })
-  const incoming = {
-    suggestedFilename: () => 'report.csv',
-    url: () => 'https://reports.example.test/report.csv',
-    async saveAs() { saved = true },
-    async cancel() { canceled += 1; resolveCanceled() },
-    async delete() {},
-  }
-  let timer
-  let clock = false
-  const clicked = Promise.withResolvers()
-  const { context } = fakeBrowserPage({
-    onClick: page => {
-      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
-      clock = true
-      timer = setTimeout(() => page.emit('download', incoming), 200)
-      clicked.resolve()
-    },
-  })
-  const key = Symbol.for('ds-bot.test.browser-context')
-  globalThis[key] = context
   const stub = mkdtempSync(join(tmpdir(), 'ds-bot-playwright-stub-'))
+  const marker = join(stub, 'result')
   writeFileSync(join(stub, 'fake-playwright.mjs'), [
-    'export const chromium = {',
-    "  launchPersistentContext: async () => globalThis[Symbol.for('ds-bot.test.browser-context')],",
-    '}',
-    '',
+    "import { EventEmitter } from 'node:events'",
+    "import { appendFileSync } from 'node:fs'",
+    "import { mock } from 'node:test'",
+    fakeBrowserPage.toString(),
+    `const marker = ${JSON.stringify(marker)}`,
+    String.raw`const { context } = fakeBrowserPage({ onClick: page => {
+      mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+      const incoming = {
+        suggestedFilename: () => 'report.csv',
+        url: () => 'https://reports.example.test/report.csv',
+        async saveAs() { appendFileSync(marker, 'saved\n') },
+        async cancel() { appendFileSync(marker, 'canceled\n') },
+        async delete() {},
+      }
+      setTimeout(() => page.emit('download', incoming), 200)
+      setImmediate(() => {
+        mock.timers.tick(150)
+        setImmediate(() => {
+          mock.timers.tick(0)
+          setImmediate(() => {
+            mock.timers.tick(50)
+            mock.timers.tick(150)
+            mock.timers.reset()
+          })
+        })
+      })
+    }})`,
+    'export const chromium = { launchPersistentContext: async () => context }',
   ].join('\n'))
   const { ctx, rt: runtime, stop } = start({
     browserPlugin: 'refs',
@@ -312,7 +311,7 @@ test('browserDownloadGraceMs from the config reaches the browser session', async
       tools: [{
         name: 'browser_probe',
         needsBrowser: true,
-        async execute(args, { session }) {
+        async execute(_args, { session }) {
           const click = await session.click('e1')
           return { click, session }
         },
@@ -325,35 +324,20 @@ test('browserDownloadGraceMs from the config reaches the browser session', async
   // exposes services through get(), so give it the registry teamFolder() reads.
   ctx.workspaceRegistry = { get: () => ({ path: join(stub, 'workspace') }) }
   t.after(async () => {
-    if (clock) {
-      t.mock.timers.tick(300)
-      await new Promise(setImmediate)
-      clearTimeout(timer)
-      t.mock.timers.reset()
-    }
     await ctx.dispose()
     stop()
-    delete globalThis[key]
     rmSync(stub, { recursive: true, force: true })
   })
   const tool = runtime.teamTools.find(entry => entry.name === 'browser_probe')
-  let finished = false
-  const action = tool.execute({}, browserExec()).then(result => { finished = true; return result })
-  action.catch(() => {})
-  await clicked.promise
-  await new Promise(setImmediate)
-  t.mock.timers.tick(150)
-  await new Promise(setImmediate)
-  t.mock.timers.tick(0)
-  await new Promise(setImmediate)
-  assert.equal(finished, true, 'the configured grace elapsed during the click settle')
-  const result = await action
+  const result = await tool.execute({}, browserExec())
   assert.equal(typeof result.click, 'string')
   assert.doesNotMatch(result.click, /Download "report\.csv"/, 'the click did not wait for the late download')
-  t.mock.timers.tick(50)
-  await wasCanceled
-  assert.equal(saved, false, 'the late download was not saved')
-  assert.equal(canceled, 1)
+  let outcome
+  for (let retry = 0; retry < 30; retry += 1) {
+    try { outcome = readFileSync(marker, 'utf8'); break } catch (error) { if (error.code !== 'ENOENT') throw error }
+    await delay(20)
+  }
+  assert.equal(outcome, 'canceled\n')
   const snapshot = await result.session.snapshotText()
   assert.match(snapshot, /Download "report.csv".*after its browser action finished and was canceled/i)
 })

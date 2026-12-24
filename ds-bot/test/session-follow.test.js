@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { apply } from '../index.js'
 import { addressOf } from '../src/host/session-follow.js'
+import { CORRUPT_SESSION_CODE } from '../src/shared/session-corruption.js'
 import { encryptSecrets } from '../src/host/secrets-crypto.js'
 import { fakeContext } from './fake-ctx.js'
 import { createTestSession } from './session-fixture.js'
@@ -57,6 +58,38 @@ function start({ follow, page, team = TEAM, services = {}, vault, config = {} } 
   const open = (query, signal) => routes['/api/bot/session'].fetch(new Request(`http://localhost/api/bot/session?${query}`, { signal }))
   return { ctx, rt, call, open, asked, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
 }
+
+test('corruption on first open is terminal and its diagnostics require an authenticated local window', async (t) => {
+  let corrupt = false
+  const error = Object.assign(new Error('Session log is corrupt (raw log: C:/private/inaccessible.jsonl.zstd)'), { code: 'session/log_unreadable' })
+  const { call, open, rt, stop, asked } = start({
+    page: async () => {
+      if (corrupt) throw error
+      return { records: [], hasMore: false }
+    },
+    follow: () => { throw error },
+  })
+  t.after(stop)
+  assert.deepEqual(await call('session-recovery', { sessionId: 'unknown', error: error.message }), { ok: true, value: { record: null } })
+  assert.equal(asked.page.length, 0)
+  assert.deepEqual(await call('session-recovery', { sessionId: 'm1', error: error.message }), { ok: true, value: { record: null } })
+  assert.equal(asked.page.length, 1)
+  const rejected = await rt.channelCall('session-recovery', { sessionId: 'm1' }, undefined, { localUI: true, remote: true })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.error.code, 'bot/refused')
+
+  corrupt = true
+  const frames = await events(await open('id=m1'))
+  assert.equal(frames.find(entry => entry.event === 'error').data.code, CORRUPT_SESSION_CODE)
+  assert.ok(!JSON.stringify(frames).includes('inaccessible.jsonl'))
+  const failure = await call('session-page', { sessionId: 'm1' })
+  assert.equal(failure.error.code, CORRUPT_SESSION_CODE)
+  assert.ok(!failure.error.message.includes('inaccessible.jsonl'))
+  const recovery = await call('session-recovery', { sessionId: 'm1', logPath: '/untrusted/user/path' })
+  assert.equal(recovery.value.record.sessionId, 'm1')
+  assert.equal(recovery.value.record.repairable, false)
+  assert.ok(!JSON.stringify(recovery).includes('/untrusted/user/path'))
+})
 
 async function* frames(list, signal, { hold = false } = {}) {
   for (const frame of list) yield frame

@@ -943,6 +943,44 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   assert.match(ptcRecall, /edit_file \(ptc-sub-1, error\)/)
   assert.match(ptcRecall, /PTC_PATCH_CONFLICT on src\/deploy\.js/)
 
+  const toolResult = (seq, toolCallId, text) => ({
+    seq, time: seq, type: 'tool/result', data: { message: { toolCallId, ok: true, content: [{ type: 'text', text }] } },
+  })
+  const scriptStart = seq => ({ seq, time: seq, type: 'tool/call', data: { callId: 'script', name: 'run_code', arguments: '{}' } })
+  const subcall = (seq, subCallId, fields) => ({
+    seq, time: seq, type: fields ? 'tool/ptc-dispatch' : 'tool/ptc-dispatch-start',
+    data: { rootCallId: 'script', parentCallId: 'nested-script', name: 'read_file', subCallId, ...fields },
+  })
+  rt.groupVaultMask = sessionId => sessionId === 'task-s1' ? text => text.replaceAll('example-mask-target', '[hidden]') : undefined
+  sessionEvents.set('task-s1', [
+    scriptStart(1),
+    subcall(2, 'old', { content: 'earlier reused call_id' }),
+    toolResult(3, 'script', 'earlier result'),
+    scriptStart(4),
+    subcall(5, 'one'),
+    subcall(6, 'two'),
+    subcall(7, 'one', { content: 'first' }),
+    subcall(8, 'other-parent', { rootCallId: 'another-script', content: 'unrelated execution' }),
+    subcall(9, 'three'),
+    subcall(10, 'two', { isError: true, content: 'example-mask-target failed' }),
+    toolResult(11, 'script', 'latest result'),
+    { ...toolResult(12, 'script', 'pruned result'), surfaceOp: { op: 'replace' } },
+  ])
+  const scriptView = { view: 'script_run', call_id: 'script', task: 'task-secret-id' }
+  const latestScript = await readOwnChat.execute({ ...scriptView, limit: 2 }, dmExec)
+  assert.match(latestScript, /Saved script run \[part 1 #11.*?latest result/s)
+  assert.match(latestScript, /#9\] read_file → no saved result \[call_id: three\].*?#10\] read_file → error \[call_id: two\].*?\[hidden\] failed/s)
+  assert.match(latestScript, /around: "part 1 #11", before_seq: 9, task: "task-secret-id"/)
+  assert.doesNotMatch(latestScript, /earlier reused|unrelated execution|example-mask-target|call_id: one|pruned result/)
+  const earlierCalls = await readOwnChat.execute({ ...scriptView, around: 'part 1 #11', before_seq: 9 }, dmExec)
+  assert.match(earlierCalls, /#7\] read_file → ok \[call_id: one\]/)
+  assert.doesNotMatch(earlierCalls, /Earlier activity|earlier reused|unrelated execution|call_id: two/)
+  const oldScript = await readOwnChat.execute({ ...scriptView, around: 'part 1 #3' }, dmExec)
+  assert.match(oldScript, /earlier reused call_id/)
+  assert.doesNotMatch(oldScript, /latest result|call_id: two/)
+  assert.match(await readOwnChat.execute({ view: 'script_run', call_id: 'script' }, dmExec), /No saved tool output/)
+  assert.match(await readOwnChat.execute({ view: 'script_run', call_id: 'ptc-sub-1' }, dmExec), /does not identify a completed run_code call/)
+
   // 3) P1-2: Cross-boundary group lookup by `file` or `task` never leaks private file path or internal task id in group transcript.
   await readOwnChat.execute({ file: '/workspace/private-plan.md' }, grpExec)
   await readOwnChat.execute({ task: 'task-secret-id' }, grpExec)

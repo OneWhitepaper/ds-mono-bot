@@ -886,6 +886,14 @@ export function install(rt) {
     if (patch.agentPreset !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can choose the agent preset of ${bot.name}`)
     }
+    const codeMode = patch.codeMode
+    if (codeMode !== undefined) {
+      if (actorId !== undefined) throw new Error('Only the user can change a Bot’s code mode')
+      if (codeMode !== null && (!rt.botCodeModeSettings?.().modes.includes(codeMode)
+        || rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true)) {
+        throw new Error('This Bot cannot use the selected code mode')
+      }
+    }
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1018,6 +1026,8 @@ export function install(rt) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
+    if (codeMode === null) delete bot.codeMode
+    else if (codeMode !== undefined) bot.codeMode = codeMode
     if (flag === true) {
       bot.private = true
       rt.forgetBotChatPreviews?.(bot)

@@ -189,3 +189,27 @@ test('HTML preview sanitizes CSS and SVG resource references while keeping same-
   assert.equal(await frame.evaluate(() => getComputedStyle(document.querySelector('p')).color), 'rgb(7, 8, 9)')
   assert.deepEqual(attacks, [])
 })
+
+test('Canvas opens HTML fragment links inside static and interactive preview frames', async (t) => {
+  const { attacks, page, port } = await withAttackServer(t, `
+    import { prepareHtmlPreview } from '/html-preview.js'
+    const html = '<a href="#target">Jump</a><div style="height:1000px"></div><h2 id="target">Target</h2>'
+    for (const interactive of [false, true]) {
+      const frame = document.createElement('iframe')
+      frame.setAttribute('sandbox', interactive ? 'allow-scripts' : '')
+      frame.srcdoc = prepareHtmlPreview(html, { interactive }).html
+      document.body.append(frame)
+    }
+    window.ready = true
+  `)
+  await page.goto(`http://127.0.0.1:${port}/`)
+  await page.waitForFunction(() => window.ready)
+  assert.equal(page.frames().length, 3)
+  for (const frame of page.frames().slice(1)) {
+    await frame.getByRole('link', { name: 'Jump' }).click()
+    await frame.waitForURL('about:srcdoc#target')
+    await frame.waitForFunction(() => window.scrollY > 0)
+    assert.equal(frame.url(), 'about:srcdoc#target')
+  }
+  assert.deepEqual(attacks, [])
+})

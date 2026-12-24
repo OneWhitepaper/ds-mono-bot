@@ -13,6 +13,9 @@ export interface PendingItem {
   botId?: string
   roomId?: string
   sessionId?: string
+  taskId?: string
+  at?: number
+  inboxOnly?: boolean
   summary: string
 }
 
@@ -40,6 +43,9 @@ function fromInbox(team: TeamState, items: InboxItem[]): PendingItem[] {
       ...(item.botId !== undefined ? { botId: item.botId } : {}),
       ...(item.roomId !== undefined ? { roomId: item.roomId } : {}),
       ...(item.sessionId !== undefined ? { sessionId: item.sessionId } : {}),
+      taskId: item.taskId,
+      at: item.at,
+      ...(item.kind === 'secret' && item.sessionId === undefined ? { inboxOnly: true } : {}),
       summary: inboxSummary(item, t, (id: string) => names.get(id)),
     }))
 }
@@ -67,6 +73,8 @@ function fromTeam(team: TeamState): PendingItem[] {
       ref: approval.id,
       botId: approval.botId,
       sessionId: approval.sessionId,
+      taskId: approval.taskId,
+      at: approval.at,
       ...(approval.roomId !== undefined ? { roomId: approval.roomId } : {}),
       summary: [approval.taskTitle, approval.tool, approval.reason].filter(Boolean).join(' · '),
     })

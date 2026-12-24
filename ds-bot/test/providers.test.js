@@ -99,8 +99,28 @@ test('the page lists the providers set up and the ones DSH can add', async () =>
   ])
   // The account route has no key and no models before a sign-in.
   assert.equal(row(view, 'deepseek-account'), undefined)
-  assert.deepEqual(view.addable, [{ id: 'anthropic', name: 'anthropic' }])
+  assert.deepEqual(view.addable[0], { id: 'anthropic', name: 'anthropic' })
+  assert.ok(view.addable.some(entry => entry.id === 'stepfun'))
   assert.deepEqual(view.protocols, ['openai-completions', 'openai-responses', 'anthropic-messages'])
+})
+
+test('provider presets create declared routes with compatible endpoints and preserve the credential boundary', async () => {
+  const { rt, writes, discovered } = dsh({ keys: { MODELGO_API_KEY: 'test-only' } })
+  const starter = await rt.providerDetail('stepfun-plan')
+  assert.equal(starter.models.user[0].id, 'step-5-preview')
+  assert.equal(starter.presetEndpoints['anthropic-messages'], 'https://api.stepfun.ai/step_plan')
+  await rt.addProvider({ provider: 'stepfun-plan', config: { api: 'anthropic-messages' } })
+  const profile = writes.at(-1)[1][0].value
+  assert.equal(profile.baseURL, 'https://api.stepfun.ai/step_plan')
+  assert.equal(profile.apiKeyEnv, 'STEPFUN_PLAN_API_KEY')
+  assert.doesNotThrow(() => PiAiConfig({ providers: { 'stepfun-plan': profile } }))
+  await rt.discoverModels({ provider: 'modelgo', baseURL: 'https://gateway.example/v1' })
+  assert.deepEqual(discovered.at(-1), ['llm-pi-ai', { baseURL: 'https://gateway.example/v1', api: 'openai-completions' }])
+  await assert.rejects(rt.addProvider({ provider: 'modelgo' }), /Add at least one model/)
+  await rt.addProvider({ provider: 'minimax-token-plan' })
+  const minimax = writes.at(-1)[1][0].value
+  assert.doesNotThrow(() => PiAiConfig({ providers: { 'minimax-token-plan': minimax } }))
+  assert.equal(minimax.models[0].compat.forceAdaptiveThinking, true)
 })
 
 test('a saved API key goes to the provider\'s reference and frees its models', async () => {

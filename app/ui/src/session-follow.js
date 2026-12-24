@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { contentParts } from '../../../ds-bot/src/client/user-message.js'
 import { isUserPhoto } from '../../../ds-bot/src/shared/generated-image.js'
+import { CORRUPT_SESSION_CODE } from '../../../ds-bot/src/shared/session-corruption.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { openSessionFollow } from './api.js'
@@ -488,6 +489,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           || data?.code === 'bot/invalid'
           || data?.code === 'bot/stale'
           || data?.code === 'bot/stream-overflow'
+          || data?.code === CORRUPT_SESSION_CODE
         setState(current => ({
           ...current,
           loading: false,

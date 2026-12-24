@@ -44,6 +44,7 @@ export function createLeases({ idleMs = IDLE_MS, now = Date.now, onChange = () =
     holderOfForeground: () => leases.get('foreground'),
     /** Everything this Bot holds (for release and for the indicator). */
     ofBot: botId => [...leases.entries()].filter(([, lease]) => lease.botId === botId),
+    activeSessions: () => leases.values(),
     /** Every held app as {appKey, botId} plus the foreground holder, for the indicator. */
     entries: () => [...leases.entries()].map(([key, lease]) => ({
       kind: key === 'foreground' ? 'foreground' : 'app',

@@ -209,6 +209,16 @@ export function install(rt) {
   rt.publishLocalFeed = (event, data) => {
     publishLocal(event, data)
   }
+  // One-shot UI actions should not reappear on reconnect or follow the remote feed.
+  rt.publishLocalAction = (event, data) => {
+    if (clients.size === 0) return false
+    const chunk = formatSse(event, data)
+    let delivered = false
+    for (const client of clients) {
+      if (send(client, chunk)) delivered = true
+    }
+    return delivered
+  }
   rt.localFeedClientCount = () => clients.size
   rt.onLocalFeedClients = (listener) => {
     localListeners.add(listener)

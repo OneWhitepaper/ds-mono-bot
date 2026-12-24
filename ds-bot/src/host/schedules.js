@@ -7,6 +7,7 @@
 // the service is optional and every endpoint reports whether it is there.
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { installCheckSchedules, isCheckSchedule } from './schedule-checks.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { conversationOfPart, threadCurrentOfPart, threadOfPart } from './threads.js'
 
@@ -177,6 +178,7 @@ export function install(rt) {
   const { ctx, state } = rt
   const SCHEDULE_ATTACH_GRACE_MS = rt.config?.scheduleAttachWaitMs ?? 10_000
   let service = null
+  let checks
   let disposed = false
   let restartRequired = false
   let enableInFlight = null
@@ -197,8 +199,8 @@ export function install(rt) {
         attachWaiters.delete(done)
         resolve(attached)
       }
+      // The caller awaits this bounded RPC timer, even on an otherwise idle Host.
       const timer = setTimeout(() => done(service !== null), ms)
-      timer.unref?.()
       attachWaiters.add(done)
     })
   }
@@ -230,6 +232,7 @@ export function install(rt) {
   const setService = (next) => {
     const available = hasGroupScheduleService()
     service = next
+    checks?.arm()
     if (rt.installed && available !== hasGroupScheduleService()) {
       rt.syncScopedTools?.()
       rt.notifyLocalAgentToolsChanged?.()
@@ -253,12 +256,12 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
+  ctx.effect(() => () => {
+    disposed = true
+    clearGraceTimer()
+    settleAttachWaiters(false)
+  }, 'ds-bot: schedule attach grace')
   if (typeof ctx.inject === 'function') {
-    ctx.effect(() => () => {
-      disposed = true
-      clearGraceTimer()
-      settleAttachWaiters(false)
-    }, 'ds-bot: schedule attach grace')
     ctx.inject(['schedule'], attach)
   } else if (ctx.get?.('schedule') !== undefined) attach({ schedule: ctx.get('schedule'), effect: (execute, label) => ctx.effect(execute, label) })
 
@@ -306,6 +309,23 @@ export function install(rt) {
     const room = rt.roomOf(owner.roomId)
     return room?.members.includes(owner.botId) && room.sessions?.[owner.botId] === sessionId ? room : undefined
   }
+  const roomRunner = room => room?.sessions?.[room.admin ?? room.members?.[0]]
+  const checkTarget = body => {
+    const bot = rt.botOf(body.target)
+    if (bot !== undefined) {
+      const current = rt.chatOf(bot.id, body.conversationId ?? body.sessionId)
+      if (!current || (body.sessionId && current !== body.sessionId)) throw invalid('No such conversation')
+      const conversation = conversationOfPart(bot, current)
+      if (conversation?.archived) throw invalid('Restore this archived conversation before scheduling work')
+      return { botId: bot.id, conversationId: conversation?.id ?? bot.id }
+    }
+    const room = rt.roomOf(body.target)
+    if (room !== undefined && room.id === body.target) return { roomId: room.id }
+    throw invalid('No such Bot or group chat')
+  }
+  checks = installCheckSchedules(rt, { enabled: () => hasGroupScheduleService(), timingOf: when => timingOf(selectorOf(when)), targetOf: checkTarget, roomRunner })
+  rt.canUseCheckSchedule = id => rt.readOnly() === undefined && hasGroupScheduleService()
+    && (rt.chatOwners.has(id) || roomRunner(rt.roomOf(rt.groupOwners.get(id)?.roomId)) === id)
   rt.canScheduleInGroup = sessionId => rt.readOnly() === undefined && hasGroupScheduleService() && groupScheduleRoomFor(sessionId) !== undefined
 
   const createdGroupSchedules = new WeakMap()
@@ -433,7 +453,7 @@ export function install(rt) {
       if (schedule === null) {
         return schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null ? Object.keys(state.rooms) : []
       }
-      const rooms = new Set()
+      const rooms = new Set(checks.roomsMatching(mask))
       for (const entry of await schedule.catalog()) {
         const roomId = roomOfSchedule(entry)
         if (roomId !== undefined && redactDeep(entry, mask) !== entry) rooms.add(roomId)
@@ -556,7 +576,7 @@ export function install(rt) {
       tasks.push(mask === undefined ? task : projectSchedule(task, mask))
     }
     // DSH 0.2.1 keeps tasks by Session and has no pause.
-    return { available: true, canPause: hostWide(service), tasks }
+    return { available: true, canPause: hostWide(service), canCheck: !remote && hostWide(service) && rt.teamWriteAccess?.() === 'locked', tasks: [...tasks, ...checks.list(remote)] }
   }
 
   rt.conversationArchiveBlocked = async (bot, entry) => {
@@ -568,12 +588,23 @@ export function install(rt) {
     if (computerHold?.callId && ids.has(computerHold.sessionId)) return 'Finish this conversation computer handoff before archiving it'
     if (Object.values(rt.state.works ?? {}).some(work =>
       (work.from === bot.id && ids.has(work.fromPart)) || (work.to === bot.id && ids.has(work.toSession)))) return 'Finish this conversation delegated work before archiving it'
+    if (checks.blocksArchive({ botId: bot.id, conversationId: entry.id })) return 'Remove this conversation scheduled tasks before archiving it'
     if (service === null) return undefined
     const pending = (await service.catalog()).some(task => ids.has(sessionOf(task)) && ['active', 'paused'].includes(task.status))
     return pending ? 'Remove this conversation scheduled tasks before archiving it' : undefined
   }
 
+  async function checkAction(action, body, meta) {
+    const result = await checks.endpoint(action, body, meta)
+    if (action === 'test') return result
+    const view = await schedulesView(meta)
+    return action === 'run' ? { ...view, checkResult: result } : view
+  }
   const endpoints = {
+    'schedule-check-create': (body, meta) => checkAction('create', body, meta),
+    'schedule-check-edit': (body, meta) => checkAction('edit', body, meta),
+    'schedule-check-test': (body, meta) => checkAction('test', body, meta),
+    'schedule-check-run': (body, meta) => checkAction('run', body, meta),
     schedules: (_body, meta) => schedulesView(meta),
     async 'schedule-enable'() {
       const readOnly = rt.readOnly?.()
@@ -642,7 +673,8 @@ export function install(rt) {
       else await service.create(sessionId, { title, prompt, ...selector })
       return schedulesView()
     },
-    async 'schedule-delete'(body) {
+    async 'schedule-delete'(body, meta) {
+      if (isCheckSchedule(body.id)) return checkAction('remove', body, meta)
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
@@ -657,7 +689,8 @@ export function install(rt) {
     // Pause keeps the task and its timing; resume picks the next time it comes round.
     // The edit names the version it read, so a delivery that ended a one-time task or a
     // Bot's own change in between is not overwritten; a conflict reads the task again.
-    async 'schedule-pause'(body) {
+    async 'schedule-pause'(body, meta) {
+      if (isCheckSchedule(body.id)) return checkAction(body.active === true ? 'resume' : 'pause', body, meta)
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
       const active = body.active === true

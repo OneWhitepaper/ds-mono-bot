@@ -4,6 +4,7 @@
 // approval card. See script-child.js for what the body can and cannot reach.
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { probePermissionFlag, workerReadAllowArgs } from '../sandbox-permission.js'
 
 export const SCRIPT_TIMEOUT = 20_000
 const CHILD = fileURLToPath(new URL('./script-child.js', import.meta.url))
@@ -62,10 +63,13 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
     // kill() stops a script that never yields, which a Promise.race cannot.
     const timer = setTimeout(() => end(reject, new Error(`Script ran longer than ${timeout / 1000} seconds.`)), timeout)
     try {
+      const env = childEnv()
+      const execArgv = ['--max-old-space-size=128']
+      if (probePermissionFlag(env)) execArgv.push('--permission', ...workerReadAllowArgs())
       child = fork(CHILD, [], {
         // The host's flags (loaders, --expose-internals) are not the child's.
-        execArgv: ['--max-old-space-size=128'],
-        env: childEnv(),
+        execArgv,
+        env,
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         serialization: 'json',
         windowsHide: true,

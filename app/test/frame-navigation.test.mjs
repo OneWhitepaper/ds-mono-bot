@@ -39,3 +39,11 @@ test('interactive srcdoc / opaque sandboxed preview frames cannot leave about:sr
     assert.equal(subframeNavigationAllowed('about:blank', ORIGIN, frame), false)
   }
 })
+
+test('Canvas may follow an in-document fragment without widening subframe navigation', () => {
+  const preview = { url: 'about:srcdoc#first', origin: 'null' }
+  assert.equal(subframeNavigationAllowed('about:srcdoc#second', ORIGIN, preview), true)
+  assert.equal(subframeNavigationAllowed('about:srcdoc?other#second', ORIGIN, preview), false)
+  assert.equal(subframeNavigationAllowed(`${ORIGIN}/#second`, ORIGIN, preview), false)
+  assert.equal(subframeNavigationAllowed('about:srcdoc#second', ORIGIN, { url: 'about:blank', origin: 'null' }), false)
+})

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { allowedNavigation } from './bot-browser.mjs'
+import { inspectBrowserElement } from './browser-element-picker.mjs'
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const PLAYWRIGHT_ARTIFACT_PREFIX = 'playwright-artifacts-'
@@ -13,6 +14,13 @@ const MAX_LIVE_VIEWS = 6
 const IDLE_EVICT_MS = 15 * 60_000
 const MAX_TABS_PER_BOT = 12
 const PERSIST_DEBOUNCE_MS = 400
+const PREVIEW_APPEARANCES = ['system', 'light', 'dark']
+const PREVIEW_ZOOM = [100, 150, 200]
+
+function browserReferenceUrl(value) {
+  const url = typeof value === 'string' ? URL.parse(value) : null
+  return url && ['https:', 'http:'].includes(url.protocol) ? (url.origin + url.pathname).slice(0, 500) : ''
+}
 const rectOf = (rect, zoom = 1) => ({
   x: Math.max(0, Math.round((rect?.left ?? 0) * zoom)),
   y: Math.max(0, Math.round((rect?.top ?? 0) * zoom)),
@@ -166,12 +174,15 @@ export class BotViews {
     })
     const entry = {
       tabId, botId, view, createdByBot, openerId, shown: false, visibleNow: false,
+      bounds: rectOf(null),
       favicon: dormant?.favicon ?? null,
       fallbackUrl: url || dormant?.url || 'about:blank',
       fallbackTitle: dormant?.title ?? '',
       sessions: new Map(), sessionMaps: new Map(), downloads: new Map(),
       downloadPath: this.#downloadPaths.get(botId), mainFrameId: undefined,
       debuggerWired: false, debuggerAttached: false, pendingNativeDetaches: 0,
+      previewAppearance: dormant?.previewAppearance ?? 'system', previewZoom: dormant?.previewZoom ?? 100,
+      previewErrors: [], previewErrorTimer: null, previewPick: null,
       initialLoading: false, rawInitialLoad: Promise.resolve(), initialLoad: Promise.resolve(),
       busy: 0,
       lastUsedAt: Date.now(), lastUsedSeq: ++this.#useSeq,
@@ -185,6 +196,7 @@ export class BotViews {
     view.setVisible(false)
     const contents = view.webContents
     contents.setAudioMuted?.(true)
+    contents.setZoomMode?.('isolated')
     const clients = this.#clients.get(botId) ?? []
     for (const client of clients) {
       if (client.discover) this.#send(client.socket, { method: 'Target.targetCreated', params: { targetInfo: this.#targetInfo(entry) } })
@@ -194,17 +206,28 @@ export class BotViews {
       if (contents.getURL()) entry.fallbackTitle = ''
       this.#publish(entry)
     })
-    contents.on('did-navigate-in-page', () => this.#publish(entry))
+    contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+      if (isMainFrame) this.#cancelPreviewPick(entry)
+      this.#publish(entry)
+    })
+    contents.on('console-message', event => this.#recordPreviewError(entry, event))
     contents.on('page-title-updated', () => this.#publish(entry))
     contents.on('page-favicon-updated', (_event, favicons) => { entry.favicon = favicons?.[0] ?? null; this.#publish(entry) })
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (isMainFrame && code !== -3) { entry.initialLoading = false; entry.error = description; this.#publish(entry) }
     })
     contents.on('did-start-loading', () => this.#publish(entry))
-    contents.on('did-stop-loading', () => { entry.initialLoading = false; this.#publish(entry) })
+    contents.on('did-stop-loading', () => {
+      entry.initialLoading = false
+      if (entry.previewZoom !== 100) contents.setZoomFactor?.(entry.previewZoom / 100)
+      if (entry.previewAppearance !== 'system') void this.#applyPreviewAppearance(entry).catch(() => {})
+      this.#publish(entry)
+    })
     contents.on('did-start-navigation', event => {
       if (event.isMainFrame && !event.isSameDocument) {
         entry.error = null
+        entry.previewErrors = []
+        this.#cancelPreviewPick(entry)
         this.#publish(entry)
       }
     })
@@ -333,7 +356,11 @@ export class BotViews {
       entry = this.create(dormant.botId, { tabId, url, createdByBot: dormant.createdByBot })
     }
     // The renderer reports CSS pixels; native view bounds are window DIPs.
-    if (rect !== null) entry.view.setBounds(rectOf(rect, this.#window()?.webContents.getZoomFactor() ?? 1))
+    if (rect !== null) {
+      const bounds = rectOf(rect, this.#window()?.webContents.getZoomFactor() ?? 1)
+      entry.bounds = bounds
+      entry.view.setBounds(bounds)
+    }
     entry.shown = visible === true
     this.#applyVisibility(entry)
     if (visible === true) {
@@ -401,6 +428,79 @@ export class BotViews {
     }
   }
 
+  async preview(botId, tabId, operation, value) {
+    const entry = this.#owned(botId, tabId)
+    if (operation === 'cancel-pick') { this.#cancelPreviewPick(entry); return true }
+    const contents = entry.view.webContents
+    const url = this.#urlOf(entry)
+    if (contents.isDestroyed() || !allowedNavigation(url, this.#origin())) return false
+    if (operation === 'zoom' && PREVIEW_ZOOM.includes(value)) {
+      contents.setZoomFactor(value / 100)
+      entry.previewZoom = value
+      this.#publish(entry)
+      return true
+    }
+    if (operation === 'appearance' && PREVIEW_APPEARANCES.includes(value)) {
+      await this.#applyPreviewAppearance(entry, value)
+      entry.previewAppearance = value
+      this.#publish(entry)
+      return true
+    }
+    if (operation !== 'pick') return false
+    if (!this.#isVisible(entry) || contents.isLoading() || entry.previewPick || entry.sessions.size > 0) return false
+    const pick = new AbortController()
+    entry.previewPick = pick
+    try {
+      const selection = inspectBrowserElement(contents)
+      contents.focus()
+      const cancelled = new Promise(resolve => pick.signal.addEventListener('abort', () => resolve(null), { once: true }))
+      const result = await Promise.race([selection, cancelled])
+      if (pick.signal.aborted || this.#views.get(tabId) !== entry || !this.#isVisible(entry) || url !== this.#urlOf(entry)) return null
+      return result?.selector ? { ...result, url: browserReferenceUrl(url) } : null
+    } catch {
+      return null
+    } finally {
+      if (entry.previewPick === pick) entry.previewPick = null
+    }
+  }
+
+  #cancelPreviewPick(entry) {
+    if (!entry.previewPick) return
+    entry.previewPick.abort()
+    entry.previewPick = null
+    const contents = entry.view.webContents
+    if (!contents.isDestroyed()) void Promise.resolve(inspectBrowserElement(contents, true)).catch(() => {})
+  }
+
+  #recordPreviewError(entry, event) {
+    const contents = entry.view.webContents
+    if (event.level !== 'error' || event.frame !== contents.mainFrame) return
+    if (!allowedNavigation(this.#urlOf(entry), this.#origin()) || typeof event.message !== 'string') return
+    const message = event.message.slice(0, 2000).replace(/https?:\/\/[^\s"'<>]+/giu, browserReferenceUrl).replace(/\s+/gu, ' ').trim()
+    if (!message) return
+    const source = browserReferenceUrl(event.sourceId)
+    const line = Number.isSafeInteger(event.lineNumber) && event.lineNumber > 0 ? event.lineNumber : null
+    const errors = entry.previewErrors.filter(item => item.message !== message || item.source !== source || item.line !== line)
+    entry.previewErrors = [...errors, { message, source, line }].slice(-8)
+    entry.previewErrorTimer ??= setTimeout(() => {
+      entry.previewErrorTimer = null
+      this.#publish(entry)
+    }, 180)
+    entry.previewErrorTimer.unref?.()
+  }
+
+  #clearPreviewActivity(entry) {
+    this.#cancelPreviewPick(entry)
+    clearTimeout(entry.previewErrorTimer)
+    entry.previewErrorTimer = null
+  }
+
+  async #applyPreviewAppearance(entry, appearance = entry.previewAppearance) {
+    this.#ensureDebugger(entry)
+    const features = appearance === 'system' ? [] : [{ name: 'prefers-color-scheme', value: appearance }]
+    await entry.view.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features })
+  }
+
   async close(botId, tabId) {
     const dormant = this.#dormant.get(tabId)
     if (!this.#views.has(tabId) && dormant && dormant.botId === botId) {
@@ -410,6 +510,7 @@ export class BotViews {
       return true
     }
     const entry = this.#owned(botId, tabId)
+    this.#clearPreviewActivity(entry)
     for (const [socket, sessionId] of entry.sessions) {
       this.#send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: tabId } })
       if ([...(this.#clients.get(botId) ?? [])].some(client => client.socket === socket && client.discover)) {
@@ -553,12 +654,45 @@ export class BotViews {
   }
 
   hasFocusedView() {
+    return this.#findFocusedView() !== null
+  }
+
+  /**
+   * Routes a window-level back/forward command (Windows `app-command`) to the Bot browser
+   * view under `point` or currently focused so side buttons navigate that webpage instead
+   * of switching DS Bot conversations. Returns `true` when a Bot browser view owns the event.
+   */
+  navigateActiveView(direction, point = null) {
+    if (direction !== 'back' && direction !== 'forward') return false
+    const entry = this.#findVisibleViewAt(point) ?? this.#findFocusedView()
+    if (!entry) return false
+    const contents = entry.view.webContents
+    if (direction === 'back' && contents.canGoBack()) contents.goBack()
+    else if (direction === 'forward' && contents.canGoForward()) contents.goForward()
+    return true
+  }
+
+  #findFocusedView() {
     for (const entry of this.#views.values()) {
-      if (entry.visible && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused?.()) {
-        return true
+      if (entry.visibleNow && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused?.()) {
+        return entry
       }
     }
-    return false
+    return null
+  }
+
+  #findVisibleViewAt(point) {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
+    for (const entry of this.#views.values()) {
+      if (!entry.visibleNow || entry.view.webContents.isDestroyed()) continue
+      // Bounds reflect the latest renderer `place()` report (in window DIPs).
+      const b = entry.bounds
+      if (!b) continue
+      if (point.x >= b.x && point.x < b.x + b.width && point.y >= b.y && point.y < b.y + b.height) {
+        return entry
+      }
+    }
+    return null
   }
 
   dispose() {
@@ -567,6 +701,7 @@ export class BotViews {
     if (this.#persistTimer !== null) { clearTimeout(this.#persistTimer); this.#persistTimer = null }
     this.#persistSync()
     for (const entry of this.#views.values()) {
+      this.#clearPreviewActivity(entry)
       for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
       entry.downloads.clear()
       entry.sessions.clear()
@@ -650,6 +785,7 @@ export class BotViews {
     const visibleNow = this.#isVisible(entry)
     const wasVisible = entry.visibleNow === true
     const wasFocused = typeof contents.isFocused === 'function' ? contents.isFocused() : wasVisible
+    if (wasVisible && !visibleNow) this.#cancelPreviewPick(entry)
     entry.visibleNow = visibleNow
     entry.view.setVisible(visibleNow)
     contents.setAudioMuted?.(!visibleNow)
@@ -676,6 +812,7 @@ export class BotViews {
         favicon: entry.favicon ?? null, error: entry.error ?? null, live: false, botAttached: false,
       }
       : this.#state(entry)
+    this.#clearPreviewActivity(entry)
     if (!destroyed) this.#remember(entry)
     for (const client of this.#clients.get(entry.botId) ?? []) {
       if (client.discover) this.#send(client.socket, { method: 'Target.targetDestroyed', params: { targetId: entry.tabId } })
@@ -683,6 +820,7 @@ export class BotViews {
     this.#dormant.set(entry.tabId, {
       botId: entry.botId, tabId: entry.tabId, url: state.url, title: state.title,
       createdByBot: entry.createdByBot, favicon: state.favicon,
+      previewZoom: entry.previewZoom, previewAppearance: entry.previewAppearance,
     })
     this.#views.delete(entry.tabId)
     this.#waiting.delete(entry.tabId)
@@ -739,6 +877,7 @@ export class BotViews {
       canGoBack: contents.canGoBack(), canGoForward: contents.canGoForward(),
       favicon: entry.favicon ?? null, error: entry.error ?? null, live: true,
       botAttached: entry.sessions.size > 0,
+      previewZoom: entry.previewZoom, previewAppearance: entry.previewAppearance, previewErrors: entry.previewErrors,
     }
   }
 
@@ -871,6 +1010,9 @@ export class BotViews {
     }
     entry.debuggerAttached = false
     entry.mainFrameId = undefined
+    if (!this.#disposed && this.#views.get(entry.tabId) === entry && entry.previewAppearance !== 'system') {
+      void this.#applyPreviewAppearance(entry).catch(() => {})
+    }
   }
 
   #frameId(entry, frameId) {
@@ -995,6 +1137,7 @@ export class BotViews {
       const existing = entry.sessions.get(socket)
       if (existing) return existing
       this.#touch(entry)
+      this.#cancelPreviewPick(entry)
       this.#ensureDebugger(entry)
       const sessionId = randomUUID()
       sessions.set(sessionId, { entry, nativeId: undefined })

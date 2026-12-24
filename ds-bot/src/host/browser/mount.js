@@ -2,7 +2,7 @@
 // the Bot; a standalone package can pass the Session id instead.
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { openBotBrowser } from './session.js'
+import { openIsolatedBotBrowser } from './worker-client.js'
 import { gateScope } from './gate.js'
 
 export const browserOutput = {
@@ -68,11 +68,12 @@ const DEFAULT_MAX_SESSIONS = 4
 
 /**
  * @param {any} ctx
- * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, openSession?: typeof openBotBrowser, api?: object, register?: (tool: any) => void }} options
+ * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, openSession?: Function, api?: object, register?: (tool: any) => void }} options
  */
-export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, authorize, completeFor, connect, getHold, onHold, subscribeHolds, openSession = openBotBrowser, api, register }) {
+export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, authorize, completeFor, connect, getHold, onHold, subscribeHolds, openSession = openIsolatedBotBrowser, api, register }) {
   const sessions = new Map()
   const openedSessions = new Map()
+  const closingSessions = new Map()
   const pendingCalls = new Map()
   const inFlight = new Map()
   const idleTimers = new Map()
@@ -93,6 +94,16 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     for (const timer of idleTimers.values()) clearTimeout(timer)
     idleTimers.clear()
   }
+  const trackClosing = (botId, entry) => {
+    const previous = closingSessions.get(botId)
+    if (entry === undefined) return previous
+    const next = Promise.resolve(previous).then(() => entry).then(session => session.close()).catch(() => {})
+    closingSessions.set(botId, next)
+    void next.then(() => {
+      if (closingSessions.get(botId) === next) closingSessions.delete(botId)
+    })
+    return next
+  }
   const evictSession = botId => {
     clearIdle(botId)
     lastUsed.delete(botId)
@@ -100,7 +111,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     const entry = sessions.get(botId)
     if (entry === undefined) return
     sessions.delete(botId)
-    void Promise.resolve(entry).then(s => s.close(), () => {}).catch(() => {})
+    void trackClosing(botId, entry)
   }
   const scheduleIdle = botId => {
     clearIdle(botId)
@@ -274,7 +285,10 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
       try { unsubscribeHolds?.() } catch { /* ignore */ }
       const open = [...sessions.values()]
       sessions.clear()
-      await Promise.all(open.map(session => Promise.resolve(session).then(opened => opened.close(), () => {})))
+      await Promise.all([
+        ...closingSessions.values(),
+        ...open.map(session => Promise.resolve(session).then(opened => opened.close(), () => {})),
+      ])
     })()
     return closing
   }
@@ -287,7 +301,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     openedSessions.delete(botId)
     const session = sessions.get(botId)
     sessions.delete(botId)
-    if (session !== undefined) await Promise.resolve(session).then(opened => opened.close(), () => {})
+    await trackClosing(botId, session)
     await rm(join(profileRoot, botId), { recursive: true, force: true }).catch(() => {})
   }
 
@@ -312,7 +326,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
           if (spec.needsBrowser && session === undefined) {
             enforceSessionCap(botId)
             // Store the opening promise before resolving roots so concurrent calls share the launch.
-            const opening = Promise.resolve().then(async () => {
+            const opening = Promise.resolve(closingSessions.get(botId)).then(async () => {
+              if (disposed || sessions.get(botId) !== opening) throw new Error('The browser session is closed.')
               const roots = downloadRoots ? await downloadRoots(botId) : undefined
               const opened = await openSession({
                 botId,
@@ -328,8 +343,13 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                 connect: connect ? id => connect(id, roots ?? []) : undefined,
                 getHold: getHold ? () => getHold(botId) : undefined,
                 onHold: hold => onHold?.(botId, hold),
+                subscribeHolds: subscribeHolds && (listener => subscribeHolds((id, hold) => {
+                  if (id === botId) listener(hold)
+                })),
                 uploadRoots: uploadRoots ? () => uploadRoots(botId) : undefined,
+                logger: ctx.logger,
               })
+              if (opened.signal?.aborted && sessions.get(botId) === opening) void trackClosing(botId, opened)
               opened.signal?.throwIfAborted()
               if (sessions.get(botId) === opening) openedSessions.set(botId, opened)
               opened.signal?.addEventListener('abort', () => {
@@ -338,6 +358,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                   openedSessions.delete(botId)
                   clearIdle(botId)
                   lastUsed.delete(botId)
+                  void trackClosing(botId, opened)
                 }
               }, { once: true })
               return opened
@@ -362,6 +383,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
             await authorize(signal === exec.signal ? exec : { ...exec, signal }, botId, action)
             signal?.throwIfAborted()
           } : undefined
+          if (gate) gate.turnSignal = exec.signal
           // A Bot shares one browser across Sessions. Keep its action and any
           // delayed download inside the call that owns the approval context.
           const previous = pendingCalls.get(botId) ?? Promise.resolve()

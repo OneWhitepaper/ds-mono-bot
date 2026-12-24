@@ -357,8 +357,12 @@
       "reason": "The Harness client preview row relies on its native app-casting surface. MoMo provides a separate live computer indicator and per-Bot Computer Use settings."
     },
     "settings.general.group.data.item::deepseek-chat-import::dsh-deepseek-chat-import": {
-      "status": "excluded",
-      "reason": "The upstream setting imports a DeepSeek Chat account export into Harness. MoMo desktop setup supports importing existing Harness teams and sessions into its isolated profile."
+      "status": "implemented",
+      "location": "Settings -> General -> Data management -> Import DeepSeek chats",
+      "anchor": {
+        "file": "app/ui/src/engine-settings-bridge.js",
+        "pattern": "id: 'deepseek-chat-import'"
+      }
     },
     "settings.remoteConnection.extensions::devices::dsh-client-remote-connection": {
       "status": "excluded",
@@ -1438,7 +1442,7 @@
     },
     "dsh-app-cast": {
       "status": "excluded",
-      "reason": "This macOS remote-window streaming service is part of the Harness client. MoMo uses its own Computer Use preview and does not mount the separate App Cast service."
+      "reason": "The Windows and macOS streaming service relies on the Harness desktop capture helper and GPU texture receiver. MoMo has its own Computer Use preview."
     },
     "dsh-experimental-inspector": {
       "status": "excluded",

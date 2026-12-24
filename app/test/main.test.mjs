@@ -46,6 +46,27 @@ test('the first window trades the launch URL for the Host\'s cookie', async () =
   await handOff()
 })
 
+test('native back and forward commands go to the ready window, never its hidden page', async () => {
+  const win = window()
+  await waitFor(() => win.isVisible(), 'show the team window')
+  const routed = () => win.webContents.sent.filter(([channel]) => channel === 'ds-bot:navigate-history')
+  let prevented = 0
+  const event = { preventDefault() { prevented += 1 } }
+  win.emit('app-command', event, 'browser-backward')
+  win.emit('app-command', event, 'browser-forward')
+  win.emit('app-command', event, 'browser-refresh')
+  assert.deepEqual(routed().map(([, direction]) => direction), ['back', 'forward'])
+  assert.equal(prevented, 2)
+  win.hide()
+  try {
+    win.emit('app-command', event, 'browser-backward')
+    assert.equal(routed().length, 2)
+    assert.equal(prevented, 2)
+  } finally {
+    win.show()
+  }
+})
+
 test('only the team window can ask for a plugin archive or source folder', async () => {
   hostState.release()
   await waitFor(() => window()?.loaded.some(url => url.startsWith('http://127.0.0.1:')), 'load the team view')

@@ -391,9 +391,10 @@ export function install(rt) {
       tool: String(request.toolName ?? ''), reason: vaultShell ? 'Run a vault command with approval.' : sanitize(String(request.reason ?? '')).slice(0, 500),
       ...(displayReason ? { displayReason } : {}),
       ...(privacy ? { privacy: true } : {}),
-      detail: vaultShell ? {} : sanitize(rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}, at: Date.now(),
+      detail: vaultShell ? {} : sanitize(explicit?.kind === 'schedule-check' ? { code: explicit.code, text: explicit.text }
+        : rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}, at: Date.now(),
     }
-    const automatic = enabled(owner)
+    const automatic = explicit?.kind !== 'schedule-check' && enabled(owner)
     if (automatic) entry.review = { status: 'reviewing' }
     return new Promise((resolve, reject) => {
       let manualStarted = false

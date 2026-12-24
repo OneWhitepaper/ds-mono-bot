@@ -404,6 +404,7 @@ export function install(rt) {
   const { ctx } = rt
   /** @type {Map<string, { id: string, sessionId: string, callId?: string, kind: 'question' | 'plan-review', timed: boolean, deadlineAt?: number, questions: object[], at: number, resolve: (value: object) => void, reject: (error: Error) => void, releaseWindow: () => void }>} */
   const pendingQuestions = new Map()
+  const blockingRequests = new Set()
   // Persisted `continued` questions observed on cold sessions (via `readControls`),
   // cleared as soon as the session wakes or its projection settles them.
   /** @type {Map<string, object[]>} */
@@ -603,6 +604,24 @@ export function install(rt) {
         },
       )
     })
+  }, { prepend: true })
+
+  ctx.on?.('user-questions/request', async function observeBlockingQuestion(request, next) {
+    const sessionId = request?.agent?.session?.id ?? request?.agent?.id
+    const questions = request?.questions
+    const signal = request?.signal
+    if (!sessionId || !rt.isBotSession?.(sessionId) || !Array.isArray(questions) || questions.length === 0 || signal?.aborted) return await next()
+    const kind = questions.some(question => question?.intent?.kind === 'approval' || question?.id?.startsWith?.('cua-'))
+      ? 'approval' : kindOfQuestions(questions)
+    const entry = { sessionId, kind, signal }
+    blockingRequests.add(entry)
+    notify()
+    try {
+      return await next()
+    } finally {
+      blockingRequests.delete(entry)
+      notify()
+    }
   }, { prepend: true })
 
   const onLocalFeedLost = () => {
@@ -1490,6 +1509,7 @@ export function install(rt) {
   ctx.effect?.(() => () => {
     offProjections?.()
     observedColdQuestions.clear()
+    blockingRequests.clear()
     for (const entry of Array.from(pendingQuestions.values())) {
       entry.reject(userQuestionError('MoMo bot is shutting down', 'ASK_ABORTED'))
     }
@@ -1500,6 +1520,8 @@ export function install(rt) {
     hasSessionControlEndpoint: name => SESSION_CONTROL_NAMES.has(name),
     sessionControlsEndpoint,
     userQuestionsView,
+    blockingQuestionKind: sessionId => [...blockingRequests]
+      .find(entry => entry.sessionId === sessionId && !entry.signal?.aborted)?.kind,
     sessionQueuesView,
     onLocalFeedLost,
     onLocalFeedConnected,

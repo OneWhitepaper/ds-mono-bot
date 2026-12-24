@@ -211,6 +211,63 @@ function createMockBridge() {
   return bridge
 }
 
+test('conversation history visits secondary Bot parts, Inbox and Agent mode', async () => {
+  const { sandbox, exports } = createHarness()
+  let roster = {
+    revision: 1, mainBotId: 'chief', mainBotIds: ['chief'], modelsKey: 'models', prefs: {},
+    bots: [{
+      id: 'chief', name: 'Chief', sessionId: 'chief',
+      conversations: [{ id: 'follow-up', botId: 'chief', sessionId: 'part-1' }],
+    }],
+    rooms: [{ id: 'room', name: 'Team', sessionId: 'room' }],
+    agents: [{ id: 'agent', sessions: ['agent-chat'] }],
+  }
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'state') return body?.since === roster.revision
+      ? { revision: roster.revision, unchanged: true } : roster
+    return {}
+  }
+  const team = exports.createTeam()
+  const stop = team.start()
+  try {
+    await tick()
+    const { actions, snapshots } = team
+    actions.openSession('chief')
+    await tick()
+    actions.openSession('follow-up')
+    assert.equal(snapshots.shown(), 'part-1')
+    await tick()
+    actions.openInbox()
+    await tick()
+    actions.openAgentSession('agent-chat')
+    await tick()
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.surface().mode, 'bot')
+    assert.equal(snapshots.ui().inbox, true)
+    roster = {
+      ...roster, revision: 2, bots: [{
+        ...roster.bots[0],
+        conversations: [{ id: 'follow-up', botId: 'chief', sessionId: 'part-2', parts: ['part-1', 'part-2'] }],
+      }],
+    }
+    await actions.refreshLocale()
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.shown(), 'part-2')
+    assert.equal(snapshots.ui().inbox, false)
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.shown(), 'chief')
+    assert.equal(actions.navigateHistory('back'), false)
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.shown(), 'part-2')
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.ui().inbox, true)
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.shown(), 'agent-chat')
+  } finally {
+    stop()
+  }
+})
+
 test('createTeam leaves browser actions undefined when no desktop bridge is present', () => {
   const { exports, readHook } = createHarness()
   const team = exports.createTeam()
@@ -1316,7 +1373,8 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       export const createRetryableLazy = (_load, loadExport) => loadExport({ Chat, LibraryPage, PluginCenterPage }) ?? (() => null)
     `,
     'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
-    'shortcuts-model.js': 'export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
+    'session-history.js': 'export const attachMouseNavigation = () => () => {}',
+    'shortcuts-model.js': 'export const resolveMouseShortcutEvent = () => ({ bound: false }); export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
     'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const SlotErrorBoundary = ({ children }) => children; export const slots = {}; export const useSlotEntries = () => []',
     'team.js': 'export const createTeam = () => globalThis.__testTeam',

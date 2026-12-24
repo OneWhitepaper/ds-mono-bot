@@ -4,7 +4,7 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WATCH_TOOLS } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
 import { installAgentForks } from '../src/client/agent-fork.js'
 import { agentSessionMenuState } from '../src/host/agents.js'
@@ -527,7 +527,13 @@ test('a corrupt agents field resets instead of crashing the view', async (t) => 
 })
 
 test('TEAM_TOOLS names exactly the tools ds-bot defines for Bot sessions', async (t) => {
-  // read_browser exists only in the Desktop profile; the flag stands in for it.
+  // Enable the desktop-only browser tools without starting Electron.
+  const previousAppFlag = process.env.DS_BOT_APP
+  process.env.DS_BOT_APP = '1'
+  t.after(() => {
+    if (previousAppFlag === undefined) delete process.env.DS_BOT_APP
+    else process.env.DS_BOT_APP = previousAppFlag
+  })
   const { stop } = start(TEAM, { config: { browser: true } })
   t.after(stop)
   assert.deepEqual(rt.teamTools.map(d => d.name).sort(), [...TEAM_TOOLS].filter(name => name !== 'read_document').sort())
@@ -585,7 +591,7 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   await flush()
   // Main Bot m1 in a team with no groups and no catalog packs omits group-only tools
   // (keeping create_group), delete_group, group_relay, and catalog pack tools.
-  const prunedForGrouplessMain = new Set(['read_browser', 'read_document', 'group_relay', 'delete_group', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS])
+  const prunedForGrouplessMain = new Set(['read_browser', 'open_browser', 'read_document', 'schedule_script', 'group_relay', 'delete_group', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS, ...WATCH_TOOLS])
   assert.deepEqual(scoped.filter(entry => entry.sessionId === 'm1').map(entry => entry.name).sort(),
     [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), 'capability_install', 'capability_install_status'].sort())
   assert.equal(restricted.length, 0)
@@ -606,6 +612,32 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   await flush()
   assert.equal(restricted.length, 0)
   assert.deepEqual(scoped.filter(entry => entry.sessionId === agent.sessions[0]).map(entry => entry.name).sort(), ['capability_install', 'capability_install_status'])
+})
+
+test('granting and revoking Watch access updates the current shared main chat tools only', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.m1.conversations = [{ id: 'review', sessionId: 'review-session', title: 'Review' }]
+  team.bots.m2 = { id: 'm2', sessionId: 'm2', name: 'Other', role: '', instructions: '', createdAt: 2 }
+  const { call, stop, createdAgents } = start(team)
+  t.after(stop)
+  await call('state', {})
+  const registrations = new Map()
+  for (const id of ['m1', 'm2', 'review-session']) {
+    const names = new Set()
+    registrations.set(id, names)
+    await Promise.all(createdAgents({ agent: { session: { id }, ctx: {
+      effect: execute => execute(),
+      tools: { register: tool => { names.add(tool.name); return () => names.delete(tool.name) } },
+    } } }))
+  }
+  const available = id => WATCH_TOOLS.filter(name => registrations.get(id).has(name))
+  assert.deepEqual(available('m1'), [])
+  await rt.watchEndpoint('watch-bot-access', { botId: 'm1', allowed: true })
+  assert.deepEqual(available('m1'), WATCH_TOOLS)
+  assert.deepEqual(available('m2'), [])
+  assert.deepEqual(available('review-session'), [])
+  await rt.watchEndpoint('watch-bot-access', { botId: 'm1', allowed: false })
+  assert.deepEqual(available('m1'), [])
 })
 
 test('session-fork forks a Classic agent session, adopts it into the agent, and agent-session honors explicit workDir', async (t) => {

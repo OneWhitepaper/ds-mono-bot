@@ -1,0 +1,87 @@
+name: Test Windows ARM64 package
+
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign with the MoMo Windows code-signing certificate
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          architecture: arm64
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Check the runner and install native packages
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          node -e "if (process.arch !== 'arm64') process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { throw 'ARM64 Node is required' }
+          npm ci --no-fund --no-audit
+      - run: node scripts/seed-electron-checksums.mjs
+      - uses: actions/cache@v4
+        with:
+          path: app/build/runtime-cache
+          key: runtime-cache-windows-arm64-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+      - name: Build an unsigned test installer
+        if: '!inputs.sign'
+        run: npm run dist -- --arm64
+      - name: Build a signed test installer
+        if: inputs.sign
+        env:
+          CSC_LINK: ${{ secrets.MOMO_WINDOWS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MOMO_WINDOWS_CSC_KEY_PASSWORD }}
+        run: |
+          if (-not $env:CSC_LINK) { throw 'The MoMo Windows signing certificate is required' }
+          npm run dist -- --arm64 -c.win.forceCodeSigning=true
+      - name: Verify the native app and runtime
+        run: |
+          $root = 'dist-pack/win-arm64-unpacked'
+          $files = @(
+            "$root/MoMo bot.exe",
+            "$root/resources/primary-runtime/dependencies/node/bin/node.exe",
+            "$root/resources/primary-runtime/dependencies/python/python.exe"
+          )
+          foreach ($file in $files) {
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Resolve-Path -LiteralPath $file).Path))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw "$file is not a PE file" }
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64) {
+                throw "$file is not ARM64"
+              }
+            } finally {
+              $reader.Dispose()
+            }
+          }
+          node scripts/check-packed.mjs
+      - name: Verify installer signature
+        if: inputs.sign
+        run: |
+          $installer = Get-ChildItem dist-pack/MoMo-Bot-*-win-arm64.exe
+          if ($installer.Count -ne 1 -or (Get-AuthenticodeSignature -LiteralPath $installer.FullName).Status -ne 'Valid') {
+            throw 'A valid Authenticode signature on one ARM64 installer is required'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoMo-Bot-win-arm64-test
+          path: app/dist-pack/MoMo-Bot-*-win-arm64.exe
+          if-no-files-found: error
+          retention-days: 7

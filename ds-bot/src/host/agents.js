@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { AGENT_SESSION_TITLE_MAX } from './constants.js'
 import { MOMO_AGENT_NAME } from '../shared/brand.js'
+import { installChatImport } from './chat-import.js'
 import { indexAgentEditExecutions, installAgentMessageEdits } from './agent-message-edits.js'
 import { installAgentSideSessions } from './agent-side-sessions.js'
 import { serviceOf } from './services.js'
@@ -295,6 +296,29 @@ export function install(rt) {
     return sessionId
   }
 
+  async function adoptImportedSessions(sessions, workspaceId) {
+    writeCheck()
+    const archived = new Set(ctx.workspaceRegistry.archivedSessionIds)
+    const added = [...new Set(sessions)].filter(id => typeof id === 'string' && !archived.has(id)
+      && ctx.workspaceRegistry.resolveBySession(id)?.id === workspaceId
+      && !agentOf(id) && !rt.selfOf(id) && !rt.botOf(id) && !rt.roomOf(id))
+    if (added.length === 0) return []
+    const existing = Object.values(state.agents)[0]
+    const agent = existing ?? { id: randomUUID(), name: MOMO_AGENT_NAME, sessions: [], createdAt: Date.now() }
+    if (!existing) state.agents[agent.id] = agent
+    agent.sessions.push(...added)
+    try {
+      await rt.save({ required: true })
+      return added
+    } catch (error) {
+      const failed = new Set(added)
+      agent.sessions = agent.sessions.filter(id => !failed.has(id))
+      if (!existing && agent.sessions.length === 0) delete state.agents[agent.id]
+      rt.indexAgents()
+      throw error
+    }
+  }
+
   async function addAgent(agentPreset, workspaceId) {
     writeCheck()
     if (Object.keys(state.agents).length > 0) throw new Error(`The team already has a ${MOMO_AGENT_NAME}`)
@@ -509,4 +533,5 @@ export function install(rt) {
 
   Object.assign(rt, { agentOf, agentExecutionOwner: id => executionOwners.get(id), agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, setAgentSessionPinned, setAgentSessionUnread, forkAgentSession, removeAgent })
   const lockConversation = installAgentMessageEdits(rt, { agentOf, agentScheduleOwnerOf, agentById, writeCheck })
+  installChatImport(rt, adoptImportedSessions)
 }

@@ -36,7 +36,8 @@ import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { ShortcutsDialog, isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
-import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
+import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
+import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, SlotErrorBoundary, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
 export { readNarrowViewport, useNarrowViewport } from './desktop-frame.js'
@@ -532,6 +533,14 @@ export function App({ initialTeam } = {}) {
       }
       return
     }
+    if (hit === 'history-back' || hit === 'history-forward') {
+      if (actions.navigateHistory?.(hit === 'history-back' ? 'back' : 'forward')) {
+        closeSidebarPanel()
+        closeDrawer()
+        setAgentPage(null)
+      }
+      return
+    }
     if (hit === 'browser') {
       if (rosterSnap.browser === false) return
       const targetId = mode === 'agent'
@@ -651,7 +660,7 @@ export function App({ initialTeam } = {}) {
         focusComposerSoon()
       }
     }
-  }, [team, actions, closeDrawer, openDrawer, openConversations, openInbox])
+  }, [team, actions, closeDrawer, openDrawer, openConversations, openInbox, closeSidebarPanel])
 
   const activeModalOf = useCallback(resolveActiveModal, [])
 
@@ -738,8 +747,15 @@ export function App({ initialTeam } = {}) {
       event.preventDefault()
       runShortcutRef.current(hit)
     }
+    const offMouse = attachMouseNavigation({
+      target: window,
+      bridge: globalThis.dsBotApp,
+      resolveEvent: event => resolveMouseShortcutEvent(event, readContext()),
+      onCommand: id => runShortcutRef.current(id),
+    })
     window.addEventListener('keydown', onKeyDown)
     return () => {
+      offMouse()
       clearLiveContext()
       window.removeEventListener('keydown', onKeyDown)
     }
@@ -855,7 +871,7 @@ export function App({ initialTeam } = {}) {
   const subagentsVisible = panelOpen && rightPanel?.tab === 'agent-subagents' && rightPanel.agentSubagents?.sessionId === agentSummarySession
   const catalog = useAgentSubagents({ sessionId: agentSummarySession, data: classicData, team, enabled: summaryOpen || subagentsVisible })
   const agentSubagents = useMemo(() => agentSummarySession ? { sessionId: agentSummarySession, data: classicData, catalog } : null, [agentSummarySession, classicData, catalog])
-  const [workspaceImageDraft, setWorkspaceImageDraft] = useState(null)
+  const [workspaceDraft, setWorkspaceDraft] = useState(null)
   const [workspaceSlot, setWorkspaceSlot] = useState(null)
   const workspace = useMemo(() => ({
     layout: inClassicMode ? AGENT_WORKSPACE_LAYOUT : undefined,
@@ -864,6 +880,7 @@ export function App({ initialTeam } = {}) {
     active: rightPanel?.tab ?? null,
     menuItems: workspacePluginMenuItems,
     browserId: inClassicMode && browserEnabled && typeof actions.browserShow === 'function' ? CLASSIC_BROWSER_OWNER : null,
+    browserDraft: readOnly || viewingHistory ? null : workspaceDraft,
     preload: preloadWorkspacePaneBody,
     onSelect: tabId => actions.setRightPanelTab(tabId),
     onCloseTab: tabId => actions.closeWorkspaceTab(tabId),
@@ -879,14 +896,14 @@ export function App({ initialTeam } = {}) {
           readOnly: readOnly || viewingHistory,
           visible,
           terminalFocusNonce,
-          imageDraft: workspaceImageDraft,
+          workspaceDraft,
           agentSubagents,
           onConsumeTerminalFocus: consumeTerminalFocus,
           onOpenAgentPlugins: () => classicSidebarActions.openAgentPage('plugins'),
           refreshNonce: rightPanelRefreshNonce,
           closeActiveTerminalRef,
         }))),
-  }), [workspaceTabs, workspacePluginMenuItems, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, viewedExecutionId, team, readOnly, viewingHistory, terminalFocusNonce, workspaceImageDraft, workspaceSlot, agentSubagents, consumeTerminalFocus, rightPanelRefreshNonce, classicSidebarActions])
+  }), [workspaceTabs, workspacePluginMenuItems, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, viewedExecutionId, team, readOnly, viewingHistory, terminalFocusNonce, workspaceDraft, workspaceSlot, agentSubagents, consumeTerminalFocus, rightPanelRefreshNonce, classicSidebarActions])
   const dialogCaps = capabilitiesOf({ browser: browserEnabled }, surfaceMode)
   // Key the conversation by stable Bot/room id so segment rollovers and initial roster
   // hydration on a rolled-over segment both preserve unsent drafts and composer focus.
@@ -920,7 +937,7 @@ export function App({ initialTeam } = {}) {
         team,
         classic: Boolean(shownAgent),
         onViewingSubagentChange: setViewingSubagent,
-        onImageDraftChange: setWorkspaceImageDraft,
+        onWorkspaceDraftChange: setWorkspaceDraft,
         sharedClassicData: classicData,
         agentWorkInSummary: Boolean(agentSummarySession),
         onOpenLibrary: openLibrary,

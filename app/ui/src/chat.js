@@ -2,9 +2,9 @@ import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useM
 import { createPortal } from 'react-dom'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { currentConversationPart, conversationFor } from '../../../ds-bot/src/client/sources.js'
+import { activeAgentExecution, currentConversationPart, conversationFor } from '../../../ds-bot/src/client/sources.js'
 import { momoAgentName } from '../../../ds-bot/src/shared/brand.js'
-import { TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
+import { annotatedMessage, TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
 import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
 import {
@@ -310,7 +310,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
 // streaming frames so streaming tokens never re-render the input or docks).
 const useNoSessions = select => select(null)
 
-export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, agentConversationId, historicalAgentVersion = false, onViewingSubagentChange, sharedClassicData, onImageDraftChange, agentWorkInSummary, onOpenLibrary }) {
+export function Chat({ sessionId, team, registry, classic = false, agentIdOverride, agentConversationId, historicalAgentVersion = false, onViewingSubagentChange, sharedClassicData, onWorkspaceDraftChange, agentWorkInSummary, onOpenLibrary }) {
   const { actions, hooks, chat: feed } = team
   const bot = hooks.useRoster(value => value.byId[sessionId])
   const room = hooks.useRoster(value => value.roomsById[sessionId])
@@ -544,6 +544,7 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
         limits: options?.limits,
         sessionId: targetId,
       })
+      if (options?.validateTarget && !options.validateTarget()) throw new Error('Conversation changed')
       if (!forceReupload) lastHadPreStaged = hadPreStaged
       const sendOpts = {
         ...(imageIds.length > 0 ? { images: imageIds } : {}),
@@ -609,19 +610,53 @@ export function Chat({ sessionId, team, registry, classic = false, agentIdOverri
   // Once a Bot has a model (even if kickoff was held after a blocking failure), keep input editable.
   const waitingForModel = !subagentContinuable && bot?.waiting === true && !bot?.model && (!conversation || conversation.isMain)
   const locked = waitingForModel || readOnly
-  const imageDraftSession = !locked && !isRoom && !viewingSubagent && (bot || conversation || isAgent)
-    && !actions.agentSideOwner?.(activeSessionId) && !bot?.model?.startsWith('local-') ? activeSessionId : null
+  const workspaceDraftSession = !locked && !viewingSubagent && (bot || conversation || isAgent || isRoom)
+    && !actions.agentSideOwner?.(activeSessionId) ? activeSessionId : null
+  const imageDraftSession = !isRoom && !bot?.model?.startsWith('local-') ? workspaceDraftSession : null
   const imageDraftSessionRef = useRef(null)
   imageDraftSessionRef.current = imageDraftSession
+  const workspaceDraftSessionRef = useRef(null)
+  workspaceDraftSessionRef.current = workspaceDraftSession
   const addImageReference = useCallback((sourceSessionId, file) => {
     if (imageDraftSessionRef.current !== sourceSessionId) return false
     return addFilesRef.current?.([file], { focusComposer: true }) === true
   }, [])
+  const isCurrentWorkspaceDraft = useCallback((sourceSessionId) => {
+    if (workspaceDraftSessionRef.current !== sourceSessionId) return false
+    const shown = team.snapshots?.shown?.()
+    if (shown !== undefined && shown !== (agentConversationId ?? sessionId)) return false
+    const roster = team.snapshots?.roster?.()
+    if (!roster) return true
+    if (roster.readOnly) return false
+    if (agentConversationId && activeAgentExecution(roster, agentConversationId) !== sessionId) return false
+    return isRoom || currentConversationPart(roster, sessionId) === sourceSessionId
+  }, [team, agentConversationId, sessionId, isRoom])
+  const addPreviewQuote = useCallback((sourceSessionId, passage, source) => {
+    if (!isCurrentWorkspaceDraft(sourceSessionId)) return false
+    return insertQuoteRef.current?.(passage, source) === true
+  }, [isCurrentWorkspaceDraft])
+  const sendPreviewQuote = useCallback(async (sourceSessionId, passage, source) => {
+    const validateTarget = () => isCurrentWorkspaceDraft(sourceSessionId)
+    if (!validateTarget()) return false
+    await send(annotatedMessage(passage, source), [], { validateTarget })
+    return true
+  }, [isCurrentWorkspaceDraft, send])
   useLayoutEffect(() => {
-    if (!imageDraftSession || !onImageDraftChange) return undefined
-    onImageDraftChange({ chatSessionId: sessionId, sessionId: imageDraftSession, botId, addImage: addImageReference })
-    return () => onImageDraftChange(null)
-  }, [onImageDraftChange, sessionId, imageDraftSession, botId, addImageReference])
+    if (!workspaceDraftSession || !onWorkspaceDraftChange) return undefined
+    workspaceDraftSessionRef.current = workspaceDraftSession
+    onWorkspaceDraftChange({
+      chatSessionId: sessionId,
+      sessionId: workspaceDraftSession,
+      botId,
+      addImage: imageDraftSession ? addImageReference : null,
+      addQuote: addPreviewQuote,
+      sendQuote: sendPreviewQuote,
+    })
+    return () => {
+      workspaceDraftSessionRef.current = null
+      onWorkspaceDraftChange(null)
+    }
+  }, [onWorkspaceDraftChange, sessionId, workspaceDraftSession, imageDraftSession, botId, addImageReference, addPreviewQuote, sendPreviewQuote])
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
 
   // Once an optimistic message lands in the live Queue Dock, drop its pending bubble.

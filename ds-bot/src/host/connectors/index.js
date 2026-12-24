@@ -15,6 +15,7 @@ import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { output } from '../tools.js'
+import { observeWatchNetwork } from '../watch-network.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
@@ -1170,6 +1171,19 @@ export function install(rt) {
 
   const offFor = id => state.connectors?.[id]?.offFor ?? []
 
+  function canWatchGitHub(botId) {
+    return options?.api === GITHUB_API && options.endpoints === undefined && options.url === undefined
+      && rt.botOf(botId) !== undefined && !offFor('github').includes(botId)
+      && statuses.get('github')?.state !== 'needs-sign-in' && hasCredential('github')
+  }
+
+  async function watchGitHub(rule) {
+    await rt.loadSecrets()
+    if (rule.source !== 'github' || !rule.githubSignedIn || !canWatchGitHub(rule.botId) || rt.readOnly() !== undefined) return undefined
+    const result = await observeWatchNetwork(rule, { githubHeaders: credentialOf('github') })
+    return canWatchGitHub(rule.botId) ? result : undefined
+  }
+
   async function publishDsBotIssue(botId, { title, body }) {
     const id = 'github'
     if (options?.api !== GITHUB_API || options.endpoints !== undefined || options.url !== undefined) return undefined
@@ -1499,6 +1513,8 @@ export function install(rt) {
   const mailApi = installMail(rt, { entries: () => entries().find(e => e.id === 'mail'), offFor, secrets: { writeSecret, value: name => rt.secretValue(name) }, reason })
   const mailHasAccounts = () => mailApi.hasAccounts()
   rt.mailView = mailApi.mailView
+  rt.canWatchMailbox = mailApi.canWatch
+  rt.watchUnreadMail = mailApi.watchUnread
 
   const connectorEndpoint = async (endpoint, body) => {
     await rt.loadSecrets()
@@ -1527,7 +1543,7 @@ export function install(rt) {
   Object.assign(rt, {
     connectorsView,
     connectorEndpoint,
-    publishDsBotIssue,
+    publishDsBotIssue, canWatchGitHub, watchGitHub,
     connectorOffFor: (botId) => {
       const prefixes = []
       for (const entry of entries()) {

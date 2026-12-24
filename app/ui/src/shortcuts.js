@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { hasBlockingDialog } from '../../../ds-bot/src/client/session-history.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CloseIcon } from '../../../ds-bot/src/client/icons.js'
 import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -57,7 +58,7 @@ export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined'
   if (uiSnap.settings) return 'settings'
   if (uiSnap.newChat || uiSnap.exchange || uiSnap.groupActivity || uiSnap.voice || uiSnap.signIn
     || uiSnap.conversationEditor || uiSnap.conversationSearch || uiSnap.conversationMemory) return 'dialog'
-  if (doc && typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"]')) return 'dialog'
+  if (hasBlockingDialog(doc)) return 'dialog'
   return null
 }
 

@@ -303,36 +303,29 @@ test('retryPolicy.mode=always short-circuits fatal codes, isolates MALFORMED_RES
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
   const alwaysPolicy = { ...resolveRetryPolicy({ mode: 'always' }, 'mock'), initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 }
-  ctx.plugin(llmRetry)
+  await ctx.plugin(llmRetry).await()
   installModels({ ctx, state: { bots: {} }, isBotSession: () => true, warn() {} })
   const harness = await mountAgentLoopTestHarness(ctx)
   const agent = await harness.create(SessionId('retry-always'), { provider: 'mock', model: 'mock' })
   const signal = new AbortController().signal
+  const onFailure = (step, code, message) => ctx.waterfall('agent/request-finish', {
+    agent,
+    turn: 1,
+    step,
+    signal,
+    config: { provider: 'mock', model: 'mock', retryPolicy: alwaysPolicy },
+    retryPolicy: alwaysPolicy,
+    reason: { kind: 'error', failure: { code, message } },
+  }, () => undefined)
 
   for (const fatalCode of ['QUOTA', 'AUTH', 'LOCAL_AGENT_SESSION_LOST', 'IMAGE_OFFLOAD_REQUIRED', 'INVALID_REQUEST']) {
-    const res = await ctx.waterfall('agent/request-error', {
-      agent,
-      turn: 1,
-      step: 1,
-      signal,
-      provider: 'mock',
-      retryPolicy: alwaysPolicy,
-      failure: { code: fatalCode, message: `fatal ${fatalCode}` },
-    }, () => undefined)
+    const res = await onFailure(1, fatalCode, `fatal ${fatalCode}`)
     assert.equal(res, undefined, `fatal ${fatalCode} under mode=always must not retry`)
   }
 
   let retried = 0
   for (let i = 0; i < ALWAYS_RETRY_MAX + 5; i += 1) {
-    const decision = await ctx.waterfall('agent/request-error', {
-      agent,
-      turn: 1,
-      step: 2,
-      signal,
-      provider: 'mock',
-      retryPolicy: alwaysPolicy,
-      failure: { code: 'SERVER', message: 'upstream 500' },
-    }, () => undefined)
+    const decision = await onFailure(2, 'SERVER', 'upstream 500')
     if (decision?.kind === 'retry') retried += 1
     else break
   }
@@ -342,15 +335,7 @@ test('retryPolicy.mode=always short-circuits fatal codes, isolates MALFORMED_RES
   // independent 2-retry budget and never loops infinitely.
   let malformedRetried = 0
   for (let i = 0; i < 5; i += 1) {
-    const decision = await ctx.waterfall('agent/request-error', {
-      agent,
-      turn: 1,
-      step: 2,
-      signal,
-      provider: 'mock',
-      retryPolicy: alwaysPolicy,
-      failure: { code: 'MALFORMED_RESPONSE', message: 'Tool call "bash" had invalid JSON' },
-    }, () => undefined)
+    const decision = await onFailure(2, 'MALFORMED_RESPONSE', 'Tool call "bash" had invalid JSON')
     if (decision?.kind === 'retry') malformedRetried += 1
     else break
   }
@@ -359,15 +344,7 @@ test('retryPolicy.mode=always short-circuits fatal codes, isolates MALFORMED_RES
   // Gemini PI_AI_ERROR malformed stop on a fresh step after SERVER retries exhausted also gets the 2-retry malformed cap.
   let geminiRetried = 0
   for (let i = 0; i < 5; i += 1) {
-    const decision = await ctx.waterfall('agent/request-error', {
-      agent,
-      turn: 1,
-      step: 3,
-      signal,
-      provider: 'mock',
-      retryPolicy: alwaysPolicy,
-      failure: { code: 'PI_AI_ERROR', message: 'Provider stopped with: MALFORMED_FUNCTION_CALL' },
-    }, () => undefined)
+    const decision = await onFailure(3, 'PI_AI_ERROR', 'Provider stopped with: MALFORMED_FUNCTION_CALL')
     if (decision?.kind === 'retry') geminiRetried += 1
     else break
   }

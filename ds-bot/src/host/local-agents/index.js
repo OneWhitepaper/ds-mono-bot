@@ -3,12 +3,13 @@ import { LIBRARY_TOOL_NAMES } from '../library.js'
 // CLI, Claude Code, Codex, ACP agents). install() scans for the CLIs, registers
 // one DSH LLM adapter for the routes it found, keeps the custom agents and the
 // Session→CLI-session map in state, and serves the Settings page.
-import { mkdtempSync } from 'node:fs'
+import { lstatSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { satisfies } from 'semver'
+import { WATCH_TOOLS } from '../constants.js'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { output, projectToolSchemaEntry, toolSchemasByName, toolSchemasOf } from '../tools.js'
@@ -37,6 +38,8 @@ import {
 } from './engines.js'
 import { findAgentExecutable, findEngineExecutable, findEngineExecutables, findExecutable, probeAuth, probeEnv, probeVersion, refreshSearchDirs, validateExecutablePath } from './discover.js'
 import { QuotaProbes, unsupportedQuota } from './quota.js'
+import { QuotaCooldowns } from './quota-cooldown.js'
+import { createCodexDeviceLogin } from './device-login.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -169,10 +172,36 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
   const found = new Map()
   const candidates = new Map() // built-in route -> path -> version probe
   const quotaProbes = new QuotaProbes(now)
+  const quotaCooldowns = new QuotaCooldowns(now)
   // Isolated probe state per profile route (`route -> { signedIn, signedInAt, signInProbe, signInEpoch, signInAbort }`).
   const profileProbes = new Map()
   let nextProbeEpoch = 0
   let disposed = false
+  const codexLogin = createCodexDeviceLogin({
+    async beforeChange(route) {
+      const inUse = [...adapter.live.values()].some(live => live.route === route && live.state !== 'idle')
+      if (inUse) throw invalid('Wait for the local agent to finish before changing its sign-in')
+      await adapter.closeRoute(route, 'the local agent sign-in is changing')
+    },
+    async verify(route, signedIn) {
+      const { entry } = findProfile({ route })
+      if (entry === undefined || disposed) return false
+      await probeProfileSignIn(entry, { force: true })
+      const state = profileProbes.get(route)
+      return state?.signedIn === signedIn && (!signedIn || state.authMethod === 'account')
+    },
+    async afterChange(route) {
+      const { entry } = findProfile({ route })
+      if (entry !== undefined) delete entry.quotaBackup
+      quotaCooldowns.clear(route)
+      quotaProbes.invalidate(route)
+      clearProfileProbe(route)
+      clearRouteSessions(route)
+      dropPersistedWindows(route)
+      rt.contextRuntime?.clearWindowCache?.()
+      await rt.save()
+    },
+  })
   const clearProfileProbe = (route) => {
     const pState = profileProbes.get(route)
     pState?.signInAbort?.abort()
@@ -208,6 +237,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       prev?.signInAbort?.abort()
       clearEngineProfileProbes(route)
       for (const changed of [route, ...profileRouteId().filter(profile => splitProfileRoute(profile)?.baseRoute === route)]) {
+        quotaCooldowns.clear(changed)
         if (prev !== undefined || adapter.engines.has(changed)) {
           dropPersistedWindows(changed)
           closing.push(adapter.closeRoute(changed, 'the local agent executable changed'))
@@ -376,6 +406,15 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
   }
 
   let localApprovalRegistry
+  const hasQuotaScope = sessionId => rt.isTeamSession?.(sessionId) === true && rt.readOnly?.() === undefined
+  const quotaRoutes = async (baseRoute, sessionId) => {
+    if (!hasQuotaScope(sessionId) || !supportsProfiles(baseRoute) || !registeredRoutes.has(baseRoute)) return []
+    const eligible = profile => profile?.baseRoute === baseRoute && profile.quotaBackup === true && isValidProfileId(profile.id)
+    await Promise.all(profiles().filter(eligible).map(profile => probeProfileSignIn(profile)))
+    return profiles().filter(eligible).map(profile => profileRoute(baseRoute, profile.id))
+      .filter(route => registeredRoutes.has(route) && !adapter.closingRoutes.has(route)
+        && !codexLogin.busy(route) && profileProbes.get(route)?.signedIn === true)
+  }
   const adapter = new LocalAgentAdapter({
     rt,
     home: rt.home,
@@ -384,6 +423,12 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     executableOverride,
     findExecutable,
     spawnEngine,
+    accountBusy: route => codexLogin.busy(route),
+    quotaRoutes,
+    quotaUntil: route => quotaCooldowns.until(route),
+    onQuotaExhausted: (route, error, sessionId) => {
+      if (hasQuotaScope(sessionId)) quotaCooldowns.record(route, error)
+    },
     prepareSecretEnvForSession: (sessionId, signal) => rt.prepareSecretEnvForSession?.(sessionId, signal),
     secretEnvForSession: sessionId => rt.secretEnvForSession?.(sessionId),
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
@@ -454,6 +499,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS, ...LIBRARY_TOOL_NAMES])
+      if (!rt.canManageWatchesInSession?.(sessionId)) for (const name of WATCH_TOOLS) names.delete(name)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) return live.filter(tool => names.has(tool.name))
@@ -530,6 +576,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
   ctx.effect(() => async () => {
     disposed = true
     offAdopted?.()
+    await codexLogin.dispose()
     for (const entries of candidates.values()) for (const entry of entries.values()) entry.versionAbort?.abort()
     for (const entry of found.values()) entry.signInAbort?.abort()
     for (const entry of profileProbes.values()) {
@@ -691,6 +738,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       authMethod: available ? entry.authMethod ?? null : null,
       supportsProfiles: available && supportsProfiles(route),
       supportsQuota: available && supportsQuota(spec.quota, entry.version),
+      quotaCooldownUntil: quotaCooldowns.until(route) ?? null,
     }]
   })
   const profileViewOf = (profile) => {
@@ -706,10 +754,13 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
       displayName: spec?.name ?? `${ENGINES[profile.baseRoute]?.name ?? profile.baseRoute} (${profile.name})`,
       configDir: spec?.profileDir ?? profile.configDir ?? null,
       customConfigDir: profile.configDir ?? null,
+      quotaBackup: profile.quotaBackup === true,
+      quotaCooldownUntil: quotaCooldowns.until(route) ?? null,
       env: profile.env ?? {},
       available: Boolean(baseFound && registeredRoutes.has(route)),
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
+      supportsDeviceLogin: profile.baseRoute === 'local-codex-cli' && profile.configDir === undefined,
       signIn: baseFound && signInFor(spec, baseFound.path, { exact: true }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       authMethod: baseFound ? (pState?.authMethod ?? null) : null,
@@ -734,10 +785,38 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     return { index, entry: index === -1 ? undefined : store().profiles[index] }
   }
 
+  function codexDeviceEndpoint(body) {
+    const { route, action } = body ?? {}
+    const { entry } = findProfile({ route })
+    if (entry?.baseRoute !== 'local-codex-cli' || entry.configDir !== undefined) throw invalid('Choose a managed Codex CLI profile')
+    if (action === 'status') return codexLogin.view(route)
+    if (action === 'cancel') return codexLogin.cancel(route)
+    if (action !== 'start' && action !== 'sign-out') throw invalid('Unknown sign-in action')
+    if (action === 'sign-out' && body.confirm !== true) throw invalid('Confirm signing out of this profile')
+    const target = resolveLocalAgent(route)
+    if (!target?.executable || disposed) throw invalid('Codex CLI is unavailable')
+    const dir = target.spec.profileDir
+    const root = join(rt.home, 'cli-profiles')
+    try {
+      if (lstatSync(dir).isSymbolicLink() || lstatSync(root).isSymbolicLink()
+        || realpathSync(dir) !== join(realpathSync(root), `codex-cli-${entry.id}`)) throw new Error()
+    } catch {
+      throw invalid('The managed Codex profile folder is unavailable')
+    }
+    return codexLogin.change(route, target, action === 'start')
+  }
+
   const clearRouteSessions = (route) => {
     const sessions = store().sessions
     for (const [sessionId, record] of Object.entries(sessions)) {
-      if (record?.route === route) delete sessions[sessionId]
+      if (record?.route !== route) continue
+      // Preserve the binding of a part that ran on a backup account. Account
+      // removal or identity changes must not reconnect that part to Global.
+      if (record.quotaBaseRoute !== undefined) {
+        sessions[sessionId] = { route, quotaBaseRoute: record.quotaBaseRoute, quotaBindingLost: true }
+      } else {
+        delete sessions[sessionId]
+      }
     }
   }
 
@@ -792,6 +871,9 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
     const update = executableWrite.then(async () => {
       const { route, path: value } = body ?? {}
       if (typeof route !== 'string' || !Object.hasOwn(ENGINES, route)) throw invalid('Unknown built-in local agent')
+      if (route === 'local-codex-cli' && profileRouteId().some(codexLogin.busy)) {
+        throw invalid('Finish or cancel sign-in before changing the Codex CLI executable')
+      }
       const path = value === null ? undefined : validateExecutablePath(value)
       if (value !== null && path === undefined) throw invalid('Enter the absolute path to an executable file')
       await refreshSearchDirs()
@@ -836,6 +918,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         return setExecutable(body)
       case 'local-agent-test':
         return testConnection(body.route, signal)
+      case 'local-agent-device-login':
+        return codexDeviceEndpoint(body)
       case 'local-agent-models': {
         const route = String(body.route ?? '')
         const models = registeredRoutes.has(route) && adapter.specOf(route)?.kind === 'claude'
@@ -852,7 +936,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         await initialScan
         const entry = found.get(route)
         if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
-        return quotaProbes.read(route, {
+        const view = await quotaProbes.read(route, {
           refresh: body.refresh === true,
           async probe(signal) {
             signal.throwIfAborted()
@@ -867,6 +951,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
             return quota.probe(entry.path, { signal })
           },
         })
+        quotaCooldowns.observe(route, view)
+        return view
       }
       case 'local-agent-add': {
         const clean = validateCustom(body)
@@ -913,6 +999,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         const baseRoute = String(body?.baseRoute ?? '').trim()
         const { activeIds, retiredOrReferencedIds, allIds } = reservedProfileIds(baseRoute)
         const clean = validateProfile(body ?? {}, { existingIds: allIds })
+        if (body?.quotaBackup === true) clean.quotaBackup = true
         if (activeIds.has(clean.id)) throw invalid(`A profile with ID "${clean.id}" already exists for ${ENGINES[clean.baseRoute].name}`)
         if (retiredOrReferencedIds.has(clean.id)) {
           throw invalid(`Profile ID "${clean.id}" for ${ENGINES[clean.baseRoute].name} was previously removed or is still referenced by a Bot; choose a different ID`)
@@ -933,6 +1020,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         const { entry } = findProfile(body)
         if (entry === undefined) throw new Error('Unknown profile')
         const route = profileRoute(entry.baseRoute, entry.id)
+        if (codexLogin.busy(route)) throw invalid('Finish or cancel sign-in before editing this profile')
         const prevDir = entry.configDir ?? defaultProfileDir(rt.home, entry.baseRoute, entry.id)
         const prevEnv = JSON.stringify(entry.env ?? {})
         const nextConfigDir = body?.configDir === undefined ? entry.configDir : body.configDir
@@ -955,7 +1043,10 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         else delete entry.configDir
         if (clean.env !== undefined && Object.keys(clean.env).length > 0) entry.env = clean.env
         else delete entry.env
+        if (configChanged || body?.quotaBackup === false) delete entry.quotaBackup
+        else if (body?.quotaBackup === true) entry.quotaBackup = true
         if (configChanged) {
+          quotaCooldowns.clear(route)
           dropPersistedWindows(route)
           adapter.dropWindows(route)
           rt.contextRuntime?.clearWindowCache?.()
@@ -972,7 +1063,10 @@ export function install(rt, { probeSignIn: checkSignIn = probeAuth, probeVersion
         const { index, entry } = findProfile(body)
         if (index === -1 || entry === undefined) throw new Error('Unknown profile')
         const route = profileRoute(entry.baseRoute, entry.id)
+        if (codexLogin.busy(route)) throw invalid('Finish or cancel sign-in before removing this profile')
+        codexLogin.forget(route)
         store().profiles.splice(index, 1)
+        quotaCooldowns.clear(route)
         const retired = store().retiredProfiles
         if (!retired.includes(route)) retired.push(route)
         dropPersistedWindows(route)

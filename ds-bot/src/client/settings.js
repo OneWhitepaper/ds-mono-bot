@@ -22,6 +22,7 @@ import { noteClientError } from './diagnostics.js'
 import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
 import { MoMoAccountPage } from './momo-account-page.js'
+import { WatchesPage } from './watches-page.js'
 import { useLocalText } from './workflows/copy.js'
 import { workflowsEnabled } from '../shared/workflows/feature.js'
 import { runningEnterMode } from './enter-key.js'
@@ -82,7 +83,7 @@ const NAV_GROUPS = [
     id: 'team',
     label: 'Team',
     icon: 'bots',
-    pages: [['bots', 'Bots'], ['groups', 'Group chats'], ['schedules', 'Scheduled tasks']],
+    pages: [['bots', 'Bots'], ['groups', 'Group chats'], ['schedules', 'Scheduled tasks'], ['watches', 'Watches']],
     section: 'main',
   },
   {
@@ -126,13 +127,14 @@ const DIAGNOSTIC_TARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inventor
 // DSH General rows placed in Appearance, Basics, or Privacy; the rest go under Advanced.
 const LOOK_ITEMS = ['appearance', 'font-size']
 const BASIC_ITEMS = ['language', 'composer-enter']
+const DATA_ITEMS = ['deepseek-chat-import']
 const PRIVACY_ITEMS = ['session-log-deepseek']
 const lookRows = dsh => LOOK_ITEMS.filter(id => (dsh?.items ?? []).some(row => row.id === id)).map(id => dshItem(dsh, id))
 const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
 export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== '' && !MERGED_SECTIONS.has(row.id))
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
-const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
-  dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot((dsh.items ?? []).find(row => row.id === id)?.slot ?? 'settings.general.item', {}, { only: id }))
+const dshItem = (dsh, id, props = {}) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
+  dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot((dsh.items ?? []).find(row => row.id === id)?.slot ?? 'settings.general.item', props, { only: id }))
 const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, 'momo-account': CloudAccountIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, 'image-generation': ImageIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // What each MEMORY.md holds by default, in characters of entry text.
@@ -172,7 +174,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
   const localText = useLocalText()
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
-  const more = items.filter(id => !LOOK_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
+  const more = items.filter(id => !LOOK_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id) && !DATA_ITEMS.includes(id))
   const prefs = roster.prefs ?? {}
   const readOnly = Boolean(roster?.readOnly)
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
@@ -225,6 +227,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
         }),
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
+    items.includes('deepseek-chat-import') ? h(SetSection, { key: 'data', title: t('Data management') },
+      dshItem(dsh, 'deepseek-chat-import', { closeSettings: actions.closeSettings })) : null,
     h(NetworkSection, { key: 'network' }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode') },
       h(SetRow, { label: t('MoMo agent mode') },
@@ -565,7 +569,7 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 // Parts whose own top section heading already titles the part (promoted directly to
 // Level-2 typography so no duplicate outer heading ever stacks above it).
-const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
+const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'watches', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh, navigationKey, currentSessionId }) {
@@ -1065,6 +1069,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       case 'bots': return h(BotsPage, { roster, actions, run })
       case 'groups': return h(GroupsPage, { roster, actions, run })
       case 'schedules': return h(SchedulesPage, { key: request('schedules')?.key ?? 'schedules', roster, actions, start: request('schedules')?.id })
+      case 'watches': return h(WatchesPage, { roster, actions })
       case 'connectors': return h(ConnectorsPage, { roster, actions })
       case 'im': return h(ImPage, { roster, actions })
       case 'phone': return h(PhonePage, { roster, actions, Section: SetSection, Row: SetRow })

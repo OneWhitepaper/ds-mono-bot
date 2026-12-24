@@ -1950,14 +1950,31 @@ export function install(rt) {
     macos: process.platform === 'darwin',
     bots: Object.fromEntries(Object.values(state.bots).map(bot => [bot.id, { level: levelOf(bot), apps: grantsOf(bot) }])),
   })
-  rt.computerLive = () => ({
-    bots: Object.fromEntries([...control.entries()].map(([id, entry]) => [id, {
-      state: entry.state,
-      ...(entry.app !== undefined ? { app: entry.app } : {}),
-      ...(entry.waitingFor !== undefined ? { waitingFor: entry.waitingFor } : {}),
-      ...(entry.lastShot !== undefined ? { lastShot: entry.lastShot } : {}),
-      steps: entry.steps,
-    }])),
+  function computerBots(includePause) {
+    const sessions = new Map()
+    const active = includePause ? [...leases.activeSessions(), ...inFlight.values(), ...pendingAsks.values()] : []
+    for (const { botId, sessionId } of active) {
+      if (!sessions.has(botId)) sessions.set(botId, new Set())
+      sessions.get(botId).add(sessionId)
+    }
+    const appApprovals = new Set([...pendingAsks.values()].map(ask => ask.sessionId))
+    const pauseFor = sessionId => appApprovals.has(sessionId) || rt.hasPendingApproval?.(sessionId)
+      ? 'approval' : rt.blockingQuestionKind?.(sessionId)
+    return Object.fromEntries([...control.entries()].map(([id, entry]) => {
+      const waits = [...(sessions.get(id) ?? [])].map(pauseFor)
+      const pausedFor = entry.state !== 'user' && waits.every(Boolean) ? waits[0] : undefined
+      return [id, {
+        state: pausedFor !== undefined ? 'waiting' : entry.state,
+        ...(pausedFor !== undefined ? { pausedFor } : {}),
+        ...(entry.app !== undefined ? { app: entry.app } : {}),
+        ...(entry.waitingFor !== undefined ? { waitingFor: entry.waitingFor } : {}),
+        ...(entry.lastShot !== undefined ? { lastShot: entry.lastShot } : {}),
+        steps: entry.steps,
+      }]
+    }))
+  }
+  rt.computerLive = ({ includePause = true } = {}) => ({
+    bots: computerBots(includePause),
     leases: leases.entries().map(entry => ({ ...entry, appName: entry.kind === 'foreground' ? null : appNameOf(entry.appKey) })),
     cursors: [...cursors.values()],
     asks: Object.fromEntries([...pendingAsks.values()].map(ask => [ask.id, {

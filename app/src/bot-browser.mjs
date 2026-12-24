@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto'
 const KEY_MAX = 4096
 const BLANK = 'about:blank#'
 const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
+const NETWORK_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:'])
 
 /** The persistent partition of a storage key: the same key keeps the same storage across restarts. */
 export const partitionOf = key => `persist:ds-bot-browser-${createHash('sha256').update(key).digest('hex').slice(0, 32)}`
@@ -32,9 +33,9 @@ export function allowedNavigation(value, origin) {
 
 /** Every request of a guest: network ones as navigations allow, else only inert local schemes. */
 export function requestAllowed(value, origin) {
-  if (!URL.canParse(value)) return false
-  const url = new URL(value)
-  if (['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return credentialFree(url) && !isAppHost(url, origin)
+  const url = value instanceof URL ? value : URL.parse(value)
+  if (url === null) return false
+  if (NETWORK_PROTOCOLS.has(url.protocol)) return credentialFree(url) && !isAppHost(url, origin)
   return ['about:', 'data:', 'blob:'].includes(url.protocol)
 }
 
@@ -46,11 +47,11 @@ const keyOf = (key) => {
 export class BotBrowserGuests {
   /** @type {Map<string, {owner: any, partition: string, attached: boolean, guest?: any}>} */
   #leases = new Map()
-  #configured = new Set()
+  #proxyByPartition = new Map()
   #downloadHandlers = new Map()
 
   /**
-   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null }} options - Electron's
+   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => Promise<void> | void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null }} options - Electron's
    * `session` module, the Host's loopback origin, which guests cannot reach, and whether guests open DevTools.
    */
   constructor({ session, origin, devTools, configureSession, onProxyLogin, accountScope = '' }) {
@@ -64,7 +65,11 @@ export class BotBrowserGuests {
 
   /** Re-apply proxy configuration to every already-configured Bot browser partition. */
   async applyProxy(apply) {
-    await Promise.allSettled([...this.#configured].map(partition => Promise.resolve(apply(this.session.fromPartition(partition)))))
+    await Promise.allSettled([...this.#proxyByPartition.keys()].map(partition => this.#setProxy(partition, async () => {
+      const storage = this.session.fromPartition(partition)
+      await apply(storage)
+      await storage.closeAllConnections?.()
+    })))
   }
 
   /** One guest in the key's partition: an opaque lease and the partition approved for it. */
@@ -78,11 +83,12 @@ export class BotBrowserGuests {
   /** Return the configured storage used by both the legacy guest and main-owned views. */
   storageFor(key) {
     const partition = partitionOf(this.accountScope ? `${this.accountScope}:${keyOf(key)}` : keyOf(key))
-    if (!this.#configured.has(partition)) {
-      this.#configure(this.session.fromPartition(partition), partition)
-      this.#configured.add(partition)
+    const storage = this.session.fromPartition(partition)
+    if (!this.#proxyByPartition.has(partition)) {
+      this.#setProxy(partition, () => this.configureSession?.(storage))
+      this.#configure(storage, partition)
     }
-    return { partition, storage: this.session.fromPartition(partition) }
+    return { partition, storage }
   }
 
   setDownloadHandler(key, handler) {
@@ -190,6 +196,24 @@ export class BotBrowserGuests {
     owner.once('destroyed', releaseAll)
   }
 
+  #setProxy(partition, apply) {
+    const previous = this.#proxyByPartition.get(partition)
+    const ready = Promise.resolve(previous).catch(() => {}).then(apply)
+    this.#proxyByPartition.set(partition, ready)
+    void ready.catch(() => {})
+    return ready
+  }
+
+  async #proxyReady(partition) {
+    let setting
+    let ready
+    do {
+      setting = this.#proxyByPartition.get(partition)
+      ready = await setting.then(() => true, () => false)
+    } while (this.#proxyByPartition.get(partition) !== setting)
+    return ready
+  }
+
   #configure(storage, partition) {
     storage.setPermissionRequestHandler((_contents, _permission, callback) => { callback(false) })
     storage.setPermissionCheckHandler(() => false)
@@ -200,7 +224,11 @@ export class BotBrowserGuests {
       if (handler) handler(event, item, source)
       else event.preventDefault()
     })
-    storage.webRequest.onBeforeRequest((details, callback) => { callback({ cancel: !requestAllowed(details.url, this.origin()) }) })
-    void Promise.resolve(this.configureSession?.(storage)).catch(() => {})
+    storage.webRequest.onBeforeRequest((details, callback) => {
+      const url = URL.parse(details.url)
+      if (url === null || !requestAllowed(url, this.origin())) { callback({ cancel: true }); return }
+      if (!NETWORK_PROTOCOLS.has(url.protocol)) { callback({ cancel: false }); return }
+      void this.#proxyReady(partition).then(ready => callback({ cancel: !ready }))
+    })
   }
 }

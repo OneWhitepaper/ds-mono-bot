@@ -1582,6 +1582,7 @@ test('unmounting TeamSidebar during post-drag settle strips inline drag styles a
   const stored = { pref: 'open' }
   const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
   const refs = []
+  const layoutCleanups = []
   const cleanups = []
   const prevUseEffect = react.useEffect
   react.useEffect = (effect) => {
@@ -1606,7 +1607,10 @@ test('unmounting TeamSidebar during post-drag settle strips inline drag styles a
       })
       const effects = layoutEffects
       layoutEffects = undefined
-      effects.forEach(effect => effect())
+      for (const effect of effects) {
+        const cleanup = effect()
+        if (typeof cleanup === 'function') layoutCleanups.push(cleanup)
+      }
       return tree
     } finally {
       renderRefs = undefined
@@ -1630,7 +1634,7 @@ test('unmounting TeamSidebar during post-drag settle strips inline drag styles a
     grip.dispatchEvent(new dom.window.MouseEvent('pointerup', { clientX: 120 }))
     assert.equal(center.style.getPropertyValue('margin-left'), '88px')
     // Simulate unmounting TeamSidebar (e.g. switching Bot -> Classic) mid-settle.
-    for (const off of cleanups.splice(0)) off()
+    for (const off of [...layoutCleanups.splice(0), ...cleanups.splice(0)]) off()
     assert.equal(center.style.getPropertyValue('margin-left'), '', 'unmount must strip inline drag margin-left')
     assert.equal(center.style.getPropertyValue('transition'), '', 'unmount must strip inline drag transition')
     await new Promise(resolve => setTimeout(resolve, 600))

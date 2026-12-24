@@ -1,5 +1,7 @@
 import { createElement as h, Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { SessionRecoveryCard, useSessionRecovery } from '../../../ds-bot/src/client/session-recovery-card.js'
+import { CORRUPT_SESSION_CODE } from '../../../ds-bot/src/shared/session-corruption.js'
 import { ChatRows, Shimmer } from '../../../ds-bot/src/client/cells.js'
 import { isHiddenTurn } from '../../../ds-bot/src/client/text.js'
 import { retryShown } from '../../../ds-bot/src/client/turn-error.js'
@@ -16,6 +18,7 @@ import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { findTurnAnchor, TurnNavigation } from './turn-navigation.js'
+import { openLocalPreviewLink } from './preview-link.js'
 import { UserMessageText } from './user-text.js'
 
 // The chat follows its end while the user is this close to it.
@@ -853,6 +856,8 @@ export const Transcript = memo(function Transcript({
     if (!viewingSubagent) classicData?.setCursor(dmChat.log.cursor)
   }, [classicData, viewingSubagent, dmChat.log.cursor])
   const { log: { events }, loading, paging, hasMore, failed, pageFailed, terminalError, historyReloaded, loadEarlier, retry } = dmChat
+  const corrupt = !isRoom && terminalError?.code === CORRUPT_SESSION_CODE
+  const recovery = useSessionRecovery(viewedSessionId, corrupt && !viewingSubagent)
   const reportAgentView = actions.noteAgentSessionView
   const readingSession = isAgent && !readOnly && !viewingSubagent && activeSessionId === viewedSessionId ? viewedSessionId : null
   const renderedThroughTurn = useMemo(() => {
@@ -1376,7 +1381,9 @@ export const Transcript = memo(function Transcript({
           }, t('Load earlier'))
           : null)
 
-  const sessionNotice = !isRoom && (dmChat.terminalError || dmChat.failed)
+  const sessionNotice = corrupt
+    ? h(SessionRecoveryCard, { key: viewedSessionId, sessionId: viewedSessionId, record: recovery, botId: readOnly || viewingSubagent ? undefined : bot?.id, actions, onRetry: retry })
+    : !isRoom && (dmChat.terminalError || dmChat.failed)
     ? h('div', { className: 'dsb-session-error', role: 'alert' },
       h('span', null, dmChat.terminalError?.code === 'bot/stream-overflow'
         ? t('Live updates paused: message too large')
@@ -1489,6 +1496,10 @@ export const Transcript = memo(function Transcript({
       ref: scrollerRef,
       className: 'dsb-scroll',
       onPointerDown: resumeTurnReading,
+      onClick: isRoom || readOnly || roster.browser === false ? undefined : event => {
+        const owner = bot?.id ?? (isAgent ? 'classic' : undefined)
+        if (owner) openLocalPreviewLink(event, owner, actions)
+      },
       'data-bt-scroll': '',
       'data-bt-following-tail': following ? 'true' : 'false',
       'data-empty-hero': !viewingSubagent && showAgentHero ? '' : undefined,

@@ -107,9 +107,9 @@ const LazyReleaseNotesDialog = lazyOverlay(
   /\/release-notes-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const LazyOpeningCover = lazyOverlay(
-  () => import('../../../ds-bot/src/client/opening.js'),
-  'OpeningCover',
-  /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  () => import('../../../ds-bot/src/client/session-recovery-card.js'),
+  'RecoveryOpeningCover',
+  /\/session-recovery-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, inboxPage, dsh, actions, workspace, currentSessionId }) {
@@ -389,7 +389,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, covered: ui.chatCovered === true || coversConversation(ui), actions })),
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
-      createPortal(wrap(h(LazyOpeningCover, { model: opening, column: paneLeft, onNewSession: actions?.recoverOpening, onRetry: actions?.retryOpening })), document.body)) : null,
+      createPortal(wrap(h(LazyOpeningCover, { model: opening, column: paneLeft, actions })), document.body)) : null,
     pane ? h(OverlayBoundary, {
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${workspace?.active ?? ''}`,

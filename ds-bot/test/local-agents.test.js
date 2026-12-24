@@ -3608,14 +3608,15 @@ test('OpenCode probes an uninspected model after the catalog probe times out', a
   assert.deepEqual(concurrent.reasoning?.efforts.map(effort => effort.id), ['low', 'high', 'max'])
 })
 
-test('the loopback bridge carries the DSH schedule tools alongside the team tools', async (t) => {
+test('the loopback bridge carries schedule tools and filters Watch tools in cached schemas', async (t) => {
   const ctx = fakeContext()
   // A custom agent holds its route whether or not a CLI is on this machine, so the
   // adapter registers synchronously regardless of what the scan finds.
   const rt = {
     ctx,
     state: { bots: {}, localAgents: { custom: [{ id: 'x', name: 'X', command: process.execPath, args: [] }], sessions: {} } },
-    teamTools: [{ name: 'message_bot' }, { name: 'bot_remember' }, { name: 'group_schedule_create' }],
+    teamTools: [{ name: 'message_bot' }, { name: 'bot_remember' }, { name: 'group_schedule_create' }, { name: 'list_watches' }],
+    canManageWatchesInSession: id => id === 'enabled-chat',
     warn() {},
     save: async () => {},
   }
@@ -3623,7 +3624,7 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
   t.after(() => ctx.dispose())
   const adapter = ctx.adapters?.[0]?.adapter
   assert.ok(adapter !== undefined, 'the local-agent adapter registered')
-  const given = ['message_bot', 'group_schedule_create', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'bash', 'read_file', 'delegate_work']
+  const given = ['message_bot', 'group_schedule_create', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'bash', 'read_file', 'delegate_work', 'list_watches']
     .map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
   const bridged = adapter.deps.toolsFor({ tools: given }).map(tool => tool.name)
   // DSH's schedule tools cross: without them the CLI only has its native scheduler.
@@ -3632,6 +3633,8 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
   }
   assert.ok(bridged.includes('message_bot'), 'team tools cross')
   assert.ok(bridged.includes('group_schedule_create'), 'the scoped group schedule tool crosses as a team tool')
+  assert.ok(!adapter.deps.toolsFor({ tools: given }, 'other-chat').some(tool => tool.name === 'list_watches'))
+  assert.ok(adapter.deps.toolsFor({ tools: given }, 'enabled-chat').some(tool => tool.name === 'list_watches'))
   assert.ok(!adapter.deps.toolsFor({ tools: given.filter(tool => tool.name !== 'group_schedule_create') })
     .some(tool => tool.name === 'group_schedule_create'), 'a CLI outside the group does not get the tool')
   // The harness's own tools and unlisted Bot-side tools stay out.
@@ -4119,6 +4122,13 @@ test('replay drops images outside the replay window without reading their attach
   assert.deepEqual(readIds, ['att-recent'])
 })
 
+function waitForAgentExit(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  // Windows starts taskkill to retire the process tree. Its startup can take
+  // longer than the agent exchange when the full test suite is spawning CLIs.
+  return once(child, 'exit', { signal: AbortSignal.timeout(10_000) })
+}
+
 test('AcpEngine cwdPerProcess does not close a worker while another open is in-flight or a non-ephemeral session shared it', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-acp-worker-'))
   const dirA = join(dir, 'ws-a')
@@ -4188,12 +4198,6 @@ test('AcpEngine cwdPerProcess does not close a worker while another open is in-f
     args: ['-e', script],
   }, { findExecutable: p => p })
   const children = new Set()
-  const waitExited = child => (child.exitCode !== null || child.signalCode !== null
-    ? Promise.resolve()
-    : new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('worker child did not exit')), 2_000)
-      child.once('close', () => { clearTimeout(timer); resolve() })
-    }))
   const origSpawnWorker = engine.spawnWorker.bind(engine)
   engine.spawnWorker = (key) => {
     const worker = origSpawnWorker(key)
@@ -4209,7 +4213,7 @@ test('AcpEngine cwdPerProcess does not close a worker while another open is in-f
   }
   t.after(async () => {
     await engine.close()
-    await Promise.all([...children].map(child => waitExited(child).catch(() => {})))
+    await Promise.all([...children].map(child => waitForAgentExit(child).catch(() => {})))
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
@@ -4248,7 +4252,7 @@ test('AcpEngine cwdPerProcess does not close a worker while another open is in-f
   engine.forget('fail-1')
   const failOneChildren = [...children].filter(child => !beforeFailOne.has(child))
   assert.equal(failOneChildren.length, 1)
-  await waitExited(failOneChildren[0])
+  await waitForAgentExit(failOneChildren[0])
 
   // Case 5: concurrent opens on a fresh worker that all fail clean up the worker and terminate its child.
   const beforeFailBoth = new Set(children)
@@ -4261,7 +4265,7 @@ test('AcpEngine cwdPerProcess does not close a worker while another open is in-f
   assert.equal(engine.workers.has(dirFailBoth), false)
   const failBothChildren = [...children].filter(child => !beforeFailBoth.has(child))
   assert.equal(failBothChildren.length, 1)
-  await waitExited(failBothChildren[0])
+  await waitForAgentExit(failBothChildren[0])
 })
 
 test('AcpEngine cwdPerProcess retires workers when concurrent opens fail after forget or ephemeral close', async (t) => {
@@ -4925,7 +4929,9 @@ test('ClaudeEngine forwards extraDirs via --add-dir, deduplicates cwd, and falls
   const base = mkdtempSync(join(tmpdir(), 'dsb-claude-adddir-'))
   const engines = []
   t.after(async () => {
-    await Promise.allSettled(engines.map(e => e.close()))
+    const children = engines.flatMap(engine => [...engine.sessions.values()].map(session => session.child))
+    const exited = Promise.all(children.map(waitForAgentExit))
+    await Promise.all([exited, ...engines.map(engine => engine.close())])
     rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
   const mainDir = join(base, 'main')

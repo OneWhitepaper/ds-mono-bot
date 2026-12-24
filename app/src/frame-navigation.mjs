@@ -3,16 +3,19 @@
 // (`about:srcdoc`) and same-origin PDF `blob:` previews. Any subframe trying to leave
 // `about:srcdoc` or navigate into the privileged app origin (or anywhere external) is
 // refused fail-closed.
+const isPreviewDocument = url => url === 'about:srcdoc' || url.startsWith('about:srcdoc#')
+
 export function subframeNavigationAllowed(url, origin, frame = null) {
   if (typeof url !== 'string' || url === '') return false
   const frameUrl = typeof frame?.url === 'string' ? frame.url : ''
   const frameOrigin = typeof frame?.origin === 'string' ? frame.origin : ''
-  const fromSandboxedPreview = frameUrl === 'about:srcdoc' || frameOrigin === 'null'
+  const fromPreviewDocument = isPreviewDocument(frameUrl)
+  const fromSandboxedPreview = fromPreviewDocument || frameOrigin === 'null'
 
   // Once a frame is on an untrusted srcdoc or opaque sandboxed origin, never allow it
   // to navigate away to any URL (including the app origin, blob:, data:, or about:blank).
   if (fromSandboxedPreview) {
-    return url === 'about:srcdoc'
+    return url === 'about:srcdoc' || (fromPreviewDocument && isPreviewDocument(url))
   }
 
   // Initial mount of an inert or srcdoc preview iframe.
@@ -26,7 +29,6 @@ export function subframeNavigationAllowed(url, origin, frame = null) {
     if (
       frame != null
       && frameOrigin === origin
-      && frameUrl !== 'about:srcdoc'
       && url.startsWith(blobPrefix)
       && url.length > blobPrefix.length
     ) {

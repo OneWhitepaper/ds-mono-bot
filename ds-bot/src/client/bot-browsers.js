@@ -515,7 +515,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     place(entry)
   }
 
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, { waitForLoad = false } = {}) {
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
       publish(tabId, { error: url === null ? 'Only http and https addresses open here.' : BLOCKED })
@@ -525,7 +525,8 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     if (entry === undefined) return false
     publish(tabId, { url, loading: true, error: null })
     persist(owner.get(tabId))
-    if (!entry.ready) entry.pending = url
+    if (waitForLoad && entry.appView) await entry.element.loadURL(url)
+    else if (!entry.ready) entry.pending = url
     else void entry.element.loadURL(url).catch(() => {})
     return true
   }
@@ -643,10 +644,10 @@ const POLL_TIMEOUT_MS = 8_000
  * Answers `read_browser` for this window: a long poll (`browser-wait`) reports which Bots
  * have a page open here and brings back read requests, each answered with
  * `browser-result`. A change in the open pages ends the poll so the host learns at once.
- * @param {{ browsers: ReturnType<typeof createBotBrowsers>, post: (endpoint:string, payload:any, signal?:AbortSignal) => Promise<any>, clientId?: string, retryMs?: number }} options
+ * @param {{ browsers: ReturnType<typeof createBotBrowsers>, post: (endpoint:string, payload:any, signal?:AbortSignal) => Promise<any>, openPreview?: (botId: string, url: string) => Promise<boolean>, clientId?: string, retryMs?: number }} options
  * @returns {() => void} stop
  */
-export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.randomUUID(), retryMs = 1000 }) {
+export function serveBrowserReads({ browsers, post, openPreview, clientId = globalThis.crypto.randomUUID(), retryMs = 1000 }) {
   let stopped = false
   let poll
   let stopBackoff
@@ -655,16 +656,20 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
   // the moment it starts, so a resend during a slow read shares it, and a resend
   // after a failed submit posts the cached answer again.
   const answered = new Map()
-  const answer = async ({ id, botId }) => {
+  const answer = async ({ id, botId, previewUrl, expires }) => {
     let job = answered.get(id)
     if (job === undefined) {
       job = (async () => {
         try {
+          if (previewUrl !== undefined) {
+            if (!openPreview || Date.now() >= expires) return { id, clientId, ok: false, error: 'The preview request expired.' }
+            return { id, clientId, ok: true, opened: await openPreview(botId, previewUrl) }
+          }
           const result = { id, ok: true, page: await browsers.read(botId) }
           browsers.noteRead(botId)
           return result
         } catch (error) {
-          return { id, ok: false, error: error instanceof Error ? error.message : String(error) }
+          return { id, ...(previewUrl !== undefined ? { clientId } : {}), ok: false, error: error instanceof Error ? error.message : String(error) }
         }
       })()
       answered.set(id, job)
@@ -684,7 +689,7 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
         current.abort()
       }, POLL_TIMEOUT_MS)
       try {
-        const response = await post('browser-wait', { clientId, open }, current.signal)
+        const response = await post('browser-wait', { clientId, open, ...(openPreview ? { previews: true } : {}) }, current.signal)
         browsers.setHolds?.(response?.holds)
         failures = 0
         const requests = Array.isArray(response) ? response : response?.requests

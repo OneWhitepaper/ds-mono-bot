@@ -690,7 +690,10 @@ async function readBoundedText(response, maxBytes) {
 
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
 // (eliminating the DNS rebinding TOCTOU window between validation and connection).
-function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+export function httpsGetPinned(urlText, {
+  dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, method = 'GET',
+  accept = 'application/json', extraHeaders = {}, acceptType, rejectAddress = isPrivateIpAddress, statusOnlyOnError = false,
+} = {}) {
   const parsed = new URL(urlText)
   return new Promise((resolve, reject) => {
     let settled = false
@@ -705,7 +708,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
       const bare = String(hostname ?? '').toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
       const ipVer = isIP(bare)
       if (ipVer) {
-        if (isPrivateIpAddress(bare)) {
+        if (rejectAddress(bare)) {
           cb(new Error('Plugin registry URLs cannot target private IP addresses.'))
           return
         }
@@ -719,7 +722,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
           return
         }
         for (const rec of records) {
-          if (isPrivateIpAddress(rec.address)) {
+          if (rejectAddress(rec.address)) {
             cb(new Error(`Registry host "${bare}" resolved to a private IP address.`))
             return
           }
@@ -738,26 +741,42 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
       hostname: parsed.hostname,
       port: parsed.port || undefined,
       path: `${parsed.pathname}${parsed.search}`,
-      method: 'GET',
+      method,
       servername: parsed.hostname,
       lookup: pinnedLookup,
+      agent: false,
       headers: {
         Host: parsed.host,
-        Accept: 'application/json',
+        Accept: accept,
         'User-Agent': 'MoMo-bot-Plugin-Catalog/1',
+        ...extraHeaders,
       },
       signal,
     }, (res) => {
       const status = res.statusCode ?? 0
+      const etag = res.headers.etag
+      if (method === 'HEAD') {
+        res.resume()
+        finish(null, { status, etag, text: '' })
+        return
+      }
       if (status >= 300 && status < 400) {
         const location = typeof res.headers.location === 'string' ? res.headers.location : null
-        res.resume()
-        finish(null, { status, location, text: '' })
+        finish(null, { status, location, etag, text: '' })
+        if (acceptType) res.destroy()
+        else res.resume()
         return
       }
       if (status < 200 || status >= 300) {
-        res.resume()
-        finish(new Error(`Registry responded with HTTP ${status}.`))
+        if (statusOnlyOnError) finish(null, { status, etag, text: '' })
+        else finish(new Error(`Registry responded with HTTP ${status}.`))
+        if (acceptType) res.destroy()
+        else res.resume()
+        return
+      }
+      if (acceptType && !acceptType(res.headers['content-type'])) {
+        res.destroy()
+        finish(new Error('Unexpected HTTPS response content type.'))
         return
       }
       const lengthHeader = Number(res.headers['content-length'])
@@ -779,7 +798,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
         chunks.push(bytes)
       })
       res.on('end', () => {
-        finish(null, { status, location: null, text: Buffer.concat(chunks, total).toString('utf8') })
+        finish(null, { status, location: null, etag, text: Buffer.concat(chunks, total).toString('utf8') })
       })
       res.on('error', err => finish(err))
     })

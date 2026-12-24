@@ -1322,19 +1322,24 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
         ? `events-priv-${privateBotId}-${monthKey(now)}`
         : `events-${monthKey(now)}`
       const dedupeKey = eventId !== '' ? JSON.stringify([principal.keyId, book, source, eventId]) : ''
-      if (dedupeKey !== '' && dedupeEvents.has(dedupeKey)) {
-        return {
-          ledgerEventId: dedupeEvents.get(dedupeKey),
-          status: 'duplicate',
-          matchedSubscriptions: [],
+      const deliverWatch = async event => {
+        if (dryRun || event.target?.id !== target?.id || event.target?.kind !== target?.kind) return []
+        try { return await rt.ingestWatchPush?.(event, principal) ?? [] } catch {
+          rt.warn?.('ds-bot: could not route an accepted API event to Watches')
+          return []
         }
       }
 
       if (dedupeKey !== '') {
+        const cached = dedupeEvents.get(dedupeKey)
+        if (cached !== undefined && rt.ingestWatchPush === undefined) {
+          return { ledgerEventId: cached, status: 'duplicate', matchedSubscriptions: [] }
+        }
         const prior = rt.ledger.records(book).find(r => r?.recordKind === 'event' && r.dedupeKey === dedupeKey)
         if (prior !== undefined) {
           dedupeEvents.set(dedupeKey, prior.id)
-          return { ledgerEventId: prior.id, status: 'duplicate', matchedSubscriptions: [] }
+          if (rt.ingestWatchPush !== undefined) await rt.ledger.written(book)
+          return { ledgerEventId: prior.id, status: 'duplicate', matchedSubscriptions: await deliverWatch(prior) }
         }
       }
 
@@ -1376,7 +1381,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       return {
         ledgerEventId,
         status: dryRun ? 'dry_run' : 'accepted',
-        matchedSubscriptions: [],
+        matchedSubscriptions: await deliverWatch(record),
       }
     },
 

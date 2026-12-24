@@ -200,6 +200,20 @@ test('the indicator lists entries with a localized Stop and Stop all', () => {
   assert.ok(found.includes('Stop all'))
 })
 
+test('the computer indicator shows a paused status and retains the Stop control', () => {
+  const live = {
+    leases: [{ kind: 'app', appKey: 'notes', appName: 'Notes', botId: 'w1' }],
+    bots: { w1: { state: 'waiting', pausedFor: 'plan-review', waitingFor: 'user-idle' } },
+  }
+  const tree = render('ComputerIndicator', {
+    useComputer: pick => pick(live),
+    useRoster: pick => pick({ byId: { w1: { name: 'Writer' } } }),
+    actions: { computerStop: async () => {} },
+  })
+  assert.ok(texts(tree).includes('Paused for plan review'))
+  assert.deepEqual(buttons(tree), ['Stop'])
+})
+
 
 // A computer step row reads "app · action": the app from the step record or the
 // getApp selector, the action from the method; with no app just the action.

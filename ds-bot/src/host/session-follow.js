@@ -15,6 +15,7 @@
 // Reading never wakes a Session: the follow is passive.
 import { randomUUID } from 'node:crypto'
 import { errorCode } from './channel.js'
+import { CORRUPT_SESSION_CODE, CORRUPT_SESSION_MESSAGE, isCorruptSessionError } from '../shared/session-corruption.js'
 import { redactDeep, streamVaultText } from './secrets.js'
 import { CLASSIC_STATS_KEYS, classicStatsValue, requireClassicSession } from './classic-session.js'
 import { HANDOFF_ACK, ROUTE, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
@@ -197,6 +198,7 @@ export function windowError(error) {
   const message = error?.message ?? String(error)
   if (GONE.has(error?.code) || /^session ".*" not found$/.test(message)) return Object.assign(new Error(message), { code: 'bot/not-found' })
   if (TURNED_AWAY.has(error?.code)) return Object.assign(new Error(message), { code: 'bot/refused' })
+  if (isCorruptSessionError(error)) return Object.assign(new Error(CORRUPT_SESSION_MESSAGE), { code: CORRUPT_SESSION_CODE })
   return error
 }
 

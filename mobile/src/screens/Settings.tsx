@@ -70,7 +70,7 @@ export function Settings({ navigation }: { navigation?: any }) {
           options={[{ id: 'system', label: t('System') }, { id: 'light', label: t('Light') }, { id: 'dark', label: t('Dark') }]} />
         <Choice label={t('Language')} value={lang as 'system' | 'zh' | 'en'} onPick={next => { set('lang', next); setLang(next); bump(v => v + 1) }}
           options={[{ id: 'system', label: t('Follow system') }, { id: 'zh', label: '简体中文' }, { id: 'en', label: 'English' }]} />
-        {Platform.OS === 'android' ? (
+        {Platform.OS !== 'web' ? (
           <>
             <Row
               label={t('Notifications')}
@@ -78,12 +78,12 @@ export function Settings({ navigation }: { navigation?: any }) {
               valueColor={(permStatus === 'Allow' || permStatus === 'Off') && notifyPrefs.enabled ? p.danger : undefined}
               onPress={() => navigation?.navigate('NotificationsSettings')}
             />
-            <Row
+            {Platform.OS === 'android' ? <Row
               label={t('App update')}
               value={updateSummary}
               valueColor={appUpdate.hasUpdate || appUpdate.phase === 'ready' ? p.accent : undefined}
               onPress={() => navigation?.navigate('AppUpdate')}
-            />
+            /> : null}
           </>
         ) : (
           <Row

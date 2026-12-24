@@ -40,6 +40,8 @@ import { attachContextMenu } from './context-menu.mjs'
 import { disk } from './copy-tree.mjs'
 import { MOMO_DESKTOP_THEME } from './desktop-theme.mjs'
 import { configureIdentity } from './legacy.mjs'
+import { createLinuxCli } from './linux-cli.mjs'
+import { linuxCliMenuItem } from './linux-cli-menu.mjs'
 import { hostPort } from './host-port.mjs'
 import { captureStdio, flushBeforeQuit, LogFile } from './logs.mjs'
 import { installMediaPermissions } from './media-permissions.mjs'
@@ -56,7 +58,7 @@ import { deferMaximizeOnShow, isAllowedWindowTitle, readWindowBounds, resolveRes
 import { pickPreferredLanguageTag } from './locale-match.mjs'
 import { subframeNavigationAllowed } from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
-import { matchBrowserViewSurfaceAction, matchForwardedShortcut } from './shortcut-match.mjs'
+import { appCommandHistoryDirection, matchBrowserViewSurfaceAction, matchForwardedShortcut } from './shortcut-match.mjs'
 import { detectInstalledApps, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
 
 const { rm } = disk.promises
@@ -73,6 +75,7 @@ const IPC = {
   browserViewSync: 'ds-bot:browser-view-sync', browserViewPlace: 'ds-bot:browser-view-place',
   browserViewNavigate: 'ds-bot:browser-view-navigate', browserViewCommand: 'ds-bot:browser-view-command',
   browserViewFocus: 'ds-bot:browser-view-focus', browserViewRead: 'ds-bot:browser-view-read',
+  browserViewPreview: 'ds-bot:browser-view-preview',
   browserViewClose: 'ds-bot:browser-view-close', browserViewHold: 'ds-bot:browser-view-hold',
   browserImportSources: 'ds-bot:browser-import-sources', browserImportProbe: 'ds-bot:browser-import-probe',
   browserImportPick: 'ds-bot:browser-import-pick',
@@ -88,6 +91,7 @@ const IPC = {
   notify: 'ds-bot:notify', notifyStatus: 'ds-bot:notify-status', badge: 'ds-bot:badge',
   trayBots: 'ds-bot:tray-bots', openSession: 'ds-bot:open-session', openSettings: 'ds-bot:open-settings',
   syncShortcuts: 'ds-bot:sync-shortcuts', shortcut: 'ds-bot:shortcut',
+  navigateHistory: 'ds-bot:navigate-history',
   closeActive: 'ds-bot:close-active', closeActiveReply: 'ds-bot:close-active-reply',
   reloadActive: 'ds-bot:reload-active', reloadActiveReply: 'ds-bot:reload-active-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
@@ -1408,6 +1412,10 @@ function handleIpc() {
   ipcMain.handle(IPC.browserViewCommand, (event, botId, tabId, command) => { assertWindow(event); return botViews.operate(String(botId), 'command', { tabId: String(tabId), command }) })
   ipcMain.handle(IPC.browserViewFocus, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'focus', { tabId: String(tabId) }) })
   ipcMain.handle(IPC.browserViewRead, (event, botId, tabId, script) => { assertWindow(event); return botViews.operate(String(botId), 'read', { tabId: String(tabId), script }) })
+  ipcMain.handle(IPC.browserViewPreview, (event, botId, tabId, operation, value) => {
+    assertWindow(event)
+    return botViews.preview(String(botId), String(tabId), operation, value)
+  })
   ipcMain.handle(IPC.browserViewClose, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'close', { tabId: String(tabId) }) })
   ipcMain.handle(IPC.browserViewHold, (event, botId, held) => { assertWindow(event); return botViews.hold(String(botId), held === true) })
   // Cookie imports: a file, pasted payload, or installed browser profile is parsed or
@@ -2117,6 +2125,13 @@ function startUpdates() {
       asset: version => `MoMo-Bot-${version}-linux-${debArch}.deb`,
     })
   }
+  // The Windows NSIS feed currently points at the x64 installer. ARM64 builds look for their own release asset.
+  if (process.platform === 'win32' && process.arch === 'arm64') {
+    return watchReleases({
+      current: app.getVersion(), arch: process.arch, feed, fetch: routedUpdateFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      asset: version => `MoMo-Bot-${version}-win-arm64.exe`,
+    })
+  }
   if (process.platform === 'win32' || process.platform === 'linux') {
     if (!updaterLoginBound && typeof electronUpdater?.autoUpdater?.on === 'function') {
       updaterLoginBound = true
@@ -2572,6 +2587,19 @@ function createWindow() {
       if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) contents.toggleDevTools()
     })
   }
+  // Windows and Linux can deliver a native command as well as DOM side-button input.
+  win.on('app-command', (event, command) => {
+    const direction = appCommandHistoryDirection(command)
+    if (direction === null || mainWindow !== win || !mainReady || win.isDestroyed()
+      || win.isMinimized() || !win.isVisible() || contents.isDestroyed()) return
+    event.preventDefault?.()
+    if (cards.size > 0 || pickerCount > 0) return
+    const cursor = screen.getCursorScreenPoint?.()
+    const bounds = win.getContentBounds?.()
+    const point = cursor && bounds ? { x: cursor.x - bounds.x, y: cursor.y - bounds.y } : null
+    if (botViews?.navigateActiveView(direction, point)) return
+    sendToMainFrame(contents, IPC.navigateHistory, direction)
+  })
   // Hidden or minimized windows pause Bot browser views so off-screen pages stay silent and idle.
   win.on('hide', () => { clearPendingMenuActions(win); botViews?.setWindowHidden(true) })
   win.on('minimize', () => { botViews?.setWindowHidden(true) })
@@ -2795,6 +2823,19 @@ function handleMenuReload(focusedWindow) {
 }
 
 function setMenu() {
+  if (process.platform === 'linux' && app.isPackaged) {
+    const cli = createLinuxCli({
+      home: app.getPath('home'), userData: app.getPath('userData'),
+      executable: process.execPath, appImage: process.env.APPIMAGE || undefined,
+    })
+    const command = linuxCliMenuItem(cli, langOf(app.getLocale()), card => askInWindow(card, { front: true }), {
+      cancel: shellText().cancel, ok: shellText().noticeConfirm,
+    })
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { label: app.name, submenu: [command, { type: 'separator' }, { label: shellText().quit, click: () => app.quit() }] },
+    ]))
+    return
+  }
   if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return }
   const text = shellText()
   Menu.setApplicationMenu(Menu.buildFromTemplate([

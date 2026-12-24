@@ -1,6 +1,7 @@
 import { createElement as h, useLayoutEffect } from 'react'
 import { call } from './api.js'
 import { CapabilitySessionInstallDock } from './capability-install-session.js'
+import { SESSION_RECOVERY_CSS, SessionRecoveryDock } from './session-recovery-card.js'
 import { CAPABILITY_INSTALL_CSS } from './capability-install.css.js'
 import { isHex, inkText, paintCss } from './inks.js'
 import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from './characters.js'
@@ -19,7 +20,7 @@ import {
   startComputerBridge,
   teamActions,
 } from './team-core/index.js'
-import { conversationFor, conversationsOf } from './sources.js'
+import { activeAgentExecution, conversationFor, conversationsOf } from './sources.js'
 import { themeCss, shellTokens, surfaceColors, registry, registerShape, registerTheme, allThemes, themesOf, layoutOf, effectsOf, widthOf, flatWidthOf } from './themes.js'
 import { appearanceCss, backgroundShown, disposePictureCache, effectiveBackground, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, userCss, watchSafeAppearance } from './appearance.js'
 import { dshAppearanceCss } from './appearance-dsh.js'
@@ -79,6 +80,8 @@ import { SCHEDULE_CSS } from './schedules.js'
 import { APPEARANCE_PAGE_CSS } from './appearance-page.js'
 import { SHORTCUTS_PAGE_CSS } from './shortcuts-page.js'
 import { registerPluginShortcuts } from './plugin-shortcuts.js'
+import { attachMouseNavigation, createNavigationHistory, isSessionNavigationBlocked } from './session-history.js'
+import { resolveMouseShortcutEvent } from './shortcuts-model.js'
 import { STORAGE } from './storage.js'
 import { freePriority, groupsFor, surfaceGroups, writeMode } from './surface.js'
 import './locales/all.js'
@@ -1386,6 +1389,11 @@ export function apply(ctx) {
   ctx.effect(() => installCompiledStyles(CAPABILITY_INSTALL_CSS, 'capability-install'), 'ds-bot: capability install styles')
   ctx.effect(() => installCompiledStyles(WORKFLOW_CSS, 'workflows'), 'ds-bot: workflow styles')
   ctx.effect(() => installCompiledStyles(AGENT_WORK_CSS, 'agent-work'), 'ds-bot: Agent team work styles')
+  ctx.effect(() => installCompiledStyles(SESSION_RECOVERY_CSS, 'session-recovery'), 'ds-bot: session recovery styles')
+  shadow('conversation.input.dock', {
+    id: 'momo-session-recovery', order: -140,
+    inject: sessionId => ({ ...face(), session: ctx.sessions.binding(sessionId)?.session }),
+  }, SessionRecoveryDock)
   shadow('conversation.input.dock', { id: 'momo-agent-work', order: -87, inject: face }, AgentWorkDock)
   shadow('conversation.chat.turnTail', { id: 'momo-agent-work', order: 880, inject: workflowFace }, AgentWorkTurnTail)
   shadow('shell.overlay', { id: 'momo-agent-work-notifications', order: 49, inject: face }, AgentWorkNotifications)
@@ -1510,6 +1518,43 @@ export function apply(ctx) {
   ctx.effect(() => watchInboxReads({
     roster, sessions: ctx.sessions.list, statuses: sessionStatus.source, ui, actions,
   }), 'ds-bot: inbox read boundaries')
+
+  ctx.effect(() => {
+    const active = () => surface.getSnapshot().mode === 'bot'
+    const navigate = createNavigationHistory({
+      shown: mainView,
+      roster,
+      ui,
+      active,
+      isAgentSession: isAgentSessionId,
+      applyTarget: (entry) => {
+        if (entry.kind === 'inbox') actions.openInbox()
+        else if (isAgentSessionId(entry.id)) actions.openAgentSession(activeAgentExecution(roster.getSnapshot(), entry.id))
+        else actions.openSession(entry.id)
+      },
+    })
+    const unsubscribers = [ctx.sessions.list, roster, ui, surface].map(source => source.subscribe(navigate.scheduleSync))
+    const detachMouse = attachMouseNavigation({
+      isActive: active,
+      resolveEvent: (event) => {
+        const state = ui.getSnapshot()
+        const result = resolveMouseShortcutEvent(event, {
+          settingsOpen: Boolean(state.settings),
+          modal: isSessionNavigationBlocked({ ui: state }) ? 'dialog' : state.inbox ? 'inbox' : null,
+        })
+        // DSH owns the plugin's keyboard shortcuts. Mouse history is limited to MoMo's shell.
+        if (result.matchedId === 'history-back' || result.matchedId === 'history-forward') return result
+        return { id: null, bound: false }
+      },
+      onCommand: id => navigate.navigate(id === 'history-back' ? 'back' : 'forward'),
+    })
+    navigate.scheduleSync()
+    return () => {
+      detachMouse()
+      for (const unsubscribe of unsubscribers) unsubscribe()
+      navigate.dispose()
+    }
+  }, 'ds-bot: mouse navigation history')
 
   ctx.effect(() => {
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {

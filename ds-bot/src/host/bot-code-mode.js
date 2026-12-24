@@ -1,5 +1,7 @@
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 
+export const BOT_CODE_MODES = ['off', 'hybrid', 'script', 'code-only']
+
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
 const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
@@ -10,6 +12,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
   const fallbacks = fallbackMap()
+  const eligible = id => rt.isBotSession(id) && !rt.roomOwners?.has(id) && !rt.isLocalAgentSession?.(id)
+  const savedMode = id => rt.botOf?.(rt.selfOf?.(id))?.codeMode
+  const modeFor = (id) => {
+    const mode = savedMode(id)
+    return BOT_CODE_MODES.includes(mode) ? mode : config.mode
+  }
 
   const clearFallback = (key, dispose = true, sessionId) => {
     if (sessionId !== undefined && fallbackKeys.get(sessionId)?.key === key) fallbackKeys.delete(sessionId)
@@ -76,10 +84,15 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const id = agent?.session?.id
     if (id === undefined) return
     const held = scopes.get(id)
-    if (!rt.isBotSession(id)) {
+    if (!eligible(id)) {
       return held === undefined ? undefined : releaseEntry(id, held, { restore: true })
     }
-    if (held?.agent === agent) return held.registry
+    if (held?.agent === agent) {
+      if (agent.status === undefined || agent.status === 'idle') held.mode = modeFor(id)
+      return held.registry
+    }
+    if (held === undefined && config.mode === 'off'
+      && (!BOT_CODE_MODES.includes(savedMode(id)) || (agent.status !== undefined && agent.status !== 'idle'))) return undefined
     if (held !== undefined) void releaseEntry(id, held, { restore: true })
     const key = scopeOf(agent.ctx)
     if (key === undefined) throw new Error('MoMo bot code-mode requires an Agent registration scope')
@@ -91,9 +104,10 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       return hidden === undefined || hidden.size === 0 ? tools : tools.filter(tool => !hidden.has(tool.name))
     }
     try {
-      const registry = plugin.apply(scope.ctx, config, { filterTools })
-      scopes.set(id, { agent, key, scope, registry })
-      return registry
+      const entry = { agent, key, scope, mode: modeFor(id), registry: undefined }
+      entry.registry = plugin.apply(scope.ctx, config, { filterTools, modeFor: () => entry.mode })
+      scopes.set(id, entry)
+      return entry.registry
     } catch (error) {
       void Promise.resolve().then(() => scope.dispose()).catch(disposeError => {
         rt.warn?.('ds-bot: disposing failed code-mode scope for %s failed: %s', id, disposeError)
@@ -105,17 +119,23 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   rt.scopeCodeMode = scopeCodeMode
   const registryFor = agent => scopes.get(agent?.session?.id)?.agent === agent ? scopes.get(agent.session.id)?.registry : undefined
   rt.codeModeRegistryFor = registryFor
+  const settings = () => ({ defaultMode: config.mode, modes: BOT_CODE_MODES })
+  rt.botCodeModeSettings = settings
 
-  const sync = () => {
-    for (const agent of scopeCtx.get('agents')?.list() ?? []) {
-      try {
-        scopeCodeMode(agent)
-      } catch (error) {
-        rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', agent?.session?.id, error)
-      }
+  const syncAgent = (agent) => {
+    try {
+      scopeCodeMode(agent)
+    } catch (error) {
+      rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', agent?.session?.id, error)
     }
   }
+  const sync = () => {
+    for (const agent of scopeCtx.get('agents')?.list() ?? []) syncAgent(agent)
+  }
   const offSaved = rt.onSaved(sync)
+  scopeCtx.on('agent/status', ({ agent }) => {
+    if (agent?.status === 'idle') syncAgent(agent)
+  })
   const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
     const held = scopes.get(id)
     const trackedFallback = fallbackKeys.get(id)
@@ -168,6 +188,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     fallbackKeys.clear()
     if (rt.scopeCodeMode === scopeCodeMode) rt.scopeCodeMode = undefined
     if (rt.codeModeRegistryFor === registryFor) rt.codeModeRegistryFor = undefined
+    if (rt.botCodeModeSettings === settings) rt.botCodeModeSettings = undefined
     const entries = [...scopes.entries()]
     await Promise.all(entries.map(([id, held]) => releaseEntry(id, held, { restore: true })))
   }, 'ds-bot: code-mode scopes')

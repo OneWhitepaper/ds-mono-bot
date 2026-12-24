@@ -132,6 +132,7 @@ class TestComponent {
 const react = {
   Component: TestComponent,
   Fragment: 'fragment',
+  memo: component => component,
   Suspense: ({ children }) => children,
   lazy(loader) {
     let resolved = null
@@ -1029,6 +1030,19 @@ test('FilePreview renders Markdown, CSV table, strictly sandboxed HTML, PDF (Off
     pdf.unmount()
   }
   assert.equal(revokedUrls.length, 1, 'PDF blob URL must be revoked on unmount')
+})
+
+test('the Canvas device viewport preserves the interactive iframe sandbox', () => {
+  const view = mount(HtmlPreviewFrame, { html: '<p>Canvas</p>', title: 'Canvas', interactive: true, width: 768 })
+  try {
+    const frame = all(view.render(), node => node.type === 'iframe')[0]
+    assert.equal(frame.props.style.width, 768)
+    assert.equal(frame.props.sandbox, 'allow-scripts')
+    assert.equal(frame.props.referrerPolicy, 'no-referrer')
+    assert.equal(frame.props.srcDoc, '<p>Canvas</p>')
+  } finally {
+    view.unmount()
+  }
 })
 
 test('Office preview expands, presents slides, and reports fullscreen fallback without losing the document', async () => {

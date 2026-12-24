@@ -24,6 +24,7 @@ import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
 import { windowError } from './session-follow.js'
 import { mcpCallsRoutes } from './mcp-calls.js'
+import { CORRUPT_SESSION_CODE, CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -545,7 +546,7 @@ export function install(rt) {
   // running; `work`: per Bot, the turn it runs and its tool; per group, the members whose
   // turn there runs; the approvals waiting; per Bot, who it waits for to hand back work;
   // and per Session, when its running turn began.
-  const live = () => readOnlyLiveOverlay({
+  const live = remote => readOnlyLiveOverlay({
     secretStore: rt.secretStoreStatus(),
     secrets: rt.secretsView(),
     activity: rt.activityView(),
@@ -556,6 +557,7 @@ export function install(rt) {
     learningSettled: rt.learningSettledView(),
     connectors: rt.connectorsView(),
     capabilityStatuses: rt.capabilityStatusesView(),
+    botCodeMode: rt.botCodeModeSettings?.() ?? null,
     phone: rt.phoneView(),
     api: rt.apiView?.() ?? null,
     imStatus: rt.imStatusView?.() ?? {},
@@ -568,7 +570,7 @@ export function install(rt) {
     // Computer use live state: per-Bot control, leases, pending app cards and holds.
     // Named apart from the state view's `computer`: the live answer merges into the
     // same object and would wipe its `enabled` and `provider` fields.
-    computerLive: rt.computerLive?.() ?? {},
+    computerLive: rt.computerLive?.({ includePause: !remote }) ?? {},
     // Browser holds (handoffs and takeovers) change without bumping state.revision,
     // so they ride on live() to reconcile unchanged-revision polls.
     browserHolds: rt.browserChannel?.holdSnapshot?.() ?? {},
@@ -609,12 +611,13 @@ export function install(rt) {
   // at 1 would let its stale key name a different answer.
   const sharedLive = { run: randomUUID(), seq: 0 }
   const desktopLive = { run: randomUUID(), seq: 0 }
-  const liveAnswer = (momoAccountConnection) => {
-    const value = live()
+  const remoteLiveCache = { run: randomUUID(), seq: 0 }
+  const liveAnswer = (momoAccountConnection, remote) => {
+    const value = live(remote)
     const withAccount = momoAccountConnection !== undefined
     if (withAccount) value.momoAccountConnection = momoAccountConnection
     const json = JSON.stringify(value)
-    const cache = withAccount ? desktopLive : sharedLive
+    const cache = remote ? remoteLiveCache : withAccount ? desktopLive : sharedLive
     if (cache.answer?.json === json) return cache.answer
     return cache.answer = { key: `${cache.run}:${++cache.seq}`, value, json }
   }
@@ -623,10 +626,14 @@ export function install(rt) {
   const READS = new Set(['mcp-calls', 'conversation-search', 'conversation-read', 'conversation-memory-view', 'secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-side-list', 'session-mentions', 'workspace-list', 'workspace-read', 'workspace-changes', 'engine-settings-list', 'engine-runtime-options', 'engine-account-state', 'engine-plugins-list', 'engine-plugins-check-version', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail', 'engine-plugin-market-list', 'engine-plugin-market-search', 'engine-agent-permission', 'presets', 'provider-detail', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-search', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-account-running-tasks', 'engine-plugins-inventory', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog'])
   for (const endpoint of ['engine-inactive-sessions', 'session-trace', 'session-subagents']) READS.add(endpoint)
   READS.add('chatgpt')
+  READS.add('watch-list')
+  READS.add('events-list')
+  READS.add('events-read')
   for (const name of ['status', 'models', 'model-selection', 'usage', 'connection']) READS.add(`momo-account-${name}`)
   for (const name of ['status', 'models', 'test']) READS.add(`image-generation-${name}`)
   READS.add('agent-automations-list')
   READS.add('agent-automations-history')
+  READS.add('session-recovery')
   READS.add('agent-controls-state')
   READS.add('session-subagent-controls')
   READS.add('capability-center-list')
@@ -909,11 +916,12 @@ export function install(rt) {
           const local = !remote && meta?.localUI === true
           if (local) rt.recoverMoMoCatalog?.()
           const connection = local ? rt.momoAccountConnection?.() : undefined
-          const answer = liveAnswer(connection)
-          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sessionQueues: _sq, ...remoteLive } = answer.value
+          const answer = liveAnswer(connection, remote)
+          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sessionQueues: _sq, botCodeMode: _bcm, ...remoteLive } = answer.value
           const liveValue = remote
             ? {
               ...remoteLive,
+              botCodeMode: null,
               ...(Array.isArray(remoteLive.work?.approvals)
                 ? {
                   work: {
@@ -1032,6 +1040,12 @@ export function install(rt) {
         case 'earlier':
           await rt.load()
           return ok(await rt.earlierPage(String(body.sessionId ?? ''), body.cursor ?? undefined, body.deliverables === true))
+        case 'session-recovery': {
+          if (remote || meta?.localUI !== true) return fail('Session logs are read on the computer', 'bot/refused')
+          if (typeof body?.sessionId !== 'string' || !/^[\w-]{1,128}$/u.test(body.sessionId)) return fail('Invalid session', 'bot/invalid')
+          await rt.load()
+          return ok({ record: await rt.inspectCorruptSession(body.sessionId, signal ?? AbortSignal.timeout(30_000)) })
+        }
         case 'session-trace':
         case 'session-subagents': {
           const deadline = AbortSignal.timeout(30_000)
@@ -1133,6 +1147,7 @@ export function install(rt) {
           return ok(bot)
         }
         case 'update-bot':
+          if (body.codeMode !== undefined && (remote || meta?.localUI !== true)) return fail('Code mode can be changed on this computer only.', 'bot/refused')
           await rt.load()
           return ok(await rt.updateBot(body.id, body))
         // Give up one wait for a hand-off that will not come back: only that sub-work
@@ -1499,8 +1514,25 @@ export function install(rt) {
         case 'schedule-create':
         case 'schedule-delete':
         case 'schedule-pause':
+        case 'schedule-check-create':
+        case 'schedule-check-edit':
+        case 'schedule-check-test':
+        case 'schedule-check-run':
           await rt.load()
-          return ok(await rt.scheduleEndpoint(endpoint, body, { remote }))
+          return ok(await rt.scheduleEndpoint(endpoint, body, { remote, localUI: meta?.localUI === true, signal }))
+        case 'watch-list':
+        case 'watch-save':
+        case 'watch-delete':
+        case 'watch-toggle':
+        case 'watch-check':
+        case 'watch-replay':
+        case 'watch-bot-access':
+        case 'watch-import':
+        case 'events-list':
+        case 'events-read':
+          if (remote || meta?.localUI !== true) return fail('Watch settings are available on this computer only.', 'bot/refused')
+          await rt.load()
+          return ok(await rt.watchEndpoint(endpoint, body))
         case 'memory-view':
         case 'memory-ask':
         case 'memory-pin':
@@ -1764,7 +1796,7 @@ export function install(rt) {
           const clientId = typeof body.clientId === 'string' ? body.clientId.slice(0, 100) : ''
           if (clientId === '') return fail('A browser poll needs a clientId', 'bot/invalid')
           await rt.load()
-          const requests = await rt.browserChannel.wait(clientId, rt.browserOpen(body.open), signal)
+          const requests = await rt.browserChannel.wait(clientId, rt.browserOpen(body.open), signal, body.previews === true)
           return ok({ requests, holds: rt.browserChannel.holdSnapshot() })
         }
         case 'browser-result':
@@ -1843,6 +1875,7 @@ export function install(rt) {
           return ok(await rt.imEndpoint(endpoint, body))
         case 'local-agent-executable-set':
         case 'local-agent-test':
+        case 'local-agent-device-login':
           if (remote || meta?.localUI !== true) return fail('Local Agent settings are available on locally authenticated pages only.', 'bot/refused')
           await rt.load()
           return ok(await rt.localAgentsEndpoint(endpoint, body, signal))
@@ -1856,6 +1889,10 @@ export function install(rt) {
         case 'local-agent-profile-add':
         case 'local-agent-profile-update':
         case 'local-agent-profile-remove':
+          if ((endpoint === 'local-agent-profile-add' || endpoint === 'local-agent-profile-update')
+            && Object.hasOwn(body ?? {}, 'quotaBackup') && (remote || meta?.localUI !== true)) {
+            return fail('Local Agent settings are available on locally authenticated pages only.', 'bot/refused')
+          }
           await rt.load()
           return ok(await rt.localAgentsEndpoint(endpoint, body))
         case 'bot-move-to-background': {
@@ -2125,6 +2162,9 @@ export function install(rt) {
           return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
       }
     } catch (error) {
+      if (error?.corruptSession || error?.code === CORRUPT_SESSION_CODE) {
+        return fail(CORRUPT_SESSION_MESSAGE, CORRUPT_SESSION_CODE)
+      }
       const code = errorCode(error)
       const message = error?.message ?? String(error)
       const details = error?.details && typeof error.details === 'object' ? error.details : {}
@@ -3127,7 +3167,7 @@ export function install(rt) {
         const endpoint = String(body?.endpoint ?? '')
         const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, localUI: true })
         const headers = { 'content-type': 'application/json' }
-        if (endpoint === 'session-trace' || endpoint === 'session-subagents' || endpoint.startsWith('library-')) headers['cache-control'] = 'no-store'
+        if (endpoint === 'session-trace' || endpoint === 'session-subagents' || endpoint === 'session-recovery' || endpoint.startsWith('library-')) headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
       },
     })

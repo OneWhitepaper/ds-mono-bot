@@ -4,6 +4,7 @@
 // The providers to add are the ones DSH's directory of configurable providers offers.
 
 import { serviceOf } from './services.js'
+import { BUILTIN_PROVIDER_PRESETS } from './provider-presets.js'
 import { CHATGPT_PROVIDER } from './chatgpt.js'
 import { PROTOCOLS, THINKING_LEVELS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
 export { PROTOCOLS } from './provider-schema.js'
@@ -350,6 +351,7 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
   const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
   const entryOf = provider => ctx.llm.listConfigurableProviders().find(entry => entry.provider === provider)
+  const presetOf = provider => Object.hasOwn(BUILTIN_PROVIDER_PRESETS, provider) ? BUILTIN_PROVIDER_PRESETS[provider] : undefined
 
   function reasoningMappingOf(provider, model) {
     const settings = ctx.get?.('settings')
@@ -473,7 +475,9 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
     const catalog = await rt.catalog({ fresh: true })
     const providers = []
     const addable = []
-    for (const entry of ctx.llm.listConfigurableProviders()) {
+    const entries = ctx.llm.listConfigurableProviders()
+    const nativeIds = new Set(entries.map(entry => entry.provider))
+    for (const entry of entries) {
       const profile = profileOf(entry, map)
       if (entry.settingsNs === PI_AI && profile === undefined) {
         if (entry.declared !== true) addable.push({ id: entry.provider, name: entry.displayName })
@@ -509,6 +513,11 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
         editable: fieldsOf(entry).length > 0,
         ...(entry.error ? { error: entry.error } : {}),
       })
+    }
+    if (map.has(PI_AI)) {
+      for (const preset of Object.values(BUILTIN_PROVIDER_PRESETS)) {
+        if (!nativeIds.has(preset.id)) addable.push({ id: preset.id, name: preset.name })
+      }
     }
     // The ones that come with the setup first, then the added ones as DSH lists them.
     providers.sort((a, b) => Number(a.removable) - Number(b.removable))
@@ -552,7 +561,8 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
     const map = sections(settings)
     const entry = entryOf(provider)
     if (entry !== undefined && (entry.settingsNs !== PI_AI || profileOf(entry, map) !== undefined)) throw invalid(`${provider} is already set up`)
-    if (!custom && (entry === undefined || entry.declared === true)) throw invalid(`DSH offers no provider ${provider}`)
+    const preset = !custom && entry === undefined ? presetOf(provider) : undefined
+    if (!custom && !preset && (entry === undefined || entry.declared === true)) throw invalid(`DSH offers no provider ${provider}`)
     if (custom && !ROUTE_ID.test(provider)) throw invalid('A provider id is lowercase letters, digits and dashes, starting with a letter')
     if (custom && entry !== undefined) throw invalid(`DSH already offers ${provider}; add it from its list`)
     const key = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
@@ -563,16 +573,34 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
     const keyed = key !== undefined || info.configured === true
     const protocols = protocolsOf(map.get(PI_AI))
     const reasoningLevels = reasoningLevelsOf(map.get(PI_AI))
-    const profile = custom ? customProfile(body, known, protocols, reasoningLevels) : {}
-    // What the page set before adding: an endpoint, a model list, a retry policy.
-    const extra = body.config && typeof body.config === 'object' ? body.config : {}
-    const allowed = custom ? ['retryPolicy'] : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
+    // A new preset uses the same schema and credential path as a declared route.
+    const extra = isRecord(body.config) ? body.config : {}
+    const api = preset ? extra.api ?? preset.api : undefined
+    if (preset && !Object.hasOwn(preset.baseURLs, api)) throw invalid('Choose a protocol supported by this provider.')
+    const presetURL = preset?.baseURLs[api]
+    const configuredURL = extra.baseURL ?? presetURL
+    let profile = {}
+    if (custom) profile = customProfile(body, known, protocols, reasoningLevels)
+    if (preset) {
+      profile = customProfile({ name: preset.name, api, baseURL: configuredURL, models: extra.models ?? preset.models ?? [] }, undefined, protocols, reasoningLevels)
+      if (profile.baseURL === presetURL) {
+        const defaults = preset.compat?.[api]
+        if (defaults) profile.compat = { ...profile.compat, ...defaults }
+        const starter = new Map(preset.models?.map(model => [model.id, model]))
+        for (const model of profile.models) {
+          const compat = starter.get(model.id)?.compatByApi?.[api]
+          if (compat) model.compat = { ...compat }
+        }
+      }
+    }
+    const allowed = custom ? ['retryPolicy'] : preset ? ['api', 'baseURL', 'models', 'retryPolicy'] : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
     for (const [field, raw] of Object.entries(extra)) {
       if (!allowed.includes(field)) throw invalid(`${provider} cannot set ${field} here`)
+      if (preset && field !== 'retryPolicy') continue
       const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: custom, protocols, reasoningLevels })
       if (value !== undefined) profile[field] = value
     }
-    if (keyed) profile.apiKeyEnv = ref
+    if (keyed || preset) profile.apiKeyEnv = ref
     await settings.mutate(PI_AI, [{ op: 'set', path: entry?.settingsPath ?? ['providers', provider], value: profile }], map.get(PI_AI)?.revision)
     if (key !== undefined) await credentials.set(ref, key)
     rt.dropCatalog()
@@ -614,8 +642,9 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
     // back to the client; DSH's stored profile resolves it for the named provider.
     // An endpoint or protocol edited on the page but not saved yet is asked as a draft,
     // with only the key typed for it: a stored key never goes to an unsaved endpoint.
-    const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
-    const draftApi = protocols.includes(body.api) ? body.api : undefined
+    const preset = entry === undefined && provider !== undefined ? presetOf(provider) : undefined
+    const draftApi = protocols.includes(body.api) ? body.api : preset?.api
+    const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : preset?.baseURLs[draftApi]
     const savedApi = profile?.api ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions')
     const drafted = stored && ((draftURL !== undefined && draftURL !== (profile?.baseURL ?? entry.defaultBaseURL)) || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi))
     const typedKey = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
@@ -629,9 +658,9 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
       : drafted
         ? { baseURL: draftURL ?? profile?.baseURL ?? entry.defaultBaseURL, ...(draftApi ?? profile?.api ? { api: draftApi ?? profile.api } : {}), ...(typedKey !== undefined ? { apiKey: typedKey } : {}) }
         : {
-          baseURL: checkEndpoint(body.baseURL),
-          ...(protocols.includes(body.api) ? { api: body.api } : {}),
-          ...(typeof body.key === 'string' && body.key.trim() !== '' ? { apiKey: checkKey(body.key) } : {}),
+          baseURL: draftURL ?? checkEndpoint(body.baseURL),
+          ...(draftApi !== undefined ? { api: draftApi } : {}),
+          ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
         }
     const models = await ctx.llm.discoverModels(PI_AI, request)
     const known = request.provider === undefined ? await knownCatalogModels() : undefined
@@ -700,7 +729,24 @@ export function install(rt, desktop = process.env.DS_BOT_APP === '1') {
     const map = sections(settings)
     if (custom) return customTemplate(map, settings)
     const entry = entryOf(String(provider ?? ''))
-    if (entry === undefined) throw invalid(`${provider} is not set up`)
+    if (entry === undefined) {
+      const preset = typeof provider === 'string' ? presetOf(provider) : undefined
+      if (!preset || !map.has(PI_AI)) throw invalid(`${provider} is not set up`)
+      const detail = customTemplate(map, settings)
+      const ref = keyRefFor(provider)
+      const info = await credentials.describe(ref).catch(() => undefined)
+      return {
+        ...detail,
+        id: provider,
+        name: preset.name,
+        presetEndpoints: preset.baseURLs,
+        fields: detail.fields.filter(field => field !== 'displayName'),
+        key: { ref, configured: info?.configured === true, writable: info?.writable !== false },
+        baseURL: { ...detail.baseURL, placeholder: preset.baseURL },
+        api: { value: preset.api, choices: detail.api.choices.filter(api => Object.hasOwn(preset.baseURLs, api)) },
+        models: { ...detail.models, user: preset.models ?? [] },
+      }
+    }
     const section = map.get(entry.settingsNs)
     const profile = profileOf(entry, map)
     const user = profileOf(entry, map, 'user') ?? {}

@@ -20,6 +20,10 @@ asarUnpack:
   - node_modules/ds-bot/office.js
   # Bots and local agent CLIs read bundled skill files and references from disk on demand.
   - node_modules/ds-bot/src/host/skills/**
+  # Browser subprocesses need their entry points and QuickJS WASM on disk.
+  - node_modules/ds-bot/src/host/browser/**
+  - node_modules/quickjs-emscripten-core/**
+  - node_modules/@jitl/**
   # Automatic unpacking misses versioned Linux libraries such as libvips-cpp.so.8.18.7.
   - node_modules/@img/sharp*/**
   # The Windows Cua Driver binaries must remain executable outside the asar.
@@ -69,7 +73,6 @@ win:
       to: node_modules/@ubjs
   target:
     - target: nsis
-      arch: [x64]
   icon: assets/icon.ico
 nsis:
   # The MoMo appId derives a separate GUID; do not replace an installed DS Bot.

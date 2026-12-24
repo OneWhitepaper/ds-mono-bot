@@ -7,7 +7,8 @@ import { AgentConnectionTest, AgentLogo, agentAuthLabel, shortVersion } from './
 import { PlusIcon, TrashIcon } from './icons.js'
 import { call } from './api.js'
 import { dateLocale, t } from './i18n.js'
-import { SelectMenu } from './ui/controls.js'
+import { SelectMenu, SwitchRow } from './ui/controls.js'
+import { CodexDeviceLogin } from './local-agent-device-login.js'
 
 
 function AgentForm({ initial, submit, close }) {
@@ -34,6 +35,7 @@ function ProfileForm({ initial, detected, submit, close }) {
   const [baseRoute, setBaseRoute] = useState(initial?.baseRoute ?? detected[0]?.route ?? '')
   const [name, setName] = useState(initial?.name ?? '')
   const [configDir, setConfigDir] = useState(initial?.customConfigDir ?? '')
+  const [quotaBackup, setQuotaBackup] = useState(initial?.quotaBackup === true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const savingRef = useRef(false)
@@ -50,6 +52,7 @@ function ProfileForm({ initial, detected, submit, close }) {
     const payload = isEdit
       ? { route: initial.route, name, configDir: configDir.trim() === '' ? null : configDir.trim() }
       : { baseRoute: selectedBaseRoute, name, ...(configDir.trim() === '' ? {} : { configDir: configDir.trim() }) }
+    if (quotaBackup !== (initial?.quotaBackup === true)) payload.quotaBackup = quotaBackup
     submit(payload)
       .then(() => close())
       .catch((failure) => {
@@ -79,6 +82,11 @@ function ProfileForm({ initial, detected, submit, close }) {
     h('label', { className: 'bt-set-field' },
       h('span', null, t('Config folder')),
       h('input', { className: 'bt-input bt-la-code-input', value: configDir, disabled: saving, placeholder: t('Default folder'), spellCheck: false, onChange: event => setConfigDir(event.target.value) })),
+    h(SwitchRow, {
+      label: t('Use as a quota backup'),
+      hint: t('When the default account runs out of quota, new conversations on this CLI can start with this signed-in profile.'),
+      on: quotaBackup, disabled: saving, onChange: setQuotaBackup,
+    }),
     error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-set-actions bt-set-form-foot' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
@@ -177,6 +185,7 @@ export function AgentSignInRow({ agent, quotaAction, onConfigure, readOnly = fal
         h('span', { className: 'bt-la-name' }, agent.name),
         version ? h('span', { className: 'bt-la-ver' }, version) : null),
       path ? h('span', { className: 'bt-la-path', title: path }, path) : null,
+      h(QuotaCooldown, { until: agent.quotaCooldownUntil }),
       message),
     h('div', { className: 'bt-set-control bt-la-actions' },
       status !== null ? h('span', { className: 'bt-la-state', 'data-state': String(available && agent.signedIn === true) },
@@ -220,6 +229,13 @@ function QuotaPanel({ result, loading, refresh, id }) {
       : null)
 }
 
+function QuotaCooldown({ until }) {
+  if (!Number.isFinite(until) || until <= Date.now()) return null
+  const time = new Date(until)
+  const value = new Intl.DateTimeFormat(dateLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(time)
+  return h('time', { className: 'bt-set-hint', dateTime: time.toISOString() }, t('Quota limited until {time}', { time: value }))
+}
+
 function AgentQuotaRow({ agent, ...props }) {
   const id = useId()
   const [result, setResult] = useState(null)
@@ -259,6 +275,8 @@ function ProfileRow({ profile, armed, disabled = false, onEdit, onRemove, onBlur
         h('span', { className: 'bt-la-name' }, profile.displayName ?? profile.name),
         version ? h('span', { className: 'bt-la-ver' }, version) : null),
       profile.configDir ? h('span', { className: 'bt-la-path' }, profile.configDir) : null,
+      profile.quotaBackup ? h('span', { className: 'bt-set-hint' }, t('Quota backup')) : null,
+      h(QuotaCooldown, { until: profile.quotaCooldownUntil }),
       message),
     h('div', { className: 'bt-set-control bt-la-actions' },
       h('span', { className: 'bt-la-state', 'data-state': String(profile.available !== false && profile.signedIn === true) },
@@ -354,7 +372,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             close: () => setEditing(null),
             submit: payload => call('local-agent-profile-update', payload).then(() => load('local-agents')),
           })
-          : h(ProfileRow, {
+          : h('div', { key: profile.route }, h(ProfileRow, {
             key: profile.route,
             profile,
             disabled: readOnly,
@@ -368,7 +386,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
               void run(call('local-agent-profile-remove', { route: profile.route })).then(() => load('local-agents'))
             },
             onBlurRemove: () => { if (armedRemove === `profile:${profile.route}`) setArmedRemove(null) },
-          }))),
+          }), !readOnly && profile.available !== false && profile.supportsDeviceLogin
+            ? h(CodexDeviceLogin, { profile, onChanged: () => load('local-agents') }) : null))),
         editing === 'profile:new' && !readOnly
           ? h(ProfileForm, {
             key: 'profile:new',

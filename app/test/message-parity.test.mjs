@@ -1365,6 +1365,113 @@ test('syntax highlighting highlights fenced code blocks and FilePreview, and mat
   }
 })
 
+test('Reader uses rendered headings and quotes only the selected workspace passage into the active draft', async () => {
+  const previous = [sandbox.__testCall, document.getSelection, window.innerWidth, window.innerHeight]
+  window.innerWidth = 1000
+  window.innerHeight = 800
+  const draft = []
+  const sends = []
+  let admitSend = true
+  const markdown = 'Overview\n========\n\n## Details\n\nFirst passage.\n\n```text\n# Inside code\n```\n\n## Details\n\nSecond passage.'
+  sandbox.__testCall = async endpoint => endpoint === 'workspace-read'
+    ? { kind: 'markdown', root: '/repo', path: 'docs/readme.md', name: 'readme.md', text: markdown }
+    : {}
+  let selection = null
+  document.getSelection = () => selection
+  const props = {
+    sessionId: 'bot',
+    team: { actions: {}, chat: { on: () => () => {} } },
+    workspaceDraft: {
+      chatSessionId: 'bot', sessionId: 'part', botId: 'bot',
+      addQuote: (sessionId, text, path) => { draft.push({ sessionId, text, path }); return true },
+      sendQuote: async (sessionId, text, path) => {
+        if (!admitSend) return false
+        sends.push({ sessionId, text, path })
+        return true
+      },
+    },
+  }
+  const panel = sessionId => ({ tabs: ['preview'], tab: 'preview', file: 'docs/readme.md', fileSessionId: sessionId })
+  const view = mountDom(React.createElement(WorkspacePaneBody, { ...props, panel: panel('part') }))
+  try {
+    await flush(30)
+    await React.act(async () => { clickEl(findBtn(view.host, button => button.textContent === 'Contents')) })
+    const headings = Array.from(document.body.querySelectorAll('.dsb-pv-reader-heading'))
+    assert.deepEqual(headings.map(button => button.textContent), ['Overview', 'Details', 'Details'])
+    const heading = view.host.querySelectorAll('h2')[1]
+    let scrolled = false
+    heading.scrollIntoView = () => { scrolled = true }
+    await React.act(async () => { clickEl(headings[2]) })
+    assert.equal(scrolled, true)
+
+    const paragraph = view.host.querySelector('.dsb-pv-md').querySelector('p').firstChild
+    const quoteButton = () => findBtn(view.host, button => button.textContent === 'Quote')
+    assert.equal(quoteButton().disabled, true)
+    const passage = {
+      isCollapsed: false, anchorNode: paragraph, focusNode: paragraph, rangeCount: 1,
+      getRangeAt: () => ({ startContainer: paragraph, endContainer: paragraph }),
+      toString: () => 'First passage.', removeAllRanges: () => { selection = null },
+    }
+    selection = passage
+    await React.act(async () => { document.dispatchEvent(new Event('selectionchange')) })
+    assert.equal(quoteButton().disabled, false)
+    await React.act(async () => { clickEl(quoteButton()) })
+    assert.deepEqual(draft, [{ sessionId: 'part', text: 'First passage.', path: 'docs/readme.md' }])
+    assert.equal(selection, null)
+    selection = passage
+    await React.act(async () => { document.dispatchEvent(new Event('selectionchange')) })
+    await React.act(async () => { clickEl(findBtn(view.host, button => button.textContent === 'Ask about passage')) })
+    const dialog = document.body.querySelector('[role=dialog]')
+    const send = () => findBtn(dialog, button => button.textContent === 'Send')
+    assert.equal(send().disabled, true)
+    assert.equal(sends.length, 0)
+    await React.act(async () => {
+      reactProps(dialog.querySelector('textarea')).onChange({ target: { value: 'What does this mean?' } })
+    })
+    admitSend = false
+    await React.act(async () => { clickEl(send()) })
+    assert.equal(sends.length, 0)
+    assert.match(dialog.textContent, /Message could not be sent/)
+    admitSend = true
+    await React.act(async () => { clickEl(send()) })
+    assert.deepEqual(sends, [{ sessionId: 'part', text: 'First passage.', path: 'docs/readme.md\n\nWhat does this mean?' }])
+    assert.equal(document.body.querySelector('[role=dialog]'), null)
+    view.update(React.createElement(WorkspacePaneBody, { ...props, panel: panel('other') }))
+    await flush(30)
+    assert.equal(quoteButton(), undefined)
+    assert.equal(findBtn(view.host, button => button.textContent === 'Ask about passage'), undefined)
+  } finally {
+    view.unmount()
+    ;[sandbox.__testCall, document.getSelection, window.innerWidth, window.innerHeight] = previous
+  }
+})
+
+test('Reader and Canvas show changes against the previous reviewed preview without comparing partial files', async () => {
+  for (const kind of ['markdown', 'html']) {
+    const file = (text, hasMore = false) => ({ kind, path: 'notes', name: 'notes', text, hasMore })
+    const element = (text, partial = false) => React.createElement(FilePreview, { file: file(text, partial) })
+    const view = mountDom(element('first\n'))
+    try {
+      const press = async label => React.act(async () => {
+        clickEl(findBtn(view.host, button => button.textContent === label))
+      })
+      view.update(element('partial', true))
+      await press('Changes')
+      assert.match(view.host.textContent, /File truncated for preview/)
+      view.update(element('second\n'))
+      assert.equal(view.host.querySelector('.is-del')?.textContent, '1−first')
+      assert.equal(view.host.querySelector('.is-add')?.textContent, '1+second')
+      await press('Mark reviewed')
+      assert.match(view.host.textContent, /No line differences/)
+      view.update(element('third\n'))
+      assert.equal(view.host.querySelector('.is-del')?.textContent, '1−second')
+      assert.equal(view.host.querySelector('.is-add')?.textContent, '1+third')
+    } finally {
+      view.unmount()
+    }
+  }
+})
+
 test('a workspace image preview can attach its bytes only to the current draft', async () => {
   const original = [sandbox.__testCall, sandbox.File, window.innerWidth, window.innerHeight]
   window.innerWidth = 1000
@@ -1381,7 +1488,7 @@ test('a workspace image preview can attach its bytes only to the current draft',
   const props = {
     sessionId: 'bot',
     team: { actions: {}, chat: { on: () => () => {} } },
-    imageDraft: {
+    workspaceDraft: {
       chatSessionId: 'bot', sessionId: 'part', botId: 'bot',
       addImage: (source, file) => { attached.push({ source, file }) },
     },

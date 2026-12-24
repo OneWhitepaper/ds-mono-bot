@@ -20,6 +20,7 @@ export interface NoticeEntry {
 
 export interface NotifyPrefs {
   enabled: boolean
+  liveActivity?: boolean
   needsYou: boolean
   replies: boolean
   groups: boolean
@@ -86,6 +87,7 @@ export function readNotifyPrefsFromRecord(prefs: Record<string, string>): Notify
     : 'periodic'
   return {
     enabled: prefs.notifyEnabled !== 'off',
+    liveActivity: prefs.notifyLiveActivity === 'on',
     needsYou: prefs.notifyNeedsYou !== 'off',
     replies: prefs.notifyReplies !== 'off',
     groups: prefs.notifyGroups !== 'off',
@@ -192,6 +194,13 @@ export function formatNoticeNotification(
     default:
       return { title, body: show ? snippet : t('New reply') }
   }
+}
+
+export function buildOpenChatUrl(target: OpenChatLink): string {
+  const params = new URLSearchParams({ kind: target.kind })
+  if (target.id) params.set('id', target.id)
+  if (target.hostId) params.set('host', target.hostId)
+  return `momobot://open?${params}`
 }
 
 export function parseOpenChatUrl(url: string | null | undefined): OpenChatLink | null {

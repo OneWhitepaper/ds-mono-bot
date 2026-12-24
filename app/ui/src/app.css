@@ -812,6 +812,11 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .d
 .dsb-pv-reload-btn:hover{background:color-mix(in srgb,var(--bt-accent) 12%,transparent)}
 .dsb-pv-reload-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-pv-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto}
+.dsb-pv-reader-tools{display:inline-flex;align-items:center;gap:6px}
+.dsb-pv-reader-heading{padding-inline-start:calc(10px + 9px * var(--heading-depth,0))}
+.dsb-pv-reader-ask{padding:12px 16px 0;min-height:0;overflow:auto}
+.dsb-pv-reader-ask blockquote{max-height:28vh;overflow:auto;margin:0 0 12px;padding-inline-start:10px;border-inline-start:2px solid var(--bt-line);white-space:pre-wrap;overflow-wrap:anywhere}
+.dsb-pv-reader-ask textarea{box-sizing:border-box;width:100%}
 .dsb-pv-md{padding:20px 24px 36px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));color:color-mix(in srgb,var(--bt-ink) 88%,transparent)}
 body[data-ds-dark-theme] .dsb-pv-md{color:color-mix(in srgb,var(--bt-ink) 86%,transparent)}
 .dsb-pv-md .md_markdown{max-width:78ch}
@@ -904,6 +909,8 @@ body[data-ds-dark-theme] .dsb-pv-md{color:color-mix(in srgb,var(--bt-ink) 86%,tr
 .dsb-pv-frame{flex:1 1 auto;width:100%;height:100%;min-height:320px;border:0;background:var(--bt-card)}
 /* Sandboxed HTML document canvas keeps a light page surface with matching light color-scheme. */
 .dsb-pv-html-wrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:12px;background:var(--bt-sidebar);box-sizing:border-box}
+.dsb-pv-html-wrap[data-viewport]{overflow:auto}
+.dsb-pv-html-wrap[data-viewport]>.dsb-pv-html{margin-inline:auto}
 .dsb-pv-html{background:#fff;color-scheme:light;border-radius:10px;box-shadow:inset 0 0 0 1px var(--bt-line),0 2px 10px rgba(0,0,0,.1)}
 .dsb-pv-fallback{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;flex:1 1 auto;padding:28px 20px;text-align:center}
 .dsb-pv-fallback-ico{width:40px;height:40px;border-radius:12px;display:inline-grid;place-items:center;background:var(--bt-hover);color:var(--bt-ink-2)}
@@ -999,7 +1006,7 @@ body[data-ds-dark-theme] .dsb-pv-md{color:color-mix(in srgb,var(--bt-ink) 86%,tr
 .dsb-shortcuts-row:hover{background:var(--bt-hover)}
 .dsb-shortcuts-label{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .dsb-shortcuts-keys{display:inline-flex;align-items:center;gap:4px;flex:none}
-.dsb-kbd{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line-2);font-family:var(--bt-mono);font-size:11px;line-height:1;color:var(--bt-ink)}
+.dsb-kbd{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;min-width:22px;height:22px;padding:0 6px;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line-2);font-family:var(--bt-mono);font-size:11px;line-height:1;color:var(--bt-ink)}
 
 /* MoMo agent row emblem inside the team sidebar. */
 .bt-agent-ava,.bt-row .bt-agent-ava,.bt-rail .bt-agent-ava,.bt-row[aria-current=page] .bt-agent-ava{background:transparent;box-shadow:none;color:var(--bt-accent)}

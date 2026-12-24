@@ -38,6 +38,31 @@ test('a newer poll ends the older one empty', async () => {
   channel.dispose()
 })
 
+test('a preview can reach the desktop without an open page and requires its reply', async (t) => {
+  const channel = createBrowserChannel()
+  t.after(() => channel.dispose())
+  void channel.wait('old-window', {})
+  const poll = channel.wait('desktop', {}, undefined, true)
+  const opening = channel.openPreview('bot-a', 'http://localhost:5173/')
+  const [request] = await poll
+  assert.equal(request.botId, 'bot-a')
+  assert.equal(request.previewUrl, 'http://localhost:5173/')
+  assert.equal(channel.result({ id: request.id, clientId: 'old-window', ok: true, opened: true }), false)
+  assert.equal(channel.result({ id: request.id, clientId: 'desktop', ok: true, opened: true }), true)
+  assert.deepEqual(await opening, { opened: true })
+})
+
+test('aborting a preview prevents a queued request from reaching a window', async (t) => {
+  const channel = createBrowserChannel({ waitMs: 1 })
+  t.after(() => channel.dispose())
+  await channel.wait('desktop', {}, undefined, true)
+  const controller = new AbortController()
+  const opening = channel.openPreview('bot-a', 'http://localhost:5173/', controller.signal)
+  controller.abort()
+  assert.match((await opening).error, /cancelled/u)
+  assert.deepEqual(await channel.wait('desktop', {}, undefined, true), [])
+})
+
 test('a request handed to a lost poll is handed out again after the resend time', async () => {
   let clock = 0
   const channel = createBrowserChannel({ now: () => clock, waitMs: 5000, resendMs: 50 })

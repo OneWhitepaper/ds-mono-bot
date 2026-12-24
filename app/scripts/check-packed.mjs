@@ -51,7 +51,10 @@ const executable = given || packedExecutable()
 
 function packedExecutable() {
   const out = join(root, 'dist-pack')
-  if (process.platform === 'win32') return join(out, 'win-unpacked', 'MoMo bot.exe')
+  if (process.platform === 'win32') {
+    const dir = process.arch === 'arm64' ? 'win-arm64-unpacked' : 'win-unpacked'
+    return join(out, dir, 'MoMo bot.exe')
+  }
   // executableName in electron-builder.yml.
   if (process.platform === 'linux') return join(out, 'linux-unpacked', 'momobot')
   const dir = ['mac-arm64', 'mac'].find(name => existsSync(join(out, name))) ?? 'mac'
@@ -91,6 +94,22 @@ if (!existsSync(executable)) {
   if (missing.length > 0) {
     console.error(`check-packed: FAILED: missing from ${resources}:\n  ${missing.join('\n  ')}`)
     process.exit(1)
+  }
+  if (process.platform === 'linux') {
+    const node = hostExecutable(resources)
+    const home = mkdtempSync(join(tmpdir(), 'momo-packed-cli-'))
+    const options = { cwd: home, env: { ...process.env, DSH_HOME: home }, encoding: 'utf8', timeout: 15_000 }
+    let cli
+    try {
+      const entry = spawnSync(node, [join(resources, 'app', 'src', 'linux-cli-entry.mjs')], options)
+      if (entry.status === 0) cli = spawnSync(node, ['--expose-internals', entry.stdout, '--version'], options)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+    if (!cli || cli.status !== 0 || !/\b\d+\.\d+\.\d+\b/u.test(cli.stdout)) {
+      console.error('check-packed: FAILED: the bundled Linux dsh CLI did not report its version')
+      process.exit(1)
+    }
   }
   if (process.platform === 'darwin') {
     try {

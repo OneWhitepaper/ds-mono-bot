@@ -3,7 +3,9 @@
 // the app window, not here, so `read_browser` reaches it through the window: the client
 // holds a long poll open (`browser-wait`) that reports which Bots have a page open and
 // carries read requests back; the client answers with `browser-result`.
+import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { localPreviewHref } from '../shared/preview-url.js'
 import { output } from './tools.js'
 
 // A waiting client counts as present; one that has not polled for this long is gone.
@@ -64,11 +66,12 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
    * there are some, else when one arrives or a handed-out one is due again, or after
    * `waitMs`. Disconnecting or replacing this poll ends it empty.
    */
-  function wait(clientId, open, signal) {
+  function wait(clientId, open, signal, previews = false) {
     if (signal?.aborted) return Promise.resolve([])
     const client = clients.get(clientId) ?? { open: {}, seen: 0, queue: [], holdVersion: 0 }
     clients.set(clientId, client)
     client.open = open && typeof open === 'object' ? open : {}
+    client.previews = previews
     client.seen = now()
     sweepClients()
     client.end?.()
@@ -102,6 +105,7 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
     if (entry === undefined) return false
     pending.delete(id)
     clearTimeout(entry.timer)
+    entry.signal?.removeEventListener('abort', entry.abort)
     const at = entry.client.queue.findIndex(item => item.id === id)
     if (at !== -1) entry.client.queue.splice(at, 1)
     entry.resolve(value)
@@ -110,8 +114,11 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
 
   /** What a window reports for one request: `{ id, ok, page }` or `{ id, ok: false, error }`. */
   function result(payload) {
-    return settle(String(payload?.id ?? ''), payload?.ok === true
-      ? { page: payload.page }
+    const id = String(payload?.id ?? '')
+    const entry = pending.get(id)
+    if (entry?.preview && clients.get(payload.clientId) !== entry.client) return false
+    return settle(id, payload?.ok === true
+      ? (entry?.preview ? { opened: payload.opened === true } : { page: payload.page })
       : { error: String(payload?.error ?? 'The page could not be read') })
   }
 
@@ -127,6 +134,23 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
       const timer = setTimeout(() => settle(id, { error: 'The Desktop app did not answer in time. Its window may be closed or busy.' }), readTimeoutMs)
       pending.set(id, { client, resolve, timer })
       client.queue.push({ ...request, id, botId })
+      client.wake?.()
+    })
+  }
+
+  function openPreview(botId, url, signal) {
+    if (signal?.aborted) return Promise.resolve({ error: 'The preview request was cancelled.' })
+    sweepClients()
+    const client = [...clients.values()].sort((a, b) => b.seen - a.seen).find(item => item.previews && present(item))
+    if (!client) return Promise.resolve({ absent: true })
+    const id = `preview-${randomUUID()}`
+    return new Promise(resolve => {
+      const expires = now() + readTimeoutMs
+      const abort = () => settle(id, { error: 'The preview request was cancelled.' })
+      const timer = setTimeout(() => settle(id, { error: 'The Desktop app did not answer in time.' }), readTimeoutMs)
+      pending.set(id, { client, resolve, timer, signal, abort, preview: true })
+      signal?.addEventListener('abort', abort, { once: true })
+      client.queue.push({ id, botId, previewUrl: url, expires })
       client.wake?.()
     })
   }
@@ -167,7 +191,7 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
     holdListeners.add(listener)
     return () => holdListeners.delete(listener)
   }
-  return { wait, result, read, openPages, setHold, holdOf, holdSnapshot, subscribeHolds, dispose }
+  return { wait, result, read, openPreview, openPages, setHold, holdOf, holdSnapshot, subscribeHolds, dispose }
 }
 
 const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -268,6 +292,27 @@ export function install(rt) {
   rt.onBotDelete?.((botId) => {
     if (channel.holdOf(botId) !== null) channel.setHold(botId, null)
   })
+
+  if (process.env.DS_BOT_APP === '1') rt.teamTools.push(defineTool({
+    name: 'open_browser',
+    description: 'Show a loopback web preview in a new tab in your own MoMo desktop browser. Use it when the user asks to see a preview running on this computer. Supply an HTTP or HTTPS URL on localhost, 127.0.0.1, or [::1].',
+    parameters: {
+      url: { type: 'string', required: true, description: 'The credential-free loopback URL of the preview' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const botId = rt.selfOf(exec.agent?.id)
+      if (botId === undefined || !rt.botOf(botId)) return 'Only Bots on the team have a browser.'
+      const url = localPreviewHref(args.url)
+      if (!url) return 'Give a credential-free HTTP or HTTPS loopback address for the preview.'
+      if (channel.holdOf(botId)) return 'Ask the user to give back browser control before opening the preview.'
+      const result = await channel.openPreview(botId, url, exec.signal)
+      if (result.absent) return NO_BROWSER
+      if (!result.opened) return result.error ?? 'The desktop window could not open the preview.'
+      return 'The preview opened in your MoMo browser panel.'
+    },
+  }))
 
   rt.teamTools.push(defineTool({
     name: 'read_browser',

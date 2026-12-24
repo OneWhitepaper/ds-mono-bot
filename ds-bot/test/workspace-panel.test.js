@@ -60,6 +60,62 @@ function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, l
   return { rt, localFeedEvents, sharedFeedEvents }
 }
 
+test('open_document authorizes the current chat workspace and sends a one-shot desktop preview', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-doc-workspace-'))
+  const workDir = join(root, 'site')
+  const dshHome = join(root, 'profile')
+  mkdirSync(workDir)
+  mkdirSync(dshHome)
+  writeFileSync(join(workDir, 'index.html'), '<h1>Preview</h1>')
+  writeFileSync(join(workDir, 'filters.js'), 'const hidden = false')
+  writeFileSync(join(root, 'outside.md'), '# Outside')
+  const desktopEnv = process.env.DS_BOT_APP
+  let rt
+  try {
+    process.env.DS_BOT_APP = '1'
+    ;({ rt } = createRuntime(workDir, { dshHome, extraRt: { teamTools: [] } }))
+  } finally {
+    if (desktopEnv === undefined) delete process.env.DS_BOT_APP
+    else process.env.DS_BOT_APP = desktopEnv
+  }
+  const dispose = []
+  t.after(async () => {
+    for (const cleanup of dispose) cleanup()
+    await rt.terminalDispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  let route
+  rt.ctx.effect = fn => dispose.push(fn())
+  rt.ctx.connection.fetch.register = options => { route = options; return () => {} }
+  installFeed(rt)
+  const remote = []
+  rt.feedTap(event => remote.push(event))
+  const tool = rt.teamTools.find(entry => entry.name === 'open_document')
+  const execute = (path, id = 'b1') => tool.execute({ path }, { agent: { id } })
+  assert.match(await execute('index.html'), /Open your chat in the MoMo desktop window/)
+  const decoder = new TextDecoder()
+  const connect = async (query = '') => (await route.fetch(new Request(`http://localhost/api/bot/feed${query}`))).body.getReader()
+  const first = await connect()
+  const hello = decoder.decode((await first.read()).value)
+  const { boot, feedSeq } = JSON.parse(hello.split('\n').find(line => line.startsWith('data: ')).slice(6))
+  assert.match(await execute('index.html', 'another-chat'), /your own chat/)
+  assert.match(await execute('filters.js'), /Choose an HTML or Markdown file/)
+  assert.match(await execute('../outside.md'), /cannot be opened from the conversation workspace/)
+  assert.match(await execute('index.html'), /The document was offered/)
+  const action = decoder.decode((await first.read()).value)
+  assert.match(action, /^event: workspace-document-preview\n/)
+  assert.deepEqual(JSON.parse(action.split('\n')[1].slice(6)), {
+    sessionId: 'b1', botId: 'b1', root: realpathSync(workDir), path: 'index.html',
+  })
+  assert.deepEqual(remote, [])
+  await first.cancel()
+  const resumed = await connect(`?after=${feedSeq}&boot=${encodeURIComponent(boot)}`)
+  assert.match(decoder.decode((await resumed.read()).value), /"resumed":true/)
+  rt.publishLocalFeed('test-next-event', {})
+  assert.match(decoder.decode((await resumed.read()).value), /event: test-next-event/)
+  await resumed.cancel()
+})
+
 test('workspace-list and workspace-read enforce containment, skip symlink cycles & escapes, preserve whitespace paths, and classify formats', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'dsb-wp-work-'))
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-wp-out-'))
@@ -82,11 +138,16 @@ test('workspace-list and workspace-read enforce containment, skip symlink cycles
   writeFileSync(join(workDir, '.env.local'), 'SECRET=1\n')
   writeFileSync(join(workDir, 'spaced.txt '), 'trailing-space-file')
   writeFileSync(join(outsideDir, 'secret.txt'), 'top-secret')
+  let hasEscapeLink = false
   try {
     symlinkSync(join(outsideDir, 'secret.txt'), join(workDir, 'escape-link.txt'))
+    hasEscapeLink = true
     symlinkSync(workDir, join(workDir, 'cycle-to-root'))
     symlinkSync(join(workDir, 'src'), join(workDir, 'src', 'cycle-self'))
-  } catch { /* Windows without symlink privilege */ }
+  } catch (error) {
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error?.code)) throw error
+    t.diagnostic('Windows did not grant permission to create all symlink fixtures')
+  }
 
   const { rt } = createRuntime(workDir, { dshHome })
 
@@ -141,7 +202,9 @@ test('workspace-list and workspace-read enforce containment, skip symlink cycles
   await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: join(outsideDir, 'secret.txt') }), { code: 'bot/refused' })
   await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'README.md\0.txt' }), { code: 'bot/invalid' })
   await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'does-not-exist.md' }), { code: 'bot/not-found' })
-  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'escape-link.txt' }), { code: 'bot/refused' })
+  if (hasEscapeLink) {
+    await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'escape-link.txt' }), { code: 'bot/refused' })
+  }
 })
 
 test('workspace-list inspects eight entries at a time and keeps readdir order for name ties', async (t) => {

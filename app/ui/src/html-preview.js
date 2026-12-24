@@ -46,6 +46,15 @@ const LIST_ATTRIBUTES = new Set(['srcset', 'imagesrcset'])
 const SVG_URL_ATTRIBUTES = new Set(['filter', 'fill', 'stroke', 'clip-path', 'mask', 'marker', 'marker-start', 'marker-mid', 'marker-end', 'cursor'])
 const DROP_ELEMENTS = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'link', 'base', 'meta', 'portal', 'template', 'math', 'animate', 'animatemotion', 'animatetransform', 'set', 'discard', 'noscript'])
 const MAX_PASSES = 8
+const HTML_NS = 'http://www.w3.org/1999/xhtml'
+
+function previewAnchorHref(element, href) {
+  if (element.namespaceURI !== HTML_NS || (element.localName !== 'a' && element.localName !== 'area')) return null
+  // The inherited base for srcdoc is the containing page, so a bare fragment must
+  // explicitly target the preview's own document.
+  if (href.startsWith('#')) return `about:srcdoc${href}`
+  return href.startsWith('about:srcdoc#') ? href : null
+}
 
 function parseHtml(text) {
   if (typeof DOMParser !== 'function') return null
@@ -125,6 +134,12 @@ function stripUrls(element) {
     if (!URI_ATTRIBUTES.has(name)) continue
     const value = attribute.value.trim()
     const tag = element.tagName.toLowerCase()
+    const anchor = name === 'href' ? previewAnchorHref(element, value) : null
+    if (anchor !== null) {
+      element.setAttribute('href', anchor)
+      element.removeAttribute('target')
+      continue
+    }
     const fragment = (name === 'href' || name === 'xlink:href') && value.startsWith('#')
     const rasterImage = DATA_IMAGE.test(value) && (
       (tag === 'img' && name === 'src')
@@ -169,6 +184,13 @@ function sanitizeDocument(document) {
 }
 
 function sanitizeInteractiveDocument(document) {
+  for (const element of document.querySelectorAll('a[href],area[href]')) {
+    const href = previewAnchorHref(element, element.getAttribute('href').trim())
+    if (href !== null) {
+      element.setAttribute('href', href)
+      element.removeAttribute('target')
+    }
+  }
   for (const element of [...document.querySelectorAll('base, meta')]) {
     const tag = element.tagName.toLowerCase()
     if (tag === 'base') {

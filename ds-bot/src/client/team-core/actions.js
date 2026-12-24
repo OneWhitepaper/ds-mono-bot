@@ -1,15 +1,17 @@
 // Shared team action orchestration, update polling, Bot browser bridge actions,
 // navigation helpers, and computer-use desktop bridge shared by both hosts.
 import { createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
+import { computerIndicatorRows, hasComputerIndicator } from '../computer-status.js'
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession, hasDraft } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
 import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
-import { conversationsOf, currentConversationPart, countCards, createSource, heldCardKey } from '../sources.js'
+import { conversationFor, conversationsOf, currentConversationPart, countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
 import { inboxMessageTarget, readInboxContext } from '../inbox-context.js'
+import { localPreviewHref } from '../../shared/preview-url.js'
 
 export function sectionFoldWrites() {
   const saved = new Map()
@@ -643,8 +645,22 @@ export function teamActions({ call, after, partFor, openSession, roster, ui, liv
     schedules: () => call('schedules'),
     scheduleEnable: () => call('schedule-enable'),
     scheduleCreate: task => call('schedule-create', task),
-    scheduleDelete: (sessionId, id) => call('schedule-delete', { sessionId, id }),
-    schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
+    scheduleDelete: (sessionId, id, updatedAt) => call('schedule-delete', { sessionId, id, updatedAt }),
+    schedulePause: (sessionId, id, active, updatedAt) => call('schedule-pause', { sessionId, id, active, updatedAt }),
+    scheduleCheckCreate: body => call('schedule-check-create', body),
+    scheduleCheckEdit: body => call('schedule-check-edit', body),
+    scheduleCheckRun: (sessionId, id) => call('schedule-check-run', { sessionId, id }),
+    scheduleCheckTest: body => call('schedule-check-test', body),
+    watches: () => call('watch-list'),
+    saveWatch: watch => call('watch-save', watch),
+    deleteWatch: id => call('watch-delete', { id }),
+    toggleWatch: (id, active) => call('watch-toggle', { id, active }),
+    checkWatch: id => call('watch-check', { id }),
+    replayWatch: (id, decisionId) => call('watch-replay', { id, decisionId }),
+    setWatchBotAccess: (botId, allowed) => call('watch-bot-access', { botId, allowed }),
+    importWatches: (document, keyId) => call('watch-import', { document, keyId }),
+    watchEvents: filter => call('events-list', filter),
+    watchEvent: (id, privateBotId) => call('events-read', { id, privateBotId }),
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
@@ -791,6 +807,23 @@ export function createNavigationActions({
       retryOpening: (target) => {
         if (!target) return
         onRetry(target)
+      },
+      recoverCorruptConversation: async (botId, sessionId) => {
+        const snap = roster.getSnapshot()
+        const bot = snap.byId?.[botId]
+        if (!bot || snap.readOnly || recovering.has(botId)) return
+        recovering.add(botId)
+        const mySeq = ++seq
+        try {
+          const damaged = conversationFor(snap, sessionId)
+          const excludeConversationIds = [damaged?.botId === bot.id ? damaged.id : bot.id]
+          const { conversation } = await after(call('bot-conversation-create', { botId, excludeConversationIds }))
+          if (mySeq === seq && conversation?.sessionId) onRecovered(conversation.sessionId)
+        } catch (error) {
+          reportError?.(error, 'reopen-session')
+        } finally {
+          recovering.delete(botId)
+        }
       },
       recoverOpening: async (botId) => {
         if (!botId || recovering.has(botId)) return
@@ -1071,6 +1104,9 @@ export function createBrowserController({
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
+      browserPreview: typeof bridge.views?.preview === 'function'
+        ? (botId, tabId, operation, value) => bridge.views.preview(botId, tabId, operation, value)
+        : undefined,
       browserTakeover: bridge.views ? async (botId) => {
         const result = await call('browser-takeover', { botId })
         await bridge.views.hold(botId, true)
@@ -1120,7 +1156,21 @@ export function createBrowserController({
       const snapshot = roster.getSnapshot()
       if (!snapshot.ready) return
       const on = snapshot.browser === true
-      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call })
+      if (on && !stopReads) stopReads = serveBrowserReads({
+        browsers: inst,
+        post: call,
+        openPreview: bridge.views ? async (botId, address) => {
+          const url = localPreviewHref(address)
+          if (!url || !roster.getSnapshot().byId?.[botId] || browserHolds.getSnapshot()[botId]) return false
+          const tabId = actions.browserNewTab(botId)
+          if (tabId == null) return false
+          try {
+            if (await inst.navigate(tabId, url, { waitForLoad: true })) return true
+          } catch {}
+          await inst.closeTab(botId, tabId)
+          return false
+        } : undefined,
+      })
       if (!on && stopReads) { stopReads(); stopReads = null }
       const retainIds = [...snapshot.bots.map(bot => bot.id), ...extraRetainIds()]
       void Promise.resolve(inst.retain(retainIds)).catch(() => {})
@@ -1182,27 +1232,17 @@ export function startComputerBridge({
       if (stopped) return
       const live = computer.getSnapshot()
       const look = id => lookOf(roster.getSnapshot().byId[id])
-      const rows = (live.leases ?? []).map(entry => ({
+      const rows = computerIndicatorRows(live).map(entry => ({
         botId: entry.botId,
         name: nameOf(entry.botId),
-        app: entry.kind === 'foreground' ? t('In the foreground') : entry.appName,
-        label: entry.kind === 'foreground' ? t('{name} · foreground', { name: nameOf(entry.botId) }) : `${nameOf(entry.botId)} · ${entry.appName}`,
+        app: entry.app,
+        label: entry.waiting ? t('{name} waits for the computer', { name: nameOf(entry.botId) })
+          : entry.foreground ? t('{name} · foreground', { name: nameOf(entry.botId) })
+            : `${nameOf(entry.botId)} · ${entry.app}`,
+        ...(entry.waiting ? { waiting: true } : {}),
         color: look(entry.botId).color,
         avatar: look(entry.botId).image,
       }))
-      for (const [botId, entry] of Object.entries(live.bots ?? {})) {
-        if (entry.waitingFor === 'user-idle') {
-          rows.push({
-            botId,
-            waiting: true,
-            name: nameOf(botId),
-            app: t('waits for the computer'),
-            label: t('{name} waits for the computer', { name: nameOf(botId) }),
-            color: look(botId).color,
-            avatar: look(botId).image,
-          })
-        }
-      }
       appComputer.computer({
         rows,
         labels: { stop: t('Stop'), stopAll: t('Stop all'), letGo: t('Let it continue') },
@@ -1211,10 +1251,7 @@ export function startComputerBridge({
     syncComputer()
     cleanups.push(computer.subscribe(syncComputer))
     cleanups.push(roster.subscribe(() => {
-      const live = computer.getSnapshot()
-      if ((live.leases?.length ?? 0) > 0 || Object.values(live.bots ?? {}).some(entry => entry?.waitingFor === 'user-idle')) {
-        syncComputer()
-      }
+      if (hasComputerIndicator(computer.getSnapshot())) syncComputer()
     }))
   }
 

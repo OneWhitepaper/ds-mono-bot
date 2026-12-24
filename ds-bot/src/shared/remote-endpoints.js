@@ -78,9 +78,15 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'release-notes-claim',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
+  'schedule-check-create', 'schedule-check-edit', 'schedule-check-run', 'schedule-check-test',
+  'watch-list', 'watch-save', 'watch-delete', 'watch-toggle', 'watch-check',
   'local-agent-executable-set',
+  'local-agent-device-login',
   'local-agent-quota',
   'local-agent-test',
+  'watch-replay',
+  'watch-bot-access',
+  'watch-import', 'events-list', 'events-read',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

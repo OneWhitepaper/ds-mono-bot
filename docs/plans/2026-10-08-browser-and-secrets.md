@@ -18,7 +18,9 @@ Bot 替用户在网上查资料或调用外部服务时，面对同一个核心�
 - `browser-wait` 空闲长轮询最多 6 秒，客户端 8 秒超时；超时或更新锁的 503 响应后退避重试，停止时取消退避，避免阻塞桌面更新。
 - 每个 Bot 拥有独立浏览器面板与多标签页，按 `bot:<id>` 分区隔离 Cookie 与登录态。
 - **持久化**：桌面应用使用主进程持有的 `WebContentsView`，将分区保存在应用自身目录，重启保留登录并在删除 Bot 时清理；DSH Desktop 使用内存分区（最多 6 个活跃 webview，超限时回收最久未看的页签），退出即清。
+- Bot 浏览器使用桌面端的网络代理设置。分区在应用代理设置后才发起网络请求，配置失败时拒绝该请求。切换代理后重新建立连接。
 - **只读读取（`read_browser`）**：读取当前页标题、地址、可见 DOM 转成的 Markdown 及用户选区，支持 open Shadow DOM 与同源 iframe（最多 3 层），不读密码 / 信用卡 / 一次性验证码字段；内容严格标记为数据而非指令。
+- **本机预览（`open_browser`）**：用户要求查看预览时，MoMo 桌面端的 Bot 可在自己的浏览器面板打开回环地址。加载通过现有桌面视图进行，拒绝内嵌凭据和应用 Host 地址，用户接管时暂停。
 - **交互与接管**：桌面应用配置 `browserPlugin` 后，Bot 通过 Playwright 与用户共享同一组标签页，敏感操作走授权，登录/验证码/付款交由用户接管；DSH Desktop 中 `read_browser` 保持只读。
 - **Cookie 与登录导入（仅桌面应用）**：支持从本机多浏览器 Profile（Chrome/Edge/Brave/Arc/Vivaldi/Opera/Chromium/Firefox/Zen，含 Windows Chrome/Edge 144+ 官方 `DevToolsActivePort` CDP 直连与 macOS 钥匙串本地直解）或文件/剪贴板（Cookie-Editor JSON、`cookies.txt`、Playwright `storageState`、Copy as cURL、Cookie Header）按站点导入 Cookie 与受支持的 `localStorage`，值全程不离开主进程。
 - **安全边界**：只允许不含内嵌凭据的 HTTP(S) 导航并拒绝访问应用自身 Host 端口；抽屉预览取页面摘要而不截图，避免渲染崩溃。

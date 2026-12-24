@@ -1,5 +1,6 @@
 // Desktop-only lazy wrapper for computer.js (~27 KB).
 import { createElement as h, Suspense, useRef } from 'react'
+import { hasComputerIndicator } from '../../../../ds-bot/src/client/computer-status.js'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
@@ -46,10 +47,7 @@ export function ComputerHandoffDock(props) {
 export function ComputerIndicator(props) {
   const everActiveRef = useRef(false)
   const useComp = props.useComputer ?? NO_COMP
-  const active = useComp(map => Boolean(
-    (map?.leases?.length ?? 0) > 0
-    || Object.values(map?.bots ?? {}).some(entry => entry?.waitingFor === 'user-idle'),
-  ))
+  const active = useComp(hasComputerIndicator)
   if (active) everActiveRef.current = true
   if (!everActiveRef.current) return null
   return h(Suspense, { fallback: null }, h(LazyComputerIndicator, props))

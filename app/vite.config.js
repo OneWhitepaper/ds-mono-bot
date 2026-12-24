@@ -102,6 +102,7 @@ const EAGER_CSS_SPECS = [
   ['styles.js', ['CONVERSATION_CSS']],
   ['paste-card.js', ['PASTE_CSS']],
   ['opening.js', ['OPENING_CSS']],
+  ['session-recovery-card.js', ['SESSION_RECOVERY_CSS']],
   ['user-message.js', ['USER_MESSAGE_CSS']],
   ['widget-cell.js', ['WIDGET_CSS']],
   ['changes-card.js', ['CHANGES_CSS']],

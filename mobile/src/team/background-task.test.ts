@@ -23,6 +23,8 @@ interface BgMocks {
   callBotImpl: (client: any, endpoint: string, payload: any) => Promise<any>
   deliverImpl?: (notice: any, options: any) => Promise<boolean>
   statusTextImpl?: (text: string) => Promise<void>
+  syncActivity?: (team: any, options: any) => Promise<boolean>
+  clearActivity?: () => void
 }
 
 const mocks: BgMocks = {
@@ -52,6 +54,7 @@ before(async () => {
         || specifier === './notice-cursor-store.ts'
         || specifier === './notification-bridge.ts'
         || specifier === './notifications-native'
+        || specifier === './live-activity-bridge.ts'
       ) {
         return { url: `mock:bg:${specifier}`, shortCircuit: true }
       }
@@ -120,6 +123,12 @@ before(async () => {
           `,
         }
       }
+      if (url === 'mock:bg:./live-activity-bridge.ts') {
+        return { format: 'module', shortCircuit: true, source: `
+          export const syncLiveActivityFromTeam = (team, options) => globalThis.__bgMocks.syncActivity?.(team, options)
+          export const clearLiveActivitySession = async () => globalThis.__bgMocks.clearActivity?.()
+        ` }
+      }
       if (url === 'mock:bg:./notifications-native') {
         return {
           format: 'module',
@@ -170,6 +179,8 @@ function resetMocks() {
   mocks.statusTexts = []
   mocks.deliverImpl = undefined
   mocks.statusTextImpl = undefined
+  mocks.syncActivity = undefined
+  mocks.clearActivity = undefined
 }
 
 test('push wakeup delivers host-authenticated E2E notices and drops forged envelopes', async () => {
@@ -474,4 +485,54 @@ test('keepalive does not drain buffered live notices past a failed notices catch
   assert.equal(openCount, 2)
   assert.deepEqual(mocks.delivered.map(d => d.notice.seq), [2, 3, 4])
   assert.equal(mocks.savedCursor?.seq, 4)
+})
+
+test('opted-in keepalive coalesces live revisions on its authenticated socket and clears on stop', { timeout: 2500 }, async () => {
+  resetMocks()
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant', notifyLiveActivity: 'on' }
+  let opened = 0
+  let cleared = 0
+  let feed: ((event: { event: string; data: unknown }) => void) | undefined
+  const polls: unknown[] = []
+  const snapshots: unknown[] = []
+  mocks.openImpl = async () => {
+    opened += 1
+    return {
+      onClose: () => () => {},
+      onEvent(fn: typeof feed) { feed = fn; return () => { feed = undefined } },
+      close: async () => {},
+    }
+  }
+  mocks.callBotImpl = async (_client, endpoint, payload) => {
+    if (endpoint === 'hello') return { api: 1, boot: 'test', seq: 0 }
+    assert.equal(endpoint, 'state')
+    polls.push(payload)
+    return polls.length === 1
+      ? { revision: 1, liveKey: 'first', bots: [{ id: 'chief', name: 'Chief' }] }
+      : { unchanged: true, revision: 1, liveKey: 'working', activity: { chief: 'working' } }
+  }
+  mocks.syncActivity = async (team, options) => {
+    assert.equal(options.shouldPublish(), true)
+    assert.equal(options.hostId, hostDeviceId)
+    snapshots.push(team)
+    if (snapshots.length === 1) {
+      feed?.({ event: 'revision', data: {} })
+      feed?.({ event: 'live', data: {} })
+    } else {
+      bgMod.stopHeadlessKeepalive()
+    }
+    return true
+  }
+  mocks.clearActivity = () => { cleared += 1 }
+  await bgMod.runBackgroundTask({ kind: 'keepalive' })
+  assert.equal(opened, 1)
+  assert.deepEqual(polls, [
+    { since: -1, live: undefined, avatars: 'ref' },
+    { since: 1, live: 'first', avatars: 'ref' },
+  ])
+  assert.deepEqual(snapshots[1], {
+    revision: 1, liveKey: 'working', bots: [{ id: 'chief', name: 'Chief' }],
+    unchanged: true, activity: { chief: 'working' },
+  })
+  assert.equal(cleared, 1)
 })

@@ -43,6 +43,7 @@ function fakeElectron() {
           webRequest: { onBeforeRequest(handler) { storage.beforeRequest = handler } },
           async clearStorageData() { storage.cleared += 1 },
           async clearCache() {},
+          async closeAllConnections() { storage.closedConnections = (storage.closedConnections ?? 0) + 1 },
         })
         sessions.set(name, storage)
       }
@@ -82,6 +83,44 @@ test('the same Bot browser key has separate cookies across cloud accounts and gu
   assert.equal(electron.sessions.get(partitions[1]).cleared, 1)
   assert.equal(electron.sessions.get(partitions[0]).cleared, 0)
   assert.equal(electron.sessions.get(partitions[2]).cleared, 0)
+})
+
+test('browser requests wait for the current desktop proxy setting and recover after a failed change', async () => {
+  const electron = fakeElectron()
+  const initial = Promise.withResolvers()
+  const updated = Promise.withResolvers()
+  const proxyChanges = []
+  const guests = new BotBrowserGuests({
+    session: electron.session,
+    origin: () => ORIGIN,
+    devTools: false,
+    configureSession() { proxyChanges.push('initial'); return initial.promise },
+  })
+  const { storage } = guests.storageFor('bot:proxy')
+  const ask = url => new Promise(resolve => storage.beforeRequest({ url }, resolve))
+  const decisions = []
+  const page = ask('https://example.test/').then(result => decisions.push(result.cancel))
+  assert.deepEqual(await ask('data:text/plain,example'), { cancel: false })
+  assert.deepEqual(await ask(ORIGIN), { cancel: true })
+  assert.deepEqual(proxyChanges, ['initial'])
+  assert.deepEqual(decisions, [])
+
+  const update = guests.applyProxy(() => { proxyChanges.push('update'); return updated.promise })
+  initial.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(proxyChanges, ['initial', 'update'])
+  assert.deepEqual(decisions, [])
+  updated.resolve()
+  await Promise.all([page, update])
+  assert.deepEqual(decisions, [false])
+  assert.equal(storage.closedConnections, 1)
+
+  await guests.applyProxy(() => { throw new Error('proxy setup failed') })
+  assert.deepEqual(await ask('wss://example.test/socket'), { cancel: true })
+  assert.equal(storage.closedConnections, 1)
+  await guests.applyProxy(async () => {})
+  assert.deepEqual(await ask('ws://localhost:3000/preview'), { cancel: false })
+  assert.equal(storage.closedConnections, 2)
 })
 
 test('only a leased webview attaches, with fixed preferences, and its new windows become tab requests', async () => {

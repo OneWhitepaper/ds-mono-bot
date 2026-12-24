@@ -19,6 +19,7 @@
 | 导航 | `switch-surface` | `Mod + Shift + M` | 在 Bot 模式与经典 Agent 模式之间切换 |
 | 导航 | `inbox` | `Mod + I` | 打开/关闭收件箱（收件箱挂载后自动生效） |
 | 导航 | `prev-chat` / `next-chat` | `Mod + [` / `Mod + ]` | 按侧栏可见顺序切换上一个 / 下一个对话（经典模式切会话），切换后聚焦输入框 |
+| 导航 | `history-back` / `history-forward` | 鼠标后退键 / 前进键 | 按访问顺序切换会话和收件箱。Bot 会话换段后仍回到当前段。 |
 | 导航（1–9） | `switch-bot-1` … `switch-bot-9` | `Mod + 1` … `Mod + 9` | 跳到侧栏第 1–9 个可见对话（主 Bot → 未分组 → 展开分组，跳过已隐藏与折叠组），超出忽略，切换后聚焦输入框 |
 | 面板 | `sidebar` | `Mod + \` | 展开 / 收起左侧栏（窄屏切换抽屉） |
 | 面板 | `right-panel` | `Mod + Shift + \` | 展开 / 收起右侧栏 |
@@ -49,6 +50,8 @@
 - **终端透传**：Windows/Linux 焦点在 `.xterm` 时，纯 `Ctrl + <单键>` 放行给终端 PTY（显式标记 `allowInTerminal` 如 `` Ctrl + ` `` 除外）；macOS `⌘` 快捷键与 `Ctrl + Shift + ...` 组合照常生效。
 - **模态隔离**：前景存在模态对话框时，仅允许该模态声明放行的命令（如 `settings`、`shortcuts`、`palette`），防止背后误切 Bot 或误切模式。
 - **Bot 浏览器透传**：桌面端渲染进程将当前有效绑定白名单同步至 Electron 主进程（`ds-bot:sync-shortcuts`）；`BotViews` 的 `before-input-event` 仅拦截精确匹配该白名单的 `keyDown` 并转发回主窗口（`ds-bot:shortcut`），不误伤网页原生快捷键。
+
+鼠标侧键可以和修饰键一起录制，也能给历史导航命令绑定键盘组合键。前景对话框仍隔离导航，收件箱作为可返回的界面。侧键落在独立的 Bot 浏览器视图时交给网页历史。Windows 与 Linux 的 Electron 原生命令和 DOM 事件只处理一次。
 
 ### 4. 插件版协作
 

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Linking, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
 import { readPrefs, writePrefs } from '../store.ts'
 import { useTeam } from '../team/context.tsx'
+import { triggerLiveActivityPreview } from '../team/live-activity-bridge.ts'
+import { getNativeLiveActivityStatus, isNativeLiveActivityAvailable, openNativeLiveActivitySettings } from '../team/live-activity-native'
+import { describeLiveActivityStatus, type LiveActivityStatus } from '../team/live-activity.ts'
 import {
   applyBackgroundDeliveryPrefs,
   getHostPushSyncState,
@@ -37,6 +40,8 @@ export function NotificationsSettings({ navigation }: any) {
   const [granted, setGranted] = useState<boolean | undefined>(undefined)
   const [bgStatus, setBgStatus] = useState<BackgroundStatus | null>(null)
   const [testSent, setTestSent] = useState<boolean | null>(null)
+  const [liveStatus, setLiveStatus] = useState<LiveActivityStatus | null>(null)
+  const [livePreview, setLivePreview] = useState<boolean | null>(null)
   const [pickingDistributor, setPickingDistributor] = useState(false)
   const [, bumpPushSync] = useState(0)
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
@@ -50,6 +55,7 @@ export function NotificationsSettings({ navigation }: any) {
   const prevAllowedRef = useRef<boolean | undefined>(undefined)
 
   const refreshStatus = useCallback((syncIfGranted = false) => {
+    void getNativeLiveActivityStatus(syncIfGranted).then(setLiveStatus)
     if (Platform.OS !== 'android') return
     const checkGranted = androidSdk >= 33
       ? PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => undefined)
@@ -68,14 +74,15 @@ export function NotificationsSettings({ navigation }: any) {
   useEffect(() => {
     void readPrefs().then(setRawPrefs)
     refreshStatus()
-    if (Platform.OS !== 'android') return
     const sub = AppState.addEventListener('change', next => { if (next === 'active') refreshStatus(true) })
+    if (Platform.OS !== 'android') return () => sub.remove()
     const offUp = onUnifiedPushEvent(() => refreshStatus())
     const offSync = subscribeHostPushSyncState(() => bumpPushSync(n => n + 1))
     return () => { sub.remove(); offUp(); offSync() }
   }, [refreshStatus])
 
   const prefs = readNotifyPrefsFromRecord(rawPrefs)
+  const liveDescription = describeLiveActivityStatus(liveStatus)
   const updatePref = async (patch: Record<string, string>, syncBg = false) => {
     setRawPrefs(prev => ({ ...prev, ...patch }))
     await writePrefs(patch)
@@ -208,6 +215,32 @@ export function NotificationsSettings({ navigation }: any) {
             end={<Switch value={prefs.banners} onValueChange={on => void updatePref({ banners: on ? 'on' : 'off' })} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
           />
         </Section>
+
+        {isNativeLiveActivityAvailable() ? (
+          <Section label={t('Live Activities')}>
+            <Row
+              label={t('Live Activities')}
+              end={<Switch accessibilityLabel={t('Live Activities')} value={prefs.liveActivity === true} onValueChange={on => {
+                setLivePreview(null)
+                void updatePref({ notifyLiveActivity: on ? 'on' : 'off' })
+              }} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
+            />
+            {Platform.OS === 'ios' && prefs.liveActivity ? <Row
+              label={t('Show message preview')}
+              end={<Switch accessibilityLabel={t('Show message preview')} value={prefs.preview} onValueChange={on => void updatePref({ notifyPreview: on ? 'on' : 'off' })} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
+            /> : null}
+            {liveStatus?.canOpenSettings ? <Row
+              label={liveDescription?.actionLabel ?? t('Open system settings')}
+              value={liveDescription?.badge}
+              onPress={() => void openNativeLiveActivitySettings()}
+            /> : null}
+            {prefs.liveActivity ? <Row
+              label={t('Preview on Island')}
+              value={livePreview === false ? t('Unavailable') : undefined}
+              onPress={() => void triggerLiveActivityPreview().then(setLivePreview)}
+            /> : null}
+          </Section>
+        ) : null}
 
         {Platform.OS === 'android' && prefs.enabled ? (
           <Section label={t('Background delivery')}>

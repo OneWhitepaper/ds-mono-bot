@@ -850,11 +850,35 @@ export function install(rt, host) {
     ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
   })
 
+  const canWatch = (botId, accountId) => !disposed && typeof accountId === 'string'
+    && Object.hasOwn(accounts(), accountId) && rt.botOf(botId) !== undefined
+    && !(state.connectors?.mail?.offFor ?? []).includes(botId)
+
+  async function watchUnread(botId, accountId, query, signal) {
+    if (rt.readOnly() !== undefined || !canWatch(botId, accountId)) return undefined
+    await rt.loadSecrets()
+    signal.throwIfAborted()
+    if (rt.readOnly() !== undefined || !canWatch(botId, accountId)) return undefined
+    const account = accounts()[accountId]
+    const session = await connect(account)
+    if (disposed) {
+      if (sessions.get(accountId) === session) sessions.delete(accountId)
+      await session.close?.().catch(() => {})
+      return undefined
+    }
+    signal.throwIfAborted()
+    if (rt.readOnly() !== undefined || !canWatch(botId, accountId) || accounts()[accountId] !== account) return undefined
+    const result = await session.unreadIds({ ...query, signal })
+    return canWatch(botId, accountId) && accounts()[accountId] === account ? result : undefined
+  }
+
   syncTools()
 
   return {
     hasAccounts,
     mailView,
+    canWatch,
+    watchUnread,
     connect,
     async endpoint(name, body) {
       await rt.loadSecrets()

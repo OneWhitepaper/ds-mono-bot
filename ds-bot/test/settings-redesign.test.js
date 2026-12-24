@@ -761,7 +761,7 @@ test('SettingsDialog opens on Overview, lists 11 nav groups, and switches discre
 
     // Team renders Bots, Group chats, and Scheduled tasks stacked without duplicate outer headings on Groups/Schedules.
     const teamParts = findAll(renderPage('bots'), n => n.props?.className === 'bt-set-part')
-    assert.deepEqual(teamParts.map(n => n.props['data-part']), ['bots', 'groups', 'schedules'])
+    assert.deepEqual(teamParts.map(n => n.props['data-part']), ['bots', 'groups', 'schedules', 'watches'])
     for (const part of teamParts) {
       assert.equal(findAll(part, n => n.props?.className === 'bt-part-head').length, 0, `part "${part.props['data-part']}" uses its own heading without duplicate outer title`)
     }

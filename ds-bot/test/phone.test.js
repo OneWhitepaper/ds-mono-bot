@@ -274,7 +274,7 @@ test('the host enforces a default-deny browser allowlist across every channel ro
   assert.deepEqual(remoteAccessError({ deviceId: 'x', kind: 'browser' }, 'api-token-create'), { code: 'bot/refused', message: 'External API settings and tokens are managed on the computer', details: {} })
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'connector-add'), undefined)
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'session-page').code, 'bot/refused')
-  for (const endpoint of ['local-agent-executable-set', 'local-agent-quota', 'local-agent-test']) {
+  for (const endpoint of ['local-agent-device-login', 'local-agent-executable-set', 'local-agent-quota', 'local-agent-test']) {
     assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, endpoint).code, 'bot/refused')
     assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, endpoint).code, 'bot/refused')
     assert.equal(COMPUTER_ONLY_ENDPOINTS.has(endpoint), true)

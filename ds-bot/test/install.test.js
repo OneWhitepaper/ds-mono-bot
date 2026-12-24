@@ -55,7 +55,9 @@ test('approval context reads full group messages through the ledger interface', 
 test('apply registers listeners and effects in a fixed order', (t) => {
   const { ctx, stop } = start()
   t.after(stop)
-  assert.deepEqual(ctx.calls, [
+  const watchEffect = 'effect ds-bot: watches'
+  assert.equal(ctx.calls.filter(call => call === watchEffect).length, 1)
+  assert.deepEqual(ctx.calls.filter(call => call !== watchEffect), [
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
     'effect ds-bot: session recovery',
@@ -217,6 +219,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/created',
     'on agent/disposed',
     'effect ds-bot: capability install tools',
+    'effect ds-bot: schedule attach grace',
+    'effect ds-bot: scheduled checks',
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/inbox/inserted',
@@ -247,6 +251,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session-telemetry/record',
     'on session/event',
     'effect ds-bot: mobile room signals',
+    'on user-questions/request (prepend)',
     'on user-questions/request (prepend)',
     'on session/event',
     'on goal/activation-changed',
@@ -391,10 +396,10 @@ const TEAM = {
   questions: {},
 }
 
-test('in the Desktop profile read_browser is the last tool and reads through the window', async (t) => {
+test('in the Desktop profile read_browser is registered and reads through the window', async (t) => {
   const { ctx, call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
-  assert.equal(rt.teamTools.at(-1).name, 'read_browser')
+  assert.equal(rt.teamTools.filter(tool => tool.name === 'read_browser').length, 1)
   assert.ok(ctx.calls.indexOf('effect ds-bot: browser channel') < ctx.calls.indexOf('effect ds-bot: api route'))
   const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
 
@@ -435,10 +440,12 @@ test('the desktop app has read_browser too; DSH Web does not', (t) => {
   const app = start(TEAM, { services: { profileContext: { name: 'ds-bot' } } })
   t.after(app.stop)
   assert.ok(app.rt.teamTools.some(d => d.name === 'read_browser'))
+  assert.ok(app.rt.teamTools.some(d => d.name === 'open_browser'))
   delete process.env.DS_BOT_APP
   const web = start(TEAM, { services: { profileContext: { name: 'web' } } })
   t.after(web.stop)
   assert.ok(!web.rt.teamTools.some(d => d.name === 'read_browser'))
+  assert.ok(!web.rt.teamTools.some(d => d.name === 'open_browser'))
 })
 
 test('config.browser turns Bot browsers off even in the Desktop profile', (t) => {

@@ -9,6 +9,7 @@ import { canBackOpenDrawer } from './drawer-back.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
+import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
 import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
 import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
@@ -307,6 +308,8 @@ function NoticeBanner() {
   const hostNameRef = useRef<string | undefined>(undefined)
   const bootRef = useRef<string | undefined>(undefined)
   const fallbackId = (team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0])?.id
+  const [activityChat, setActivityChat] = useState<ChatTarget | null>(null)
+  useLiveActivitySync(activityChat)
   fallbackRef.current = fallbackId
   hostIdRef.current = computer?.hostDeviceId ?? ''
   hostNameRef.current = computer?.name
@@ -321,8 +324,9 @@ function NoticeBanner() {
   }, [])
   useEffect(() => {
     const clearActive = () => {
-      if (AppState.currentState !== 'active') return
       const active = activeChatTarget(navigation.getState(), fallbackRef.current)
+      setActivityChat(active ?? null)
+      if (AppState.currentState !== 'active') return
       void clearChatNotifications(hostIdRef.current, active)
     }
     clearActive()

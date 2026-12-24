@@ -18,6 +18,7 @@ import { formatForgeDraft } from './agent-change-requests-api.js'
 import { hasAgentDraft, seedAgentDraft } from './agent-draft.js'
 import { activeAgentExecution, agentConversationId, currentConversationPart, conversationFor } from '../../../ds-bot/src/client/sources.js'
 import { createSpeechClient, requestPreparation } from '../../../ds-bot/src/client/speech.js'
+import { createNavigationHistory } from '../../../ds-bot/src/client/session-history.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
   createBrowserController,
@@ -1488,7 +1489,27 @@ export function createTeam() {
     noteSent: (sessionId, meta) => sessionStore.noteSent(sessionId, meta),
     noteReplyArrival: (sessionId, delta) => sessionStore.noteReplyArrival(sessionId, delta),
     reconnectFeed: () => { restartFeed() },
+    navigateHistory: direction => navigationHistory.navigate(direction),
   }
+
+  const navigationHistory = createNavigationHistory({
+    shown: shown.getSnapshot,
+    roster,
+    ui,
+    mode: () => surface.getSnapshot().mode,
+    isAgentSession: isAgentSessionId,
+    applyTarget: (entry) => {
+      if (entry.kind === 'inbox') {
+        if (surface.getSnapshot().mode === 'agent') void actions.setSurface('bot')
+        actions.openInbox()
+      } else if (entry.surface === 'agent') {
+        actions.openAgentSession(entry.id)
+      } else {
+        actions.openSession(entry.id)
+      }
+    },
+  })
+  for (const source of [shown, roster, ui, surface]) source.subscribe(navigationHistory.scheduleSync)
 
   // Running and the tool at work come with the team's state; the plugin reads them from
   // DSH's Session status and its own tool cells.
@@ -1627,6 +1648,12 @@ export function createTeam() {
         actions.notice(t('This window now saves changes to the team.'))
       }
     })
+    const stopDocumentPreview = chat.on((event, target) => {
+      if (event !== 'workspace-document-preview' || typeof target?.sessionId !== 'string' || target.sessionId === ''
+        || shown.getSnapshot() !== target.sessionId || surface.getSnapshot().mode !== 'bot'
+        || typeof target?.path !== 'string' || target.path === '' || typeof target.root !== 'string' || target.root === '') return
+      actions.openFile(target)
+    })
     const stopFeed = feed.start()
     const stopApprovalNotices = noticeApprovals({
       work,
@@ -1694,6 +1721,7 @@ export function createTeam() {
       resetPull()
       stopFeed()
       stopTakeoverNotice()
+      stopDocumentPreview()
       stopApprovalNotices()
       stopBrowsers()
       for (const cleanup of cleanups) cleanup()

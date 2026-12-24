@@ -21,6 +21,8 @@
 
 ## CI
 
+Linux 安装包的应用菜单提供「终端命令」。安装到 ~/.local/bin/momo-dsh，CLI 使用应用数据内独立的 cli-data 目录。AppImage 版本需要 FUSE 和 util-linux 并从现有安装包启动。移动 AppImage 后可从应用菜单修复路径。deb 版本从安装目录启动。
+
 - `test.yml` 加 `app-package-linux`：构建、xvfb 下 `check-packed`、deb 安装/检查/更新提醒/卸载、AppImage 自更新端到端（退出后文件 sha512 等于新版）。runner 上 `sysctl kernel.apparmor_restrict_unprivileged_userns=0` 并装 `libfuse2t64`（一次性的抛弃环境，安全代价可接受）。
 - `release.yml` 加 `app-linux` job：把 AppImage（含 `.blockmap`）、deb 和 `latest-linux.yml` 挂到 release。
 - `result` 汇总 job 的 `needs` 同步加 `app-package-linux`。

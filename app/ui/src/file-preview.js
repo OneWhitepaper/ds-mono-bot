@@ -16,6 +16,8 @@ import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
 import { decodeBase64ToBytes } from './image-cache.js'
 import { OfficePreview, spreadsheetSelectionText } from './office-preview.js'
+import { ReaderToolbar, useReaderPreview } from './reader-preview.js'
+import { FilePreviewChanges, usePreviewBaseline } from './file-preview-changes.js'
 
 const MAX_TABLE_ROWS = 500
 const MAX_TABLE_COLS = 64
@@ -1505,13 +1507,14 @@ export function HtmlPreviewNotice({ interactive = false } = {}) {
     : t('Scripts and external or local resources are blocked in this preview'))
 }
 
-export function HtmlPreviewFrame({ html, title, interactive = false }) {
-  return h('div', { className: 'dsb-pv-html-wrap' },
+export function HtmlPreviewFrame({ html, title, interactive = false, width = null }) {
+  return h('div', { className: 'dsb-pv-html-wrap', 'data-viewport': width ? '' : undefined },
     h('iframe', {
       className: 'dsb-pv-frame dsb-pv-html',
       sandbox: interactive ? 'allow-scripts' : '',
       referrerPolicy: 'no-referrer',
       srcDoc: html,
+      style: width ? { width } : undefined,
       title,
       'data-interactive': interactive ? '' : undefined,
     }))
@@ -1569,6 +1572,9 @@ export function FilePreview({
   sessionId = null,
   botId = null,
   file,
+  visible = true,
+  onQuotePassage = null,
+  onSendPassage = null,
   line = null,
   endLine = null,
   lineNonce = 0,
@@ -1593,14 +1599,27 @@ export function FilePreview({
   const [mode, setMode] = useState('preview')
   const [wordWrap, setWordWrap] = useState(readSavedWrap)
   const [copied, setCopied] = useState(false)
-  const [interactiveHtml, setInteractiveHtml] = useState(false)
+  const [interactiveDocument, setInteractiveDocument] = useState(null)
+  const [htmlWidth, setHtmlWidth] = useState(null)
+  const documentKey = JSON.stringify([sessionId, botId, file?.root, file?.path, file?.name])
+  const interactiveHtml = interactiveDocument === documentKey
+  const comparable = file?.kind === 'markdown' || file?.kind === 'html'
+  const completeText = comparable && !file.truncated && !file.hasMore ? file.text : null
+  const { baseline, markReviewed } = usePreviewBaseline(documentKey, completeText)
+  const isReader = file?.kind === 'markdown' && mode === 'preview'
+  const reader = useReaderPreview({
+    source: isReader ? file.text : null,
+    documentKey,
+    enabled: isReader && visible && !error,
+    onQuote: onQuotePassage,
+  })
   const copyTimerRef = useRef(0)
   const moreMenu = useAnchoredMenu(216, 'right')
   const closeMoreMenuRef = useRef(moreMenu.close)
   closeMoreMenuRef.current = moreMenu.close
   const htmlPreview = useMemo(
-    () => (file?.kind === 'html' ? prepareHtmlPreview(file.text, { interactive: interactiveHtml }) : null),
-    [file?.kind, file?.text, interactiveHtml],
+    () => (visible && mode === 'preview' && file?.kind === 'html' ? prepareHtmlPreview(file.text, { interactive: interactiveHtml }) : null),
+    [visible, mode, file?.kind, file?.text, interactiveHtml],
   )
 
   useEffect(() => {
@@ -1608,7 +1627,10 @@ export function FilePreview({
     setCopied(false)
     closeMoreMenuRef.current()
   }, [file?.root, file?.path, file?.kind, line, sessionId, botId])
-  useEffect(() => { setInteractiveHtml(false) }, [file?.root, file?.path, sessionId, botId])
+  useEffect(() => {
+    setInteractiveDocument(null)
+    setHtmlWidth(null)
+  }, [documentKey])
   useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current) }, [])
 
   const defaultApp = openApps.find(app => app.id === defaultAppId) ?? openApps[0] ?? null
@@ -1737,14 +1759,35 @@ export function FilePreview({
           className: 'dsb-pv-seg-btn',
           'aria-pressed': mode === 'source',
           onClick: () => setMode('source'),
-        }, t('Source'))) : null,
+        }, t('Source')),
+        comparable ? h('button', {
+          type: 'button',
+          className: 'dsb-pv-seg-btn',
+          'aria-pressed': mode === 'changes',
+          onClick: () => setMode('changes'),
+        }, t('Changes')) : null) : null,
+      comparable && mode === 'changes' ? h('button', {
+        type: 'button', className: 'bt-soft bt-soft-sm',
+        disabled: typeof completeText !== 'string' || baseline === completeText,
+        onClick: markReviewed,
+      }, t('Mark reviewed')) : null,
+      isReader && visible ? h(ReaderToolbar, {
+        key: documentKey,
+        headings: reader.headings, canQuote: reader.canQuote, hasPassage: reader.hasPassage, quote: reader.quote,
+        readPassage: reader.readPassage, onQuotePassage, onSendPassage,
+      }) : null,
       file.kind === 'html' && mode === 'preview' ? h('button', {
         type: 'button',
         className: 'bt-soft bt-soft-sm dsb-pv-interactive-btn',
         'aria-pressed': interactiveHtml,
         title: interactiveHtml ? t('Disable interactive scripts') : t('Enable interactive scripts'),
-        onClick: () => setInteractiveHtml(v => !v),
+        onClick: () => setInteractiveDocument(current => current === documentKey ? null : documentKey),
       }, t('Interactive')) : null,
+      file.kind === 'html' && mode === 'preview' ? h('div', { className: 'dsb-pv-seg', role: 'group', 'aria-label': t('Preview width') },
+        [[null, t('Fit')], [390, t('Phone')], [768, t('Tablet')]].map(([width, label]) => h('button', {
+          key: label, type: 'button', className: 'dsb-pv-seg-btn',
+          'aria-pressed': htmlWidth === width, onClick: () => setHtmlWidth(width),
+        }, label))) : null,
       isCodeView ? h('button', {
         type: 'button',
         className: 'bt-icon-btn dsb-pv-wrap-btn',
@@ -1908,12 +1951,14 @@ export function FilePreview({
     file.kind === 'html' && mode === 'preview' && (interactiveHtml || htmlPreview?.blocked === true)
       ? h(HtmlPreviewNotice, { interactive: interactiveHtml })
       : null,
-    h('div', { className: 'dsb-pv-body' },
-      file.kind === 'markdown'
-        ? (mode === 'source' ? h(CodeLines, { text: file.text, language: 'markdown', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name }) : h('div', { className: 'dsb-pv-md' }, h(MarkdownText, {
+    h('div', { className: 'dsb-pv-body', ref: reader.viewport },
+      comparable && mode === 'changes' ? h(FilePreviewChanges, { baseline, source: completeText, path: file.path })
+      : file.kind === 'markdown'
+        ? (mode === 'source' ? h(CodeLines, { text: file.text, language: 'markdown', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name }) : h('div', { className: 'dsb-pv-md', ref: reader.article }, h(MarkdownText, {
           text: file.text,
           labels: { code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } },
           ...(sessionId ? { sessionId } : {}),
+          ...(botId ? { botId } : {}),
           ...(markdownBaseDir ? { imageBaseDir: markdownBaseDir } : {}),
           ...(handleMarkdownOpenFile ? { onOpenFile: handleMarkdownOpenFile } : {}),
           ...(handleMarkdownRevealFolder ? { onRevealFolder: handleMarkdownRevealFolder } : {}),
@@ -1925,9 +1970,9 @@ export function FilePreview({
             : file.kind === 'html'
             ? (mode === 'source'
                 ? h(CodeLines, { text: file.text, language: 'xml', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name })
-                : htmlPreview === null
+                : !visible ? null : htmlPreview === null
                   ? h('div', { className: 'dsb-pv-html-wrap' }, h('div', { className: 'dsb-rp-empty' }, t('Preview unavailable in this environment')))
-                  : h(HtmlPreviewFrame, { html: htmlPreview.html, title: file.name, interactive: interactiveHtml }))
+                  : h(HtmlPreviewFrame, { html: htmlPreview.html, title: file.name, interactive: interactiveHtml, width: htmlWidth }))
             : file.kind === 'svg'
               ? (mode === 'source' || !file.base64 ? h(CodeLines, { text: file.text, language: 'xml', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name }) : h(ImagePreview, { file }))
               : file.kind === 'image'

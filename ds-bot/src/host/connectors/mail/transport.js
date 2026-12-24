@@ -136,6 +136,17 @@ export async function connectImap(account, deps = {}) {
     kind: 'imap',
     get usable() { return !gone && imap.usable },
     async close() { try { if (!gone) await imap.logout() } catch { /* dropped */ } finally { retire() } },
+    async unreadIds({ folder, from, subject, unreadOnly = true, signal }) {
+      signal?.throwIfAborted()
+      const lock = await imap.getMailboxLock(folder)
+      try {
+        signal?.throwIfAborted()
+        const query = { ...(unreadOnly ? { seen: false } : {}), ...(from ? { from } : {}), ...(subject ? { subject } : {}) }
+        const uids = await imap.search(query, { uid: true })
+        signal?.throwIfAborted()
+        return { namespace: String(imap.mailbox?.uidValidity ?? ''), ids: Array.isArray(uids) ? uids.slice(-100) : [] }
+      } finally { lock.release() }
+    },
     async search({ folder = 'INBOX', from, to, subject, text, since, before, unread, limit = 20 }) {
       const query = {}
       if (from) query.from = from
@@ -333,6 +344,16 @@ export function connectGmail(account, deps = {}) {
   return {
     kind: 'gmail',
     async close() {},
+    async unreadIds({ folder, from, subject, unreadOnly = true, signal }) {
+      const quote = value => `"${value.replace(/[\\"]/g, '\\$&')}"`
+      const filters = [folder === 'INBOX' ? '' : `label:${quote(folder)}`, from ? `from:${quote(from)}` : '', subject ? `subject:${quote(subject)}` : '']
+      const params = new URLSearchParams({ q: filters.filter(Boolean).join(' '), maxResults: '100', fields: 'messages(id)' })
+      if (unreadOnly) params.append('labelIds', 'UNREAD')
+      if (folder === 'INBOX') params.append('labelIds', 'INBOX')
+      const response = await send(`/messages?${params}`, { signal })
+      const ids = Array.isArray(response.messages) ? response.messages.map(message => message.id).filter(id => typeof id === 'string') : []
+      return { namespace: 'gmail', ids }
+    },
     async search({ folder, from, to, subject, text, since, before, unread, limit = 20 }) {
       const q = [
         from ? `from:${from}` : '', to ? `to:${to}` : '', subject ? `subject:${subject}` : '',

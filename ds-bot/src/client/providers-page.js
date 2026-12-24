@@ -403,6 +403,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     if (draft.baseURL.trim() === '') missing.push(t('Endpoint'))
     if ((draft.models ?? []).length === 0) missing.push(t('At least one model'))
   }
+  if (detail.presetEndpoints && (draft.models ?? []).length === 0) missing.push(t('At least one model'))
   const typedKeyNow = typeof draft.key === 'string' && draft.key.trim() !== ''
   const needsKey = api === GEMINI && (kind === 'custom' || patch.api === GEMINI) && !typedKeyNow && !(detail.key?.configured && draft.key !== null)
   if (needsKey) missing.push(t('API key'))
@@ -432,6 +433,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       }
       if (kind === 'new') {
         const config = {}
+        if (patch.api && detail.presetEndpoints) config.api = patch.api
         if (patch.baseURL) config.baseURL = patch.baseURL
         if (patch.models) config.models = patch.models
         if (patch.modelOverrides) config.modelOverrides = patch.modelOverrides
@@ -510,7 +512,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         customFields || fields.includes('baseURL') ? h(Field, { label: t('Endpoint'), hint: !draft.baseURL && !detail.baseURL?.placeholder && detail.baseURL?.env?.length ? t('Set by {names} in the environment', { names: detail.baseURL.env.join(', ') }) : '' },
           h('input', {
             className: 'bt-input bt-pv-mono', value: draft.baseURL, spellCheck: false, autoComplete: 'off', 'aria-label': t('Endpoint'), disabled: !writable && !customFields,
-            placeholder: customFields ? (ENDPOINT_HINTS[draft.api] ?? 'https://gateway.example/v1') : (detail.baseURL?.placeholder || t('Default')),
+            placeholder: customFields ? (ENDPOINT_HINTS[draft.api] ?? 'https://gateway.example/v1') : (detail.presetEndpoints?.[draft.api] || detail.baseURL?.placeholder || t('Default')),
             onChange: event => setDraft({ baseURL: event.target.value }),
           })) : null,
         customFields || fields.includes('api') ? h(Field, { label: t('Protocol') },

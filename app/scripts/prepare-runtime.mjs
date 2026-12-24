@@ -22,7 +22,7 @@ const lock = JSON.parse(readFileSync(new URL('./primary-runtime.lock.json', impo
 
 // The targets the lock pins, named by the platform and architecture electron-builder packs for.
 const RUNTIME_TARGET = {
-  win32: { x64: 'win-x64' },
+  win32: { x64: 'win-x64', arm64: 'win-arm64' },
   darwin: { x64: 'mac-x64', arm64: 'mac-arm64' },
   linux: { x64: 'linux-x64', arm64: 'linux-arm64' },
 }
@@ -137,16 +137,17 @@ async function downloadPrimaryRuntimeAsset(url, sha256, cache) {
  */
 async function downloadNodeRuntime(target, destination, cache) {
   const artifact = lock.targets[target]
+  const windows = target.startsWith('win-')
   const filename = `node-v${lock.nodeVersion}-${artifact.nodeArchive}`
   const archive = await downloadPrimaryRuntimeAsset(`https://nodejs.org/dist/v${lock.nodeVersion}/${filename}`, artifact.nodeSha256, cache)
   const staging = mkdtempSync(join(tmpdir(), 'ds-bot-node-'))
   try {
-    if (target === 'win-x64') await extractZip(archive, { dir: staging })
+    if (windows) await extractZip(archive, { dir: staging })
     else await extractTar({ file: archive, cwd: staging })
     const source = join(staging, filename.replace(/\.(?:zip|tar\.gz)$/u, ''))
     mkdirSync(join(destination, 'bin'), { recursive: true })
-    cpSync(join(source, ...(target === 'win-x64' ? ['node.exe'] : ['bin', 'node'])),
-      join(destination, 'bin', target === 'win-x64' ? 'node.exe' : 'node'))
+    cpSync(join(source, ...(windows ? ['node.exe'] : ['bin', 'node'])),
+      join(destination, 'bin', windows ? 'node.exe' : 'node'))
     cpSync(join(source, 'LICENSE'), join(destination, 'LICENSE'))
   } finally {
     rmSync(staging, { recursive: true, force: true })
@@ -181,7 +182,7 @@ function primaryRuntimePayloadDigest(target) {
 export function primaryRuntimeManifest(target, version) {
   return {
     desktopVersion: version,
-    platform: target === 'win-x64' ? 'win32' : target.startsWith('linux-') ? 'linux' : 'darwin',
+    platform: target.startsWith('win-') ? 'win32' : target.startsWith('linux-') ? 'linux' : 'darwin',
     arch: target.endsWith('-arm64') ? 'arm64' : 'x64',
     payloadDigest: primaryRuntimePayloadDigest(target),
     python: lock.pythonVersion,

@@ -74,10 +74,11 @@ export { openingModel } from './opening-model.js'
 // A failed wait keeps the cover for the same Bot, explains whether the Session is gone
 // or still unavailable, and lets the user retry or start a new one; a group chat gets
 // retry on timeout and no Bot recovery button.
-export function OpeningCover({ model, column, onNewSession, onRetry, actions }) {
+export function OpeningCover({ model, column, onNewSession, onRetry, actions, recoveryCard }) {
   if (model === null) return null
   const recover = onNewSession ?? actions?.recoverOpening
   const retry = onRetry ?? actions?.retryOpening
+  if (recoveryCard) return h('div', { className: 'bt-opening', style: { left: `${column}px` } }, recoveryCard)
   const timedOut = model.failed && model.reason === 'timeout'
   const buttons = []
   if (timedOut && retry) {

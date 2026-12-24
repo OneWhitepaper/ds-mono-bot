@@ -53,6 +53,7 @@
       ],
       "./plugins/android-release-signing.js",
       "./plugins/android-native.js",
+      "./plugins/ios-live-activity.js",
       [
         "expo-build-properties",
         {

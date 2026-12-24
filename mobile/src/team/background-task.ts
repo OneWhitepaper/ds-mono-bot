@@ -1,8 +1,9 @@
 import { AppState, Platform } from 'react-native'
 import { openPushEnvelope, parsePushEnvelope } from '../../../link/src/index.ts'
-import { callBot, openLink } from '../connection.ts'
+import { callBot, openLink, type TeamState } from '../connection.ts'
 import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
 import { setLang, t } from '../ui/i18n.ts'
+import { mergeTeamState } from './mark-state.ts'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { deliverSystemNotice, isForegroundLinkOnline } from './notification-bridge.ts'
@@ -128,6 +129,8 @@ async function handleKeepalive(): Promise<void> {
     let offClose: (() => void) | undefined
     let offEvent: (() => void) | undefined
     let onAbort: (() => void) | undefined
+    let livePollTimer: ReturnType<typeof setTimeout> | undefined
+    let clearBgActivity: (() => Promise<void>) | undefined
     try {
       await updateBackgroundStatusText(t('Connecting…'))
       if (signal.aborted) break
@@ -156,6 +159,54 @@ async function handleKeepalive(): Promise<void> {
 
       let catchingUp = true
       let activeBoot = ''
+      let bgTeam: TeamState | null = null
+      let polling = false
+      let pollAgain = false
+      const backgroundOwnsLink = () => AppState.currentState !== 'active' && !isForegroundLinkOnline()
+      const canPublish = () => !signal.aborted && !socketClosed && backgroundOwnsLink()
+      const liveActivity = prefs.liveActivity ? await import('./live-activity-bridge.ts') : undefined
+      if (liveActivity !== undefined) {
+        clearBgActivity = async () => {
+          if (backgroundOwnsLink()) await liveActivity.clearLiveActivitySession()
+        }
+      }
+      const activeClient = client
+      const pollState = async () => {
+        if (liveActivity === undefined || !canPublish()) return
+        polling = true
+        try {
+          const next = await callBot<TeamState>(activeClient, 'state', {
+            since: bgTeam?.revision ?? -1,
+            live: bgTeam?.liveKey,
+            avatars: 'ref',
+          }).catch(() => null)
+          if (!canPublish() || next === null || (!Array.isArray(next.bots) && next.unchanged !== true)) return
+          bgTeam = mergeTeamState(bgTeam, next)
+          await liveActivity.syncLiveActivityFromTeam(bgTeam, {
+            hostId: computer.hostDeviceId,
+            activeChat: null,
+            isForeground: false,
+            shouldPublish: canPublish,
+          })
+        } finally {
+          polling = false
+          if (pollAgain) {
+            pollAgain = false
+            scheduleState()
+          }
+        }
+      }
+      const scheduleState = () => {
+        if (liveActivity === undefined || !canPublish() || livePollTimer !== undefined) return
+        if (polling) {
+          pollAgain = true
+          return
+        }
+        livePollTimer = setTimeout(() => {
+          livePollTimer = undefined
+          void pollState().catch(() => {})
+        }, 250)
+      }
       const bufferedLive: NoticeEntry[] = []
 
       const deliverLive = (entry: NoticeEntry) => {
@@ -170,7 +221,12 @@ async function handleKeepalive(): Promise<void> {
       }
 
       offEvent = client.onEvent(({ event, data }: { event: string; data: unknown }) => {
-        if (signal.aborted || socketClosed || event !== 'notice') return
+        if (signal.aborted || socketClosed) return
+        if (event === 'live' || event === 'revision') {
+          if (!catchingUp) scheduleState()
+          return
+        }
+        if (event !== 'notice') return
         const entry = data as NoticeEntry
         if (catchingUp) {
           bufferedLive.push(entry)
@@ -245,6 +301,7 @@ async function handleKeepalive(): Promise<void> {
         }
 
         if (!signal.aborted && !socketClosed && !catchingUp) {
+          scheduleState()
           await closed
         }
       }
@@ -254,6 +311,8 @@ async function handleKeepalive(): Promise<void> {
       if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
       offClose?.()
       offEvent?.()
+      if (livePollTimer !== undefined) clearTimeout(livePollTimer)
+      await clearBgActivity?.().catch(() => {})
       await client?.close().catch(() => {})
     }
 

@@ -21,6 +21,8 @@ import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionC
 import { t } from './i18n.js'
 import { rectsOverlap } from './browser-overlap.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
+import { BrowserPreviewTools, BROWSER_PREVIEW_CSS } from './browser-preview-ui.js'
+import { isLocalDevPage, previewBounds } from '../shared/browser-preview.js'
 import { ESCAPE_PRIORITY, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
 
 export { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost }
@@ -44,6 +46,7 @@ const icon = (paths, strokeWidth = 1.5) => function BrowserIcon() {
   return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
     paths.map((d, index) => h('path', { key: index, d })))
 }
+const PreviewToolsIcon = icon(['M3 3.5h14v13H3z', 'M3 7.5h14', 'M7 12h6'])
 export const GlobeIcon = icon(['M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M3 10h14', 'M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z'])
 const BackIcon = icon(['M12.5 4.5L7 10l5.5 5.5'])
 const ForwardIcon = icon(['M7.5 4.5L13 10l-5.5 5.5'])
@@ -513,7 +516,7 @@ export { browserPaneMode }
 
 // The browser view: toolbar (back, forward, reload/stop, address) over the frame
 // the guest webview covers.
-export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot }) {
+export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot, browserDraft }) {
   const browserId = ownerId ?? bot?.id ?? ''
   const page = useBrowserPages(pages => pages[tabId ?? '']) ?? EMPTY_PAGE
   const pageUrl = visibleUrl(page.url)
@@ -522,6 +525,12 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
   const importBoxRef = useRef(null)
   const [draft, setDraft] = useState(null)
   const [covered, setCovered] = useState(false)
+  const [previewOverride, setPreviewOverride] = useState(null)
+  const [viewport, setViewport] = useState('fit')
+  const previewAvailable = typeof actions.browserPreview === 'function' && /^https?:\/\//iu.test(pageUrl)
+  const localPreview = previewAvailable && isLocalDevPage(pageUrl)
+  const previewOpen = previewAvailable && (previewOverride?.url === pageUrl ? previewOverride.open : localPreview)
+  const previewViewport = previewOpen ? viewport : 'fit'
 
   // Cookie imports (the desktop app's bridge only, Bot browser only): 'menu' lists browser profiles first,
   // then file/paste; a card stage runs connecting / remote-debug / running / paste →
@@ -573,7 +582,7 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
       cancelAnimationFrame(raf)
       raf = 0
       const box = element.getBoundingClientRect()
-      void actions.browserShow(tabId, showGuest ? { left: box.left, top: box.top, width: box.width, height: box.height } : null)
+      void actions.browserShow(tabId, showGuest ? previewBounds(box, previewViewport) : null)
     }
     const schedule = () => { if (!raf) raf = requestAnimationFrame(measure) }
     measure()
@@ -587,7 +596,7 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
       observer.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [tabId, showGuest, leaving])
+  }, [tabId, showGuest, leaving, previewViewport])
 
   // A fresh tab starts on its address bar.
   useEffect(() => {
@@ -630,7 +639,7 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
         onClick: () => actions.browserCommand(tabId, page.loading ? 'stop' : 'reload'),
       }, h(page.loading ? StopIcon : ReloadIcon)),
       h('form', { className: 'bt-browser-address', onSubmit: go, 'data-editing': editing || undefined },
-        h('span', { className: 'bt-browser-scheme', 'aria-hidden': true }, h(secure && !editing ? LockIcon : GlobeIcon)),
+        h('span', { className: 'bt-browser-scheme', 'data-local': localPreview || undefined, 'aria-hidden': true }, h(secure && !editing ? LockIcon : GlobeIcon)),
         h('input', {
           ref: input, type: 'text', spellCheck: false, autoComplete: 'off', 'aria-label': t('Address'),
           placeholder: t('Search or enter address'),
@@ -672,8 +681,17 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
         'aria-expanded': flow !== null, 'data-open': flow !== null || undefined, disabled: busy,
         onClick: () => { if (flow !== null) cancelImport(); else openImport() },
       }, h(ImportIcon)) : null,
+      previewAvailable ? h('button', {
+        type: 'button', className: 'bt-icon-btn', 'aria-label': t('Preview tools'), title: t('Preview tools'), 'aria-expanded': previewOpen,
+        onClick: () => setPreviewOverride({ url: pageUrl, open: !previewOpen }),
+      }, h(PreviewToolsIcon)) : null,
       page.loading ? h('span', { className: 'bt-browser-progress', 'aria-hidden': true }) : null),
-    h('div', { ref: frame, className: 'bt-browser-frame', 'data-guest': showGuest || undefined },
+    previewOpen && flow === null ? h(BrowserPreviewTools, {
+      key: JSON.stringify([pageUrl, browserDraft?.chatSessionId, browserDraft?.sessionId]),
+      actions, ownerId: browserId, tabId, page, viewport, onViewport: setViewport, draft: browserDraft,
+      canPick: showGuest && page.live === true && !page.loading && !page.botAttached,
+    }) : null,
+    h('div', { ref: frame, className: 'bt-browser-frame', 'data-guest': showGuest || undefined, 'data-preview-matte': previewViewport !== 'fit' || undefined },
       flow !== null ? h('div', {
         className: 'bt-import-card',
         onClick: (event) => {
@@ -763,6 +781,8 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   const hasWs = wsTabs.length > 0
   const activeWsTab = wsTabs.find(tab => tab.id === workspace?.active)
   const browserOwner = bot ? bot.id : (!hasSubjectDetails && workspace?.browserId ? workspace.browserId : null)
+  const browserDraft = workspace?.browserDraft && (bot ? workspace.browserDraft.botId === bot.id : browserOwner === workspace.browserId)
+    ? workspace.browserDraft : null
   const canBrowse = Boolean(browserOwner && roster.browser === true && actions.browserShow)
   const sideChats = bot ? sideChatsOf(roster, bot.id) : []
   const sideChat = sideChats.find(chat => chat?.id === pane.side)
@@ -1044,7 +1064,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     view === 'workspace'
       ? (!hasWs ? h('div', { key: 'workspace-empty', className: 'bt-panel-view bt-panel-workspace' }) : null)
       : view === 'browser' && browserOwner
-        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
+        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser, browserDraft })
         : view === 'side' && sideChat
           ? h('div', { key: `side:${sideChat.id}`, className: 'bt-panel-view' }, h(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions }))
           : view === 'task' && taskEntry && taskBot
@@ -1059,6 +1079,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
 }
 
 export const BROWSER_CSS = `
+${BROWSER_PREVIEW_CSS}
 .bt-panel{--bt-panel-view-fade:${SPRING_SHAPE.duration}ms}
 .bt-ptabs{position:relative;display:flex;align-items:center;height:52px;box-sizing:border-box;flex:none;border-bottom:.5px solid var(--bt-line);padding:0 8px;gap:2px;animation:bt-strip-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 @keyframes bt-strip-in{from{height:0;opacity:0}}

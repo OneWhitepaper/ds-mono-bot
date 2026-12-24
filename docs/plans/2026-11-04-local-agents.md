@@ -94,6 +94,11 @@ and model changes all work the same way.
 - The CLI keeps its official account sign-in flow, API credentials and native
   configuration. Where available, show whether account sign-in or API
   configuration was detected. A CLI can be chosen while its status is unknown.
+- A managed Codex CLI profile can start the CLI's device authorization from
+  Local agents. The Host exposes only the trusted verification page and the
+  one-time code to the local window. Codex owns credential handling. Cancelling
+  stops that profile's sign-in process. Confirmed account changes invalidate
+  the profile's cached CLI thread bindings and quota state.
   Test connection runs a short request through the selected executable in a
   temporary folder, using the CLI's default model and user or profile
   configuration. Project-specific settings apply only to the actual Bot run.

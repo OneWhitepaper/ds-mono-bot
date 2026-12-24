@@ -5,7 +5,8 @@ import { PtcToolRegistry, jsonSchemaToTs } from '@deepseek-ai/dsh-tool-registry-
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt', 'ptcRuntime']
 export const Config = z.object({
-  mode: z.union([z.const('hybrid'), z.const('code-only')]).default('hybrid'),
+  mode: z.union([z.const('off'), z.const('hybrid'), z.const('script'), z.const('code-only')]).default('hybrid'),
+  foldMcpInHybrid: z.boolean().default(false),
   maxResultChars: z.natural().min(256).default(8000),
 })
 
@@ -22,6 +23,7 @@ const OUTPUTS = {
 }
 
 export const isProgramTool = tool => PROGRAM_TOOLS.has(tool.name) || tool.name.startsWith('mcp__')
+const isMcpTool = tool => tool.name.startsWith('mcp__')
 
 function withoutDescriptions(value) {
   if (value === null || typeof value !== 'object') return value
@@ -37,17 +39,18 @@ function withoutDescriptions(value) {
   return schema
 }
 
-export function renderCompactSdk(tools, mode = 'hybrid', programFormat = 'function-body') {
-  const selected = mode === 'hybrid' ? tools.filter(isProgramTool) : tools
+export function renderCompactSdk(tools, mode = 'hybrid', programFormat = 'function-body', foldedMcp = false) {
+  const selected = mode === 'code-only' ? tools : tools.filter(isProgramTool)
   const guidance = 'Use run_code for many related calls, repeated edits across files, filtering big outputs, or parallel independent operations. '
     + 'Do a whole multi-file change in one program: locate, apply_patch/edit all files, verify, return a summary. '
     + 'Print only counts, paths, or short excerpts; never raw dumps. '
-    + (mode === 'hybrid' ? 'For a single simple call, use its normal tool. Unlisted tools are native-only. ' : '')
+    + (mode === 'hybrid' ? 'For a single simple call, use its normal tool when it is directly available. Unlisted tools are native-only. '
+      : mode === 'script' ? 'Use the native tools for team communication, approvals and other interactive operations. ' : '')
     + 'Call await tools.name(args); independent read-only calls can use Promise.all, mutations run serially. '
     + 'Catch ToolCallError (toolName, message) to recover. Images are attached separately. '
     + (programFormat === 'function-body' ? 'Code is an async TypeScript function body; await and return work. ' : 'Use top-level await; top-level return is unavailable. ')
     + 'Only printed output reaches the model; print the final result with console.log and do not print intermediate results.'
-  if (mode === 'hybrid') {
+  if (mode === 'hybrid' && !foldedMcp) {
     const outputs = [...selected].sort((a, b) => a.name.localeCompare(b.name))
       .map(tool => `  ${JSON.stringify(tool.name)} -> ${OUTPUTS[tool.name] ?? 'unknown'}`)
     return `${guidance}\n\ntools.<name>(args) takes the same arguments as the native tool <name>.\n\nProgram-only SDK (result shapes show common fields, not complete declarations):\n${outputs.join('\n')}`
@@ -97,6 +100,7 @@ export class CodeModeRegistry {
   constructor(ctx, config = {}, options = {}) {
     this.ctx = ctx
     this.config = Config(config)
+    this.modeFor = options.modeFor ?? (() => this.config.mode)
     this.filterTools = typeof options.filterTools === 'function' ? options.filterTools : undefined
     if (ctx.ptcRuntime.language !== 'typescript') throw new Error('MoMo code-mode requires a TypeScript PTC runtime')
     this.native = new NativeToolRegistry('MoMo code-mode')
@@ -118,8 +122,10 @@ export class CodeModeRegistry {
   }
 
   bindings(scope) {
+    const mode = this.modeFor()
+    if (mode === 'off') return []
     let tools = this.native.getAll(scope).map(tool => this.native.get(tool.name, scope)).filter(Boolean)
-    if (this.config.mode === 'hybrid') tools = tools.filter(isProgramTool)
+    if (mode !== 'code-only') tools = tools.filter(isProgramTool)
     return this.filterTools ? this.filterTools(tools) : tools
   }
 
@@ -127,12 +133,23 @@ export class CodeModeRegistry {
   include(registry) { return this.native.include(registry) }
 
   get(name, scope) {
-    if (name === 'run_code') return this.entry
-    return this.config.mode === 'hybrid' ? this.native.get(name, scope) : undefined
+    const mode = this.modeFor()
+    if (name === 'run_code') return mode === 'off' ? undefined : this.entry
+    const tool = this.native.get(name, scope)
+    return tool && this.isDirect(tool, mode) ? tool : undefined
   }
 
   getAll(scope) {
-    return this.config.mode === 'hybrid' ? [...this.native.getAll(scope), this.entry] : [this.entry]
+    const mode = this.modeFor()
+    const native = this.native.getAll(scope).filter(tool => this.isDirect(tool, mode))
+    return mode === 'off' ? native : [...native, this.entry]
+  }
+
+  isDirect(tool, mode) {
+    if (mode === 'off') return true
+    if (mode === 'hybrid') return !this.config.foldMcpInHybrid || !isMcpTool(tool)
+    if (mode === 'script') return !isProgramTool(tool)
+    return false
   }
 
   mountRoot() {
@@ -145,7 +162,7 @@ export class CodeModeRegistry {
         interpolate: false,
         text: ({ scope, toolStep }) => {
           const active = toolStep ? toolStep.declares(registry.entry) : registry.ctx.tools.get('run_code', scope) === registry.entry
-          return active ? renderCompactSdk(registry.program.bindings(scope, toolStep), registry.config.mode, registry.ctx.ptcRuntime.programFormat) : ''
+          return active ? renderCompactSdk(registry.program.bindings(scope, toolStep), registry.modeFor(), registry.ctx.ptcRuntime.programFormat, registry.config.foldMcpInHybrid) : ''
         },
       })
     }, 'momo-code-mode.root')

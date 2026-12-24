@@ -50,6 +50,7 @@ const send = (message) => new Promise((resolve, reject) => {
 async function bootHost(sendMessage = send) {
   const pnpm = process.argv[2]
   const check = process.env.DS_BOT_CHECK || undefined
+  if (check === undefined) process.env.MOMO_DESKTOP_CODE_MODE_DEFAULT = '1'
   const profile = check === undefined ? loadAppProfile() : loadCheckProfile()
   reportSkippedBundles('dsh', profile)
   // The Office payload is the app's own, for the team profile; the first-run check reads

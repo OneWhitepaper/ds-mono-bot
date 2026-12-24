@@ -176,14 +176,47 @@ test('explicit system input does not bypass production app consent refusal', asy
   for (let i = 0; i < 50 && Object.keys(rt.computerLive().asks).length === 0; i++) await new Promise(resolve => setImmediate(resolve))
   const asks = Object.keys(rt.computerLive().asks)
   assert.equal(asks.length, 1)
+  assert.equal(rt.computerLive().bots.w1.pausedFor, 'approval')
+  assert.equal(rt.computerLive({ includePause: false }).bots.w1.pausedFor, undefined)
   await rt.computerEndpoint('app-answer', { id: asks[0], answer: 'deny' })
   await pending
+  assert.equal(rt.computerLive().bots.w1.pausedFor, undefined)
   for (const method of ['click', 'pressKey']) {
     const decision = await gate({ name: 'cua', arguments: { method, params: { appHandle: 'denied-system-app', useSystemInput: true } }, agent: { id: 'w1' }, callId: `system-denied-${method}` }, async () => assert.fail('Denied consent must not reach public approval or dispatch'))
     assert.equal(decision.kind, 'deny')
     assert.match(decision.reason, /did not allow|revoked/)
   }
   assert.equal(rt.computerLive().leases.some(lease => lease.kind === 'foreground'), false)
+})
+
+test('CUA shows blocking questions and plan reviews for the Session that is using the computer', async t => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const observe = ctx.listeners.get('user-questions/request').find(fn => fn.name === 'observeBlockingQuestion')
+  const agent = ctx.scopeAgent('w1')
+  const app = { id: 'com.apple.Notes', name: 'Notes' }
+  rt.botOf('w1').computer = { level: 'background', apps: { [app.id]: app } }
+  await track({ name: 'cua', arguments: { method: 'getApp' }, agent, callId: 'get-notes' }, async () => ({
+    isError: false, value: { appHandle: 'notes-app', authorization: app },
+  }))
+  assert.equal(await gate({ name: 'cua', arguments: { method: 'click', params: { appHandle: 'notes-app' } }, agent, callId: 'click-notes' }, async () => 'allowed'), 'allowed')
+
+  for (const [asking, intent, expected] of [[ctx.scopeAgent('m1'), undefined, undefined], [agent, undefined, 'question'], [agent, { kind: 'plan-review' }, 'plan-review']]) {
+    const next = Promise.withResolvers()
+    const abort = new AbortController()
+    const pending = observe({ agent: asking, questions: [{ id: 'q', intent }], signal: abort.signal }, () => next.promise)
+    assert.equal(rt.computerLive().bots.w1.pausedFor, expected)
+    assert.equal(rt.computerLive({ includePause: false }).bots.w1.pausedFor, undefined)
+    abort.abort()
+    assert.equal(rt.computerLive().bots.w1.pausedFor, undefined)
+    next.resolve('handled')
+    assert.equal(await pending, 'handled')
+    assert.equal(rt.computerLive().bots.w1.state, 'bot')
+  }
 })
 
 test('leases: one Bot per app, release on turn end, idle and release', async () => {

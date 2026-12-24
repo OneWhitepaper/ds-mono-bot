@@ -20,7 +20,7 @@ import { hostText, t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { BotConnectors } from './bot-connectors.js'
-import { InlineText, SettingCard as Card, SettingRow, StatusAlert, Switch, SwitchRow } from './ui/controls.js'
+import { InlineText, SelectMenu, SettingCard as Card, SettingRow, StatusAlert, Switch, SwitchRow } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
 import { AVATAR_DIRECTION_MAX_CHARS } from '../shared/avatar-generation.js'
 import { cloudImageModel } from '../shared/cloud-image-model.js'
@@ -28,6 +28,12 @@ import { cloudImageModel } from '../shared/cloud-image-model.js'
 export { Card, InlineText, Switch, SwitchRow }
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
+const codeModeLabels = {
+  off: 'Off',
+  hybrid: 'Hybrid',
+  script: 'Script',
+  'code-only': 'Code only',
+}
 
 // One labelled card row with its control on the right, or below when `stack`.
 export function Row({ label, hint, stack = false, children }) {
@@ -290,6 +296,7 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
   const [confirming, setConfirming] = useState(false)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
+  const [savingCodeMode, setSavingCodeMode] = useState(false)
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -311,6 +318,16 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
     if (next === undefined || savingPreset) return
     setSavingPreset(true)
     void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
+  }
+  const codeMode = roster.botCodeMode
+  const modeOptions = codeMode ? [
+    { value: '', label: t('Default ({mode})', { mode: t(codeModeLabels[codeMode.defaultMode]) }) },
+    ...codeMode.modes.filter(mode => Object.hasOwn(codeModeLabels, mode)).map(mode => ({ value: mode, label: t(codeModeLabels[mode]) })),
+  ] : []
+  const saveCodeMode = value => {
+    if (readOnly || savingCodeMode || value === (bot.codeMode ?? '')) return
+    setSavingCodeMode(true)
+    void Promise.resolve(save({ codeMode: value || null })).finally(() => setSavingCodeMode(false))
   }
   const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
@@ -346,7 +363,12 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
         h(AgentPresetMenu, {
           value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
           disabled: readOnly || savingPreset, onPick: savePreset,
-        }))) : null,
+        })),
+      codeMode ? h('div', { className: 'bt-set-row bt-bs-row' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-bs-label' }, t('Code mode')),
+          h('span', { className: 'bt-set-hint' }, t('Applies from the next message.'))),
+        h(SelectMenu, { value: bot.codeMode ?? '', options: modeOptions, label: t('Code mode'), disabled: readOnly || savingCodeMode, onChange: saveCodeMode })) : null) : null,
     h(BotConnectors, { bot, roster, actions, run, Card, disabled: readOnly }),
     h(Card, { title: t('Working folder') },
       h(WorkingFolders, {

@@ -1,3 +1,5 @@
+import { CORRUPT_SESSION_CODE } from '../../../ds-bot/src/shared/session-corruption.js'
+
 // The window talks only to ds-bot's own channel in the engine: POST api/bot for reads and
 // actions (the Bot views' own `call`), api/bot/feed for team changes, and api/bot/session
 // for a Session's follow stream (host/session-follow.js).
@@ -7,7 +9,7 @@ const SESSION_OPEN_TIMEOUT_MS = 35_000
 const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024
 // A Session that is gone, refused, malformed, stale, or oversized stops the follow loop instead of retrying forever.
 const STREAM_OVERFLOW_CODE = 'bot/stream-overflow'
-const TERMINAL_SESSION_ERRORS = new Set(['bot/not-found', 'bot/refused', 'bot/invalid', 'bot/stale', STREAM_OVERFLOW_CODE])
+const TERMINAL_SESSION_ERRORS = new Set(['bot/not-found', 'bot/refused', 'bot/invalid', 'bot/stale', STREAM_OVERFLOW_CODE, CORRUPT_SESSION_CODE])
 
 function parseEvent(block) {
   let event = 'message'

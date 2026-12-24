@@ -68,18 +68,20 @@ export const ROLE_MAX = 24
 export const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 
 export const AGENT_SESSION_TITLE_MAX = 80
+export const WATCH_TOOLS = ['watch', 'unwatch', 'list_watches', 'read_event']
 // Every tool this plugin defines for Bot Sessions; tools.js registers them in
 // each Bot session's own scope. `read_browser` only exists in the Desktop
 // profile, and `read_document` only while DeepSeek OCR is on, so the list
 // served to one session can be shorter.
 export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_todo', 'post_to_group', 'group_schedule_create', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
-  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'conversation_notes', 'search_conversations', 'read_conversation', 'read_browser', 'read_document',
+  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'conversation_notes', 'search_conversations', 'read_conversation', 'read_browser', 'open_browser', 'read_document', 'open_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'task_start', 'task_send', 'task_stop', 'task_list', 'task_read',
+  ...WATCH_TOOLS,
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.
@@ -89,6 +91,7 @@ export const NON_WORK_TOOLS = new Set([
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
   'read_own_chat', 'read_group_chat', 'conversation_notes', 'search_conversations', 'read_conversation', 'task_list', 'task_read',
   'list_secrets', 'list_capabilities', 'list_connectors',
+  'list_watches', 'read_event',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 
@@ -102,6 +105,7 @@ export const INSTANT_WORK_TOOLS = new Set([
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack', 'task_send', 'task_stop',
+  'watch', 'unwatch',
 ])
 
 // Pure silent/pass/stage-direction text produced on a Bot-triggered own-chat turn when

@@ -8,12 +8,16 @@ export function useCaptionClearance(mainRef) {
   useLayoutEffect(() => {
     const main = mainRef.current
     const win = main?.ownerDocument?.defaultView
-    if (!win?.navigator?.windowControlsOverlay || !/^win/iu.test(win.navigator.platform)) return undefined
+    const platform = win?.navigator?.platform ?? ''
+    const windows = /^win/iu.test(platform) && win.navigator.windowControlsOverlay
+    if (!windows && !/^mac/iu.test(platform)) return undefined
 
-    // The gap changes throughout the right panel's slide and while its grip is dragged.
+    // On Windows the right panel moves this edge, and on macOS the left sidebar moves it.
+    const property = windows ? '--dsb-chat-right-gap' : '--dsb-chat-left-gap'
     const sync = () => {
-      const gap = Math.max(0, win.innerWidth - main.getBoundingClientRect().right)
-      main.style.setProperty('--dsb-chat-right-gap', `${gap}px`)
+      const rect = main.getBoundingClientRect()
+      const gap = Math.max(0, windows ? win.innerWidth - rect.right : rect.left)
+      main.style.setProperty(property, `${gap}px`)
     }
     const resize = new win.ResizeObserver(sync)
     resize.observe(main)
@@ -22,7 +26,7 @@ export function useCaptionClearance(mainRef) {
     return () => {
       resize.disconnect()
       win.removeEventListener('resize', sync)
-      main.style.removeProperty('--dsb-chat-right-gap')
+      main.style.removeProperty(property)
     }
   }, [mainRef])
 }

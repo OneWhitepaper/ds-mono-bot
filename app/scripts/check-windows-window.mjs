@@ -126,10 +126,95 @@ try {
   await page.getByRole('menuitem', { name: startPageName }).click()
   await page.getByRole('navigation', { name: startPageName }).getByRole('button', { name: localizedLabel('Files') }).click()
   await page.locator('.dsb-ft').waitFor()
+
+  await page.keyboard.press('Escape')
+  const history = page.locator('.dsb-history-buttons')
+  const back = history.getByRole('button', { name: localizedLabel('Back in history') })
+  const forward = history.getByRole('button', { name: localizedLabel('Forward in history') })
+  const inbox = page.locator('.dsb-inbox-page')
+  assert.equal(await back.isDisabled(), true)
+  assert.equal(await forward.isDisabled(), true)
+  await page.locator('.dsb-navigation-rail [data-tool="inbox"]').click()
+  await inbox.waitFor()
+  await back.click()
+  await inbox.waitFor({ state: 'hidden' })
+  assert.equal(await back.isDisabled(), true)
+  await forward.click()
+  await inbox.waitFor()
+  assert.equal(await forward.isDisabled(), true)
+
+  await window.evaluate(win => { win.setSize(1320, 860) })
+  await page.waitForFunction(() => window.innerWidth === 1320)
+  await page.keyboard.press('Control+Shift+M')
+  const agent = page.locator('.dsb-frame[data-surface="agent"]')
+  const toolbar = agent.locator('.dsb-head-classic .dsb-classic-bar-tools')
+  const files = toolbar.getByRole('button', { name: localizedLabel('Toggle right panel') })
+  await files.waitFor()
+  await back.click()
+  await inbox.waitFor()
+  await forward.click()
+  await files.waitFor()
+
+  async function checkAgentToolbar() {
+    const { gap, spacing } = await history.evaluate(async node => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const overlay = navigator.windowControlsOverlay
+      const fullscreen = document.documentElement.hasAttribute('data-fullscreen')
+      const safeRight = overlay.visible && !fullscreen ? overlay.getTitlebarAreaRect().right : innerWidth
+      const column = node.closest('.dsb-main')
+      const nav = node.getBoundingClientRect()
+      const toolbarRect = column.querySelector('.dsb-classic-bar-tools').getBoundingClientRect()
+      return {
+        gap: Math.min(safeRight, column.getBoundingClientRect().right) - nav.right,
+        spacing: nav.left - toolbarRect.right,
+      }
+    })
+    assert.ok(gap >= 8 && gap <= 24, `History buttons should clear the caption or panel edge by one gutter, got ${gap}px`)
+    assert.ok(spacing >= 6, `Agent toolbar should clear the history buttons, got ${spacing}px`)
+  }
+
+  await checkAgentToolbar()
+  await files.click()
+  await page.locator('.bt-panel .dsb-ft').waitFor()
+  await page.waitForFunction(() => document.querySelector('.dsb-main').getBoundingClientRect().right < navigator.windowControlsOverlay.getTitlebarAreaRect().right)
+  await checkAgentToolbar()
+  await files.click()
+  await page.waitForFunction(() => document.querySelector('.dsb-main').getBoundingClientRect().right === innerWidth)
+  await checkAgentToolbar()
+
+  const summary = toolbar.locator('.dsb-agent-summary-button')
+  await summary.click()
+  await toolbar.locator('.dsb-agent-summary-button[aria-expanded="true"]').waitFor()
+  await summary.click()
+  const browser = toolbar.getByRole('button', { name: localizedLabel('Toggle Bot browser') })
+  await browser.click()
+  await toolbar.locator('button.dsb-classic-bar-tool[aria-pressed="true"]').waitFor()
+  await browser.click()
+  await page.locator('.bt-panel').waitFor({ state: 'hidden' })
+
+  await window.evaluate(win => { win.maximize() })
+  await checkAgentToolbar()
+  await window.evaluate(win => { win.setFullScreen(true) })
+  await page.locator('html[data-fullscreen]').waitFor({ state: 'attached' })
+  await checkAgentToolbar()
+  await window.evaluate(win => { win.setFullScreen(false) })
+  await page.locator('html[data-fullscreen]').waitFor({ state: 'detached' })
+  await window.evaluate(win => { win.unmaximize() })
+
+  await window.evaluate(win => { win.setSize(640, 590) })
+  await page.waitForFunction(() => window.innerWidth === 640)
+  await checkAgentToolbar()
+  await files.click()
+  await page.locator('.bt-panel .dsb-ft').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.bt-panel').waitFor({ state: 'hidden' })
+  await window.evaluate(win => { win.setSize(508, 590) })
+  await page.waitForFunction(() => window.innerWidth === 508)
+  await checkAgentToolbar()
   assert.deepEqual(errors, [])
   await closeElectron()
   assert.equal(child.exitCode, 0, 'Electron did not shut down normally')
-  console.log('Windows caption controls, Bot details, Start page and Files passed at 640px')
+  console.log('Windows Back and Forward, Bot navigation and Agent toolbar passed with Files open and closed, narrow, maximized and fullscreen')
 } finally {
   try {
     const results = await Promise.allSettled([

@@ -110141,13 +110141,20 @@ function hasBlockingDialog(doc) {
 }
 function createNavigationHistory({ shown, roster, ui, mode, isAgentSession: isAgentSession2, active = () => true, applyTarget }) {
   const history = createSessionHistory();
+  const availability = createSource({ back: false, forward: false });
   let disposed = false;
   let scheduled = false;
-  const sync = () => {
-    if (disposed || !active()) return;
+  const canReachIn = (snapshot) => (entry) => isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession: isAgentSession2 });
+  const updateAvailability = (canReach) => {
+    const back = history.canGo("back", canReach);
+    const forward = history.canGo("forward", canReach);
+    const current2 = availability.getSnapshot();
+    if (back !== current2.back || forward !== current2.forward) availability.set({ back, forward });
+  };
+  const sync = (snapshot) => {
     const entry = canonicalNavigationTarget({
       shownId: shown(),
-      roster: roster.getSnapshot(),
+      roster: snapshot,
       ui: ui.getSnapshot(),
       surfaceMode: mode?.(),
       isAgentSession: isAgentSession2
@@ -110155,22 +110162,26 @@ function createNavigationHistory({ shown, roster, ui, mode, isAgentSession: isAg
     if (entry) history.sync(entry);
   };
   return {
+    getSnapshot: availability.getSnapshot,
+    subscribe: availability.subscribe,
     scheduleSync() {
       if (disposed || scheduled) return;
       scheduled = true;
       void Promise.resolve().then(() => {
         scheduled = false;
-        sync();
+        if (disposed || !active()) return;
+        const snapshot = roster.getSnapshot();
+        sync(snapshot);
+        updateAvailability(canReachIn(snapshot));
       });
     },
     navigate(direction) {
       if (disposed || !active()) return false;
-      sync();
       const snapshot = roster.getSnapshot();
-      const target2 = history.step(direction, (entry) => isNavigationTargetReachable(entry, {
-        roster: snapshot,
-        isAgentSession: isAgentSession2
-      }));
+      sync(snapshot);
+      const canReach = canReachIn(snapshot);
+      const target2 = history.step(direction, canReach);
+      updateAvailability(canReach);
       if (!target2) return false;
       applyTarget(target2);
       return true;

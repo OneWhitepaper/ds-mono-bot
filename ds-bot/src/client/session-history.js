@@ -1,6 +1,6 @@
 // Session navigation history stack and mouse side-button (Back / Forward) dispatcher,
 // Adapted from DS-Bot #3450. See NOTICE.
-import { agentConversationId, conversationFor } from './sources.js'
+import { agentConversationId, conversationFor, createSource } from './sources.js'
 import { inboxCoversChat } from './inbox-state.js'
 import {
   MOUSE_BACK_CODE,
@@ -112,13 +112,20 @@ export function hasBlockingDialog(doc) {
 
 export function createNavigationHistory({ shown, roster, ui, mode, isAgentSession, active = () => true, applyTarget }) {
   const history = createSessionHistory()
+  const availability = createSource({ back: false, forward: false })
   let disposed = false
   let scheduled = false
-  const sync = () => {
-    if (disposed || !active()) return
+  const canReachIn = snapshot => entry => isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession })
+  const updateAvailability = (canReach) => {
+    const back = history.canGo('back', canReach)
+    const forward = history.canGo('forward', canReach)
+    const current = availability.getSnapshot()
+    if (back !== current.back || forward !== current.forward) availability.set({ back, forward })
+  }
+  const sync = (snapshot) => {
     const entry = canonicalNavigationTarget({
       shownId: shown(),
-      roster: roster.getSnapshot(),
+      roster: snapshot,
       ui: ui.getSnapshot(),
       surfaceMode: mode?.(),
       isAgentSession,
@@ -126,23 +133,27 @@ export function createNavigationHistory({ shown, roster, ui, mode, isAgentSessio
     if (entry) history.sync(entry)
   }
   return {
+    getSnapshot: availability.getSnapshot,
+    subscribe: availability.subscribe,
     scheduleSync() {
       if (disposed || scheduled) return
       scheduled = true
       // Mode, shown chat, and overlays can change together in one navigation.
       void Promise.resolve().then(() => {
         scheduled = false
-        sync()
+        if (disposed || !active()) return
+        const snapshot = roster.getSnapshot()
+        sync(snapshot)
+        updateAvailability(canReachIn(snapshot))
       })
     },
     navigate(direction) {
       if (disposed || !active()) return false
-      sync()
       const snapshot = roster.getSnapshot()
-      const target = history.step(direction, entry => isNavigationTargetReachable(entry, {
-        roster: snapshot,
-        isAgentSession,
-      }))
+      sync(snapshot)
+      const canReach = canReachIn(snapshot)
+      const target = history.step(direction, canReach)
+      updateAvailability(canReach)
       if (!target) return false
       applyTarget(target)
       return true

@@ -111,17 +111,24 @@ html[data-windows-titlebar] body[data-bt-os=macos][data-bt-material=on] .bt-sett
 .dsb-side-foot{display:flex;align-items:center;gap:9px;padding:8px 6px 6px}
 
 /* Conversation: a floating header pill over the transcript, and the composer below. */
-.dsb-main{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bt-pane,var(--bt-main));--bt-chat-w:min(960px,100%);--dsb-composer-w:min(992px,100%)}
-.dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding:calc(16px + env(safe-area-inset-top,0px)) 0 0;pointer-events:none}
+.dsb-main{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bt-pane,var(--bt-main));--bt-chat-w:min(960px,100%);--dsb-composer-w:min(992px,100%);--dsb-history-width:58px;--dsb-history-clearance:calc(var(--dsb-history-width) + 8px)}
+.dsb-history-buttons{position:absolute;inset-block-start:calc((var(--dsb-band) - 28px) / 2 + env(safe-area-inset-top,0px));inset-inline-end:calc(13px + var(--dsb-caption-end,0px));z-index:8;width:var(--dsb-history-width);display:flex;justify-content:space-between;-webkit-app-region:no-drag;app-region:no-drag}
+.dsb-history-buttons>.bt-icon-btn{border-radius:6px}
+.dsb-history-buttons>.bt-icon-btn>svg{width:16px;height:16px}
+.dsb-history-buttons>.bt-icon-btn:disabled{opacity:.4;cursor:default;background:transparent;color:var(--bt-ink-2)}
+.dsb-history-buttons>.bt-icon-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding-block-start:calc(16px + env(safe-area-inset-top,0px));padding-inline-end:var(--dsb-history-clearance);pointer-events:none}
 .dsb-head::before{content:"";position:absolute;inset:0 0 auto;height:calc(84px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(34px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(59px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
 body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
 /* The overlay rectangle ends where the Windows caption buttons begin. Subtract
    any space the conversation already gives the right panel. */
-html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head:not(.dsb-head-classic){
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-main{
   --dsb-caption-end:max(0px,calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) - var(--dsb-chat-right-gap,0px)));
+}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head:not(.dsb-head-classic){
   padding-top:max(0px,calc(env(titlebar-area-y,0px) + (env(titlebar-area-height,var(--dsb-band)) - 40px) / 2));
-  padding-inline:12px calc(12px + var(--dsb-caption-end));
+  padding-inline:12px calc(13px + var(--dsb-caption-end) + var(--dsb-history-clearance));
 }
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head[data-model]{gap:8px}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-title{align-self:flex-start}

@@ -1762,6 +1762,7 @@ export function createTeam() {
     useLayout: createSourceHook(layout),
     useSurface: createSourceHook(surface),
     useShown: createSourceHook(shown),
+    useNavigationHistory: createSourceHook(navigationHistory),
   }
   // The Session one view shows, as DSH hands it to a view: what was just sent there.
   const sessionHook = (sessionId) => {

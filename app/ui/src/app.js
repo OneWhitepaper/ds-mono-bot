@@ -6,7 +6,7 @@ import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/header.js'
 import { DynamicIsland } from '../../../ds-bot/src/client/ui/island.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { SearchIcon, SidebarIcon, SideIcon } from '../../../ds-bot/src/client/icons.js'
+import { ChevronLeftIcon, ChevronRightIcon, SearchIcon, SidebarIcon, SideIcon } from '../../../ds-bot/src/client/icons.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { SPRING_SLIDE, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
@@ -126,6 +126,21 @@ function ClassicTitleToggle({ hidden, onToggle }) {
     title: label,
     onClick: onToggle,
   }, h(SidebarIcon)), document.body)
+}
+
+function HistoryButtons({ useNavigationHistory, onCommand }) {
+  const { back, forward } = useNavigationHistory(state => state)
+  const backLabel = t('Back in history')
+  const forwardLabel = t('Forward in history')
+  return h('div', { className: 'dsb-history-buttons', role: 'group', 'aria-label': t('Navigation') },
+    h('button', {
+      type: 'button', className: 'bt-icon-btn', 'aria-label': backLabel, title: backLabel,
+      disabled: !back, onClick: () => onCommand('history-back'),
+    }, h(ChevronLeftIcon)),
+    h('button', {
+      type: 'button', className: 'bt-icon-btn', 'aria-label': forwardLabel, title: forwardLabel,
+      disabled: !forward, onClick: () => onCommand('history-forward'),
+    }, h(ChevronRightIcon)))
 }
 
 const noConn = () => null
@@ -468,6 +483,15 @@ export function App({ initialTeam } = {}) {
   const runShortcut = useCallback((hit) => {
     if (!hit) return
     const uiSnap = team.snapshots?.ui?.() ?? {}
+    if (hit === 'history-back' || hit === 'history-forward') {
+      if (isShortcutRecording() || resolveActiveModal(uiSnap)) return
+      if (actions.navigateHistory?.(hit === 'history-back' ? 'back' : 'forward')) {
+        closeSidebarPanel()
+        closeDrawer()
+        setAgentPage(null)
+      }
+      return
+    }
     const rosterSnap = team.snapshots?.roster?.() ?? {}
     const sessionsSnap = team.snapshots?.sessions?.() ?? {}
     const statusMap = team.snapshots?.status?.()
@@ -530,14 +554,6 @@ export function App({ initialTeam } = {}) {
       if (typeof actions.openInbox === 'function') {
         if (uiSnap.inbox) actions.closeInbox?.()
         else openInbox()
-      }
-      return
-    }
-    if (hit === 'history-back' || hit === 'history-forward') {
-      if (actions.navigateHistory?.(hit === 'history-back' ? 'back' : 'forward')) {
-        closeSidebarPanel()
-        closeDrawer()
-        setAgentPage(null)
       }
       return
     }
@@ -1074,7 +1090,8 @@ export function App({ initialTeam } = {}) {
       shownAgent ? h('div', { className: 'dsb-agent-conversation-body' }, chatBody) : chatBody)
       : (inClassicMode
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
-        : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
+        : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null))),
+    h(HistoryButtons, { useNavigationHistory: hooks.useNavigationHistory, onCommand: runShortcut })),
   visibleSummaryOwner && visibleSummaryOwner === agentSummarySession ? h(ChatErrorBoundary, {
     name: 'agent-summary', key: agentSummarySession, resetKey: agentSummarySession, variant: 'compact',
     actions, onRetry: LazyAgentSummaryDock.reset,

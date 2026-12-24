@@ -212,7 +212,7 @@ function createMockBridge() {
 }
 
 test('conversation history visits secondary Bot parts, Inbox and Agent mode', async () => {
-  const { sandbox, exports } = createHarness()
+  const { sandbox, exports, readHook } = createHarness()
   let roster = {
     revision: 1, mainBotId: 'chief', mainBotIds: ['chief'], modelsKey: 'models', prefs: {},
     bots: [{
@@ -228,12 +228,14 @@ test('conversation history visits secondary Bot parts, Inbox and Agent mode', as
     return {}
   }
   const team = exports.createTeam()
+  const availability = () => plain(readHook(team.hooks.useNavigationHistory))
   const stop = team.start()
   try {
     await tick()
     const { actions, snapshots } = team
     actions.openSession('chief')
     await tick()
+    assert.deepEqual(availability(), { back: false, forward: false })
     actions.openSession('follow-up')
     assert.equal(snapshots.shown(), 'part-1')
     await tick()
@@ -241,9 +243,11 @@ test('conversation history visits secondary Bot parts, Inbox and Agent mode', as
     await tick()
     actions.openAgentSession('agent-chat')
     await tick()
+    assert.deepEqual(availability(), { back: true, forward: false })
     assert.equal(actions.navigateHistory('back'), true)
     assert.equal(snapshots.surface().mode, 'bot')
     assert.equal(snapshots.ui().inbox, true)
+    assert.deepEqual(availability(), { back: true, forward: true })
     roster = {
       ...roster, revision: 2, bots: [{
         ...roster.bots[0],
@@ -257,12 +261,19 @@ test('conversation history visits secondary Bot parts, Inbox and Agent mode', as
     assert.equal(actions.navigateHistory('back'), true)
     assert.equal(snapshots.shown(), 'chief')
     assert.equal(actions.navigateHistory('back'), false)
+    assert.deepEqual(availability(), { back: false, forward: true })
     assert.equal(actions.navigateHistory('forward'), true)
     assert.equal(snapshots.shown(), 'part-2')
     assert.equal(actions.navigateHistory('forward'), true)
     assert.equal(snapshots.ui().inbox, true)
     assert.equal(actions.navigateHistory('forward'), true)
     assert.equal(snapshots.shown(), 'agent-chat')
+    assert.deepEqual(availability(), { back: true, forward: false })
+    assert.equal(actions.navigateHistory('back'), true)
+    actions.openSession('room')
+    await tick()
+    assert.deepEqual(availability(), { back: true, forward: false })
+    assert.equal(actions.navigateHistory('forward'), false)
   } finally {
     stop()
   }
@@ -1336,7 +1347,24 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'header.js': 'export const HeaderPill = () => null; export const ConnectionIslandPod = () => null',
     'island.js': 'export const DynamicIsland = () => null',
     'i18n.js': `export const t = (s, vars = {}) => s.replaceAll('{count}', vars.count); export const language = () => "en"`,
-    'icons.js': 'export const ArchiveIcon = () => null; export const BlocksIcon = () => null; export const ListCheckIcon = () => null; export const PlugIcon = () => null; export const PuzzleIcon = () => null; export const ClockIcon = () => null; export const HomeIcon = () => null; export const DiffIcon = () => null; export const FileIcon = () => null; export const FolderIcon = () => null; export const SearchIcon = () => null; export const SideIcon = () => null; export const TerminalIcon = () => null; export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
+    'icons.js': `
+      export const ChevronLeftIcon = () => null
+      export const ChevronRightIcon = () => null
+      export const ArchiveIcon = () => null
+      export const BlocksIcon = () => null
+      export const ListCheckIcon = () => null
+      export const PlugIcon = () => null
+      export const PuzzleIcon = () => null
+      export const ClockIcon = () => null
+      export const HomeIcon = () => null
+      export const DiffIcon = () => null
+      export const FileIcon = () => null
+      export const FolderIcon = () => null
+      export const SearchIcon = () => null
+      export const SideIcon = () => null
+      export const TerminalIcon = () => null
+      export const SidebarIcon = () => ({ type: 'svg', props: { children: [] } })
+    `,
     'inbox-summary.js': 'export const InboxIcon = () => null',
     'inks.js': 'export const inkText = () => ""; export const paintCss = () => ""',
     'learning-card.js': 'export const PendingLearning = () => null',
@@ -1502,6 +1530,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       useWork: selector => selector({}),
       usePrefs: selector => selector({}),
       useConnection: selector => selector({ status: 'connected' }),
+      useNavigationHistory: selector => selector({ back: false, forward: false }),
     },
     actions: {
       setChatCovered(covered) { chatCovered = covered },

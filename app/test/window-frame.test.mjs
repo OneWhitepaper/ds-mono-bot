@@ -151,7 +151,7 @@ test('side panels and panes do not double-offset Windows caption buttons horizon
 
 test('floating header pill keeps optical vertical balance with synced fade mask and scroll clearances', () => {
   const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
-  assert.match(appCss, /\.dsb-head\{[^}]*padding:calc\(16px \+ env\(safe-area-inset-top,0px\)\) 0 0/)
+  assert.match(appCss, /\.dsb-head\{[^}]*padding-block-start:calc\(16px \+ env\(safe-area-inset-top,0px\)\)/)
   assert.match(appCss, /\.dsb-head::before\{[^}]*height:calc\(84px \+ env\(safe-area-inset-top,0px\)\);background:linear-gradient\(to bottom,var\(--bt-main\) 0%,var\(--bt-main\) calc\(34px \+ env\(safe-area-inset-top,0px\)\),color-mix\(in srgb,var\(--bt-main\) 78%,transparent\) calc\(59px \+ env\(safe-area-inset-top,0px\)\),color-mix\(in srgb,var\(--bt-main\) 0%,transparent\) 100%\)/)
   assert.match(appCss, /\.dsb-scroll\{padding:calc\(76px \+ env\(safe-area-inset-top,0px\)\)/)
   assert.match(appCss, /body\[data-bt-goal\] \.dsb-main:not\(\[data-classic\]\) \.dsb-scroll\{padding-top:calc\(102px \+ env\(safe-area-inset-top,0px\)\)\}/)
@@ -160,11 +160,15 @@ test('floating header pill keeps optical vertical balance with synced fade mask 
   assert.match(appCss, /\.dsb-mobile-menu\{[^}]*top:calc\(18px \+ env\(safe-area-inset-top,0px\)\)/)
 })
 
-test('the Windows Bot header reserves the native overlay only while windowed', () => {
+test('Windows conversation headers share the native overlay clearance only while windowed', () => {
   const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const agentCss = readFileSync(new URL('../ui/src/agent-session-layout.css', import.meta.url), 'utf8')
+  const clearance = /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.dsb-main\{([^}]*)\}/u.exec(css)
+  assert.match(clearance?.[1] ?? '', /--dsb-caption-end:max\(0px,calc\(100vw - env\(titlebar-area-x,0px\) - env\(titlebar-area-width,100vw\) - var\(--dsb-chat-right-gap,0px\)\)\)/u)
   const rule = /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.dsb-head:not\(\.dsb-head-classic\)\{([^}]*)\}/u.exec(css)
   assert.ok(rule)
-  assert.match(rule[1], /--dsb-caption-end:max\(0px,calc\(100vw - env\(titlebar-area-x,0px\) - env\(titlebar-area-width,100vw\) - var\(--dsb-chat-right-gap,0px\)\)\)/u)
-  assert.match(rule[1], /padding-inline:12px calc\(12px \+ var\(--dsb-caption-end\)\)/u)
+  assert.match(rule[1], /padding-inline:12px calc\(13px \+ var\(--dsb-caption-end\) \+ var\(--dsb-history-clearance\)\)/u)
   assert.match(rule[1], /padding-top:[^;]*env\(titlebar-area-height,var\(--dsb-band\)\)/u)
+  assert.match(agentCss, /\.dsb-head-classic > \.dsb-classic-bar\s*\{[^}]*padding-inline-end:\s*calc\(13px \+ var\(--dsb-caption-end,0px\) \+ var\(--dsb-history-clearance\)\)/u)
+  assert.match(css, /\.dsb-history-buttons\{[^}]*inset-inline-end:calc\(13px \+ var\(--dsb-caption-end,0px\)\)[^}]*app-region:no-drag/u)
 })

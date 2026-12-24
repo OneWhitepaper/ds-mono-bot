@@ -1132,13 +1132,14 @@ test('browser_task driver tools inherit the outer authorization gate', async (t)
 test('uploads are confined to allowed roots and gated before setting files', async (t) => {
   const { fixture, profileRoot, session } = await setup(t, { roots: root => [join(root, 'allowed')] })
   const allowedRoot = join(profileRoot, 'allowed')
-  await mkdir(allowedRoot)
+  const outsideRoot = join(profileRoot, 'outside')
+  await Promise.all([mkdir(allowedRoot), mkdir(outsideRoot)])
   const file = join(allowedRoot, 'notes.txt')
-  const outside = join(profileRoot, 'outside.txt')
+  const outside = join(outsideRoot, 'outside.txt')
   await writeFile(file, 'hello')
   await writeFile(outside, 'private')
-  const linked = join(allowedRoot, 'outside-link.txt')
-  await symlink(outside, linked)
+  const linked = join(allowedRoot, 'outside-link')
+  await symlink(outsideRoot, linked, process.platform === 'win32' ? 'junction' : 'dir')
   const actions = []
   let reject = true
   const gate = action => {
@@ -1153,8 +1154,8 @@ test('uploads are confined to allowed roots and gated before setting files', asy
     /Uploads must come from .*outside\.txt is outside them\. Nothing was uploaded\./,
   )
   await assert.rejects(
-    gateScope.run(gate, () => session.upload(ref, [linked])),
-    /Uploads must come from .*outside-link\.txt is outside them\. Nothing was uploaded\./,
+    gateScope.run(gate, () => session.upload(ref, [join(linked, 'outside.txt')])),
+    /Uploads must come from .*outside\.txt is outside them\. Nothing was uploaded\./,
   )
   assert.equal(actions.length, 0)
 

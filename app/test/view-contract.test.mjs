@@ -29,6 +29,7 @@ const DESKTOP_ACTION_ALLOWLIST = {
   browserPreview: 'The standalone app disables the DSH browser preview bridge; its browser development page provides local preview, picking and console tools.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; desktop passes renderUserText directly as a component prop.',
   seatAccount: 'Plugin-only DSH settings.launcher seat negotiation; desktop renders AccountLauncher with seat=false inside TeamSidebar.',
+  sideApps: 'The Harness plugin supplies its guide registry here. Desktop Side Apps enter through the workspace menu.',
   signInEntry: 'Only the Harness plugin supplies a slot for DeepSeek sign-in.',
 }
 

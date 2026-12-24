@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { JsonRpcPeer } from '../src/host/local-agents/jsonrpc.js'
+import { waitForAgentExit } from './fixtures/wait-for-agent-exit.mjs'
 
 const FAKE_CODEX = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))
 
@@ -136,16 +137,20 @@ test('CodexEngine.close resolves promptly when a real grandchild keeps stdout op
   const elapsed = Date.now() - started
 
   assert.ok(elapsed < 2_000, `close() took ${elapsed}ms instead of resolving promptly on exit`)
-  assert.ok(child.exitCode !== null || child.signalCode !== null, 'child must have exited')
   assert.equal(child.stdout.destroyed, true, 'stdout must be destroyed so inherited FD cannot hang close')
   assert.equal(child.stdin.destroyed, true, 'stdin must be destroyed on close')
-  assert.equal(closeEventFired, false, 'close event did not fire while grandchild still held stdout')
+  if (process.platform !== 'win32') {
+    assert.ok(child.exitCode !== null || child.signalCode !== null, 'child must have exited')
+    assert.equal(closeEventFired, false, 'close event did not fire while grandchild still held stdout')
+  }
   assert.match((await inflightErr)?.message ?? '', /closed/)
 
   // A second close() call must also resolve immediately.
   const secondStarted = Date.now()
   await engine.close({ forceKillAfterMs: 500 })
   assert.ok(Date.now() - secondStarted < 200)
+  // Windows taskkill may finish reaping the tree after the bounded close returns.
+  await waitForAgentExit(child)
 })
 
 test('CodexEngine.listModels returns promptly even when its temporary probe spawns a grandchild keeping stdout open', async (t) => {

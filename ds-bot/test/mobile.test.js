@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { directoryLinkType, fileSymlink } from './fixtures/filesystem-links.js'
 import { MAX_AVATAR_IMAGE } from '../src/host/constants.js'
 import { API_VERSION, CAPABILITIES, roomItems } from '../src/host/mobile.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -1158,15 +1159,17 @@ test('markdown-image serves workspace images and blocks traversal, unowned sessi
   assert.equal(fileUrl.ok, true)
   assert.equal(Buffer.from(fileUrl.value.bytes, 'base64').equals(imgBytes), true)
 
-  const escapeLink = join(workDir, 'charts', 'escape-link.png')
-  symlinkSync(outsideFile, escapeLink)
-  const symlinkEscape = await call('markdown-image', { sessionId, path: './charts/escape-link.png' })
-  assert.deepEqual([symlinkEscape.ok, symlinkEscape.error.code], [false, 'bot/forbidden'])
+  await t.test('blocks an escaping file symlink and handles a dangling one', async t => {
+    const escapeLink = join(workDir, 'charts', 'escape-link.png')
+    if (!fileSymlink(t, outsideFile, escapeLink)) return
+    const symlinkEscape = await call('markdown-image', { sessionId, path: './charts/escape-link.png' })
+    assert.deepEqual([symlinkEscape.ok, symlinkEscape.error.code], [false, 'bot/forbidden'])
 
-  const brokenOutsideLink = join(workDir, 'charts', 'dangling-outside.png')
-  symlinkSync(join(tmpdir(), `missing-outside-${Date.now()}`, 'secret.png'), brokenOutsideLink)
-  const brokenTraversal = await call('markdown-image', { sessionId, path: './charts/dangling-outside.png' })
-  assert.deepEqual([brokenTraversal.ok, brokenTraversal.error.code], [false, 'bot/not-found'])
+    const brokenOutsideLink = join(workDir, 'charts', 'dangling-outside.png')
+    symlinkSync(`${outsideFile}-missing`, brokenOutsideLink, 'file')
+    const brokenTraversal = await call('markdown-image', { sessionId, path: './charts/dangling-outside.png' })
+    assert.deepEqual([brokenTraversal.ok, brokenTraversal.error.code], [false, 'bot/not-found'])
+  })
 
   const traversal = await call('markdown-image', { sessionId, path: '../outside.png' })
   assert.deepEqual([traversal.ok, traversal.error.code], [false, 'bot/forbidden'])
@@ -1196,7 +1199,7 @@ test('markdown-image rejects an intermediate symlink inside an authorized worksp
   const realDir = join(workDir, 'real')
   mkdirSync(realDir, { recursive: true })
   writeFileSync(join(realDir, 'plot.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  symlinkSync(realDir, join(workDir, 'link'), 'dir')
+  symlinkSync(realDir, join(workDir, 'link'), directoryLinkType)
   rt.state.bots[chief].workDir = workDir
   const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
   const result = await call('markdown-image', { sessionId, path: './link/plot.png' })
@@ -1441,15 +1444,19 @@ test('markdown-image keeps configured extra-folder roots anchored after symlink 
   const read = path => call('markdown-image', { sessionId: rt.chatOf(chief), path })
   assert.equal((await read(join(extra, 'plot.png'))).ok, true)
 
-  symlinkSync(join(outside, 'plot.png'), join(extra, 'escape.png'))
-  const childLink = await read(join(extra, 'escape.png'))
+  await t.test('blocks an escaping file within the extra folder', async t => {
+    const path = join(extra, 'escape.png')
+    if (!fileSymlink(t, join(outside, 'plot.png'), path)) return
+    const childLink = await read(path)
+    assert.equal(childLink.error?.code, 'bot/forbidden')
+  })
   rmSync(extra, { recursive: true })
-  symlinkSync(outside, extra, 'junction')
+  symlinkSync(outside, extra, directoryLinkType)
   const rootLink = await read(join(extra, 'plot.png'))
   rmSync(parent, { recursive: true })
-  symlinkSync(outside, parent, 'junction')
+  symlinkSync(outside, parent, directoryLinkType)
   const parentLink = await read(join(extra, 'plot.png'))
-  assert.deepEqual([childLink, rootLink, parentLink].map(result => result.error?.code), Array(3).fill('bot/forbidden'))
+  assert.deepEqual([rootLink, parentLink].map(result => result.error?.code), Array(2).fill('bot/forbidden'))
 })
 
 test('markdown-image only grants group author extra folders for attributed replies (#2405)', async (t) => {
@@ -1586,7 +1593,6 @@ test('markdown-image expands home links but limits default artifacts to the Anti
     writeFileSync(join(home, path), bytes)
   }
   writeFileSync(join(home, 'unrelated.png'), bytes)
-  symlinkSync(join(home, 'unrelated.png'), join(home, cli, '..', 'escape.png'))
   rt.state.bots[chief].model = 'local-antigravity/default'
   const chatId = rt.chatOf(chief)
   const groupId = rt.sessionOfRoom(rt.state.rooms[room.id])
@@ -1600,7 +1606,10 @@ test('markdown-image expands home links but limits default artifacts to the Anti
   await assert.rejects(read(groupId, join(home, cli), writer.id), { code: 'bot/forbidden' })
   await assert.rejects(read(rt.chatOf(writer.id), join(home, cli), chief), { code: 'bot/forbidden' })
   await assert.rejects(read(chatId, '~/unrelated.png'), { code: 'bot/forbidden' })
-  await assert.rejects(read(chatId, '~/.gemini/antigravity-cli/brain/turn/escape.png'), { code: 'bot/forbidden' })
+  await t.test('blocks an escaping Antigravity artifact', async t => {
+    if (!fileSymlink(t, join(home, 'unrelated.png'), join(home, cli, '..', 'escape.png'))) return
+    await assert.rejects(read(chatId, '~/.gemini/antigravity-cli/brain/turn/escape.png'), { code: 'bot/forbidden' })
+  })
 
   const extra = join(home, 'extra')
   mkdirSync(extra)

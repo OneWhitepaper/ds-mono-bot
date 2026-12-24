@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
+import { directoryLinkType } from './fixtures/filesystem-links.js'
 import { DatabaseSync } from 'node:sqlite'
 import { PNG } from 'pngjs'
 import { createRuntime } from '../index.js'
@@ -716,14 +717,14 @@ test('privacy.js catches newly created/redirected symlinks without bumping state
 
   // 2. Externally create a symlink from openDir -> privDir WITHOUT bumping state.revision!
   // Privacy fence MUST catch it immediately via live realpath resolution.
-  symlinkSync(privDir, symlinkAlias)
+  symlinkSync(privDir, symlinkAlias, directoryLinkType)
   const blockedViaSymlink = await callRead(join(symlinkAlias, 'diary.txt'))
   assert.match(String(blockedViaSymlink), /private/, 'symlink into private dir must be blocked without revision bump')
 
   // 3. Replace privDir itself with a symlink pointing to realSecretTarget WITHOUT bumping state.revision!
   // Reading realSecretTarget directly MUST be blocked because regionsOf resolves live realpath!
   rmSync(privDir, { recursive: true, force: true })
-  symlinkSync(realSecretTarget, privDir)
+  symlinkSync(realSecretTarget, privDir, directoryLinkType)
   const blockedTarget = await callRead(join(realSecretTarget, 'vault.txt'))
   assert.match(String(blockedTarget), /private/, 'redirected private workDir symlink target must be blocked without revision bump')
 
@@ -808,7 +809,7 @@ test('memory.js shares one deriveMessages() across groupSnapshot + autoRecall, s
   // Same-length topic replacement where the new topic file vanishes (dangling symlink `gamma.md`
   // replaces deleted `beta.md`): `recallEntries` MUST NOT return deleted `beta`!
   unlinkSync(join(botMemDir, 'beta.md'))
-  symlinkSync(join(botMemDir, 'does-not-exist.md'), join(botMemDir, 'gamma.md'))
+  symlinkSync(join(botMemDir, 'does-not-exist.md'), join(botMemDir, 'gamma.md'), directoryLinkType)
   const afterReplace = await recallTool.execute({ query: 'beta rollback', scope: 'own' }, { agent: { id: 'a' } })
   assert.doesNotMatch(String(afterReplace), /beta rollback procedure/, 'deleted topic beta must not leak via recallCache when replaced by missing file of same list length')
 

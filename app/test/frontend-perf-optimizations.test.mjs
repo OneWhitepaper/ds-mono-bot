@@ -64,7 +64,7 @@ test('createUiResource serves hashed Vite assets with immutable caching and inva
     try {
       const movedAssets = join(outsideDir, 'moved-assets')
       renameSync(join(dir, 'assets'), movedAssets)
-      symlinkSync(movedAssets, join(dir, 'assets'))
+      symlinkSync(movedAssets, join(dir, 'assets'), process.platform === 'win32' ? 'junction' : 'dir')
       const rEscape = await serve(new Request('http://127.0.0.1/assets/index-AbCd1234.js'), { principal: { kind: 'owner' } })
       assert.equal(rEscape.status, 403)
     } finally {

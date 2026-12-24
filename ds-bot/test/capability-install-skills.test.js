@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { parseInstallInput } from '../src/host/capability-install-input.js'
 import { prepareSkill } from '../src/host/capability-install-skills.js'
+import { directoryLinkType } from './fixtures/filesystem-links.js'
 
 const document = '# Instructions\n\nRead [the guide](references/guide.md).\n'
 const skill = name => `---\nname: ${name}\ndescription: >-\n  Read local resources\n  before performing work.\nmetadata:\n  name: other\n---\n${document}`
@@ -69,9 +70,10 @@ test('requires path selection for duplicate names and rejects a changed local so
 test('rejects symlinks, oversized resources, and cancellation without leaving staged files', async t => {
   const { folder, root, source } = await fixture(t)
   await put(folder, [['SKILL.md', skill('fixture')]])
-  await symlink('SKILL.md', join(folder, 'linked.md'))
+  const linked = join(folder, 'linked')
+  await symlink(root, linked, directoryLinkType)
   await assert.rejects(prepareSkill(source, { root }), /symlink/i)
-  await rm(join(folder, 'linked.md'))
+  await rm(linked, { recursive: true })
   await put(folder, [['large.bin', '']])
   await truncate(join(folder, 'large.bin'), 16 * 1024 * 1024)
   await assert.rejects(prepareSkill(source, { root }), /size/i)

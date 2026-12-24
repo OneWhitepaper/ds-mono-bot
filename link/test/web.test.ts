@@ -10,12 +10,14 @@ test('relay optionally serves the web app with confined paths and security heade
   const directory = await mkdtemp(join(tmpdir(), 'dsbot-web-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const webDir = join(directory, 'web')
+  const privateDir = join(directory, 'private')
   await mkdir(webDir)
+  await mkdir(privateDir)
   await writeFile(join(webDir, 'index.html'), '<html>app</html>')
   await writeFile(join(webDir, 'app.js'), 'console.log("app")')
   await writeFile(join(webDir, 'app.css'), 'body {}')
-  await writeFile(join(directory, 'private.txt'), 'private')
-  await symlink(join(directory, 'private.txt'), join(webDir, 'escape.txt'))
+  await writeFile(join(privateDir, 'private.txt'), 'private')
+  await symlink(privateDir, join(webDir, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
   const server = await startRelayServer({ webDir })
   t.after(() => server.close())
   const origin = new URL(server.url.replace('ws:', 'http:')).origin
@@ -69,7 +71,7 @@ test('relay optionally serves the web app with confined paths and security heade
   assert.equal((await get('/web/', 'POST')).status, 404)
   assert.equal((await get('/other')).status, 404)
   assert.equal((await get('/healthz')).body, 'ok\n')
-  for (const path of ['/web/%2e%2e/private.txt', '/web/..%2fprivate.txt', '/web/%5c..%5cprivate.txt', '/web/%2fprivate.txt', '/web/%00', '/web/escape.txt']) {
+  for (const path of ['/web/%2e%2e/private/private.txt', '/web/..%2fprivate/private.txt', '/web/%5c..%5cprivate/private.txt', '/web/%2fprivate/private.txt', '/web/%00', '/web/escape/private.txt']) {
     const response = await get(path)
     assert.equal(response.status, 403, path)
     assert.equal(response.body, '')

@@ -1550,8 +1550,9 @@ const CDP_CLONE_SOURCE = (root) => ({
 })
 
 async function writeCloneFixture(root) {
-  await mkdir(join(root, 'Default', 'Network'), { recursive: true })
-  await writeFile(join(root, 'Default', 'Network', 'Cookies'), 'x')
+  const network = join(root, 'Default', 'Network')
+  await mkdir(network, { recursive: true })
+  await cookieDb(network, [])
   await writeFile(join(root, 'Local State'), '{}')
 }
 

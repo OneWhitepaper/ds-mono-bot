@@ -26,6 +26,7 @@ import { install as partsInstall } from '../src/host/parts.js'
 import { install as modelsInstall } from '../src/host/models.js'
 import { install as rosterInstall } from '../src/host/roster.js'
 import { fakeContext } from './fake-ctx.js'
+import { waitForAgentExit } from './fixtures/wait-for-agent-exit.mjs'
 
 const FIXTURE = name => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
 const FIXTURES = { acp: FIXTURE('fake-acp.mjs'), codex: FIXTURE('fake-codex.mjs'), claude: FIXTURE('fake-claude.mjs') }
@@ -641,19 +642,46 @@ test('claude: long tool_use that completes after idleCloseMs finishes cleanly (#
 })
 
 test('claude: late tool_result resets idle timer via idle event so model reply finishes cleanly (#2556)', async (t) => {
-  const adapter = makeAdapter({ idleCloseMs: 400, activeToolCloseMs: 2_500 })
-  t.after(() => adapter.dispose())
-  // tool_result arrives at 300ms (near idleCloseMs=400ms) and reply lands at 550ms
-  // (250ms after tool_result, past the initial 400ms deadline): without the {type:'idle'}
-  // reset on tool_result, the original 400ms watchdog would prematurely kill the turn.
-  const nearOut = await collect(adapter.stream(options('s-claude-tool-near-idle', [user('m1', 'tool-result-near-idle-then-finish')], { provider: 'local-claude-code' })))
-  assert.equal(nearOut.finish?.kind, 'stop')
-  assert.match(nearOut.text, /done after idle reset/)
+  const idleCloseMs = 400
+  for (const { resultAt, replyAt, oldDeadline } of [
+    { resultAt: 300, replyAt: 550, oldDeadline: 400 },
+    { resultAt: 550, replyAt: 850, oldDeadline: 800 },
+  ]) {
+    const clock = makeFakeClock()
+    const arm = t.mock.method(clock, 'setTimeout')
+    const adapter = makeAdapter({ idleCloseMs, activeToolCloseMs: 2_500, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout })
+    t.after(() => adapter.dispose())
+    const pending = collect(adapter.stream(options('s1', [user('m1', 'stall-claude-tool')], { provider: 'local-claude-code' })))
+      .catch(error => ({ error }))
+    const toolRunning = () => {
+      const live = adapter.live.get('s1')
+      return live?.engine.toolRunning(live.engineSession) === true
+    }
+    for (let attempt = 0; !toolRunning() && attempt < 1_500; attempt++) await delay(10)
+    assert.equal(toolRunning(), true, 'Claude reported the tool before the clock steps')
+    await flushPump()
 
-  // tool_result arrives past idleCloseMs (550ms) and reply lands 200ms later (750ms).
-  const pastOut = await collect(adapter.stream(options('s-claude-tool-past-idle', [user('m1', 'tool-result-past-idle-then-finish')], { provider: 'local-claude-code' })))
-  assert.equal(pastOut.finish?.kind, 'stop')
-  assert.match(pastOut.text, /done after late tool_result/)
+    clock.advance(resultAt)
+    assert.equal(toolRunning(), true, 'the turn stays open until the tool result')
+    const session = adapter.live.get('s1').engineSession
+    const armCount = arm.mock.callCount()
+    session.onLine(JSON.stringify({
+      type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] },
+    }))
+    await flushPump()
+    assert.equal(arm.mock.callCount(), armCount + 1, 'the tool result re-arms the watchdog')
+    assert.equal(arm.mock.calls.at(-1).arguments[1], idleCloseMs, 'the reset grants one full idle window')
+
+    clock.advance(replyAt - resultAt)
+    assert.ok(clock.now() > oldDeadline && clock.now() < resultAt + idleCloseMs)
+    assert.equal(adapter.live.has('s1'), true, 'the turn survives the old watchdog deadline')
+    session.onLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'done after idle reset' }] } }))
+    session.onLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session.cliSessionId, usage: { input_tokens: 10, output_tokens: 5 } }))
+    const outcome = await pending
+    assert.ifError(outcome.error)
+    assert.equal(outcome.finish?.kind, 'stop')
+    assert.match(outcome.text, /done after idle reset/)
+  }
 })
 
 test('claude: silence after tool_result closes at idleCloseMs instead of activeToolCloseMs (#2556)', async (t) => {
@@ -991,8 +1019,14 @@ test('agent env PATH includes the folders CLIs are found in', { skip: process.pl
 
 test('custom agent validation', () => {
   assert.deepEqual(validateCustom({ name: 'Mine', command: 'my-agent', args: ['acp', '--fast'] }), { name: 'Mine', command: 'my-agent', args: ['acp', '--fast'] })
+  for (const command of ['C:\\Program Files\\Agent\\agent.exe', '/opt/My Agent/agent', '~/My Agent/agent']) {
+    const args = ['acp', '--label', 'a b']
+    assert.deepEqual(validateCustom({ name: 'Mine', command, args }), { name: 'Mine', command, args })
+  }
   assert.throws(() => validateCustom({ name: 'X', command: 'a b' }))
   assert.throws(() => validateCustom({ name: 'X', command: 'agent; rm -rf /' }))
+  assert.throws(() => validateCustom({ name: 'X', command: '/opt/agent\0' }))
+  assert.throws(() => validateCustom({ name: 'X', command: '\n/opt/agent' }))
   assert.throws(() => validateCustom({ name: '', command: 'a' }))
 })
 
@@ -2934,7 +2968,7 @@ test('Antigravity retires per-session and ephemeral workers and reconnects its o
   const sideChild = sideWorker.child
   await engine.closeSession(side)
   assert.equal(engine.workers.size, 2)
-  if (sideChild.exitCode === null && sideChild.signalCode === null) await once(sideChild, 'exit', { signal: AbortSignal.timeout(2000) })
+  await waitForAgentExit(sideChild)
 
   const probes = [workerA, workerB].map(worker => worker.probeOnOwnPeer)
   for (const worker of [workerA, workerB]) worker.probeOnOwnPeer = () => { throw new Error('probe reused a conversation worker') }
@@ -2950,7 +2984,7 @@ test('Antigravity retires per-session and ephemeral workers and reconnects its o
   const oldUrl = a.mcp.url
   const childA = workerA.child
   await adapter.closeLive(a, { idle: true })
-  if (childA.exitCode === null && childA.signalCode === null) await once(childA, 'exit', { signal: AbortSignal.timeout(2000) })
+  await waitForAgentExit(childA)
   assert.equal(engine.workers.size, 1)
   const resumedMessages = [...first, toolResult('m2', callA.calls[0].id, 'result A'), user('m3', 'call-tool')]
   const again = await send('a', resumedMessages)
@@ -2959,12 +2993,15 @@ test('Antigravity retires per-session and ephemeral workers and reconnects its o
   assert.equal(nextA.engineSession.resumed, true)
   assert.equal(records.a.cliSessionId, saved)
   assert.notEqual(nextA.mcp.url, oldUrl)
-  assert.notEqual(engine.workerOf(nextA.engineSession).child.pid, childA.pid)
+  const nextChildA = engine.workerOf(nextA.engineSession).child
+  assert.notEqual(nextChildA.pid, childA.pid)
   assert.equal(engine.workerOf(b.engineSession), workerB)
   assert.match((await send('a', [...resumedMessages, toolResult('m4', again.calls[0].id, 'new bridge A')])).text, /new bridge A/)
+  const childB = workerB.child
   await adapter.closeLive(nextA, { idle: true })
   await adapter.closeLive(b, { idle: true })
   assert.equal(engine.workers.size, 0)
+  await Promise.all([waitForAgentExit(nextChildA), waitForAgentExit(childB)])
 })
 
 test('every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar, and mode mapping', () => {
@@ -4121,13 +4158,6 @@ test('replay drops images outside the replay window without reading their attach
   assert.equal(out.finish?.kind, 'stop')
   assert.deepEqual(readIds, ['att-recent'])
 })
-
-function waitForAgentExit(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-  // Windows starts taskkill to retire the process tree. Its startup can take
-  // longer than the agent exchange when the full test suite is spawning CLIs.
-  return once(child, 'exit', { signal: AbortSignal.timeout(10_000) })
-}
 
 test('AcpEngine cwdPerProcess does not close a worker while another open is in-flight or a non-ephemeral session shared it', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-acp-worker-'))

@@ -24,9 +24,12 @@ test('stored hosts require valid IP literals and persisted LAN confirmation', t 
   assert.equal(normalizeConfig({ host: '0.0.0.0', confirmLan: true }).host, '0.0.0.0')
   assert.equal(normalizeConfig({ host: '::', confirmLan: true }).host, '::')
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-config-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'api-config.json'), JSON.stringify({ host: '0.0.0.0' }))
   const auth = createApiAuth({ home })
+  t.after(async () => {
+    await auth.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
   assert.equal(auth.getConfig().host, '127.0.0.1')
   auth.updateConfig({ host: '192.168.1.2', confirmLan: true })
   auth.reloadConfig()
@@ -39,9 +42,12 @@ test('stored hosts require valid IP literals and persisted LAN confirmation', t 
 
 test('stored token target lists fail closed and ignore non-string entries', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-targets-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   const auth = createApiAuth({
     home, botOf: id => ({ id }), roomOf: id => ({ id }),
+  })
+  t.after(async () => {
+    await auth.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
   const secret = 'dsb_stored_test'
   const base = {

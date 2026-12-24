@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { AcpEngine, modelsFromProbe, parseModelListing } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { waitForAgentExit } from './fixtures/wait-for-agent-exit.mjs'
 
 const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/recorded/antigravity-models-1.5.17.json', import.meta.url)), 'utf8'))
 const FIXTURE_ACP = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
@@ -367,10 +368,12 @@ test('cwdPerProcess workers share the probe evidence: a live notice in any folde
     cwdPerProcess: true,
     dirs: { s1: dirA, s2: dirB },
   })
-  // Dispose workers before removing their cwd directories — on Windows a running
-  // child process holds a handle on its cwd and rmSync fails with EPERM.
+  // Windows keeps the cwd locked until the process exits after disposal.
   t.after(async () => {
+    const engine = adapter.engines.get('local-acp-agyfake')
+    const children = [...(engine?.workers.values() ?? [])].map(worker => worker.child)
     await adapter.dispose()
+    await Promise.all(children.map(waitForAgentExit))
     rmSync(dirA, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     rmSync(dirB, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })

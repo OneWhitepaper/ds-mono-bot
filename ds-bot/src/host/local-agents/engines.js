@@ -559,13 +559,15 @@ export const isLocalAgentRoute = route => typeof route === 'string' && (ENGINES[
 // A custom agent the user typed: a bare command name, an absolute path or
 // ~/path; args without NUL or newlines (they would smuggle extra arguments).
 export function validateCustom({ name, command, args }) {
+  const program = String(command ?? '')
   const clean = {
     name: String(name ?? '').trim().slice(0, 40),
-    command: String(command ?? '').trim(),
+    command: program.trim(),
     args: (Array.isArray(args) ? args : String(args ?? '').split(' ')).map(arg => String(arg).trim()).filter(Boolean),
   }
   if (clean.name === '') throw new Error('Name is required')
-  if (clean.command === '' || /[\s]/.test(clean.command) || !(clean.command.startsWith('/') || clean.command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(clean.command) || /^[\w.-]+$/.test(clean.command))) {
+  const path = clean.command.startsWith('/') || clean.command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(clean.command)
+  if (/\p{Cc}/u.test(program) || (!path && !/^[\w.-]+$/.test(clean.command))) {
     throw new Error('Command must be a program name, an absolute path, or a ~/path')
   }
   if (clean.args.some(arg => arg.includes('\0') || /[\r\n]/.test(arg))) throw new Error('Arguments must not contain newlines')

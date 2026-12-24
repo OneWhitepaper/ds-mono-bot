@@ -391,7 +391,7 @@ describe('teamSizes', () => {
     const deniedDir = join(workspace, 'unreadable-dir')
     write(join(deniedDir, 'hidden'), 'not counted either')
     mkdirSync(join(workspace, 'empty'))
-    symlinkSync(join(workspace, 'missing'), join(workspace, 'broken'), 'file')
+    symlinkSync(join(workspace, 'missing'), join(workspace, 'broken'), process.platform === 'win32' ? 'junction' : 'file')
     symlinkSync(workspace, join(workspace, 'self'), process.platform === 'win32' ? 'junction' : 'dir')
     const original = disk.promises.lstat
     t.mock.method(disk.promises, 'lstat', async path => {

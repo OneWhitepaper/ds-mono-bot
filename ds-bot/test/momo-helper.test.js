@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { prepareMomoComputerHelper } from '../src/host/computer/momo-helper.js'
+import { directoryLinkType } from './fixtures/filesystem-links.js'
 
 const APP = 'MoMo Computer Use.app'
 const executableOf = bundle => join(bundle, 'Contents', 'MacOS', 'momo-computer-use')
@@ -108,7 +109,7 @@ test('symlinks and non-executable helpers are refused', async t => {
   await chmod(executableOf(args.bundle), 0o644)
   await assert.rejects(prepareMomoComputerHelper(args), /not executable/)
   await chmod(executableOf(args.bundle), 0o755)
-  await symlink(executableOf(args.bundle), join(args.bundle, 'Contents', 'extra-link'))
+  await symlink(dirname(executableOf(args.bundle)), join(args.bundle, 'Contents', 'extra-link'), directoryLinkType)
   await assert.rejects(prepareMomoComputerHelper(args), /symbolic link/)
 })
 

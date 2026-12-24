@@ -15,7 +15,17 @@ import { bundledDshPackages, classifyStalePins, planRepair, repair, stalePins } 
 
 const DOCTOR = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ds-bot-doctor.mjs')
 const RUNNING = '0.2.2-rc.2'
-const FAKE_PNPM = 'true'
+
+function fakePnpm(home) {
+  const script = join(home, 'fake-pnpm')
+  if (process.platform === 'win32') {
+    writeFileSync(`${script}.mjs`, 'process.exit(0)\n')
+    writeFileSync(`${script}.cmd`, `@"${process.execPath}" "%~dp0fake-pnpm.mjs" %*\r\n`)
+    return `${script}.cmd`
+  }
+  writeFileSync(script, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  return script
+}
 
 function homeWith(profiles) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-doctor-'))
@@ -71,9 +81,10 @@ test('the doctor reads every profile and survives one it cannot parse', () => {
   assert.equal(plan.filter(entry => entry.error !== undefined).length, 1)
 })
 
-test('a repair removes only the stale pins and reconciles the profile', () => {
+test('a repair removes only the stale pins and reconciles the profile', t => {
   const home = homeWith({ web: manifest({ 'ds-bot': '0.3.2', '@deepseek-ai/dsh-web-app': '0.2.1-rc.5' }) })
-  const changed = repair(planRepair({ home, dshVersion: RUNNING }), { pnpm: FAKE_PNPM })
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const changed = repair(planRepair({ home, dshVersion: RUNNING }), { pnpm: fakePnpm(home) })
   assert.deepEqual(changed.map(entry => [entry.removed, entry.installed]), [[['@deepseek-ai/dsh-web-app@0.2.1-rc.5'], true]])
   const saved = JSON.parse(readFileSync(join(home, 'profiles', 'web', 'package.json'), 'utf8'))
   assert.deepEqual(Object.keys(saved.dependencies), ['ds-bot'])
@@ -82,14 +93,15 @@ test('a repair removes only the stale pins and reconciles the profile', () => {
 
 test('the command reports a stale pin, --fix reconciles it, and a failed install names the command', () => {
   const home = homeWith({ web: manifest({ 'ds-bot': '0.3.2', '@deepseek-ai/dsh-web-app': '0.2.1-rc.5' }) })
+  const pnpm = fakePnpm(home)
   const run = (env, ...args) => spawnSync(process.execPath, [DOCTOR, 'doctor', '--home', home, '--dsh-version', RUNNING, ...args], { encoding: 'utf8', env: { ...process.env, DSH_PNPM: env } })
-  const check = run(FAKE_PNPM)
+  const check = run(pnpm)
   assert.equal(check.status, 1)
   assert.match(check.stdout, /@deepseek-ai\/dsh-web-app@0\.2\.1-rc\.5/)
   assert.match(check.stdout, /running DSH is 0\.2\.2-rc\.2/)
   assert.match(check.stdout, /--fix/)
   assert.doesNotMatch(check.stdout, /pnpm why/)
-  const fixed = run(FAKE_PNPM, '--fix')
+  const fixed = run(pnpm, '--fix')
   assert.equal(fixed.status, 0)
   assert.match(fixed.stdout, /reconciled with pnpm/)
   const saved = JSON.parse(readFileSync(join(home, 'profiles', 'web', 'package.json'), 'utf8'))
@@ -241,7 +253,7 @@ test('does not auto-delete profile-only official packages such as native Compute
     const fixed = spawnSync(
       process.execPath,
       [DOCTOR, 'doctor', '--home', home, '--dsh-version', RUNNING, '--dsh-install', dshInstallDir, '--fix'],
-      { encoding: 'utf8', env: { ...process.env, DSH_PNPM: FAKE_PNPM } },
+      { encoding: 'utf8', env: { ...process.env, DSH_PNPM: fakePnpm(home) } },
     )
     assert.equal(fixed.status, 1, 'remaining profile-only stale packages require manual upgrade so exit status stays 1')
     assert.match(fixed.stdout, /removed @deepseek-ai\/dsh-tool-subagent@0\.2\.1-rc\.4, @deepseek-ai\/dsh-experimental-schedule-bundle@0\.2\.1-rc\.4/)
@@ -292,7 +304,7 @@ test('removes duplicate stale pins across dependencies and optionalDependencies 
         ['peerDependencies', '@deepseek-ai/dsh-web-app', '0.2.1-rc.2'],
       ],
     )
-    const changed = repair(plan, { pnpm: FAKE_PNPM })
+    const changed = repair(plan, { pnpm: fakePnpm(home) })
     assert.equal(changed.length, 1)
     assert.equal(changed[0].installed, true)
     const saved = JSON.parse(readFileSync(join(home, 'profiles', 'web', 'package.json'), 'utf8'))

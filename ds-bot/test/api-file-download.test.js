@@ -15,7 +15,6 @@ import { contentDispositionAttachment, createApiRoutes, httpError, sendError } f
 
 function apiHarness(t, { downloads, descriptors, mobileEndpointImpl } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-files-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   const bots = { b1: { id: 'b1', name: 'Chief', private: false } }
   const rooms = { r1: { id: 'r1', name: 'Core', members: ['b1'], mode: 'everyone' } }
   const rt = {
@@ -59,12 +58,13 @@ function apiHarness(t, { downloads, descriptors, mobileEndpointImpl } = {}) {
     })()
   })
   t.after(async () => {
+    await new Promise((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections?.()
+    })
     await routes.dispose()
     await auth.dispose()
-    await new Promise((resolve) => {
-      server.closeAllConnections?.()
-      server.close(() => resolve())
-    })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
 
   return {

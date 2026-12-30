@@ -48,6 +48,8 @@ async function runChat(delivery, mode = 'textarea') {
   const control = { click() {} }
   let expanded = false
   let chatOpened = false
+  let modelClicks = 0
+  const mockModel = { disabled: false, click() { modelClicks += 1 } }
   const mainChat = { click() { chatOpened = true } }
   const botGroup = { querySelector: selector => (expanded && selector === '.bt-bot-conversation-open') ? mainChat : null }
   const botRow = {
@@ -58,10 +60,13 @@ async function runChat(delivery, mode = 'textarea') {
   const document = {
     activeElement: field, visibilityState: 'visible', hasFocus: () => focused,
     elementFromPoint: () => field,
-    body: { get innerText() { return '先让团队帮你做哪块 ' + (mode === 'textarea' ? '' : field.innerText) + ' ' + reply } },
+    body: { get innerText() { return (modelClicks > 0 ? '先让团队帮你做哪块 ' : '') + (mode === 'textarea' ? '' : field.innerText) + ' ' + reply } },
     querySelector: selector => {
       if (selector === '.bt-row[data-bot-id="chief"]') return botRow
-      if (selector === '.bt-model-chip[aria-label]') return chatOpened ? control : null
+      if (selector === '.bt-model-choice-groups button.bt-q-opt[title^="deepseek/"]:not(:disabled)') {
+        return chatOpened && now >= 500 ? mockModel : null
+      }
+      if (selector.includes('bt-model-')) return null
       return selector === '[role=listbox]' ? null : control
     },
     querySelectorAll: selector => selector === '[role=dialog] button' ? [] : [field],
@@ -116,12 +121,13 @@ async function runChat(delivery, mode = 'textarea') {
     for (const callback of timers.splice(0)) callback()
     return {}
   } }).then(() => undefined, error => error)
-  return { error, keys, presses, clicks, trace: page.__packedEnter }
+  return { error, keys, presses, clicks, modelClicks, trace: page.__packedEnter }
 }
 
 test('even when bare JS focus already reports true, chat clicks the composer once through the input pipeline and sends on Enter', async () => {
-  const { error, keys, presses, clicks } = await runChat('sent')
+  const { error, keys, presses, clicks, modelClicks } = await runChat('sent')
   assert.equal(error, undefined)
+  assert.equal(modelClicks, 1)
   assert.equal(clicks, 1)
   assert.deepEqual(keys.map(key => key.type), ['keyDown', 'keyUp'])
   assert.equal(presses, 1)

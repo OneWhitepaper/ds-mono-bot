@@ -1056,18 +1056,22 @@ async function chat(cdp) {
   const mainChat = `${mainRow}?.closest('.bt-bot-row-group')?.querySelector('.bt-bot-conversation-open')`
   await until(mainChat, 'the Main Bot conversation')
   await evaluate(`${mainChat}.click()`)
-  await until("document.querySelector('.bt-model-chip[aria-label]')", 'the model choice')
-  // Wait for a real model chip: setup actions share the chip class while the catalog is
-  // still loading, but only model choices carry an aria-label. The chip is rebound while the
-  // first team state arrives, so retry while the unchosen chip is still there.
+  // Wait for the catalog instead of clicking its setup actions, and use the
+  // DeepSeek provider pointed at the mock. The option can rebind as the team loads.
+  const mockOption = '.bt-model-choice-groups button.bt-q-opt[title^="deepseek/"]:not(:disabled)'
   const greeting = text('先让团队帮你做哪块')
   const greetingDeadline = Date.now() + 120_000
   let modelClicks = 0
   let nextModelClick = 0
   for (;;) {
     if (await evaluate(`(async () => Boolean(await (${greeting})))()`)) break
-    if (Date.now() >= greetingDeadline) throw new Error(`timed out waiting for the greeting after ${modelClicks} model-choice click(s)`)
-    if (Date.now() >= nextModelClick && await evaluate("(() => { const option = document.querySelector('.bt-model-choice .bt-q-opt[aria-label]:not(:disabled)'); if (option === null || option.disabled) return false; option.click(); return true })()")) {
+    if (Date.now() >= greetingDeadline) throw new Error(`timed out waiting for the greeting after ${modelClicks} mock-model choice click(s)`)
+    if (Date.now() >= nextModelClick && await evaluate(`(() => {
+      const option = document.querySelector(${JSON.stringify(mockOption)})
+      if (option === null || option.disabled) return false
+      option.click()
+      return true
+    })()`)) {
       modelClicks += 1
       nextModelClick = Date.now() + 5_000
     }

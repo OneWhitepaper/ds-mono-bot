@@ -22,6 +22,9 @@ and artwork in the upstream source archive belong to HBAI-Ltd.
 Device handling adapts apps/desktop/src/connection.ts at the same revision.
 The distributed momo-flow resource includes the unmodified upstream source archive,
 MIT license and third-party notices.
+MoMo Flow bundles Oven's Bun v1.4.5 runtime, with its license and notices
+in app/flow/BUN-LICENSE.md in source and BUN-LICENSE.md in the runtime.
+Source: https://github.com/oven-sh/bun/blob/bun-v1.4.5/LICENSE.md
 
 Managed phone tunnel discovery and SSH process lifecycle adapt
 DS-Bot v0.4.16-alpha.8 under Apache License 2.0.

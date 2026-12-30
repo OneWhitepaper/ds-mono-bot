@@ -12,6 +12,7 @@ const appDir = fileURLToPath(new URL('../', import.meta.url))
 // the upstream site's admin login page. Only scratch space can live there.
 const runtime = join(appDir, 'build', 'momo-flow')
 const flow = join(appDir, 'flow')
+const bunLicense = join(flow, 'BUN-LICENSE.md')
 const patches = ['desktop.patch', 'providers.patch']
 const overlays = {
   'momoAccount.ts': 'stores/momoAccount.ts',
@@ -39,28 +40,27 @@ const checksums = {
   'linux-aarch64': '4BXmsSKnjOrlGWqZV4x/oWa7AVoR+B6lCXddMzOAXBIm3t50eslg9wb66gmtW1AamEQ1l1CDvmmruysEhqOWMg==',
 }
 
-async function cachedFile(name, url, checksum, license = false) {
+async function cachedFile(name, url, checksum) {
   const file = join(cache, name)
-  const valid = bytes => license
-    ? createHash('sha256').update(bytes).digest('hex') === checksum
-    : createHash('sha512').update(bytes).digest('base64') === checksum
+  const valid = bytes => createHash('sha512').update(bytes).digest('base64') === checksum
   if (existsSync(file) && valid(await readFile(file))) return file
   const response = await fetch(url, { signal: AbortSignal.timeout(180_000) })
   if (!response.ok) throw new Error('Download failed for ' + name + ' (' + response.status + ')')
-  const bytes = license ? Buffer.from((await response.json()).content, 'base64') : Buffer.from(await response.arrayBuffer())
+  const bytes = Buffer.from(await response.arrayBuffer())
   if (!valid(bytes)) throw new Error('Invalid checksum for ' + name)
   await writeFile(file, bytes)
   return file
 }
 
 async function prepareBun(stage) {
+  const license = await readFile(bunLicense)
+  if (createHash('sha256').update(license).digest('hex') !== '362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd') {
+    throw new Error('Invalid checksum for the Bun ' + bunVersion + ' license')
+  }
+  await writeFile(join(stage, 'BUN-LICENSE.md'), license)
   const name = 'bun-' + target
   const archive = await cachedFile('oven-' + name + '-' + bunVersion + '.tgz',
     'https://registry.npmjs.org/@oven/' + name + '/-/' + name + '-' + bunVersion + '.tgz', checksums[target])
-  const license = await cachedFile('bun-license-' + bunVersion + '.md',
-    'https://api.github.com/repos/oven-sh/bun/license?ref=bun-v' + bunVersion,
-    '362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd', true)
-  await copyFile(license, join(stage, 'BUN-LICENSE.md'))
   await extractTar({ file: archive, cwd: stage, strip: 2, strict: true }, ['package/bin/' + executable])
   const bun = join(stage, executable)
   await chmod(bun, 0o755)
@@ -201,7 +201,7 @@ async function build(source, stage) {
 export async function prepareMoMoFlow() {
   if (!checksums[target]) throw new Error('Unsupported MoMo Flow target ' + target)
   const inputs = createHash('sha256').update(target)
-  for (const file of [fileURLToPath(import.meta.url), join(appDir, 'src/toonflow-service.mjs'), logoFile,
+  for (const file of [fileURLToPath(import.meta.url), join(appDir, 'src/toonflow-service.mjs'), logoFile, bunLicense,
     ...[...patches, ...Object.keys(overlays)].map(name => join(flow, name))]) {
     inputs.update(await readFile(file))
   }

@@ -5,6 +5,7 @@
 
 # The Flow build applies these diffs to a checkout with LF line endings.
 app/flow/*.patch text eol=lf
+app/flow/BUN-LICENSE.md text eol=lf
 app/native/sayhand/* text eol=lf
 
 # Cookie fixtures test BOM and line-ending variants; normalizing them removes what they test.

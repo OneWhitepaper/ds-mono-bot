@@ -28,6 +28,7 @@ const entryCode = `
     WebSearchSettingsPage,
     EngineDiagnosticsSection,
     PluginsSettingsPage,
+    PluginCenterPlugins,
     AgentPresetsSettingsPage,
     ArchivedSessionsPage,
     DefaultPermissionPresetItem,
@@ -45,6 +46,7 @@ const entryCode = `
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, SETTINGS_SECTION_SLOT } from './ui/src/slots.js'
   export { PluginDiscover } from './ui/src/plugin-discover.js'
+  export { AgentSessionMode } from './ui/src/agent-session-mode.js'
   export { ensureLocale, installLocale, t } from '../ds-bot/src/client/i18n.js'
 `
 
@@ -56,6 +58,7 @@ const { outputFiles } = await build({
   },
   bundle: true,
   format: 'cjs',
+  define: { 'import.meta.url': JSON.stringify(import.meta.url) },
   platform: 'browser',
   write: false,
   logLevel: 'silent',
@@ -130,6 +133,7 @@ const react = {
 function loadMod(callHandler = async () => ({})) {
   const listeners = new Map()
   const sandbox = {
+    AbortController,
     console: { log: () => {}, warn: () => {}, error: () => {} },
     setTimeout,
     clearTimeout,
@@ -855,6 +859,37 @@ test('shared plugin deep links and repeated navigation select the requested tab 
   assert.equal(tree.props['data-plugin-detail'], undefined)
 })
 
+test('MoMo Flow is installable from Discover and searchable in Installed, with retry on failure', async () => {
+  const { mod } = loadMod(async () => ({ available: true, bundles: [], namespaces: [], indexes: [] }))
+  const actions = []
+  const props = {
+    flow: { installed: false, state: 'uninstalled', request: action => actions.push(action) },
+    onOpenFlow: () => actions.push('open'),
+  }
+  const view = createHarness(mod.PluginCenterPlugins, props)
+  const row = tree => findAll(tree, node => node.props['data-plugin-bundle'] === 'momo-flow')[0]
+  const button = (tree, label) => findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  view.render()
+  await new Promise(setImmediate)
+  assert.equal(row(view.render()), undefined)
+  button(view.render(), 'Discover').props.onClick()
+  assert.equal(button(row(view.render({ ...props, readOnly: true })), 'Install').props.disabled, true)
+  button(row(view.render()), 'Install').props.onClick()
+  const failed = { ...props, flow: { ...props.flow, state: 'error', error: 'runtime' } }
+  assert.match(textOf(row(view.render(failed))), /Could not prepare the MoMo Flow runtime/)
+  button(row(view.render(failed)), 'Retry').props.onClick()
+  const installed = { ...props, flow: { ...props.flow, installed: true, state: 'stopped' } }
+  button(view.render(installed), 'Installed').props.onClick()
+  const tree = view.render(installed)
+  button(row(tree), 'Open').props.onClick()
+  const search = findAll(tree, node => node.props.type === 'search')[0]
+  search.props.onChange({ target: { value: 'missing' } })
+  assert.equal(row(view.render(installed)), undefined)
+  search.props.onChange({ target: { value: 'Flow' } })
+  assert.match(textOf(row(view.render(installed))), /MoMo Flow/)
+  assert.deepEqual(actions, ['install', 'install', 'open'])
+})
+
 test('returning to Installed refreshes profile packages after Bot extensions, Discover, and repeated root navigation', async () => {
   let packageName = 'original-package'
   let reads = 0
@@ -1103,6 +1138,116 @@ test('AgentPresetsSettingsPage omits verbose intro, supports whole-card 0ms opti
   assert.equal(findAll(immediate, n => n.props?.['data-preset-id'] === 'ptc')[0].props['data-active'], '')
 })
 
+test('Agent presets respect Chat visibility, preserve the default on legacy enable, and reload the available choices', async () => {
+  const writes = []
+  let chatEnabled
+  let legacyEnabled = false
+  let selected = 'ptc'
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-presets-list') {
+      return {
+        available: true, writable: true, revision: 7, chatRevision: 3, chatEnabled, legacyEnabled,
+        presets: ['ptc', 'chat', ...(legacyEnabled ? ['standard'] : [])].map(id => ({ id, isDefault: id === selected })),
+      }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      writes.push(structuredClone(payload))
+      if (payload.ns === 'ui-agent-preset') chatEnabled = payload.ops[0].value
+      else legacyEnabled = payload.ops[0].value
+      return {}
+    }
+    throw new Error(endpoint)
+  })
+  const { render } = createHarness(mod.AgentPresetsSettingsPage)
+  const settle = async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    return render()
+  }
+  const toggle = (tree, label) => findAll(tree, node => node.props?.role === 'switch' && node.props['aria-label'] === label)[0]
+  const card = (tree, id) => findAll(tree, node => node.props?.['data-preset-id'] === id)[0]
+  render()
+  const initial = await settle()
+  assert.equal(card(initial, 'chat'), undefined)
+  assert.equal(toggle(initial, 'Show Chat mode').props['aria-checked'], false)
+  assert.equal(toggle(render({ readOnly: true }), 'Show legacy presets').props.disabled, true)
+  toggle(render({ readOnly: true }), 'Show Chat mode').props.onClick()
+  assert.equal(writes.length, 0)
+  toggle(render(), 'Show Chat mode').props.onClick()
+  const withChat = await settle()
+  assert.match(textOf(card(withChat, 'chat')), /Chat mode/)
+  assert.deepEqual(writes[0], { ns: 'ui-agent-preset', expectedRevision: 3, ops: [{ op: 'set', path: ['chatEnabled'], value: true }] })
+  toggle(withChat, 'Show legacy presets').props.onClick()
+  const withLegacy = await settle()
+  assert.ok(card(withLegacy, 'standard'))
+  assert.deepEqual(writes[1], { ns: 'agent-preset-registry', expectedRevision: 7, ops: [
+    { op: 'set', path: ['legacyEnabled'], value: true },
+    { op: 'set', path: ['selectedDefault'], value: 'ptc' },
+  ] })
+  selected = 'chat'
+  chatEnabled = undefined
+  toggle(withLegacy, 'Show legacy presets').props.onClick()
+  const chatDefault = await settle()
+  assert.equal(card(chatDefault, 'standard'), undefined)
+  assert.deepEqual(writes[2].ops, [{ op: 'set', path: ['legacyEnabled'], value: false }])
+  assert.equal(toggle(chatDefault, 'Show Chat mode').props.disabled, true)
+  assert.equal(toggle(chatDefault, 'Show Chat mode').props['aria-checked'], true)
+  assert.equal(card(chatDefault, 'chat').props['data-active'], '')
+})
+
+test('the Agent header offers session-only choices, syncs a blank default and labels a fixed preset', async () => {
+  let current = 'ptc'
+  let preferred = 'ptc'
+  let selectable = true
+  let blank = true
+  const picks = []
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-presets-session-select') {
+      picks.push(structuredClone(payload))
+      current = payload.id
+    } else assert.equal(endpoint, 'engine-presets-session')
+    return {
+      available: true, current: { id: current }, blank, selectable, chatRevision: 1, chatEnabled: false,
+      presets: ['ptc', 'chat', 'standard', 'minimal'].map(id => ({ id, isDefault: preferred === id })),
+    }
+  })
+  const props = { sessionId: 'work', actions: { reportError: assert.fail }, useSessionStatus: fn => fn(new Map()) }
+  const { render } = createHarness(mod.AgentSessionMode, props)
+  const settle = async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    return render()
+  }
+  const settingsChange = id => {
+    render({ ...props, settingsOpen: true })
+    preferred = id
+    render()
+    return settle()
+  }
+  render()
+  await settle()
+  const synced = await settingsChange('standard')
+  assert.deepEqual(picks[0], { sessionId: 'work', id: 'standard', previous: 'ptc', syncDefault: true })
+  assert.match(textOf(synced), /Standard mode/)
+  blank = false
+  const imported = await settingsChange('minimal')
+  assert.equal(picks.length, 1)
+  const trigger = findAll(imported, node => node.type === 'button')[0]
+  trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 220, top: 12, bottom: 42, width: 120 }), focus() {} }
+  trigger.props.onClick({ detail: 1 })
+  render()
+  const options = findAll(render(), node => node.props?.role === 'option')
+  assert.equal(options.some(node => textOf(node) === 'Chat mode'), false)
+  options.find(node => textOf(node) === 'PTC mode').props.onClick()
+  assert.match(textOf(await settle()), /PTC mode/)
+  assert.deepEqual(picks[1], { sessionId: 'work', id: 'ptc' })
+  const readOnly = render({ ...props, readOnly: true })
+  assert.equal(readOnly.type, 'span')
+  selectable = false
+  const fixed = await settingsChange('standard')
+  assert.equal(fixed.type, 'span')
+  assert.equal(textOf(fixed), 'PTC mode')
+  assert.equal(picks.length, 2)
+})
+
 test('ArchivedSessionsPage previews inactive Classic sessions and opens candidates without archiving', async () => {
   let days = null
   const calls = []
@@ -1267,7 +1412,7 @@ test('registerEngineSettingsPlugin registers web-search and engine-diagnostics s
   mod.registerEngineSettingsPlugin(runtime)
 
   const sectionIds = Array.from(slots.list(mod.SETTINGS_SECTION_SLOT), entry => entry.id)
-  assert.deepEqual(sectionIds, ['web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
+  assert.deepEqual(sectionIds, ['account', 'web-search', 'plugins', 'engine-diagnostics', 'agent-presets', 'archived-sessions'])
   assert.equal(slots.list(mod.SETTINGS_SECTION_ICON_SLOT).some(entry => entry.id === 'engine-config'), false)
 
   const Probe = () => {

@@ -5,11 +5,24 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const stubs = {
-  'chat.js': 'export const Chat = () => null\n',
-  'agent-subagents-pane.js': `export const AgentSubagentsPane = props => ({ type: 'agent-subagents-pane', props })`,
+  'chat.js': 'export const Chat = () => null',
+  'agent-change-requests.js': 'export const AgentChangeRequestsPanel = () => null',
+  'agent-subagents-pane.js': 'export const AgentSubagentsPane = () => null',
   'cells.js': 'export const workPhrase = () => ""\n',
-  'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
-  'trace-api.js': 'export const openSessionFollow = (...args) => globalThis.__openTrace(...args)\n',
+  'api.js': `export const call = (...args) => globalThis.__testCall(...args)
+export const callKeepalive = (endpoint, payload) => {
+  try {
+    if (typeof fetch !== 'function') return
+    void fetch('api/bot', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+      keepalive: true,
+    })?.catch?.(() => {})
+  } catch {}
+}
+`,
   'primitives.js': `
     export const MarkdownText = ({ text, onOpenFile, onRevealFolder }) => ({ type: 'markdown', props: { text, onOpenFile, onRevealFolder, children: [text] } })
     export const writeClipboard = async (value) => { globalThis.__copied.push(value); return true }
@@ -66,16 +79,14 @@ const stubs = {
 
 const entryCode = `
   export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng } from './ui/src/file-preview.js'
+  export { parseJsonlTable, tryParseJsonPreview } from './ui/src/file-preview-renderers.js'
   export { parseFileTarget } from './ui/src/file-references.js'
-  export { OfficePreview, spreadsheetSelectionText } from './ui/src/office-preview.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
   export { ChangesReview } from './ui/src/changes-review.js'
   export { RightPanel, WorkspacePaneBody, buildWorkspaceTabs, buildWorkspacePluginMenuItems } from './ui/src/right-panel.js'
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, RIGHT_PANE_TAB_SLOT } from './ui/src/slots.js'
   export { createTeam } from './ui/src/team.js'
-  export { SessionTrace, SessionTraceView } from './ui/src/session-trace.js'
-  export { AgentLocalCheckout } from './ui/src/agent-change-requests.js'
   export { FolderMenu } from '../ds-bot/src/client/folder-menu.js'
   export { stepMenuFocus } from '../ds-bot/src/client/motion.js'
 `
@@ -92,13 +103,11 @@ const { outputFiles } = await build({
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   plugins: [{
     name: 'right-panel-stubs',
     setup(bundler) {
-      bundler.onResolve({ filter: /^\.\/chat\.js$/ }, () => ({ path: 'chat.js', namespace: 'rp-stub' }))
-      bundler.onResolve({ filter: /^\.\/agent-subagents-pane\.js$/ }, () => ({ path: 'agent-subagents-pane.js', namespace: 'rp-stub' }))
-      bundler.onResolve({ filter: /^\.\/api\.js$/ }, args => args.importer.replaceAll('\\', '/').endsWith('/session-trace.js') ? ({ path: 'trace-api.js', namespace: 'rp-stub' }) : null)
-      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, args => ({ path: fileURLToPath(import.meta.resolve(args.path)) }))
+      bundler.onResolve({ filter: /^\.\/(chat|agent-change-requests|agent-subagents-pane)\.js$/ }, args => ({ path: args.path.slice(2), namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /^@xterm\/(xterm|addon-fit)$/ }, args => ({ path: args.path, namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /(src\/client\/(cells|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
@@ -130,9 +139,10 @@ class TestComponent {
   setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } }
 }
 const react = {
+  memo: component => component,
+  useId: () => 'test-id',
   Component: TestComponent,
   Fragment: 'fragment',
-  memo: component => component,
   Suspense: ({ children }) => children,
   lazy(loader) {
     let resolved = null
@@ -143,13 +153,14 @@ const react = {
       return null
     }
   },
-  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.length === 1 && typeof children[0] === 'function' ? children[0] : children } }),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  createContext: value => ({ value }),
+  useContext: context => context.value,
   useState(initial) {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
   },
   useRef: initial => slot(() => ({ current: initial })),
-  useId: () => slot(() => `test-id-${current.fibers.size}-${current.fiber.index}`),
   useMemo(make, deps) {
     const cell = slot(() => ({}))
     if (!cell.deps || deps === undefined || deps.some((value, index) => value !== cell.deps[index])) {
@@ -185,7 +196,6 @@ const sandbox = {
   module: mod,
   exports: mod.exports,
   __testCall: async () => ({}),
-  __openTrace: () => ({ close() {}, reopen() {} }),
   __copied: [],
   __xterms: [],
   __fitSize: { cols: 88, rows: 26 },
@@ -250,10 +260,10 @@ const {
   FilePreview,
   HtmlPreviewFrame,
   HtmlPreviewNotice,
-  OfficePreview,
-  spreadsheetSelectionText,
   resolveRelativePreviewPath,
   convertImageBlobToPng,
+  parseJsonlTable,
+  tryParseJsonPreview,
   parseFileTarget,
   createLocalLineEditor,
   createTerminalKeyHandler,
@@ -270,9 +280,6 @@ const {
   createSlotRegistry,
   RIGHT_PANE_TAB_SLOT,
   createTeam,
-  SessionTrace,
-  SessionTraceView,
-  AgentLocalCheckout,
   FolderMenu,
   stepMenuFocus,
 } = mod.exports
@@ -281,19 +288,16 @@ const makeHostEl = (tag) => {
   const listeners = new Map()
   return {
     tagName: tag,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 0, left: 0, width: 480, height: 320 }),
+    ownerDocument: { ...sandbox.document, getSelection: () => null },
     offsetWidth: 480,
     offsetHeight: 320,
     scrollWidth: 600,
     clientWidth: 240,
     scrollLeft: 0,
-    scrollTop: 0,
-    scrollHeight: 600,
-    clientHeight: 320,
-    ownerDocument: { getElementById: () => null },
-    getBoundingClientRect: () => ({ top: 0, bottom: 320, left: 0, right: 480, width: 480, height: 320 }),
     listeners,
-    contains(element) { return element === this },
-    querySelectorAll() { return [] },
+    contains: () => false,
     focus() {},
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set())
@@ -387,543 +391,6 @@ const openPreviewMore = (inst, tree, props) => {
   inst.render(props)
   return inst.render(props)
 }
-
-test('trajectory filters original recorded events and keeps source semantics with masked details', () => {
-  const log = { events: [
-    { type: 'system/message', seq: 1, data: { turn: 1, message: { source: { kind: 'skills', form: 'catalog' }, content: [{ type: 'text', text: 'Skill directory.' }] } } },
-    { type: 'tool/call', seq: 2, data: { turn: 1, name: 'search', apiKey: 'private-key' } },
-    { type: 'llm/retry', seq: 3, data: { turn: 1, retry: 1 } },
-  ] }
-  const inst = mount(SessionTraceView, { log, target: { seq: 3, nonce: 1 } })
-  try {
-    let tree = inst.render()
-    assert.equal(all(tree, n => n.props?.className === 'dsb-trace-event').length, 3)
-    assert.equal(all(tree, n => n.props?.['data-selected'] === '')[0]?.props['data-trace-seq'], 3)
-    assert.equal(all(tree, n => n.props?.['data-context-form'] === 'catalog').length, 1)
-    assert.ok(textOf(tree).includes('Skill directory.'))
-    assert.equal(textOf(tree).includes('private-key'), false)
-    all(tree, n => n.type === 'select')[0].props.onChange({ target: { value: 'errors' } })
-    tree = inst.render()
-    assert.deepEqual(all(tree, n => n.props?.className === 'dsb-trace-event').map(n => n.props['data-trace-seq']), [3])
-    all(tree, n => n.type === 'input')[0].props.onChange({ target: { value: 'search' } })
-    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-trace-event').length, 0)
-    inst.render({ log, target: { seq: 2, nonce: 2 } })
-    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-trace-event').length, 3, 'a new Inspect target resets filters')
-  } finally { inst.unmount() }
-})
-
-test('Agent trajectory requests recorded model input only after expanding an Agent step', async () => {
-  let receive
-  const reads = []
-  sandbox.__openTrace = (_options, listener) => { receive = listener; return { close() {}, reopen() {} } }
-  sandbox.__testCall = async (endpoint, body, signal) => {
-    reads.push({ endpoint, body, signal })
-    return {
-      sessionId: 'agent-s1', selected: { turn: 2, step: 1 },
-      prompt: {
-        header: { authorization: 'mock-private-value' },
-        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'Recorded input text' }] }],
-      },
-    }
-  }
-  const props = { sessionId: 'agent-s1', showModelInput: false }
-  const inst = mount(SessionTrace, props)
-  const modelInput = tree => all(tree, n => n.props?.['data-trajectory-model-input'] === '')[0]
-  try {
-    inst.render()
-    receive('frame', {
-      type: 'snapshot', header: { id: 'agent-s1' }, cursor: 5, hasMore: false,
-      records: [{ event: { type: 'step/start', seq: 5, data: { turn: 2, step: 1 } } }],
-    })
-    assert.equal(modelInput(inst.render()), undefined)
-    const withModelInput = { ...props, showModelInput: true }
-    const details = modelInput(inst.render(withModelInput))
-    assert.ok(details)
-    assert.equal(reads.length, 0)
-    const element = { open: true }
-    details.props.onToggle({ target: element, currentTarget: element })
-    inst.render()
-    await tick()
-    const tree = inst.render()
-    assert.deepEqual(plain(reads.map(({ endpoint, body }) => ({ endpoint, body }))), [
-      { endpoint: 'session-trace', body: { sessionId: 'agent-s1', turn: 2, step: 1 } },
-    ])
-    assert.match(textOf(tree), /Recorded input text/)
-    assert.doesNotMatch(textOf(tree), /mock-private-value/)
-  } finally {
-    inst.unmount()
-    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
-    sandbox.__testCall = async () => ({})
-  }
-  assert.equal(reads[0].signal.aborted, true)
-})
-
-test('Agent trajectory renders the full ledger and reveals merged event targets before loading a recorded prompt', async () => {
-  let receive
-  const reads = []
-  sandbox.__openTrace = (_options, listener) => { receive = listener; return { close() {}, reopen() {} } }
-  sandbox.__testCall = async (endpoint, body) => {
-    reads.push({ endpoint, body })
-    return { sessionId: 'agent-full', selected: { turn: 1, step: 1 }, prompt: {
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'Complete recorded prompt' }] }],
-    } }
-  }
-  const props = { sessionId: 'agent-full', presentation: 'timeline', showModelInput: true, target: { seq: 11, nonce: 1 } }
-  const inst = mount(SessionTrace, props)
-  const row = tree => all(tree, n => n.props?.['data-trajectory-seq'] === 10)[0]
-  const event = (seq, type, data) => ({ event: { seq, type, time: seq * 10, data } })
-  const text = value => [{ type: 'text', text: value }]
-  try {
-    inst.render()
-    receive('frame', { type: 'snapshot', header: { id: 'agent-full' }, cursor: 13, hasMore: false, records: [
-      event(1, 'turn/start', { turn: 1 }),
-      event(2, 'system/message', { message: { content: text('Workspace rules') } }),
-      event(3, 'user/message', { source: { kind: 'user' }, content: text('Inspect fixtures') }),
-      event(4, 'step/start', { turn: 1, step: 1 }),
-      ...Array.from({ length: 5 }, (_, i) => event(i + 5, 'user/message', { source: { kind: 'context' }, content: text(`Recorded context ${i}`) })),
-      event(10, 'tool/call', { turn: 1, step: 1, callId: 'c1', name: 'read_file', arguments: '{"path":"fixture.txt"}' }),
-      event(11, 'tool/result', { turn: 1, step: 1, message: { source: { callId: 'c1' }, content: text('Complete tool output') } }),
-      event(12, 'assistant/message', { turn: 1, step: 1, message: { content: text('Finished inspection') } }),
-      event(13, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
-    ] })
-    inst.render()
-    let tree = inst.render()
-    assert.ok(all(tree, n => n.props?.['data-trajectory-seq'] !== undefined).length > 6)
-    assert.deepEqual(all(tree, n => n.props?.['data-trajectory-lane']).map(n => n.props['data-trajectory-lane']), ['input', 'model', 'tool'])
-    assert.equal(row(tree).props['data-selected'], '')
-    assert.match(textOf(row(tree)), /Arguments.*fixture\.txt.*Result.*Complete tool output/s)
-    assert.equal(all(tree, n => n.props?.['data-trajectory-seq'] === 11).length, 0, 'the result belongs to its original call')
-    assert.deepEqual(reads, [])
-
-    inst.render({ ...props, target: { seq: 4, nonce: 2 } })
-    tree = inst.render()
-    const modelInput = all(tree, n => n.props?.['data-trajectory-model-input'] === '')[0]
-    assert.ok(modelInput)
-    assert.deepEqual(reads, [], 'expanding the model row does not request the recorded input')
-    const detail = { open: true }
-    modelInput.props.onToggle({ target: detail, currentTarget: detail })
-    inst.render()
-    await tick()
-    tree = inst.render()
-    assert.match(textOf(tree), /Complete recorded prompt/)
-    assert.deepEqual(plain(reads), [{ endpoint: 'session-trace', body: { sessionId: 'agent-full', turn: 1, step: 1 } }])
-  } finally {
-    inst.unmount()
-    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
-    sandbox.__testCall = async () => ({})
-  }
-})
-
-test('Agent timeline labels bounded event details instead of silently truncating expanded content', () => {
-  let receive
-  sandbox.__openTrace = (_options, listener) => { receive = listener; return { close() {}, reopen() {} } }
-  const inst = mount(SessionTrace, { sessionId: 'bounded', presentation: 'timeline', target: { seq: 1, nonce: 1 } })
-  try {
-    inst.render()
-    receive('frame', { type: 'snapshot', header: { id: 'bounded' }, cursor: 1, hasMore: false, records: [{ event: {
-      seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Readable '.repeat(16000) }] },
-    } }] })
-    inst.render()
-    const tree = inst.render()
-    assert.match(textOf(tree), /Some event details were omitted because of size limits\./)
-    assert.match(textOf(tree), /Readable/)
-  } finally {
-    inst.unmount()
-    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
-  }
-})
-
-test('Agent timeline keeps earlier pages and search across hidden tabs, then clears them for a different session', async () => {
-  const handles = []
-  sandbox.__openTrace = (options, listener) => {
-    const handle = { options, listener, closed: false, close() { this.closed = true }, reopen() {} }
-    handles.push(handle)
-    return handle
-  }
-  const props = { sessionId: 'timeline-one', presentation: 'timeline' }
-  const inst = mount(SessionTrace, props)
-  const records = (seq, value) => [{ event: { seq, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: value }] } } }]
-  sandbox.__testCall = async () => ({ records: records(1, 'Earlier fixture'), hasMore: false })
-  try {
-    inst.render()
-    handles[0].listener('frame', { type: 'snapshot', header: { id: props.sessionId }, cursor: 2, hasMore: true, records: records(2, 'Latest fixture') })
-    let tree = inst.render()
-    all(tree, n => n.type === 'button' && textOf(n) === 'Load earlier events')[0].props.onClick()
-    await tick()
-    tree = inst.render()
-    assert.match(textOf(tree), /Earlier fixture/)
-    all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: 'Earlier' } })
-    inst.render({ ...props, visible: false })
-    assert.equal(handles[0].closed, true)
-    inst.render({ ...props, visible: true })
-    assert.equal(handles[1].options.after(), 2)
-    handles[1].listener('frame', { type: 'snapshot', header: { id: props.sessionId }, cursor: 2, hasMore: true, records: records(2, 'Latest fixture') })
-    tree = inst.render()
-    assert.match(textOf(tree), /Earlier fixture/)
-    assert.equal(all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.value, 'Earlier')
-    inst.render({ ...props, sessionId: 'timeline-two' })
-    assert.equal(handles[1].closed, true)
-    tree = inst.render()
-    assert.doesNotMatch(textOf(tree), /Earlier fixture/)
-    assert.equal(handles[2].options.after(), -1)
-    assert.equal(all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.value, '')
-  } finally {
-    inst.unmount()
-    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
-    sandbox.__testCall = async () => ({})
-  }
-})
-
-test('trajectory follows public durable events, reloads gaps, and cancels pages when its session changes', async () => {
-  const handles = []
-  const listeners = new Set()
-  const feed = { on(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
-  sandbox.__openTrace = (options, receive) => {
-    const handle = { options, receive, closed: false, reopened: 0, close() { this.closed = true }, reopen() { this.reopened += 1 } }
-    handles.push(handle)
-    return handle
-  }
-  const pages = []
-  sandbox.__testCall = (endpoint, body, signal) => {
-    assert.equal(endpoint, 'session-page')
-    return new Promise(resolve => pages.push({ body, signal, resolve }))
-  }
-  const inst = mount(SessionTrace, { sessionId: 's1', feed, readOnly: true })
-  const snapshot = (id, seq) => ({ type: 'snapshot', header: { id }, cursor: seq, hasMore: true, records: [{ event: { type: 'request/header', seq, data: { turn: seq } } }] })
-  try {
-    inst.render()
-    handles[0].receive('frame', snapshot('s1', 5))
-    let tree = inst.render()
-    assert.equal(handles[0].options.after(), 5)
-    handles[0].receive('frame', { type: 'assistant-stream', frame: { revision: 9 } })
-    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-trace-event').length, 1)
-    handles[0].receive('frame', { type: 'event', event: { type: 'llm/retry', seq: 7, data: { turn: 5 } } })
-    assert.equal(handles[0].reopened, 1)
-    assert.equal(handles[0].options.after(), undefined)
-    handles[0].receive('frame', snapshot('s1', 7))
-    for (const listener of listeners) listener('revision', {})
-    assert.equal(handles[0].reopened, 2)
-    assert.equal(handles[0].options.after(), undefined, 'read-only changes request an authoritative opening')
-    handles[0].receive('frame', snapshot('s1', 7))
-    tree = inst.render()
-    all(tree, n => n.type === 'button' && textOf(n) === 'Load earlier')[0].props.onClick()
-    assert.equal(pages.length, 1)
-    assert.equal(pages[0].body.sessionId, 's1')
-    inst.render({ sessionId: 's2', feed, readOnly: true })
-    assert.equal(handles[0].closed, true)
-    assert.equal(pages[0].signal.aborted, true)
-    pages[0].resolve({ records: [{ event: { type: 'tool/call', seq: 6, data: { name: 'old-session' } } }], hasMore: false })
-    handles[0].receive('frame', snapshot('s1', 99))
-    handles[1].receive('frame', snapshot('s2', 10))
-    await tick()
-    tree = inst.render()
-    assert.deepEqual(all(tree, n => n.props?.className === 'dsb-trace-event').map(n => n.props['data-trace-seq']), [10])
-    handles[1].receive('error', { message: 'private-error-details' })
-    tree = inst.render()
-    assert.equal(textOf(tree).includes('private-error-details'), false)
-    all(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0].props.onClick()
-    assert.equal(handles[1].reopened, 1)
-    assert.equal(handles[1].options.after(), undefined)
-  } finally {
-    inst.unmount()
-    assert.equal(handles.at(-1).closed, true)
-    assert.equal(listeners.size, 0)
-    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
-    sandbox.__testCall = async () => ({})
-  }
-})
-
-test('opening trajectory preserves the selected chat and removes its tab on close or navigation', async () => {
-  const calls = []
-  sandbox.__testCall = async endpoint => {
-    calls.push(endpoint)
-    return endpoint === 'state' ? { revision: 1, bots: [{ id: 'b1', name: 'Alpha', sessions: ['s1'] }, { id: 'b2', name: 'Beta', sessions: ['s2'] }], rooms: [], agents: [] } : {}
-  }
-  const team = createTeam()
-  await team.actions.refreshLocale()
-  team.actions.openSession('b1')
-  const before = team.snapshots.shown()
-  const beforeCalls = calls.length
-  team.actions.openSessionTrace('s1', { turn: 4, seq: 20, raw: 'not-stored' })
-  assert.equal(team.snapshots.shown(), before)
-  assert.equal(calls.length, beforeCalls, 'Inspect does not send, navigate, or edit the session')
-  let panel = team.snapshots.ui().rightPanel
-  assert.deepEqual(plain(panel.trace), { sessionId: 's1', turn: 4, seq: 20, nonce: 1 })
-  assert.equal(buildWorkspaceTabs(panel)[0].label, 'Trajectory')
-  team.actions.openFiles()
-  team.actions.closeWorkspaceTab('trajectory')
-  assert.equal(team.snapshots.ui().rightPanel.trace, null)
-  team.actions.openSessionTrace('s1')
-  team.actions.openSession('b2')
-  panel = team.snapshots.ui().rightPanel
-  assert.equal(panel.trace, null)
-  assert.deepEqual(plain(panel.tabs), ['files'])
-  sandbox.__testCall = async () => ({})
-})
-
-test('Agent subagents open in a scoped workspace tab and jump within the unchanged conversation', async () => {
-  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
-    revision: 1,
-    bots: [{ id: 'b1', name: 'Alpha', sessions: ['bot-s1'] }],
-    rooms: [],
-    agents: [{ id: 'a1', name: 'MoMo Agent', sessions: ['agent-s1', 'agent-s2'] }],
-  } : {}
-  try {
-    const team = createTeam()
-    await team.actions.refreshLocale()
-    team.actions.openSession('b1')
-    assert.equal(team.actions.openAgentSubagents('bot-s1'), false)
-    team.actions.openAgentSession('agent-s1')
-    assert.equal(team.actions.openAgentSubagents('agent-s2'), false)
-    team.actions.openFiles()
-    assert.equal(team.actions.openAgentSubagents('agent-s1'), true)
-    assert.equal(team.snapshots.shown(), 'agent-s1')
-    let panel = team.snapshots.ui().rightPanel
-    assert.deepEqual(plain(panel.tabs), ['files', 'agent-subagents'])
-    assert.equal(panel.tab, 'agent-subagents')
-    assert.equal(panel.agentSubagents.sessionId, 'agent-s1')
-    assert.equal(buildWorkspaceTabs(panel)[1].closable, true)
-
-    team.actions.setRightPanelTab('files')
-    team.actions.setRightPanelTab('agent-subagents')
-    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-subagents')
-    const jumpPath = [{ sessionId: 'parent', parentSessionId: 'agent-s1', mode: 'unknown' },
-      { sessionId: 'child', parentSessionId: 'parent', mode: 'continuable', label: 'Follow up' }]
-    assert.equal(team.actions.openAgentSubagentConversation('agent-s2', jumpPath), false)
-    assert.equal(team.actions.openAgentSubagentConversation('agent-s1', [jumpPath[1]]), false)
-    assert.equal(team.actions.openAgentSubagentConversation('agent-s1', jumpPath.slice(0, 1)), false)
-    assert.equal(team.actions.openAgentSubagentConversation('agent-s1', jumpPath), true)
-    const continuation = team.snapshots.ui().agentSubagentConversation
-    assert.deepEqual(plain(continuation), { sessionId: 'agent-s1', path: jumpPath })
-    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-subagents')
-    team.actions.finishAgentSubagentConversation(continuation)
-    assert.equal(team.snapshots.ui().agentSubagentConversation, null)
-    assert.equal(team.actions.jumpToAgentMessage('agent-s1', {}), false)
-    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 2, sourceSessionId: 'agent-s2' }), false)
-    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 2, sessionIds: ['agent-s2'] }), false)
-    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 2, messageId: 'event:10' }), true)
-    const jump = team.snapshots.ui().messageJump
-    assert.equal(jump.sessionId, 'agent-s1')
-    assert.equal(jump.messageId, 'event:10')
-    assert.equal(team.snapshots.shown(), 'agent-s1')
-    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-subagents')
-    team.actions.finishMessageJump(jump)
-    assert.equal(team.snapshots.ui().messageJump, null)
-
-    team.actions.closeWorkspaceTab('agent-subagents')
-    panel = team.snapshots.ui().rightPanel
-    assert.deepEqual(plain(panel.tabs), ['files'])
-    assert.equal(panel.agentSubagents, null)
-    team.actions.setRightPanelTab('agent-subagents')
-    assert.equal(team.snapshots.ui().rightPanel.tab, 'files')
-
-    team.actions.openAgentSubagents('agent-s1')
-    team.actions.openAgentSubagentConversation('agent-s1', jumpPath)
-    team.actions.jumpToAgentMessage('agent-s1', { turn: 3 })
-    team.actions.openAgentSession('agent-s2')
-    panel = team.snapshots.ui().rightPanel
-    assert.deepEqual(plain(panel.tabs), ['files'])
-    assert.equal(panel.agentSubagents, null)
-    assert.equal(team.snapshots.ui().messageJump, null)
-    assert.equal(team.snapshots.ui().agentSubagentConversation, null)
-    assert.equal(team.actions.jumpToAgentMessage('agent-s1', { turn: 1 }), false)
-    team.actions.openAgentSubagents('agent-s2')
-    await team.actions.setSurface('bot')
-    assert.equal(team.snapshots.ui().rightPanel, null)
-  } finally {
-    sandbox.__testCall = async () => ({})
-  }
-})
-
-test('the workspace displays subagents only for their own conversation', async () => {
-  const panel = { tabs: ['agent-subagents', 'files'], tab: 'agent-subagents', agentSubagents: { sessionId: 'agent-s1' } }
-  const catalog = { rows: [] }
-  const props = { sessionId: 'agent-s1', panel, team: { actions: {} }, agentSubagents: { sessionId: 'agent-s1', catalog } }
-  const inst = mount(WorkspacePaneBody, props)
-  const getPane = tree => all(tree, node => node.type === 'agent-subagents-pane')[0]
-  try {
-    inst.render()
-    await tick()
-    const active = getPane(inst.render())
-    assert.equal(active.props.visible, true)
-    assert.equal(active.props.catalog, catalog)
-    assert.equal(getPane(inst.render({ ...props, panel: { ...panel, tab: 'files' } })).props.visible, false)
-    assert.equal(getPane(inst.render({ ...props, sessionId: 'agent-s2' })), undefined)
-    const mismatched = getPane(inst.render({ ...props, agentSubagents: { sessionId: 'agent-s2', catalog } }))
-    assert.equal(mismatched.props.catalog, undefined)
-  } finally {
-    inst.unmount()
-  }
-})
-
-test('opening changes reports success only while the originating conversation is still shown', async () => {
-  let resolveChanges
-  sandbox.__testCall = async endpoint => {
-    if (endpoint === 'changes-check') return new Promise(resolve => { resolveChanges = resolve })
-    if (endpoint === 'state') return {
-      revision: 1, bots: [], rooms: [],
-      agents: [{ id: 'a1', name: 'MoMo Agent', sessions: ['agent-s1', 'agent-s2'] }],
-    }
-    return {}
-  }
-  try {
-    const team = createTeam()
-    await team.actions.refreshLocale()
-    team.actions.openAgentSession('agent-s1')
-    assert.equal(await team.actions.openChanges({ sessionId: '', seq: 5 }), false)
-    const unavailable = team.actions.openChanges({ sessionId: 'agent-s1', seq: 5 })
-    resolveChanges(false)
-    assert.equal(await unavailable, false)
-    assert.equal(team.snapshots.ui().rightPanel, null)
-    const stale = team.actions.openChanges({ sessionId: 'agent-s1', seq: 5 })
-    team.actions.openAgentSession('agent-s2')
-    resolveChanges(true)
-    assert.equal(await stale, false)
-    assert.equal(team.snapshots.ui().rightPanel, null)
-    const staleAfterReturn = team.actions.openChanges({ sessionId: 'agent-s2', seq: 5 })
-    team.actions.openAgentSession('agent-s1')
-    team.actions.openAgentSession('agent-s2')
-    resolveChanges(true)
-    assert.equal(await staleAfterReturn, false)
-    const available = team.actions.openChanges({ sessionId: 'agent-s2', seq: 6 })
-    resolveChanges(true)
-    assert.equal(await available, true)
-    assert.equal(team.snapshots.ui().rightPanel.tab, 'changes')
-  } finally {
-    sandbox.__testCall = async () => ({})
-  }
-})
-
-for (const presentation of ['events', 'timeline']) test(`Inspect pages toward an older ${presentation} event and stops when the exact target arrives`, async () => {
-  let receive
-  sandbox.__openTrace = (_options, onEvent) => { receive = onEvent; return { close() {}, reopen() {} } }
-  const reads = []
-  sandbox.__testCall = async (endpoint, body) => {
-    assert.equal(endpoint, 'session-page')
-    reads.push(body.beforeSeq)
-    return { records: [{ event: { type: 'llm/retry', seq: 4, data: { turn: 1 } } }], hasMore: false }
-  }
-  const inst = mount(SessionTrace, { sessionId: 's1', presentation, target: { seq: 4, nonce: 1 } })
-  try {
-    inst.render()
-    receive('frame', { type: 'snapshot', header: { id: 's1' }, cursor: 5, hasMore: true, records: [{ event: { type: 'turn/end', seq: 5, data: { turn: 2 } } }] })
-    inst.render()
-    await tick()
-    inst.render()
-    const tree = inst.render()
-    assert.deepEqual(reads, [5])
-    const seqAttribute = presentation === 'timeline' ? 'data-trajectory-seq' : 'data-trace-seq'
-    const focused = all(tree, node => node.props?.['data-selected'] === '' && node.props[seqAttribute] !== undefined)[0]
-    assert.equal(focused?.props[seqAttribute], 4)
-    inst.render()
-    assert.deepEqual(reads, [5])
-  } finally {
-    inst.unmount()
-    sandbox.__openTrace = () => ({ close() {}, reopen() {} })
-    sandbox.__testCall = async () => ({})
-  }
-})
-
-test('Forge expands independent file diffs, preserves them on refresh and stages only from the writable checkout', async () => {
-  const calls = []
-  let stale = true
-  const feature = { ref: 'refs/heads/feature', name: 'feature', worktree: '/repo-linked' }
-  const commits = [{ sha: 'a'.repeat(40), title: 'First change' }, { sha: 'b'.repeat(40), title: 'Second change' }]
-  const hunk = line => ({ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [line] })
-  sandbox.__testCall = async (endpoint, body) => {
-    calls.push([endpoint, plain(body)])
-    if (endpoint === 'workspace-forge-local-bases') return { automatic: { name: 'main' }, local: body.head ? [] : [feature], remote: [] }
-    if (endpoint === 'workspace-forge-local-commits') return { commits, truncated: false }
-    if (endpoint === 'workspace-forge-local-diff') return { files: [
-      { path: 'src/main.js', digest: 'seen-file', additions: 1, deletions: 0, hunks: [hunk('+first diff')] },
-      { path: 'src/other.js', digest: 'other-file', additions: 1, deletions: 0, hunks: [hunk('+second diff')] },
-    ] }
-    if (endpoint === 'workspace-forge-local-write') {
-      if (stale) throw Object.assign(new Error('The file changed. Refresh and try again.'), { code: 'forgePanel/local-stale' })
-      return { undo: 'c'.repeat(40) }
-    }
-    return {}
-  }
-  const props = { sessionId: 'agent', revision: 0, readOnly: false, state: { directory: '/repo', checkout: { state: 'ready', checkout: { root: '/repo', branch: 'main', commit: '123abcd' } } } }
-  const inst = mount(AgentLocalCheckout, props)
-  const ariaButton = (tree, label) => all(tree, node => node.type === 'button' && node.props?.['aria-label'] === label)[0]
-  const fileToggle = (tree, path) => all(tree, node => node.type === 'button' && node.props?.title === path)[0]
-  const clickText = (tree, label) => all(tree, node => node.type === 'button' && textOf(node).trim() === label)[0].props.onClick()
-  const select = (tree, title, label) => {
-    const trigger = ariaButton(tree, title)
-    assert.equal(trigger.props['aria-haspopup'], 'listbox')
-    trigger.props.onClick({ detail: 1 })
-    const opened = inst.render()
-    const options = all(opened, node => node.props?.role === 'listbox' && node.props?.['aria-label'] === title)[0]
-    const option = all(options, node => node.props?.role === 'option' && textOf(node).trim() === label)[0]
-    assert.ok(option, `Missing ${label} option for ${title}`)
-    option.props.onClick()
-  }
-  const renderResult = async (next = inst.props) => {
-    inst.render(next)
-    await tick()
-    return inst.render()
-  }
-  const writeControls = tree => all(tree, node => node.type === 'button'
-    && /^(?:Stage|Unstage)(?: (?:all files|src\/.*))?$/.test(node.props['aria-label'] ?? textOf(node).trim()))
-  try {
-    let tree = await renderResult()
-    assert.equal(ariaButton(tree, 'Local comparison').props['data-value'], 'unstaged')
-    assert.equal(fileToggle(tree, 'src/main.js').props['aria-expanded'], true)
-    assert.equal(fileToggle(tree, 'src/other.js').props['aria-expanded'], false)
-    fileToggle(tree, 'src/other.js').props.onClick()
-    tree = inst.render()
-    assert.match(textOf(tree), /first diff/)
-    assert.match(textOf(tree), /second diff/)
-    tree = await renderResult({ ...props, revision: 1 })
-    assert.equal(fileToggle(tree, 'src/main.js').props['aria-expanded'], true)
-    assert.equal(fileToggle(tree, 'src/other.js').props['aria-expanded'], true)
-    clickText(tree, 'Collapse all')
-    tree = inst.render()
-    assert.doesNotMatch(textOf(tree), /first diff|second diff/)
-    clickText(tree, 'Expand all')
-    tree = inst.render()
-    assert.equal(fileToggle(tree, 'src/other.js').props['aria-expanded'], true)
-    ariaButton(tree, 'Stage src/main.js').props.onClick()
-    tree = await renderResult()
-    assert.match(textOf(tree), /The file changed\. Refresh and try again\./)
-    stale = false
-    clickText(tree, 'Refresh changes')
-    tree = await renderResult()
-    ariaButton(tree, 'Stage src/main.js').props.onClick()
-    await tick()
-    tree = await renderResult()
-    assert.deepEqual(calls.filter(([name]) => name === 'workspace-forge-local-write').at(-1)[1], {
-      sessionId: 'agent', directory: '/repo', write: { kind: 'stage', files: [{ path: 'src/main.js', digest: 'seen-file' }] },
-    })
-    select(tree, 'Local comparison', 'Staged changes')
-    tree = await renderResult()
-    ariaButton(tree, 'Unstage src/main.js').props.onClick()
-    await tick()
-    assert.deepEqual(calls.filter(([name]) => name === 'workspace-forge-local-write').at(-1)[1].write, { kind: 'unstage', paths: ['src/main.js'] })
-    tree = await renderResult()
-    select(tree, 'Read branch or worktree', 'feature · Linked worktree')
-    tree = await renderResult()
-    assert.equal(writeControls(tree).length, 0)
-    assert.match(textOf(tree), /Reading another worktree/)
-    select(tree, 'Local comparison', 'Changes since base')
-    tree = await renderResult()
-    select(tree, 'First commit', 'aaaaaaaa · First change')
-    tree = await renderResult()
-    select(tree, 'Last commit', 'bbbbbbbb · Second change')
-    tree = await renderResult()
-    const scope = calls.filter(([name]) => name === 'workspace-forge-local-diff').at(-1)[1].scope
-    assert.deepEqual(scope, { kind: 'branch', head: feature.ref, base: null, commits: { from: commits[0].sha, to: commits[1].sha } })
-    select(tree, 'Read branch or worktree', 'Current checkout')
-    tree = inst.render()
-    select(tree, 'Local comparison', 'Staged changes')
-    tree = await renderResult({ ...props, readOnly: true })
-    assert.equal(writeControls(tree).length, 0)
-  } finally {
-    inst.unmount()
-    sandbox.__testCall = async () => ({})
-  }
-})
 
 test('parseDelimitedTable handles quoted commas, escaped quotes, empty records, CRLF, TSV, and exact row caps', () => {
   const csv = '\uFEFF"Name","Note"\r\n"Alice, Jr.","Says ""hi"""\r\nBob,Plain\r\n'
@@ -1032,93 +499,6 @@ test('FilePreview renders Markdown, CSV table, strictly sandboxed HTML, PDF (Off
   assert.equal(revokedUrls.length, 1, 'PDF blob URL must be revoked on unmount')
 })
 
-test('the Canvas device viewport preserves the interactive iframe sandbox', () => {
-  const view = mount(HtmlPreviewFrame, { html: '<p>Canvas</p>', title: 'Canvas', interactive: true, width: 768 })
-  try {
-    const frame = all(view.render(), node => node.type === 'iframe')[0]
-    assert.equal(frame.props.style.width, 768)
-    assert.equal(frame.props.sandbox, 'allow-scripts')
-    assert.equal(frame.props.referrerPolicy, 'no-referrer')
-    assert.equal(frame.props.srcDoc, '<p>Canvas</p>')
-  } finally {
-    view.unmount()
-  }
-})
-
-test('FilePreview offers matching Side Apps and returns to its built-in preview', () => {
-  const chosen = []
-  const fileAppId = 'plugin:side-app:reader/markdown'
-  const view = mount(() => {
-    const [current, setCurrent] = react.useState(null)
-    return react.createElement(FilePreview, {
-      file: { kind: 'markdown', name: 'Guide.md', path: '/repo/Guide.md', root: '/repo', size: 12, text: '# Guide' },
-      sideApps: [{ id: fileAppId, label: 'Reader', icon: () => null }],
-      customPreview: current ? react.createElement('div', { 'data-reader': '' }, 'Reader content') : null,
-      onOpenSideApp: id => { chosen.push(id); setCurrent(id) },
-    })
-  })
-  try {
-    let tree = openPreviewMore(view, view.render())
-    const reader = all(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && /Open in Reader/.test(textOf(node)))[0]
-    assert.ok(reader)
-    reader.props.onClick()
-    assert.deepEqual(chosen, [fileAppId])
-    assert.equal(all(view.render(), node => node.props?.['data-reader'] !== undefined).length, 1)
-
-    tree = openPreviewMore(view, view.render())
-    const builtIn = all(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && /^Preview$/.test(textOf(node).trim()))[0]
-    assert.ok(builtIn)
-    builtIn.props.onClick()
-    assert.deepEqual(chosen, [fileAppId, null])
-    assert.equal(all(view.render(), node => node.props?.['data-reader'] !== undefined).length, 0)
-  } finally {
-    view.unmount()
-  }
-})
-
-test('Office preview expands, presents slides, and reports fullscreen fallback without losing the document', async () => {
-  const view = mount(({ file }) => react.createElement(OfficePreview, { file }, 'PDF content'), { file: { kind: 'pdf', name: 'slides.pptx', path: '/work/slides.pptx', convertedFrom: '.pptx' } })
-  try {
-    let tree = view.render()
-    assert.match(textOf(tree), /PDF compatibility preview/)
-    assert.ok(all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Present').length)
-    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Expand preview')[0].props.onClick()
-    tree = view.render()
-    assert.equal(all(tree, node => node.props?.role === 'dialog' && node.props?.['aria-modal'] === true).length, 1)
-    assert.match(textOf(tree), /PDF content/)
-    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Present')[0].props.onClick()
-    await Promise.resolve()
-    tree = view.render()
-    assert.match(textOf(tree), /Fullscreen is unavailable/)
-    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Return to panel')[0].props.onClick()
-    tree = view.render()
-    assert.equal(all(tree, node => node.props?.role === 'dialog').length, 0)
-    assert.match(textOf(tree), /PDF content/)
-  } finally { view.unmount() }
-})
-
-test('spreadsheet selection copies a rectangular range with lossless tabular escaping', async () => {
-  const rows = [[{ v: 'one' }, { v: 'a\tb' }], [{ v: 'three' }, { v: 'line\n"two"' }]]
-  assert.equal(spreadsheetSelectionText(rows, { anchorR: 1, anchorC: 1, r: 0, c: 0 }), 'one\t"a\tb"\nthree\t"line\n""two"""')
-  const view = mount(FilePreview, { file: { kind: 'spreadsheet', path: '/work/sheet.xlsx', name: 'sheet.xlsx', sheets: [{ name: 'Data', rows, colCount: 2 }] } })
-  try {
-    let tree = view.render()
-    const cells = all(tree, node => node.props?.role === 'gridcell')
-    cells[0].props.onClick()
-    tree = view.render()
-    all(tree, node => node.props?.role === 'gridcell')[3].props.onClick({ shiftKey: true })
-    tree = view.render()
-    assert.equal(all(tree, node => node.props?.role === 'gridcell' && node.props?.['aria-selected']).length, 4)
-    all(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Copy selection')[0].props.onClick()
-    await Promise.resolve()
-    assert.equal(sandbox.__copied.at(-1), 'one\t"a\tb"\nthree\t"line\n""two"""')
-    const grid = all(tree, node => node.props?.className === 'dsb-pv-table-wrap dsb-pv-sheet-wrap')[0]
-    grid.props.onKeyDown({ key: 'ArrowLeft', shiftKey: true, preventDefault() {} })
-    tree = view.render()
-    assert.equal(all(tree, node => node.props?.role === 'gridcell' && node.props?.['aria-selected']).length, 2)
-  } finally { view.unmount() }
-})
-
 test('HtmlPreviewFrame keeps the iframe isolated and the blocked notice outside it without a DOM parser', () => {
   const framed = mount(HtmlPreviewFrame, { html: '<!doctype html><p>Hello</p>', title: 'demo.html' })
   try {
@@ -1136,7 +516,7 @@ test('HtmlPreviewFrame keeps the iframe isolated and the blocked notice outside 
     const tree = notice.render()
     const banner = all(tree, n => n.props?.className === 'dsb-pv-banner')[0]
     assert.ok(banner)
-    assert.match(textOf(tree), /Document scripts and unapproved resources are blocked/)
+    assert.match(textOf(tree), /unapproved resources are blocked/)
     assert.equal(all(tree, n => n.type === 'iframe').length, 0, 'notice is outside the iframe')
   } finally {
     notice.unmount()
@@ -1324,6 +704,26 @@ test('Unified right sidebar coexists across Details, Side chat, Files, Preview, 
     assert.equal(snap.view, 'details')
     assert.equal(snap.rightPanel, null)
 
+    // A file opened from a Worker Session goes back to it, whatever else is open.
+    for (const others of [[], ['files']]) {
+      if (others.length > 0) team.actions.openFiles()
+      team.actions.openWorker('b1', { id: 'w1', title: 'Draft' })
+      team.actions.openFile('src/app.js')
+      assert.equal(probe.render().props.view, 'workspace')
+      team.actions.closeWorkspaceTab(appPreviewId)
+      snap = probe.render().props
+      assert.equal(snap.view, 'worker')
+      assert.equal(team.snapshots.ui().worker, 'w1')
+      assert.deepEqual(plain(snap.rightPanel?.tabs ?? []), others)
+    }
+    // Once that Worker's tab is closed, there is nothing to go back to.
+    team.actions.openFile('src/app.js')
+    team.actions.closeWorker('b1', 'w1')
+    team.actions.closeWorkspaceTab(appPreviewId)
+    assert.equal(probe.render().props.view, 'workspace')
+    team.actions.closeWorkspaceTab('files')
+    assert.equal(probe.render().props.view, 'details')
+
     team.actions.openFiles()
     team.actions.openFile('src/app.js')
     team.actions.closeWorkspaceTab(appPreviewId)
@@ -1337,12 +737,17 @@ test('Unified right sidebar coexists across Details, Side chat, Files, Preview, 
     snap = probe.render().props
     assert.equal(snap.details, 'b1')
     assert.equal(snap.view, 'workspace')
-    assert.deepEqual(plain(snap.rightPanel.tabs), [appPreviewId])
+    assert.deepEqual(plain(snap.rightPanel.tabs), ['files', appPreviewId], 'the closed panel kept its Files tab')
     team.actions.closeWorkspaceTab(appPreviewId)
-    assert.equal(probe.render().props.details, null, 'closing the only preview restores the collapsed panel')
+    assert.equal(probe.render().props.details, null, 'closing the preview restores the collapsed panel')
     assert.equal(probe.render().props.rightPanel, null)
     assert.equal(team.snapshots.ui().panelYield, false)
     assert.equal(team.snapshots.shown(), 'b1')
+
+    // From here the closed panel holds nothing.
+    team.actions.openFiles()
+    team.actions.closeWorkspaceTab('files')
+    team.actions.closePanel()
 
     team.actions.openFile('src/app.js')
     team.actions.openFile('README.md')
@@ -1414,9 +819,10 @@ test('Unified right sidebar coexists across Details, Side chat, Files, Preview, 
     assert.equal(probe.render().props.details, null, 'the preview opened from collapsed still restores collapse when closed last')
     assert.equal(probe.render().props.rightPanel, null)
 
-    // Toggle closes unified panel when viewing workspace, and opens Files otherwise.
+    // Toggle opens the panel (on Details when it held nothing) and closes it from any view.
     team.actions.toggleRightPanel()
-    assert.equal(probe.render().props.view, 'workspace')
+    assert.equal(probe.render().props.details, 'b1')
+    assert.equal(probe.render().props.view, 'details')
     team.actions.toggleRightPanel()
     assert.equal(probe.render().props.details, null)
     assert.equal(probe.render().props.rightPanel, null)
@@ -5051,7 +4457,7 @@ test('Per-session right panel preview tabs persist across Bot switches and reloa
   team.actions.openSession('b1')
   const probe = mount(() => ({
     type: 'probe',
-    props: team.hooks.useUi(s => ({ details: s.details, view: s.view, rightPanel: s.rightPanel })),
+    props: team.hooks.useUi(s => ({ details: s.details, view: s.view, rightPanel: s.rightPanel, panelYield: s.panelYield })),
   }), {})
   try {
     team.actions.openFiles()
@@ -5073,13 +4479,69 @@ test('Per-session right panel preview tabs persist across Bot switches and reloa
     assert.equal(probe.render().props.rightPanel.tab, tabC)
     assert.ok(storageMap.get('dsb.workspace.tabs.v1')?.includes('src/a.js'))
 
-    // Close to Right from tabA removes tabB and tabC, keeping files and tabA.
-    team.actions.closeWorkspaceTabsToRight(tabA)
-    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files', tabA])
+    // Closing the panel puts it away: the same tabs come back, with the same one in front,
+    // whichever opener brings it back.
+    team.actions.setRightPanelTab(tabB)
+    team.actions.toggleRightPanel()
+    assert.equal(probe.render().props.details, null)
+    team.actions.toggleRightPanel()
+    assert.equal(probe.render().props.view, 'workspace')
+    assert.equal(probe.render().props.rightPanel.tab, tabB)
+    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files', tabA, tabB, tabC])
+    team.actions.closeOverlay()
+    team.actions.toggleDetails('b1')
+    assert.equal(probe.render().props.view, 'details')
+    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files', tabA, tabB, tabC])
 
-    // Close Others on tabA keeps only tabA.
-    team.actions.closeOtherWorkspaceTabs(tabA)
-    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), [tabA])
+    // A file opened over the closed panel closes it again and leaves its tabs alone.
+    team.actions.closePanel()
+    team.actions.openFile('src/peek.js')
+    const peek = probe.render().props.rightPanel.tab
+    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files', tabA, tabB, tabC, peek])
+    team.actions.closeWorkspaceTab(peek)
+    assert.equal(probe.render().props.details, null)
+    team.actions.toggleRightPanel()
+    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files', tabA, tabB, tabC])
+
+    // A window too narrow for the open panel folds it away: the toggle brings it back, then closes it.
+    // The mounted shell drops the yield while the panel fits.
+    team.actions.setPanelYield(false)
+    sandbox.window.innerWidth = 390
+    try {
+      assert.equal(probe.render().props.details, 'b1')
+      team.actions.toggleRightPanel()
+      assert.equal(probe.render().props.details, 'b1')
+      assert.equal(probe.render().props.panelYield, true)
+      assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files', tabA, tabB, tabC])
+      team.actions.toggleRightPanel()
+      assert.equal(probe.render().props.details, null)
+    } finally {
+      sandbox.window.innerWidth = 1280
+      team.actions.toggleRightPanel()
+    }
+
+    // It also leaves the panel on the page it was closed on, not on the last tab.
+    team.actions.setRightPanelTab(tabA)
+    team.actions.closePanel()
+    team.actions.openFile('src/peek.js')
+    team.actions.closeWorkspaceTab(probe.render().props.rightPanel.tab)
+    team.actions.toggleRightPanel()
+    assert.equal(probe.render().props.view, 'workspace')
+    assert.equal(probe.render().props.rightPanel.tab, tabA)
+    team.actions.setPanelView('details')
+    team.actions.closePanel()
+    team.actions.openFile('src/peek.js')
+    team.actions.closeWorkspaceTab(probe.render().props.rightPanel.tab)
+    team.actions.toggleRightPanel()
+    assert.equal(probe.render().props.view, 'details')
+
+    // Once another tab was opened after it, it closes like any other tab.
+    team.actions.closePanel()
+    team.actions.openFile('src/peek.js')
+    team.actions.openFiles()
+    team.actions.setRightPanelTab(peek)
+    team.actions.closeWorkspaceTab(peek)
+    assert.equal(probe.render().props.details, 'b1')
   } finally {
     probe.unmount()
   }
@@ -5800,5 +5262,1121 @@ test('FilePreview More popover keeps HTML Open in browser alongside openApps, bl
     assert.match(lastSelector, /button\[role="switch"\]/)
   } finally {
     sandbox.document.activeElement = prevActive
+  }
+})
+
+test('RIGHT_PANE_TAB_SLOT respects optional teamOnly filter and passes visible/active to mounted plugins', () => {
+  const seenProps = []
+  const entries = [
+    {
+      id: 'global-tool',
+      meta: { label: 'Global Tool' },
+      component: (props) => {
+        seenProps.push({ id: 'global-tool', visible: props.visible, active: props.active, sessionId: props.sessionId })
+        return { type: 'div', props: { children: ['global'] } }
+      },
+    },
+    {
+      id: 'team-tool',
+      meta: { label: 'Team Tool', teamOnly: true },
+      component: (props) => {
+        seenProps.push({ id: 'team-tool', visible: props.visible, active: props.active, sessionId: props.sessionId })
+        return { type: 'div', props: { children: ['team'] } }
+      },
+    },
+  ]
+  const teamItems = buildWorkspacePluginMenuItems(entries, () => {}, { hasSubjectDetails: true })
+  assert.deepEqual(teamItems.map(item => item.key), ['plugin:global-tool', 'plugin:team-tool'])
+  const classicItems = buildWorkspacePluginMenuItems(entries, () => {}, { hasSubjectDetails: false })
+  assert.deepEqual(classicItems.map(item => item.key), ['plugin:global-tool'])
+  assert.deepEqual(
+    Array.from(buildWorkspaceTabs({ tabs: ['plugin:global-tool', 'plugin:team-tool'], tab: 'plugin:team-tool' }, entries, { hasSubjectDetails: true }), tab => tab.id),
+    ['plugin:global-tool', 'plugin:team-tool'],
+  )
+  assert.deepEqual(
+    Array.from(buildWorkspaceTabs({ tabs: ['plugin:global-tool', 'plugin:team-tool'], tab: 'plugin:team-tool' }, entries, { hasSubjectDetails: false }), tab => tab.id),
+    ['plugin:global-tool'],
+  )
+
+  const registry = createSlotRegistry()
+  const disposers = entries.map(entry => registry.register({
+    name: RIGHT_PANE_TAB_SLOT,
+    id: entry.id,
+    meta: entry.meta,
+  }, entry.component))
+  const team = {
+    actions: { openFile() {}, revealFolder() {}, reportError() {} },
+    chat: { on: () => () => {} },
+    useRoster: sel => sel({ byId: { b1: { id: 'b1' } }, roomsById: {} }),
+  }
+  const view = mount(WorkspacePaneBody)
+  try {
+    const activeTree = view.render({
+      sessionId: 'b1',
+      panel: { tabs: ['plugin:team-tool'], tab: 'plugin:team-tool' },
+      team,
+      registry,
+      visible: true,
+    })
+    assert.ok(all(activeTree, n => n.props?.['data-plugin-tab'] === 'plugin:team-tool' && n.props?.hidden === false).length === 1)
+    const hiddenTree = view.render({
+      sessionId: 'b1',
+      panel: { tabs: ['plugin:team-tool', 'files'], tab: 'files' },
+      team,
+      registry,
+      visible: true,
+    })
+    assert.ok(all(hiddenTree, n => n.props?.['data-plugin-tab'] === 'plugin:team-tool' && n.props?.hidden === true).length === 1)
+    assert.deepEqual(seenProps.at(0), { id: 'team-tool', visible: true, active: true, sessionId: 'b1' })
+    assert.deepEqual(seenProps.at(-1), { id: 'team-tool', visible: false, active: false, sessionId: 'b1' })
+    const classicTree = view.render({
+      sessionId: 'b1',
+      panel: { tabs: ['plugin:team-tool', 'plugin:global-tool'], tab: 'plugin:team-tool' },
+      team,
+      registry,
+      visible: true,
+      hasSubjectDetails: false,
+    })
+    assert.equal(all(classicTree, n => n.props?.['data-plugin-tab'] === 'plugin:team-tool').length, 0)
+    assert.equal(all(classicTree, n => n.props?.['data-plugin-tab'] === 'plugin:global-tool' && n.props?.hidden === false).length, 1)
+  } finally {
+    view.unmount()
+    for (const dispose of disposers) dispose()
+  }
+})
+
+test('FilePreview renders rich multi-format views (document, presentation, notebook, email, archive drill-down, font, JSON tree, JSONL table)', async () => {
+  // 1. DocumentPreview (.docx / .epub / .rtf) + RTF Preview/Source toggle
+  const docView = mount(FilePreview, {
+    file: {
+      kind: 'document',
+      format: 'rtf',
+      previewMode: 'native',
+      name: 'memo.rtf',
+      path: 'docs/memo.rtf',
+      size: 512,
+      title: 'Quarterly Memo',
+      author: 'Ada',
+      text: '{\\rtf1 Hello}',
+      blocks: [
+        { type: 'heading', level: 1, runs: [{ text: 'Overview' }] },
+        { type: 'paragraph', runs: [{ text: 'Important ', bold: true }, { text: 'link', href: 'https://example.com' }] },
+        { type: 'list-item', ordered: true, level: 0, runs: [{ text: 'Step 1' }] },
+        { type: 'table', rows: [[{ text: 'Key' }, { text: 'Val' }], [{ text: 'A' }, { text: '1' }]] },
+        { type: 'image', src: 'data:image/png;base64,AAAA', alt: 'Chart' },
+      ],
+      notes: [{ id: '1', text: 'Footnote one' }],
+      comments: [{ id: 'c1', author: 'Bob', text: 'Nice' }],
+    },
+  })
+  try {
+    let tree = docView.render()
+    const docText = textOf(tree)
+    assert.match(docText, /Quarterly Memo/)
+    assert.match(docText, /Overview/)
+    assert.match(docText, /Footnote one/)
+    assert.match(docText, /Bob:/)
+    assert.ok(all(tree, n => n.type === 'a' && n.props?.href === 'https://example.com').length === 1)
+    assert.ok(all(tree, n => n.type === 'img' && n.props?.src === 'data:image/png;base64,AAAA').length === 1)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    assert.ok(srcBtn, 'RTF document with source text exposes Preview/Source toggle')
+    srcBtn.props.onClick()
+    tree = docView.render()
+    assert.match(textOf(tree), /\\rtf1 Hello/)
+  } finally {
+    docView.unmount()
+  }
+
+  // 2. PresentationPreview (.pptx / .odp) slide navigation + hidden badge + notes
+  const presView = mount(FilePreview, {
+    file: {
+      kind: 'presentation',
+      format: 'pptx',
+      name: 'deck.pptx',
+      path: 'deck.pptx',
+      size: 2048,
+      totalSlides: 2,
+      slides: [
+        { index: 1, title: 'Intro', items: [{ type: 'text', runs: [{ text: 'Bullet A' }] }], notes: 'Speak slowly' },
+        { index: 2, title: 'Appendix', hidden: true, items: [{ type: 'text', runs: [{ text: 'Backup' }] }] },
+      ],
+    },
+  })
+  try {
+    let tree = presView.render()
+    assert.match(textOf(tree), /Slide 1 of 2/)
+    assert.match(textOf(tree), /Speak slowly/)
+    assert.match(textOf(tree), /Hidden/)
+    const nextBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next slide')[0]
+    assert.ok(nextBtn)
+    nextBtn.props.onClick()
+    tree = presView.render()
+    assert.match(textOf(tree), /Slide 2 of 2/)
+  } finally {
+    presView.unmount()
+  }
+
+  // 3. NotebookPreview (.ipynb) + Source toggle
+  const nbView = mount(FilePreview, {
+    file: {
+      kind: 'notebook',
+      name: 'demo.ipynb',
+      path: 'demo.ipynb',
+      size: 1024,
+      language: 'python',
+      kernelName: 'Python 3',
+      totalCells: 2,
+      text: '{"cells":[]}',
+      cells: [
+        { type: 'markdown', source: '# Report' },
+        {
+          type: 'code',
+          executionCount: 3,
+          source: 'print(1)',
+          outputs: [
+            { type: 'stream', name: 'stdout', text: '1\n' },
+            { type: 'image', src: 'data:image/png;base64,BBBB' },
+            { type: 'error', ename: 'ValueError', evalue: 'bad', traceback: 'ValueError: bad' },
+          ],
+        },
+      ],
+    },
+  })
+  try {
+    let tree = nbView.render()
+    const nbText = textOf(tree)
+    assert.match(nbText, /Python 3/)
+    assert.match(nbText, /\[3\]/)
+    assert.match(nbText, /ValueError: bad/)
+    assert.ok(all(tree, n => n.type === 'img' && n.props?.src === 'data:image/png;base64,BBBB').length === 1)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    assert.ok(srcBtn)
+    srcBtn.props.onClick()
+    tree = nbView.render()
+    assert.match(textOf(tree), /"cells":\[\]/)
+  } finally {
+    nbView.unmount()
+  }
+
+  // 4. EmailPreview (.eml): falls back to plain text when DOMParser is absent, and renders strict sandbox="" iframe when DOMParser is available
+  const emlProps = {
+    file: {
+      kind: 'email',
+      name: 'notice.eml',
+      path: 'notice.eml',
+      size: 900,
+      subject: 'Hello Team',
+      from: 'alice@example.com',
+      to: 'bob@example.com',
+      date: '2026-12-14T09:00:00.000Z',
+      html: '<p>HTML body</p><script>alert(1)</script>',
+      bodyText: 'Plain body',
+      text: 'Subject: Hello Team',
+      attachments: [{ name: 'report.pdf', mime: 'application/pdf', size: 4096 }],
+    },
+  }
+  const emlPlainView = mount(FilePreview, emlProps)
+  try {
+    const tree = emlPlainView.render()
+    assert.match(textOf(tree), /Hello Team/)
+    assert.match(textOf(tree), /alice@example\.com/)
+    assert.match(textOf(tree), /report\.pdf/)
+    assert.match(textOf(tree), /Plain body/)
+  } finally {
+    emlPlainView.unmount()
+  }
+  const origDomParser = sandbox.DOMParser
+  sandbox.DOMParser = class FakeDOMParser {
+    parseFromString() {
+      const el = {
+        tagName: 'HTML',
+        attributes: [],
+        children: [],
+        firstChild: null,
+        insertBefore() {},
+        appendChild() {},
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        getAttribute: () => null,
+        removeAttribute() {},
+        setAttribute() {},
+        outerHTML: '<html><head></head><body><p>HTML body</p></body></html>',
+      }
+      return { documentElement: el, head: el, body: el, createElement: () => ({ ...el }), querySelectorAll: () => [] }
+    }
+  }
+  const emlHtmlView = mount(FilePreview, emlProps)
+  try {
+    const tree = emlHtmlView.render()
+    const iframe = all(tree, n => n.type === 'iframe')[0]
+    assert.ok(iframe, 'HTML email renders inside an iframe when DOMParser is available')
+    assert.equal(iframe.props.sandbox, '', 'email HTML iframe must use empty strict sandbox')
+  } finally {
+    emlHtmlView.unmount()
+    sandbox.DOMParser = origDomParser
+  }
+
+  // 5. ArchivePreview with filter, inner entry click -> embedded preview, and Back to archive
+  const archiveReads = []
+  const archiveEntries = Array.from({ length: 10 }, (_, idx) => ({
+    path: idx === 0 ? 'src/main.js' : `docs/file-${idx}.txt`,
+    kind: 'file',
+    size: 120 + idx,
+    previewable: true,
+  }))
+  const arcView = mount(FilePreview, {
+    file: {
+      kind: 'archive',
+      format: 'ZIP',
+      name: 'release.zip',
+      path: 'release.zip',
+      size: 2048,
+      fileCount: 10,
+      totalUncompressedSize: 1250,
+      entries: archiveEntries,
+    },
+    onReadArchiveEntry: async (entryPath) => {
+      archiveReads.push(entryPath)
+      return { kind: 'code', language: 'javascript', name: 'main.js', path: entryPath, size: 120, text: 'console.log("inside zip")' }
+    },
+  })
+  try {
+    let tree = arcView.render()
+    const filterInput = all(tree, n => n.type === 'input' && n.props?.type === 'search')[0]
+    assert.ok(filterInput, 'archive with >8 entries renders filter input')
+    filterInput.props.onChange({ target: { value: 'main.js' } })
+    tree = arcView.render()
+    const rows = all(tree, n => n.props?.role === 'listitem')
+    assert.equal(rows.length, 1)
+    await rows[0].props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = arcView.render()
+    assert.deepEqual(plain(archiveReads), ['src/main.js'])
+    assert.match(textOf(tree), /Back to archive/)
+    assert.match(textOf(tree), /inside zip/)
+    const backBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Back to archive'))[0]
+    backBtn.props.onClick()
+    tree = arcView.render()
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 1, 'returning from inner preview preserves archive filter')
+    all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: '' } })
+    tree = arcView.render()
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 10)
+  } finally {
+    arcView.unmount()
+  }
+
+  // 6. FontPreview graceful fallback when FontFace API is unavailable and ready specimen when available
+  const origFontFace = sandbox.FontFace
+  const origFonts = sandbox.document.fonts
+  const addedFaces = []
+  sandbox.FontFace = class FakeFontFace {
+    constructor(family, src) { this.family = family; this.src = src }
+    async load() { return this }
+  }
+  sandbox.document.fonts = {
+    add(f) { addedFaces.push(f) },
+    delete() {},
+  }
+  const fontView = mount(FilePreview, {
+    file: { kind: 'font', name: 'Inter.woff2', path: 'fonts/Inter.woff2', size: 1024, mime: 'font/woff2', base64: 'd09GMg==' },
+  })
+  try {
+    fontView.render()
+    await Promise.resolve()
+    await Promise.resolve()
+    const tree = fontView.render()
+    assert.equal(addedFaces.length, 1)
+    assert.match(textOf(tree), /ABCDEFGHIJKLMNOPQRSTUVWXYZ/)
+    assert.ok(all(tree, n => n.type === 'input' && n.props?.type === 'text').length === 1)
+  } finally {
+    fontView.unmount()
+    sandbox.FontFace = origFontFace
+    sandbox.document.fonts = origFonts
+  }
+
+  // 7. JSON Tree + JSONL Table structured previews + Source toggle
+  assert.ok(tryParseJsonPreview('{"a":{"b":1}}'))
+  assert.equal(tryParseJsonPreview('not-json'), null)
+  const jsonlParsed = parseJsonlTable('{"id":1,"name":"Ada"}\n{"id":2,"name":"Grace"}')
+  assert.deepEqual(plain(jsonlParsed.headers), ['id', 'name'])
+  assert.equal(jsonlParsed.rows.length, 2)
+
+  const jsonView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'pkg.json', path: 'pkg.json', size: 40, text: '{"name":"ds-bot","nested":{"ok":true}}' },
+  })
+  try {
+    let tree = jsonView.render()
+    assert.match(textOf(tree), /Expand all/)
+    assert.match(textOf(tree), /Collapse all/)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    srcBtn.props.onClick()
+    tree = jsonView.render()
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Expand all').length, 0)
+  } finally {
+    jsonView.unmount()
+  }
+
+  const jsonlView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.jsonl', name: 'events.jsonl', path: 'events.jsonl', size: 60, text: '{"ev":"start","ms":12}\n{"ev":"done","ms":44}' },
+  })
+  try {
+    const tree = jsonlView.render()
+    const headers = all(tree, n => n.type === 'th').map(textOf)
+    assert.ok(headers.includes('ev') && headers.includes('ms'))
+  } finally {
+    jsonlView.unmount()
+  }
+})
+
+test('FilePreview renders BinaryInspectorPreview hex dump, streamed mediaUrl PDF/image, encoding & decompressedFrom banners, and downloadUrl in More menu', async () => {
+  // 1. BinaryInspectorPreview with detectedType + hexPreview preserves Open in app & Show in folder
+  let opened = 0
+  let revealed = 0
+  const binView = mount(FilePreview, {
+    file: {
+      kind: 'binary',
+      name: 'mod.wasm',
+      path: 'mod.wasm',
+      size: 4096,
+      detectedType: 'WebAssembly binary',
+      downloadUrl: 'api/bot/workspace-media?token=dl1&download=1',
+      hexPreview: {
+        shownBytes: 16,
+        rows: [{ offset: '00000000', hex: '00 61 73 6d 01 00 00 00  01 02 03 04 05 06 07 08', ascii: '.asm............' }],
+      },
+    },
+    onOpenInDefaultApp: () => { opened += 1 },
+    onRevealInFolder: () => { revealed += 1 },
+  })
+  try {
+    let tree = binView.render()
+    assert.match(textOf(tree), /WebAssembly binary/)
+    assert.match(textOf(tree), /00000000/)
+    assert.match(textOf(tree), /\.asm/)
+    const openBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Open in app'))[0]
+    const revealBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Show in folder'))[0]
+    openBtn.props.onClick()
+    revealBtn.props.onClick()
+    assert.equal(opened, 1)
+    assert.equal(revealed, 1)
+    // Verify More menu exposes streaming downloadUrl anchor
+    tree = openPreviewMore(binView, tree)
+    const dlLink = all(tree, n => n.type === 'a' && n.props?.href === 'api/bot/workspace-media?token=dl1&download=1')[0]
+    assert.ok(dlLink, 'More menu must use streaming downloadUrl when present')
+  } finally {
+    binView.unmount()
+  }
+
+  // 2. Streamed large PDF (mediaUrl without base64) fetches into a same-origin blob: URL and revokes on unmount
+  const origFetch = sandbox.fetch
+  const beforeCreated = createdUrls.length
+  const beforeRevoked = revokedUrls.length
+  sandbox.fetch = async (url) => ({
+    ok: true,
+    blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
+    url,
+  })
+  const pdfView = mount(FilePreview, {
+    file: { kind: 'pdf', name: 'huge.pdf', path: 'huge.pdf', size: 25 * 1024 * 1024, mime: 'application/pdf', mediaUrl: 'api/bot/workspace-media?token=pdf1' },
+  })
+  try {
+    pdfView.render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = pdfView.render()
+    const iframe = all(tree, n => n.type === 'iframe')[0]
+    assert.ok(iframe, 'streamed PDF renders inside iframe once fetched to blob URL')
+    assert.ok(iframe.props.src.startsWith('blob:test/'), 'streamed PDF iframe must use blob: URL for Electron frame guard')
+    assert.equal(createdUrls.length, beforeCreated + 1)
+  } finally {
+    pdfView.unmount()
+    sandbox.fetch = origFetch
+  }
+  assert.equal(revokedUrls.length, beforeRevoked + 1, 'streamed PDF blob URL must be revoked on unmount')
+
+  // 3. Streamed large image (mediaUrl without base64) renders img with mediaUrl
+  const imgView = mount(FilePreview, {
+    file: { kind: 'image', name: 'pano.png', path: 'pano.png', size: 22 * 1024 * 1024, mime: 'image/png', mediaUrl: 'api/bot/workspace-media?token=img1' },
+  })
+  try {
+    const tree = imgView.render()
+    const img = all(tree, n => n.type === 'img')[0]
+    assert.ok(img)
+    assert.equal(img.props.src, 'api/bot/workspace-media?token=img1')
+  } finally {
+    imgView.unmount()
+  }
+
+  // 4. Encoding badge & decompressedFrom banner render on decoded/decompressed files; truncated with hasMore:false hides Load more button
+  const encView = mount(FilePreview, {
+    file: { kind: 'text', name: 'notes.log.gz', path: 'notes.log.gz', size: 128, text: 'hello', encoding: 'gb18030', decompressedFrom: '.gz', truncated: true, hasMore: false },
+    onLoadMore: () => { throw new Error('must not trigger Load more when hasMore is false') },
+  })
+  try {
+    const tree = encView.render()
+    const txt = textOf(tree)
+    assert.match(txt, /GB18030/)
+    assert.match(txt, /Decompressed from GZ/)
+    assert.match(txt, /File truncated for preview/)
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n).includes('Load more')).length, 0, 'truncated file with hasMore:false must not show Load more')
+  } finally {
+    encView.unmount()
+  }
+
+  // 5. JsonTreePreview surfaces 2000-node cap notice via pure useMemo and avoids path collision between "a.b" and { a: { b: ... } }
+  const bigJson = {}
+  for (let i = 0; i < 2050; i += 1) bigJson[`k${i}`] = i
+  const bigJsonView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'big.json', path: 'big.json', size: 30_000, text: JSON.stringify(bigJson) },
+  })
+  try {
+    const tree = bigJsonView.render()
+    assert.match(textOf(tree), /Showing first 2000 nodes/, 'JsonTreePreview must report node cap accurately')
+  } finally {
+    bigJsonView.unmount()
+  }
+
+  const collisionJson = { 'a.b': { flat: 1 }, a: { b: { nested: 2 } } }
+  const colView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'col.json', path: 'col.json', size: 64, text: JSON.stringify(collisionJson) },
+  })
+  try {
+    let tree = colView.render()
+    // Expand all first so both "a.b" and "a" -> "b" are open
+    all(tree, n => n.type === 'button' && textOf(n) === 'Expand all')[0].props.onClick()
+    tree = colView.render()
+    assert.match(textOf(tree), /flat/)
+    assert.match(textOf(tree), /nested/)
+    // Collapse only the flat key "a.b"
+    const abBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-json-toggle' && textOf(n).trim().startsWith('a.b:'))[0]
+    assert.ok(abBtn)
+    abBtn.props.onClick()
+    tree = colView.render()
+    assert.doesNotMatch(textOf(tree), /flat/)
+    assert.match(textOf(tree), /nested/, 'collapsing key "a.b" must not collapse nested a -> b')
+  } finally {
+    colView.unmount()
+  }
+
+  // 6. Round 2 hardening: NotebookCodeCell caps rendered lines before DOM creation, and streamed PDF does not re-fetch on fresh onReload callback
+  const bigNbView = mount(FilePreview, {
+    file: {
+      kind: 'notebook',
+      name: 'many-lines.ipynb',
+      path: 'many-lines.ipynb',
+      size: 2000,
+      language: 'python',
+      totalCells: 1,
+      cells: [{ type: 'code', executionCount: 1, source: Array.from({ length: 1000 }, (_, i) => `x = ${i}`).join('\n') }],
+    },
+  })
+  try {
+    const tree = bigNbView.render()
+    const lineDivs = all(tree, n => n.type === 'div' && n.props?.className === 'dsb-pv-nb-code-line')
+    assert.equal(lineDivs.length, 400, 'NotebookCodeCell must cap rendered line divs at MAX_NOTEBOOK_CELL_LINES')
+    assert.match(textOf(tree), /Showing first 400 of 1000/)
+  } finally {
+    bigNbView.unmount()
+  }
+
+  let fetchCalls = 0
+  const savedFetch = sandbox.fetch
+  sandbox.fetch = async () => {
+    fetchCalls += 1
+    return { ok: true, blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }) }
+  }
+  const stablePdfFile = { kind: 'pdf', name: 'stable.pdf', path: 'stable.pdf', size: 25 * 1024 * 1024, mime: 'application/pdf', mediaUrl: 'api/bot/workspace-media?token=stable-pdf' }
+  const stablePdfView = mount(FilePreview, { file: stablePdfFile, onReload: () => {} })
+  try {
+    stablePdfView.render()
+    await new Promise(resolve => setImmediate(resolve))
+    stablePdfView.render({ file: stablePdfFile, onReload: () => {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(fetchCalls, 1, 'parent re-render with a fresh onReload callback must not re-fetch streamed PDF')
+  } finally {
+    stablePdfView.unmount()
+    sandbox.fetch = savedFetch
+  }
+})
+
+test('Outside-workspace file preview shows Outside workspace badge, skips watch/Open-in-App, supports reveal & relative links, and renders failed path on protected-data refusal', async () => {
+  // 1. resolveRelativePreviewPath preserves POSIX, Windows, and ~/ roots, and confines outside ../ traversal.
+  assert.equal(resolveRelativePreviewPath('./sibling.md', '/var/demo/notes'), '/var/demo/notes/sibling.md')
+  assert.equal(resolveRelativePreviewPath('../other.md', '/var/demo/notes'), '/var/demo/other.md')
+  assert.equal(resolveRelativePreviewPath('../../../../etc/hosts', '/tmp'), '/etc/hosts')
+  assert.equal(resolveRelativePreviewPath('./a.md', '/'), '/a.md')
+  assert.equal(resolveRelativePreviewPath('../other.md', 'C:/work/demo/notes'), 'C:/work/demo/other.md')
+  assert.equal(resolveRelativePreviewPath('../../../other.md', 'C:/notes'), 'C:/other.md')
+  assert.equal(resolveRelativePreviewPath('~/docs/a.md', '/var/demo/notes'), '~/docs/a.md')
+  assert.equal(resolveRelativePreviewPath('./sibling.md', '/var/demo/notes', { confineToBase: true }), '/var/demo/notes/sibling.md')
+  assert.equal(resolveRelativePreviewPath('../secret.txt', '/var/demo/notes', { confineToBase: true }), '../secret.txt')
+  assert.equal(resolveRelativePreviewPath('sub/../../secret.txt', '/var/demo/notes', { confineToBase: true }), '../secret.txt')
+  assert.equal(resolveRelativePreviewPath('~/docs/a.md', '/var/demo/notes', { confineToBase: true }), '~/docs/a.md')
+
+  const calls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push({ endpoint, body })
+    if (endpoint === 'workspace-read' && body.path === '/outside/notes/guide.md') {
+      return {
+        kind: 'markdown',
+        name: 'guide.md',
+        path: '/outside/notes/guide.md',
+        root: null,
+        outsideWorkspace: true,
+        size: 42,
+        text: '# Outside Guide\nRead [sibling](./sibling.md)\n',
+      }
+    }
+    if (endpoint === 'workspace-read' && body.path === '/outside/notes/sibling.md') {
+      return {
+        kind: 'markdown',
+        name: 'sibling.md',
+        path: '/outside/notes/sibling.md',
+        root: null,
+        outsideWorkspace: true,
+        size: 16,
+        text: '# Sibling Note\n',
+      }
+    }
+    if (endpoint === 'workspace-read' && body.path === '../escape.txt') {
+      throw Object.assign(new Error('Path is outside the active workspace'), { code: 'bot/refused' })
+    }
+    if (endpoint === 'workspace-read' && body.path === '~/home-note.md') {
+      return {
+        kind: 'markdown',
+        name: 'home-note.md',
+        path: '/var/demo/home-note.md',
+        root: null,
+        outsideWorkspace: true,
+        size: 14,
+        text: '# Home Note\n',
+      }
+    }
+    if (endpoint === 'workspace-read' && body.path === '/var/demo/.dsh/bot/secrets.json') {
+      throw Object.assign(new Error('Path is inside protected data'), { code: 'bot/refused' })
+    }
+    if (endpoint === 'workspace-read' && body.path === '/outside/folder') {
+      return {
+        kind: 'dir',
+        name: 'folder',
+        path: '/outside/folder',
+        root: null,
+        outsideWorkspace: true,
+      }
+    }
+    if (endpoint === 'workspace-open') return { ok: true, action: body.action, path: body.path, outsideWorkspace: true }
+    return {}
+  }
+
+  const team = createTeam()
+  team.actions.openSession('b1')
+  team.actions.openFile({ path: '/outside/notes/guide.md', sessionId: 'b1' })
+
+  const uiProbe = mount(() => ({ type: 'probe', props: team.hooks.useUi(s => s.rightPanel) }), {})
+  const body = mount(WorkspacePaneBody, { sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+  try {
+    body.render()
+    await tick()
+    let tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+
+    // Outside workspace badge + full path are visible, and zero workspace-watch RPCs were sent.
+    const outsideBadge = all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside'))[0]
+    assert.ok(outsideBadge, 'outside-workspace preview must render the Outside workspace badge')
+    assert.equal(textOf(outsideBadge), 'Outside workspace')
+    const pathEl = all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-path'))[0]
+    assert.equal(pathEl?.props?.title, '/outside/notes/guide.md')
+    assert.equal(calls.some(c => c.endpoint === 'workspace-watch'), false, 'outside-workspace preview must not call workspace-watch')
+
+    // Show in folder is available and dispatches workspace-open(reveal) without root/expectedRoot.
+    const revealBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Show in folder')[0]
+    assert.ok(revealBtn, 'Show in folder must remain enabled for outside-workspace previews')
+    revealBtn.props.onClick()
+    await tick()
+    const revealCall = calls.find(c => c.endpoint === 'workspace-open')
+    assert.ok(revealCall)
+    assert.equal(revealCall.body.action, 'reveal')
+    assert.equal(revealCall.body.path, '/outside/notes/guide.md')
+    assert.equal(revealCall.body.root, undefined)
+    assert.equal(revealCall.body.expectedRoot, undefined)
+
+    // Auto-refresh and Open in app are absent from the More menu, while Download stays available.
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Auto-refresh').length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Download/.test(textOf(n))).length, 1)
+
+    // workspace-changed events on the Bot's workspace never flag an outside-workspace preview as Updated.
+    team.chat.emit('workspace-changed', { root: '/repo', overflow: true, paths: [] })
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => n.type === 'button' && /Updated · Reload/.test(textOf(n))).length, 0)
+
+    // Relative Markdown link inside an outside-workspace file resolves within baseDir, keeps ~/ verbatim,
+    // and keeps escaping ../ traversal relative so Host enforces its relative-traversal refusal.
+    const mdNode = all(tree, n => typeof n.props?.onOpenFile === 'function' && n.props?.text?.includes('./sibling.md'))[0]
+    assert.ok(mdNode, 'MarkdownText must receive onOpenFile handler')
+    mdNode.props.onOpenFile('../escape.txt')
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    assert.equal(calls.some(c => c.endpoint === 'workspace-read' && c.body.path === '../escape.txt'), true, 'escaping ../ link in outside markdown must stay relative instead of turning into an unrooted absolute path')
+    mdNode.props.onOpenFile('~/home-note.md')
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    assert.equal(calls.some(c => c.endpoint === 'workspace-read' && c.body.path === '~/home-note.md'), true, '~/ link in markdown must be passed verbatim to Host')
+    mdNode.props.onOpenFile('./sibling.md')
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(calls.some(c => c.endpoint === 'workspace-read' && c.body.path === '/outside/notes/sibling.md' && c.body.root === undefined), true)
+    assert.match(textOf(tree), /Sibling Note/)
+
+    // Protected-data refusal shows the error + requested path without Retry / Reveal / Open actions.
+    team.actions.openFile({ path: '/var/demo/.dsh/bot/secrets.json', sessionId: 'b1' })
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.match(textOf(tree), /Path is inside protected data/)
+    const errPathEl = all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-rp-error-path')).at(-1)
+    assert.equal(errPathEl?.props?.title, '/var/demo/.dsh/bot/secrets.json')
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Retry').length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Show in folder/.test(textOf(n))).length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0)
+
+    // Opening an outside-workspace folder path without trailing slash closes the preview tab and
+    // reveals it in the OS file manager via workspace-open(action: 'reveal') rather than Files tree.
+    const opensBeforeDir = calls.filter(c => c.endpoint === 'workspace-open').length
+    team.actions.openFile({ path: '/outside/folder', sessionId: 'b1' })
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    const afterDirOpens = calls.filter(c => c.endpoint === 'workspace-open')
+    assert.equal(afterDirOpens.length, opensBeforeDir + 1)
+    assert.equal(afterDirOpens.at(-1).body.action, 'reveal')
+    assert.equal(afterDirOpens.at(-1).body.path, '/outside/folder')
+    assert.equal(afterDirOpens.at(-1).body.root, undefined)
+    assert.equal(uiProbe.render().props.tabs.some(tab => tab.path === '/outside/folder'), false)
+  } finally {
+    body.unmount()
+    uiProbe.unmount()
+  }
+})
+
+test('Open absolute file preview re-evaluates outsideWorkspace badge, watch registration, and Open-in-App bidirectionally when extraDirs change', async () => {
+  let extraDirs = []
+  const calls = []
+  let watchSeq = 0
+  const prevDesktopApi = sandbox.window.dsBotDesktop
+  sandbox.window.dsBotDesktop = { openInApp: async () => ({ ok: true }) }
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push({ endpoint, body })
+    if (endpoint === 'workspace-read' && body.path === '/extra-proj/guide.md') {
+      const inside = extraDirs.includes('/extra-proj')
+      return inside
+        ? {
+          kind: 'markdown',
+          name: 'guide.md',
+          path: 'guide.md',
+          root: '/extra-proj',
+          size: 24,
+          text: '# Extra Guide\n',
+        }
+        : {
+          kind: 'markdown',
+          name: 'guide.md',
+          path: '/extra-proj/guide.md',
+          root: null,
+          outsideWorkspace: true,
+          size: 24,
+          text: '# Extra Guide\n',
+        }
+    }
+    if (endpoint === 'workspace-watch') {
+      watchSeq += 1
+      return { watchId: `w-${watchSeq}`, root: body.root || '/extra-proj' }
+    }
+    if (endpoint === 'workspace-unwatch') return { ok: true, removed: true }
+    return {}
+  }
+
+  const baseTeam = createTeam()
+  const makeRoster = () => ({
+    byId: { b1: { id: 'b1', name: 'Chief', sessionId: 'b1', workDir: '/repo', extraDirs: [...extraDirs] } },
+    roomsById: {},
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 'b1', workDir: '/repo', extraDirs: [...extraDirs] }],
+    rooms: [],
+  })
+  const team = {
+    ...baseTeam,
+    useRoster: (selector = s => s) => selector(makeRoster()),
+  }
+  baseTeam.actions.openSession('b1')
+  baseTeam.actions.openFile({ path: '/extra-proj/guide.md', sessionId: 'b1' })
+
+  const uiProbe = mount(() => ({ type: 'probe', props: baseTeam.hooks.useUi(s => s.rightPanel) }), {})
+  const body = mount(WorkspacePaneBody, { sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+  try {
+    // 1. Initially outside workspace: badge shown, no watch registered, Open in app hidden.
+    body.render()
+    await tick()
+    let tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside')).length, 1)
+    assert.equal(calls.filter(c => c.endpoint === 'workspace-watch').length, 0)
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0)
+
+    // 2. Add `/extra-proj` to extraDirs -> folderScopeKey changes -> silently re-reads -> badge hides, watch registers, Open in app appears.
+    extraDirs = ['/extra-proj']
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside')).length, 0, 'badge must clear when folder enters extraDirs')
+    assert.equal(calls.filter(c => c.endpoint === 'workspace-watch').length, 1, 'watch must register once file enters workspace')
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 1, 'Open in app must appear once file enters workspace')
+
+    // 3. Remove `/extra-proj` from extraDirs -> folderScopeKey changes again -> silently re-reads -> badge returns, watch unwatches, Open in app hides.
+    extraDirs = []
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside')).length, 1, 'badge must return when folder leaves extraDirs')
+    assert.ok(calls.some(c => c.endpoint === 'workspace-unwatch' && c.body.watchId === 'w-1'), 'watch must be torn down when file leaves workspace')
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0, 'Open in app must hide when file leaves workspace')
+
+    // 4. Rooted preview tab whose explicit `root` is removed from extraDirs shows permission refusal without Retry / Show in folder / Open in app.
+    extraDirs = ['/extra-proj']
+    const prevTestCall = sandbox.__testCall
+    sandbox.__testCall = async (endpoint, body) => {
+      if (endpoint === 'workspace-read' && body.root === '/extra-proj') {
+        calls.push({ endpoint, body })
+        if (!extraDirs.includes('/extra-proj')) {
+          throw Object.assign(new Error('Workspace folder is not allowed for this session'), { code: 'bot/refused' })
+        }
+        return { kind: 'markdown', name: 'rooted.md', path: 'rooted.md', root: '/extra-proj', size: 12, text: '# Rooted\n' }
+      }
+      return prevTestCall(endpoint, body)
+    }
+    baseTeam.actions.openFile({ path: 'rooted.md', root: '/extra-proj', sessionId: 'b1' })
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.match(textOf(tree), /Rooted/)
+
+    extraDirs = []
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.match(textOf(tree), /Workspace folder is not allowed for this session/)
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Retry').length, 0, 'revoked explicit root refusal must hide Retry')
+    assert.equal(all(tree, n => n.type === 'button' && /Show in folder/.test(textOf(n))).length, 0, 'revoked explicit root refusal must hide Show in folder')
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0, 'revoked explicit root refusal must hide Open in app')
+  } finally {
+    body.unmount()
+    uiProbe.unmount()
+    if (prevDesktopApi === undefined) delete sandbox.window.dsBotDesktop
+    else sandbox.window.dsBotDesktop = prevDesktopApi
+  }
+})
+
+test('R4 P1: string-form openFile stamps active Bot sessionId/botId and WorkspacePaneBody never forges data-bt-session on unowned preview entries', async () => {
+  const prevCall = sandbox.__testCall
+  const rosterSnap = {
+    bots: [
+      { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    ],
+    byId: {
+      'bot-priv': { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      'bot-pub': { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    },
+    rooms: [],
+    roomsById: {},
+  }
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      return {
+        revision: 1,
+        mainBotId: 'bot-pub',
+        bots: rosterSnap.bots,
+        rooms: [],
+      }
+    }
+    if (endpoint === 'workspace-read') {
+      return { kind: 'text', name: 'notes.md', path: '/outside/notes.md', size: 12, text: 'hello world' }
+    }
+    return {}
+  }
+  const baseTeam = createTeam()
+  const uiProbe = mount(() => ({ type: 'probe', props: baseTeam.hooks.useUi(s => s.rightPanel) }), {})
+  let body = null
+  try {
+    await baseTeam.actions.refreshLocale()
+    baseTeam.actions.openSession('bot-priv')
+    // String-form openFile must stamp the currently active chat's sessionId and owning botId.
+    baseTeam.actions.openFile('/outside/notes.md')
+    const rp = uiProbe.render().props
+    const entry = rp.previews[rp.tab]
+    assert.equal(entry.sessionId, 'bot-priv')
+    assert.equal(entry.botId, 'bot-priv')
+    assert.equal(rp.fileSessionId, 'bot-priv')
+    assert.equal(rp.fileBotId, 'bot-priv')
+
+    // Legacy unowned preview entry (sessionId: null, botId: null) rendered under bot-pub's WorkspacePaneBody
+    // MUST NOT have data-bt-session forged from WorkspacePaneBody's sessionId prop!
+    const legacyPanel = {
+      tabs: ['preview:/outside/legacy.md', 'preview:/outside/owned.md'],
+      tab: 'preview:/outside/legacy.md',
+      previews: {
+        'preview:/outside/legacy.md': { id: 'preview:/outside/legacy.md', path: '/outside/legacy.md', sessionId: null, botId: null },
+        'preview:/outside/owned.md': { id: 'preview:/outside/owned.md', path: '/outside/owned.md', sessionId: 'bot-pub', botId: 'bot-pub' },
+      },
+    }
+    const team = { ...baseTeam, useRoster: (selector = s => s) => selector(rosterSnap) }
+    body = mount(WorkspacePaneBody, { sessionId: 'bot-pub', panel: legacyPanel, team, visible: true })
+    const tree = body.render()
+    const panes = all(tree, n => typeof n.props?.['data-preview-tab'] === 'string')
+    const legacyPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/legacy.md')
+    const ownedPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/owned.md')
+    assert.ok(legacyPane, 'legacy preview pane rendered')
+    assert.equal(legacyPane.props['data-bt-session'], undefined, 'unowned preview pane must NOT forge current sessionId')
+    assert.equal(legacyPane.props['data-bt-bot'], undefined, 'unowned preview pane must NOT forge current botId')
+    assert.ok(ownedPane, 'owned preview pane rendered')
+    assert.equal(ownedPane.props['data-bt-session'], 'bot-pub')
+    assert.equal(ownedPane.props['data-bt-bot'], 'bot-pub')
+
+    // Relative openFile stores resolvedRoot (while keeping root: null for primary host resolution),
+    // and switching to bot-pub + opening a same-path preview scopes matchedExisting by (sessionId, botId)
+    // and never carries over bot-priv's botId, root, or fallback onto bot-pub's entry.
+    baseTeam.actions.openSession('bot-priv')
+    const privFallback = () => {}
+    baseTeam.actions.openFile({ path: 'notes.md', onUnavailable: privFallback })
+    const rpPrivRel = uiProbe.render().props
+    const privRelEntry = rpPrivRel.previews[rpPrivRel.tab]
+    assert.equal(privRelEntry.root, null, 'relative openFile keeps root null for primary workspace resolution')
+    assert.equal(privRelEntry.resolvedRoot, '/work/private', 'relative openFile records effectiveRoot in resolvedRoot')
+    assert.equal(rpPrivRel.fileRoot, null)
+    assert.equal(rpPrivRel.fileResolvedRoot, '/work/private', 'syncActivePreviewFields must mirror resolvedRoot into fileResolvedRoot')
+    assert.equal(privRelEntry.sessionId, 'bot-priv')
+    assert.equal(privRelEntry.botId, 'bot-priv')
+    assert.equal(privRelEntry.fallback, privFallback)
+
+    baseTeam.actions.openFile({ path: '/shared/common.md', root: '/work/private', onUnavailable: privFallback })
+    const rpPrivAbs = uiProbe.render().props
+    const sharedTabId = rpPrivAbs.tab
+    assert.equal(rpPrivAbs.previews[sharedTabId].sessionId, 'bot-priv')
+    assert.equal(rpPrivAbs.previews[sharedTabId].root, '/work/private')
+
+    // Opening the same canonical absolute path for a different explicit owner while bot-priv's
+    // entry still occupies `preview:/shared/common.md` MUST allocate a distinct owner-scoped tabId
+    // instead of clobbering bot-priv's preview entry, and subsequent calls reuse it.
+    baseTeam.actions.openFile({ path: '/shared/common.md', sessionId: 'bot-pub', botId: 'bot-pub' })
+    const rpCollision = uiProbe.render().props
+    const pubScopedTabId = rpCollision.tab
+    assert.notEqual(pubScopedTabId, sharedTabId, 'occupiedByOther must allocate a distinct owner-scoped tabId for absolute canonical paths')
+    assert.equal(rpCollision.previews[sharedTabId]?.sessionId, 'bot-priv', 'existing bot-priv absolute preview entry must remain intact')
+    assert.equal(rpCollision.previews[sharedTabId]?.root, '/work/private')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.sessionId, 'bot-pub')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.botId, 'bot-pub')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.root, null)
+    baseTeam.actions.openFile({ path: '/shared/common.md', sessionId: 'bot-pub', botId: 'bot-pub', line: 12 })
+    const rpCollisionReuse = uiProbe.render().props
+    assert.equal(rpCollisionReuse.tab, pubScopedTabId, 'matchedExisting must reuse the owner-scoped absolute tabId')
+    assert.equal(rpCollisionReuse.previews[pubScopedTabId]?.line, 12)
+
+    baseTeam.actions.openSession('bot-pub')
+    baseTeam.actions.openFile('/shared/common.md')
+    const rpPubAbs = uiProbe.render().props
+    const pubAbsEntry = rpPubAbs.previews[rpPubAbs.tab]
+    assert.equal(pubAbsEntry.sessionId, 'bot-pub')
+    assert.equal(pubAbsEntry.botId, 'bot-pub')
+    assert.equal(pubAbsEntry.root, null, 'must not inherit bot-priv root across session owners')
+    assert.equal(pubAbsEntry.fallback, null, 'must not inherit bot-priv fallback across session owners')
+
+    // saveSessionWorkspace & loadSavedWorkspaceMap must persist and restore resolvedRoot across
+    // session switches and full app reloads (recreating createTeam from localStorage).
+    baseTeam.actions.openSession('bot-priv')
+    const rpPrivAfterSwitch = uiProbe.render().props
+    const switchedRelEntry = Object.values(rpPrivAfterSwitch.previews).find(p => p.path === 'notes.md')
+    assert.equal(switchedRelEntry?.resolvedRoot, '/work/private', 'resolvedRoot must survive switching sessions via saveSessionWorkspace')
+
+    const persistedRaw = storageMap.get('dsb.workspace.tabs.v1')
+    assert.ok(persistedRaw, 'workspace tabs should be persisted to localStorage')
+    const persisted = JSON.parse(persistedRaw)
+    const savedPrivRel = Object.values(persisted['bot-priv']?.previews ?? {}).find(p => p.path === 'notes.md')
+    assert.equal(savedPrivRel?.root, null)
+    assert.equal(savedPrivRel?.resolvedRoot, '/work/private', 'saveSessionWorkspace must persist resolvedRoot')
+
+    const reloadedTeam = createTeam()
+    const reloadedProbe = mount(() => ({ type: 'probe', props: reloadedTeam.hooks.useUi(s => s.rightPanel) }), {})
+    try {
+      await reloadedTeam.actions.refreshLocale()
+      reloadedTeam.actions.openFiles()
+      reloadedTeam.actions.openSession('bot-priv')
+      const rpReloaded = reloadedProbe.render().props
+      const reloadedRelEntry = Object.values(rpReloaded.previews).find(p => p.path === 'notes.md')
+      assert.equal(reloadedRelEntry?.root, null)
+      assert.equal(reloadedRelEntry?.resolvedRoot, '/work/private', 'resolvedRoot must survive reload via loadSavedWorkspaceMap')
+    } finally {
+      reloadedProbe.unmount()
+    }
+  } finally {
+    body?.unmount()
+    uiProbe.unmount()
+    sandbox.__testCall = prevCall
+  }
+})
+
+test('peek collapse clears across session switches and persists restored from.tab before closing', async () => {
+  const prevCall = sandbox.__testCall
+  storageMap.clear()
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      return {
+        revision: 1,
+        modelsKey: 'm1',
+        mainBotId: 'b1',
+        bots: [
+          { id: 'b1', name: 'Alpha', sessions: ['b1'], workDir: '/repo/a' },
+          { id: 'b2', name: 'Beta', sessions: ['b2'], workDir: '/repo/b' },
+        ],
+        rooms: [],
+      }
+    }
+    return {}
+  }
+  const team = createTeam()
+  const probe = mount(() => ({
+    type: 'probe',
+    props: team.hooks.useUi(s => ({ details: s.details, view: s.view, rightPanel: s.rightPanel })),
+  }), {})
+  try {
+    await team.actions.refreshLocale()
+    team.actions.openSession('b1')
+
+    // 1. Open Files + two previews on b1, select the first preview, then close the panel.
+    team.actions.openFiles()
+    team.actions.openFile('README.md')
+    const readmePreviewId = probe.render().props.rightPanel.tab
+    team.actions.openFile('docs/guide.md')
+    const guidePreviewId = probe.render().props.rightPanel.tab
+    team.actions.setRightPanelTab(readmePreviewId)
+    team.actions.closePanel()
+    assert.equal(probe.render().props.details, null)
+
+    // 2. Peek a third file over b1's closed panel, then close that peeked preview tab:
+    // panel collapses and localStorage persists restored `from.tab` (readmePreviewId), not last tab (guidePreviewId).
+    team.actions.openFile('src/app.js')
+    const appPreviewId = probe.render().props.rightPanel.tab
+    assert.equal(probe.render().props.rightPanel.peek, appPreviewId)
+    team.actions.closeWorkspaceTab(appPreviewId)
+    assert.equal(probe.render().props.details, null, 'closing peeked file collapses panel back')
+    const savedAfterCollapse = JSON.parse(storageMap.get('dsb.workspace.tabs.v1') || '{}')
+    assert.equal(savedAfterCollapse.b1?.tab, readmePreviewId, 'peek collapse must persist restored from.tab to localStorage')
+    assert.deepEqual(savedAfterCollapse.b1?.tabs, [readmePreviewId, guidePreviewId])
+
+    // Reloading a fresh team instance and switching into b1 with the panel open restores readmePreviewId.
+    const reloaded = createTeam()
+    const reloadedProbe = mount(() => ({
+      type: 'probe',
+      props: reloaded.hooks.useUi(s => ({ details: s.details, view: s.view, rightPanel: s.rightPanel })),
+    }), {})
+    try {
+      await reloaded.actions.refreshLocale()
+      reloaded.actions.openSession('b2')
+      reloaded.actions.openFiles()
+      reloaded.actions.openSession('b1')
+      assert.equal(reloadedProbe.render().props.rightPanel?.tab, readmePreviewId)
+    } finally {
+      reloadedProbe.unmount()
+    }
+
+    // 3. Peek state on b1 must NEVER leak into b2 after switching sessions.
+    team.actions.openSession('b1')
+    team.actions.openFile('src/app.js')
+    assert.equal(probe.render().props.rightPanel.peek, appPreviewId)
+    team.actions.openSession('b2')
+    const b2Snap = probe.render().props
+    assert.equal(b2Snap.rightPanel?.peek ?? null, null, 'switching sessions must clear b1 peek')
+    assert.equal(b2Snap.rightPanel?.peekFrom ?? null, null, 'switching sessions must clear b1 peekFrom')
+
+    // 4. Opening a same-path file for another Bot while the panel is closed inspects closedPanels
+    // so it allocates a distinct owner-scoped tab instead of overwriting the preserved tab.
+    team.actions.openSession('b1')
+    team.actions.openFile({ path: '/shared/notes.md', sessionId: 'b1', botId: 'b1' })
+    const b1SharedTab = probe.render().props.rightPanel.tab
+    team.actions.closePanel()
+    assert.equal(probe.render().props.details, null)
+    team.actions.openFile({ path: '/shared/notes.md', sessionId: 'b1', botId: 'b2' })
+    const afterClosedCollision = probe.render().props.rightPanel
+    assert.notEqual(afterClosedCollision.tab, b1SharedTab, 'closed-panel collision must allocate a distinct scoped tabId')
+    assert.equal(afterClosedCollision.previews[b1SharedTab]?.botId, 'b1', 'preserved b1 preview entry must stay intact')
+    assert.equal(afterClosedCollision.previews[afterClosedCollision.tab]?.botId, 'b2')
+    assert.equal(afterClosedCollision.peek, afterClosedCollision.tab, 'new cross-Bot preview over closed panel arms peek collapse')
+
+    // 5. Switching to a non-workspace tab or manually closing/reopening clears peek & collapsedPreviewTabs
+    // so closing that preview behaves like a normal tab instead of collapsing the panel.
+    team.actions.closePanel()
+    team.actions.openSession('b2')
+    team.actions.openFile('solo.md')
+    const soloTab = probe.render().props.rightPanel.tab
+    assert.equal(probe.render().props.rightPanel.peek, soloTab)
+    team.actions.openWorker('b2', { id: 'w-peek', title: 'Draft' })
+    assert.equal(probe.render().props.rightPanel.peek, null, 'switching to Worker clears peek')
+    assert.deepEqual(plain(probe.render().props.rightPanel.collapsedPreviewTabs), [], 'switching to Worker clears collapsedPreviewTabs')
+    team.actions.setPanelView('workspace')
+    team.actions.closeWorkspaceTab(soloTab)
+    assert.equal(probe.render().props.details, 'b2', 'closing preview after visiting Worker keeps panel open')
+
+    team.actions.closePanel()
+    team.actions.openFile('solo2.md')
+    const soloTab2 = probe.render().props.rightPanel.tab
+    team.actions.closePanel()
+    team.actions.openPanel('b2')
+    assert.equal(probe.render().props.rightPanel.peek, null, 'manual close/reopen clears peek')
+    assert.deepEqual(plain(probe.render().props.rightPanel.collapsedPreviewTabs), [], 'manual close/reopen clears collapsedPreviewTabs')
+    team.actions.closeWorkspaceTab(soloTab2)
+    assert.equal(probe.render().props.details, 'b2', 'closing preview after manual reopen keeps panel open on Details')
+
+    // 6. Opening Files after peeking a file clears peek so opening a second preview does NOT re-arm peek
+    // or collapse the panel while Files is still open.
+    team.actions.closePanel()
+    team.actions.openFile('peek1.md')
+    const peek1 = probe.render().props.rightPanel.tab
+    team.actions.openFiles()
+    assert.equal(probe.render().props.rightPanel.peek, null)
+    team.actions.setRightPanelTab(peek1)
+    team.actions.openFile('peek2.md')
+    const peek2 = probe.render().props.rightPanel.tab
+    assert.equal(probe.render().props.rightPanel.peek, null, 'opening a second preview after Files must not re-arm peek')
+    team.actions.closeWorkspaceTab(peek2)
+    team.actions.closeWorkspaceTab(peek1)
+    assert.equal(probe.render().props.details, 'b2', 'panel must stay open because Files is still open')
+    assert.deepEqual(plain(probe.render().props.rightPanel.tabs), ['files'])
+
+    // 7. Visiting Details during a peeked preview preserves `peekFrom` alongside `collapsedPreviewTabs`,
+    // so switching back to that preview and closing it still restores the original closed view (e.g. Browser).
+    team.actions.closeWorkspaceTab('files')
+    team.actions.setPanelView('browser')
+    assert.equal(probe.render().props.view, 'browser')
+    team.actions.closePanel()
+    assert.equal(probe.render().props.details, null)
+    team.actions.openFile('solo-from-browser.md')
+    const soloFromBrowser = probe.render().props.rightPanel.tab
+    assert.equal(probe.render().props.rightPanel.peek, soloFromBrowser)
+    assert.equal(probe.render().props.rightPanel.peekFrom?.view, 'browser')
+    team.actions.setPanelView('details')
+    assert.equal(probe.render().props.rightPanel.peek, null, 'visiting Details clears peek')
+    assert.equal(probe.render().props.rightPanel.peekFrom?.view, 'browser', 'visiting Details keeps peekFrom alongside collapsedPreviewTabs')
+    team.actions.setRightPanelTab(soloFromBrowser)
+    assert.equal(probe.render().props.rightPanel.peekFrom?.view, 'browser', 'returning to peeked preview keeps peekFrom')
+    team.actions.closeWorkspaceTab(soloFromBrowser)
+    assert.equal(probe.render().props.details, null, 'closing preview collapses panel again')
+    team.actions.openPanel('b2')
+    assert.equal(probe.render().props.view, 'browser', 'reopening panel after collapse restores original closed view (browser)')
+  } finally {
+    probe.unmount()
+    sandbox.__testCall = prevCall
   }
 })

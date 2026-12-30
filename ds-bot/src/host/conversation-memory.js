@@ -102,7 +102,7 @@ export function install(rt) {
       } finally {
         await unlink(temp).catch(() => {})
       }
-      rt.pulse?.()
+      rt.notifyLive?.('memoryNews')
       return { botId: destination.bot.id, conversationId: destination.conversationId, revision: next.revision, entries: next.entries }
     })
     const settled = job.catch(() => {})

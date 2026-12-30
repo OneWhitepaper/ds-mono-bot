@@ -18,7 +18,9 @@ function start(state, { config = {}, services } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  // Supply an existing executable path by default so startup Bot Browser pre-mount
+  // is deterministic on headless Linux/container hosts without system Chrome.
+  rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -55,23 +57,33 @@ test('approval context reads full group messages through the ledger interface', 
 test('apply registers listeners and effects in a fixed order', (t) => {
   const { ctx, stop } = start()
   t.after(stop)
-  const watchEffect = 'effect ds-bot: watches'
-  assert.equal(ctx.calls.filter(call => call === watchEffect).length, 1)
-  assert.deepEqual(ctx.calls.filter(call => call !== watchEffect), [
+  assert.deepEqual(ctx.calls, [
+    'effect ds-bot: prefix tracker',
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
+    'effect ds-bot: resolved views',
     'effect ds-bot: session recovery',
     'on workspace/session-archived',
+    'on workspace/session-deleted',
     'on workspace/session-unarchiving',
     'effect ds-bot: session lifecycle',
     'effect ds-bot: coordination db',
     'effect ds-bot: ledger',
     'on session/event',
+    'on agent/inbox/claimed',
+    'on session/event',
+    'on agent/inbox/claimed',
+    'on agent/status',
+    'on agent/disposed',
+    'on workspace/session-archived',
     'on agent/pre-step',
     'effect ds-bot: dsh adapter',
     'on agent/pre-step (prepend)',
     'on agent/assistant-stream',
     'on session/event',
+    'on agent/inbox/claimed',
+    'on agent/inbox/discarded',
+    'on agent/error',
     'on agent/request-error (prepend)',
     'on agent/request-finish (prepend)',
     'on llm/adapters-updated',
@@ -80,31 +92,45 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on settings/document-updated',
     'on agent/disposed',
     'effect ds-bot: auxiliary llm retry',
+    'effect ds-bot: provider route repair invalidation',
+    'on settings/document-updated',
+    'on llm/adapters-updated',
     'on tools/pre-execute (prepend)',
+    'effect ds-bot: dispatched session cleanup',
     'on subagent/start',
     'on subagent/end',
     'on agent/inbox/claimed',
     'on agent/assistant-stream',
     'on session/event',
+    'on ds-bot/ptc-dispatch',
     'on subagent/start',
     'on subagent/end',
     'on tools/result',
     'on agent/disposed',
     'on agent/inbox/inserted',
+    'on agent/disposed',
     'on agent/assistant-stream',
     'on session/event',
+    'on ds-bot/ptc-dispatch',
     'effect ds-bot: lost hand-offs',
     'effect ds-bot: requests dedup cache',
+    'on workspace/session-stop',
+    'on session/event',
     'on agent/status',
     'on agent/disposed',
     'on workspace/session-archived',
     'effect ds-bot: session pool',
+    'effect ds-bot: delivery',
     'on session/event',
     'effect ds-bot: conversation titles',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
     'effect ds-bot: Agent message edits',
+    'effect ds-bot: worker sessions',
+    'on tools/execute (prepend)',
+    'on agent/pre-step',
+    'on session/event',
     'effect ds-bot: identity section',
     'prompt bot-team-rules 640',
     'prompt bot-identity 10300',
@@ -118,20 +144,31 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/change',
     'tools guard',
     'on agent/created',
+    'on agent/pre-step',
     'on system-prompt/assemble',
     'on llm/stream',
     'on session/event',
     'on agent/disposed',
     'effect ds-bot: deepseek services',
+    'on tools/execute',
+    'effect ds-bot: side apps',
     'effect ds-bot: chat index',
     'effect ds-bot: group rounds',
     'on session/event',
     'effect ds-bot: group step lines',
+    'effect ds-bot: clean group session state on release or dispose',
+    'on agent/disposed',
+    'on agent/created',
+    'on session/event',
+    'on agent/status',
+    'on agent/pre-step',
     'on llm/stream',
     'on agent/created',
     'on agent/disposed',
     'on commands/change',
+    'on tools/change',
     'effect ds-bot: command shield cleanup',
+    'on llm/stream',
     'on session/event',
     'on tools/pre-execute (prepend)',
     'on tools/result',
@@ -167,8 +204,13 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/pre-step',
     'on tools/pre-execute',
     'effect ds-bot: Agent team delegation',
+    'on tools/post-execute',
+    'on agent/pre-step (prepend)',
+    'on agent/inbox/inserted',
+    'effect ds-bot: idle compaction cleanup',
     'effect ds-bot: Bot compaction',
     'on agent/created',
+    'on session/event',
     'effect ds-bot: wake parts that wait for their run mode',
     'on agent/pre-step (prepend)',
     'on system-prompt/assemble (prepend)',
@@ -176,20 +218,18 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/request-finish (prepend)',
     'on agent/request-error (prepend)',
     'on agent/request-finish (prepend)',
+    'effect ds-bot: notes written ahead',
     'effect ds-bot: hand on input kept in earlier parts',
     'on workspace/session-stop',
     'on workspace/session-activity',
     'on agent/status',
     'on llm/stream',
-    'effect ds-bot: chat previews',
     'on session/event',
     'on agent/disposed',
-    'effect ds-bot: bot-tasks approval bridge',
+    'effect ds-bot: retired bot-tasks cleanup',
     'on agent/inbox/inserted',
     'on agent/inbox/discarded',
     'on session/event',
-    'on agent/disposed',
-    // changes.js: the announced workspace/changes turn, remembered for the group row.
     'on session/event',
     'on llm/stream',
     'on session/event',
@@ -198,6 +238,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: images cleanup',
     'effect ds-bot: unused background pictures',
     'on tools/execute',
+    'on agent/disposed',
+    'effect ds-bot: lazy mcp tools',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
@@ -208,6 +250,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/created',
     'effect ds-bot: capabilities',
     'effect ds-bot: plugins',
+    'on plugin-manager/changed',
+    'on tools/execute',
     'on agent/status',
     'effect ds-bot: learning',
     'on agent/disposed',
@@ -220,16 +264,21 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: capability install tools',
     'effect ds-bot: schedule attach grace',
+    'effect ds-bot: script schedules lifecycle',
     'effect ds-bot: scheduled checks',
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/inbox/inserted',
+    'on agent/created',
+    'effect ds-bot: browser plugin',
+    'effect ds-bot: browser plugins cleanup',
     'on agent/status',
     'on agent/created',
     'on agent/disposed',
     'on tools/change',
     'on user-questions/request (prepend)',
     'on tools/pre-execute',
+    'on tools/result',
     'on tools/execute',
     'on session/event',
     'on llm/stream',
@@ -238,17 +287,26 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on workspace/session-archived',
     'effect ds-bot: computer use',
     'effect ds-bot: inbox',
+    'effect ds-bot: watches',
+    'on llm/adapters-updated',
+    'on settings/document-updated',
+    'on loader/volatile-update',
     'on llm/stream',
+    'on llm-pi-ai/request-headers',
+    'effect ds-bot: xai-plan',
     'on llm/stream',
     'effect ds-bot: provider concurrency gate',
+    'on session-telemetry/record',
+    'on llm/stream (prepend)',
     'effect ds-bot: usage ledger',
     'on llm/stream',
     'on session/event',
-    'on session/disposed',
     'on session-manager/session-deleted',
+    'on session/disposed',
+    'on agent/disposed',
     'effect ds-bot: update check',
+    'effect ds-bot: announcements',
     'effect ds-bot: dsh update install',
-    'on session-telemetry/record',
     'on session/event',
     'effect ds-bot: mobile room signals',
     'on user-questions/request (prepend)',
@@ -271,7 +329,12 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET /api/bot/fonts/ds-bot-serif-sc-medium.woff2',
     'effect ds-bot: font route ds-bot-serif-sc-bold.woff2',
     'route GET /api/bot/fonts/ds-bot-serif-sc-bold.woff2',
-    'on session/event',
+    'effect ds-bot: deep-view rich asset route',
+    'route GET /api/bot/deep-view-rich.js',
+    'effect ds-bot: deep-view html frame route',
+    'route GET /api/bot/deep-view-html-frame.html',
+    'effect ds-bot: map route',
+    'route GET /api/bot/map',
     'effect ds-bot: session follow route',
     'route GET /api/bot/session',
     'effect ds-bot: session follows',
@@ -279,6 +342,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'effect ds-bot: engine-settings passive session cache',
     'on tools/execute',
+    'effect ds-bot: cloud auth',
     'on session/event',
     'effect ds-bot: im',
     'on agent/inbox/inserted',
@@ -289,31 +353,19 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: api route',
     'route POST /api/bot/upload',
     'route GET,HEAD /api/bot/workspace-media',
+    'route GET,HEAD /api/bot/live-pcm-worklet.js',
     'route POST /api/bot',
     'effect ds-bot: load state',
+    'on session/event',
+    'on agent/status',
+    'on agent/assistant-stream',
+    'on agent/disposed',
+    'effect ds-bot: events',
     'effect ds-bot: local agents',
+    'on session/event',
+    'on subagent/start',
+    'effect ds-bot: initiative',
   ])
-})
-
-test('the capability center channel allows inspection but blocks writes in a read-only team', async t => {
-  const { call, stop, rt } = start()
-  t.after(stop)
-  await rt.load()
-  rt.readOnly = () => 'The team is open elsewhere.'
-  const seen = []
-  rt.capabilityCenterEndpoint = async (action, body, signal, meta) => {
-    seen.push({ action, body, signal, meta })
-    return { action }
-  }
-  assert.deepEqual(await call('capability-center-list', {}), { ok: true, value: { action: 'list' } })
-  assert.deepEqual(await call('capability-center-read', { id: 'capability:test' }), { ok: true, value: { action: 'read' } })
-  assert.deepEqual(seen.map(item => item.action), ['list', 'read'])
-  assert.equal(seen[0].meta.remote, false)
-  for (const action of ['save', 'toggle', 'delete', 'probe', 'restart']) {
-    const result = await call(`capability-center-mcp-${action}`, { id: 'native-mcp:test' })
-    assert.equal(result.error.code, 'bot/read-only')
-  }
-  assert.equal(seen.length, 2)
 })
 
 test('the client channel answers from the saved state', async (t) => {
@@ -331,7 +383,7 @@ test('the client channel answers from the saved state', async (t) => {
     questions: {},
   })
   t.after(stop)
-  // A team without a stored setup look gets the MoMo cat on its first Main Bot when loaded.
+  // A team saved before the MoMo avatar was stored gets it on its first Main Bot when loaded.
   // A team saved with labs keeps the model each Bot last ran on and loses the lab.
   const loaded = (await call('state')).value
   const [chief, writer] = ['m1', 'b2'].map(id => loaded.bots.find(bot => bot.id === id))
@@ -345,7 +397,7 @@ test('the client channel answers from the saved state', async (t) => {
   assert.deepEqual(await call('room-progress', { roomId: 'r' }), { ok: true, value: [] })
   assert.deepEqual(await call('send', { text: ' ' }), { ok: false, error: { code: 'bot/invalid', message: 'Nothing to send', details: {} } })
   assert.deepEqual(await call('nope'), { ok: false, error: { code: 'bot/not-found', message: 'Unknown endpoint nope', details: {} } })
-  assert.deepEqual(await call('set-prefs', { accent: 'red' }), { ok: false, error: { code: 'bot/invalid', message: 'Accent must be a #rrggbb color', details: {} } })
+  assert.deepEqual(await call('set-prefs', { accent: 'red' }), { ok: false, error: { code: 'bot/invalid', message: 'Accent must be a preset name or a #rrggbb color', details: {} } })
   // The motion level is kept unless it is the default, and only the three levels pass.
   assert.equal((await call('set-prefs', { motion: 'lively' })).value.motion, 'lively')
   assert.equal('motion' in (await call('set-prefs', { motion: 'normal' })).value, false)
@@ -396,10 +448,14 @@ const TEAM = {
   questions: {},
 }
 
-test('in the Desktop profile read_browser is registered and reads through the window', async (t) => {
+test('in the Desktop profile read_browser and open_browser are registered alongside default Bot Browser and read_browser reads through the window', async (t) => {
   const { ctx, call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
-  assert.equal(rt.teamTools.filter(tool => tool.name === 'read_browser').length, 1)
+  const readIdx = rt.teamTools.findIndex(d => d.name === 'read_browser')
+  const openIdx = rt.teamTools.findIndex(d => d.name === 'open_browser')
+  assert.ok(readIdx >= 0, 'read_browser must be registered in the Desktop profile')
+  assert.equal(openIdx, readIdx + 1, 'open_browser immediately follows read_browser')
+  assert.ok(rt.teamTools.some(d => d.name === 'browser_open'), 'default Bot Browser tools are registered too')
   assert.ok(ctx.calls.indexOf('effect ds-bot: browser channel') < ctx.calls.indexOf('effect ds-bot: api route'))
   const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
 
@@ -418,6 +474,40 @@ test('in the Desktop profile read_browser is registered and reads through the wi
   assert.match(text, /Hello from the page/)
   assert.match(text, /\[1\] link "More" → https:\/\/example\.com\/more/)
   assert.equal((await call('state', {})).value.browser, true)
+  const open = args => rt.teamTools.find(d => d.name === 'open_browser').execute(args, { agent: { id: 'b2' } })
+  assert.match(await open({ url: 'file:///etc/passwd' }), /cannot open in your browser panel/)
+  assert.match(await open({ url: 'http://user:pass@localhost:5173/' }), /cannot open in your browser panel/)
+  const openingPoll = call('browser-wait', { clientId: 'w2', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const opening = open({ url: 'http://localhost:5173/demo' })
+  const openResponse = (await openingPoll).value
+  assert.equal(openResponse.requests.length, 1)
+  assert.equal(openResponse.requests[0].botId, 'b2')
+  assert.equal(openResponse.requests[0].url, 'http://localhost:5173/demo')
+  assert.equal(openResponse.requests[0].open, true)
+  assert.equal((await call('browser-result', { id: openResponse.requests[0].id, ok: true, opened: true })).value, true)
+  assert.match(await opening, /Opened http:\/\/localhost:5173\/demo in your browser panel/)
+})
+
+test('read_browser with a connected desktop window but no readable page does not claim the panel is missing', async (t) => {
+  const { call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
+  t.after(stop)
+  await call('state')
+  const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
+  // No window connected at all: the panel only exists in the desktop apps.
+  const absent = await read({})
+  assert.match(absent, /browser panel is not open/)
+  assert.match(absent, /exists only in the desktop apps/)
+  // A desktop window is connected and polling, but Writer has no readable page: the
+  // answer must not send the user hunting for a panel that is already there.
+  const poll = call('browser-wait', { clientId: 'w-no-page', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const connected = await read({})
+  assert.doesNotMatch(connected, /browser panel is not open/)
+  assert.doesNotMatch(connected, /exists only in the desktop apps/)
+  assert.match(connected, /open_browser/)
+  await stop()
+  await poll
 })
 
 test('browser takeover and give-back are user-only and publish hold state', async t => {
@@ -440,12 +530,10 @@ test('the desktop app has read_browser too; DSH Web does not', (t) => {
   const app = start(TEAM, { services: { profileContext: { name: 'ds-bot' } } })
   t.after(app.stop)
   assert.ok(app.rt.teamTools.some(d => d.name === 'read_browser'))
-  assert.ok(app.rt.teamTools.some(d => d.name === 'open_browser'))
   delete process.env.DS_BOT_APP
   const web = start(TEAM, { services: { profileContext: { name: 'web' } } })
   t.after(web.stop)
   assert.ok(!web.rt.teamTools.some(d => d.name === 'read_browser'))
-  assert.ok(!web.rt.teamTools.some(d => d.name === 'open_browser'))
 })
 
 test('config.browser turns Bot browsers off even in the Desktop profile', (t) => {

@@ -1,6 +1,6 @@
 // A Session's log for a window that draws the conversation itself (the desktop app's own
 // interface): DSH's `follow` and `page`, passed on through ds-bot's own channel so the
-// window never calls DSH's services. Alongside DS Bot's mention refs, the frames carry an opening
+// window never calls DSH's services. Alongside MoMo bot's mention refs, the frames carry an opening
 // snapshot with its cursor, then every committed event in order, and the reply being
 // written (`assistant-stream`). A window that reconnects names the last committed seq it
 // holds as `after`; when the opening no longer reaches back to it, the missing durable
@@ -14,13 +14,14 @@
 //   POST api/bot `session-page` { sessionId, parent?, mode?, beforeSeq?, throughSeq?, maxMessages? }
 // Reading never wakes a Session: the follow is passive.
 import { randomUUID } from 'node:crypto'
-import { errorCode } from './channel.js'
-import { CORRUPT_SESSION_CODE, CORRUPT_SESSION_MESSAGE, isCorruptSessionError } from '../shared/session-corruption.js'
+import { isCorruptSessionError } from '../shared/session-corruption.js'
+import { errorCode } from './errors.js'
 import { redactDeep, streamVaultText } from './secrets.js'
 import { CLASSIC_STATS_KEYS, classicStatsValue, requireClassicSession } from './classic-session.js'
-import { HANDOFF_ACK, ROUTE, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { HANDOFF_ACK, ROUTE, VAULT_SHELL_TOOL } from './constants.js'
 import { serviceOf } from './services.js'
 import { stripReasoning } from './text.js'
+import { executionRoomId } from './threads.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
@@ -47,54 +48,81 @@ function assistantPreview(content, redact) {
   return preview(redact(separated))
 }
 
-const eventTurn = event => Number.isSafeInteger(event?.data?.turn) ? event.data.turn : undefined
-const isGroupActivitySource = (source, roomId) => source?.kind === SOURCE_KIND && source.role === 'room' && source.roomId === roomId
-const isPrivateActivitySource = (source, roomId) => {
-  const privateRelay = info => info?.kind === SOURCE_KIND
-    && (info.role === 'request' || (info.role === 'room' && info.roomId !== roomId))
-  return privateRelay(source) || (Array.isArray(source?.joined) && source.joined.some(item => privateRelay(item?.info)))
-}
-
-function activityInputs(events, turn, roomId) {
-  const firstPosition = events.find(event => eventTurn(event) !== undefined)
-  let currentTurn = firstPosition?.type === 'turn/start' ? undefined : eventTurn(firstPosition)
-  let inGroup = false
+function selectTurnEvents(events, turn) {
+  const turnCallIds = new Set()
+  const otherTurnCallIds = new Set()
+  let initialActiveTurn = null
   for (const event of events) {
-    // DSH records user messages between positioned events with no turn of their own.
-    const position = eventTurn(event)
-    if (position !== undefined) currentTurn = event.type === 'turn/end' ? undefined : position
-    if (currentTurn !== turn || event.type !== 'user/message') continue
-    const source = event.data?.source
-    if (isPrivateActivitySource(source, roomId)) return 'private'
-    inGroup ||= isGroupActivitySource(source, roomId)
+    const data = event?.data
+    if (initialActiveTurn === null && typeof data?.turn === 'number') {
+      initialActiveTurn = event.type === 'turn/start' ? undefined : data.turn
+    }
+    if (event?.type === 'tool/call' && typeof data?.callId === 'string' && typeof data?.turn === 'number') {
+      if (data.turn === turn) turnCallIds.add(data.callId)
+      else otherTurnCallIds.add(data.callId)
+    } else if (event?.type === 'tool/result' && typeof data?.turn === 'number') {
+      const id = data.message?.toolCallId ?? data.message?.source?.callId ?? data.callId
+      if (typeof id === 'string' && id !== '') {
+        if (data.turn === turn) turnCallIds.add(id)
+        else otherTurnCallIds.add(id)
+      }
+    }
   }
-  return inGroup ? 'group' : undefined
-}
-
-function activityTurnEvents(events, turn) {
-  const roots = new Map()
-  const selected = []
-  let step
+  const out = []
+  let activeTurn = typeof initialActiveTurn === 'number' ? initialActiveTurn : null
   for (const event of events) {
+    if (!event) continue
     const { type, data } = event
-    if (type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch') {
-      // PTC dispatches have no turn or step. Their native root call owns both.
-      const root = roots.get(data?.rootCallId)
-      if (root !== undefined && typeof data.subCallId === 'string') {
-        selected.push({ ...event, data: { ...data, step: root.step } })
+    if (type === 'turn/start') {
+      activeTurn = typeof data?.turn === 'number' ? data.turn : null
+      if (data?.turn === turn) out.push(event)
+      continue
+    }
+    if (type === 'turn/end') {
+      if (data?.turn === turn) out.push(event)
+      activeTurn = null
+      continue
+    }
+    if (typeof data?.turn === 'number') {
+      if (activeTurn === null) activeTurn = data.turn
+      if (data.turn === turn) {
+        out.push(event)
+        if ((type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch')
+          && typeof data.subCallId === 'string' && data.subCallId !== '') {
+          turnCallIds.add(data.subCallId)
+        }
+      } else if ((type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch')
+        && typeof data.subCallId === 'string' && data.subCallId !== '') {
+        otherTurnCallIds.add(data.subCallId)
       }
       continue
     }
-    if (type === 'tool/call' && eventTurn(event) !== turn) roots.delete(data?.callId)
-    if (eventTurn(event) !== turn) continue
-    if (type === 'step/start') step = data.step
-    if (type === 'tool/call' && typeof data.callId === 'string') roots.set(data.callId, { step: data.step ?? step })
-    selected.push(event)
+    if (type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch') {
+      const rootId = typeof data?.rootCallId === 'string' && data.rootCallId !== '' ? data.rootCallId : undefined
+      const parentId = typeof data?.parentCallId === 'string' && data.parentCallId !== '' ? data.parentCallId : undefined
+      const subId = typeof data?.subCallId === 'string' && data.subCallId !== '' ? data.subCallId : undefined
+      const belongsOther = (rootId !== undefined && otherTurnCallIds.has(rootId))
+        || (parentId !== undefined && otherTurnCallIds.has(parentId))
+        || (subId !== undefined && otherTurnCallIds.has(subId))
+      if (belongsOther) {
+        if (subId !== undefined) otherTurnCallIds.add(subId)
+        continue
+      }
+      const belongsTurn = (rootId !== undefined && turnCallIds.has(rootId))
+        || (parentId !== undefined && turnCallIds.has(parentId))
+        || (subId !== undefined && turnCallIds.has(subId))
+      if (belongsTurn || activeTurn === turn) {
+        if (subId !== undefined) turnCallIds.add(subId)
+        out.push(event)
+      } else if (activeTurn !== null && subId !== undefined) {
+        otherTurnCallIds.add(subId)
+      }
+    }
   }
-  return selected
+  return out
 }
 
-function activityTrace(events, redact) {
+function activityTrace(events, turn, redact) {
   const rows = []
   const calls = new Map()
   let startedAt
@@ -102,7 +130,8 @@ function activityTrace(events, redact) {
   let reason
   let step
   let recentError
-  for (const { type, data, time, seq } of events) {
+  for (const event of selectTurnEvents(events, turn)) {
+    const { type, data, time, seq } = event
     if (type === 'turn/start') startedAt = time
     else if (type === 'turn/end') {
       finishedAt = time
@@ -114,6 +143,7 @@ function activityTrace(events, redact) {
       rows.push(row)
       calls.set(data.subCallId ?? data.callId, row)
     } else if (type === 'tool/result' || type === 'tool/ptc-dispatch') {
+      if (type === 'tool/result' && (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace')) continue
       const message = data.message ?? data.result ?? data
       const id = data.subCallId ?? message.toolCallId ?? message.source?.callId ?? data.callId
       const row = calls.get(id) ?? { seq, kind: 'tool', name: preview(data.name ?? data.toolName), step: data.step ?? step }
@@ -198,7 +228,7 @@ export function windowError(error) {
   const message = error?.message ?? String(error)
   if (GONE.has(error?.code) || /^session ".*" not found$/.test(message)) return Object.assign(new Error(message), { code: 'bot/not-found' })
   if (TURNED_AWAY.has(error?.code)) return Object.assign(new Error(message), { code: 'bot/refused' })
-  if (isCorruptSessionError(error)) return Object.assign(new Error(CORRUPT_SESSION_MESSAGE), { code: CORRUPT_SESSION_CODE })
+  if (isCorruptSessionError(error)) return Object.assign(new Error(message, { cause: error }), { code: 'bot/session-corrupt' })
   return error
 }
 
@@ -208,9 +238,11 @@ export function install(rt) {
   const controller = () => ctx.sessionController
   /** @type {Set<() => void>} */
   const open = new Set()
+  let disposed = false
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
+  const targetSession = address => address.kind === 'session' ? address.sessionId : address.childSessionId
   const hiddenRoomMember = id => {
-    if (rt.groupOwners.has(id)) return true
+    if (rt.groupOwners.has(id) || rt.workerOwners?.get(id)?.roomId !== undefined) return true
     const owner = rt.pastOwners.get(id)
     return owner?.roomId !== undefined && owner.botId !== undefined
       && rt.roomOf(owner.roomId)?.segments?.[owner.botId]?.some(part => part.sessionId === id)
@@ -222,8 +254,7 @@ export function install(rt) {
   }
   const groupAddress = address => {
     const id = ownerSession(address)
-    return rt.groupOwners.has(id) || rt.roomOwners.has(id)
-      || rt.taskOwners.get(id)?.roomId !== undefined || rt.pastOwners.get(id)?.roomId !== undefined
+    return rt.isGroupSession?.(id) ?? (rt.groupOwners.has(id) || rt.roomOwners.has(id) || executionRoomId(rt, id, { includePast: true }) !== undefined)
   }
   const vaultTool = name => name === VAULT_SHELL_TOOL || name === 'request_secret'
   const withoutInputs = ({ arguments: _arguments, input: _input, ...rest }) => rest
@@ -266,7 +297,7 @@ export function install(rt) {
       return frame
     })
   }
-  const projectEvent = (address, event) => {
+  const projectEvent = (address, event, { live = false } = {}) => {
     if (groupAddress(address)) {
       if ((event?.type === 'agent/inbox/spliced' || event?.type === 'agent/inbox/note-spliced') && Array.isArray(event.data?.inserted)) {
         const id = ownerSession(address)
@@ -307,7 +338,19 @@ export function install(rt) {
     if (event?.type !== 'user/message' && event?.type !== 'assistant/message') return event
     const sessionId = address.kind === 'session' ? address.sessionId : address.childSessionId
     const botMentions = rt.sessionMentionData?.(sessionId, event.seq)
-    return botMentions === undefined ? event : { ...event, botMentions }
+    const rpcId = event.type === 'user/message'
+      && event.data?.source?.kind === 'user'
+      && typeof event.data?.source?.rpcId === 'string'
+      && event.data.source.rpcId.trim() !== ''
+      ? event.data.source.rpcId.trim()
+      : ''
+    const durable = rpcId !== '' && rt.isUserMessageDurable?.(sessionId, rpcId, { liveFrame: live }) === true
+    if (botMentions === undefined && !durable) return event
+    return {
+      ...event,
+      ...(botMentions === undefined ? {} : { botMentions }),
+      ...(durable ? { durable: true } : {}),
+    }
   }
   const projectSource = (id, source, pending = false) => {
     if (source === null || typeof source !== 'object') return source
@@ -431,96 +474,100 @@ export function install(rt) {
   }
 
   async function* resumedFollow(request, after, signal) {
-    const configuredTimeout = rt.config?.sessionFollowOpeningTimeoutMs
-    const openingTimeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
-      ? configuredTimeout
+    const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
+    const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
+      ? rawOpeningTimeout
       : OPENING_SNAPSHOT_TIMEOUT_MS
-    const timeout = new AbortController()
-    const openingSignal = signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal])
-    const iterator = controller().follow(request, openingSignal)[Symbol.asyncIterator]()
-    let timer
-    let abortOpening
-    try {
-      const deadline = new Promise((resolve, reject) => {
-        abortOpening = () => reject(openingSignal.reason)
-        if (openingSignal.aborted) abortOpening()
-        else openingSignal.addEventListener('abort', abortOpening, { once: true })
-        timer = setTimeout(() => timeout.abort(Object.assign(
-          new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' },
-        )), openingTimeout)
-      })
-      const readOpening = async () => {
-        const first = await iterator.next()
-        const opening = first.value
-        const gap = !first.done && opening?.type === 'snapshot' && after !== undefined
-          ? await gapBefore(request.address, after, opening, request.maxMessages, openingSignal)
-          : []
-        return { first, gap }
+    if (signal?.aborted) return
+    const followStop = new AbortController()
+    let openingTimedOut = false
+    let openingAborted = false
+    let openingTimer = null
+    let rejectOpening = null
+    const clearOpeningTimer = () => {
+      if (openingTimer !== null) {
+        clearTimeout(openingTimer)
+        openingTimer = null
       }
-      const { first, gap } = await Promise.race([deadline, readOpening()])
-      clearTimeout(timer)
-      openingSignal.removeEventListener('abort', abortOpening)
-      if (first.done) return
-      for (const frame of gap) yield frame
-      yield first.value
+    }
+    const onParentAbort = () => {
+      clearOpeningTimer()
+      followStop.abort(signal?.reason)
+      if (rejectOpening !== null) {
+        openingAborted = true
+        const reject = rejectOpening
+        rejectOpening = null
+        reject(signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+    }
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
+    const stream = controller().follow(request, followStop.signal)
+    const iterator = stream[Symbol.asyncIterator]()
+    const release = rt.holdSessionFollow?.(targetSession(request.address))
+    try {
+      const openingPhase = await new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          openingAborted = true
+          reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          return
+        }
+        rejectOpening = reject
+        // Keep the opening watchdog ref'd so Node 22 in-memory/IPC callers do not exit
+        // the event loop before the timeout fires; clearOpeningTimer() runs on settle,
+        // parent abort, and plugin dispose so the timer never outlives the stream.
+        openingTimer = setTimeout(() => {
+          openingTimer = null
+          rejectOpening = null
+          openingTimedOut = true
+          const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+          followStop.abort(err)
+          reject(err)
+        }, openingTimeoutMs)
+        ;(async () => {
+          const first = await iterator.next()
+          if (first.done) return { done: true, gap: [], opening: undefined }
+          const opening = first.value
+          const gap = opening?.type === 'snapshot' && after !== undefined
+            ? await gapBefore(request.address, after, opening, request.maxMessages, followStop.signal)
+            : []
+          return { done: false, gap, opening }
+        })().then(
+          (res) => { clearOpeningTimer(); rejectOpening = null; resolve(res) },
+          (err) => { clearOpeningTimer(); rejectOpening = null; reject(err) },
+        )
+      })
+      if (openingPhase.done) return
+      for (const frame of openingPhase.gap) yield frame
+      yield openingPhase.opening
       for (;;) {
         const next = await iterator.next()
         if (next.done) return
         yield next.value
       }
+    } catch (error) {
+      if (openingTimedOut && !signal?.aborted) {
+        throw Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+      }
+      throw error
     } finally {
-      clearTimeout(timer)
-      openingSignal.removeEventListener('abort', abortOpening)
-      const closing = Promise.resolve().then(() => iterator.return?.()).catch(() => {})
-      if (!openingSignal.aborted) await closing
+      release?.()
+      clearOpeningTimer()
+      rejectOpening = null
+      signal?.removeEventListener?.('abort', onParentAbort)
+      if (openingTimedOut || openingAborted) void Promise.resolve(iterator.return?.()).catch(() => {})
+      else await iterator.return?.().catch?.(() => {})
     }
   }
 
   const activityHandles = new Map()
-  const privateActivityTurns = new Set()
-  const activityKey = (sessionId, turn) => `${sessionId}:${turn}`
-  const markPrivateActivity = (sessionId, turn) => {
-    privateActivityTurns.add(activityKey(sessionId, turn))
-    if (privateActivityTurns.size > ACTIVITY_HANDLES) privateActivityTurns.delete(privateActivityTurns.values().next().value)
-    for (const [id, selection] of activityHandles) {
-      if (selection.sessionId === sessionId && selection.turn === turn) activityHandles.delete(id)
-    }
-  }
-  ctx.on('session/event', (session, event) => {
-    if (event.type !== 'user/message') return
-    const sessionId = session.id
-    const owner = rt.groupOwners.get(sessionId)
-    const turn = eventTurn(event) ?? rt.live.get(sessionId)?.turn
-    if (owner !== undefined && Number.isSafeInteger(turn) && isPrivateActivitySource(event.data?.source, owner.roomId)) {
-      markPrivateActivity(sessionId, turn)
-    }
-  })
-  const activityMember = (roomId, botId) => {
-    const room = rt.roomOf(roomId)
-    const bot = rt.botOf(botId)
-    if (rt.deletingRooms?.has(roomId) || !room?.members.includes(botId)
-      || bot === undefined || bot.private === true || bot.privacy === true) throw missing('Group member not found')
-    return room
-  }
-  const activityMemberSession = (roomId, botId, sessionId) => {
-    const room = activityMember(roomId, botId)
-    const owner = rt.groupOwners.get(sessionId)
-    if (room.sessions?.[botId] !== sessionId || owner?.roomId !== roomId || owner.botId !== botId) {
-      throw missing('Group member session not found')
-    }
-    return room
-  }
-  const privateLiveActivity = (roomId, sessionId, turn) => {
-    if (privateActivityTurns.has(activityKey(sessionId, turn))) return true
-    const live = rt.live.get(sessionId)
-    return live?.turn === turn && (isPrivateActivitySource(live.info, roomId)
-      || live.joined?.some(item => isPrivateActivitySource(item?.info, roomId)))
-  }
   const resolveActivity = ({ roomId, botId, handle }) => {
     const selection = activityHandles.get(handle)
+    const room = rt.roomOf(roomId)
+    const bot = rt.botOf(botId)
     if (selection === undefined || selection.roomId !== roomId || selection.botId !== botId
-      || privateLiveActivity(roomId, selection.sessionId, selection.turn)) throw missing('The group activity is no longer available')
-    activityMemberSession(roomId, botId, selection.sessionId)
+      || !room?.members.includes(botId) || bot === undefined || bot.private === true || bot.privacy === true
+      || room.sessions?.[botId] !== selection.sessionId) throw missing('The group activity is no longer available')
     return selection
   }
   const requireLiveActivity = body => {
@@ -528,6 +575,7 @@ export function install(rt) {
     if (!rt.canStopRoomActivity(selection.sessionId, selection.turn)) throw stale('This group activity is no longer active')
     return selection
   }
+  const startEventTurn = event => Number.isSafeInteger(event?.data?.turn) ? event.data.turn : undefined
   const backgroundOnTurn = (sessionId, turn) => (
     rt.activeRoomSubagentTurn?.(sessionId, { turn }) === turn || rt.hasRoomActivityJobs?.(sessionId, turn)
   )
@@ -550,7 +598,7 @@ export function install(rt) {
       return undefined
     }
     if (Number.isFinite(since) && (switching === true || switchClicks.has(switchKey))) {
-      const after = records.filter(event => event.type === 'turn/start' && eventTurn(event) !== undefined && event.time >= since).map(eventTurn)
+      const after = records.filter(event => event.type === 'turn/start' && startEventTurn(event) !== undefined && event.time >= since).map(startEventTurn)
       const resumed = after.find(turn => !isHandoffAckTurn(records, turn))
         ?? (live?.turn !== undefined && live.since >= since && !after.includes(live.turn) ? live.turn : undefined)
       if (resumed === undefined && after.length > 0 && live?.turn === undefined) {
@@ -564,18 +612,18 @@ export function install(rt) {
     const laterSubTurn = laterSub !== undefined && (!liveIsNew || laterSub !== live.turn) ? laterSub : undefined
     const jobTurn = rt.liveRoomActivityJobTurn?.(sessionId, { except: liveIsNew ? live.turn : undefined })
     const startAtSince = Number.isFinite(since)
-      ? records.findLast(event => event.type === 'turn/start' && eventTurn(event) !== undefined && event.time === since)
+      ? records.findLast(event => event.type === 'turn/start' && startEventTurn(event) !== undefined && event.time === since)
       : undefined
     if (Number.isSafeInteger(exactSub)) return exactSub
-    const started = eventTurn(startAtSince)
+    const started = startEventTurn(startAtSince)
     if (started !== undefined) return started
     if (live?.turn !== undefined && !liveIsNew && live.since === since) return live.turn
     if (laterSubTurn !== undefined) return laterSubTurn
     if (Number.isSafeInteger(jobTurn)) return jobTurn
     if (live?.turn !== undefined && !liveIsNew) return live.turn
-    if (!Number.isFinite(since)) return eventTurn(lastStart)
+    if (!Number.isFinite(since)) return startEventTurn(lastStart)
     // Work that ended before the first poll still belongs to the turn that was running at `since`.
-    return eventTurn(records.findLast(event => event.type === 'turn/start' && eventTurn(event) !== undefined && event.time <= since))
+    return startEventTurn(records.findLast(event => event.type === 'turn/start' && startEventTurn(event) !== undefined && event.time <= since))
   }
   const dropIdleActivityHandles = keep => {
     for (const [id, selection] of activityHandles) {
@@ -590,32 +638,33 @@ export function install(rt) {
   async function groupActivity({ roomId, botId, handle, since, switching }, signal) {
     if (!SESSION_ID.test(roomId ?? '') || !SESSION_ID.test(botId ?? '')) throw invalid('A group and member are needed')
     await rt.load()
-    const sessionId = activityMember(roomId, botId).sessions?.[botId]
+    const room = rt.roomOf(roomId)
+    const bot = rt.botOf(botId)
+    if (!room?.members.includes(botId) || bot === undefined || bot.private === true || bot.privacy === true) throw missing('Group member not found')
+    const sessionId = room.sessions?.[botId]
+    const owner = rt.groupOwners.get(sessionId)
     const pinnedTurn = handle === undefined ? undefined : resolveActivity({ roomId, botId, handle }).turn
     if (sessionId === undefined) return { status: 'starting', rows: [] }
-    activityMemberSession(roomId, botId, sessionId)
+    if (owner?.roomId !== roomId || owner?.botId !== botId) throw missing('Group member session not found')
     const address = { kind: 'session', sessionId }
     await rt.loadSecrets()
     const deadline = AbortSignal.timeout(10_000)
     const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
-    const read = async (params) => {
-      activityMemberSession(roomId, botId, sessionId)
-      const page = await controller().events({ address, maxMessages: 30, ...params }, readSignal).catch(error => {
+    const read = params => controller().events({ address, maxMessages: 30, ...params }, readSignal)
+      .catch(error => {
         const code = windowError(error).code
         if (code === 'bot/not-found') throw missing('The group activity is no longer available')
         throw Object.assign(new Error('Could not read group activity'), { code })
       })
-      if (rt.readOnly() !== undefined) await rt.refresh()
-      activityMemberSession(roomId, botId, sessionId)
-      return page
-    }
     const page = await read({})
+    if (room.sessions?.[botId] !== sessionId || !room.members.includes(botId)) throw missing('Group member session not found')
     const records = (page.records ?? []).map(record => record.event).filter(Boolean)
+    const live = rt.live.get(sessionId)
     const lastStart = records.findLast(event => event.type === 'turn/start')
-    const turn = clickedActivityTurn({ pinnedTurn, since, switching, live: rt.live.get(sessionId), records, sessionId })
+    const turn = clickedActivityTurn({ pinnedTurn, since, switching, live, records, sessionId })
     if (!Number.isSafeInteger(turn)) return { status: 'starting', rows: [] }
     let older = page
-    for (let i = 0; i < 2 && older.hasMore && !records.some(event => event.type === 'turn/start' && eventTurn(event) === turn); i += 1) {
+    for (let i = 0; i < 2 && older.hasMore && !records.some(event => event.type === 'turn/start' && event.data?.turn === turn); i += 1) {
       const beforeSeq = records[0]?.seq
       if (!Number.isSafeInteger(beforeSeq)) break
       older = await read({ beforeSeq })
@@ -623,33 +672,22 @@ export function install(rt) {
       if (!earlier.length) break
       records.unshift(...earlier)
     }
-    const room = activityMemberSession(roomId, botId, sessionId)
-    const live = rt.live.get(sessionId)
-    const liveTurn = live?.turn === turn
-    const inputs = activityInputs(records, turn, roomId)
-    if (inputs === 'private') markPrivateActivity(sessionId, turn)
-    if (privateLiveActivity(roomId, sessionId, turn)) throw missing('The group activity is no longer available')
-    const context = rt.groupActivityContext?.(room, sessionId, turn)
-    const admitted = inputs === 'group' || context !== undefined || (liveTurn && isGroupActivitySource(live.info, roomId))
-    if (!admitted && pinnedTurn === undefined) {
-      if (liveTurn) return { status: 'starting', rows: [] }
-      throw missing('Group work details are no longer available')
-    }
+    if (room.sessions?.[botId] !== sessionId || !room.members.includes(botId)) throw missing('Group member session not found')
     const redact = value => rt.redactGroupVault(sessionId, value)
-    const relevant = activityTurnEvents(records, turn)
+    const relevant = selectTurnEvents(records, turn)
     const backgroundRunning = backgroundOnTurn(sessionId, turn)
-    if (relevant.length === 0 && !liveTurn && !backgroundRunning && pinnedTurn === undefined) {
+    if (relevant.length === 0 && live?.turn !== turn && !backgroundRunning && pinnedTurn === undefined) {
       throw missing('Group work details are no longer available')
     }
-    const trace = activityTrace(relevant.map(event => projectEvent(address, event)), redact)
-    const { trigger, goal, workStatus } = context ?? {}
+    const trace = activityTrace(relevant.map(event => projectEvent(address, event)), turn, redact)
+    const { trigger, goal, workStatus } = rt.groupActivityContext?.(room, sessionId, turn) ?? {}
     const current = (live?.turn ?? rt.latestTurnOf?.(sessionId) ?? lastStart?.data?.turn) === turn
-    const approvalIds = liveTurn ? rt.groupTurnApprovalIds?.(sessionId, turn) ?? [] : []
+    const approvalIds = rt.live.get(sessionId)?.turn === turn ? rt.groupTurnApprovalIds?.(sessionId, turn) ?? [] : []
     const backgroundStoppedAt = rt.stoppedRoomBackgroundAt?.(sessionId, turn)
     const status = approvalIds.length > 0 ? 'approval'
       : workStatus === 'paused' || workStatus === 'needs_verification' ? 'blocked'
         : current && (rt.state.questions[sessionId] || rt.state.views[sessionId]) ? 'input'
-          : liveTurn || backgroundRunning ? 'running'
+          : live?.turn === turn || backgroundRunning ? 'running'
             : backgroundStoppedAt !== undefined ? 'stopped'
               : workStatus === 'waiting' ? 'waiting'
                 : trace.reason === 'completed' ? 'done' : trace.reason === 'aborted' ? 'stopped'
@@ -663,7 +701,7 @@ export function install(rt) {
       ...trace, status, handle, approvalIds, canStop: rt.canStopRoomActivity?.(sessionId, turn) === true,
       finishedAt: backgroundRunning ? undefined
         : backgroundStoppedAt === undefined ? trace.finishedAt : Math.max(backgroundStoppedAt, trace.finishedAt ?? 0),
-      startedAt: trace.startedAt ?? (liveTurn ? live.since : undefined),
+      startedAt: trace.startedAt ?? (live?.turn === turn ? live.since : undefined),
       trigger: preview(trigger), goal: preview(redact(goal)),
       truncated: trace.truncated || relevant.length === 0 || (trace.startedAt === undefined && older.hasMore === true),
     }
@@ -691,7 +729,13 @@ export function install(rt) {
     requireGenericRead(request.address)
     if (groupAddress(request.address)) await rt.loadSecrets()
     // `events` is DSH's name for the page read (`page` stays for its own web client).
-    const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch((error) => { throw windowError(error) })
+    const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch(async (error) => {
+      if (rt.isCorruptSessionError?.(error)) {
+        await rt.noteCorruptSession?.(targetSession(request.address), error).catch(() => {})
+      }
+      throw windowError(error)
+    })
+    rt.clearCorruptSession?.(targetSession(request.address))
     return withMentionRecords(request.address, page)
   }
 
@@ -700,16 +744,25 @@ export function install(rt) {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => {
+      const disposedResponse = () => Response.json(
+        { ok: false, error: { code: 'bot/unavailable', message: 'Host is stopping', details: {} } },
+        { status: 503 },
+      )
+      if (disposed) return disposedResponse()
       const query = new URL(request.url).searchParams
       const stats = query.get('stats') === '1'
       let follow
       try {
         await rt.load()
+        if (disposed) return disposedResponse()
         const max = whole(query.get('max'), 'max', 1)
         const after = whole(query.get('after'), 'after', 0)
         const address = addressOf({ sessionId: query.get('id'), parent: query.get('parent'), mode: query.get('mode') })
         requireGenericRead(address)
-        if (groupAddress(address)) await rt.loadSecrets()
+        if (groupAddress(address)) {
+          await rt.loadSecrets()
+          if (disposed) return disposedResponse()
+        }
         follow = {
           request: { address, assistantStream: true, ...(max === undefined ? {} : { maxMessages: max }) },
           after,
@@ -720,6 +773,7 @@ export function install(rt) {
       if (stats) {
         const { address } = follow.request
         await rt.refresh()
+        if (disposed) return disposedResponse()
         try {
           requireClassicSession(rt, address.kind === 'session' ? address.sessionId : address.childSessionId)
           if (address.kind !== 'session') throw Object.assign(new Error('Classic stats require a top-level Session address'), { code: 'bot/refused' })
@@ -727,6 +781,7 @@ export function install(rt) {
           return Response.json({ ok: false, error: { code: error.code, message: error.message, details: {} } }, { status: 403 })
         }
       }
+      if (disposed) return disposedResponse()
       const stop = new AbortController()
       const ended = () => stop.abort()
       request.signal.addEventListener('abort', ended, { once: true })
@@ -763,6 +818,12 @@ export function install(rt) {
             }
           }
           const pump = async () => {
+            if (disposed || stop.signal.aborted) {
+              ended()
+              request.signal.removeEventListener('abort', ended)
+              try { stream.close() } catch { /* the window left */ }
+              return
+            }
             keepalive = setInterval(() => write(': keepalive\n\n', undefined, { whenEmpty: true }), KEEPALIVE_MS)
             keepalive.unref?.()
             open.add(ended)
@@ -776,9 +837,10 @@ export function install(rt) {
                 if (!live) await waitForDemand()
                 const { address } = follow.request
                 const value = frame?.type === 'snapshot' ? withMentionRecords(address, frame, projectText)
-                  : frame?.type === 'event' ? { ...frame, event: projectEvent(address, frame.event) } : projectStream(address, frame, projectText)
+                  : frame?.type === 'event' ? { ...frame, event: projectEvent(address, frame.event, { live }) } : projectStream(address, frame, projectText)
                 if (stop.signal.aborted || !write('frame', value, { live })) break
                 if (frame?.type === 'snapshot') {
+                  rt.clearCorruptSession?.(targetSession(address))
                   statsFollow?.baseline(frame)
                   live = true
                 }
@@ -786,6 +848,9 @@ export function install(rt) {
               if (!stop.signal.aborted) write('end', {})
             } catch (error) {
               if (!stop.signal.aborted) {
+                if (rt.isCorruptSessionError?.(error)) {
+                  await rt.noteCorruptSession?.(targetSession(follow.request.address), error).catch(() => {})
+                }
                 const mapped = windowError(error)
                 const code = errorCode(mapped)
                 if (code === 'bot/internal') rt.noteFailure?.({ source: 'api', text: `session follow: ${mapped.message}`, code: error?.code ?? error?.name, stack: error?.stack })
@@ -809,6 +874,7 @@ export function install(rt) {
   }), 'ds-bot: session follow route')
 
   ctx.effect(() => () => {
+    disposed = true
     for (const end of open) end()
   }, 'ds-bot: session follows')
 }

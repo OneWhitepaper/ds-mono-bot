@@ -162,7 +162,7 @@
         },
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'DeepSeek account', icon: 'account', pages: [['account', 'DeepSeek account']], section: 'main' }"
+          "pattern": "id: 'account', label: 'Account'"
         }
       ]
     },
@@ -176,7 +176,7 @@
     "settings.section::general::dsh-client-ui-settings-general": {
       "status": "implemented",
       "anchor": {
-        "file": "ds-bot/src/client/settings.js",
+        "file": "ds-bot/src/client/settings-part.js",
         "pattern": "function GeneralPage"
       }
     },
@@ -248,7 +248,7 @@
     "settings.general.group.interaction.item::composer-enter::dsh-client-ui-conversation": {
       "status": "implemented",
       "anchor": {
-        "file": "ds-bot/src/client/settings.js",
+        "file": "ds-bot/src/client/settings-part.js",
         "pattern": "Enter sends message"
       }
     },
@@ -279,7 +279,7 @@
       "location": "Settings -> General and existing Appearance / About pages",
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
-        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+        "pattern": "SETTINGS_GENERAL_GROUP_ITEM_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     },
@@ -288,7 +288,7 @@
       "location": "Settings -> General and existing Appearance / About pages",
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
-        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+        "pattern": "SETTINGS_GENERAL_GROUP_ITEM_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     },
@@ -297,7 +297,7 @@
       "location": "Settings -> General and existing Appearance / About pages",
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
-        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+        "pattern": "SETTINGS_GENERAL_GROUP_ITEM_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     },
@@ -306,7 +306,7 @@
       "location": "Settings -> General and existing Appearance / About pages",
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
-        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+        "pattern": "SETTINGS_GENERAL_GROUP_ITEM_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     },
@@ -315,7 +315,7 @@
       "location": "Settings -> General and existing Appearance / About pages",
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
-        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+        "pattern": "SETTINGS_GENERAL_GROUP_ITEM_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     },
@@ -324,7 +324,7 @@
       "location": "Settings -> General and existing Appearance / About pages",
       "anchor": {
         "file": "app/ui/src/engine-settings-bridge.js",
-        "pattern": "SETTINGS_GENERAL_GROUP_SLOTS"
+        "pattern": "SETTINGS_GENERAL_GROUP_ITEM_SLOTS"
       },
       "note": "MoMo keeps its own settings layout and bridges grouped plugin items to their owning slot."
     },
@@ -590,7 +590,7 @@
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         },
         {
@@ -605,7 +605,7 @@
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         },
         {
@@ -1369,6 +1369,46 @@
         "file": "app/ui/src/engine-settings.js",
         "pattern": "path[0] === 'toolOrder'"
       }
+    },
+    "dsh-agent-team::defaultEnabled": {
+      "status": "excluded",
+      "reason": "Harness Agent Teams use a separate session-owner model. MoMo exposes its team in Bot mode and its own Agent collaboration controls."
+    },
+    "dsh-agent-team::maxTasks": {
+      "status": "excluded",
+      "reason": "The Harness task limit is an engine profile value. MoMo task limits are enforced by its Bot and Agent team services."
+    },
+    "dsh-client-ui-workspace::searchRetryMaxMs": {
+      "status": "excluded",
+      "reason": "Retry backoff for the Harness Web workspace search view. Desktop workspace search uses its own request lifecycle."
+    },
+    "dsh-client-ui-workspace::searchRetryMs": {
+      "status": "excluded",
+      "reason": "Retry delay for the Harness Web workspace search view. Desktop workspace search uses its own request lifecycle."
+    },
+    "dsh-experimental-auto-review::safeCalls": {
+      "status": "excluded",
+      "reason": "Harness evaluates its safe-call setting in the optional auto-review engine. Desktop exposes the approval mode and reviewer model, with mandatory local approvals retained."
+    },
+    "dsh-permission-presets::skipConfirmations": {
+      "status": "excluded",
+      "reason": "The engine reads this tool list from the profile. MoMo settings expose permission presets and retain confirmation rules for sensitive local mutations."
+    },
+    "dsh-agent-preset-registry::legacyEnabled": {
+      "status": "implemented",
+      "location": "Settings -> Agent presets",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "t('Show legacy presets')"
+      }
+    },
+    "dsh-client-ui-agent-preset::chatEnabled": {
+      "status": "implemented",
+      "location": "Settings -> Agent presets",
+      "anchor": {
+        "file": "app/ui/src/engine-settings.js",
+        "pattern": "t('Show Chat mode')"
+      }
     }
   },
   "excludedSchemaPackages": {
@@ -1521,7 +1561,7 @@
           "pattern": "'agent-default-model'"
         },
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         }
       ]

@@ -1,23 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+import { attachMenus, loadClientBundle, makeStatefulReact, menuDocument, menuWindow } from './stateful-react.js'
 
-const source = await loadClientBundle("export { RunModeCard } from './src/client/agent-cards.js'")
+const source = await loadClientBundle("export { RunModeCard } from './src/client/bot-settings.js'")
 const plain = value => JSON.parse(JSON.stringify(value))
 const nodes = (tree, match) => Array.isArray(tree) ? tree.flatMap(child => nodes(child, match))
-  : !tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
+  : !tree || typeof tree !== 'object' || tree.props?.['aria-hidden'] === true ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
 const text = tree => typeof tree === 'string' ? tree : (Array.isArray(tree) ? tree : tree?.children ?? []).map(text).join('')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-function card(t) {
+async function card(t) {
   const hooks = makeStatefulReact()
   const module = { exports: {} }
   const calls = { models: [], updates: [] }
   runInNewContext(source, {
-    module, exports: module.exports, btoa, atob, setTimeout, clearTimeout,
-    window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
-    document: { body: { dataset: {} }, documentElement: { dataset: {} } },
+    module, exports: module.exports, btoa, atob, setTimeout, clearTimeout, TextEncoder, TextDecoder, AbortController, URL,
+    window: menuWindow(),
+    document: { ...menuDocument(), body: { dataset: {} }, documentElement: { dataset: {} } },
     fetch: async () => ({ ok: true, json: async () => ({ ok: true, value: {
       detected: [
         { route: 'local-claude-code', name: 'Claude Code', signedIn: true },
@@ -46,9 +46,18 @@ function card(t) {
     Card: ({ children }) => hooks.React.createElement('section', null, children),
   }
   let tree
-  const draw = () => { tree = hooks.render(hooks.React.createElement(module.exports.RunModeCard, props)); return tree }
+  const draw = () => { tree = hooks.render(hooks.React.createElement(module.exports.RunModeCard, props), attachMenus); return tree }
   draw()
   t.after(() => hooks.unmount())
+  const trigger = nodes(tree, node => node.props.className === 'bt-model-trigger')[0]
+  trigger.props.onClick()
+  draw()
+  draw()
+  const local = nodes(tree, node => node.type === 'button' && text(node) === 'Local agents')[0]
+  local.props.onClick()
+  draw()
+  await tick()
+  draw()
   return {
     calls, draw,
     button: label => nodes(tree, node => node.type === 'button' && text(node) === label)[0],
@@ -61,17 +70,12 @@ function card(t) {
 test('switching to a Claude CLI or profile offers concrete models before confirmation', async t => {
   for (const [route, name] of [['local-claude-code', 'Claude Code'], ['local-claude-code@work', 'Work Claude']]) {
     await t.test(route, async t => {
-      const view = card(t)
-      view.button('Switch').props.onClick()
-      view.draw()
-      await view.settle()
-      view.button(`${name}Signed in`).props.onClick()
+      const view = await card(t)
+      view.button(name).props.onClick()
       assert.deepEqual(view.calls.models, [route], 'choosing a Claude CLI eagerly reads its models')
       view.draw()
       await view.settle()
       assert.ok(view.modelTrigger(), 'the target model is selectable before changing engines')
-      view.modelTrigger().props.onClick()
-      view.draw()
       assert.ok(view.model(`${route}/opus`), 'CLI aliases remain selectable')
       const exact = view.model(`${route}/claude-fable-5-2`)
       assert.ok(exact, 'the CLI exact model is listed before the roster updates')
@@ -80,36 +84,31 @@ test('switching to a Claude CLI or profile offers concrete models before confirm
       assert.deepEqual(view.calls.updates, [], 'choosing a target model changes only the draft')
       view.button('Change and start a new part').props.onClick()
       await view.settle()
-      assert.deepEqual(plain(view.calls.updates), [['writer', { model: `${route}/claude-fable-5-2`, changeEngine: true }]])
+      assert.deepEqual(plain(view.calls.updates), [['writer', { model: `${route}/claude-fable-5-2`, effort: null, changeEngine: true }]])
     })
   }
 })
 
 test('canceling a Claude run-mode draft leaves the existing Bot unchanged', async t => {
-  const view = card(t)
-  view.button('Switch').props.onClick()
+  const view = await card(t)
+  view.button('Claude Code').props.onClick()
   view.draw()
   await view.settle()
-  view.button('Claude CodeSigned in').props.onClick()
+  view.model('local-claude-code/opus').props.onClick()
   view.draw()
-  await view.settle()
-  assert.ok(view.modelTrigger())
   view.button('Cancel').props.onClick()
   view.draw()
-  assert.equal(view.modelTrigger(), undefined)
+  assert.equal(view.button('Change and start a new part'), undefined)
   assert.deepEqual(view.calls.updates, [])
 })
 
 test('other local engines keep the existing default-model switch behavior', async t => {
-  const view = card(t)
-  view.button('Switch').props.onClick()
+  const view = await card(t)
+  view.button('Codex CLI').props.onClick()
   view.draw()
-  await view.settle()
-  view.button('Codex CLISigned in').props.onClick()
+  view.model('local-codex-cli/default').props.onClick()
   view.draw()
-  assert.deepEqual(view.calls.models, [])
-  assert.equal(view.modelTrigger(), undefined)
   view.button('Change and start a new part').props.onClick()
   await view.settle()
-  assert.deepEqual(plain(view.calls.updates), [['writer', { model: 'local-codex-cli/default', changeEngine: true }]])
+  assert.deepEqual(plain(view.calls.updates), [['writer', { model: 'local-codex-cli/default', effort: null, changeEngine: true }]])
 })

@@ -181,7 +181,7 @@ final class DsBotLiveActivityModule: NSObject {
       content.body = body.isEmpty ? publicBody : body
       content.sound = .default
       content.categoryIdentifier = urgent ? Self.urgentCategoryId : Self.replyCategoryId
-      if deepLink.hasPrefix("momobot://") {
+      if deepLink.hasPrefix("dsbot://") {
         content.userInfo = ["deepLink": deepLink]
       }
       if #available(iOS 15.0, *) {
@@ -281,7 +281,7 @@ final class DsBotLiveActivityModule: NSObject {
   }
 }
 
-/// Forwards notification taps carrying a `momobot://` deep link into React Native Linking.
+/// Forwards notification taps carrying a `dsbot://` deep link into React Native Linking.
 private final class DsBotNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
   weak var fallbackDelegate: UNUserNotificationCenterDelegate?
 
@@ -304,7 +304,7 @@ private final class DsBotNotificationDelegate: NSObject, UNUserNotificationCente
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
     let link = response.notification.request.content.userInfo["deepLink"] as? String
-    if let link, link.hasPrefix("momobot://"), let url = URL(string: link) {
+    if let link, link.hasPrefix("dsbot://"), let url = URL(string: link) {
       DispatchQueue.main.async {
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
       }
@@ -630,7 +630,7 @@ private final class DsBotLiveActivityEngine {
     let character = str("character", 48)
     let preview = (raw["preview"] as? Bool) ?? true
     let rawLink = str("deepLink", 512)
-    let deepLink = rawLink.hasPrefix("momobot://") ? rawLink : "momobot://open?kind=needs"
+    let deepLink = rawLink.hasPrefix("dsbot://") ? rawLink : "momobot://open?kind=needs"
     let eventId = str("eventId", 200)
     let staleLabel = str("staleLabel", 80)
     let stage = str("stage", 32)

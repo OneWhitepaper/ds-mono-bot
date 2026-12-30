@@ -2,7 +2,13 @@ import { language, t } from '../../../ds-bot/src/client/i18n.js'
 
 const locales = ['zh', 'zh-tw', 'ja', 'ko', 'es', 'fr', 'de']
 const copy = {
-  'Session summary': ['会话摘要', '工作階段摘要', 'セッション概要', '세션 요약', 'Resumen de la sesión', 'Résumé de la session', 'Sitzungsübersicht'],
+  'Changes': ['更改', '變更', '変更', '변경 사항', 'Cambios', 'Modifications', 'Änderungen'],
+  'Session summary': ['摘要', '摘要', '概要', '요약', 'Resumen', 'Résumé', 'Übersicht'],
+  'Side chats': ['侧边聊天', '側邊聊天', 'サイドチャット', '사이드 채팅', 'Chats laterales', 'Discussions latérales', 'Seitliche Chats'],
+  'Side chat': ['侧边聊天', '側邊聊天', 'サイドチャット', '사이드 채팅', 'Chat lateral', 'Discussion latérale', 'Seitlicher Chat'],
+  'No side chats': ['暂无侧边聊天', '暫無側邊聊天', 'サイドチャットはありません', '사이드 채팅이 없습니다', 'No hay chats laterales', 'Aucune discussion latérale', 'Keine seitlichen Chats'],
+  '{count} side chats': ['{count} 个侧边聊天', '{count} 個側邊聊天', '{count} 件のサイドチャット', '{count}개 사이드 채팅', '{count} chats laterales', '{count} discussions latérales', '{count} seitliche Chats'],
+  'View all': ['查看全部', '查看全部', 'すべて表示', '모두 보기', 'Ver todo', 'Tout afficher', 'Alle anzeigen'],
   'Close summary': ['关闭摘要', '關閉摘要', '概要を閉じる', '요약 닫기', 'Cerrar resumen', 'Fermer le résumé', 'Übersicht schließen'],
   'Back to summary': ['返回摘要', '返回摘要', '概要に戻る', '요약으로 돌아가기', 'Volver al resumen', 'Retour au résumé', 'Zurück zur Übersicht'],
   'Back to sources': ['返回来源与附件', '返回來源與附件', 'ソースと添付に戻る', '출처 및 첨부로 돌아가기', 'Volver a fuentes y adjuntos', 'Retour aux sources et pièces jointes', 'Zurück zu Quellen und Anhängen'],
@@ -40,7 +46,7 @@ const copy = {
 }
 
 export const agentSummaryTranslation = (locale, key) => Object.hasOwn(copy, key)
-  ? copy[key][locales.indexOf(locale.toLowerCase())]
+  ? copy[key][locales.indexOf(locale.toLowerCase().split('-')[0])]
   : undefined
 
 export function summaryText(key, params) {

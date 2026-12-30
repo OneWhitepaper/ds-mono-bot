@@ -1,7 +1,7 @@
 import { createElement as h, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AgentWorkCard } from '../../../ds-bot/src/client/agent-work.js'
 import { agentWorkForSession } from '../../../ds-bot/src/client/agent-work-model.js'
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DiffIcon, DotsIcon, FileIcon, ImageIcon, PaperclipIcon, PeopleIcon, ReplyIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DiffIcon, DotsIcon, FileIcon, ImageIcon, PaperclipIcon, PeopleIcon, ReplyIcon, SideIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { SPRING_SLIDE } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -10,7 +10,7 @@ import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popo
 import { isUserPhoto } from '../../../ds-bot/src/shared/generated-image.js'
 import { SummaryIcon } from './agent-summary-button.js'
 import { useAgentSummaryChanges } from './agent-summary-changes.js'
-import { summaryText as t } from './agent-summary-copy.js'
+import { summaryText } from './agent-summary-copy.js'
 import { summarizeAgentEvents, trajectoryOverview, visibleAgentEvents } from './agent-summary-model.js'
 import { groupAgentSubagents, SubagentAvatar } from './agent-subagents-model.js'
 import { backgroundJobTitle, isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
@@ -21,7 +21,7 @@ import { previewImageCache } from './image-cache.js'
 
 const UserAttachments = lazy(() => import('./session-chat.js').then(mod => ({ default: mod.UserAttachments })))
 const motion = { '--dsb-summary-ms': `${SPRING_SLIDE.duration}ms`, '--dsb-summary-ease': SPRING_SLIDE.easing }
-const place = { top: 'calc(max(var(--bt-titlebar-h,48px), var(--dsb-band,52px)) + 12px + env(safe-area-inset-top,0px))', right: 'max(12px, env(safe-area-inset-right,0px))' }
+const place = { top: 'calc(var(--bt-titlebar-h, var(--dsb-band,52px)) + var(--dsb-agent-header-h,49px) + 8px + env(safe-area-inset-top,0px))', right: 'max(12px, env(safe-area-inset-right,0px))' }
 const notAvailable = () => null
 const noSubscription = () => notAvailable
 const EMPTY_ROWS = []
@@ -62,12 +62,12 @@ function SourceThumbnail({ entry, sessionId }) {
 
 function SummaryMore({ actions, sessionId, onClose, onJobs }) {
   const menu = useAnchoredMenu(230)
-  const item = (key, run) => h('button', { key, type: 'button', role: 'menuitem', onClick: () => { menu.close(); run() } }, t(key))
+  const item = (key, run) => h('button', { key, type: 'button', role: 'menuitem', onClick: () => { menu.close(); run() } }, summaryText(key))
   return h('span', { className: 'dsb-summary-more' },
-    h('button', { ref: menu.button, type: 'button', className: 'bt-icon-btn', title: t('More'),
-      'aria-label': t('More'), 'aria-haspopup': 'menu', 'aria-expanded': menu.isOpen,
+    h('button', { ref: menu.button, type: 'button', className: 'bt-icon-btn', title: summaryText('More'),
+      'aria-label': summaryText('More'), 'aria-haspopup': 'menu', 'aria-expanded': menu.isOpen,
       onClick: menu.isOpen ? menu.close : menu.open }, h(DotsIcon)),
-    h(PopoverMenu, { place: menu.shownPlace, leaving: menu.leaving, menuRef: menu.menu, label: t('More') },
+    h(PopoverMenu, { place: menu.shownPlace, leaving: menu.leaving, menuRef: menu.menu, label: summaryText('More') },
       item('Current capabilities', () => { onClose(true); actions.openSettings('capabilities', sessionId) }),
       item('Change requests and worktrees', () => { onClose(true); actions.setRightPanelTab('forge') }),
       item('Background jobs', onJobs)))
@@ -77,15 +77,15 @@ function SubagentsEntry({ catalog, onOpen }) {
   const rows = catalog?.rows ?? EMPTY_ROWS
   const grouped = useMemo(() => groupAgentSubagents(rows), [rows])
   const counts = [
-    grouped.active.length ? t('{count} active', { count: grouped.active.length }) : '',
-    grouped.finished.length ? t('{count} finished', { count: grouped.finished.length }) : '',
-    grouped.unavailable.length ? t('{count} unavailable', { count: grouped.unavailable.length }) : '',
+    grouped.active.length ? summaryText('{count} active', { count: grouped.active.length }) : '',
+    grouped.finished.length ? summaryText('{count} finished', { count: grouped.finished.length }) : '',
+    grouped.unavailable.length ? summaryText('{count} unavailable', { count: grouped.unavailable.length }) : '',
   ].filter(Boolean).join(' · ')
-  const detail = counts || (catalog?.loading ? t('Loading…') : catalog?.error ? t('Couldn’t load subagents') : t('No subagents'))
+  const detail = counts || (catalog?.loading ? summaryText('Loading…') : catalog?.error ? summaryText('Couldn’t load subagents') : summaryText('No subagents'))
   return h('button', {
-    type: 'button', className: 'dsb-summary-agents', 'aria-label': t('Session subagents'),
+    type: 'button', className: 'dsb-summary-agents', 'aria-label': summaryText('Session subagents'),
     onClick: onOpen,
-  }, h('strong', null, t('Session subagents')),
+  }, h('strong', null, summaryText('Session subagents')),
   h('span', { className: 'dsb-summary-agents-line' },
     rows.length ? h('span', { className: 'dsb-summary-avatar-stack' },
       [...grouped.active, ...grouped.finished, ...grouped.unavailable].slice(0, 4).map(row => h(SubagentAvatar, { key: row.id, row }))) : null,
@@ -93,10 +93,26 @@ function SubagentsEntry({ catalog, onOpen }) {
     h(ChevronRightIcon)))
 }
 
+function SideChatsEntry({ catalog, onOpen }) {
+  const rows = catalog?.sessions ?? EMPTY_ROWS
+  const detail = rows.length ? summaryText('{count} side chats', { count: rows.length }) : summaryText('No side chats')
+  return h('div', { className: 'dsb-summary-group' },
+    h(Row, { icon: SideIcon, label: summaryText('Side chats'), meta: rows.length || undefined, subtitle: detail, onClick: onOpen }),
+    rows.slice(0, PREVIEW_LIMIT).map(side => h(Row, {
+      key: side.id,
+      className: 'dsb-summary-detail-row',
+      icon: SideIcon,
+      label: side.title || summaryText('Side chat'),
+      subtitle: side.running ? summaryText('Working…') : undefined,
+      onClick: () => onOpen(side.id),
+    })))
+}
+
 function ActivityList({ icon, label, entries, row, showAll }) {
   return h('div', { className: 'dsb-summary-group' },
     h(Row, { label, icon, meta: entries.length, onClick: showAll }),
-    entries.slice(0, PREVIEW_LIMIT).map(row))
+    entries.slice(0, PREVIEW_LIMIT).map(row),
+    entries.length > PREVIEW_LIMIT ? h(Row, { label: summaryText('View all'), onClick: showAll }) : null)
 }
 
 function ChangeTotals({ added, deleted }) {
@@ -106,33 +122,33 @@ function ChangeTotals({ added, deleted }) {
 }
 
 function changeDescription(state, time) {
-  if (state.status === 'loading') return t('Loading…')
-  if (state.status === 'error') return t('Couldn’t load workspace changes')
-  if (state.status === 'unavailable') return t('These changes are no longer available')
+  if (state.status === 'loading') return summaryText('Loading…')
+  if (state.status === 'error') return summaryText('Couldn’t load workspace changes')
+  if (state.status === 'unavailable') return summaryText('These changes are no longer available')
   const total = state.summary?.total
-  if (total !== null && total !== undefined) return t(total === 1 ? '{count} file changed' : '{count} files changed', { count: total })
+  if (total !== null && total !== undefined) return summaryText(total === 1 ? '{count} file changed' : '{count} files changed', { count: total })
   return Number.isFinite(time) ? clockLabel(time) : undefined
 }
 
 function JobsOverview({ state, onOpen, sessionId, readOnly }) {
   const active = state.jobs.filter(isActiveBackgroundJob)
-  const detail = state.error ? t('Couldn’t load background jobs')
-    : active.length ? t('{count} active', { count: active.length }) : undefined
+  const detail = state.error ? summaryText('Couldn’t load background jobs')
+    : active.length ? summaryText('{count} active', { count: active.length }) : undefined
   return h('div', { className: 'dsb-summary-group' },
     h(Row, {
-      icon: TerminalIcon, label: t('Background jobs'), meta: state.jobs.length || undefined,
+      icon: TerminalIcon, label: summaryText('Background jobs'), meta: state.jobs.length || undefined,
       subtitle: detail, onClick: () => onOpen(),
     }),
     active.slice(0, PREVIEW_LIMIT).map(job => h('div', { key: job.id, className: 'dsb-summary-job' },
       h(Row, {
         icon: TerminalIcon, label: backgroundJobTitle(job),
-        subtitle: t(JOB_STATUS_LABELS[job.status]), onClick: () => onOpen(job.id),
+        subtitle: summaryText(JOB_STATUS_LABELS[job.status]), onClick: () => onOpen(job.id),
       }),
       job.status === 'running' && !readOnly
         ? h(JobStopButton, { sessionId, jobId: job.id, onStopped: state.refresh }) : null)))
 }
 
-export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, actions, feed, readOnly, useWork = notAvailable, portalTarget, onClose }) {
+export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, sideCatalog, actions, feed, readOnly, useWork = notAvailable, portalTarget, onClose }) {
   const [view, setView] = useState({ section: 'summary' })
   const paneRef = useRef(null)
   const bodyRef = useRef(null)
@@ -181,14 +197,14 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
   const jobs = useClassicBackgroundJobs(sessionId, feed, open || leaving)
   const trace = useMemo(() => buildTrajectoryRows(events), [events])
   const overview = useMemo(() => trajectoryOverview(events, trace), [events, trace])
-  const traceMeta = [t('{count} steps', { count: overview.count }), Number.isFinite(overview.elapsedMs) ? `${Math.round(overview.elapsedMs / 1000)} s` : ''].filter(Boolean).join(' · ')
+  const traceMeta = [summaryText('{count} steps', { count: overview.count }), Number.isFinite(overview.elapsedMs) ? `${Math.round(overview.elapsedMs / 1000)} s` : ''].filter(Boolean).join(' · ')
   const [listLimit, setListLimit] = useState(PAGE_SIZE)
   const [historyLimit, setHistoryLimit] = useState(PAGE_SIZE)
 
   const sections = {
     summary: 'Session summary', sources: 'Sources and attachments', deliverables: 'Deliverables',
     attachment: view.entry?.generated ? 'Deliverables' : 'Sources and attachments',
-    changes: 'Workspace changes', jobs: 'Background jobs', delegations: 'Team delegations',
+    changes: 'Changes', jobs: 'Background jobs', delegations: 'Team delegations',
   }
   const setSection = (section, details) => {
     if (view.section === 'summary') fromRowRef.current = paneRef.current?.ownerDocument.activeElement
@@ -209,8 +225,8 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
     }
   }
   const fileRow = (entry, from) => h(Row, { key: entry.key, className: 'dsb-summary-detail-row',
-    label: entry.name || (entry.block?.type === 'image' ? t('Image') : t('File')),
-    subtitle: entry.generated ? t('Generated image') : undefined,
+    label: entry.name || (entry.block?.type === 'image' ? summaryText('Image') : summaryText('File')),
+    subtitle: entry.generated ? summaryText('Generated image') : undefined,
     leading: h(SourceThumbnail, { entry, sessionId }),
     onClick: () => openSource(entry, from),
   })
@@ -224,11 +240,13 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
     meta: h(ChangeTotals, file), onClick: () => void openChanges(latestChange, file),
   })
   const showMore = (count, setLimit = setListLimit) => count > 0 ? h(Row, {
-    label: t('Show {count} more', { count: Math.min(PAGE_SIZE, count) }),
+    label: summaryText('Show {count} more', { count: Math.min(PAGE_SIZE, count) }),
     onClick: () => setLimit(value => value + PAGE_SIZE),
   }) : null
+  const sideChats = sideCatalog?.rootSessionId === sessionId ? sideCatalog : null
+  const hasSideChats = Boolean(sideChats?.sessions?.length)
   const hasActivity = deliverables.length || changes.length || jobs.jobs.length || jobs.error
-    || catalog?.rows?.length || catalog?.error || sources.length || hasDelegations
+    || catalog?.rows?.length || catalog?.error || sources.length || hasDelegations || hasSideChats
   const sectionBody = () => {
     if (view.section === 'jobs') return h(ClassicBackgroundJobs, { sessionId, feed, readOnly, state: jobs, initialJobId: view.jobId })
     if (view.section === 'delegations') return h('div', { className: 'dsb-summary-section dsb-summary-delegations' },
@@ -242,9 +260,9 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
     if (view.section === 'attachment') {
       const entry = view.entry
       return h('div', { className: 'dsb-summary-section dsb-summary-attachment' },
-        h(Suspense, { fallback: h('p', { role: 'status' }, t('Loading…')) },
+        h(Suspense, { fallback: h('p', { role: 'status' }, summaryText('Loading…')) },
           h(UserAttachments, { attachments: [entry.block], sessionId })),
-        entry.generated ? null : h(Row, { icon: ReplyIcon, label: t('Locate message'), onClick: () => {
+        entry.generated ? null : h(Row, { icon: ReplyIcon, label: summaryText('Locate message'), onClick: () => {
           if (actions.jumpToAgentMessage(sessionId, { messageId: sessionEventMessageId(entry.seq), role: 'prompt', turn: entry.turn })) onClose(true)
         } }))
     }
@@ -256,10 +274,10 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
           changeDescription(changeState, latestChange.time)),
         latestFiles.slice(0, listLimit).map(changeFileRow),
         showMore(latestFiles.length - listLimit),
-        changeState.status === 'error' ? h(Row, { label: t('Retry'), onClick: changeState.retry }) : null,
+        changeState.status === 'error' ? h(Row, { label: summaryText('Retry'), onClick: changeState.retry }) : null,
         changes.length > 1 ? h('div', { className: 'dsb-summary-group' },
           changes.slice(1, historyLimit + 1).map(entry => h(Row, {
-            key: entry.seq, icon: DiffIcon, label: t('Earlier workspace changes'),
+            key: entry.seq, icon: DiffIcon, label: summaryText('Earlier workspace changes'),
             subtitle: Number.isFinite(entry.time) ? clockLabel(entry.time) : undefined,
             onClick: () => void openChanges(entry),
           })),
@@ -267,7 +285,7 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
     }
     return h('div', { className: 'dsb-summary-section dsb-summary-home' },
       deliverables.length ? h(ActivityList, {
-        icon: FileIcon, label: t('Deliverables'), entries: deliverables,
+        icon: FileIcon, label: summaryText('Deliverables'), entries: deliverables,
         row: entry => fileRow(entry, 'summary'), showAll: () => setSection('deliverables'),
       }) : null,
       jobs.jobs.length || jobs.error ? h(JobsOverview, {
@@ -275,32 +293,39 @@ export function AgentSummaryDock({ id, open, leaving, sessionId, data, catalog, 
       }) : null,
       latestChange ? h('div', { className: 'dsb-summary-group' },
         h(Row, {
-          label: t('Workspace changes'), icon: DiffIcon, subtitle: changeDescription(changeState, latestChange.time),
+          label: summaryText('Changes'), icon: DiffIcon, subtitle: changeDescription(changeState, latestChange.time),
           meta: changeState.summary ? h(ChangeTotals, changeState.summary) : undefined, onClick: () => setSection('changes'),
         }),
         changeState.summary?.files.slice(0, PREVIEW_LIMIT).map(changeFileRow)) : null,
+      hasSideChats ? h(SideChatsEntry, {
+        catalog: sideChats,
+        onOpen: sideId => handOff(() => sideId ? actions.openAgentSideChat(sideId) : actions.openAgentSideChat(sideChats.sessions[0]?.id)),
+      }) : null,
       catalog?.rows?.length || catalog?.error ? h('div', { className: 'dsb-summary-group' }, h(SubagentsEntry, { catalog, onOpen: () => {
         if (actions.openAgentSubagents(sessionId)) onClose(true)
       } })) : null,
       hasDelegations ? h('div', { className: 'dsb-summary-group' },
-        h(Row, { id: `${id}-delegations`, label: t('Team delegations'), icon: PeopleIcon, meta: delegations.length, onClick: () => setSection('delegations') })) : null,
+        h(Row, { id: `${id}-delegations`, label: summaryText('Team delegations'), icon: PeopleIcon, meta: delegations.length, onClick: () => setSection('delegations') })) : null,
       sources.length ? h(ActivityList, {
-        icon: PaperclipIcon, label: t('Sources and attachments'), entries: sources,
+        icon: PaperclipIcon, label: summaryText('Sources and attachments'), entries: sources,
         row: entry => fileRow(entry, 'summary'), showAll: () => setSection('sources'),
       }) : null,
-      !hasActivity ? h('p', { className: 'dsb-summary-empty' }, t(!state || state.loading || catalog?.loading || jobs.loading
+      !hasActivity ? h('p', { className: 'dsb-summary-empty' }, summaryText(!state || state.loading || catalog?.loading || jobs.loading
         ? 'Loading…' : 'Deliverables and activity will appear here as you work.')) : null,
       overview.count || state?.hasMore ? h('div', { className: 'dsb-summary-group' },
-        h(Row, { label: t('Trajectory'), subtitle: traceMeta, icon: SummaryIcon, onClick: () => handOff(() => actions.openSessionTrace(sessionId)) })) : null,
-      state?.hasMore && (deliverables.length || sources.length || changes.length) ? h('p', { className: 'dsb-summary-note' }, t('Counts reflect loaded history')) : null)
+        h(Row, { label: summaryText('Trajectory'), subtitle: traceMeta, icon: SummaryIcon, onClick: () => handOff(() => actions.openSessionTrace(sessionId)) })) : null,
+      state?.hasMore && (deliverables.length || sources.length || changes.length) ? h('p', { className: 'dsb-summary-note' }, summaryText('Counts reflect loaded history')) : null)
   }
 
-  return h(PopoverMenu, { id, menuRef: paneRef, className: 'dsb-agent-summary', role: 'region', label: t('Session summary'), place, style: motion, leaving, portalTarget },
+  const panelStyle = portalTarget
+    ? { ...motion, position: 'relative', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', width: 'auto' }
+    : motion
+  return h(PopoverMenu, { id, menuRef: paneRef, className: 'dsb-agent-summary', role: 'region', label: summaryText('Session summary'), place, style: panelStyle, leaving, portalTarget },
     h('div', { className: 'dsb-summary-head' },
       view.section === 'summary' ? h('span', { className: 'dsb-summary-icon' }, h(SummaryIcon))
-        : h('button', { ref: backRef, type: 'button', className: 'bt-icon-btn', 'aria-label': view.section === 'attachment' && view.from !== 'summary' ? t('Back to list') : t('Back to summary'), onClick: returnUp }, h(ChevronLeftIcon)),
-      h('h2', null, t(sections[view.section])),
+        : h('button', { ref: backRef, type: 'button', className: 'bt-icon-btn', 'aria-label': view.section === 'attachment' && view.from !== 'summary' ? summaryText('Back to list') : summaryText('Back to summary'), onClick: returnUp }, h(ChevronLeftIcon)),
+      h('h2', null, summaryText(sections[view.section])),
       view.section === 'summary' ? h(SummaryMore, { actions, sessionId, onClose, onJobs: () => setSection('jobs') }) : null,
-      h('button', { ref: closeRef, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close summary'), onClick: () => onClose(true) }, h(CloseIcon))),
+      h('button', { ref: closeRef, type: 'button', className: 'bt-icon-btn', 'aria-label': summaryText('Close summary'), onClick: () => onClose(true) }, h(CloseIcon))),
     h('div', { ref: bodyRef, className: 'dsb-summary-body' }, sectionBody()))
 }

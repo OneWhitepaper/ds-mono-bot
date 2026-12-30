@@ -138,23 +138,4 @@ describe('reconcileSearchSelector', () => {
       rmSync(p.dir, { recursive: true, force: true })
     }
   })
-
-  test('preserves base web expressions through the overlay in DSH\'s YAML dialect', () => {
-    const baseConfig = { searchProvider: { __jsExpr: "process.env.SEARCH_PROVIDER ?? 'deepseek-official'" }, fetchProvider: 'http' }
-    const p = profile([disabledAuto], { baseConfig })
-    let file
-    try {
-      file = reconcileSearchSelector(p)[0]
-      const text = readFileSync(file, 'utf8')
-      assert.match(text, /!!js/u)
-      assert.doesNotMatch(text, /__jsExpr/u)
-      const overlay = parseEntryYaml(text)
-      assert.deepEqual(overlay, [{ id: 'web', name: DSH_WEB, config: baseConfig }])
-      const composed = composeEntries([...p.layers.map(layer => layer.patches), p.patches, overlay]).find(entry => entry.id === 'web')
-      assert.deepEqual(composed.config, baseConfig)
-    } finally {
-      if (file !== undefined) rmSync(file, { force: true })
-      rmSync(p.dir, { recursive: true, force: true })
-    }
-  })
 })

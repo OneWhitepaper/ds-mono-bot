@@ -3,6 +3,11 @@
 import { hostText, presetText, t } from './i18n.js'
 
 const PRESET_COPY = new Map([
+  ['chat', {
+    key: 'Chat',
+    name: 'Chat mode',
+    description: 'Ask questions, search the web, and read links. Chat has no file or terminal access.',
+  }],
   ['standard', {
     key: 'Standard',
     name: 'Standard mode',
@@ -144,7 +149,7 @@ export function defaultPreset(presets, dsBotDefault) {
   // Older hosts omit dsBotDefault, so the client cannot know whether DSH will
   // pick a usable fallback or reject it; keep the generic copy from dev.
   return {
-    name: t('Default (DSH default)'),
+    name: t('DSH default'),
     description: t('The default for new tasks in DeepSeek Harness.'),
     fallback: false,
     error: false,

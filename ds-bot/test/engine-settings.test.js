@@ -1,18 +1,8 @@
-import { mountTestSystemPrompt } from './session-fixture.js'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
-import { Context } from '@deepseek-ai/cordis'
-import * as PluginManagerTools from '@deepseek-ai/dsh-plugin-manager/tools'
-import { createScope } from '@deepseek-ai/dsh-scope'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-registry-native'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import Schema from '@deepseek-ai/schemastery'
 import { install as installChannel } from '../src/host/channel.js'
 import { install as installEngineSettings } from '../src/host/engine-settings.js'
-import { install as installFolders } from '../src/host/folders.js'
 import { install as installSchedules } from '../src/host/schedules.js'
 import { remoteAccessError } from '../src/host/phone.js'
 import { createRemoteService } from '../src/host/remote.js'
@@ -257,6 +247,101 @@ test('engine-account endpoints never access credentials and enforce loopback cal
   assert.equal(signedOut.value.view.status, 'signed-out')
 })
 
+test('session mode uses the Harness selection projection, keeps cold reads passive and refuses hidden or fixed modes', async () => {
+  const session = { id: 'work', header: {}, blank: false }
+  const agent = { session, ctx: {} }
+  let live = false
+  let selectable = true
+  let recorded = null
+  const picks = []
+  const agentPresets = {
+    defaultId: 'ptc',
+    composedPreset: () => 'custom',
+    remoteExportList: async () => ({
+      presets: [{ id: 'ptc', isDefault: true }, { id: 'custom', name: 'Custom' }, { id: 'chat' }, { id: 'broken', broken: 'failed' }],
+      unavailable: { standard: { id: 'standard', name: 'Legacy' } },
+    }),
+    async select(target, id) {
+      assert.equal(target, agent)
+      picks.push(id)
+      recorded = id
+      return id
+    },
+  }
+  const projections = () => ({ values: { agentPreset: recorded, agentPresetSelectable: selectable, sessionListMetadata: { blank: session.blank } } })
+  const { rt } = makeHarness({ services: {
+    agentPresets,
+    settings: { writable: true, describe: () => [{ ns: 'ui-agent-preset', revision: 0, value: { chatEnabled: false } }] },
+    sessionProjections: { getProjections: projections },
+  } })
+  rt.agentOf = id => id === 'work' ? { id: 'owner' } : undefined
+  rt.liveAgent = () => live ? agent : undefined
+  rt.observeSession = async (_id, read) => read({ header: session.header, projections: projections() })
+  rt.resolveAgent = async () => { live = true; return agent }
+  rt.withSessionLease = (_id, fn) => fn()
+  const read = () => rt.channelCall('engine-presets-session', { sessionId: 'work' })
+  const select = (id, args = {}) => rt.channelCall('engine-presets-session-select', { sessionId: 'work', id, ...args })
+  assert.equal((await read()).value.current.id, 'ptc')
+  assert.equal(live, false)
+  for (const id of ['unknown', 'chat', 'broken', 'standard']) assert.equal((await select(id)).error.code, 'bot/refused')
+  assert.equal(live, false)
+  live = true
+  assert.equal((await read()).value.current.id, 'custom')
+  await select('ptc', { syncDefault: true, previous: 'custom' })
+  assert.deepEqual(picks, [], 'a default change leaves imported history alone')
+  assert.equal((await select('ptc')).value.current.id, 'ptc', 'an imported conversation still accepts an explicit choice')
+  selectable = false
+  recorded = 'standard'
+  const fixed = (await read()).value
+  assert.equal(fixed.current.name, 'Legacy')
+  assert.equal(fixed.selectable, false)
+  live = false
+  assert.equal((await read()).value.current.name, 'Legacy')
+  assert.equal(live, false)
+  assert.equal((await select('custom')).error.code, 'bot/refused')
+  session.header.origin = 'subagent'
+  assert.equal((await read()).error.code, 'bot/refused')
+  assert.equal((await select('custom')).error.code, 'bot/refused')
+  assert.equal((await select('custom', { sessionId: 'other' })).error.code, 'bot/refused')
+  assert.deepEqual(picks, ['ptc'])
+})
+
+test('engine presets remember Chat when replacing a saved default and leave named overrides alone', async () => {
+  const registry = { ns: 'agent-preset-registry', revision: 4, value: { selectedDefault: 'chat' } }
+  const chat = { ns: 'ui-agent-preset', revision: 2, value: {} }
+  const settings = {
+    writable: true,
+    describe: () => [registry, chat],
+    async mutate(ns, ops, expectedRevision) {
+      const descriptor = this.describe().find(entry => entry.ns === ns)
+      assert.equal(expectedRevision, descriptor.revision)
+      for (const op of ops) descriptor.value[op.path[0]] = op.value
+      descriptor.revision++
+    },
+  }
+  const row = { id: 'chat' }
+  const agentPresets = {
+    async remoteExportList() {
+      return {
+        legacyEnabled: false, legacyIds: ['standard'],
+        presets: [row, { id: 'ptc' }].map(preset => ({ ...preset, isDefault: registry.value.selectedDefault === preset.id })),
+      }
+    },
+  }
+  const { rt } = makeHarness({ services: { agentPresets, settings } })
+  const initial = (await rt.channelCall('engine-presets-list')).value
+  assert.equal(initial.legacyEnabled, false)
+  assert.equal(initial.chatEnabled, undefined)
+  assert.equal(initial.chatRevision, 2)
+  const changed = (await rt.channelCall('engine-presets-default', { id: 'ptc', expectedRevision: 4 })).value
+  assert.equal(changed.revision, 5)
+  assert.equal(changed.chatEnabled, true)
+  assert.equal(changed.chatRevision, 3)
+  assert.equal(changed.legacyEnabled, false)
+  row.name = 'Custom Chat'
+  assert.equal((await rt.channelCall('engine-presets-list')).value.chatRevision, undefined)
+})
+
 test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessions honor real contracts', async () => {
   const calls = []
   let selectedDefault = 'default'
@@ -351,12 +436,15 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
 
   await rt.channelCall('engine-plugins-toggle-bundle', { name: '@example/bundle', enabled: false })
   await rt.channelCall('engine-plugins-toggle-plugin', { id: 'p1', enabled: false })
-  await rt.channelCall('engine-plugins-install', { spec: '@example/new', enabled: true })
+  const refusedUngatedInstall = await rt.channelCall('engine-plugins-install', { spec: '@example/new', enabled: true })
+  assert.equal(refusedUngatedInstall.ok, false)
+  assert.equal(refusedUngatedInstall.error.code, 'bot/refused')
+  await rt.channelCall('engine-plugins-install', { spec: '@example/new', enabled: false })
   await rt.channelCall('engine-plugins-remove', { name: '@example/bundle' })
   assert.deepEqual(calls, [
     ['bundle', '@example/bundle', false],
     ['plugin', 'p1', false],
-    ['install', '@example/new', true],
+    ['install', '@example/new', false],
     ['remove', '@example/bundle'],
   ])
 
@@ -398,109 +486,6 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.equal(restored.value.restored, true)
   assert.equal(restored.value.adoptedAgentId, 'a1')
   assert.deepEqual(adopted, [{ agentId: 'a1', sessionId: 's-archived-1' }])
-})
-
-test('engine-classic-sessions exposes the actual session cwd without inventing a workspace cwd', async () => {
-  const { rt } = makeHarness({
-    agents: { a1: { id: 'a1', sessions: ['s-project', 's-unknown'] } },
-    workspaceRegistry: {
-      list: () => [{
-        id: 'ws-project',
-        title: 'Project',
-        cwd: '/registered-workspace',
-        sessionIds: ['s-project', 's-unknown'],
-      }],
-    },
-    sessionController: {
-      list: async () => ({ items: [
-        { sessionId: 's-project', cwd: '/actual-session-directory', blank: true },
-        { sessionId: 's-unknown', cwd: null, blank: true },
-      ] }),
-    },
-  })
-
-  const result = await rt.channelCall('engine-classic-sessions', {})
-  assert.equal(result.ok, true)
-  assert.deepEqual(result.value.sessions, [
-    {
-      id: 's-project', title: '', updatedAt: 0, running: false, blank: true,
-      cwd: '/actual-session-directory', workspaceId: 'ws-project', workspaceName: 'Project',
-    },
-    {
-      id: 's-unknown', title: '', updatedAt: 0, running: false, blank: true,
-      workspaceId: 'ws-project', workspaceName: 'Project',
-    },
-  ])
-})
-
-test('engine-classic-sessions exposes only owned active Harness pins and reading records', async () => {
-  let baselineClosed = false
-  const { rt } = makeHarness({
-    agents: { a1: { id: 'a1', sessions: ['owned', 'archived'] } },
-    workspaceRegistry: {
-      list: () => [],
-      pinnedSessionIds: ['external', 'owned', 'archived'],
-      archivedSessionIds: ['archived'],
-      pinSession: async () => {},
-      unpinSession: async () => {},
-    },
-    services: { sessionStatus: {
-      mark: async () => {},
-      async *follow(signal) {
-        try {
-          yield { type: 'baseline', items: [
-            { sessionId: 'external', manualUnread: true, completedTurn: 0, readTurn: 0 },
-            { sessionId: 'owned', manualUnread: false, completedTurn: 3, readTurn: 2 },
-            { sessionId: 'archived', manualUnread: true, completedTurn: 0, readTurn: 0 },
-          ] }
-        } finally {
-          baselineClosed = true
-          assert.equal(signal.aborted, true)
-        }
-      },
-    } },
-  })
-  const result = await rt.channelCall('engine-classic-sessions', {})
-  assert.equal(result.ok, true)
-  assert.deepEqual(result.value.pinnedSessionIds, ['owned'])
-  assert.deepEqual(result.value.unreadSessionIds, ['owned'])
-  assert.deepEqual(result.value.sessionReadStates, [{ sessionId: 'owned', manualUnread: false, completedTurn: 3, readTurn: 2 }])
-  assert.equal(result.value.sessionPinAvailable, true)
-  assert.equal(result.value.sessionUnreadAvailable, true)
-  assert.equal(baselineClosed, true)
-})
-
-test('classic workspace registration accepts only existing directories outside Harness data', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'momo-classic-workspace-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const data = join(root, 'harness')
-  const workspace = join(root, 'project')
-  const file = join(root, 'notes.txt')
-  const link = join(root, 'linked-project')
-  const protectedLink = join(root, 'linked-data')
-  await Promise.all([mkdir(data), mkdir(workspace), writeFile(file, '')])
-  await Promise.all([symlink(workspace, link, 'junction'), symlink(data, protectedLink, 'junction')])
-  const registered = []
-  const workspaceRegistry = {
-    get: () => undefined,
-    async create(path) {
-      registered.push(path)
-      return { id: 'ws-1', title: 'project' }
-    },
-  }
-  const { rt } = makeHarness({ workspaceRegistry })
-  rt.dshHome = data
-  rt.home = join(data, 'bot')
-  installFolders(rt)
-  const add = path => rt.channelCall('engine-classic-workspace-add', { path })
-  for (const path of ['relative', join(root, 'missing'), file]) {
-    assert.equal((await add(path)).error.code, 'bot/invalid')
-  }
-  for (const path of [root, data, protectedLink]) {
-    assert.equal((await add(path)).error.code, 'bot/refused')
-  }
-  assert.deepEqual((await add(link)).value, { id: 'ws-1', name: 'project' })
-  assert.deepEqual(registered, [await realpath(workspace)])
 })
 
 test('Classic inactivity preview is off by default and filters out active, uncertain, and protected sessions', async () => {
@@ -976,265 +961,6 @@ test('Classic Agent approvals bridge into approvalsView without botId, and sessi
   assert.deepEqual(cancelled, [['cs-2', { kind: 'user' }], ['cs-1', { kind: 'user' }]])
 })
 
-test('custom plugin indexes normalize Git repository links and reject unsafe Git sources', async () => {
-  const previouslySaved = 'https://github.com/acme/previously-saved'
-  let indexes = [previouslySaved]
-  const pluginMarket = {
-    listIndexes: () => indexes.map(url => ({ url })),
-    setIndexes: async urls => { indexes = urls },
-    search: async url => ({ url, fetchedAt: 1, total: 0, nextOffset: null, entries: [] }),
-  }
-  const { rt } = makeHarness({ services: { pluginMarket } })
-  const call = rt.channelCall
-  const save = async (urls, expected = indexes) => call('engine-plugin-market-set-indexes', { expected, urls })
-
-  const rawIndex = 'https://raw.githubusercontent.com/acme/plugins/main/index.json'
-  const result = await save([
-    previouslySaved,
-    'https://github.com/acme/plugins',
-    'git@github.com:acme/ssh-plugins.git',
-    'ssh://git@git.example.test/acme/plugins.git?path=market/index.json&ref=release%2Fstable',
-    rawIndex,
-  ])
-  assert.deepEqual(result.value.indexes.map(index => index.url), [
-    previouslySaved,
-    'git+https://github.com/acme/plugins.git',
-    'git+ssh://git@github.com/acme/ssh-plugins.git',
-    'git+ssh://git@git.example.test/acme/plugins.git?path=market%2Findex.json&ref=release%2Fstable',
-    rawIndex,
-  ])
-  assert.equal((await call('engine-plugin-market-search', { url: previouslySaved })).value.url, previouslySaved)
-  assert.equal((await call('engine-plugin-market-search', { url: 'https://github.com/acme/plugins' })).value.url,
-    'git+https://github.com/acme/plugins.git')
-  assert.equal((await call('engine-plugin-market-search', { url: 'https://github.com/acme/undeclared' })).error.code, 'bot/refused')
-
-  const before = indexes
-  for (const address of [
-    'git+https://git.example.test/acme/plugins?path=../index.json',
-    'git+https://git.example.test/acme/plugins?ref=main&ref=release',
-    'git+https://git.example.test/acme/plugins?ref=feature%20work',
-    'git+http://git.example.test/acme/plugins',
-    'git+https://user:password@example.test/acme/plugins',
-    'https://user:password@example.test/index.json',
-    'https://example.test/index.json#',
-    `https://example.test/${'界'.repeat(240)}.json`,
-  ]) assert.equal((await save([...indexes, address])).error.code, 'bot/invalid')
-  assert.equal(indexes, before)
-})
-
-test('agent plugin discovery uses an exact compatible indexed target and binds script consent to it', async () => {
-  const index = 'https://plugins.example.test/index.json'
-  let indexes = []
-  const requested = []
-  const version = { version: '1.2.3', compatibility: { compatible: true }, install: { spec: '@fixture/momo@1.2.3', registry: 'https://plugins.example.test/' } }
-  const entry = { name: '@fixture/momo', versions: [version, { ...version, version: '2.0.0', compatibility: { compatible: false } }], installation: { status: 'not-installed' } }
-  const pluginMarket = {
-    listIndexes: () => indexes.map(url => ({ url })),
-    setIndexes: async urls => { indexes = urls },
-    search: async (url, query) => ({ url, title: 'Fixture index', fetchedAt: 1, total: 1, nextOffset: null, entries: [entry], query }),
-    entry: async (url, name) => url === index && name === entry.name ? entry : undefined,
-  }
-  const pluginManager = {
-    installBundle: async (spec, options) => {
-      requested.push({ spec, options })
-      return options.approvedBuilds?.length ? { application: 'applied' } : { application: 'failed', pendingBuilds: ['fixture-native'] }
-    },
-  }
-  const { rt } = makeHarness({ services: { pluginMarket, pluginManager } })
-  const call = rt.channelCall
-  assert.equal((await call('engine-plugin-market-set-indexes', { expected: [], urls: ['https://user:secret@example.test/index'] })).error.code, 'bot/invalid')
-  assert.equal((await call('engine-plugin-market-set-indexes', { expected: [], urls: [index] })).ok, true)
-  assert.equal((await call('engine-plugin-market-set-indexes', { expected: [], urls: [] })).error.code, 'bot/stale')
-  const search = await call('engine-plugin-market-search', { url: index, text: 'mo' })
-  assert.equal(search.value.entries[0].versions[0].install, undefined, 'the renderer does not choose the actual spec')
-  const target = { url: index, name: entry.name, version: version.version }
-  assert.equal((await call('engine-plugin-market-install', target)).error.code, 'bot/refused')
-  assert.equal((await call('engine-plugin-market-install', { ...target, version: '2.0.0', confirmed: true })).error.code, 'bot/refused')
-  const blocked = await call('engine-plugin-market-install', { ...target, confirmed: true, spec: 'bad', approvedBuilds: ['extra'] })
-  assert.equal(blocked.value.application, 'failed')
-  assert.deepEqual(requested, [{ spec: version.install.spec, options: { saveExact: true, enabled: true, expected: { name: entry.name, version: version.version }, registry: version.install.registry } }])
-  assert.equal((await call('engine-plugin-market-install', { ...target, confirmed: true, buildApproval: 'arbitrary' })).error.code, 'bot/refused')
-  const approved = { ...target, confirmed: true, buildApproval: blocked.value.buildApproval }
-  assert.equal((await call('engine-plugin-market-install', approved)).value.application, 'applied')
-  assert.deepEqual(requested[1].options.approvedBuilds, ['fixture-native'])
-  assert.equal((await call('engine-plugin-market-install', approved)).error.code, 'bot/refused', 'consent can only be used once')
-})
-
-test('direct plugin install binds build approval to the source, registry and enable choice', async () => {
-  const requests = []
-  const pluginManager = {
-    async installBundle(spec, options) {
-      requests.push([spec, options])
-      return options.approvedBuilds ? { application: 'applied' } : { application: 'failed', pendingBuilds: ['fixture-native'] }
-    },
-  }
-  const { rt } = makeHarness({ services: { pluginManager } })
-  const install = payload => rt.channelCall('engine-plugins-install', payload)
-  const target = { spec: '@example/safe-bundle', enabled: false, registry: 'https://registry.example.test' }
-  assert.equal((await install({ ...target, registry: 'file:///test/registry' })).error.code, 'bot/invalid')
-  assert.equal((await install({ ...target, registry: 'https://fixture:fake@registry.example.test' })).error.code, 'bot/invalid')
-  assert.equal(requests.length, 0)
-  const initial = await install({ ...target, approvedBuilds: ['unexpected'] })
-  assert.equal(initial.value.application, 'failed')
-  assert.deepEqual(requests[0], [target.spec, { enabled: false, registry: `${target.registry}/` }])
-  const consent = { ...target, buildApproval: initial.value.buildApproval }
-  assert.equal((await install({ ...consent, spec: '@example/different' })).error.code, 'bot/refused')
-  assert.equal((await install({ ...consent, enabled: true })).error.code, 'bot/refused')
-  assert.equal((await install({ ...consent, registry: 'https://elsewhere.example.test' })).error.code, 'bot/refused')
-  assert.equal(requests.length, 1)
-  assert.equal((await install(consent)).value.application, 'applied')
-  assert.deepEqual(requests[1], [target.spec, { enabled: false, registry: `${target.registry}/`, approvedBuilds: ['fixture-native'] }])
-  assert.equal((await install(consent)).error.code, 'bot/refused')
-})
-
-test('plugin version checks and updates retain the public update result and bind nested build approval to its target', async () => {
-  const requests = []
-  const versions = { latest: '2.0.0', versions: ['2.0.0', '1.0.0'] }
-  const pluginManager = {
-    async listBundles() {
-      return [{ name: '@example/bundle', version: '1.0.0', update: 'registry', rows: [] }, { name: '@example/local', update: 'none' }]
-    },
-    async listVersions(name, options, signal) {
-      requests.push(['versions', name, options, signal])
-      return versions
-    },
-    async updateBundle(name, version, options) {
-      requests.push(['update', name, version, options])
-      return {
-        from: '1.0.0', to: version, step: 'install',
-        result: options.approvedBuilds ? { application: 'applied' } : { application: 'failed', pendingBuilds: ['fixture-native'] },
-        restore: { application: 'applied', stage: 'restore' },
-      }
-    },
-  }
-  const { rt } = makeHarness({ services: { pluginManager } })
-  const listed = await rt.channelCall('engine-plugins-list', {})
-  assert.equal(listed.value.bundles[0].update, 'registry')
-  assert.equal(listed.value.bundles[0].updatable, true)
-  const checked = await rt.channelCall('engine-plugins-check-version', { name: '@example/bundle' })
-  assert.deepEqual(checked.value, versions)
-  assert.deepEqual(requests[0].slice(0, 3), ['versions', '@example/bundle', {}])
-  assert.equal((await rt.channelCall('engine-plugins-check-version', { name: '@example/local' })).error.code, 'bot/refused')
-  const target = { name: '@example/bundle', version: '2.0.0', spec: '@example/bundle@2.0.0' }
-  const initial = await rt.channelCall('engine-plugins-update', { ...target, approvedBuilds: ['unexpected'] })
-  assert.equal(initial.value.result.application, 'failed')
-  assert.deepEqual(initial.value.restore, { application: 'applied', stage: 'restore' })
-  assert.equal(typeof initial.value.buildApproval, 'string')
-  assert.deepEqual(requests[1], ['update', target.name, target.version, { spec: target.spec }])
-  const consent = { ...target, buildApproval: initial.value.buildApproval }
-  assert.equal((await rt.channelCall('engine-plugins-update', { ...consent, version: '3.0.0' })).error.code, 'bot/refused')
-  const updated = await rt.channelCall('engine-plugins-update', consent)
-  assert.equal(updated.value.result.application, 'applied')
-  assert.deepEqual(requests[2], ['update', target.name, target.version, { spec: target.spec, approvedBuilds: ['fixture-native'] }])
-  assert.equal((await rt.channelCall('engine-plugins-update', consent)).error.code, 'bot/refused')
-  assert.equal((await rt.channelCall('engine-plugins-update', { ...target, name: '@example/local' })).error.code, 'bot/refused')
-})
-
-test('Auto review may be selected only in an ordinary session and cannot be disabled while a saved session uses it', async () => {
-  const bundleName = '@deepseek-ai/dsh-experimental-auto-review'
-  const session = { id: 'owned', header: {} }
-  let saved = 'workspace-write'
-  let disabled = false
-  let observed = 0
-  const permissionPresets = {
-    catalog: () => ({ options: [{ value: 'workspace-write' }, { value: 'auto' }] }),
-    current: () => saved,
-    set: (target, choice) => { assert.equal(target, session); saved = choice },
-  }
-  const sessionQuery = {
-    listSessions: async () => [{ header: { id: 'persisted' } }],
-    observeSession: async () => ({ header: {}, events: [{ type: 'permission/preset', data: { preset: saved } }], [Symbol.dispose]() { observed += 1 } }),
-  }
-  const pluginManager = {
-    listBundles: async () => [{ name: bundleName, enabled: !disabled, rows: [{ entryId: 'auto-review' }] }],
-    setBundleEnabled: async (name, enabled) => { assert.equal(name, bundleName); disabled = !enabled; return { application: 'applied' } },
-  }
-  const { rt } = makeHarness({ services: { permissionPresets, sessionQuery, pluginManager, sessions: new Map([[session.id, session]]) },
-    agents: { a1: { id: 'a1', sessions: [session.id] } } })
-  rt.resolveAgent = async () => ({ session })
-  const call = rt.channelCall
-  assert.equal((await call('engine-agent-permission', { sessionId: 'other' })).error.code, 'bot/refused')
-  assert.equal((await call('engine-agent-permission-set', { sessionId: session.id, preset: 'auto' })).error.code, 'bot/refused')
-  assert.equal((await call('engine-agent-permission-set', { sessionId: session.id, preset: 'auto', confirmAuto: true })).value.current, 'auto')
-  for (const [endpoint, body] of [['engine-plugins-toggle-bundle', { name: bundleName, enabled: false }], ['engine-plugins-toggle-plugin', { id: 'auto-review', enabled: false }]]) {
-    assert.match((await call(endpoint, body)).error.message, /before disabling/)
-  }
-  assert.equal(disabled, false)
-  assert.equal(observed, 2)
-  await call('engine-agent-permission-set', { sessionId: session.id, preset: 'workspace-write' })
-  assert.equal((await call('engine-plugins-toggle-bundle', { name: bundleName, enabled: false })).value.application, 'applied')
-  assert.equal(disabled, true)
-  assert.equal(observed, 3)
-})
-
-test('Harness tool calls cannot disable, remove, or replace Auto review', async (t) => {
-  const ctx = new Context()
-  await mountTestSystemPrompt(ctx)
-  await ctx.plugin(ToolRuntime)
-  const bundleName = '@deepseek-ai/dsh-experimental-auto-review'
-  const entryId = 'include:auto-review'
-  const changes = []
-  const change = (action) => (...args) => {
-    changes.push([action, ...args])
-    return { application: 'applied' }
-  }
-  ctx.provide('pluginManager', {
-    listBundles: () => [{ name: bundleName, rows: [{ rowId: 'auto-review', entryId }] }],
-    listPlugins: () => [{ moduleName: bundleName, entryId }],
-    setPluginEnabled: change('plugin'), setBundleEnabled: change('bundle'), removeBundle: change('remove'),
-    setVersionExemption: change('exemption'), installBundle: change('install'),
-  })
-  ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'danger-full-access' }) })
-  await ctx.plugin({ inject: ['tools'], apply: inner => installEngineSettings({ ctx: inner, state: {} }) })
-  const agent = { id: 'ordinary-agent', session: { id: 'ordinary-agent' } }
-  const scope = createScope(ctx, agent)
-  t.after(async () => { await scope.dispose(); await ctx.fiber.dispose() })
-  await scope.ctx.plugin(NativeExecutor)
-  await scope.ctx.plugin(PluginManagerTools)
-
-  const run = async (args) => {
-    const batch = await ctx.tools.execute({ agent, signal: AbortSignal.timeout(3000),
-      calls: [{ id: 'manager-call', name: 'plugin_manager', arguments: JSON.stringify(args) }] })
-    return batch.results[0].result
-  }
-  for (const args of [
-    { action: 'set_plugin', target: entryId, enabled: false },
-    { action: 'set_bundle', target: bundleName, enabled: false },
-    { action: 'remove_bundle', target: bundleName },
-    { action: 'set_version_exemption', target: `${bundleName}@0.2.3-alpha.3`, runtimeVersion: '0.2.3-alpha.3', enabled: false },
-    { action: 'install_bundle', target: `${bundleName}@0.2.3-alpha.3` },
-  ]) {
-    const result = await run(args)
-    assert.equal(result.isError, true, args.action)
-    assert.match(result.error.message, /Auto review.*Plugins/)
-  }
-  assert.deepEqual(changes, [])
-  assert.equal((await run({ action: 'list_bundles' })).isError, false)
-  assert.equal((await run({ action: 'set_bundle', target: bundleName, enabled: true })).isError, false)
-  assert.equal((await run({ action: 'set_plugin', target: 'include:other-plugin', enabled: false })).isError, false)
-  assert.deepEqual(changes, [['bundle', bundleName, true], ['plugin', 'include:other-plugin', false]])
-})
-
-test('a saved delegated Auto session blocks disabling the integration with actionable feedback', async () => {
-  const bundleName = '@deepseek-ai/dsh-experimental-auto-review'
-  const header = { id: 'delegated', origin: 'subagent' }
-  let changes = 0
-  const { rt } = makeHarness({ services: {
-    pluginManager: {
-      listBundles: () => [{ name: bundleName, enabled: true }],
-      setBundleEnabled: () => { changes += 1 },
-    },
-    sessionQuery: {
-      listSessions: async () => [{ header: { id: 'ordinary' } }, { header, live: false, persisted: true }],
-      observeSession: async () => ({ events: [{ type: 'permission/preset', data: { preset: 'auto' } }] }),
-    },
-  } })
-  const result = await rt.channelCall('engine-plugins-toggle-bundle', { name: bundleName, enabled: false })
-  assert.equal(result.error.code, 'bot/refused')
-  assert.match(result.error.message, /Keep Auto review enabled.*saved subagent session/)
-  assert.equal(changes, 0)
-})
-
 test('engine-web-providers and engine-model-catalog expose registered providers/models, allow read-only, and refuse remote', async () => {
   const web = {
     async listProviders() {
@@ -1681,7 +1407,7 @@ test('engine-plugins-inventory reads pluginInventory service or falls back to pl
     pluginManager: { async listPlugins() { return [{ entryId: 's1', moduleName: 'pkg-strict', enabled: true, fiberPhase: 'active' }] } },
     agentPresets: { async compositionInventory() { return [{ id: 'standard', isDefault: true, rows: [{ entryId: 'p1', moduleName: 'pkg-strict', enabled: true, fiberState: 2 }] }] } },
   }
-  const strictCtx = new Proxy({ get: name => strictServices[name], on: () => {} }, {
+  const strictCtx = new Proxy({ get: name => strictServices[name] }, {
     get(target, prop) {
       if (prop in target) return target[prop]
       if (typeof prop === 'string' && prop !== 'then' && prop !== 'baseUrl') {

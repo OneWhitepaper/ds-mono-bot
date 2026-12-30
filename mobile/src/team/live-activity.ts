@@ -1,9 +1,9 @@
 // Pure, React-Native-free Live Activity / Dynamic Island reducer and vendor
 // capability diagnostic helpers. Runs directly under Node for unit tests.
 
-import { RUNNING_STATES } from '../../../ds-bot/src/client/mark-states.js'
-import { lookOf } from '../../../ds-bot/src/client/characters.js'
-import { GRADIENTS, INKS, inkName, isHex } from '../../../ds-bot/src/client/inks.js'
+import { RUNNING_STATES } from '../../../ds-bot/src/shared/mark-states.js'
+import { lookOf } from '../../../ds-bot/src/shared/characters.js'
+import { GRADIENTS, INKS, inkName, isHex } from '../../../ds-bot/src/shared/inks.js'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { pendingItemsOf, type PendingItem } from '../nav/pending.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
@@ -398,8 +398,7 @@ function collectUrgentWaiting(team: TeamState, botById: Map<string, Bot>): Pendi
     const groupRank = (g: PendingItem['group']) => (g === 'decide' ? 0 : g === 'fix' ? 1 : 2)
     const gr = groupRank(a.group) - groupRank(b.group)
     if (gr !== 0) return gr
-    const recency = (b.at ?? 0) - (a.at ?? 0)
-    if (recency !== 0) return recency
+    if (b.at !== a.at) return b.at - a.at
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
   })
   return combined
@@ -633,7 +632,7 @@ function detectFailureForTracked(
   if (tracked.targetKind === 'bot') {
     const bot = botById.get(tracked.targetId)
     if (!bot) return { failed: false }
-    if (bot.blocked != null) {
+    if (bot.blocked != null && bot.blocked.roomId === undefined) {
       return { failed: true, reason: cleanLine(bot.blocked.code) || t('Turn failed') }
     }
     const failure = latestFailureOfBot(bot, tracked.sessionId)
@@ -662,6 +661,13 @@ function detectFailureForTracked(
     }
     return { failed: false }
   }
+  if (tracked.targetKind === 'room') {
+    for (const bot of botById.values()) {
+      if (bot.blocked?.roomId === tracked.targetId) {
+        return { failed: true, reason: cleanLine(bot.blocked.code) || t('Turn failed') }
+      }
+    }
+  }
   return { failed: false }
 }
 
@@ -673,7 +679,7 @@ function buildSettlePayload(
     enabled: true,
     active: true,
     kind: settle.kind,
-    title: opts.preview ? settle.title : 'MoMo bot',
+    title: settle.title,
     text: opts.preview ? settle.detailText : settle.publicText,
     publicText: settle.publicText,
     chip: chipFor(settle.kind, opts.locale),
@@ -745,7 +751,7 @@ export function reduceLiveActivity(
       const publicText = totalWaiting > 1
         ? t('{count} items waiting for you', { count: totalWaiting })
         : genericWaitingText(primary.kind)
-      const summary = primary.kind === 'secret' ? genericWaitingText(primary.kind) : cleanLine(primary.summary)
+      const summary = cleanLine(primary.summary)
       const detailText = totalWaiting > 1
         ? (summary ? `${singleTargetTitle}: ${summary}` : publicText)
         : (summary || publicText)
@@ -761,7 +767,7 @@ export function reduceLiveActivity(
       const avatarColor = primaryRoom ? undefined : botAvatarColor(primaryBot)
       const waitGroups = waitingGroups(urgentWaiting)
       const waitBots = new Set(urgentWaiting.map(item => item.botId ?? item.roomId ?? item.key)).size
-      const leadText = opts.prefs.preview ? waitingLeadLine(summary, primary.kind) : ''
+      const leadText = opts.prefs.preview ? waitingLeadLine(primary.summary, primary.kind) : ''
       // If the summary already starts with the target name, show it alone instead of "Coder · Coder ...".
       // When previews are disabled, keep leadName empty too so Bot/group names never leak.
       const leadName = opts.prefs.preview && !startsWithTargetName(leadText, singleTargetTitle)
@@ -771,7 +777,7 @@ export function reduceLiveActivity(
         enabled: true,
         active: true,
         kind: 'waiting',
-        title: opts.prefs.preview ? title : 'MoMo bot',
+        title,
         text,
         publicText,
         chip: chipFor('waiting', locale),
@@ -826,7 +832,7 @@ export function reduceLiveActivity(
         enabled: true,
         active: true,
         kind: 'running',
-        title: opts.prefs.preview ? primary.tracked.name : 'MoMo bot',
+        title: primary.tracked.name,
         text,
         publicText,
         chip: chipFor('running', locale),

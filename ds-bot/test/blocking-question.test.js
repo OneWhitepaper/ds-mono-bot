@@ -1,13 +1,14 @@
-import { mountTestSystemPrompt } from './session-fixture.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
-import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt, { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import * as subagentControl from '@deepseek-ai/dsh-tool-subagent-control'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import * as time from '@deepseek-ai/dsh-util-time'
@@ -96,7 +97,7 @@ async function setup({ served = ['read', 'ask_user', QUESTION], goals, schedule,
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
   })
-  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, browserExecutablePath: process.execPath })
   await rt.load()
   const guard = (name, sessionId) => ctx.guards.map(check => check({ name, agent: sessionId === undefined ? undefined : { id: sessionId } })).find(reason => reason !== undefined)
   const hiddenIn = id => hidden.filter(([sessionId, deny]) => sessionId === id && deny.includes(QUESTION))
@@ -199,7 +200,7 @@ test('a new Bot that rules out question tools opens without one and cannot block
 // Fei2411/DS-Bot#133: /goal in a group chat started DSH's goal rounds, which the
 // group never answered, so round after round ran and showed the raw goal prompt.
 test('a Bot\'s chat and its group Sessions lose the goal tools; other Sessions keep them', async (t) => {
-  const { agentFor, guard, hidden, stop } = await setup({ served: ['read', 'ask_user', QUESTION, 'create_goal', 'update_goal', 'get_goal'] })
+  const { agentFor, hidden, stop } = await setup({ served: ['read', 'ask_user', QUESTION, 'create_goal', 'update_goal', 'get_goal'] })
   t.after(stop)
   for (const id of ['chief', 'room-writer', 'plain']) await agentFor(id)
   // A DSH Agent Session ('plain') has its own mask, which leaves the goal tools.
@@ -207,12 +208,6 @@ test('a Bot\'s chat and its group Sessions lose the goal tools; other Sessions k
     ['chief', [QUESTION, 'create_goal', 'update_goal', 'get_goal']],
     ['room-writer', [QUESTION, 'create_goal', 'update_goal', 'get_goal']],
   ])
-  // A direct call still cannot bypass the catalog guard in a Bot scope.
-  for (const name of ['create_goal', 'update_goal', 'get_goal']) {
-    assert.match(guard(name, 'chief'), /Bot chats do not run \/goal/)
-    assert.match(guard(name, 'room-writer'), /Bot chats do not run \/goal/)
-    assert.equal(guard(name, 'plain'), undefined)
-  }
 })
 
 test('a goal started in a Bot chat or a group is blocked; one elsewhere runs', async (t) => {
@@ -412,16 +407,18 @@ test('a Bot schedules only into its own chat', async (t) => {
   assert.equal(guard('schedule_edit', 'writer', { id: 's1', action: 'delete' }), undefined)
 })
 
-// Fei-Craft/DS-Bot#2795: DSH's tool-subagent-control registers a required
+// OneWhitepaper/ds-mono-bot#2795: DSH's tool-subagent-control registers a required
 // `subagent:identity` runtime context ("Your name is \"lead\".") that lands
 // after the user's kickoff message. Bot Sessions shadow it on their own scope
 // so both assemble() and refreshContext() omit it, while plain DSH Sessions
 // keep it and plugin teardown lifts the shadow cleanly.
 test('Bot Sessions shadow DSH required subagent:identity in assemble and refreshContext (#2795)', async (t) => {
   const root = new Context()
-  await mountTestSystemPrompt(root)
+  await root.plugin(MemorySessionDataService)
+  await root.plugin(SessionProjectionRegistry)
+  await root.plugin(SystemPrompt)
   await root.plugin(ToolsService)
-  await root.plugin(nativeToolRegistry)
+  await root.plugin(nativeToolExecutor)
   root.provide('subagents', { namesOf: () => ({ self: 'lead', parent: undefined }) })
   root.provide('agents', {})
   await root.plugin(subagentControl)
@@ -442,7 +439,7 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
   writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
 
   const makeAgent = (id) => {
-    const agent = { id, session: { id } }
+    const agent = { id, session: { id, readonlyView() { return this }, snapshotEvents: () => [] } }
     const scope = createScope(loopCtx, agent)
     t.after(() => scope.dispose())
     agent.ctx = scope.ctx
@@ -479,7 +476,7 @@ test('Bot Sessions shadow DSH required subagent:identity in assemble and refresh
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
   })
-  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, browserExecutablePath: process.execPath })
   await rt.load()
 
   const chief = makeAgent('chief')

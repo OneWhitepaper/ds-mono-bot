@@ -1,5 +1,5 @@
 import { conversationsOf } from './sources.js'
-import { inboxSummary, inboxTag } from './inbox-text.js'
+import { inboxSummary, inboxTag } from '../shared/inbox-text.js'
 import { t } from './i18n.js'
 import { agentSessionOwner, inboxSourceKey } from './agent-work-model.js'
 

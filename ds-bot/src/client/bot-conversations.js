@@ -189,7 +189,7 @@ ${ACTIVE_BOT_ROW}>.bt-bot-row-actions>button{pointer-events:auto}
 .bt-bot-conversation-actions{display:flex;align-items:center;gap:2px;flex:none;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .bt-bot-conversation-actions .bt-icon-btn{flex:none}
 .bt-bot-conversation-actions .bt-icon-btn.bt-bot-conversation-archive{color:var(--bt-danger)}
-.bt-bot-conversation:hover .bt-bot-conversation-actions,.bt-bot-conversation:focus-within .bt-bot-conversation-actions{opacity:1;pointer-events:auto}
+.bt-bot-conversation:hover .bt-bot-conversation-actions,.bt-bot-conversation:has(:focus-visible) .bt-bot-conversation-actions{opacity:1;pointer-events:auto}
 @media(hover:none),(pointer:coarse){.bt-bot-conversation-actions{opacity:1;pointer-events:auto}}
 .bt-bot-conversation-open{display:flex;align-items:center;gap:6px;min-width:0;flex:1;border:0;background:none;color:inherit;font:inherit;font-size:13px;line-height:18px;padding:6px 8px;text-align:left;cursor:pointer}
 .bt-bot-conversation-open>svg{width:12px;height:12px;flex:none;color:var(--bt-ink-3)}

@@ -1,41 +1,98 @@
 // The recognizer of DSH's Voice Input plugin (local SenseVoice, or a cloud
-// provider such as deepseek-asr). While the plugin is off, the browser's own
-// speech service stays the fallback. The
+// provider such as deepseek-asr). Its `speech` Remote exists only while that
+// plugin is on; the browser's own speech service stays the fallback. The
 // plugin takes one complete 16 kHz mono PCM16 WAV per request.
+export { listSystemVoices, onSystemVoicesChanged, replyTts, speechController } from './speech-playback.js'
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 const USABLE = new Set(['ready', 'standby', 'waking'])
 
-export function createSpeechClient(call) {
-  const request = (endpoint, payload, signal) => call(endpoint, payload, signal).then(
-    value => ({ ok: true, value }),
-    error => ({ ok: false, error: { code: error?.code ?? 'speech/error', message: error?.message ?? String(error) } }),
-  )
-  return {
-    catalog: () => request('speech-catalog', {}),
-    configure: patch => request('speech-configure', patch ?? {}),
-    prepare: (providerId, options) => request('speech-prepare', { providerId, ...(options === undefined ? {} : { options }) }),
-    cancelPreparation: providerId => request('speech-cancel', { providerId }),
-    transcribe: (input, signal) => request('speech-transcribe', input ?? {}, signal),
-  }
+const isExplicitLocalProvider = item => (
+  typeof item?.id === 'string'
+  && item.id.trim() !== ''
+  && item.location === 'host-local'
+)
+const isLegacyImplicitLocalProvider = item => (
+  item?.location === undefined
+  && typeof item?.id === 'string'
+  && item.id.trim() !== ''
+  && item.id.trim() !== 'deepseek-asr'
+)
+
+export function findLocalSpeechProvider(providers) {
+  const list = Array.isArray(providers) ? providers : []
+  return list.find(isExplicitLocalProvider) ?? list.find(isLegacyImplicitLocalProvider)
 }
 
-export async function speechCatalog(speech, { localOnly = false, providerId } = {}) {
+// Resolve the active provider for a catalog across both DSH 0.2.2 (explicit `providerId`)
+// and DSH 0.3.0 (`selection.mode === 'auto'` with `providerId: null` or auto-picked
+// `'deepseek-asr'`). When `allowDeepseekAsr` is false, explicit `'deepseek-asr'` stays
+// refused while `mode === 'auto'` falls back to an eligible non-DeepSeek recognizer.
+export function selectedSpeechProvider(catalog, options = undefined) {
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers : []
+  const preferredEngine = options?.preferredEngine === 'local' || options?.preferredEngine === 'deepseek'
+    ? options.preferredEngine
+    : 'auto'
+  const allowDeepseek = preferredEngine !== 'local' && options?.allowDeepseekAsr !== false
+  const isUsable = item => item !== undefined && (item.preparation === undefined || USABLE.has(item.preparation?.phase))
+  if (preferredEngine === 'deepseek') {
+    if (!allowDeepseek) return undefined
+    return providers.find(item => typeof item?.id === 'string' && item.id.trim() === 'deepseek-asr')
+  }
+  if (preferredEngine === 'local') {
+    const explicitLocals = providers.filter(isExplicitLocalProvider)
+    const legacyLocals = providers.filter(isLegacyImplicitLocalProvider)
+    return explicitLocals.find(isUsable)
+      ?? legacyLocals.find(isUsable)
+      ?? explicitLocals[0]
+      ?? legacyLocals[0]
+  }
+  const allowed = provider => typeof provider?.id === 'string' && provider.id.trim() !== ''
+    && (allowDeepseek || provider.id.trim() !== 'deepseek-asr')
+  const rawId = typeof catalog?.selection?.providerId === 'string' ? catalog.selection.providerId.trim() : ''
+  const isAuto = catalog?.selection?.mode === 'auto'
+  const explicitAuto = options?.preferredEngine === 'auto'
+  const candidates = providers.filter(allowed)
+  if (explicitAuto) {
+    // MoMo bot explicit Auto mode chooses the best usable recognizer for MoMo bot
+    // (on-device `location: 'host-local'` first when ready, falling back to an
+    // ID check only when older catalogs omit `location`, then any ready allowed
+    // cloud recognizer) without mutating the shared host speech controller.
+    const readyLocal = candidates.find(item => isExplicitLocalProvider(item) && isUsable(item))
+      ?? candidates.find(item => isLegacyImplicitLocalProvider(item) && isUsable(item))
+    if (readyLocal) return readyLocal
+    const readyAny = candidates.find(isUsable)
+    if (readyAny) return readyAny
+  }
+  if (rawId !== '') {
+    const exact = providers.find(item => item?.id === rawId)
+    if (exact !== undefined && allowed(exact)) return exact
+    if (!isAuto && !explicitAuto) return undefined
+  }
+  return candidates.find(item => isExplicitLocalProvider(item) && isUsable(item))
+    ?? candidates.find(isUsable)
+    ?? candidates[0]
+}
+
+export async function speechCatalog(speech, options = undefined) {
   const result = await speech.catalog()
   if (!result?.ok) throw new Error(result?.error?.message ?? 'Speech catalog failed')
   let catalog = result.value
-  let provider = catalog.providers.find(item => item.id === catalog.selection.providerId)
-  if (localOnly) {
-    const local = catalog.providers.filter(item => item.location === 'host-local')
-    provider = providerId === undefined
-      ? local.find(item => item.id === catalog.selection.providerId) ?? local.find(item => item.id === 'sensevoice-local') ?? local[0]
-      : local.find(item => item.id === providerId)
-    const languages = provider?.languages ?? []
-    const language = languages.includes(catalog.selection.language) ? catalog.selection.language
-      : languages.includes('auto') ? 'auto' : (languages[0] ?? 'auto')
-    catalog = { ...catalog, providers: local, selection: { providerId: provider?.id, language } }
+  let provider
+  if (options?.localOnly) {
+    // Older dictation callers pass the returned catalog directly to transcribeWave.
+    // Keep the local choice on this view without changing the shared selection.
+    const providers = (catalog.providers ?? []).filter(isExplicitLocalProvider)
+    provider = options.providerId === undefined
+      ? providers.find(item => item.id === catalog.selection?.providerId)
+        ?? providers.find(item => item.id === 'sensevoice-local') ?? providers[0]
+      : providers.find(item => item.id === options.providerId)
+    const language = resolveTranscribeLanguage(catalog, provider?.id, undefined, catalog.selection?.language ?? 'auto')
+    catalog = { ...catalog, providers, selection: { providerId: provider?.id, language } }
+  } else {
+    provider = selectedSpeechProvider(catalog, options)
   }
   // A provider without preparation (a cloud recognizer) is usable right away;
-  // the selection naming a provider that is not in the catalog at all is not.
+  // a missing or disabled provider is not.
   return { catalog, usable: provider !== undefined && (provider.preparation === undefined || USABLE.has(provider.preparation.phase)) }
 }
 
@@ -52,17 +109,29 @@ export async function requestPreparation(speech, providerId) {
 
 // One catalog poll while the voice pane waits on preparation: 'usable' starts
 // listening; 'done' is a terminal state that left the provider unusable —
-// cancelled, failed, back at unprepared, or the provider gone — where the
-// setup step shows again and can be retried; anything else keeps waiting,
-// 'pct' carrying download progress when the provider reports byte totals.
-export function preparationStep(catalog) {
-  const provider = catalog.providers.find(item => item.id === catalog.selection.providerId)
+// cancelled, failed, unavailable (DSH 0.3.0 cloud sign-in required), back at
+// unprepared, or the provider gone — where the setup step shows again and can
+// be retried; anything else keeps waiting, 'pct' carrying download progress
+// when the provider reports byte totals.
+export function preparationStep(catalog, options = undefined) {
+  const provider = selectedSpeechProvider(catalog, options)
   if (provider === undefined) return { state: 'done', failed: false }
   const { preparation } = provider
   if (preparation === undefined) return { state: 'usable' }
   if (USABLE.has(preparation.phase)) return { state: 'usable' }
-  if (preparation.phase === 'failed' || preparation.phase === 'cancelled' || preparation.phase === 'unprepared') {
-    return { state: 'done', failed: preparation.phase === 'failed' }
+  if (
+    preparation.phase === 'failed'
+    || preparation.phase === 'cancelled'
+    || preparation.phase === 'unprepared'
+    || preparation.phase === 'unavailable'
+  ) {
+    return {
+      state: 'done',
+      failed: preparation.phase === 'failed',
+      ...(preparation.phase === 'unavailable' && typeof preparation.reason === 'string'
+        ? { reason: preparation.reason }
+        : {}),
+    }
   }
   const pct = preparation.phase === 'downloading' && preparation.totalBytes
     ? Math.floor((preparation.completedBytes / preparation.totalBytes) * 100)
@@ -100,15 +169,31 @@ export function base64Of(bytes) {
 }
 
 const captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cause })
+const savedMicDeviceId = () => {
+  try {
+    const raw = globalThis.localStorage?.getItem?.('dsb.voice.inputDeviceId')
+    return typeof raw === 'string' ? raw.trim() : ''
+  } catch {
+    return ''
+  }
+}
 
 // One microphone recording. level() reads the live loudness (0–1); finish() returns
 // the WAV, or null when nothing was recorded; cancel() drops it.
-export async function openCapture() {
+export async function openCapture({ deviceId } = {}) {
   const devices = navigator.mediaDevices
   if (!devices?.getUserMedia || typeof MediaRecorder === 'undefined') throw captureError('unavailable')
+  const selected = typeof deviceId === 'string' ? deviceId.trim() : savedMicDeviceId()
   let stream
   try {
-    stream = await devices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
+    stream = await devices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        ...(selected ? { deviceId: { ideal: selected } } : {}),
+      },
+      video: false,
+    })
   } catch (error) {
     throw captureError(error?.name === 'NotAllowedError' ? 'blocked' : 'failed', error)
   }
@@ -168,11 +253,81 @@ export async function openCapture() {
   }
 }
 
-export async function transcribeWave(speech, catalog, wave, signal) {
+const DEEPSEEK_ASR_DISABLED_MESSAGE = 'DeepSeek speech recognition is off in MoMo bot settings.'
+
+function resolveTranscribeLanguage(catalog, providerId, rawSelectionId, rawLanguage) {
+  if (!rawLanguage) return undefined
+  if (!providerId || providerId === rawSelectionId) return rawLanguage
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers : []
+  const chosen = providers.find(item => typeof item?.id === 'string' && item.id.trim() === providerId)
+  const supported = Array.isArray(chosen?.languages)
+    ? chosen.languages.filter(lang => typeof lang === 'string' && lang.trim() !== '').map(lang => lang.trim())
+    : []
+  if (supported.length === 0) return rawLanguage
+  if (supported.includes(rawLanguage)) return rawLanguage
+  if (supported.includes('auto')) return 'auto'
+  return supported[0]
+}
+
+export async function transcribeWave(speech, catalog, wave, signal, options = undefined) {
   if (wave.byteLength > catalog.maxAudioBytes) throw captureError('too-long')
-  const result = await speech.transcribe({ audioBase64: base64Of(wave), ...catalog.selection }, signal)
+  // Pick only `providerId` and `language`: DSH 0.3.0 adds `mode: 'auto' | 'explicit'`
+  // to `catalog.selection`, which is not part of the `transcribe` request schema.
+  const sel = catalog.selection ?? {}
+  const rawId = typeof sel.providerId === 'string' ? sel.providerId.trim() : ''
+  const isAuto = sel.mode === 'auto'
+  const rawLanguage = (typeof sel.language === 'string' ? sel.language.trim() : '') || undefined
+  const preferredEngine = options?.preferredEngine === 'local' || options?.preferredEngine === 'deepseek'
+    ? options.preferredEngine
+    : 'auto'
+  let providerId = rawId || undefined
+  if (preferredEngine === 'deepseek') {
+    if (options?.allowDeepseekAsr === false) {
+      throw Object.assign(new Error(DEEPSEEK_ASR_DISABLED_MESSAGE), { kind: 'service' })
+    }
+    const picked = selectedSpeechProvider(catalog, options)
+    providerId = picked && (picked.preparation === undefined || USABLE.has(picked.preparation?.phase)) ? picked.id.trim() : undefined
+    if (providerId !== 'deepseek-asr') {
+      throw Object.assign(new Error('DeepSeek speech recognition is not ready.'), { kind: 'service' })
+    }
+  } else if (preferredEngine === 'local' || options?.allowDeepseekAsr === false) {
+    if (preferredEngine === 'local' || isAuto || options?.preferredEngine === 'auto' || !providerId) {
+      const picked = selectedSpeechProvider(catalog, { ...options, allowDeepseekAsr: false })
+      providerId = picked && (picked.preparation === undefined || USABLE.has(picked.preparation?.phase)) ? picked.id.trim() : undefined
+    }
+    if (!providerId || providerId === 'deepseek-asr') {
+      const message = preferredEngine === 'local' && options?.allowDeepseekAsr !== false
+        ? 'Local speech recognition is not ready.'
+        : DEEPSEEK_ASR_DISABLED_MESSAGE
+      throw Object.assign(new Error(message), { kind: 'service' })
+    }
+  } else if (options?.preferredEngine === 'auto') {
+    const picked = selectedSpeechProvider(catalog, options)
+    if (picked && (picked.preparation === undefined || USABLE.has(picked.preparation?.phase))) {
+      providerId = picked.id.trim()
+    }
+  }
+  const language = resolveTranscribeLanguage(catalog, providerId, rawId, rawLanguage)
+  const request = { audioBase64: base64Of(wave), ...(providerId ? { providerId } : {}), ...(language ? { language } : {}) }
+  const result = await speech.transcribe(request, signal)
   if (!result?.ok) throw Object.assign(new Error(result?.error?.message ?? 'Transcription failed'), { kind: 'service' })
   return String(result.value?.text ?? '').trim()
+}
+
+const OPENAI_ASR_MAX_BYTES = 8 * 1024 * 1024
+
+export async function transcribeOpenAiWave(transcribeVoice, wave, signal, options = undefined) {
+  if (typeof transcribeVoice !== 'function') throw captureError('service')
+  if (wave.byteLength > OPENAI_ASR_MAX_BYTES) throw captureError('too-long')
+  const language = typeof options?.language === 'string' && options.language.trim() !== '' && options.language !== 'auto'
+    ? options.language.trim()
+    : undefined
+  const result = await transcribeVoice({
+    audioBase64: base64Of(wave),
+    mediaType: 'audio/wav',
+    ...(language ? { language } : {}),
+  }, signal)
+  return String(result?.text ?? '').trim()
 }
 
 // The full closing Assistant text of a finished turn: what voice chat speaks.

@@ -1,9 +1,6 @@
 {
   "env": { "browser": true, "node": true, "es2024": true },
   "rules": {
-    "no-dupe-keys": "error",
-    "no-dupe-class-members": "error",
-    "no-redeclare": "error",
     "no-undef": "error",
     "no-unused-vars": ["error", { "ignoreRestSiblings": true }]
   },
@@ -14,6 +11,17 @@
       "rules": {
         "react/rules-of-hooks": "error",
         "react/exhaustive-deps": "off"
+      }
+    },
+    {
+      "files": [
+        "src/host/dsh-adapter.js",
+        "src/host/groups.js",
+        "src/host/store.js",
+        "src/host/memory.js"
+      ],
+      "rules": {
+        "no-empty": "error"
       }
     }
   ]

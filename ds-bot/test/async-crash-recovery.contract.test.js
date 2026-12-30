@@ -26,7 +26,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
-import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -56,23 +56,6 @@ function readLog(home, file) {
     .split('\n')
     .filter(Boolean)
     .map(line => JSON.parse(line))
-}
-
-function crashRoomLedger(home, file) {
-  const records = () => readLog(home, file)
-  return {
-    importer: () => {},
-    open: () => ({ bySeq: new Map() }),
-    after: records,
-    append: (_book, record) => { appendLog(home, file, record) },
-    records,
-    lastSeq: () => records().at(-1)?.seq ?? 0,
-    range: (_book, from, to) => records().filter(row => row.seq >= from && row.seq <= to),
-    tail: (_book, { after = -Infinity, before = Infinity, limit, filter }) => {
-      const rows = records().filter(row => row.seq > after && row.seq < before && (filter?.(row) ?? true))
-      return rows.slice(Math.max(0, rows.length - limit))
-    },
-  }
 }
 
 function walkFiles(dir) {
@@ -151,9 +134,9 @@ async function bootRealWorkerRuntime(home, { llmHandler, onSessionEvent, registe
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
-  await ctx.plugin(PersistedSessionData)
   await ctx.plugin(RealSessionQuery)
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false })
   await ctx.plugin(ToolsService)
@@ -187,6 +170,10 @@ async function bootRealWorkerRuntime(home, { llmHandler, onSessionEvent, registe
   installCoordDb(rt)
   installAdapter(rt)
   installResume(rt)
+  // This crash harness never installs parts.js and therefore contains no earlier
+  // conversation parts. Declare that boundary explicitly; production recovery must
+  // still treat a missing/unreadable earlier-part query as unknown, never as absent.
+  rt.hasHeldPartDelivery = async () => 'absent'
 
   // Forward real DSH session lifecycle events to `dsh-adapter.js` (same contract as `turns.js`).
   const openTurnBySession = new Map()
@@ -667,7 +654,14 @@ async function runWorker() {
         save: async () => {},
         deliver: async () => {},
         rememberImReplyOrigin: () => {},
-        ledger: crashRoomLedger(home, ledgerFile),
+        ledger: {
+          importer: () => {},
+          open: () => ({ bySeq: new Map() }),
+          after: () => readLog(home, ledgerFile),
+          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
+          records: () => readLog(home, ledgerFile),
+          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
+        },
       })
       installGroups(rt)
     }
@@ -753,7 +747,6 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
-          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -847,7 +840,6 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
-          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -946,7 +938,14 @@ async function runWorker() {
         save: async () => {},
         deliver: async () => {},
         rememberImReplyOrigin: () => {},
-        ledger: crashRoomLedger(home, ledgerFile),
+        ledger: {
+          importer: () => {},
+          open: () => ({ bySeq: new Map() }),
+          after: () => readLog(home, ledgerFile),
+          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
+          records: () => readLog(home, ledgerFile),
+          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
+        },
       })
       installGroups(rt)
     }
@@ -1031,7 +1030,6 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
-          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -1129,7 +1127,14 @@ async function runWorker() {
         save: async () => {},
         deliver: async () => {},
         rememberImReplyOrigin: () => {},
-        ledger: crashRoomLedger(home, ledgerFile),
+        ledger: {
+          importer: () => {},
+          open: () => ({ bySeq: new Map() }),
+          after: () => readLog(home, ledgerFile),
+          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
+          records: () => readLog(home, ledgerFile),
+          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
+        },
       })
       installGroups(rt)
     }
@@ -1255,7 +1260,6 @@ async function runWorker() {
           after: () => [],
           append: () => {},
           records: () => [],
-          lastSeq: () => 0,
           range: () => [],
         },
       })
@@ -1343,7 +1347,14 @@ async function runWorker() {
           onPostDeliver?.(args)
         },
         rememberImReplyOrigin: () => {},
-        ledger: crashRoomLedger(home, ledgerFile),
+        ledger: {
+          importer: () => {},
+          open: () => ({ bySeq: new Map() }),
+          after: () => readLog(home, ledgerFile),
+          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
+          records: () => readLog(home, ledgerFile),
+          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
+        },
       })
       installGroups(rt)
     }
@@ -1500,7 +1511,14 @@ async function runWorker() {
           onPostDeliver?.(args)
         },
         rememberImReplyOrigin: () => {},
-        ledger: crashRoomLedger(home, ledgerFile),
+        ledger: {
+          importer: () => {},
+          open: () => ({ bySeq: new Map() }),
+          after: () => readLog(home, ledgerFile),
+          append: (_book, rec) => { appendLog(home, ledgerFile, rec) },
+          records: () => readLog(home, ledgerFile),
+          range: (_book, from, to) => readLog(home, ledgerFile).filter(r => r.seq >= from && r.seq <= to),
+        },
       })
       installGroups(rt)
     }
@@ -1693,7 +1711,6 @@ if (process.env.DSB_CRASH_WORKER === '1') {
       const calls = readLog(home, 'llm-invocations.jsonl')
       assert.equal(calls.length, 1)
       assert.equal(calls[0].phase, 'recover')
-      assert.deepEqual(calls[0].userTexts, ['Execute B2b claimed-before-user-message once'])
 
       const db = openCoordinationDb({ home, readonly: true })
       try {

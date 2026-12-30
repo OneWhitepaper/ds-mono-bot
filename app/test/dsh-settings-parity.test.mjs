@@ -270,6 +270,7 @@ test('every DSH settings capability discovered from slots has a DS Bot entry poi
 
 test('DS Bot settings IA keeps common items promoted, technical diagnostics default-collapsed, and no duplicate default model', () => {
   const settingsSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings.js'), 'utf8')
+  const settingsPartSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings-part.js'), 'utf8')
   const paletteSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings-palette.js'), 'utf8')
   const shellSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings-shell.js'), 'utf8')
   const pluginsPageSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/plugins-page.js'), 'utf8')
@@ -280,13 +281,13 @@ test('DS Bot settings IA keeps common items promoted, technical diagnostics defa
   const accountIdx = settingsSrc.indexOf("id: 'account'")
   const generalIdx = settingsSrc.indexOf("id: 'general'")
   assert.ok(accountIdx > 0 && generalIdx > accountIdx, 'Account must appear before General in NAV_GROUPS')
-  assert.match(settingsSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'account'/)
+  assert.match(settingsPartSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'account'/)
   assert.match(shellSrc, /if\s*\(id === 'account'\)\s*return \['account'\]/)
   assert.match(paletteSrc, /id:\s*'account'[\s\S]*?page:\s*'account'/)
 
   // 2. Web search sits in Tools alongside Computer use, Browser, Capabilities, and Secrets.
   assert.match(settingsSrc, /id:\s*'tools'[\s\S]*?\['web-search',\s*'Web search'\]/)
-  assert.match(settingsSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'web-search'/)
+  assert.match(settingsPartSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'web-search'/)
   assert.match(bridgeSrc, /id:\s*'web-search'[\s\S]*?LazyWebSearchSection/)
   assert.match(paletteSrc, /id:\s*'web-search'[\s\S]*?group:\s*'Tools'/)
 
@@ -297,7 +298,7 @@ test('DS Bot settings IA keeps common items promoted, technical diagnostics defa
   assert.equal(paletteSrc.includes('engine:default-model'), false, 'duplicate engine:default-model palette entry must stay removed')
 
   // 4. Technical diagnostics (Shell, Agent loop, Plugin list) live inside default-collapsed Engine diagnostics under Plugins.
-  assert.match(settingsSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'engine-diagnostics'/)
+  assert.match(settingsPartSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'engine-diagnostics'/)
   assert.match(bridgeSrc, /id:\s*'engine-diagnostics'[\s\S]*?LazyEngineDiagnosticsSection/)
   assert.match(pluginsPageSrc, /engineDiagnostics/)
   assert.match(engineSrc, /export function EngineDiagnosticsSection[\s\S]*?useState\(\(\)\s*=>\s*Boolean\(openToken \|\| subTarget\)\)/)

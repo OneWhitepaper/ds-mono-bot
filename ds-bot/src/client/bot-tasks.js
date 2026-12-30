@@ -757,12 +757,12 @@ export const TASKS_CSS = `
 .bt-task-arrow svg{width:12px;height:12px}
 
 .bt-btask-title{font-size:15px;line-height:21px;font-weight:600;letter-spacing:-.012em;color:var(--bt-ink);overflow-wrap:anywhere}
-.bt-btask-reason{font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-btask-reason{font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-btask-scope{padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 8%,transparent);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 
 /* Clean inset monospace command strip (zero card-in-card clutter) */
 .bt-btask-cmd{display:flex;align-items:baseline;gap:8px;padding:8px 11px;border-radius:10px;background:var(--bt-island-well);border:.5px solid var(--bt-line);overflow-x:auto}
-.bt-btask-cmd-tool{flex:none;font-size:10.5px;line-height:16px;font-weight:600;letter-spacing:.02em;color:var(--bt-ink-3);font-family:var(--bt-mono);user-select:none}
+.bt-btask-cmd-tool{flex:none;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.02em;color:var(--bt-ink-3);font-family:var(--bt-mono);user-select:none}
 .bt-btask-cmd-code{flex:1 1 auto;min-width:0;font-size:12px;line-height:17px;color:var(--bt-ink);font-family:var(--bt-mono);white-space:pre-wrap;overflow-wrap:anywhere}
 
 .bt-btask-desc{font-size:13px;line-height:19px;color:var(--bt-ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
@@ -801,7 +801,7 @@ body[data-ds-dark-theme] .bt-btask-btn.is-danger:hover:not(:disabled){background
 .bt-tread-head{flex:none;padding:10px 14px 10px 10px;border-bottom:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:6px}
 .bt-tread-top{display:flex;align-items:center;gap:6px;min-width:0}
 .bt-tread-back{flex:none;width:26px;height:26px}
-.bt-tread-title{flex:1 1 auto;min-width:0;font-size:13.5px;line-height:18px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-tread-title{flex:1 1 auto;min-width:0;font-size:14px;line-height:18px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-tread-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-left:6px;min-width:0}
 .bt-tread-sub{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-tread-sep{opacity:.55}
@@ -819,13 +819,13 @@ body[data-ds-dark-theme] .bt-btask-btn.is-danger:hover:not(:disabled){background
 .bt-tread-empty{text-align:center;color:var(--bt-ink-3);font-size:13px;padding:36px 12px}
 .bt-tread-brief{padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);border:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:4px}
 .bt-tread-brief-from{font-size:11px;line-height:15px;font-weight:600;color:var(--bt-ink-2)}
-.bt-tread-brief-text{font-size:12.5px;line-height:18px;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-tread-brief-text{font-size:13px;line-height:18px;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-tread-row{display:flex;flex-direction:column;gap:4px}
 .bt-tread-row.is-user{align-items:stretch}
 .bt-tread-user{padding:9px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);border:.5px solid var(--bt-line);color:var(--bt-ink);font-size:13px;line-height:19px;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-tread-bot{color:var(--bt-ink);font-size:13px;line-height:20px;overflow-wrap:anywhere}
 .bt-tread-steps{display:flex;flex-direction:column;gap:4px;padding:6px 0}
-.bt-tread-step{display:flex;align-items:center;gap:7px;padding:4px 9px;border-radius:8px;background:var(--bt-hover);font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-tread-step{display:flex;align-items:center;gap:7px;padding:4px 9px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-tread-step-dot{flex:none;width:5px;height:5px;border-radius:50%;background:var(--bt-green)}
 .bt-tread-step[data-ok=false] .bt-tread-step-dot{background:var(--bt-danger)}
 .bt-tread-step-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink-2)}
@@ -851,7 +851,7 @@ body[data-ds-dark-theme] .bt-btask-btn.is-danger:hover:not(:disabled){background
 .bt-task-row-stop{flex:none;height:24px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease}
 .bt-task-row-stop:hover:not(:disabled){background:var(--bt-danger-soft);color:var(--bt-danger);border-color:color-mix(in srgb,var(--bt-danger) 28%,transparent)}
 .bt-task-row-stop:disabled{opacity:.45;cursor:default}
-.bt-tlist-go{flex:none;display:inline-flex;color:var(--bt-ink-3);opacity:.6;transition:opacity .12s ease,transform .12s ease}
+.bt-tlist-go{flex:none;display:inline-flex;color:var(--bt-ink-3);opacity:.6;transition:opacity .12s ease,transform var(--bt-spring-tap, .12s ease)}
 .bt-tlist-row:hover .bt-tlist-go{opacity:1;transform:translateX(1px)}
 
 @media (prefers-reduced-motion:reduce){.bt-task-bar,.bt-task-panel{animation:none!important}}

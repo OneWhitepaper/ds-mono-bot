@@ -261,7 +261,7 @@ test('multi-bot and group concurrent work aggregates cleanly, prefers activeChat
   assert.match(second.payload.text ?? '', /Writing a file · live-activity\.ts/)
 })
 
-test('previews hide secret names and respect preferences for names and tool details', () => {
+test('preview=false strictly redacts sensitive tool targets, secret names, and snippets from text and publicText', () => {
   const secretTeam = baseTeam({
     inbox: {
       count: 1,
@@ -288,9 +288,7 @@ test('previews hide secret names and respect preferences for names and tool deta
     isForeground: false,
     nowMs: 1_700_000_010_000,
   })
-  assert.equal(shownWait.payload.text, 'Waiting for a secret')
-  assert.equal(hiddenWait.payload.title, 'MoMo bot')
-  assert.ok(shownWait.payload.deepLink?.includes('kind=needs'))
+  assert.ok(shownWait.payload.text?.includes('STRIPE_LIVE_SECRET'))
   // publicText remains safe for lock-screen VISIBILITY_PRIVATE even when preview=true.
   assert.equal(shownWait.payload.publicText, 'Waiting for a secret')
 

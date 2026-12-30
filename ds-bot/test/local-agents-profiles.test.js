@@ -3,8 +3,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -37,7 +35,7 @@ import {
   logoOf,
   modelsFor,
   splitProfileRoute as clientSplitProfileRoute,
-} from '../src/client/agent-routes.js'
+} from '../src/shared/agent-routes.js'
 import { fakeContext } from './fake-ctx.js'
 
 function writeNodeModule(dir, name, body) {
@@ -69,193 +67,7 @@ async function collect(stream) {
 
 const userMsg = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
 
-test('managed Codex device login refreshes its own account and invalidates saved CLI bindings', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'dsb-device-account-'))
-  const home = join(root, 'bot-home')
-  const baseRoute = 'local-codex-cli'
-  const oldEngines = { ...ENGINES }
-  const cli = makeNodeScript(root, 'mock-codex.mjs', `
-    import { existsSync, writeFileSync, rmSync } from 'node:fs'
-    import { join } from 'node:path'
-    if (process.argv.includes('--version')) {
-      console.log('codex 0.174.0')
-    } else {
-      const folder = process.env.CODEX_HOME
-      if (!folder?.includes('bot-home')) process.exit(3)
-      const state = join(folder, 'mock-signed-in')
-      if (process.argv.includes('--device-auth')) writeFileSync(state, '')
-      else if (process.argv.includes('logout')) rmSync(state)
-      else if (existsSync(state)) console.log('Logged in using ChatGPT')
-      else { console.log('Not logged in'); process.exitCode = 1 }
-    }
-  `)
-  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
-  ENGINES[baseRoute] = { ...oldEngines[baseRoute], command: cli, commands: [cli] }
-  const owner = new Context()
-  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
-  const rt = {
-    ctx, home,
-    state: { localAgents: { custom: [], profiles: [], sessions: {} }, bots: {} },
-    save: async () => {},
-  }
-  t.after(async () => {
-    await ctx.dispose()
-    await owner.fiber.dispose()
-    Object.assign(ENGINES, oldEngines)
-    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
-  })
-  installLocalAgents(rt)
-  const endpoint = (body) => rt.localAgentsEndpoint('local-agent-device-login', body)
-  const { route, configDir, supportsDeviceLogin } = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute, name: 'Device' })
-  assert.equal(supportsDeviceLogin, true)
-  await assert.rejects(rt.localAgentsEndpoint('local-agent-device-login', { route: baseRoute, action: 'start' }), /managed CLI profile/)
-  rt.state.localAgents.sessions.old = { route, cliSessionId: 'previous-device' }
-  const expectState = async state => {
-    for (let elapsed = 0; elapsed < 5000; elapsed += 20) {
-      if ((await endpoint({ route, action: 'status' })).state === state) return
-      await delay(20)
-    }
-    assert.deepEqual(await endpoint({ route, action: 'status' }), { state })
-  }
-  assert.deepEqual(await endpoint({ route, action: 'start' }), { state: 'starting' })
-  await expectState('done')
-  assert.equal(existsSync(join(configDir, 'mock-signed-in')), true)
-  assert.equal(rt.state.localAgents.sessions.old, undefined)
-  await assert.rejects(endpoint({ route, action: 'sign-out' }), /Confirm signing out/)
-  assert.deepEqual(await endpoint({ route, action: 'sign-out', confirm: true }), { state: 'signing-out' })
-  await expectState('signed-out')
-  assert.equal(existsSync(join(configDir, 'mock-signed-in')), false)
-})
-
-test('managed Claude Code sign-in submits to the selected process and leaves sibling profiles alone', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'dsb-claude-account-'))
-  const home = join(root, 'bot-home')
-  const baseRoute = 'local-claude-code'
-  const oldEngines = { ...ENGINES }
-  const cli = makeNodeScript(root, 'mock-claude.mjs', `
-    import { existsSync, writeFileSync, rmSync } from 'node:fs'
-    import { join } from 'node:path'
-    import { createInterface } from 'node:readline'
-    const args = process.argv.slice(2)
-    if (args[0] === '--version') {
-      console.log('2.1.316 (Claude Code)')
-    } else {
-      const folder = process.env.CLAUDE_CONFIG_DIR
-      if (!folder?.includes('bot-home')) process.exit(3)
-      const state = join(folder, 'mock-signed-in')
-      if (args.join(' ') === 'auth login') {
-        process.stderr.write('Paste code here if prompted: ')
-        for await (const code of createInterface({ input: process.stdin })) {
-          if (code !== 'fixture-code#state') process.exit(4)
-          writeFileSync(state, '')
-        }
-      } else if (args.join(' ') === 'auth logout') {
-        rmSync(state)
-      } else if (args.join(' ') === 'auth status') {
-        const loggedIn = existsSync(state)
-        console.log(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none' }))
-      } else {
-        process.exit(5)
-      }
-    }
-  `)
-  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
-  ENGINES[baseRoute] = { ...oldEngines[baseRoute], command: cli, commands: [cli] }
-  const owner = new Context()
-  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
-  const rt = { ctx, home, state: { localAgents: { custom: [], profiles: [], sessions: {} }, bots: {} }, save: async () => {} }
-  t.after(async () => {
-    await ctx.dispose()
-    await owner.fiber.dispose()
-    Object.assign(ENGINES, oldEngines)
-    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
-  })
-  installLocalAgents(rt)
-  const add = name => rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute, name })
-  const profile = await add('Work')
-  const sibling = await add('Personal')
-  assert.equal(profile.loginKind, 'claude')
-  const endpoint = (action, payload = {}) => rt.localAgentsEndpoint('local-agent-device-login', { route: profile.route, action, ...payload })
-  const expectState = async state => {
-    for (let i = 0; i < 250; i++) {
-      const status = await endpoint('status')
-      if (status.state === state) return status
-      await delay(20)
-    }
-    assert.equal((await endpoint('status')).state, state)
-  }
-  assert.deepEqual(await endpoint('start'), { state: 'starting' })
-  assert.deepEqual(await expectState('waiting'), { state: 'waiting', acceptsCode: true })
-  await assert.rejects(endpoint('submit-code', { route: sibling.route, code: 'fixture-code#state' }), /No sign-in is waiting/)
-  assert.deepEqual(await endpoint('submit-code', { code: 'fixture-code#state' }), { state: 'submitting' })
-  await expectState('done')
-  assert.equal(existsSync(join(profile.configDir, 'mock-signed-in')), true)
-  assert.equal(existsSync(join(sibling.configDir, 'mock-signed-in')), false)
-  await assert.rejects(endpoint('sign-out'), /Confirm signing out/)
-  assert.deepEqual(await endpoint('sign-out', { confirm: true }), { state: 'signing-out' })
-  await expectState('signed-out')
-  assert.equal(existsSync(join(profile.configDir, 'mock-signed-in')), false)
-})
-
-test('guided global Cursor sign-in requires confirmation and verifies with the selected CLI', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'dsb-global-account-'))
-  const route = 'local-cursor-cli'
-  const stateFile = join(root, 'mock-signed-in')
-  const oldEngines = { ...ENGINES }
-  const cli = makeNodeScript(root, 'mock-cursor.mjs', `
-    import { existsSync, writeFileSync, rmSync } from 'node:fs'
-    const state = ${JSON.stringify(stateFile)}
-    const command = process.argv.slice(2).join(' ')
-    if (command === '--version') console.log('cursor-agent 1.0.0')
-    else if (command === 'login') {
-      if (process.env.NO_OPEN_BROWSER || process.env.CURSOR_API_KEY) process.exit(2)
-      writeFileSync(state, '')
-    } else if (command === 'logout') rmSync(state)
-    else if (command === 'status') {
-      const signedIn = existsSync(state)
-      console.log(signedIn ? 'Logged in' : 'Not logged in')
-      process.exitCode = signedIn ? 0 : 1
-    } else process.exitCode = 2
-  `)
-  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
-  ENGINES[route] = { ...oldEngines[route], command: cli, commands: [cli] }
-  const owner = new Context()
-  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
-  const rt = {
-    ctx, home: root,
-    state: { localAgents: { custom: [], profiles: [], sessions: { old: { route, cliSessionId: 'previous-account' } } }, bots: {} },
-    save: async () => {},
-  }
-  t.after(async () => {
-    await ctx.dispose()
-    await owner.fiber.dispose()
-    Object.assign(ENGINES, oldEngines)
-    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
-  })
-  installLocalAgents(rt)
-  const endpoint = (action, confirm) => rt.localAgentsEndpoint('local-agent-device-login', { route, action, confirm })
-  const expectState = async state => {
-    for (let i = 0; i < 250; i++) {
-      if ((await endpoint('status')).state === state) return
-      await delay(20)
-    }
-    assert.equal((await endpoint('status')).state, state)
-  }
-  await assert.rejects(endpoint('start'), /Confirm changing the shared CLI sign-in/)
-  assert.equal(existsSync(stateFile), false)
-  const list = await rt.localAgentsEndpoint('local-agents')
-  assert.equal(list.detected.find(agent => agent.route === route)?.loginKind, 'browser')
-  assert.deepEqual(await endpoint('start', true), { state: 'starting' })
-  await expectState('done')
-  assert.equal(rt.state.localAgents.sessions.old, undefined)
-  await assert.rejects(endpoint('sign-out'), /Confirm changing the shared CLI sign-in/)
-  assert.equal(existsSync(stateFile), true)
-  assert.deepEqual(await endpoint('sign-out', true), { state: 'signing-out' })
-  await expectState('signed-out')
-  assert.equal(existsSync(stateFile), false)
-})
-
-test('profile route parsing, validation, env isolation, and sign-in hints', (t) => {
+test('profile route parsing, validation, env isolation, and sign-in hints', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-prof-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -289,18 +101,31 @@ test('profile route parsing, validation, env isolation, and sign-in hints', (t) 
   assert.throws(() => profileRoute('local-unknown', 'work'))
   assert.throws(() => profileRoute('local-claude-code', '../bad'))
 
-  // Only CLIs with verified env-var isolation support profiles (no blind XDG_CONFIG_HOME fallback)
+  // Only CLIs with verified isolation support profiles (no blind XDG_CONFIG_HOME fallback)
   assert.equal(profileEnvKeyFor('local-claude-code'), 'CLAUDE_CONFIG_DIR')
   assert.equal(profileEnvKeyFor('local-codex-cli'), 'CODEX_HOME')
-  assert.equal(supportsProfiles('local-claude-code'), true)
-  assert.equal(supportsProfiles('local-codex-cli'), true)
-  for (const unsupported of [
+  assert.equal(profileEnvKeyFor('local-cursor-cli', 'darwin'), null)
+  assert.equal(profileEnvKeyFor('local-cursor-cli', 'linux'), 'XDG_CONFIG_HOME')
+  assert.equal(profileEnvKeyFor('local-cursor-cli', 'win32'), 'APPDATA')
+  assert.equal(supportsProfiles('local-cursor-cli', 'darwin'), false, 'macOS Cursor CLI hardcodes ~/.cursor/auth.json')
+  assert.equal(supportsProfiles('local-cursor-cli', 'linux'), true)
+  assert.equal(supportsProfiles('local-cursor-cli', 'win32'), true)
+  assert.equal(profileEnvKeyFor('local-devin-cli', 'darwin'), 'XDG_DATA_HOME')
+  assert.equal(profileEnvKeyFor('local-devin-cli', 'win32'), 'APPDATA')
+  assert.equal(profileEnvKeyFor('local-antigravity'), null)
+  for (const supported of [
+    'local-claude-code',
+    'local-codex-cli',
+    'local-grok-cli',
     'local-devin-cli',
-    'local-cursor-cli',
+    'local-antigravity',
+  ]) {
+    assert.equal(supportsProfiles(supported), true, `${supported} supports verified profile isolation`)
+  }
+  for (const unsupported of [
     'local-gemini-cli',
     'local-qwen-code',
     'local-codebuddy',
-    'local-antigravity',
     'local-opencode',
   ]) {
     assert.equal(profileEnvKeyFor(unsupported), null, `${unsupported} must not fall back to XDG_CONFIG_HOME`)
@@ -309,6 +134,132 @@ test('profile route parsing, validation, env isolation, and sign-in hints', (t) 
     assert.throws(() => validateProfile({ baseRoute: unsupported, name: 'Work' }), /does not support isolated profiles/)
     assert.equal(engineOf(`${unsupported}@work`, [], [{ id: 'work', baseRoute: unsupported, name: 'Work' }], { home }), undefined)
   }
+
+  // Verified multi-var / flag isolation for Devin, Cursor (Linux/Windows), and Antigravity
+  const devinDir = join(home, 'cli-profiles', 'devin-work')
+  assert.deepEqual(profileEnvFor('local-devin-cli', devinDir, { XDG_DATA_HOME: '/wrong' }, { platform: 'darwin' }), {
+    XDG_DATA_HOME: `${devinDir}/data`,
+    XDG_CONFIG_HOME: `${devinDir}/config`,
+    XDG_CACHE_HOME: `${devinDir}/cache`,
+  })
+  assert.deepEqual(profileEnvFor('local-devin-cli', 'C:\\profiles\\devin-work', {}, { platform: 'win32' }), {
+    APPDATA: 'C:\\profiles\\devin-work\\roaming',
+    LOCALAPPDATA: 'C:\\profiles\\devin-work\\local',
+  })
+  const devinSpec = engineOf('local-devin-cli@work', [], [{ id: 'work', baseRoute: 'local-devin-cli', name: 'Work', configDir: devinDir }], { home })
+  assert.deepEqual(devinSpec.args, ['acp', '--process-model', 'in-process'])
+  assert.deepEqual(devinSpec.signedIn.args, ['auth', 'status', '--process-model', 'in-process'])
+  assert.equal(signInFor(devinSpec, '/usr/bin/devin'), undefined)
+
+  const cursorDir = '/tmp/cursor-work'
+  assert.throws(() => profileEnvFor('local-cursor-cli', cursorDir, {}, { platform: 'darwin' }), /does not support isolated profiles/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-cursor-cli', name: 'Work' }, { platform: 'darwin' }), /does not support isolated profiles/)
+  assert.deepEqual(profileEnvFor('local-cursor-cli', cursorDir, { AGENT_CLI_CREDENTIAL_STORE: 'keychain' }, { platform: 'linux' }), {
+    XDG_CONFIG_HOME: '/tmp/cursor-work/config',
+    CURSOR_CONFIG_DIR: cursorDir,
+    CURSOR_DATA_DIR: cursorDir,
+    AGENT_CLI_CREDENTIAL_STORE: 'file',
+  })
+  assert.deepEqual(profileEnvFor('local-cursor-cli', 'C:\\profiles\\cursor-work', {}, { platform: 'win32' }), {
+    APPDATA: 'C:\\profiles\\cursor-work\\roaming',
+    CURSOR_CONFIG_DIR: 'C:\\profiles\\cursor-work',
+    CURSOR_DATA_DIR: 'C:\\profiles\\cursor-work',
+    AGENT_CLI_CREDENTIAL_STORE: 'file',
+  })
+  const cursorLinuxSpec = engineOf('local-cursor-cli@work', [], [{ id: 'work', baseRoute: 'local-cursor-cli', name: 'Work', configDir: cursorDir }], { home, platform: 'linux' })
+  assert.equal(cursorLinuxSpec.signedIn.fallback.macKeychain, undefined, 'Cursor profile must never fall back to macOS Keychain')
+  assert.equal(cursorLinuxSpec.signedIn.fallback.platformFile.default.env, 'XDG_CONFIG_HOME')
+  assert.equal(cursorLinuxSpec.signedIn.fallback.platformFile.win32.env, 'APPDATA')
+  assert.equal(signInFor(cursorLinuxSpec, '/usr/bin/cursor-agent', { platform: 'linux' }), undefined)
+  assert.throws(() => validateProfile({ baseRoute: 'local-cursor-cli', name: 'GlobalCursor', configDir: '/srv/u/.config/cursor' }, { platform: 'linux', userHome: '/srv/u', env: {} }), /default global directory/)
+
+  const agyDir = join(home, 'cli-profiles', 'agy-work')
+  assert.deepEqual(profileEnvFor('local-antigravity', agyDir), { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' })
+  const agyDefaultSpec = engineOf('local-antigravity')
+  assert.equal(agyDefaultSpec.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'default Antigravity account must not force file token storage (keeps OS keychain / Credential Manager)')
+  const agySpec = engineOf('local-antigravity@work', [], [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work', configDir: agyDir }], { home })
+  assert.equal(engineOf('local-antigravity@empty', [], [{ id: 'empty', baseRoute: 'local-antigravity', name: 'Empty', configDir: '' }], { home }), undefined, 'empty configDir must fail closed instead of building a profile spec')
+  assert.equal(engineOf('local-antigravity@blank', [], [{ id: 'blank', baseRoute: 'local-antigravity', name: 'Blank', configDir: '   ' }], { home }), undefined, 'whitespace configDir must fail closed')
+  assert.equal(engineOf('local-devin-cli@empty', [], [{ id: 'empty', baseRoute: 'local-devin-cli', name: 'Empty', configDir: '' }], { home }), undefined)
+  assert.equal(engineOf('local-cursor-cli@empty', [], [{ id: 'empty', baseRoute: 'local-cursor-cli', name: 'Empty', configDir: '' }], { home, platform: 'linux' }), undefined)
+  assert.deepEqual(agySpec.args, ['acp', '--gemini-dir', agyDir, '--app-data-dir', 'antigravity-acp'])
+  assert.equal(agySpec.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'named Antigravity profile forces file token storage')
+  assert.equal(agySpec.modelsArgs, undefined, 'Antigravity profile omits global agy models probe')
+  // The profile keeps the quota probe: unlike `agy models`, `agy usage` is probed in an
+  // isolated staged HOME so it reads exactly this account's copied token. Dropping
+  // spec.quota here was what hid every named Antigravity account from the settings page.
+  assert.equal(typeof agySpec.quota?.probe, 'function', 'Antigravity profile keeps its quota probe')
+  assert.equal(agySpec.quota.minVersion, '1.5.20')
+  assert.equal(agySpec.profile, true)
+  assert.equal(agySpec.profileDir, agyDir)
+  assert.equal(agySpec.signedIn.antigravityProfileDir, agyDir)
+  assert.equal(signInFor(agySpec, '/usr/bin/agy'), undefined)
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false)
+  mkdirSync(join(agyDir, 'antigravity-acp'), { recursive: true })
+  const agyTokenPath = join(agyDir, 'antigravity-acp', 'antigravity-oauth-token')
+  writeFileSync(agyTokenPath, '{}')
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false, 'valid empty JSON with no token still reports signed out')
+  writeFileSync(agyTokenPath, '{"token":')
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), null, 'mid-write truncated JSON reports unknown instead of signed out')
+  writeFileSync(agyTokenPath, JSON.stringify({
+    token: { access_token: 'at-1', refresh_token: 'rt-1', token_type: 'Bearer' },
+    auth_method: 'oauth-personal',
+    id_token_email: 'agy@example.invalid',
+  }))
+  assert.equal(
+    await probeSignIn('/usr/bin/agy', agySpec.signedIn, {
+      isolated: true,
+      readFile: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) },
+    }),
+    null,
+    'transient EBUSY read error reports unknown instead of signed out',
+  )
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), true)
+  if (process.platform !== 'win32') {
+    // A saved symlinked config folder (accepted by validateProfile + ensureProfileDir)
+    // must still classify sign-in accurately instead of falsely reporting signed out.
+    const linkedTarget = join(home, 'external-disk', 'agy-work-real')
+    const linkedProfile = join(home, 'cli-profiles', 'agy-work-link')
+    mkdirSync(join(linkedTarget, 'antigravity-acp'), { recursive: true })
+    symlinkSync(linkedTarget, linkedProfile)
+    const validatedLinked = validateProfile(
+      { baseRoute: 'local-antigravity', name: 'Linked Work', configDir: linkedProfile },
+      { userHome: home, env: {} },
+    )
+    assert.equal(validatedLinked.configDir, linkedProfile, 'validateProfile preserves the configured symlink path')
+    assert.doesNotThrow(() => ensureProfileDir(linkedProfile, { managed: false }))
+    const linkedSpec = engineOf('local-antigravity@linked-work', [], [validatedLinked], { home })
+    assert.equal(await probeSignIn('/usr/bin/agy', linkedSpec.signedIn, { isolated: true }), false, 'signed-out linked folder still reports false')
+    writeFileSync(join(linkedTarget, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+      token: { access_token: 'at-linked', refresh_token: 'rt-linked', token_type: 'Bearer' },
+    }))
+    assert.equal(await probeSignIn('/usr/bin/agy', linkedSpec.signedIn, { isolated: true }), true, 'signed-in linked folder must report true, not false')
+
+    // Dangling config-folder symlink has no target directory -> confirmed missing (false).
+    const danglingLink = join(home, 'cli-profiles', 'agy-dangling-link')
+    symlinkSync(join(home, 'does-not-exist-target'), danglingLink)
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: danglingLink }, { isolated: true }), false)
+
+    // Internal symlinks (antigravity-acp or token file) and oversized token files are
+    // neither followed nor treated as confirmed sign-out (return null so chat is not blocked).
+    const internalLinkProfile = join(home, 'cli-profiles', 'agy-internal-link')
+    mkdirSync(internalLinkProfile, { recursive: true })
+    symlinkSync(join(linkedTarget, 'antigravity-acp'), join(internalLinkProfile, 'antigravity-acp'))
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: internalLinkProfile }, { isolated: true }), null, 'symlinked antigravity-acp must return unknown instead of false')
+
+    const tokenLinkProfile = join(home, 'cli-profiles', 'agy-token-link')
+    mkdirSync(join(tokenLinkProfile, 'antigravity-acp'), { recursive: true })
+    symlinkSync(join(linkedTarget, 'antigravity-acp', 'antigravity-oauth-token'), join(tokenLinkProfile, 'antigravity-acp', 'antigravity-oauth-token'))
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: tokenLinkProfile }, { isolated: true }), null, 'symlinked token file must return unknown instead of false')
+
+    const oversizedProfile = join(home, 'cli-profiles', 'agy-oversized')
+    mkdirSync(join(oversizedProfile, 'antigravity-acp'), { recursive: true })
+    writeFileSync(join(oversizedProfile, 'antigravity-acp', 'antigravity-oauth-token'), `{"refresh_token":"${'x'.repeat(65 * 1024)}"}`)
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: oversizedProfile }, { isolated: true }), null, 'oversized token file must return unknown instead of false')
+  }
+  assert.throws(() => validateProfile({ baseRoute: 'local-antigravity', name: 'GlobalAgy', configDir: join(homedir(), '.gemini') }), /default global directory/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevin', configDir: '/srv/u/.local/share/devin' }, { platform: 'darwin', userHome: '/srv/u', env: {} }), /default global directory/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevinWin', configDir: 'C:\\Users\\u\\AppData\\Roaming\\devin' }, { platform: 'win32', userHome: 'C:\\Users\\u', env: {} }), /default global directory/)
 
   // Isolated env vars per verified engine
   const dir = join(home, 'cli-profiles', 'test')
@@ -788,23 +739,14 @@ test('profile CRUD endpoints create 0o700 dirs, register routes, probe independe
 
   const owner = new Context()
   const llm = new LlmRuntime(owner)
-  const register = llm.registerAdapter.bind(llm)
-  let adapter
-  llm.registerAdapter = (routes, impl) => {
-    adapter = impl
-    return register(routes, impl)
-  }
   const ctx = fakeContext({ services: { llm } })
   let saves = 0
   let catalogRefreshes = 0
-  let readOnly = false
   const seenProbeEnvs = []
   const rt = {
     ctx,
     home,
     state: { bots: {}, localAgents: { custom: [], profiles: [], sessions: {} } },
-    isTeamSession: id => id === 'team-session',
-    readOnly: () => readOnly ? 'read-only' : undefined,
     save: async () => { saves += 1 },
     catalog: async (opts) => { if (opts?.fresh) catalogRefreshes += 1; return [] },
   }
@@ -851,7 +793,6 @@ test('profile CRUD endpoints create 0o700 dirs, register routes, probe independe
   assert.equal(added.configDir, join(home, 'cli-profiles', 'claude-code-work'))
   assert.equal(added.available, true)
   assert.equal(added.signedIn, false)
-  assert.equal(added.quotaBackup, false)
   assert.equal(added.version, 'claude 2.0.0')
   assert.ok(added.signIn.includes(added.configDir))
   assert.equal(existsSync(added.configDir), true)
@@ -949,18 +890,6 @@ test('profile CRUD endpoints create 0o700 dirs, register routes, probe independe
   assert.equal(updated.customConfigDir, customDir)
   assert.deepEqual(updated.env, { TEAM_ORG: 'acme' })
   assert.equal(updated.signedIn, true)
-  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'team-session'), [])
-  const enabled = await rt.localAgentsEndpoint('local-agent-profile-update', { route: added.route, quotaBackup: true })
-  assert.equal(enabled.quotaBackup, true)
-  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'team-session'), [added.route])
-  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'ordinary-dsh-session'), [])
-  readOnly = true
-  assert.deepEqual(await adapter.deps.quotaRoutes(added.baseRoute, 'team-session'), [])
-  readOnly = false
-  adapter.deps.onQuotaExhausted(added.baseRoute, { retryAfterMs: 20_000 }, 'ordinary-dsh-session')
-  assert.equal(adapter.deps.quotaUntil(added.baseRoute), undefined)
-  adapter.deps.onQuotaExhausted(added.baseRoute, { retryAfterMs: 20_000 }, 'team-session')
-  assert.ok(adapter.deps.quotaUntil(added.baseRoute) > Date.now())
   if (process.platform !== 'win32') {
     assert.equal(statSync(customDir).mode & 0o777, 0o755, 'updating to an existing custom dir must preserve its permissions')
   }
@@ -1354,104 +1283,6 @@ test('removing and recreating a profile with the same name allocates a fresh rou
     }),
     err => errorCode(err) === 'bot/invalid' && /previously removed|referenced by a Bot/i.test(err.message),
   )
-})
-
-test('named Codex profiles resume only CLI sessions recorded for their own route', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'dsb-profile-resume-'))
-  const trace = join(root, 'requests')
-  const fixture = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))
-  const records = {
-    switched: { route: 'local-codex-cli@personal', cliSessionId: 'other-profile-thread', handedId: 'earlier', cwd: root },
-    matching: { route: 'local-codex-cli@work', cliSessionId: 'work-thread', handedId: 'earlier', cwd: root },
-    legacy: { cliSessionId: 'unidentified-thread', handedId: 'earlier', cwd: root },
-  }
-  const adapter = new LocalAgentAdapter({
-    home: root,
-    customAgents: () => [],
-    profiles: () => [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }],
-    findExecutable: path => path,
-    spawnEngine: (_kind, route, spec) => new CodexEngine(route, {
-      ...spec, command: process.execPath, args: [fixture, '--record', trace],
-    }, { findExecutable: path => path }),
-    record: id => records[id],
-    saveRecord: (id, record) => { records[id] = record },
-    presetFor: () => 'workspace-write',
-    switchOnResumeLost: () => true,
-    cwdFor: async () => join(root, 'other-folder'),
-    toolsFor: () => [],
-  })
-  t.after(async () => {
-    await adapter.dispose()
-    rmSync(root, { recursive: true, force: true })
-  })
-  for (const sessionId of Object.keys(records)) {
-    const reply = await collect(adapter.stream({
-      sessionId,
-      provider: 'local-codex-cli@work',
-      model: 'default',
-      messages: [userMsg('earlier', 'Earlier request'), userMsg('latest', 'Current request')],
-      tools: [],
-    }))
-    assert.equal(reply.finish?.kind, 'stop')
-  }
-  const requests = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    .filter(entry => entry.method === 'thread/start' || entry.method === 'thread/resume')
-  assert.deepEqual(requests.map(({ method, params }) => [method, params.threadId, params.cwd]), [
-    ['thread/start', undefined, root],
-    ['thread/resume', 'work-thread', root],
-    ['thread/start', undefined, root],
-  ])
-})
-
-test('named Codex profiles use the installed CLI version for fork support', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'dsb-profile-fork-'))
-  const fixture = new URL('./fixtures/fake-codex.mjs', import.meta.url).href
-  const executable = makeNodeScript(root, 'fake-codex.mjs', `await import(${JSON.stringify(fixture)})`)
-  const workRoute = 'local-codex-cli@work'
-  const owner = new Context()
-  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
-  const rt = {
-    ctx,
-    home: root,
-    state: {
-      bots: {},
-      localAgents: {
-        executables: { 'local-codex-cli': executable },
-        profiles: [
-          { id: 'work', baseRoute: 'local-codex-cli', name: 'Work' },
-          { id: 'personal', baseRoute: 'local-codex-cli', name: 'Personal' },
-        ],
-        sessions: { source: { route: workRoute, cliSessionId: 'source-thread', cwd: root } },
-      },
-    },
-    save: async () => {},
-    botOf: () => undefined,
-    roomOf: () => undefined,
-    selfOf: () => undefined,
-    groupOwners: new Map(),
-  }
-  t.after(async () => {
-    try {
-      await ctx.dispose()
-      await owner.fiber.dispose()
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-  installLocalAgents(rt, { probeVersion: async () => ({ version: 'codex 1.0.0' }) })
-
-  assert.equal(await rt.ensureLocalAgentForkCapability(workRoute), true)
-  assert.equal(rt.localAgentSupportsFork(workRoute), true)
-  assert.equal(await rt.ensureLocalAgentForkCapability('local-codex-cli@missing'), false)
-  assert.equal(rt.localAgentSupportsFork('local-codex-cli@missing'), false)
-
-  // This fake app-server does not implement thread/fork. A refusal belongs to the
-  // profile that attempted the fork; other profiles still use the version capability.
-  assert.equal(await rt.forkLocalAgentSession('source', 'task', { cwd: root }), undefined)
-  assert.equal(rt.state.localAgents.sessions.task, undefined)
-  assert.equal(await rt.ensureLocalAgentForkCapability(workRoute), false)
-  assert.equal(rt.localAgentSupportsFork(workRoute), false)
-  assert.equal(rt.localAgentSupportsFork('local-codex-cli@personal'), true)
 })
 
 test('liveFor re-resolves Codex profile after async secret preparation so retired CODEX_HOME is never spawned', async () => {

@@ -2,6 +2,7 @@ import { conversationFor, currentConversationPart } from '../sources.js'
 // Roster indexing & lookup helpers for team-core, building on the dependency-free
 // source primitives in `../sources.js`.
 export {
+  batchSources,
   createSource,
   EMPTY_ROSTER,
   isMainOf,

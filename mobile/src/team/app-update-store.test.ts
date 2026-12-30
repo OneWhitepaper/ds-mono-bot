@@ -12,14 +12,16 @@ const SAMPLE_RELEASE: AndroidReleaseInfo = {
   sha256: 'a'.repeat(64),
   size: 40_000_000,
   downloadUrls: ['https://example.com/ds-bot-0.4.0-arm64.apk'],
-  releasePageUrl: 'https://github.com/Fei2411/DS-Bot/releases/tag/v0.4.0',
+  releasePageUrl: 'https://github.com/Fei2411/MoMo-Bot/releases/tag/v0.4.0',
   notes: 'Bug fixes',
 }
 
 interface StoreMocks {
   prefs: Record<string, string>
+  writePrefsImpl: ((patch: Record<string, string>) => Promise<void>) | null
   checkImpl: (args: any) => Promise<any>
   downloadImpl: (url: string, fileName: string, sha256: string, size: number) => Promise<any>
+  cancelImpl?: () => Promise<void>
   cancelCalls: number
   cleanupCalls: (string | null)[]
   cachedApk: { path: string; size: number; sha256: string } | null
@@ -29,6 +31,7 @@ interface StoreMocks {
 
 const mocks: StoreMocks = {
   prefs: {},
+  writePrefsImpl: null,
   checkImpl: async () => ({ status: 'available', release: SAMPLE_RELEASE, etag: '"e1"' }),
   downloadImpl: async () => ({ path: '/cache/updates/ds-bot-0.4.0-arm64.apk', size: 40_000_000, sha256: 'a'.repeat(64) }),
   cancelCalls: 0,
@@ -76,7 +79,10 @@ before(async () => {
           shortCircuit: true,
           source: `
             export async function readPrefs() { return { ...globalThis.__updMocks.prefs } }
-            export async function writePrefs(patch) { Object.assign(globalThis.__updMocks.prefs, patch) }
+            export async function writePrefs(patch) {
+              if (globalThis.__updMocks.writePrefsImpl) return await globalThis.__updMocks.writePrefsImpl(patch)
+              Object.assign(globalThis.__updMocks.prefs, patch)
+            }
           `,
         }
       }
@@ -88,6 +94,13 @@ before(async () => {
             export const AUTO_CHECK_INTERVAL_MS = 21600000
             export const checkAndroidUpdate = (args) => globalThis.__updMocks.checkImpl(args)
             export const isNewerVersion = (a, b) => a !== b && a > b
+            export const isEligibleVersion = (a, b, ch = 'stable') => {
+              if (a === b) return false
+              if (ch === 'stable' && a.includes('-')) return false
+              return a > b
+            }
+            export const normalizeUpdateChannel = (v) => (v === 'alpha' || v === 'stable' ? v : null)
+            export const defaultUpdateChannel = (v) => (String(v || '').includes('-') ? 'alpha' : 'stable')
             export const normalizeMirrorBase = (raw) => {
               const trimmed = raw.trim().replace(/\\/+$/, '')
               if (!trimmed) return ''
@@ -105,7 +118,7 @@ before(async () => {
             export const canInstallPackages = async () => globalThis.__updMocks.canInstall
             export const getCachedApk = async () => globalThis.__updMocks.cachedApk
             export const downloadApk = (...args) => globalThis.__updMocks.downloadImpl(...args)
-            export const cancelApkDownload = async () => { globalThis.__updMocks.cancelCalls += 1 }
+            export const cancelApkDownload = async () => { globalThis.__updMocks.cancelCalls += 1; await globalThis.__updMocks.cancelImpl?.() }
             export const installApk = async () => true
             export const cleanupUpdateCache = async (keep) => { globalThis.__updMocks.cleanupCalls.push(keep) }
             export const openInstallPermissionSettings = async () => {}
@@ -130,7 +143,9 @@ after(() => {
 
 function resetMocks() {
   mocks.prefs = {}
+  mocks.writePrefsImpl = null
   mocks.cancelCalls = 0
+  mocks.cancelImpl = undefined
   mocks.cleanupCalls = []
   mocks.cachedApk = null
   mocks.canInstall = true
@@ -233,4 +248,178 @@ test('cold-start check hydrates persisted verified APK snapshot without re-fetch
   await updateStore.checkForAppUpdate({ manual: false })
   assert.deepEqual(mocks.cleanupCalls, [null])
   assert.equal(mocks.prefs.updateCacheVersion, '0.4.0')
+})
+
+test('saveUpdateChannel cancels an in-flight APK download and resets state cleanly', async () => {
+  resetMocks()
+  let rejectDl!: (err: Error) => void
+  mocks.checkImpl = async () => ({
+    status: 'available',
+    release: { ...SAMPLE_RELEASE, version: '0.4.7-alpha.1', tagName: 'v0.4.7-alpha.1' },
+    etag: '"a1"',
+  })
+  mocks.downloadImpl = () => new Promise((_res, rej) => { rejectDl = rej })
+  updateStore.resetAppUpdateStoreForTest({ currentVersion: '0.4.6', channel: 'alpha' })
+
+  await updateStore.checkForAppUpdate({ manual: true })
+  assert.equal(updateStore.getAppUpdateState().phase, 'available')
+
+  const dl = updateStore.downloadAppUpdate()
+  assert.equal(updateStore.getAppUpdateState().phase, 'downloading')
+  await new Promise(resolve => setImmediate(resolve))
+
+  const switched = await updateStore.saveUpdateChannel('stable')
+  assert.deepEqual(switched, { ok: true, value: 'stable' })
+  assert.equal(mocks.cancelCalls, 1)
+  assert.equal(updateStore.getAppUpdateState().channel, 'stable')
+  assert.equal(updateStore.getAppUpdateState().phase, 'idle')
+  assert.equal(updateStore.getAppUpdateState().release, null)
+
+  rejectDl(Object.assign(new Error('Download cancelled'), { code: 'CANCELLED' }))
+  await dl
+  assert.equal(updateStore.getAppUpdateState().phase, 'idle')
+  assert.equal(updateStore.getAppUpdateState().channel, 'stable')
+})
+
+test('saveUpdateChannel invalidates checks started during queued writes and allows post-commit check to run', async () => {
+  resetMocks()
+  updateStore.resetAppUpdateStoreForTest({ currentVersion: '0.4.6', channel: 'stable' })
+
+  let releaseAlphaWrite!: () => void
+  let releaseStableWrite!: () => void
+  let writeCount = 0
+  mocks.writePrefsImpl = async (patch) => {
+    if ('updateChannel' in patch) {
+      writeCount += 1
+      if (writeCount === 1) {
+        Object.assign(mocks.prefs, patch)
+        await new Promise<void>(res => { releaseAlphaWrite = res })
+        return
+      }
+      if (writeCount === 2) {
+        await new Promise<void>(res => { releaseStableWrite = res })
+        Object.assign(mocks.prefs, patch)
+        return
+      }
+    }
+    Object.assign(mocks.prefs, patch)
+  }
+
+  let resolveStaleAlphaCheck!: (val: any) => void
+  const checkChannels: string[] = []
+  mocks.checkImpl = (args) => {
+    checkChannels.push(args.channel)
+    if (args.channel === 'alpha') {
+      return new Promise(res => { resolveStaleAlphaCheck = res })
+    }
+    return Promise.resolve({ status: 'up-to-date', etag: '"s1"' })
+  }
+
+  // Flip stable -> alpha, wait for the alpha writePrefs to start, then immediately flip back to stable.
+  const firstSwitch = updateStore.saveUpdateChannel('alpha')
+  await new Promise(resolve => setImmediate(resolve))
+  const secondSwitch = updateStore.saveUpdateChannel('stable')
+  await new Promise(resolve => setImmediate(resolve))
+
+  // First write finishes; prefs temporarily hold 'alpha' while second write waits.
+  releaseAlphaWrite()
+  assert.deepEqual(await firstSwitch, { ok: true, value: 'alpha' })
+  assert.equal(updateStore.getAppUpdateState().channel, 'alpha')
+  await new Promise(resolve => setImmediate(resolve))
+
+  // A concurrent check starts before the queued stable write commits and reads the temporary 'alpha' pref.
+  const staleCheck = updateStore.checkForAppUpdate({ manual: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(checkChannels, ['alpha'])
+
+  // Now the queued stable write commits; it must invalidate the in-flight alpha check and clear activeCheckGen.
+  releaseStableWrite()
+  assert.deepEqual(await secondSwitch, { ok: true, value: 'stable' })
+  assert.equal(updateStore.getAppUpdateState().channel, 'stable')
+  assert.equal(updateStore.getAppUpdateState().phase, 'idle')
+
+  // Caller triggers a check for the committed stable channel: must NOT be dropped by the stale activeCheckGen.
+  const freshCheck = updateStore.checkForAppUpdate({ manual: true })
+  await freshCheck
+  assert.deepEqual(checkChannels, ['alpha', 'stable'])
+  assert.equal(updateStore.getAppUpdateState().phase, 'up-to-date')
+
+  // Stale alpha check finally returns an Alpha APK: must be completely ignored.
+  resolveStaleAlphaCheck({
+    status: 'available',
+    release: { ...SAMPLE_RELEASE, version: '0.5.0-alpha.1', tagName: 'v0.5.0-alpha.1' },
+    etag: '"a-stale"',
+  })
+  await staleCheck
+  assert.equal(updateStore.getAppUpdateState().channel, 'stable')
+  assert.equal(updateStore.getAppUpdateState().phase, 'up-to-date')
+  assert.equal(updateStore.getAppUpdateState().release, null)
+})
+
+test('saveUpdateChannel preserves in-flight check and active download when writePrefs rejects', async () => {
+  // 1. Storage failure during an in-flight check must NOT orphan state.phase in 'checking'.
+  resetMocks()
+  let resolveCheck!: (val: any) => void
+  mocks.checkImpl = () => new Promise(res => { resolveCheck = res })
+  updateStore.resetAppUpdateStoreForTest({ currentVersion: '0.4.6', channel: 'stable' })
+
+  const activeCheck = updateStore.checkForAppUpdate({ manual: true })
+  assert.equal(updateStore.getAppUpdateState().phase, 'checking')
+  await new Promise(resolve => setImmediate(resolve))
+
+  mocks.writePrefsImpl = async () => { throw new Error('disk full') }
+  await assert.rejects(() => updateStore.saveUpdateChannel('alpha'), /disk full/)
+
+  // The in-flight check still owns checkGen and settles cleanly out of 'checking'.
+  resolveCheck({ status: 'up-to-date', etag: '"ok1"' })
+  await activeCheck
+  assert.equal(updateStore.getAppUpdateState().phase, 'up-to-date')
+  assert.equal(updateStore.getAppUpdateState().channel, 'stable')
+
+  // Subsequent checks remain unblocked.
+  mocks.writePrefsImpl = null
+  mocks.checkImpl = async () => ({ status: 'available', release: SAMPLE_RELEASE, etag: '"ok2"' })
+  await updateStore.checkForAppUpdate({ manual: true })
+  assert.equal(updateStore.getAppUpdateState().phase, 'available')
+
+  // 2. Storage failure during an active APK download must NOT prematurely abort the download.
+  let resolveDl!: (val: any) => void
+  mocks.downloadImpl = () => new Promise(res => { resolveDl = res })
+  const dl = updateStore.downloadAppUpdate()
+  assert.equal(updateStore.getAppUpdateState().phase, 'downloading')
+  await new Promise(resolve => setImmediate(resolve))
+
+  mocks.writePrefsImpl = async () => { throw new Error('disk full') }
+  await assert.rejects(() => updateStore.saveUpdateChannel('alpha'), /disk full/)
+  assert.equal(mocks.cancelCalls, 0, 'failed channel write must not abort an active download')
+  assert.equal(updateStore.getAppUpdateState().phase, 'downloading')
+
+  resolveDl({ path: '/cache/updates/ds-bot-0.4.0-arm64.apk', size: 40_000_000, sha256: 'a'.repeat(64) })
+  await dl
+  assert.equal(updateStore.getAppUpdateState().phase, 'ready')
+})
+
+test('a queued write waits for APK cancellation and cannot undo an earlier commit on failure', async () => {
+  resetMocks()
+  updateStore.resetAppUpdateStoreForTest({ phase: 'downloading', channel: 'stable', release: SAMPLE_RELEASE })
+  const cancel = Promise.withResolvers<void>()
+  mocks.cancelImpl = () => cancel.promise
+  const writes: string[] = []
+  mocks.writePrefsImpl = async patch => {
+    if (!patch.updateChannel) return
+    writes.push(patch.updateChannel)
+    if (patch.updateChannel === 'stable') throw new Error('disk full')
+    Object.assign(mocks.prefs, patch)
+  }
+  const first = updateStore.saveUpdateChannel('alpha')
+  const second = assert.rejects(updateStore.saveUpdateChannel('stable'), /disk full/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(writes, ['alpha'])
+  assert.equal(mocks.cancelCalls, 1)
+  cancel.resolve()
+  assert.deepEqual(await first, { ok: true, value: 'alpha' })
+  await second
+  assert.equal(mocks.prefs.updateChannel, 'alpha')
+  assert.equal(updateStore.getAppUpdateState().channel, 'alpha')
+  assert.equal(updateStore.getAppUpdateState().release, null)
 })

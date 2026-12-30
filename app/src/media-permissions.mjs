@@ -8,9 +8,10 @@ function isAppUrl(value, origin) {
   } catch { return false }
 }
 
-export function installMediaPermissions({ storage, appOrigin, windowContents, systemPreferences, platform, geolocationDisabled }) {
+export function installMediaPermissions({ storage, appOrigin, windowContents, systemPreferences, platform, geolocationDisabled, requestCamera }) {
   const mac = platform === 'darwin'
   let pending
+  let cameraPending = false
 
   const trustedFrame = (contents, details) => {
     const origin = appOrigin()
@@ -19,8 +20,22 @@ export function installMediaPermissions({ storage, appOrigin, windowContents, sy
     const frame = contents.mainFrame
     return frame?.url === details.requestingUrl ? frame : null
   }
-  const accessStatus = () => {
-    try { return systemPreferences.getMediaAccessStatus(microphone) } catch { return 'unknown' }
+  const accessStatus = kind => {
+    try { return systemPreferences.getMediaAccessStatus(kind) } catch { return 'unknown' }
+  }
+
+  // A one-time grant is valid only for the requesting frame while its panel is visible.
+  async function cameraAccess(stillActive) {
+    if (!requestCamera || cameraPending) return false
+    cameraPending = true
+    try {
+      const status = mac ? accessStatus('camera') : 'granted'
+      if (status !== 'granted' && status !== 'not-determined') return false
+      if (await requestCamera() !== true || !stillActive()) return false
+      if (status === 'granted') return true
+      return await systemPreferences.askForMediaAccess('camera') === true && stillActive()
+    } catch { return false }
+    finally { cameraPending = false }
   }
 
   storage.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
@@ -34,7 +49,7 @@ export function installMediaPermissions({ storage, appOrigin, windowContents, sy
       && isAppUrl(requestingOrigin, origin)
       && (details.securityOrigin === undefined || isAppUrl(details.securityOrigin, origin))
       && (details.embeddingOrigin === undefined || isAppUrl(details.embeddingOrigin, origin))
-      && (!mac || accessStatus() === 'granted'))
+      && (!mac || accessStatus(microphone) === 'granted'))
   })
 
   storage.setPermissionRequestHandler((contents, permission, reply, details) => {
@@ -42,13 +57,19 @@ export function installMediaPermissions({ storage, appOrigin, windowContents, sy
     if (permission !== 'media') { reply(!(geolocationDisabled && permission === 'geolocation')); return }
     const frame = trustedFrame(contents, details)
     const origin = appOrigin()
-    if (!frame || !Array.isArray(details.mediaTypes) || details.mediaTypes.length !== 1 || details.mediaTypes[0] !== 'audio'
+    if (!frame || !Array.isArray(details.mediaTypes) || details.mediaTypes.length !== 1
       || !isAppUrl(details.securityOrigin, origin)
       || (details.embeddingOrigin !== undefined && !isAppUrl(details.embeddingOrigin, origin))) {
       reply(false)
       return
     }
-    const status = mac ? accessStatus() : 'granted'
+    const stillActive = () => trustedFrame(contents, details) === frame && appOrigin() === origin
+    if (details.mediaTypes[0] === 'video') {
+      void cameraAccess(stillActive).then(reply)
+      return
+    }
+    if (details.mediaTypes[0] !== 'audio') { reply(false); return }
+    const status = mac ? accessStatus(microphone) : 'granted'
     if (status === 'granted') { reply(true); return }
     if (status !== 'not-determined') { reply(false); return }
 
@@ -60,7 +81,7 @@ export function installMediaPermissions({ storage, appOrigin, windowContents, sy
       } catch { reply(false); return }
     }
     void pending.then(granted => {
-      reply(granted === true && trustedFrame(contents, details) === frame && appOrigin() === origin)
+      reply(granted === true && stillActive())
     })
   })
 }

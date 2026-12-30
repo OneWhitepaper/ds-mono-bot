@@ -19,7 +19,7 @@ import {
   updateNativeLiveActivity,
 } from './live-activity-native'
 import { readNotifyPrefsFromRecord } from './notifications.ts'
-import { refreshNotificationChannels } from './notifications-native'
+import { clearIosBadge, refreshNotificationChannels } from './notifications-native'
 
 const PREVIEW_HOLD_MS = 12_000
 
@@ -28,7 +28,6 @@ interface SyncInputs {
   hostId: string
   activeChat: ChatTarget | null
   isForeground: boolean
-  shouldPublish?: () => boolean
 }
 
 let snapshot: LiveActivitySnapshot = emptyLiveActivitySnapshot()
@@ -69,22 +68,18 @@ export async function syncLiveActivityFromTeam(
     activeChat: ChatTarget | null
     isForeground?: boolean
     force?: boolean
-    shouldPublish?: () => boolean
   },
 ): Promise<boolean> {
-  if (options.shouldPublish?.() === false) return false
   const isForeground = options.isForeground ?? (AppState.currentState === 'active')
   latestInputs = {
     team,
     hostId: options.hostId,
     activeChat: options.activeChat,
     isForeground,
-    shouldPublish: options.shouldPublish,
   }
   if (!isNativeLiveActivityAvailable()) return false
 
   return enqueue(async () => {
-    if (options.shouldPublish?.() === false) return false
     if (options.hostId !== activeHostId) {
       if (settleTimer !== null) {
         clearTimeout(settleTimer)
@@ -95,7 +90,6 @@ export async function syncLiveActivityFromTeam(
     }
 
     const rawPrefs = await readPrefs().catch(() => ({} as Record<string, string>))
-    if (options.shouldPublish?.() === false) return false
     const prefs = readNotifyPrefsFromRecord(rawPrefs)
     const nowMs = Date.now()
     const result = reduceLiveActivity(team, {
@@ -120,7 +114,6 @@ export async function syncLiveActivityFromTeam(
           void syncLiveActivityFromTeam(latestInputs.team, {
             hostId: latestInputs.hostId,
             activeChat: latestInputs.activeChat,
-            shouldPublish: latestInputs.shouldPublish,
             isForeground: AppState.currentState === 'active',
           })
         }
@@ -143,12 +136,11 @@ export async function syncLiveActivityFromTeam(
     if (options.force !== true && nextJson === lastSentJson) {
       return true
     }
+    lastSentJson = nextJson
     const outgoing: LiveActivityPayload = options.force === true
       ? { ...result.payload, forceRefresh: true }
       : result.payload
-    const updated = await updateNativeLiveActivity(outgoing)
-    lastSentJson = updated ? nextJson : null
-    return updated
+    return updateNativeLiveActivity(outgoing)
   })
 }
 
@@ -168,7 +160,6 @@ export async function triggerLiveActivityPreview(): Promise<boolean> {
         void syncLiveActivityFromTeam(latestInputs.team, {
           hostId: latestInputs.hostId,
           activeChat: latestInputs.activeChat,
-          shouldPublish: latestInputs.shouldPublish,
           isForeground: AppState.currentState === 'active',
           force: true,
         })
@@ -182,20 +173,15 @@ export async function triggerLiveActivityPreview(): Promise<boolean> {
 }
 
 export async function clearLiveActivitySession(): Promise<void> {
-  latestInputs = null
-  await enqueue(async () => {
-    clearTimers()
-    previewUntilMs = 0
-    snapshot = emptyLiveActivitySnapshot()
-    lastSentJson = null
-    activeHostId = ''
-    await clearNativeLiveActivity()
-  })
+  clearTimers()
+  previewUntilMs = 0
+  snapshot = emptyLiveActivitySnapshot()
+  lastSentJson = null
+  await clearNativeLiveActivity()
 }
 
 export function useLiveActivitySync(activeChat: ChatTarget | null): void {
-  const { team: connectedTeam, computer, online } = useTeam()
-  const team = online ? connectedTeam : null
+  const { team, computer } = useTeam()
   const hostId = computer?.hostDeviceId ?? ''
   const teamRef = useRef<TeamState | null>(team)
   const hostRef = useRef(hostId)
@@ -227,6 +213,7 @@ export function useLiveActivitySync(activeChat: ChatTarget | null): void {
     const appSub = AppState.addEventListener('change', next => {
       const foreground = next === 'active'
       if (foreground) {
+        if (Platform.OS === 'ios') void clearIosBadge()
         void (async () => {
           await getNativeLiveActivityStatus(true).catch(() => null)
           if (AppState.currentState !== 'active') return
@@ -249,7 +236,6 @@ export function useLiveActivitySync(activeChat: ChatTarget | null): void {
     return () => {
       offPrefs()
       appSub.remove()
-      void clearLiveActivitySession()
     }
   }, [])
 }

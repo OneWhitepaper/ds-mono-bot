@@ -28,6 +28,19 @@ asarUnpack:
   - node_modules/@img/sharp*/**
   # The Windows Cua Driver binaries must remain executable outside the asar.
   - node_modules/@trycua/cua-driver*/**
+  # QuickJS WASM sandbox children run under Node --permission and must load outside app.asar.
+  - node_modules/ds-bot/package.json
+  - node_modules/ds-bot/src/host/sandbox-permission.js
+  - node_modules/ds-bot/src/host/browser/**
+  - node_modules/ds-bot/src/host/code-mode/**
+  - node_modules/quickjs-emscripten-core/**
+  - node_modules/@jitl/quickjs-ng-wasmfile-release-sync/**
+  - node_modules/@jitl/quickjs-ffi-types/**
+  # The signed "DSH Computer Use" macOS helper and Windows native CUA helper are programs;
+  # inside the asar they would not run, and an ad-hoc re-sign would lose DeepSeek's
+  # Developer ID signature (mac.signIgnore below keeps it).
+  - node_modules/@deepseek-ai/dsh-cua-macos/**
+  - node_modules/@deepseek-ai/dsh-cua-windows/**
 # The Office payload that scripts/prepare-runtime.mjs writes in beforePack (see package.json's
 # `runtime` script). build/ is not in `files`, so nothing of it lands inside the asar.
 extraResources:
@@ -35,9 +48,8 @@ extraResources:
     to: LICENSE
   - from: ../NOTICE
     to: NOTICE
-  - from: ../plugins/comfyui
-    to: momo-comfyui
-    filter: [package.json, 'host/**']
+  - from: build/momo-flow
+    to: momo-flow
   - from: build/runtime/primary-runtime
     to: primary-runtime
   - from: build/runtime/office-skills
@@ -59,6 +71,8 @@ beforePack: ./scripts/before-pack.mjs
 afterPack: ./scripts/after-pack.mjs
 afterSign: ./scripts/notarize-macos.mjs
 win:
+  # Preserve the verified SayHand CLI and the native build recorded in its manifest.
+  signExts: ['!sayhand.exe', '!sayhand.com']
   # The Cua Driver SDK finds its DLL from where its own module lies and hands that path to
   # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here
   # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
@@ -67,6 +81,8 @@ win:
     - '!node_modules/@trycua{,/**/*}'
     - '!node_modules/@ubjs{,/**/*}'
   extraResources:
+    - from: build/sayhand-${arch}
+      to: sayhand
     - from: node_modules/@trycua
       to: node_modules/@trycua
     - from: node_modules/@ubjs
@@ -99,11 +115,12 @@ mac:
   hardenedRuntime: true
   icon: assets/icon.png
   category: public.app-category.productivity
-  # Without this key macOS registers no Local Network entry for the app and
-  # blocks LAN connections from tool processes outright ("No route to host").
+  # Without these keys macOS registers no Local Network or Microphone TCC entries
+  # for the app and blocks LAN connections or microphone capture outright.
   extendInfo:
     NSLocalNetworkUsageDescription: MoMo bot runs commands that connect to devices on your local network.
-    NSMicrophoneUsageDescription: MoMo bot uses your microphone when you dictate a message.
+    NSMicrophoneUsageDescription: MoMo bot uses your microphone so you can dictate messages and use Live voice conversations.
+    NSCameraUsageDescription: MoMo Flow uses your camera to scan a device pairing QR code.
 linux:
   # The Linux Host uses the payload's plain Node, which cannot read asar archives.
   asar: false

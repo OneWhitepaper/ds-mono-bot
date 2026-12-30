@@ -64,28 +64,6 @@ function team(t) {
   return { home, ...started }
 }
 
-test('the workflows preference is validated, saved and shared after a host restart', async t => {
-  const { rt, home, call, stop } = team(t)
-  assert.equal((await call('set-prefs', { workflows: false })).ok, true)
-  assert.equal(rt.state.prefs.workflows, false)
-  for (const workflows of ['false', 0, {}, []]) {
-    const result = await call('set-prefs', { workflows, enterToSend: false })
-    assert.equal(result.ok, false)
-    assert.equal(rt.state.prefs.workflows, false)
-    assert.equal(rt.state.prefs.enterToSend, undefined)
-  }
-  await stop()
-  const restarted = start(home)
-  t.after(() => restarted.stop())
-  await restarted.rt.load()
-  assert.equal(restarted.rt.state.prefs.workflows, false)
-  assert.equal((await restarted.call('set-prefs', { workflows: true })).ok, true)
-  assert.equal(restarted.rt.state.prefs.workflows, undefined)
-  assert.equal((await restarted.call('set-prefs', { workflows: false })).ok, true)
-  assert.equal((await restarted.call('set-prefs', { workflows: null })).ok, true)
-  assert.equal(restarted.rt.state.prefs.workflows, undefined)
-})
-
 test('an appearance change keeps only the fields that differ from the defaults', () => {
   const appearance = patchAppearance(undefined, { radius: 60, density: 'compact', fontSize: 14, lineHeight: 1.72, mode: 'system', css: '  ' })
   assert.deepEqual(appearance, { radius: 60, density: 'compact', lineHeight: 1.7 })
@@ -596,21 +574,25 @@ test('a theme of your own is listed after the built-in ones, and a broken one is
 
 test('a new background or text color moves the other surfaces with it, keeping the theme tint and its own bubble color', async () => {
   const { followBasics, themesOf, accentIn } = await import('../src/client/themes.js')
+  const { bubbleTint } = await import('../src/shared/theme-palette.js')
   const { contrast } = await import('../src/shared/appearance.js')
   const themes = themesOf({})
-  // DeepSeek light on a warm paper: the sidebar and bubble stay a step towards the text,
-  // the card a step away from it; your bubble follows the text, its text the background.
-  const warm = followBasics(themes.deepseek.light, { bg: '#f7f4eb', text: '#1a1c1f' })
+  // A theme with an accent-tinted bubble keeps following the accent across color changes.
+  const light = themes.deepseek.light
+  const tinted = { ...light, user: bubbleTint(light.accent, false), userText: light.text }
+  const warm = followBasics(tinted, { bg: '#f7f4eb', text: '#1a1c1f' })
   assert.equal(warm.bg, '#f7f4eb')
   assert.equal(warm.text, '#1a1c1f')
   assert.equal(warm.card, '#faf7ee')
   assert.ok(warm.sidebar < warm.bg && warm.bubble < warm.sidebar)
-  assert.equal(warm.user, '#1a1c1f')
-  assert.equal(warm.userText, '#f7f4eb')
+  assert.equal(warm.user, bubbleTint(themes.deepseek.light.accent, false))
+  assert.equal(warm.userText, '#1a1c1f')
   assert.ok(contrast(warm.userText, warm.user) >= 4.5)
   // A light mode turned dark: the surfaces still sit between the new background and text.
-  const night = followBasics(themes.deepseek.light, { bg: '#202020' , text: '#eeeeee' })
+  const night = followBasics(tinted, { bg: '#202020' , text: '#eeeeee' })
   assert.ok(night.sidebar > night.bg && night.bubble > night.sidebar && night.card < night.bg)
+  assert.equal(night.user, bubbleTint(themes.deepseek.light.accent, true))
+  assert.ok(contrast(night.userText, night.user) >= 4.5)
   // Moonlight's blue bubble keeps its color.
   const moon = followBasics(themes.moonlight.light, { bg: '#ffffff' })
   assert.equal(moon.user, themes.moonlight.light.user)

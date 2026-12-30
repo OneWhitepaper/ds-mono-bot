@@ -1,6 +1,6 @@
 # MoMo bot source development in Docker
 
-This Compose override runs the checkout on disk with the DSH 0.4.0-alpha.1 toolchain.
+This Compose override runs the checkout on disk with the DSH 0.4.1-alpha.1 toolchain.
 Frontend source changes rebuild the browser bundles; host source changes restart
 DSH. The development image stays local and is separate from the GHCR release.
 

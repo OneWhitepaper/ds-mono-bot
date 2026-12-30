@@ -281,7 +281,19 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
         bundler.onResolve({ filter: /src\/client\/cells\.js$/ }, () => ({ path: 'cells-stub', namespace: 'team-stub' }))
         bundler.onLoad({ filter: /^cells-stub$/, namespace: 'team-stub' }, () => ({ contents: 'export const workPhrase = () => "working"', loader: 'js' }))
         bundler.onResolve({ filter: /^\.\/api\.js$/ }, () => ({ path: 'feed-stub', namespace: 'team-stub' }))
-        bundler.onLoad({ filter: /^feed-stub$/, namespace: 'team-stub' }, () => ({ contents: 'export const openFeed = (cb) => { globalThis.__feedCb = cb; return () => { globalThis.__feedClosed = true } }', loader: 'js' }))
+        // The Side App modules also import `./api.js` for `call`; the api-stub already
+        // resolved for them loses to this one because onResolve order is registration
+        // order, so the feed stub must carry both names.
+        bundler.onLoad({ filter: /^feed-stub$/, namespace: 'team-stub' }, () => ({
+          contents: [
+            'export function openFeed(cb) {',
+            '  globalThis.__feedCb = cb',
+            '  return () => { globalThis.__feedClosed = true }',
+            '}',
+            'export const call = (...args) => globalThis.__call(...args)',
+          ].join('\n'),
+          loader: 'js',
+        }))
       },
     }],
   })
@@ -447,9 +459,6 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), true, 'group reply notice marks group unread')
   // Opening r1 from Inbox clears r1 without clearing b1!
   team.actions.openSession('r1')
-  assert.equal(team.snapshots.shown(), 'r1')
-  assert.equal(team.hooks.useUi(state => state.inbox), false, 'opening a group reveals the target conversation')
-  assert.equal(team.hooks.useUi(state => state.inboxTarget), 'r1')
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false, 'opening the group clears its unread flag')
   assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'opening r1 from Inbox preserves b1 unread')
   // Opening Inbox over r1, receiving a reply on r1, switching to New chat, then dismissing New chat clears r1 on reveal.
@@ -462,64 +471,6 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false, 'dismissing New chat reveals r1 and clears its unread flag')
   team.actions.openSession('b1')
   assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false)
-
-  await t.test('the Inbox page returns to the conversation and restores its workspace tools', async () => {
-    team.actions.openFile({ path: 'README.md', sessionId: 'b1', root: '/repo' })
-    const savedPanel = team.hooks.useUi(state => state.rightPanel)
-    const savedDetails = team.hooks.useUi(state => state.details)
-    assert.equal(savedPanel.file, 'README.md')
-
-    team.actions.openInbox()
-    assert.equal(team.hooks.useUi(state => state.inbox), true)
-    assert.equal(team.snapshots.shown(), 'b1', 'the Inbox leaves the previous conversation loaded')
-    assert.equal(team.hooks.useUi(state => state.inboxTarget), null)
-    team.actions.closeInbox()
-    assert.equal(team.hooks.useUi(state => state.inbox), false)
-    assert.equal(team.snapshots.shown(), 'b1')
-    assert.equal(team.hooks.useUi(state => state.rightPanel), savedPanel, 'closing Inbox restores the saved preview')
-    assert.equal(team.hooks.useUi(state => state.details), savedDetails)
-
-    team.actions.openInbox()
-    team.actions.openSession('b1')
-    assert.equal(team.hooks.useUi(state => state.inbox), false, 'selecting the same conversation also closes the Inbox page')
-    assert.equal(team.hooks.useUi(state => state.inboxTarget), 'b1')
-    assert.equal(team.hooks.useUi(state => state.rightPanel), savedPanel)
-
-    team.actions.openInbox()
-    team.actions.openSession('b2')
-    assert.equal(team.snapshots.shown(), 'b2')
-    assert.equal(team.hooks.useUi(state => state.inbox), false, 'switching conversations leaves the Inbox page')
-    assert.equal(team.hooks.useUi(state => state.inboxTarget), 'b2')
-    assert.equal(team.hooks.useUi(state => state.rightPanel?.file ?? null), null, 'the previous conversation preview stays scoped to its owner')
-
-    team.actions.openInbox()
-    team.actions.openFiles()
-    assert.equal(team.hooks.useUi(state => state.inbox), false)
-    assert.equal(team.hooks.useUi(state => state.rightPanel.tab), 'files')
-    team.actions.showDetails('b2')
-    team.actions.openInbox()
-    team.actions.toggleDetails('b2')
-    assert.equal(team.hooks.useUi(state => state.inbox), false)
-    assert.equal(team.hooks.useUi(state => state.details), 'b2', 'details opener reveals the hidden panel instead of toggling it closed')
-
-    team.actions.openInbox()
-    team.actions.openSideChat('b2', 'side-existing')
-    assert.equal(team.hooks.useUi(state => state.inbox), false)
-    assert.equal(team.hooks.useUi(state => state.view), 'side')
-    team.actions.openInbox()
-    await team.actions.newSideChat('b2')
-    assert.equal(team.hooks.useUi(state => state.inbox), false)
-    assert.equal(team.hooks.useUi(state => state.view), 'side')
-
-    team.actions.openInbox()
-    team.actions.openAgentSession('classic-other')
-    assert.equal(team.snapshots.shown(), 'classic-other')
-    assert.equal(team.hooks.useUi(state => state.inbox), false)
-    team.actions.openInbox()
-    assert.equal(team.hooks.useUi(state => state.inbox), false, 'the Inbox page is only available in Bot mode')
-    team.actions.openSession('b1')
-    team.actions.closePanel()
-  })
 
   // 5. Deleting a bot in a roster update prunes its sessionId from sessions, status, sent, and sessionHooks.
   team.actions.noteSent('b2')

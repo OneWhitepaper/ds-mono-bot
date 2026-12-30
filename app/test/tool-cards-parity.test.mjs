@@ -85,6 +85,7 @@ function createHarness() {
       if (!(i in active.s)) active.s[i] = { current: init }
       return active.s[i]
     },
+    useId: () => 'id-1',
     useMemo(fn, deps) {
       const i = active.i++
       const prev = active.s[i]
@@ -230,32 +231,6 @@ function createHarness() {
   return { exports: sandbox.module.exports, sandbox, mount, all, textOf, makeBlock, winListeners }
 }
 
-test('document tools and recorded office aliases retain operation labels and file preview actions', () => {
-  const h = createHarness()
-  const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard } = h.exports
-  const registry = createSlotRegistry()
-  const dispose = registerBuiltinToolViews(registry)
-  try {
-    for (const prefix of ['document', 'office']) {
-      for (const [operation, label] of [['render', 'Render document'], ['convert', 'Convert document'], ['recalculate', 'Recalculate spreadsheet']]) {
-        const opened = []
-        const inst = h.mount(ToolCallCard, {
-          registry, cwd: '/ws', openFile: path => opened.push(path),
-          block: h.makeBlock(`${prefix}_${operation}`, { input: '/ws/sheet.xlsx' }, { meta: { path: '/ws/sheet.xlsx' }, content: [{ type: 'text', text: 'Done' }] }),
-        })
-        try {
-          const tree = inst.render()
-          assert.match(h.textOf(tree), new RegExp(label))
-          const button = h.all(tree, node => node.type === 'button' && node.props?.className === 'dsb-tool-action')[0]
-          assert.ok(button, `${prefix}_${operation} keeps Preview`)
-          button.props.onClick()
-          assert.deepEqual(opened, ['/ws/sheet.xlsx'])
-        } finally { inst.unmount() }
-      }
-    }
-  } finally { dispose() }
-})
-
 test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
   const h = createHarness()
   const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard, parseOfficeCliCommand, officePreviewTarget } = h.exports
@@ -313,7 +288,7 @@ test('Office tools (office_render, office_convert, office.js CLI) render documen
     assert.deepEqual(opened, ['/ws/deck.pptx'])
     renderInst.unmount()
 
-    // 2. DS Bot office.js CLI call inside bash renders as Office card with Preview action (skipping --against/--ops/--order value flags + singular labels).
+    // 2. MoMo bot office.js CLI call inside bash renders as Office card with Preview action (skipping --against/--ops/--order value flags + singular labels).
     const parsedCli = parseOfficeCliCommand('node /opt/office.js docx write --ops patch.json --against base.docx draft.docx -o final.docx --json')
     assert.equal(parsedCli.subcommand, 'docx')
     assert.equal(parsedCli.inputPath, 'draft.docx')
@@ -334,7 +309,7 @@ test('Office tools (office_render, office_convert, office.js CLI) render documen
     assert.equal(opened.at(-1), '/ws/docs/final.docx')
     cliInst.unmount()
 
-    // 2b. DS Bot office.js real CLI contracts: `sheet` contact sheet (not Excel/Spreadsheet), `--slides`/`--cols`/`--width` value flags,
+    // 2b. MoMo bot office.js real CLI contracts: `sheet` contact sheet (not Excel/Spreadsheet), `--slides`/`--cols`/`--width` value flags,
     //     exit code 1 with `{ ok: true, data: { findings: [...] } }` as warning keeping Preview enabled, and `{ ok: false, error: { code, message } }`.
     const sheetCli = parseOfficeCliCommand('node /opt/office.js sheet --cols 4 --width 320 frames/ -o contact.png --json')
     assert.equal(sheetCli.subcommand, 'sheet')
@@ -572,6 +547,36 @@ test('Browser and Computer Use tools render action, target, screenshot thumbnail
   }
 })
 
+test('a waiting handoff and app access card are at the call that asked, not at a later call with its id', () => {
+  const h = createHarness()
+  const { BrowserToolView, ComputerToolView } = h.exports
+  const place = { callId: 'call_0', callSeq: 9, callTime: 2000, sessionId: 'b1' }
+  const hold = { ...place, id: 'hold-1', by: 'bot', reason: 'login', note: 'Sign in' }
+  const roster = { byId: { b1: { id: 'b1', name: 'Helper' } } }
+  const noted = []
+  const actions = { browserGiveBack() {}, computerHoldAnswer() {}, computerAppAnswer() {}, noteCards: (...args) => noted.push(args) }
+  const drawn = (View, name, hooks, known) => {
+    const block = { ...h.makeBlock(name, {}), ...known }
+    const inst = h.mount(View, { toolName: name, callId: block.callId, block, phase: 'result', useDisclosure: () => ({ expanded: false, toggle() {} }), botId: 'b1', sessionId: 'b1', roster, actions, heldCards: {}, hooks })
+    const text = h.textOf(inst.render())
+    inst.unmount()
+    return text
+  }
+  const asked = { callId: 'call_0@1.1', modelCallId: 'call_0', callSeq: 9, callTime: 2000 }
+  const later = { callId: 'call_0', modelCallId: undefined, callSeq: 20, callTime: 3000 }
+  const computer = live => ({ useComputer: select => select({ bots: {}, holds: {}, asks: {}, ...live }) })
+  for (const [View, name, waits, hooks] of [
+    [BrowserToolView, 'browser_handoff', /I'm done/, { useBrowserHolds: select => select({ b1: hold }) }],
+    [ComputerToolView, 'computer_handoff', /I'm done/, computer({ holds: { b1: hold } })],
+    [ComputerToolView, 'cua', /This time/, computer({ asks: { ask: { ...place, id: 'ask', botId: 'b1', appName: 'Notes' } } })],
+  ]) {
+    assert.match(drawn(View, name, hooks, asked), waits, name)
+    assert.doesNotMatch(drawn(View, name, hooks, later), waits, name)
+  }
+  // The card itself tells the tail, by its own id.
+  assert.deepEqual([...new Set(noted.map(([, ids]) => ids.join()))], ['hold-1', 'ask'])
+})
+
 test('Subagent card opens child session in viewer, and background job card streams live output with two-press Stop', async () => {
   const h = createHarness()
   const {
@@ -656,7 +661,7 @@ test('Subagent card opens child session in viewer, and background job card strea
     barInst.unmount()
 
     const roBar = h.mount(SubagentReadOnlyBar, { onBack: () => { backed += 1 } })
-    assert.match(h.textOf(roBar.render()), /Viewing subagent session \(read-only\)/)
+    assert.match(h.textOf(roBar.render()), /Viewing read-only subagent session/)
     roBar.unmount()
 
     // 2. Backgrounded shell command shows live BackgroundJobPanel + two-press Stop button.
@@ -992,6 +997,113 @@ test('real recorded DSH 0.2.2-rc.5 session fixture projects and renders read_ima
     h.all(subTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-action')[0].props.onClick()
     assert.equal(openedSub[0]?.sessionId, subCatalog[0].childSessionId)
     subInst.unmount()
+  } finally {
+    dispose()
+  }
+})
+
+test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, enter_worktree & exit_worktree', () => {
+  const h = createHarness()
+  const {
+    createSlotRegistry,
+    registerBuiltinToolViews,
+    ToolCallCard,
+    parseListAgentsResult,
+  } = h.exports
+  const registry = createSlotRegistry()
+  const dispose = registerBuiltinToolViews(registry)
+  try {
+    // 1. document_render renders with the Office card and Preview action.
+    const opened = []
+    const docInst = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('document_render', { input: '/ws/spec.docx', pages: [1] }, {
+          content: [{ type: 'text', text: 'Rendered 1 page.' }],
+        }),
+      },
+      cwd: '/ws',
+      openFile: target => opened.push(target),
+    })
+    const docTree = docInst.render()
+    const docTxt = h.textOf(docTree)
+    assert.match(docTxt, /Render document/)
+    assert.match(docTxt, /spec\.docx/)
+    assert.match(docTxt, /Word/)
+    h.all(docTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-action')[0].props.onClick()
+    assert.equal(opened[0], '/ws/spec.docx')
+    docInst.unmount()
+
+    // 2. list_agents parses DSH 0.2.3 capacity header & structured object without polluting member rows.
+    const textParsed = parseListAgentsResult(
+      'Subagent capacity: running=2, limit=4\nroot [running] — Main\nreviewer/checker [inactive] — Verify diff',
+    )
+    assert.equal(textParsed.capacity?.running, 2)
+    assert.equal(textParsed.capacity?.limit, 4)
+    assert.deepEqual(JSON.parse(JSON.stringify(textParsed.rows)), [
+      { idOrName: 'root', status: 'running', detail: 'Main' },
+      { idOrName: 'reviewer/checker', status: 'inactive', detail: 'Verify diff' },
+    ])
+    const jsonParsed = parseListAgentsResult(JSON.stringify({
+      running: 1,
+      limit: 3,
+      agents: [{ name: 'worker', status: 'running', description: 'Build' }],
+    }))
+    assert.equal(jsonParsed.capacity?.running, 1)
+    assert.equal(jsonParsed.capacity?.limit, 3)
+    assert.deepEqual(JSON.parse(JSON.stringify(jsonParsed.rows)), [{ idOrName: 'worker', status: 'running', detail: 'Build' }])
+
+    const listInst = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('list_agents', {}, {
+          content: [{ type: 'text', text: 'Subagent capacity: running=2, limit=4\nroot [running] — Main' }],
+        }),
+      },
+      cwd: '/ws',
+      sessionId: 'sess-1',
+    })
+    const listTxt = h.textOf(listInst.render())
+    assert.match(listTxt, /List agents/)
+    assert.match(listTxt, /2 \/ 4/)
+    listInst.unmount()
+
+    // 3. enter_worktree and exit_worktree render built-in cards.
+    const enterInst = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('enter_worktree', { name: 'feat-x' }, {
+          content: [{ type: 'text', text: '{"branch":"feat-x","created":true}' }],
+        }),
+      },
+      cwd: '/ws',
+    })
+    const enterTxt = h.textOf(enterInst.render())
+    assert.match(enterTxt, /Enter worktree/)
+    assert.match(enterTxt, /feat-x/)
+    enterInst.unmount()
+
+    const exitInst = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('exit_worktree', {}, {
+          content: [{ type: 'text', text: '{"path":"/ws/.worktrees/feat-x","repositoryRoot":"/ws"}' }],
+        }),
+      },
+      cwd: '/ws',
+    })
+    const exitTxt = h.textOf(exitInst.render())
+    assert.match(exitTxt, /Exit worktree/)
+    assert.match(exitTxt, /\.worktrees\/feat-x/)
+    exitInst.unmount()
   } finally {
     dispose()
   }

@@ -381,7 +381,7 @@ object DsBotLiveActivity {
 
   private fun buildOpenIntent(ctx: Context, content: DsBotLiveContent): PendingIntent {
     val link = content.deepLink
-    val intent = if (!link.isNullOrBlank() && link.startsWith("momobot://")) {
+    val intent = if (!link.isNullOrBlank() && link.startsWith("dsbot://")) {
       Intent(Intent.ACTION_VIEW, Uri.parse(link), ctx, MainActivity::class.java).apply {
         `package` = ctx.packageName
         addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

@@ -452,7 +452,7 @@
   !else
     !insertmacro _dsbDefineHelpers ""
 
-    ; #3203: older uninstallers stage files via Rename into
+    ; #3203: existing v0.4.2-0.4.7 uninstallers stage files via Rename into
     ; $PLUGINSDIR\old-install, which fails across volumes (ERROR_NOT_SAME_DEVICE,
     ; exit code 2). Recover only when updating silently across drives with a verified
     ; rollback copy and MoMo bot markers in $INSTDIR, still failing on real file locks.

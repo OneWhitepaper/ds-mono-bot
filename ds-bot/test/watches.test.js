@@ -548,7 +548,7 @@ test('Bot Watch tools require opt-in and expose only rules in the calling Bot’
     chatOwners: new Map([['session-observer', 'observer'], ['session-Worker', 'Worker'], ['review-1', 'observer']]),
     roomOf: id => id === 'room' ? { id, members: ['observer'] } : { id, members: ['Worker'] },
   })
-  const tool = (name, args = {}, sid = 'session-observer') => teamTools.find(entry => entry.name === name).execute(args, { agent: { id: sid } })
+  const tool = (name, args = {}, sid = 'session-observer') => teamTools.find(entry => entry.name === `momo_${name}`).execute(args, { agent: { id: sid } })
   const userRule = (await app.create()).rules[0]
   await assert.rejects(tool('list_watches'), /enable Bot Watch/)
   await app.run('bot-access', { botId: 'observer', allowed: true })

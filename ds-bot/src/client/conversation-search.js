@@ -21,7 +21,11 @@ const CSS = `
 
 export function ConversationSearch({ actions, roster, onClose, onOpenHit, initialFilters = {}, includeAgents = false }) {
   const [query, setQuery] = useState(initialFilters.query ?? '')
-  const [scope, setScope] = useState(initialFilters.roomId ? `room:${initialFilters.roomId}` : initialFilters.botId ? `bot:${initialFilters.botId}` : '')
+  const [scope, setScope] = useState(() => {
+    if (includeAgents && initialFilters.agentId) return `agent:${initialFilters.agentId}`
+    if (initialFilters.roomId) return `room:${initialFilters.roomId}`
+    return initialFilters.botId ? `bot:${initialFilters.botId}` : ''
+  })
   const [conversationId, setConversationId] = useState(initialFilters.conversationId ?? '')
   const [from, setFrom] = useState('')
   const [until, setUntil] = useState('')
@@ -37,6 +41,8 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
   const botId = scope.startsWith('bot:') ? scope.slice(4) : undefined
   const roomId = scope.startsWith('room:') ? scope.slice(5) : undefined
   const agentId = includeAgents && scope.startsWith('agent:') ? scope.slice(6) : undefined
+  const searchSessions = Boolean(agentId && initialFilters.searchSessions)
+  const searchLabel = searchSessions ? t('Search sessions') : t('Search all conversations')
   const bot = roster.bots.find(item => item.id === botId)
   const titleOf = item => {
     if (item.roomId) return item.title
@@ -45,7 +51,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
     return item.title === 'New conversation' ? t('New conversation') : item.title || t('Untitled conversation')
   }
   const text = query.trim()
-  const filterKey = JSON.stringify([text, scope, conversationId, from, until, includeAgents])
+  const filterKey = JSON.stringify([text, scope, conversationId, from, until, includeAgents, searchSessions])
   const close = () => { if (!leaving) { setLeaving(true); setTimeout(onClose, EXIT_MS) } }
   useEscape(close)
   useEffect(() => {
@@ -55,6 +61,7 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
   const body = () => ({
     query: text, ...(botId ? { botId } : {}), ...(roomId ? { roomId } : {}),
     ...(includeAgents ? { includeAgents: true } : {}), ...(agentId ? { agentId } : {}),
+    ...(searchSessions ? { searchSessions: true } : {}),
     ...(conversationId && botId ? { conversationId } : {}),
     ...(from ? { fromTime: new Date(`${from}T00:00:00`).getTime() } : {}),
     ...(until ? { toTime: new Date(`${until}T23:59:59.999`).getTime() } : {}),
@@ -97,6 +104,12 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
     }
   }
   const open = async hit => {
+    if (hit.field && onOpenHit) {
+      try {
+        if (await onOpenHit(hit) !== false) close()
+      } catch (failure) { setError(failure?.message ?? String(failure)) }
+      return
+    }
     const mine = ++pageRequest.current
     setPicked(hit)
     setDetail(null)
@@ -120,9 +133,9 @@ export function ConversationSearch({ actions, roster, onClose, onOpenHit, initia
   return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
     h('style', null, CSS),
     h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h(DialogSurface, { as: 'section', className: 'bt-palette bt-gs', 'aria-label': t('Search all conversations') },
+    h(DialogSurface, { as: 'section', className: 'bt-palette bt-gs', 'aria-label': searchLabel },
       h('div', { className: 'bt-palette-head' }, h('span', { className: 'bt-palette-glyph' }, h(SearchIcon)),
-        h('input', { autoFocus: true, value: query, 'aria-label': t('Search all conversations'), placeholder: t('Search all conversations'), onChange: event => setQuery(event.target.value) }),
+        h('input', { autoFocus: true, value: query, 'aria-label': searchLabel, placeholder: searchLabel, onChange: event => setQuery(event.target.value) }),
         h('button', { type: 'button', className: 'bt-palette-clear', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),
       h('div', { className: 'bt-cs-filters' },
         select('Search scope', scope, changeScope, [h('option', { key: 'all', value: '' }, t('All conversations')),

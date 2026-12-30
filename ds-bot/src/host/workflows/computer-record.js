@@ -11,7 +11,7 @@ import { isRecord } from './data.js'
 const LIMIT = 4 * 1024 * 1024
 const canonical = value => Array.isArray(value) ? value.map(canonical) : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
 const fingerprint = args => createHash('sha256').update(JSON.stringify(canonical(args))).digest('hex')
-const READER = Symbol('workflow-computer-recorder')
+const recorders = new WeakMap()
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const pos = value => number(value) > 0 ? value : undefined
 const APP = new Set(['appHandle', 'windowId', 'snapshotId', 'elementId'])
@@ -184,9 +184,9 @@ export function createComputerRecorder(rt) {
 }
 
 export function installWorkflowComputerCapture(rt) {
-  if (rt[READER]) return rt[READER]
+  if (recorders.has(rt)) return recorders.get(rt)
   const recorder = createComputerRecorder(rt)
-  rt[READER] = recorder
+  recorders.set(rt, recorder)
   rt.workflowComputerRecording = (context, message) => recorder.layer(context, message)
   rt.ctx.on('session/event', (session, event) => { if (event?.type === 'turn/start') recorder.begin(session.id) })
   rt.ctx.on('tools/execute', async function workflowComputerRecord(exec, next) {

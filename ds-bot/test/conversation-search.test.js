@@ -83,6 +83,36 @@ test('reading a hit returns its original message and neighbours from the selecte
   await assert.rejects(rt.readConversation({ botId: 'a', conversationId: 'project', sessionId: 'a-old', seq: 0 }), /does not belong/)
 })
 
+test('desktop full-text search restricts DSH to visible Agent executions on every page', async t => {
+  const { rt } = await setup(t)
+  rt.state.agents = { agent: { id: 'agent', name: 'MoMo Agent', sessions: ['original'], retiredSessions: ['archived', 'removed'] } }
+  rt.ctx.workspaceRegistry = { archivedSessionIds: ['archived'] }
+  rt.getAgentConversationVersions = id => id === 'original' ? [{ executionId: id }, { executionId: 'revision' }] : [{ executionId: id }]
+  rt.redactSecrets = text => text.replace('sensitive', '…')
+  const calls = []
+  rt.ctx.sessionSearch = {
+    capabilities: () => ({ enabled: true, maxLimit: 30 }),
+    search: async (input, options) => {
+      calls.push({ input, options })
+      const sessionId = options.continuation ? 'archived' : 'revision'
+      const match = { time: 105, seq: 4, field: 'tool-call', snippet: 'sensitive match' }
+      return { complete: false, hasMore: !options.continuation, items: [{ sessionId, match }, { sessionId: 'unrelated', match }] }
+    },
+  }
+  const request = { query: 'launch', agentId: 'agent', searchSessions: true, fromTime: 103, limit: 50 }
+  await assert.rejects(rt.searchConversations(request), /only available in local desktop search/)
+  assert.equal(calls.length, 0)
+  const options = { includeAgents: true }
+  const page = await rt.searchConversations(request, options)
+  assert.deepEqual(calls[0].input, { query: 'launch', includeSessionIds: ['original', 'revision', 'archived'], limit: 30, eventTime: { from: 103 } })
+  assert.deepEqual(page.hits.map(hit => [hit.conversationId, hit.sessionId, hit.seq, hit.snippet]), [['original', 'revision', 4, '… match']])
+  assert.equal(page.incomplete, true)
+  const last = await rt.searchConversations({ ...request, before: page.cursor }, options)
+  assert.deepEqual(calls[1].input.includeSessionIds, ['original', 'archived'])
+  assert.equal(last.hits[0].archived, true)
+  assert.equal(last.cursor, null)
+})
+
 test('desktop Agent search keeps each revision and omits its inherited prefix before paginating', async t => {
   const { rt, history } = await setup(t)
   rt.state.agents = { agent: { id: 'agent', name: 'MoMo Agent', sessions: ['original'], retiredSessions: ['archived', 'removed'] } }

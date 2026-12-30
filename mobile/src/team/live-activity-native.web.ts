@@ -1,8 +1,8 @@
 import type { LiveActivityPayload, LiveActivityStatus } from './live-activity.ts'
 
 export const isNativeLiveActivityAvailable = () => false
-export const updateNativeLiveActivity: (payload: LiveActivityPayload) => Promise<boolean> = async () => false
-export const getNativeLiveActivityStatus: (fresh?: boolean) => Promise<LiveActivityStatus | null> = async () => ({
+export const updateNativeLiveActivity = async (_payload: LiveActivityPayload) => false
+export const getNativeLiveActivityStatus = async (_fresh = false): Promise<LiveActivityStatus | null> => ({
   platform: 'web',
   supported: false,
   allowed: false,

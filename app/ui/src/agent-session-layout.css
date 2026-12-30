@@ -11,7 +11,7 @@
   min-height: 49px;
   gap: 10px;
   padding-inline: 17px 13px;
-  border-bottom: 1px solid var(--bt-line);
+  border-bottom: 0;
 }
 html[data-windows-titlebar]:not([data-fullscreen]) .dsb-head-classic > .dsb-classic-bar {
   min-height: var(--bt-titlebar-h,var(--dsb-band));
@@ -23,7 +23,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) .dsb-head-classic > .dsb-clas
   max-width: none;
   font-size: 15px;
   line-height: 22px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .dsb-frame[data-surface=agent] .dsb-classic-bar-tools {
   flex-wrap: nowrap;
@@ -43,6 +43,44 @@ html[data-windows-titlebar]:not([data-fullscreen]) .dsb-head-classic > .dsb-clas
 .dsb-frame[data-surface=agent] .dsb-classic-chat .dsb-scroll {
   padding-block: 19px 15px;
 }
+.dsb-frame[data-surface=agent] .dsb-classic-session-bar {
+  display: block;
+  padding: 0 16px;
+  border: 0;
+}
+.dsb-classic-session-bar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-height: 32px;
+  max-width: var(--bt-chat-w);
+  margin-inline: auto;
+}
+.dsb-classic-session-bar [role=tab] { border-radius: 8px; }
+.dsb-classic-subagents { display: inline-flex; min-width: 0; }
+.dsb-classic-subagent-sel.bt-sel { max-width: min(220px,36vw); }
+.dsb-classic-trace { overflow: auto; padding: 20px 16px; }
+.dsb-classic-trace-inner { max-width: var(--bt-chat-w); margin: auto; }
+.dsb-classic-trace-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.dsb-classic-trace-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.dsb-classic-trace-label { color: var(--bt-ink-2); white-space: nowrap; }
+.dsb-classic-trace-sel.bt-sel { max-width: 220px; }
+.dsb-classic-trace button:not(.bt-sel) {
+  font: inherit;
+  color: var(--bt-ink);
+  background: var(--bt-main);
+  border: 1px solid var(--bt-line-2);
+  border-radius: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+body[data-bt-classic-island] .dsb-main[data-classic] .dsb-head-conn {
+  top: calc(var(--bt-titlebar-h,var(--dsb-band,48px)) + 40px);
+}
+body[data-bt-classic-island] .dsb-frame[data-surface=agent] .dsb-classic-chat .dsb-scroll { padding-top: 64px; }
+body[data-bt-classic-island="2"] .dsb-frame[data-surface=agent] .dsb-classic-chat .dsb-scroll { padding-top: 104px; }
 .dsb-frame[data-surface=agent] .dsb-classic-chat .dsb-flow { gap: 15px; }
 .dsb-frame[data-surface=agent] .dsb-classic-chat .dsb-dsh-user-bubble {
   padding: 8px 12px;

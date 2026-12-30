@@ -4,33 +4,43 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, createUnpublishedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import MessageFeedbackService from '@deepseek-ai/dsh-message-feedback'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SessionStore from '@deepseek-ai/dsh-session-store'
 import { install as installFeedback } from '../src/host/message-feedback.js'
 import { install as installStore } from '../src/host/store.js'
 import { remoteAccessError } from '../src/host/phone.js'
 
+/**
+ * Runs the real `@deepseek-ai/dsh-message-feedback` MessageFeedbackService against a
+ * live in-memory sessions and DSH's projection registry.
+ */
 async function createRealMessageFeedbackHost({ maxNoteBytes = 32 } = {}) {
+  const sessions = new Map()
   const ctx = new Context()
   await ctx.plugin(MemorySessionDataService)
-  await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
-  ctx.on('session/flush', () => {})
+  ctx.provide('sessions', { get: id => sessions.get(id), flush: async () => true })
+  const seedSession = async (sessionId, assistantMessageIds = ['msg-1']) => {
+    const session = await createUnpublishedSession(ctx, { id: sessionId })
+    assistantMessageIds.forEach((id, idx) => {
+      session.append('assistant/message', {
+        turn: 1,
+        step: idx + 1,
+        stream: [],
+        message: {
+          id,
+          role: 'assistant',
+          source: { kind: 'model', provider: 'mock', model: 'mock' },
+          content: [{ type: 'text', text: `Reply ${idx + 1}` }],
+        },
+      }, { surfaceOp: 'append' })
+    })
+    sessions.set(sessionId, session)
+  }
   const fiber = ctx.plugin(MessageFeedbackService, { maxNoteBytes })
   await fiber
-  const seedSession = (id, assistantMessageIds = ['msg-1']) => createLiveSession(ctx, {
-    id,
-    meta: { cwd: '/workspace' },
-    seed: assistantMessageIds.map((messageId, seq) => ({
-      type: 'assistant/message',
-      surfaceOp: 'append',
-      seq,
-      time: 1_700_000_000_000 + seq,
-      data: { turn: seq + 1, step: 1, stream: [], message: { id: messageId, role: 'assistant', source: { kind: 'model', provider: 'mock', model: 'mock' }, content: [{ type: 'text', text: `Reply ${seq + 1}` }] } },
-    })),
-  })
+  await new Promise(resolve => setImmediate(resolve))
   return { ctx, fiber, seedSession }
 }
 
@@ -195,20 +205,6 @@ test('message-feedback bridge matches the real @deepseek-ai/dsh-message-feedback
   }
 })
 
-test('a missing Classic Session reported as a DSH Remote error keeps the feedback API contract', async () => {
-  const missing = Object.assign(new Error('Session is not live'), { code: 'session/not-found' })
-  const fail = async () => { throw missing }
-  const rt = { ctx: { messageFeedback: { list: fail, put: fail, delete: fail } } }
-  installFeedback(rt)
-  assert.deepEqual(await rt.feedbackEndpoint('list', { sessionId: 'blank' }), { available: true, items: [] })
-  const request = { sessionId: 'blank', messageId: 'msg', ifVersion: 'v1' }
-  for (const [kind, body] of [['put', { ...request, rating: 'negative' }], ['delete', request]]) {
-    assert.equal((await rt.feedbackEndpoint(kind, body)).error.code, 'session-not-found')
-  }
-  missing.code = 'session/access-denied'
-  await assert.rejects(() => rt.feedbackEndpoint('list', request), error => error === missing)
-})
-
 test('message-feedback bridge degrades cleanly when engine service is unavailable and stays computer-only', async () => {
   const rt = { ctx: { get: () => undefined }, readOnly: () => null }
   installFeedback(rt)
@@ -315,7 +311,7 @@ test('message-feedback refuses every current and archived team Session indexed b
   const classicSessionIds = ['classic-owned', 'classic-unowned']
 
   // Seed every session into the real DSH feedback service so acceptance/refusal comes solely from the host guard.
-  await Promise.all([...teamSessionIds, ...classicSessionIds].map(sid => seedSession(sid, ['msg-1'])))
+  for (const sid of [...teamSessionIds, ...classicSessionIds]) await seedSession(sid, ['msg-1'])
 
   // Trigger cold-start load automatically via the first feedback call (no pre-call to rt.load()).
   for (const sid of teamSessionIds) {

@@ -28,7 +28,7 @@ export function sessionCreationFacts(ctx, id) {
     const status = ctx.get('uiSession')?.sessionStatus?.getSnapshot().get(id)
     facts.running ||= session?.running === true || status?.running === true
     facts.hasContent ||= session?.blank === false || session?.promptAttempted === true
-    facts.pending = Boolean(session?.pendingSubmissions?.length || session?.awaitingFirstTurn
+    facts.pending = Boolean(session?.inbox?.hasUnsettled || session?.pendingSubmissions?.length || session?.awaitingFirstTurn
       || input?.queue?.length || ['adjudicating', 'submitting', 'sending'].includes(input?.phase))
     facts.draft = Boolean(input?.draft || input?.attachmentIds?.length || input?.occurrences?.length || input?.claim)
   } catch { facts.pending = true }

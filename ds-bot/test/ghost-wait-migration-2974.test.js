@@ -209,7 +209,7 @@ describe('#2974 ghost waits and legacy migration terminal-work safety', () => {
     assert.ok(askerInbox.some(m => m.kind === 'answer' && m.bodyPreview.includes('ended') && m.bodyPreview.includes('before answering')))
   })
 
-  it('reconcileTasksAfterRestart unstarves parents of interrupted tasks and waitingView/statusOf ignore terminal calls', async () => {
+  it('reconcileTasksAfterRestart releases parents of retired tasks and waitingView/statusOf ignore terminal calls', async () => {
     const { dir } = makeDbPath('reconcile-tasks')
     const state = {
       bots: {
@@ -275,8 +275,10 @@ describe('#2974 ghost waits and legacy migration terminal-work safety', () => {
     await rt.reconcileTasksAfterRestart(new Set())
 
     assert.equal(rt.coordDb.getWork('task:old-task').status, 'stopped')
-    assert.equal(state.bots.main.tasks[0].status, 'interrupted')
-    assert.equal(rt.coordDb.getWork(fgMain.workId).status, 'queued', 'the stopped result wakes the waiting parent')
+    assert.equal(state.bots.main.tasks[0].status, 'stopped')
+    assert.equal(state.bots.main.tasks[0].retired, true)
+    assert.equal(rt.coordDb.getWork(fgMain.workId).status, 'idle', 'retiring a legacy task releases the wait without waking a new turn')
+    assert.equal(rt.coordDb.listWaits({ workId: fgMain.workId, status: 'open' }).length, 0)
     assert.doesNotMatch(rt.statusOf('main'), /to hand back work/)
     assert.deepEqual(rt.waitingView(), {})
 

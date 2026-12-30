@@ -1,24 +1,23 @@
 {
   "colors": {
+    "app/ui/src/agent-automations.css": {
+      "rgb(0 0 0/18%)": 1,
+      "rgb(0 0 0/30%)": 1
+    },
+    "app/ui/src/app.css": {
+      "#fff": 1,
+      "rgb(0 0 0/.24)": 1
+    },
+    "app/ui/src/sayhand.css": {
+      "#fcfcfd": 1
+    },
     "bot-browsers.js": {
       "#fff": 1
     },
     "browser-pane.js": {
       "#fff": 1
     },
-    "feedback.js": {
-      "#141414": 1,
-      "#e02135": 3,
-      "#fff": 2
-    },
     "mark.js": {
-      "#fff": 1
-    },
-    "secret-card.js": {
-      "rgba(20,20,20,.08)": 1
-    },
-    "sidebar.js": {
-      "#e5484d": 1,
       "#fff": 1
     },
     "styles.js": {
@@ -26,31 +25,133 @@
       "#1cc3b0": 1,
       "#2a92fe": 1,
       "#a97efe": 1,
-      "#e02135": 1,
-      "#ff3e51": 4,
+      "#ff3e51": 2,
       "#ff5eb1": 1,
-      "#ffaf38": 1,
-      "#fff": 7,
-      "rgba(20,20,20,.035)": 1,
-      "rgba(20,20,20,.04)": 1,
-      "rgba(20,20,20,.05)": 1,
-      "rgba(228,228,228,.04)": 2,
-      "rgba(255,255,255,.08)": 1,
-      "rgba(255,255,255,.12)": 1,
-      "rgba(255,255,255,.16)": 1
+      "#ffaf38": 1
+    }
+  },
+  "curves": {
+    "app/ui/src/app.css": {
+      "cubic-bezier(.2,0,0,1)": 1
+    },
+    "app/ui/src/message-parity.css": {
+      "cubic-bezier(.4,0,1,1)": 1
+    }
+  },
+  "importants": {
+    "app/ui/src/agent-session-layout.css": {
+      "!important": 8
+    },
+    "app/ui/src/agent-summary.css": {
+      "!important": 1
+    },
+    "app/ui/src/app.css": {
+      "!important": 17
+    },
+    "app/ui/src/composer-classic.css": {
+      "!important": 17
+    },
+    "app/ui/src/desktop-titlebar.css": {
+      "!important": 1
+    },
+    "app/ui/src/message-parity.css": {
+      "!important": 4
+    },
+    "appearance-page.js": {
+      "!important": 1
+    },
+    "bot-tasks.js": {
+      "!important": 2
+    },
+    "browser-pane.js": {
+      "!important": 2
+    },
+    "connectors-page.js": {
+      "!important": 2
+    },
+    "goal.js": {
+      "!important": 1
+    },
+    "inbox.js": {
+      "!important": 1
+    },
+    "model-menu.js": {
+      "!important": 1
+    },
+    "paste-card-dsh.js": {
+      "!important": 1
+    },
+    "schedules.js": {
+      "!important": 2
+    },
+    "styles-dsh.js": {
+      "!important": 161
+    },
+    "styles.js": {
+      "!important": 69
     },
     "usage-page.js": {
-      "#fff": 2
+      "!important": 2
+    }
+  },
+  "layerSpecks": {
+    "app/ui/src/app.css": {
+      "z-index:90": 1
+    },
+    "app/ui/src/desktop-titlebar.css": {
+      "z-index:50": 1
+    },
+    "app/ui/src/office-preview.css": {
+      "z-index:70": 1
+    },
+    "styles.js": {
+      "z-index:70": 1
+    },
+    "workflows/styles.js": {
+      "z-index:85": 1
     }
   },
   "radii": {
-    "browser-pane.js": {
-      "2px": 1,
-      "3px": 2,
+    "app/ui/src/agent-automations.css": {
+      "7px": 1
+    },
+    "app/ui/src/agent-session-layout.css": {
+      "13px": 3,
+      "14px": 1
+    },
+    "app/ui/src/agent-subagents-pane.css": {
+      "7px": 1,
+      "9px": 1
+    },
+    "app/ui/src/agent-summary.css": {
+      "15px": 1,
+      "5px": 2
+    },
+    "app/ui/src/app.css": {
+      "11px": 1,
+      "14px": 1,
+      "2px": 2,
+      "3px": 1,
+      "5px": 3,
+      "7px": 1,
+      "9px": 2,
+      "calc(16px*var(--bt-r,1))": 2
+    },
+    "app/ui/src/classic-trajectory.css": {
+      "2px": 1
+    },
+    "app/ui/src/composer-classic.css": {
+      "14px": 1
+    },
+    "app/ui/src/desktop-titlebar.css": {
       "5px": 1
     },
-    "styles.js": {
-      "1px": 1
+    "app/ui/src/native-turn-rail.css": {
+      "2px": 1
+    },
+    "browser-pane.js": {
+      "2px": 1,
+      "3px": 2
     },
     "usage-page.js": {
       "14px": 5,

@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { serviceOf } from './services.js'
+import { recoverZeroContextPressure } from './run-stats.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
 import { conversationOfPart } from './threads.js'
@@ -20,9 +21,9 @@ const LIST_FILES_MAX_RESULTS = 200
 const LIST_FILES_MAX_WALKED = 4000
 const LIST_FILES_BATCH_SIZE = 16
 
-function withinRootDir(target, root) {
+export function withinRootDir(target, root) {
   const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel))
 }
 
 async function defaultProtectedCheck(rt, target) {
@@ -410,7 +411,7 @@ export function install(rt) {
   /** @type {Map<string, object[]>} */
   const observedColdQuestions = new Map()
 
-  const notify = () => { rt.notifyLive?.() }
+  const notify = () => { rt.notifyLive?.('userQuestions', 'sessionQueues') }
 
   const isOwnedClassic = sessionId => rt.agentOf?.(sessionId) !== undefined
   const isForegroundBotSession = (sessionId) => {
@@ -953,6 +954,8 @@ export function install(rt) {
           ?? contextPressure?.contextWindow
         contextPressure = size !== undefined ? { pressureTokens: used, projectedTokens: used, contextWindow: size } : null
       }
+    } else if (contextPressure !== null) {
+      contextPressure = recoverZeroContextPressure(contextPressure, measured?.workingTokens)
     }
     const contextBreakdown = normalizeContextBreakdown(projValues?.contextBreakdown)
 
@@ -1178,7 +1181,7 @@ export function install(rt) {
     const effectiveSignal = signal ?? AbortSignal.timeout(10_000)
 
     // For live Classic Agent sessions, keep DSH's fileReferences service while filtering
-    // protected DS Bot/DSH data roots and symlink escapes; never wake cold sessions on `@`.
+    // protected MoMo bot/DSH data roots and symlink escapes; never wake cold sessions on `@`.
     const classic = isOwnedClassic(sessionId)
     const liveAgent = classic ? serviceOf(ctx, 'agents')?.get?.(sessionId) : undefined
     const refs = liveAgent !== undefined ? serviceOf(ctx, 'fileReferences') : undefined
@@ -1354,8 +1357,21 @@ export function install(rt) {
     if (typeof controller?.updateQueue !== 'function') throw refused('Queue actions are unavailable on this host')
     const update = rt.updateSessionQueue ?? (request => controller.updateQueue(request))
 
-    if (action.kind === 'steer-all') {
-      const ids = Array.isArray(body?.itemIds) ? body.itemIds.filter(id => typeof id === 'string' && id !== '') : undefined
+    const removeForMove = (agent, message) => (typeof rt.removeInboxMessageForMove === 'function'
+      ? rt.removeInboxMessageForMove(agent, message)
+      : agent.inbox.remove(message.id))
+
+    const appendToLane = (agent, lane, items) => {
+      if (items.length === 0) return
+      if (typeof agent.inbox?.splice === 'function') {
+        const list = lane === 'next-step' ? (agent.inbox.nextStep ?? []) : (agent.inbox.nextTurn ?? [])
+        agent.inbox.splice(lane, list.length, 0, items)
+      } else {
+        for (const message of items) agent.inbox.append(lane, message)
+      }
+    }
+
+    const steerAll = async (ids) => {
       if (isForegroundBotSession(sessionId) && typeof rt.steerQueued === 'function') {
         const outcome = rt.steerQueued(sessionId, ids)
         if (outcome?.fallback !== true) {
@@ -1380,10 +1396,7 @@ export function install(rt) {
       return { accepted: steered > 0, steered }
     }
 
-    const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : ''
-    if (itemId === '') throw invalid('A queued item id is required')
-
-    if (action.kind === 'steer') {
+    const steerOne = async (itemId) => {
       if (isForegroundBotSession(sessionId) && typeof rt.steerQueued === 'function') {
         const outcome = rt.steerQueued(sessionId, [itemId], { kinds: OWN_QUEUE_KINDS })
         if (outcome?.fallback !== true) {
@@ -1409,6 +1422,145 @@ export function install(rt) {
         }
         throw windowError(error)
       }
+    }
+
+    // Wake an idle (or cold/maintenance) session to run queued `next-turn` item(s) immediately,
+    // preserving FIFO order and leaving unselected rows untouched in `next-turn`.
+    // Restricted to foreground Bot DMs and owned Classic sessions so group rooms, room members,
+    // background tasks, and retired past parts never bypass room stop-guards or ledger drains.
+    const sendQueuedIdle = async (ids, kinds) => {
+      if (Array.isArray(ids) && ids.length === 0) return { accepted: false, sent: 0 }
+      if (!isOwnedClassic(sessionId) && !isForegroundBotSession(sessionId)) {
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      if (agent === undefined && typeof rt.resolveAgent === 'function') {
+        try {
+          agent = await rt.resolveAgent(sessionId)
+        } catch (error) {
+          if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+            notify()
+            return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
+          }
+          throw windowError(error)
+        }
+      }
+      if (agent === undefined) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
+      }
+      const projections = serviceOf(ctx, 'sessionProjections')
+      if (agent.session && typeof projections?.snapshot === 'function') {
+        try {
+          const subagentIdentity = projections.snapshot(agent.session, ['subagent']).values?.subagent
+          if (subagentIdentity && (subagentIdentity.mode !== 'continuable'
+            || (typeof agent.session.isOwnSeq === 'function' && !agent.session.isOwnSeq(subagentIdentity.seq)))) {
+            throw refused('This subagent session is read-only')
+          }
+        } catch (error) {
+          if (error?.code === 'bot/refused') throw error
+        }
+      }
+      if (agent.status === 'running') return null
+      if (rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      rt.cancelIdleCompaction?.(sessionId)
+      const wanted = Array.isArray(ids) ? new Set(ids) : undefined
+      const initialNextTurn = agent.inbox?.nextTurn ?? []
+      if (!initialNextTurn.some(message => message && kinds.has(message.source?.kind) && (wanted === undefined || wanted.has(message.id)))) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
+      }
+      if (typeof rt.ensureCapabilities === 'function') {
+        await rt.ensureCapabilities(sessionId, { visible: true }).catch(() => {})
+      }
+      if (agent.status === 'running') return null
+      if (rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      const liveNextTurn = [...(agent.inbox?.nextTurn ?? [])]
+      const removedAll = []
+      const removedSelected = []
+      const removedRest = []
+      const claimedIds = new Set()
+      let offClaimed
+      try {
+        for (const message of liveNextTurn) {
+          if (!message?.id) continue
+          const isTarget = kinds.has(message.source?.kind) && (wanted === undefined || wanted.has(message.id))
+          if (removeForMove(agent, message)) {
+            removedAll.push(message)
+            if (isTarget) removedSelected.push(message)
+            else removedRest.push(message)
+          }
+        }
+        if (removedSelected.length === 0) {
+          appendToLane(agent, 'next-turn', removedRest)
+          removedRest.length = 0
+          notify()
+          return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
+        }
+        const tail = removedSelected.pop()
+        appendToLane(agent, 'next-step', removedSelected)
+        if (typeof ctx.on === 'function') {
+          offClaimed = ctx.on('agent/inbox/claimed', ({ agent: claimedAgent, message } = {}) => {
+            if ((claimedAgent?.id ?? claimedAgent?.session?.id) === sessionId && typeof message?.id === 'string') {
+              claimedIds.add(message.id)
+            }
+          })
+        }
+        if (typeof agent.send === 'function') agent.send(tail, 'next-turn', true)
+        else if (typeof agent.followup === 'function') agent.followup(tail)
+        else agent.inbox.prepend('next-turn', tail)
+      } catch (error) {
+        try {
+          for (const message of removedSelected) {
+            if (!claimedIds.has(message.id) && (agent.inbox?.nextStep ?? []).some(item => item?.id === message.id)) {
+              removeForMove(agent, message)
+            }
+          }
+          const alreadyInNextTurn = new Set((agent.inbox?.nextTurn ?? []).map(item => item?.id))
+          const toRestore = removedAll.filter(message => !claimedIds.has(message.id) && !alreadyInNextTurn.has(message.id))
+          appendToLane(agent, 'next-turn', toRestore)
+          removedRest.length = 0
+        } catch { /* best-effort rollback */ }
+        throw windowError(error)
+      } finally {
+        offClaimed?.()
+        if (removedRest.length > 0) {
+          try { appendToLane(agent, 'next-turn', removedRest) } catch { /* ignore */ }
+        }
+      }
+      notify()
+      return { accepted: true, sent: removedSelected.length + 1 }
+    }
+
+    if (action.kind === 'steer-all') {
+      const ids = Array.isArray(body?.itemIds) ? body.itemIds.filter(id => typeof id === 'string' && id !== '') : undefined
+      return await steerAll(ids)
+    }
+
+    if (action.kind === 'send-all') {
+      const ids = Array.isArray(body?.itemIds) ? body.itemIds.filter(id => typeof id === 'string' && id !== '') : undefined
+      const sentResult = await sendQueuedIdle(ids, new Set(['user']))
+      if (sentResult !== null) return sentResult
+      return await steerAll(ids)
+    }
+
+    const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : ''
+    if (itemId === '') throw invalid('A queued item id is required')
+
+    if (action.kind === 'steer') {
+      return await steerOne(itemId)
+    }
+
+    if (action.kind === 'send') {
+      const sentResult = await sendQueuedIdle([itemId], OWN_QUEUE_KINDS)
+      if (sentResult !== null) return sentResult
+      return await steerOne(itemId)
     }
 
     if (action.kind === 'remove') {

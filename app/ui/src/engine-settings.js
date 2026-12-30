@@ -5,6 +5,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useId, useMemo, u
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { RuntimeOptionsSettings } from './runtime-options.js'
+import { isBuiltInPreset, presetDisplayCopy, visiblePresets } from './agent-session-mode.js'
 import { PluginUpdates } from './plugin-updates.js'
 import { SearchInput, SettingRow as EngineRow, SettingSection as EngineSection, Switch } from '../../../ds-bot/src/client/ui/controls.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
@@ -46,9 +47,10 @@ import { authorizeUrlWithTheme, getDesktopAccountState, publishDesktopAccountSta
 import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import { writeClipboard } from './primitives.js'
 import { PluginDiscover } from './plugin-discover.js'
-import { COMFYUI_DESCRIPTION, COMFYUI_PLUGIN_ID, ComfyMark, ComfyPluginRow } from './comfyui-card.js'
-import { comfyText } from './comfyui-copy.js'
-import { reloadExternalUiPlugins } from './ui-plugin-loader.js'
+import { FLOW_NAME } from './momo-flow.js'
+import { FLOW_DESCRIPTION, flowText } from './momo-flow-copy.js'
+import { FlowMark, FlowPluginRow } from './momo-flow-row.js'
+import { approveExternalUiPlugin, reloadExternalUiPlugins } from './ui-plugin-loader.js'
 
 // Module-level stale-while-revalidate caches so reopening Engine settings tabs never flashes "Loading…".
 function mergeAccountState(prev, next) {
@@ -112,6 +114,7 @@ const ENGINE_NAMESPACE_META = {
 const DEDICATED_NAMESPACES = new Set([
   'agent-default-model',
   'agent-preset-registry',
+  'ui-agent-preset',
   'permission',
   'session-log-deepseek',
   'ds-bot',
@@ -2809,39 +2812,6 @@ function PluginIconBox({ src, fallback, accent = false }) {
     : (fallback || h(PuzzleIcon)))
 }
 
-// Localized display metadata for DSH's shipped presets (when a preset omits custom copy).
-const BUILTIN_PRESET_COPY = {
-  standard: {
-    name: 'Standard mode',
-    description: 'Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.',
-  },
-  ptc: {
-    name: 'PTC mode',
-    description: 'Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.',
-  },
-  minimal: {
-    name: 'Minimal mode',
-    description: 'The agent uses a terminal and image reading, with context compaction. Useful for testing and comparing its basic performance.',
-  },
-  cordis: {
-    name: 'Creator mode',
-    description: 'Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.',
-  },
-}
-
-const isBuiltInPreset = preset => !preset?.name && Object.prototype.hasOwnProperty.call(BUILTIN_PRESET_COPY, preset?.id)
-
-function presetDisplayCopy(preset) {
-  if (isBuiltInPreset(preset)) {
-    const copy = BUILTIN_PRESET_COPY[preset.id]
-    return { name: t(copy.name), description: t(copy.description) }
-  }
-  return {
-    name: preset?.name || preset?.id || '',
-    description: preset?.description || t('No description.'),
-  }
-}
-
 function inventoryItemDisplay(item, lang) {
   const title = resolveLocalizedMetaText(item?.meta?.title, lang)
     || formatSegment(shortBundleName(item?.moduleName))
@@ -3521,11 +3491,10 @@ function AddPluginControls({ disabled, expanded, onOpen, onChooseLocal, onCreate
     onCreate ? item('Create your plugin', PlusIcon, onCreate) : null) : null)
 }
 
-export function PluginCenterPlugins({ active = true, shortcutsTarget, onOpenPlugins, comfy, comfyActive, onOpenComfy, ...props }) {
-  return h(PluginsSettingsPage, { ...props, shared: true, center: { active, shortcutsTarget, onOpenPlugins, comfy, comfyActive, onOpenComfy } })
+export function PluginCenterPlugins({ active = true, shortcutsTarget, onOpenPlugins, flow, onOpenFlow, ...props }) {
+  return h(PluginsSettingsPage, { ...props, shared: true, center: { active, shortcutsTarget, onOpenPlugins, flow, onOpenFlow } })
 }
 
-const isComfyPlugin = entry => [entry?.id, entry?.name, entry?.patchId, entry?.moduleName, entry?.packageName].includes(COMFYUI_PLUGIN_ID)
 
 function PluginCenterStatus({ label, checked = false }) {
   return checked
@@ -3572,8 +3541,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const activeLang = language()
   const mounted = useRef(true)
   const centerActive = center?.active ?? true
-  const hasComfyCard = Boolean(center?.comfy)
-  const comfyEnabled = center?.comfy?.data?.enabled === true
+  const flowEnabled = center?.flow?.installed === true
   const scrollSelector = center ? '.dsb-plugin-center-scroll' : '.bt-settings-scroll'
   useEffect(() => {
     mounted.current = true
@@ -3936,8 +3904,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
 
   const { installedBundles, primaryOptional, moreOptional } = useMemo(() => {
     void activeLang
-    const eligible = (data?.bundles ?? []).filter(entry => !isExcludedBundle(entry) && (agent || !AGENT_ONLY_BUNDLES.has(entry.name))
-      && (!hasComfyCard || !isComfyPlugin(entry)))
+    const eligible = (data?.bundles ?? []).filter(entry => !isExcludedBundle(entry) && (agent || !AGENT_ONLY_BUNDLES.has(entry.name)))
     const installed = []
     const optional = []
     for (const bundle of eligible) {
@@ -3974,17 +3941,17 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     })
     more.sort((a, b) => rankIn(MORE_BUNDLES, a.name) - rankIn(MORE_BUNDLES, b.name))
     return { installedBundles: installed, primaryOptional: primary, moreOptional: more }
-  }, [data, activeLang, agent, hasComfyCard])
+  }, [data, activeLang, agent])
 
   const customPlugins = useMemo(() => (
     (data?.plugins ?? [])
-      .filter(plugin => plugin && plugin.custom === true && !isCoreDsBotEntry(plugin) && (!hasComfyCard || !isComfyPlugin(plugin)))
+      .filter(plugin => plugin && plugin.custom === true && !isCoreDsBotEntry(plugin))
       .sort((a, b) => String(a.name || a.id || a.moduleName).localeCompare(String(b.name || b.id || b.moduleName)))
-  ), [data, hasComfyCard])
+  ), [data])
 
   const windowPluginRows = useMemo(() => (
-    uiPlugins.filter(entry => (entry.status === 'error' || entry.external === true) && (!hasComfyCard || !isComfyPlugin(entry)))
-  ), [uiPlugins, hasComfyCard])
+    uiPlugins.filter(entry => (entry.status === 'error' || entry.external === true))
+  ), [uiPlugins])
 
   if (loading && !data && !settingsData) {
     return h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
@@ -4050,13 +4017,14 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     }) }, ...children)
     : h(Fragment, null, ...children)
   const sharedActions = shared && view !== 'bot' ? actions : null
-  const shortcuts = center?.shortcutsTarget && (installedBundles.length > 0 || comfyEnabled) ? createPortal(
+  const shortcuts = center?.shortcutsTarget && (installedBundles.length > 0 || flowEnabled) ? createPortal(
     h(Fragment, null,
       h('h3', { className: 'dsb-plugin-center-shortcut-heading' }, t('Installed')),
-      h('nav', { 'aria-label': t('Installed plugins') }, comfyEnabled ? h('button', {
-        type: 'button', className: 'dsb-plugin-center-shortcut', 'aria-current': center.comfyActive ? 'page' : undefined,
-        onClick: center.onOpenComfy,
-      }, h(ComfyMark, { size: 16 }), h('span', null, 'ComfyUI')) : null, installedBundles.map((bundle) => {
+      h('nav', { 'aria-label': t('Installed plugins') },
+      flowEnabled ? h('button', {
+        type: 'button', className: 'dsb-plugin-center-shortcut', onClick: center.onOpenFlow, disabled: center.flow.busy,
+      }, h(FlowMark, { size: 16 }), h('span', null, FLOW_NAME)) : null,
+      installedBundles.map((bundle) => {
         const { title } = bundleDisplayMeta(bundle, activeLang)
         const id = `bundle:${bundle.name}`
         const core = isCoreDsBotEntry(bundle)
@@ -4093,8 +4061,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const market = (data?.bundles ?? []).find(item => item.name === MARKET_BUNDLE)
     return h('div', pageProps, heading, navigation, pagePanel(
       h(StatusAlert, { error, notice }),
-      hasComfyCard ? h(EngineSection, { className: 'dsb-plugin-center-grid' },
-        h(ComfyPluginRow, { plugin: center.comfy, readOnly, onOpen: center.onOpenComfy })) : null,
+      center?.flow ? h('div', { className: 'dsb-plugin-discover-cards' },
+        h(EngineSection, { className: 'dsb-plugin-center-grid' },
+          h(FlowPluginRow, { plugin: center.flow, readOnly, onOpen: center.onOpenFlow }))) : null,
       h(PluginDiscover, { readOnly, refresh: marketRefresh, localize: value => resolveLocalizedMetaText(value, activeLang),
         canEnable: market && !market.enabled && !market.readOnlyReason && market.availability !== 'missing',
         enable: () => toggleBundle(market, true), onInstalled: () => { void load() },
@@ -4218,7 +4187,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const hasDesktopUi = !core && (bundle.clientSurface === 'ds-bot' || bundle.clientSurface === 'both')
     const errorText = bundleErrorDetail(bundle)
     const compact = center && !detail
-    const compactStatus = incompatible ? t('Incompatible') : bundle.error ? t('Failed to load') : bundle.enabled ? t('Enabled') : t('Disabled')
+    const compactStatus = incompatible ? t('Incompatible') : unsupported ? t('Not supported') : bundle.error ? t('Failed to load') : bundle.enabled ? t('Enabled') : t('Disabled')
     const copy = h('span', { className: 'dsb-plug-copy' },
       h('span', { className: 'dsb-plug-title-row' },
         h('span', { className: 'dsb-plug-name', title: compact ? title : undefined }, detail ? t('Enabled') : title),
@@ -4228,7 +4197,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
         !compact && hasDesktopUi ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'active' }, t('Desktop UI')) : null,
         !compact && dshWebOnly ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'warn' }, t('DSH Web UI only')) : null,
         !compact && incompatible ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Incompatible')) : null,
-        !compact && !incompatible && bundle.error ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Failed to load')) : null),
+        !compact && !incompatible && bundle.error ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, compactStatus) : null),
       description && !detail ? h('span', { className: 'dsb-plug-desc', title: compact ? description : undefined }, description) : null,
       dshWebOnly && (!shared || detail) ? h('span', { className: 'dsb-plug-note', 'data-tone': 'warn' }, t('Host tools still run; DSH Web UI and skins are not loaded in Desktop.')) : null,
       errorText && (!shared || detail) ? h('span', { className: 'dsb-plug-note', 'data-tone': 'error', role: 'alert' }, errorText) : null)
@@ -4296,7 +4265,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
             h(Switch, {
               label: title,
               on: bundle.enabled,
-              disabled: Boolean(busyKey) || readOnly || Boolean(bundle.readOnlyReason) || unsupported,
+              disabled: Boolean(busyKey) || readOnly || Boolean(bundle.readOnlyReason) || (unsupported && !bundle.enabled),
               onChange: next => { void toggleBundle(bundle, next) },
             }))))
   }
@@ -4313,7 +4282,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     return matches(title, description, bundle.name)
   }
   const visibleInstalled = installedBundles.filter(matchesBundle)
-  const visibleComfy = comfyEnabled && matches('ComfyUI', COMFYUI_DESCRIPTION, comfyText(COMFYUI_DESCRIPTION))
+  const visibleFlow = flowEnabled && matches(FLOW_NAME, FLOW_DESCRIPTION, flowText(FLOW_DESCRIPTION))
   const shownOptional = primaryOptional.length === 0
     ? moreOptional
     : [...primaryOptional, ...moreOptional.filter(bundle => showMoreOptional || search || bundle.name === requestedBundle)]
@@ -4322,13 +4291,30 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const groupClass = shared ? 'dsb-plugin-group' : ''
   const gridClass = center ? `${groupClass} dsb-plugin-center-grid` : groupClass
 
-  const uiPluginStatusLabel = (status) => {
+  const uiPluginStatusLabel = (entry) => {
+    if (entry?.killed) return t('Stopped')
+    if (entry?.consentRequired) return t('Approval needed')
+    const status = typeof entry === 'string' ? entry : entry?.status
     if (status === 'active') return t('Active')
     if (status === 'error') return t('Failed to load')
     if (status === 'loading') return t('Loading…')
     if (status === 'idle') return t('Idle')
     if (status === 'disabled') return t('Disabled')
     return t('Waiting')
+  }
+
+  const approveWindowPlugin = async (entry) => {
+    if (readOnly || busyKey || entry.killed) return
+    setError('')
+    setNotice('')
+    setBusyKey(`ui-plugins:approve:${entry.id}`)
+    try {
+      await approveExternalUiPlugin(entry.id, runtime)
+    } catch (err) {
+      if (mounted.current) setError(hostText(err?.message ?? String(err)))
+    } finally {
+      if (mounted.current) setBusyKey('')
+    }
   }
 
   const visibleWindowPlugins = windowPluginRows.filter(entry => matches(entry.name, entry.id, entry.packageName))
@@ -4362,9 +4348,21 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
             entry.external ? h('span', { className: 'dsb-preset-badge' }, entry.kind === 'theme' ? t('Theme') : t('UI')) : null,
             entry.source === 'local' ? h('span', { className: 'dsb-plug-ver' }, t('Local')) : null,
             entry.packageName ? h('span', { className: 'dsb-plug-ver' }, entry.packageName) : null,
-            h('span', { className: 'dsb-ui-plug-status', 'data-status': entry.status }, uiPluginStatusLabel(entry.status))),
-          entry.error ? h('span', { className: 'dsb-plug-note', 'data-tone': 'error', role: 'alert' }, entry.error) : null),
-        entry.status === 'error'
+            h('span', { className: 'dsb-ui-plug-status', 'data-status': entry.killed ? 'error' : (entry.consentRequired ? 'warn' : entry.status) }, uiPluginStatusLabel(entry))),
+          entry.error ? h('span', {
+            className: 'dsb-plug-note',
+            'data-tone': entry.consentRequired && !entry.killed ? 'warn' : 'error',
+            role: entry.consentRequired && !entry.killed ? undefined : 'alert',
+          }, entry.error) : null),
+        entry.consentRequired && !entry.killed
+          ? h('div', { className: 'bt-set-control' },
+            h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              disabled: Boolean(busyKey) || readOnly,
+              onClick: () => { void approveWindowPlugin(entry) },
+            }, busyKey === `ui-plugins:approve:${entry.id}` ? t('Approving…') : t('Approve')))
+          : entry.status === 'error' && !entry.killed
           ? h('div', { className: 'bt-set-control' },
             h('button', {
               type: 'button',
@@ -4513,13 +4511,14 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     } })
   if (shared) {
     const otherBuiltInSection = configurationSection(t('Other built-in settings'), otherConfig)
-    const noResults = search && !visibleComfy && ![builtInSection, installedSection, experimentalSection, otherBuiltInSection].some(Boolean)
+    const noResults = search && !visibleFlow && ![builtInSection, installedSection, experimentalSection, otherBuiltInSection].some(Boolean)
       && !showWindowPluginsSection && visibleCustomPlugins.length === 0
     return h('div', pageProps, heading, navigation, pagePanel(
       center ? null : h(SearchInput, { value: query, onChange: setQuery, placeholder: t('Find plugins'), className: 'dsb-plugin-search' }),
       installOpen ? null : h(StatusAlert, { error, notice }),
-      center ? (visibleInstalled.length > 0 || primaryItems.length > 0 || visibleComfy ? h(EngineSection, { className: gridClass },
-        visibleInstalled.map(bundle => renderBundleRow(bundle)), visibleComfy ? h(ComfyPluginRow, { plugin: center.comfy, installed: true, readOnly, onOpen: center.onOpenComfy }) : null,
+      center ? (visibleInstalled.length > 0 || primaryItems.length > 0 || visibleFlow ? h(EngineSection, { className: gridClass },
+        visibleInstalled.map(bundle => renderBundleRow(bundle)),
+        visibleFlow ? h(FlowPluginRow, { plugin: center.flow, readOnly, onOpen: center.onOpenFlow }) : null,
         configurationRows(primaryItems)) : null) : builtInSection,
       experimentalSection,
       center ? null : installedSection,
@@ -4587,6 +4586,7 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
   const [loading, setLoading] = useState(() => !presetsCache)
   const [readingId, setReadingId] = useState('')
   const [creating, setCreating] = useState(false)
+  const [savingMode, setSavingMode] = useState(false)
   const [viewed, setViewed] = useState(null)
   const [error, setError] = useState('')
   const mounted = useRef(true)
@@ -4598,10 +4598,12 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
   }, [])
 
   const load = useCallback(async ({ clearError = true } = {}) => {
+    const seq = ++selectSeq.current
     if (!presetsCache) setLoading(true)
     if (clearError) setError('')
     try {
       const next = await call('engine-presets-list')
+      if (seq !== selectSeq.current) return
       presetsCache = next
       if (mounted.current) setData(next)
     } catch (failure) {
@@ -4614,7 +4616,7 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
   useEffect(() => { void load() }, [load])
 
   const selectDefault = async (presetId) => {
-    if (readOnly || !data?.writable) return
+    if (readOnly || savingMode || !data?.writable) return
     const target = (data.presets ?? []).find(entry => entry.id === presetId)
     if (!target || target.isDefault || target.broken) return
     const seq = ++selectSeq.current
@@ -4686,15 +4688,39 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
     return h('div', { className: 'dsb-engine-empty' }, t('Agent presets are not available on this host.'))
   }
 
-  const presets = data?.presets ?? []
+  const roster = data?.presets ?? []
+  const { chat, chatEnabled, presets } = visiblePresets(data)
   const builtIn = presets.filter(isBuiltInPreset)
   const custom = presets.filter(preset => !isBuiltInPreset(preset))
   const canCreate = !readOnly && typeof onStartPresetCreator === 'function' && presets.some(preset => preset.id === 'cordis' && !preset.broken)
+  const locked = readOnly || !data?.writable || savingMode
+  const saveMode = async (ns, ops, expectedRevision) => {
+    if (locked || inFlightSelects.current || !Number.isInteger(expectedRevision)) return
+    ++selectSeq.current
+    setSavingMode(true)
+    setError('')
+    try {
+      await call('engine-settings-mutate', { ns, ops, expectedRevision })
+    } catch (failure) {
+      if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
+    } finally {
+      await load({ clearError: false })
+      if (mounted.current) setSavingMode(false)
+    }
+  }
+
+  const setLegacy = (enabled) => {
+    const ops = [{ op: 'set', path: ['legacyEnabled'], value: enabled }]
+    const current = roster.find(row => row.isDefault)
+    // Re-enabling legacy presets must not restore an older, now hidden default.
+    if (enabled && current) ops.push({ op: 'set', path: ['selectedDefault'], value: current.id })
+    void saveMode('agent-preset-registry', ops, data.revision)
+  }
 
   const renderCard = (preset) => {
     const display = presetDisplayCopy(preset)
     const broken = Boolean(preset.broken)
-    const canSelect = !preset.isDefault && !broken && !readOnly && Boolean(data?.writable)
+    const canSelect = !preset.isDefault && !broken && !locked
     return h('li', {
       key: preset.id,
       className: 'dsb-preset-card',
@@ -4740,6 +4766,24 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
 
   return h('div', { className: 'dsb-engine-page dsb-presets', 'data-engine-section': 'agent-presets' },
     h(StatusAlert, { error }),
+    chat ? h(EngineRow, {
+      label: t('Show Chat mode'),
+      hint: chat.isDefault ? t('Choose a different default before hiding Chat mode.') : t('Offer Chat mode for new tasks.'),
+    }, h(Switch, {
+      label: t('Show Chat mode'), on: chatEnabled,
+      disabled: locked || Boolean(inFlightSelects.current) || chat.isDefault,
+      onChange: enabled => {
+        if (!chat.isDefault) void saveMode('ui-agent-preset', [{ op: 'set', path: ['chatEnabled'], value: enabled }], data.chatRevision)
+      },
+    })) : null,
+    typeof data?.legacyEnabled === 'boolean' ? h(EngineRow, {
+      label: t('Show legacy presets'),
+      hint: t('Include Standard mode in the choices for new tasks.'),
+    }, h(Switch, {
+      label: t('Show legacy presets'), on: data.legacyEnabled,
+      disabled: locked || Boolean(inFlightSelects.current) || !Number.isInteger(data.revision),
+      onChange: setLegacy,
+    })) : null,
     presets.length === 0
       ? h('div', { className: 'dsb-engine-empty' }, t('No agent presets found.'))
       : h(Fragment, null,

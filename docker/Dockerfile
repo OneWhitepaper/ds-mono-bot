@@ -4,11 +4,11 @@
 # (the web profile with ds-bot installed) that the entrypoint copies into /data
 # on first start. Build context is the repository root:
 #   docker build -f docker/Dockerfile -t ds-bot:local .
-ARG NODE_IMAGE=node:24.22.3-bookworm-slim
+ARG NODE_IMAGE=node:24.24.0-bookworm-slim
 FROM ${NODE_IMAGE} AS build
 
 ARG NPM_REGISTRY=https://registry.npmjs.org/
-ARG DSH_VERSION=0.4.0-alpha.1
+ARG DSH_VERSION=0.4.1-alpha.1
 
 RUN corepack enable \
     && npm config set registry "$NPM_REGISTRY" --global \
@@ -45,7 +45,8 @@ COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/docker.patch.yml /opt/ds-bot/docker.patch.yml
 
 ENV DSH_HOME=/data \
-    DSH_PERMISSION_MODE=danger-full-access
+    DSH_PERMISSION_MODE=danger-full-access \
+    DS_BOT_CLOUD_AUTH_MODE=device
 
 WORKDIR /workspace
 EXPOSE 3080

@@ -24,8 +24,12 @@ function fixture() {
     pastOwners: new Map([['past', {}]]), taskOwners: new Map([['task', {}]]),
     roomOf: id => id === 'room' ? {} : undefined,
     isLocalAgentSession: id => id === 'bot-cli',
-    resolveAgent: async id => agents.get(id),
-    syncScopedTools() {},
+    async resolveAgent(id) {
+      const agent = agents.get(id)
+      rt.scopeCapabilityInstallTools(agent)
+      return agent
+    },
+    syncScopedTools() { rt.syncCapabilityInstallTools() },
     capabilityInstaller: {
       request: async (...args) => { calls.push(['request', ...args]); return { id: 'plan', status: 'review' } },
       endpoint: async (...args) => { calls.push(['endpoint', ...args]); return { operations: [] } },

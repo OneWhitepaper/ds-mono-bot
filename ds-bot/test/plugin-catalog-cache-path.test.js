@@ -8,6 +8,7 @@
 //      macOS Dock launch hands the host a sparse launchd PATH that breaks the
 //      `#!/usr/bin/env node` shims of npm-delivered MCP servers.
 import assert from 'node:assert/strict'
+import './helpers/fixture-registry.js'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
@@ -15,7 +16,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { delimiter, join, posix, win32 } from 'node:path'
 import { test } from 'node:test'
-import { createCatalogManager, hasExecutable, resolveMcpPresetCommand } from '../src/host/plugins/catalog.js'
+import { CATALOG_RETRY_TTL_MS, createCatalogManager, hasExecutable, resolveMcpPresetCommand } from '../src/host/plugins/catalog.js'
 import {
   buildChildPath,
   childPathEntry,
@@ -32,7 +33,6 @@ import { sanitizePluginEnv, SENSITIVE_ENV_PATTERN } from '../src/host/plugins/en
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
-const registryEnv = { DS_BOT_PLUGIN_REGISTRY: 'https://registry.example.com/plugins.json' }
 const registryDoc = (plugins) => JSON.stringify({ schemaVersion: 1, plugins })
 
 // --- 1. Catalog disk cache persistence ---
@@ -48,7 +48,6 @@ test('catalog disk cache is written atomically, survives offline restart, and le
       install: { mcp: { transport: 'stdio', packageSpec: 'persisted-tool@1.0.0' } },
     }])
     const manager = createCatalogManager({
-      env: registryEnv,
       cachePath,
       fetchImpl: async () => new Response(onlineDoc, { status: 200, headers: { 'content-type': 'application/json' } }),
     })
@@ -66,7 +65,6 @@ test('catalog disk cache is written atomically, survives offline restart, and le
     // A fresh catalog manager over the same home — the offline-restart scenario —
     // must hydrate from the disk cache without any network at all.
     const restarted = createCatalogManager({
-      env: registryEnv,
       cachePath,
       fetchImpl: async () => { throw new Error('offline') },
     })
@@ -76,7 +74,6 @@ test('catalog disk cache is written atomically, survives offline restart, and le
 
     // hydrate() (the offline-first startup path) must see it too.
     const hydrated = createCatalogManager({
-      env: registryEnv,
       cachePath,
       fetchImpl: async () => { throw new Error('offline') },
     })
@@ -96,7 +93,6 @@ test('catalog disk cache write failure cleans up temp files and never breaks the
     const blockedPath = join(home, 'plugin-catalog-cache.json')
     mkdirSync(join(blockedPath, 'inner'), { recursive: true })
     const manager = createCatalogManager({
-      env: registryEnv,
       cachePath: blockedPath,
       fetchImpl: async () => new Response(registryDoc([]), { status: 200 }),
     })
@@ -104,7 +100,7 @@ test('catalog disk cache write failure cleans up temp files and never breaks the
     assert.ok(snap, 'cache write failure is best-effort and never rejects the load')
 
     // Whatever the platform's exact rename-onto-directory semantics, no temp file may linger.
-    const debris = readdirSync(home).filter(name => name.endsWith('.tmp'))
+    const debris = readdirSync(home).filter(name => /\.tmp$/.test(name))
     assert.deepEqual(debris, [], 'a failed cache write must clean up its temp file')
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -330,7 +326,7 @@ test('entries containing control characters are rejected inside the bracket', ()
   assert.deepEqual(parseLoginPathOutput(carriage), ['/opt/ok'])
 })
 
-test('fish login shells get a list-aware join command while POSIX shells use printenv', async () => {
+test('fish login shells get a list-aware join command while POSIX shells use POSIX printf builtin (non-FHS safe)', async () => {
   const commands = []
   const probe = async (file, args) => {
     commands.push([file, args[2]])
@@ -351,10 +347,26 @@ test('fish login shells get a list-aware join command while POSIX shells use pri
 
   commands.length = 0
   await refreshUserPathDirs({ probe, platform: 'linux', shell: '/bin/zsh', env: { PATH: '/nonexistent-no-npm-here' }, exists: () => false })
-  assert.ok(commands[0]?.[1].includes('/usr/bin/printenv PATH'),
-    'POSIX shells print the exported (already colon-delimited) PATH through printenv')
+  assert.equal(commands[0]?.[1].includes('/usr/bin/printenv'), false,
+    'POSIX probe must not hardcode /usr/bin/printenv (absent on NixOS/Alpine/BusyBox)')
+  assert.ok(commands[0]?.[1].includes("printf '%s' \"$PATH\""),
+    'POSIX shells print PATH using the portable POSIX printf builtin')
   assert.ok(commands[0]?.[1].includes(LOGIN_PATH_START) && commands[0]?.[1].includes(LOGIN_PATH_END),
     'the probe command brackets its output with sentinels')
+
+  // Execute the emitted POSIX command in a real /bin/sh with unusual PATH entries (spaces, Nix store paths).
+  if (process.platform !== 'win32') {
+    const res = spawnSync('/bin/sh', ['-c', commands[0][1]], {
+      encoding: 'utf8',
+      env: { PATH: '/run/current-system/sw/bin:/opt/my tools/bin:/usr/bin' },
+    })
+    assert.equal(res.status, 0)
+    assert.deepEqual(parseLoginPathOutput(res.stdout), [
+      '/run/current-system/sw/bin',
+      '/opt/my tools/bin',
+      '/usr/bin',
+    ])
+  }
 })
 
 // The npm global bin dir contract is platform-specific: POSIX appends `bin` to the
@@ -507,7 +519,6 @@ test('read-only catalog managers never write the disk cache', async () => {
     const doc = registryDoc([{ id: 'mcp:x', name: 'X', kind: 'mcp', install: { mcp: { transport: 'stdio', packageSpec: 'x@1.0.0' } } }])
     for (const writable of [false, () => false]) {
       const manager = createCatalogManager({
-        env: registryEnv,
         cachePath,
         writable,
         fetchImpl: async () => new Response(doc, { status: 200 }),
@@ -517,7 +528,7 @@ test('read-only catalog managers never write the disk cache', async () => {
       assert.equal(existsSync(cachePath), false, `writable=${typeof writable} must not touch the disk cache`)
     }
     // A writable manager over the same path still writes — proving the gate is what blocked it.
-    const rw = createCatalogManager({ env: registryEnv, cachePath, fetchImpl: async () => new Response(doc, { status: 200 }) })
+    const rw = createCatalogManager({ cachePath, fetchImpl: async () => new Response(doc, { status: 200 }) })
     await rw.load({ force: true })
     assert.equal(existsSync(cachePath), true)
     assert.equal(readdirSync(home).filter(name => name.endsWith('.tmp')).length, 0)
@@ -532,7 +543,6 @@ test('an offline snapshot never clobbers a good persisted remote catalog', async
     const cachePath = join(home, 'plugin-catalog-cache.json')
     const remoteEntry = { id: 'mcp:remote-only', name: 'Remote', kind: 'mcp', install: { mcp: { transport: 'stdio', packageSpec: 'remote@1.0.0' } } }
     const online = createCatalogManager({
-      env: registryEnv,
       cachePath,
       fetchImpl: async () => new Response(registryDoc([remoteEntry]), { status: 200 }),
     })
@@ -543,7 +553,7 @@ test('an offline snapshot never clobbers a good persisted remote catalog', async
     // Same manager instance now goes offline: entries fall back to the bundled-only
     // snapshot, which must NOT overwrite the richer persisted cache on disk.
     const flakyFetch = async () => { throw new Error('network down') }
-    const offline = createCatalogManager({ env: registryEnv, cachePath, fetchImpl: flakyFetch })
+    const offline = createCatalogManager({ cachePath, fetchImpl: flakyFetch })
     const snap = await offline.load({ force: true })
     assert.equal(snap.offline, true, 'with no source reachable the snapshot is honestly offline')
     assert.equal(snap.entries.some(e => e.id === 'mcp:remote-only'), true,
@@ -552,7 +562,7 @@ test('an offline snapshot never clobbers a good persisted remote catalog', async
       'the offline snapshot never overwrote the last good remote catalog')
 
     // And a subsequent offline restart still hydrates the remote entries from disk.
-    const restarted = createCatalogManager({ env: registryEnv, cachePath, fetchImpl: flakyFetch })
+    const restarted = createCatalogManager({ cachePath, fetchImpl: flakyFetch })
     const hydrated = await restarted.hydrate()
     assert.equal(hydrated.entries.some(e => e.id === 'mcp:remote-only'), true)
   } finally {
@@ -571,7 +581,7 @@ test('an offline refresh after memory TTL expiry keeps the last complete snapsho
       if (!online) throw new Error('network down')
       return new Response(registryDoc([remoteEntry]), { status: 200 })
     }
-    const manager = createCatalogManager({ env: registryEnv, cachePath, fetchImpl, now: () => time })
+    const manager = createCatalogManager({ cachePath, fetchImpl, now: () => time })
     const first = await manager.load()
     assert.equal(first.entries.some(e => e.id === 'mcp:ttl-remote'), true)
 
@@ -582,23 +592,30 @@ test('an offline refresh after memory TTL expiry keeps the last complete snapsho
     assert.equal(expired.errors.length, 1, 'the failed refresh is still reported')
     assert.equal(expired.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'the expired in-memory complete catalog is retained instead of falling back to bundled-only')
-    assert.equal(expired.fetchedAt, first.fetchedAt, 'the fallback keeps its honest age so the next load retries')
+    assert.equal(expired.fetchedAt, first.fetchedAt, 'the fallback keeps its honest age for display')
 
+    // Within CATALOG_RETRY_TTL_MS, repeated non-forced loads honor cooldown without hammering the network.
+    const cooled = await manager.load()
+    assert.equal(cooled.entries.some(e => e.id === 'mcp:ttl-remote'), true)
+
+    time += CATALOG_RETRY_TTL_MS
     const secondOffline = await manager.load()
     assert.equal(secondOffline.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'repeated offline refreshes keep the same complete fallback instead of degrading later')
 
-    const restarted = createCatalogManager({ env: registryEnv, cachePath, fetchImpl, now: () => time })
+    const restarted = createCatalogManager({ cachePath, fetchImpl, now: () => time })
     const fromDisk = await restarted.load()
     assert.equal(fromDisk.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'an expired complete disk snapshot is the offline fallback for a fresh manager')
+    time += CATALOG_RETRY_TTL_MS
     const secondFromDisk = await restarted.load()
     assert.equal(secondFromDisk.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'the disk fallback also survives repeated offline refreshes')
 
     online = true
+    time += CATALOG_RETRY_TTL_MS
     const recovered = await manager.load()
-    assert.equal(recovered.errors.length, 0, 'because the fallback stayed expired, recovery is retried immediately')
+    assert.equal(recovered.errors.length, 0, 'recovery is retried right after CATALOG_RETRY_TTL_MS without waiting 1 hour')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -762,7 +779,7 @@ test('packaged runtime Node is a PATH fallback and a real env-node shim executes
     symlinkSync(process.execPath, join(nodeBin, 'node'))
     const home = join(root, 'home')
     mkdirSync(home)
-    const fakeElectron = join(root, 'DS Bot.app', 'Contents', 'MacOS', 'DS Bot')
+    const fakeElectron = join(root, 'MoMo bot.app', 'Contents', 'MacOS', 'MoMo bot')
     const dirs = userPathDirs({
       loginDirs: [],
       env: { PATH: '/usr/bin:/bin', DS_BOT_RUNTIME_DIR: runtime },
@@ -785,7 +802,7 @@ test('packaged runtime Node is a PATH fallback and a real env-node shim executes
 })
 
 test('standalone Node hints reject the packaged Electron app executable', () => {
-  const electron = '/Applications/DS Bot.app/Contents/MacOS/DS Bot'
+  const electron = '/Applications/MoMo bot.app/Contents/MacOS/MoMo bot'
   const dirs = userPathDirs({
     loginDirs: [],
     platform: 'darwin',
@@ -794,7 +811,7 @@ test('standalone Node hints reject the packaged Electron app executable', () => 
     execPath: electron,
     home: '/nonexistent-home',
   })
-  assert.equal(dirs.includes('/Applications/DS Bot.app/Contents/MacOS'), false,
+  assert.equal(dirs.includes('/Applications/MoMo bot.app/Contents/MacOS'), false,
     'the Electron shell executable is never treated as Node')
 })
 
@@ -878,7 +895,6 @@ test('a window that becomes read-only mid-write aborts before replacing the cach
     const cachePath = join(home, 'plugin-catalog-cache.json')
     let calls = 0
     const manager = createCatalogManager({
-      env: registryEnv,
       cachePath,
       writable: () => {
         calls += 1
@@ -912,7 +928,7 @@ test('a partially failed remote refresh never overwrites the last complete disk 
       if (failOfficial) throw new Error('official source down')
       return new Response(registryDoc([entry]), { status: 200 })
     }
-    const manager = createCatalogManager({ env: registryEnv, cachePath, fetchImpl })
+    const manager = createCatalogManager({ cachePath, fetchImpl })
     const first = await manager.load({ sources: [custom], force: true })
     assert.equal(first.errors.length, 0)
     const completeCache = readFileSync(cachePath, 'utf8')
@@ -962,7 +978,7 @@ test('a healthy empty official registry applies fresh kill lists instead of resu
       }
       return new Response(registryDoc([revoked]), { status: 200 })
     }
-    const manager = createCatalogManager({ env: registryEnv, cachePath, fetchImpl })
+    const manager = createCatalogManager({ cachePath, fetchImpl })
     const populated = await manager.load({ force: true })
     assert.equal(populated.entries.some(e => e.id === 'mcp:revoked-plugin'), true, 'the plugin was live before revocation')
 
@@ -1153,7 +1169,7 @@ test('production Windows npm-prefix discovery skips login shell and runs npm.cmd
     platform: 'win32',
     env: { Path: 'C:\\nodejs', ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
     exists: (file) => file === 'C:\\nodejs\\npm.cmd' || file === 'D:\\custom-npm-prefix',
-    execPath: 'C:\\app\\DS Bot.exe',
+    execPath: 'C:\\app\\MoMo bot.exe',
     home: 'C:\\Users\\Public',
     spawnCommand: fakeSpawn,
   })

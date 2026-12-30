@@ -136,7 +136,7 @@ public struct DsBotLiveAttributes: ActivityAttributes {
     }
 
     public var deepLinkURL: URL? {
-      if deepLink.hasPrefix("momobot://"), let url = URL(string: deepLink) {
+      if deepLink.hasPrefix("dsbot://"), let url = URL(string: deepLink) {
         return url
       }
       return URL(string: "momobot://open?kind=needs")

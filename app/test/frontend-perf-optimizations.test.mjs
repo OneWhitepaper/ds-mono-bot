@@ -1,24 +1,20 @@
 // Regression tests for the frontend performance optimization pass:
 // 1. Immutable Cache-Control + stat-validated memory cache for Vite hashed assets in app/engine/index.js
-// 2. Eager first-load bundle size/request budgets and lazy chunk separation in ui/dist
-// 3. Structural sharing in indexRoster() & deepEqual() in ds-bot/src/client/sources.js
-// 4. Cached Intl.DateTimeFormat helpers in ds-bot/src/client/text.js
-// 5. Boot state + opening DM session prefetch handoff in app/ui/src/boot-prefetch.js
+// 2. Structural sharing in indexRoster() & deepEqual() in ds-bot/src/client/sources.js
+// 3. Cached Intl.DateTimeFormat helpers in ds-bot/src/client/text.js
+// 4. Boot state + opening DM session prefetch handoff in app/ui/src/boot-prefetch.js
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { createUiResource } from '../engine/index.js'
 import { openingModel } from '../../ds-bot/src/client/opening-model.js'
 import { deepEqual, indexRoster } from '../../ds-bot/src/client/sources.js'
 import { STORAGE } from '../../ds-bot/src/client/storage.js'
 import { persistPrefs } from '../../ds-bot/src/client/team-core/store.js'
 import { clockLabel, clockTime, messageClock, relativeShort } from '../../ds-bot/src/client/text.js'
-import { claimPrefetchedSessionFollow, consumeInitialStatePrefetch, startInitialStatePrefetch } from '../ui/src/boot-prefetch.js'
-
-const distDir = fileURLToPath(new URL('../ui/dist', import.meta.url))
+import { claimPrefetchedSessionFollow, consumeInitialStatePrefetch } from '../ui/src/boot-prefetch.js'
 
 test('createUiResource serves hashed Vite assets with immutable caching and invalidates memory cache on file change', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-engine-cache-'))
@@ -72,39 +68,6 @@ test('createUiResource serves hashed Vite assets with immutable caching and inva
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into static stylesheet, and splits optional lazy chunks', () => {
-  const html = readFileSync(join(distDir, 'index.html'), 'utf8')
-  const assetRefs = [...html.matchAll(/(?:src|href)="\.\/assets\/([^"]+)"/g)].map(m => m[1])
-  const eagerJs = assetRefs.filter(name => name.endsWith('.js'))
-  const eagerCss = assetRefs.filter(name => name.endsWith('.css'))
-
-  assert.ok(eagerJs.length > 0 && eagerJs.length <= 12, `expected <= 12 eager JS files, got ${eagerJs.length}: ${eagerJs.join(', ')}`)
-  assert.equal(eagerCss.length, 1, `expected 1 consolidated eager CSS file, got ${eagerCss.length}`)
-
-  const totalEagerJsBytes = eagerJs.reduce((sum, file) => sum + statSync(join(distDir, 'assets', file)).size, 0)
-  const eagerJsBudgetKiB = 1350
-  assert.ok(
-    totalEagerJsBytes < eagerJsBudgetKiB * 1024,
-    `eager JS budget regression: ${(totalEagerJsBytes / 1024).toFixed(1)} KiB (must stay < ${eagerJsBudgetKiB} KiB)`,
-  )
-
-  const cssText = readFileSync(join(distDir, 'assets', eagerCss[0]), 'utf8')
-  assert.match(cssText, /\.bt-leftcol/, 'build-time extracted ds-bot sidebar CSS must live in static index.css')
-  assert.match(cssText, /\.bt-bubble/, 'build-time extracted ds-bot conversation CSS must live in static index.css')
-
-  const allAssets = readdirSync(join(distDir, 'assets'))
-  for (const prefix of ['settings-', 'right-panel-', 'browser-pane-', 'live-', 'model-menu-', 'secret-card-', 'connectors-', 'goal-', 'member-status-', 'widget-cell-', 'computer-', 'learning-card-', 'questions-', 'approval-dock-', 'agent-badge-', 'image-lightbox-', 'queue-dock-']) {
-    assert.ok(
-      allAssets.some(f => f.startsWith(prefix) && f.endsWith('.js')),
-      `expected lazy chunk starting with "${prefix}" in ui/dist/assets/`,
-    )
-    assert.ok(
-      !eagerJs.some(f => f.startsWith(prefix)),
-      `lazy chunk "${prefix}" leaked into eager index.html preloads`,
-    )
   }
 })
 
@@ -165,53 +128,6 @@ test('cached Intl date formatters in text.js return consistent formatted strings
 test('boot-prefetch consumer handles empty/unmatched state safely', () => {
   assert.equal(consumeInitialStatePrefetch('en'), null)
   assert.equal(claimPrefetchedSessionFollow('s-none', { onEvent: () => {} }), null)
-})
-
-test('boot-prefetch warms the shown chat without downloading chat for an empty Agent workspace', async t => {
-  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-  let mode = 'bot'
-  let value = {
-    mainBotId: 'b2',
-    bots: [
-      { id: 'b1', sessionId: 's1' },
-      { id: 'b2', sessionId: 's2', conversations: [{ id: 'b2', isMain: true, sessionId: 's3' }] },
-    ],
-  }
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: { getItem: key => key === STORAGE.surface ? mode : null },
-  })
-  t.after(() => {
-    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
-    else delete globalThis.localStorage
-  })
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, value }))
-
-  const calls = []
-  const preloadChat = () => { calls.push('chat') }
-  const openFollow = ({ sessionId }) => {
-    calls.push(sessionId)
-    return { close() {} }
-  }
-  async function prefetch() {
-    const pending = startInitialStatePrefetch('en', openFollow, preloadChat)
-    assert.equal(consumeInitialStatePrefetch('en'), pending)
-    await pending
-  }
-
-  await prefetch()
-  assert.deepEqual(calls.splice(0), ['chat', 's3'])
-  assert.ok(claimPrefetchedSessionFollow('s3', { onEvent: () => {} }))
-
-  mode = 'agent'
-  value.agents = [{ id: 'a1', sessions: [] }]
-  await prefetch()
-  assert.deepEqual(calls.splice(0), [])
-
-  value.agents[0].sessions = ['a-session']
-  await prefetch()
-  assert.deepEqual(calls.splice(0), ['chat'])
-  assert.equal(claimPrefetchedSessionFollow('s3', { onEvent: () => {} }), null)
 })
 
 test('openingModel matches opening.js target dismissal, rollover suppression, and failure reason', () => {

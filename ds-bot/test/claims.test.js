@@ -53,7 +53,7 @@ test('encoded links in folders with spaces (such as ~/MoMo bot) resolve cleanly 
   mkdirSync(join(workspace, 'out'), { recursive: true })
   writeFileSync(join(workspace, 'out', 'Quarter 1 (final).md'), '# Report')
   const rewritten = absoluteLinks('已生成 [报告](<./out/Quarter 1 (final).md#L1>)。', workspace)
-  assert.match(rewritten, /MoMo%20bot/)
+  assert.match(rewritten, /MoMo%20bot\/out\/Quarter%201%20%28final%29\.md#L1/)
   assert.deepEqual(missingFileRefs(rewritten, workspace), [])
 })
 

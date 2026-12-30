@@ -8,8 +8,14 @@ node_modules/
 /app/dist-next/
 /app/build/runtime/
 /app/build/runtime-cache/
+/app/build/toonflow/
+/app/build/momo-flow/
+/app/build/sayhand-x64/
+/app/build/.sayhand-*/
 /app/build/momo-computer-use/
 /app/.build/
+/app/.momo-flow/
+/app/.toonflow/
 /app/native/momo-computer-use/.build/
 /.build/
 

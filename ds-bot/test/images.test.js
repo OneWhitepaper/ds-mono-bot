@@ -75,6 +75,41 @@ test('image OCR retries transient TRANSPORT failures instead of caching a 2-minu
   assert.match(line, /Image: Retry banner\./)
 })
 
+test('image OCR preserves failure.code and failure.status when vision LLM stream returns error', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const warnings = []
+  const ctx = {
+    on: () => () => {},
+    llm: {
+      providerRetryPolicy: () => ({ mode: 'disabled', maxRetries: 0 }),
+      resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }),
+      async *stream() {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: 'vision rate limited' } } }
+      },
+    },
+  }
+  const rt = {
+    ctx,
+    config: {},
+    home,
+    warn: (...args) => warnings.push(args),
+    catalog: async () => [{ ref: 'deepseek-account/deepseek-flash', name: 'DeepSeek-V4.1-Flash', input: ['text', 'image'] }],
+    defaultRef: () => 'deepseek-account/deepseek-flash',
+    isLocalAgentRef: () => false,
+    ownRequest: () => false,
+    tagUsage: messages => messages,
+  }
+  imagesInstall(rt)
+  await rt.imagesForGroup([{ attachmentId: 'sha256:errcode1234567890', name: 'shot.png' }], 'g1')
+  const warnCall = warnings.find(args => typeof args[0] === 'string' && args[0].includes('could not read image'))
+  assert.ok(warnCall, 'expected image OCR failure warning')
+  const err = warnCall.find(arg => arg instanceof Error)
+  assert.ok(err, 'expected Error instance passed to rt.warn')
+  assert.equal(err.code, 'RATE_LIMIT')
+  assert.equal(err.status, 429)
+})
+
 test('the image note names read_document only when DeepSeek OCR is on', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -201,7 +236,7 @@ test('assembleLlmStream forwards lifetime disposal signal to in-flight streams a
 // A request carrying an uploaded file must tell the model the attachment_id
 // read_document accepts: the file block's handle text names only the saved
 // private path. The llm/stream seam keeps the file block and adds a hint note.
-function streamBench(t, { prefs = {}, vision = true, bot = true, attachmentsService, fsService, sessionsService, deferredOwnership = false, imageGeneration } = {}) {
+function streamBench(t, { prefs = {}, vision = true, bot = true, own = false, attachmentsService, fsService, sessionsService, deferredOwnership = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-files-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const listeners = new Map()
@@ -227,13 +262,13 @@ function streamBench(t, { prefs = {}, vision = true, bot = true, attachmentsServ
   // inside rt.load(), so isBotSession answers false until the load resolves.
   let ownershipLoaded = !deferredOwnership
   const rt = {
-    ctx, config: {}, home, imageGeneration,
+    ctx, config: {}, home,
     state: { prefs },
     teamTools: [],
     warn: () => {},
     load: async () => { ownershipLoaded = true },
     roomOf: () => undefined,
-    ownRequest: () => false,
+    ownRequest: () => own,
     isBotSession: () => bot && ownershipLoaded,
     readOnly: () => undefined,
     catalog: async () => [{ ref: 'deepseek/v4v', name: 'Vision', input: ['text', 'image'] }],
@@ -252,35 +287,6 @@ function streamBench(t, { prefs = {}, vision = true, bot = true, attachmentsServ
   const options = messages => ({ provider: 'deepseek', model: 'v4', sessionId: 's1', messages })
   return { streamCalls, drain, options }
 }
-
-test('editing uses the chat route without sending the reference to a separate OCR route', async (t) => {
-  const attachment = { attachmentId: 'sha256:reference-fixture', name: 'flower.png', mediaType: 'image/png' }
-  const request = { role: 'user', source: { kind: 'user' }, content: [
-    { type: 'text', text: '把这张图的背景改成蓝色。' }, { type: 'image', attachment },
-  ] }
-  const { projectImageReferences } = await import('../src/host/image-intent.js')
-  for (const vision of [true, false]) {
-    const bench = streamBench(t, { vision, imageGeneration: { projectReferences: (_id, messages) => projectImageReferences(messages) } })
-    await bench.drain(bench.options([request]))
-    assert.deepEqual(bench.streamCalls.map(call => call.model), ['v4'])
-    assert.match(bench.streamCalls[0].messages[0].content[1].text, /edit_image/)
-    assert.equal(request.content[1].type, 'image', 'the durable message and reference remain unchanged')
-  }
-})
-
-test('only the latest edit input projects the reference; a later vision question retains it', async () => {
-  const { projectImageReferences } = await import('../src/host/image-intent.js')
-  const reference = { type: 'image', attachment: { attachmentId: 'sha256:history-image' } }
-  const user = (text, image) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }, ...(image ? [image] : [])] })
-  const edit = user('Change the background of this picture to light blue.', reference)
-  const next = user('What was written on the original picture?')
-  const after = [edit, { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }, next]
-  assert.equal(projectImageReferences(after), after)
-  const active = [...after, { ...edit, content: [...edit.content] }, { role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: '12:00' }] }]
-  const projected = projectImageReferences(active)
-  assert.strictEqual(projected[0], edit)
-  assert.match(projected[3].content[1].text, /edit_image/)
-})
 
 test('a file block gains a read_document attachment_id hint only when OCR is on', async (t) => {
   const file = id => ({ type: 'file', attachment: { attachmentId: id, name: `${id}.pdf`, bytes: 10 } })
@@ -827,6 +833,26 @@ test('llm/stream projects offloaded images of Bot sessions into the delivered-ea
   assert.equal(imageBlock.offloaded, true)
   assert.equal(oldUser.content.length, 2)
   assert.equal(oldUser.content[1], imageBlock)
+})
+
+test('llm/stream mends a history with an image that was never saved, so the Session can go on', async (t) => {
+  const bench = streamBench(t)
+  const broken = { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'done' }, { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }] }
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'look' }] }, broken, { role: 'user', content: [{ type: 'text', text: 'go on' }] }]
+  assert.equal(await bench.drain(bench.options(messages)), false)
+  const sent = bench.streamCalls[0].messages
+  assert.deepEqual(sent[1].content, [{ type: 'text', text: 'done' }, { type: 'text', text: '[Image not available: it was not saved]' }])
+  assert.equal(sent[2], messages[2])
+  assert.equal(broken.content[1].type, 'image')
+})
+
+test('llm/stream mends an image that was never saved in the request of a side chat too', async (t) => {
+  const bench = streamBench(t, { own: true })
+  const saved = { type: 'image', attachment: { attachmentId: 'sha256:a' } }
+  const messages = [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }, saved] }]
+  assert.equal(await bench.drain(bench.options(messages)), false)
+  assert.deepEqual(bench.streamCalls[0].messages[0].content, [{ type: 'text', text: '[Image not available: it was not saved]' }, saved])
+  assert.equal(await bench.drain(bench.streamCalls[0]), true)
 })
 
 test('llm/stream says an offloaded image of the unanswered turn is not in this request', async (t) => {

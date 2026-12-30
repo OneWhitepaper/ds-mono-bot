@@ -156,7 +156,7 @@ export function install(rt) {
     }
     let sessionId
     if (source) {
-      const result = await ctx.sessionController.fork({ sessionId: source })
+      const result = await rt.forkManagedSession({ sessionId: source })
       sessionId = typeof result === 'string' ? result : result?.sessionId
       if (typeof sessionId !== 'string' || !sessionId) throw new Error('The branch did not create a session')
     } else sessionId = await rt.createSession(title, { dir: workDir ?? undefined, bot, automaticTitle: true })

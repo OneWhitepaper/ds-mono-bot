@@ -8,6 +8,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, ChevronRightIcon, CloseIcon, GoalIcon, LayersIcon, ListCheckIcon, PauseIcon, ResumeIcon, ShieldIcon, TrashIcon } from '../../../ds-bot/src/client/icons.js'
 import { Caret, ModelMenu, useAnchoredMenu } from '../../../ds-bot/src/client/model-menu.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
+import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { Collapse, PopoverMenu } from '../../../ds-bot/src/client/ui/popover.js'
 
@@ -112,7 +113,7 @@ function RiskConfirmDialog({ preset, busy, error, onConfirm, onCancel }) {
     maskClassName: 'dsb-risk-layer',
     className: 'dsb-risk-dialog',
     closeOnBackdrop: !busy && !leaving,
-    escapePriority: 30,
+    escapePriority: ESCAPE_PRIORITY.MODAL_CHILD,
     autoFocus: false,
     onClose: () => { if (!busy) onCancel() },
     dataAttrs: {

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { dist, gatewayFailure } from '../scripts/dist.mjs'
+import { dist, gatewayFailure, publishChannelArgs } from '../scripts/dist.mjs'
 
 // Lines from failed CI package jobs (Test runs 42574687266, 42571945674 and 42462758816).
 const ELECTRON_BUILDER_504 = [
   '  • downloaded      label=electron progress=100%',
   '  ⨯ Response code 504 (Gateway Time-out)  failedTask=build stackTrace=HTTPError: Response code 504 (Gateway Time-out)',
-  '    at Request._onResponseBase (/home/runner/work/MoMo-Bot/MoMo-Bot/app/node_modules/app-builder-lib/node_modules/got/dist/source/core/index.js:913:31)',
+  '    at Request._onResponseBase (/home/runner/work/DS-Bot/DS-Bot/app/node_modules/app-builder-lib/node_modules/got/dist/source/core/index.js:913:31)',
 ].join('\n')
 const APPIMAGE_504 = '  ⨯ failed to build AppImage  error=Response code 504 (Gateway Time-out)'
 const RUNTIME_504 = '  ⨯ primary runtime download: 504 https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-apple-darwin-install_only_stripped.tar.gz  failed'
@@ -24,7 +24,7 @@ test('a build that fails on its own is not retried', () => {
   assert.equal(gatewayFailure('  ⨯ primary runtime download: 404 https://example.invalid/a.tar.gz'), undefined)
   assert.equal(gatewayFailure('This Node runs on arm64, so npm installed arm64 native modules, and an x64 app with them would not start.'), undefined)
   // A path or a size that contains 504 is not an answer.
-  assert.equal(gatewayFailure('  • building        target=zip arch=x64 file=dist-pack/MoMo-Bot-0.3.504-mac-x64.zip'), undefined)
+  assert.equal(gatewayFailure('  • building        target=zip arch=x64 file=dist-pack/DS-Bot-0.3.504-mac-x64.zip'), undefined)
 })
 
 test('only the error that ended the build counts, not an attempt retried before it', () => {
@@ -91,4 +91,13 @@ test('a build that fails on its own or is stopped ends at once', async () => {
 test('npm run dist goes through the retrying script', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.scripts.dist, 'node scripts/dist.mjs')
+})
+
+test('publishChannelArgs selects alpha/beta channel automatically for prerelease versions', () => {
+  assert.deepEqual(publishChannelArgs('0.4.6'), [])
+  assert.deepEqual(publishChannelArgs('0.4.7-rc.1'), [])
+  assert.deepEqual(publishChannelArgs('0.4.7-alpha.1'), ['-c.publish.channel=alpha'])
+  assert.deepEqual(publishChannelArgs('0.4.7-beta.2'), ['-c.publish.channel=beta'])
+  assert.deepEqual(publishChannelArgs('0.4.7-alpha.1', ['-c.publish.channel=custom']), [])
+  assert.deepEqual(publishChannelArgs('0.4.7-alpha.1', ['--config.publish.channel=latest']), [])
 })

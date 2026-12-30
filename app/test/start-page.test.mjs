@@ -229,6 +229,11 @@ test('the team view that did not load says what happened and what to do, and fol
   const card = cardOf('viewFailed')
   assert.match(card, /<p class="lead" data-t="card\.viewFailed\.lead"><\/p><p class="small do" data-t="card\.viewFailed\.do"><\/p>/u)
   assert.match(card, /data-look="primary" data-act="reloadView"/u)
+  for (const cause of ['crashed', 'oom', 'load']) {
+    assert.ok(`card.viewFailed.${cause}.lead` in TEXT.zh, cause)
+    assert.ok(`card.viewFailed.${cause}.do` in TEXT.zh, cause)
+    assert.match(code['start.js'], new RegExp(`card\\.viewFailed\\.${cause}\\.lead`, 'u'))
+  }
   recovers(card, 'viewFailed')
 })
 
@@ -284,13 +289,10 @@ test('the whale and the hint row have only the lines for when the user is needed
 // whole sentences.
 test('each layer ends its lines as its rule says', () => {
   const BARE = new Set(['voice', 'say', 'hint', 'btn', 'foot', 'status', 'picker'])
-  const PICKER_TITLES = new Set([
-    'dialog.pickRoot', 'dialog.pickMove', 'dialog.pickCookies', 'dialog.pickPluginArchive', 'dialog.pickPluginFolder', 'dialog.pickWorkspace',
-    'dialog.saveAs', 'dialog.saveLog',
-  ])
+  // Not sentences: picker titles, progress lines and labels.
   const NOT_SENTENCES = new Set([
-    ...PICKER_TITLES, 'card.update.slow', 'card.update.downloading', 'card.import.line', 'card.import.model',
-    'card.import.optRegen', 'card.import.optSkipWork',
+    'card.update.slow', 'card.update.downloading', 'dialog.pickRoot', 'dialog.pickMove', 'dialog.pickCookies', 'dialog.pickPluginArchive', 'dialog.pickPluginFolder', 'dialog.pickWorkspace', 'dialog.saveAs', 'dialog.saveLog',
+    'card.import.line', 'card.import.model', 'card.import.optRegen', 'card.import.optSkipWork',
   ])
   for (const key of Object.keys(TEXT.zh)) {
     const zh = TEXT.zh[key]
@@ -308,7 +310,7 @@ test('each layer ends its lines as its rule says', () => {
       assert.match(zh, ends[0], `${key}: zh is not a whole sentence`)
       assert.match(en, ends[1], `${key}: en is not a whole sentence`)
     }
-    if (PICKER_TITLES.has(key)) {
+    if (['dialog.pickRoot', 'dialog.pickMove', 'dialog.pickCookies', 'dialog.pickPluginArchive', 'dialog.pickPluginFolder', 'dialog.pickWorkspace', 'dialog.saveAs', 'dialog.saveLog'].includes(key)) {
       assert.doesNotMatch(zh, /。$/u, `${key}: a picker title ends with a full stop`)
       assert.doesNotMatch(en, /\.$/u, `${key}: a picker title ends with a full stop`)
     }

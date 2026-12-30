@@ -1,11 +1,27 @@
 MoMo bot
 Copyright 2026 OneWhitepaper and the MoMo bot contributors
 
+MoMo bot incorporates the DS Bot development revision
+17c9aa7272376a38a46ef4443887caad5b429c84 (Apache-2.0), including the
+CLI, desktop, Bot, mobile, phone link and cloud account components.
+Desktop engine presets derive from DeepSeek Harness dsh-v0.4.1-alpha.1
+(commit c66d0951286d8351e85186dc50d660ae2703ba4c, MIT).
+
 This distribution derives from DS Bot (https://github.com/Fei-Craft/DS-Bot),
 Copyright 2026 Fei2411 and the DS Bot contributors, under Apache License 2.0.
 MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
+
+MoMo Flow adapts the Toonflow-app v2.1.0 web app and server,
+Copyright (c) 2026 HBAI-Ltd, under the MIT License.
+Source: https://github.com/HBAI-Ltd/Toonflow-app/tree/51faf98863adbcdfce8058bd8cf01cc772f4f53f
+MoMo supplies original branding, account integration, interface and provider
+changes, desktop hosting and process isolation. The original Toonflow name
+and artwork in the upstream source archive belong to HBAI-Ltd.
+Device handling adapts apps/desktop/src/connection.ts at the same revision.
+The distributed momo-flow resource includes the unmodified upstream source archive,
+MIT license and third-party notices.
 
 Managed phone tunnel discovery and SSH process lifecycle adapt
 DS-Bot v0.4.16-alpha.8 under Apache License 2.0.
@@ -71,26 +87,11 @@ https://github.com/milind-soni/OpenMausBot/blob/0c5a629c71f1cc20d97e11b84dcf5082
 Copyright 2026 Milind Soni and OpenMausBot contributors, used under Apache
 License 2.0. MoMo supplies its own UI primitives, key handling and persistence.
 
-Optional ComfyUI integration
-MoMo supplies its own desktop interface and local adapter. When requested by
-the user, it obtains comfy-cli 1.30.0 and its locked dependencies from PyPI,
-and the Apple Silicon MPS environment v0.42.1-env1 from Comfy's official
-Desktop assets. These programs run separately from MoMo and carry their own
-upstream notices. The MoMo application package contains the adapter.
-  - comfy-cli: https://github.com/Comfy-Org/comfy-cli
-  - ComfyUI: https://github.com/Comfy-Org/ComfyUI
-  - ComfyUI product icon by Comfy Org: https://comfy.org/icons/comfyicon.svg
-    Shipped as app/ui/src/comfyui-mark.svg to identify the local integration.
-  - ComfyUI-Manager: https://github.com/Comfy-Org/ComfyUI-Manager
-  - Environment definitions and releases:
-    https://github.com/Comfy-Org/ComfyUI-Standalone-Environments
-  - Python fallback: https://github.com/astral-sh/python-build-standalone
-
 MoMo plush-cat artwork
 The repository owner supplied "紫色背景毛绒猫咪图标.png" and the MoMo bot IP
 model sheet for this distribution. Source copies are preserved in
 ds-bot/dev/assets/momo-cat-source.png and momo-cat-model-sheet.png. The generated
-artwork at ds-bot/src/client/momo-cat-art.js separates the complete front-view
+artwork at ds-bot/src/shared/momo-cat-art.js separates the complete front-view
 body, eyes and overlapping tail from the supplied sheet for animation.
 
 DS Bot
@@ -409,7 +410,7 @@ their ideas; it does not contain their code.
     records with the same steps (record, resample to 16 kHz mono, PCM16 WAV)
     before it calls the plugin's speech service.
 
-Agent logos (ds-bot/src/client/agent-logos.js)
+Agent logos (ds-bot/src/shared/agent-logos.js)
 The logos name the agent CLI a Bot runs on. Each is a trademark of its owner:
 Claude (Anthropic), Cursor (Anysphere), Gemini and Antigravity (Google), OpenCode (SST),
 Cline (Cline Bot Inc.), Qwen (Alibaba Cloud), Devin (Cognition AI),
@@ -418,7 +419,7 @@ OpenAI (OpenAI). DS Bot is not affiliated with or endorsed by these owners.
 Vector marks from Simple Icons (https://simpleicons.org), CC0-1.0.
 Devin, OpenAI and Antigravity marks from the vendors' application icons.
 
-Provider and model logos (ds-bot/src/client/provider-logo-data.js)
+Provider and model logos (ds-bot/src/shared/provider-logo-data.js)
 The marks identify third-party model providers and model families in Settings -> Providers
 and Usage views across desktop, Web, and mobile. Each is a trademark of its owner:
 DeepSeek, OpenAI, Anthropic / Claude, Google / Gemini, xAI / Grok, Alibaba / Qwen,
@@ -560,13 +561,63 @@ The host communication, committed result ordering, deadlines and local job
 dispatch use MoMo's own runtime. The snapshot, parallel wait and business
 error cases in test/workflow-script-runtime.test.js adapt run.test.ts.
 
+smol-toml 1.9.1
+Source: https://github.com/squirrelchat/smol-toml
+Copyright (c) Squirrel Chat et al., All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+MoMo Go local wake-word recognition
+The Windows x64 integration uses the sherpa-onnx 1.13.8 keyword spotter
+and the C ABI described in sherpa-onnx-sys 1.13.8 (the Next-gen Kaldi
+team, Apache License 2.0, see LICENSE).
+Source: https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8
+Windows libraries: https://www.npmjs.com/package/sherpa-onnx-win-x64/v/1.13.8
+The int8 Zipformer keyword model and pinyin vocabulary are from pkufool
+(Apache License 2.0).
+Source: https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
+ONNX Runtime (https://github.com/microsoft/onnxruntime), copyright (c)
+Microsoft Corporation. All rights reserved. Distributed under the MIT
+License reproduced below.
+
+SayHand 0.2.0
+Source: https://github.com/Lenfaa/SayHand/tree/v0.2.0
+Commit 1c0dc91f48ef2a1f18515fe2997c22080aa5c786.
+The desktop app uses Lenfaa's SayHand icon (assets/icon.ico) and Windows x64
+command-line tool. MoMo builds MoMo Go from plugins/SayHand with local
+wake-word detection and custom GPT and Live routes in app/native/sayhand. See
+sayhand/THIRD-PARTY-LICENSES.txt in the Windows distribution for its
+dependency notices.
+
 psychoscript 0.12.0
 Source: https://github.com/anomalyco/psychoscript
 Acorn 8.16.0
 Source: https://github.com/acornjs/acorn
-Both packages are distributed under the MIT License below.
+All three projects are distributed under the MIT License below.
 MIT License
 
+SayHand: Copyright (c) 2026 Lenfaa
 psychoscript: Copyright (c) 2026 Anomaly
 Acorn: Copyright (C) 2012-2022 by various contributors (see AUTHORS in Acorn)
 
@@ -587,3 +638,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Deep View (ds-bot/src/deep-view/)
+Adapted from @klarkxy/dsh-deep-view 0.4.0 (https://github.com/klarkxy/dsh-plugins),
+Apache License, Version 2.0, Copyright (c) 2026 klarkxy, building on deep-view 0.1.2
+(Apache-2.0) with DS Bot backward compatibility for confirm, form, and html nodes.
+
+Includes or depends on the following third-party components:
+  - OpenUI Lang parser design (@openuidev/lang-core), MIT License, Copyright (c) OpenUI
+  - morphdom (ds-bot/src/deep-view/react/canvas/vendor-morphdom.js), MIT License,
+    Copyright (c) Patrick Steele-Idem
+  - @xyflow/react (https://github.com/xyflow/xyflow), MIT License, Copyright (c) webkid GmbH
+  - @dagrejs/dagre (https://github.com/dagrejs/dagre), MIT License, Copyright (c) Chris Pettitt
+  - mafs (https://github.com/stevenpetryk/mafs), MIT License, Copyright (c) Steven Petryk
+  - maplibre-gl (https://github.com/maplibre/maplibre-gl-js), BSD-3-Clause License,
+    Copyright (c) MapLibre contributors
+  - jsonrepair (https://github.com/josdejong/jsonrepair), ISC License,
+    Copyright (c) Jos de Jong
+  - Inline HTML sandbox theme bridge & error capture adapted from
+    @deepseek-ai/dsh-client-ui-sidebar-documentpreview (MIT License, Copyright (c) 2026 DeepSeek)
+    and Agent Showcard 1.0 Specification (liliMozi/showcard).

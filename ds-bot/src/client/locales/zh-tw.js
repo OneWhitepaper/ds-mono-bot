@@ -129,6 +129,21 @@ const DICT_OVERRIDES = {
   "Quota exhausted": "額度已用盡",
   "{percent} remaining": "剩餘 {percent}",
   "Resets: {time}": "重設時間：{time}",
+  "Quotas": "額度",
+  "5h": "5 小時",
+  "Weekly": "每週",
+  "Monthly": "每月",
+  "Monthly spend": "月度消費",
+  "Now": "現在",
+  "{m}m": "{m}分",
+  "{h}h": "{h}小時",
+  "{h}h {m}m": "{h}小時 {m}分",
+  "{d}d": "{d}天",
+  "{d}d {h}h": "{d}天 {h}小時",
+  "Cached": "快取",
+  "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料",
+  "Update CLI to view quota": "升級 CLI 後可查看額度",
+  "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。",
 }
 
 export function convertDict(dict) {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib'
@@ -22,8 +22,7 @@ import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { createRuntime } from '../index.js'
-import { CodeModeRegistry, inject as codeModeServices } from '../src/host/code-mode.js'
-import { buildSessionRecoveryCommands } from '../src/host/session-recovery.js'
+import * as codeMode from '../code-mode.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import {
   diagnoseV4Log,
@@ -36,19 +35,79 @@ import { fakeContext } from './fake-ctx.js'
 const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
 const HARNESS_LOADER = new URL('./harness-resolve.mjs', import.meta.url).href
 
-test('offline recovery quotes paths as shell data and leaves unsupported paths without a command', () => {
-  const posix = buildSessionRecoveryCommands("/tmp/log 'quoted' $HOME.jsonl.zstd", 'linux')
-  assert.equal(posix.checkCommand, "ds-bot repair-session --check '/tmp/log '\\''quoted'\\'' $HOME.jsonl.zstd'")
-  assert.ok(posix.recoveryCommand.endsWith(".jsonl.zstd.repaired'"))
-  const pwsh = buildSessionRecoveryCommands("C:\\momo\\O'Neil’`$env.jsonl.zstd", 'win32')
-  assert.equal(pwsh.checkCommand, "ds-bot repair-session --check 'C:\\momo\\O''Neil’’`$env.jsonl.zstd'")
-  assert.deepEqual(buildSessionRecoveryCommands('/tmp/sessions.sqlite', 'linux'), {})
-  assert.deepEqual(buildSessionRecoveryCommands('/tmp/line\nbreak.jsonl', 'linux'), {})
-})
-
 function runCli(...args) {
   return spawnSync(process.execPath, ['--import', HARNESS_LOADER, CLI_PATH, ...args], { encoding: 'utf8' })
 }
+
+test('plugin CLI without the format catalog points to strict offline repair', (t) => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-plugin-repair-')))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const plugin = join(cwd, 'node_modules', 'ds-bot')
+  for (const file of ['package.json', 'bin/ds-bot-cli.mjs', 'bin/repair-session.mjs', 'src/host/api/auth.js', 'src/host/files.js', 'src/host/session-log-repair.js', 'src/shared/session-corruption.js']) {
+    const target = join(plugin, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(new URL(`../${file}`, import.meta.url), target)
+  }
+  const env = { ...process.env, NODE_OPTIONS: '' }
+  const input = 'log $archive\'s copy.v4.jsonl.zstd'
+  const runPlugin = (...args) => spawnSync(
+    process.execPath, [join(plugin, 'bin', 'ds-bot-cli.mjs'), 'repair-session', ...args],
+    { encoding: 'utf8', cwd, env },
+  )
+  const text = runPlugin('--check', input)
+  const json = runPlugin('--check', input, '--json')
+  assert.equal(text.status, 1, text.stderr)
+  assert.equal(json.status, 1, json.stderr)
+  assert.match(text.stderr, /Quit MoMo bot and .*DSH/)
+  assert.match(text.stderr, /empty (folder|directory)/)
+  assert.match(text.stderr, /docs\/known-issues\.md#/)
+  assert.match(text.stderr, /npm exec/)
+  const report = JSON.parse(json.stdout)
+  assert.equal(report.repaired, false)
+  assert.deepEqual(report.violations, [])
+  assert.match(report.error, /Cannot find package '@deepseek-ai\/dsh-session-format-catalog'/)
+  assert.match(report.guidance, /Quit MoMo bot and .*DSH/)
+  assert.ok(text.stderr.includes(report.guidance.replace(' --json ', ' ')))
+  if (process.platform !== 'win32') {
+    assert.match(report.guidance, /--package=@deepseek-ai\/dsh-session-format-catalog@\S+ -- ds-bot repair-session --check /)
+    assert.ok(report.guidance.includes(`'${join(cwd, input).replaceAll("'", "'\\''")}'`))
+
+    mkdirSync(join(cwd, 'sessions', 'nested'), { recursive: true })
+    symlinkSync('sessions/nested', join(cwd, 'linked'), 'dir')
+    const relative = 'linked/../session.v4.jsonl.zstd'
+    const absolute = `${cwd}/${relative}`
+    writeFileSync(join(cwd, 'sessions', 'session.v4.jsonl.zstd'), 'intended session')
+    assert.equal(readFileSync(absolute, 'utf8'), 'intended session')
+    for (const path of [relative, absolute]) {
+      const repair = runPlugin('--in-place', path, '--json')
+      assert.equal(repair.status, 1, repair.stderr)
+      assert.ok(JSON.parse(repair.stdout).guidance.endsWith(`--in-place --json '${absolute}'`))
+    }
+
+    const removedCwd = join(cwd, 'removed-cwd')
+    for (const path of [relative, absolute]) {
+      mkdirSync(removedCwd)
+      const repair = spawnSync('/bin/sh', [
+        '-c', 'cd "$1" && rmdir "$1" && shift && exec "$@"', 'sh', removedCwd,
+        process.execPath, join(plugin, 'bin', 'ds-bot-cli.mjs'), 'repair-session', '--check', path, '--json',
+      ], { encoding: 'utf8', cwd, env })
+      assert.equal(repair.status, 1, repair.stderr)
+      assert.equal(repair.stderr, '')
+      const { guidance, ...failure } = JSON.parse(repair.stdout)
+      assert.deepEqual(failure, { repaired: false, error: report.error, violations: [] })
+      assert.match(guidance, /docs\/known-issues\.md#/)
+      if (path === relative) assert.doesNotMatch(guidance, /--package=/)
+      else assert.ok(guidance.endsWith(`--check --json '${absolute}'`))
+    }
+  }
+
+  rmSync(join(plugin, 'bin', 'repair-session.mjs'))
+  const missingModule = runPlugin('--check', input, '--json')
+  assert.equal(missingModule.status, 1, missingModule.stderr)
+  const missingModuleReport = JSON.parse(missingModule.stdout)
+  assert.match(missingModuleReport.error, /Cannot find module .*repair-session\.mjs/)
+  assert.equal(missingModuleReport.guidance, undefined)
+})
 
 function zstdFrame(text) {
   return zstdCompressSync(Buffer.from(text, 'utf8'), {
@@ -394,57 +453,51 @@ test('fail-all diagnostics report multiple distinct violations in one pass and r
   assert.equal(plan.repaired, false)
 })
 
-test('host prevention: cancelling a program in the AgentLoop settles its tool log before closing the step', async (t) => {
+test('the Code Mode root leaves model-call logging to DSH for calls without a model step', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
-  const started = Promise.withResolvers()
-  class BlockingPtcRuntime extends PtcRuntime {
+  class InlinePtcRuntime extends PtcRuntime {
     language = 'typescript'
     isolation = 'test'
     resolve(req) { return { ...req, cwd: process.cwd(), timeoutMs: 30_000 } }
-    async run({ signal }) {
-      started.resolve()
-      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-      return { output: [], error: { kind: 'abort', message: 'Cancelled' } }
-    }
+    async run() { return { logs: [], value: 'done' } }
   }
-  class ProgramAdapter extends LlmAdapter {
-    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 50_000 } } }
-    async *stream() {
-      const name = 'run_code'
-      const id = 'tc-code'
-      yield { type: 'block-start', index: 0, blockType: 'tool-call', id, name }
-      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: JSON.stringify({ code: 'console.log(1)', description: 'Test cancellation' }) } }
-      yield { type: 'finish', reason: { kind: 'tool-calls' } }
-    }
-  }
-  await ctx.plugin(BlockingPtcRuntime)
+  await ctx.plugin(InlinePtcRuntime)
   await provideWorkingDirectoryFixture(ctx)
-  ctx.llm.registerAdapter(['mock'], new ProgramAdapter())
-  const loop = await mountAgentLoopTestHarness(ctx)
-  const agent = await loop.create(SessionId('cancel-code'), { provider: 'mock', model: 'test' }, { cwd: process.cwd(), delegationDepth: 0 })
-  const scope = createScope(ctx, agent)
-  t.after(() => scope.dispose())
-  await scope.ctx.plugin({ inject: codeModeServices, apply(child) {
-    new CodeModeRegistry(child, { mode: 'hybrid' }).mountRoot()
-  } })
-  agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Run the program' }], source: { kind: 'user' } }))
-  await Promise.race([started.promise, agent.whenIdle().then(() => assert.fail('program did not run'))])
-  agent.cancel({ kind: 'user' })
-  await agent.whenIdle()
 
-  const events = await agent.session.readEvents()
-  const call = events.find(event => event.type === 'tool/call' && event.data.callId === 'tc-code')
-  const results = events.filter(event => event.type === 'tool/result' && event.data.message.toolCallId === 'tc-code')
-  assert.equal(results.length, 1)
-  assert.ok(call.seq < results[0].seq)
-  const stepEnd = events.find(event => event.type === 'step/end')
-  assert.ok(results[0].seq < stepEnd.seq)
-  assert.equal(events.at(-1).type, 'turn/end')
-  assert.equal(events.at(-1).data.reason.kind, 'aborted')
-  const header = releasedV4SessionFormatCodec.encodeHeader(agent.session.header, agent.session.inheritedEventCount)
-  assert.deepEqual(diagnoseV4Log(header, events).violations, [])
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'step/start', data: { turn: 1, step: 1 } },
+    { seq: 2, type: 'step/end', data: { turn: 1, step: 1 } },
+    { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } },
+  ]
+  const agent = {
+    ctx,
+    session: {
+      id: 's-closed',
+      get seq() { return events.length },
+      eventAt: seq => events[seq],
+      header: { cwd: process.cwd() },
+      append(type, data) {
+        const ev = { seq: events.length, type, data }
+        events.push(ev)
+        return ev
+      },
+    },
+  }
+
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
+  const result = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: 'tc-code', name: 'run_code', arguments: JSON.stringify({ code: 'return 1', description: 'test' }) }],
+    agent,
+    signal: new AbortController().signal,
+  })
+  assert.equal(result.results[0].result.isError, false)
+  assert.equal(events.length, 4, 'must not append tool/call or tool/result after turn/end')
 })
 
 test('host prevention: browser/mount pre-step aborts screenshot replacement when turn closes across async await', async () => {

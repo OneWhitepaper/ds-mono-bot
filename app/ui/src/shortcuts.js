@@ -53,12 +53,14 @@ export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined'
   if (uiSnap.shortcuts) return 'shortcuts'
   if (uiSnap.palette) return 'palette'
   if (uiSnap.groupSearch) return 'groupSearch'
-  if (uiSnap.releaseNotes) return 'dialog'
+  if (uiSnap.releaseNotes || uiSnap.announcements) return 'dialog'
   if (uiSnap.memory) return 'memory'
   if (uiSnap.settings) return 'settings'
   if (uiSnap.newChat || uiSnap.exchange || uiSnap.groupActivity || uiSnap.voice || uiSnap.signIn
     || uiSnap.conversationEditor || uiSnap.conversationSearch || uiSnap.conversationMemory) return 'dialog'
   if (hasBlockingDialog(doc)) return 'dialog'
+  // MoMo also mounts Inbox as a full page where surface and history shortcuts stay live.
+  if (uiSnap.inbox && !doc?.querySelector?.('.dsb-inbox-page')) return 'inbox'
   return null
 }
 

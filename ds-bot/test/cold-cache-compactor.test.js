@@ -152,7 +152,7 @@ test('the normal Bot pre-step uses cold compaction only when archived history ca
       }, { surfaceOp: 'append' })
       finish(session, 2)
       session.append('turn/start', { turn: 3 })
-      const preStep = ctx.listeners.get('agent/pre-step').find(listener => /compactColdHistory/.test(String(listener)))
+      const preStep = ctx.listeners.get('agent/pre-step').find(listener => /compactColdCacheSurface/.test(String(listener)))
       const agent = { id: session.id, session, inbox: { nextStep: [], nextTurn: [] } }
       const payload = { agent, step: 1, messages: [], modelSelection: { provider: 'deepseek', model: 'deepseek-chat' } }
       await preStep(payload, async () => ({ kind: 'allow' }))

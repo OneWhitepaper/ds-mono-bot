@@ -150,8 +150,13 @@ else {
   for (const field of ['repository', 'homepage', 'bugs']) {
     if (!pkg[field]) add(MUST, 'package', 'ds-bot/package.json', 0, `no "${field}" field`)
   }
+  // A peer is `"*"` or a lower bound such as `">=0.2.2-rc.5"`; anything else pins the host.
+  const LOWER_BOUND_PEER = /^>=\s*\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u
   for (const [name, range] of Object.entries(pkg.peerDependencies ?? {})) {
-    if (range !== '*') add(KEEP, 'package', 'ds-bot/package.json', 0, `peer ${name} is "${range}", not "*"`)
+    const spec = String(range).trim()
+    if (spec !== '*' && !LOWER_BOUND_PEER.test(spec)) {
+      add(KEEP, 'package', 'ds-bot/package.json', 0, `peer ${name} is "${range}": use "*" or a ">=<version>" lower bound`)
+    }
   }
 }
 for (const name of ['README.md', 'README.zh.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'AGENTS.md', '.gitignore']) {

@@ -6,21 +6,20 @@ Use this reference when locating MoMo bot installations, `DSH_HOME`, `DS_BOT_HOM
 
 | Mode | Detection markers | `DSH_HOME` & Profile | Workspace & Extras |
 |---|---|---|---|
-| **Desktop App** | `DS_BOT_APP=1`, Electron binary, `Settings > General > Locations` | `$DS_BOT_HOME`, `<root>/data`, or new-install default `~/.momo-bot`<br>(profile `profiles/ds-bot`, team home `bot/`) | Workspace: `~/MoMo bot`, `<root>/workspace`, or `<DSH_HOME>/bot/workspace` if `$DS_BOT_HOME` is set alone (overridden by `DS_BOT_WORKSPACE`).<br>Shell data in `DS_BOT_SHELL_DATA`: Windows `%APPDATA%\MoMo bot`, macOS `~/Library/Application Support/MoMo bot`, Linux `${XDG_CONFIG_HOME:-~/.config}/MoMo bot` (`locations.json`, browser `Partitions`, `logs/main.log`). |
+| **Desktop App** | `DS_BOT_APP=1`, Electron binary, `Settings > General > Locations` | `$DS_BOT_HOME`, `<root>/data`, or `~/.ds-bot`<br>(profile `profiles/ds-bot`, team home `bot/`) | Workspace: `~/MoMo bot`, `<root>/workspace`, or `<DSH_HOME>/bot/workspace` if `$DS_BOT_HOME` is set alone (overridden by `DS_BOT_WORKSPACE`).<br>Shell data in `DS_BOT_SHELL_DATA`: Windows `%APPDATA%\MoMo bot`, macOS `~/Library/Application Support/MoMo bot`, Linux `${XDG_CONFIG_HOME:-~/.config}/MoMo bot` (`locations.json`, browser `Partitions`, `logs/main.log`). |
 | **Docker Compose** | Container environment with `/data` volume and `/opt/ds-bot/ds-bot.tgz` | `/data` (when `DSH_HOME=/data`, profile `profiles/web`) | `/workspace` mount; persistent host state under `/data` |
-| **Source Checkout** | Git repo containing `ds-bot/`, `app/`, `start.ps1`, `.ds-bot-local`, or `ds-bot/dev/bench.sh` | Repo-local `.ds-bot-local/data` (via `start.ps1`) or `ds-bot/.dsh-test-<name>` (via `bench.sh`) | Source plugin at `<repo>/ds-bot`, Electron app at `<repo>/app`; `.ds-bot-local/workspace` and `.ds-bot-local/shell` |
+| **Source Checkout** | Git repo containing `ds-bot/`, `app/`, `scripts/start.mjs` (wrapped by `start.cmd`, `start.command`, `start.sh`, `start.ps1`), `.ds-bot-local`, or `ds-bot/dev/bench.sh` | Repo-local `.ds-bot-local/data` (via the source launcher) or `ds-bot/.dsh-test-<name>` (via `bench.sh`) | Source plugin at `<repo>/ds-bot`, Electron app at `<repo>/app`; `.ds-bot-local/workspace` and `.ds-bot-local/shell` |
 | **DSH Plugin** | Standalone `dsh` installation running profile with `ds-bot` dependency | `DSH_HOME` env var, or default `~/.dsh` | `profiles/<profile>/` under `DSH_HOME` (`dsh plugin --profile <profile> add ds-bot`); team home `<DSH_HOME>/bot` |
 
 ### Desktop App First-Run Import Boundary
 
-- Existing teams continue using the `dataDir` and `workspace` saved in `locations.json`; new-install defaults do not relocate them.
-- On first startup, the Desktop App (`app/src/first-run.mjs`, `app/src/profile.mjs`) reads an existing `~/.dsh` installation **read-only** to import the user's Bot team into `DSH_HOME` (`~/.momo-bot` by default for new installations, or `$DS_BOT_HOME`).
+- On first startup, the Desktop App (`app/src/first-run.mjs`, `app/src/profile.mjs`) reads an existing `~/.dsh` installation **read-only** to import the user's Bot team into `DSH_HOME` (`~/.ds-bot` or `$DS_BOT_HOME`).
 - It checks that `state.lock` is inactive and never writes back to `~/.dsh`. Switching back to standalone DSH later does not carry over changes made inside the Desktop App unless exported or copied while both hosts are stopped.
 
 ## Key Environment Variables
 
 - `DSH_HOME`: Root directory holding DSH profiles, sessions, auth/provider state, and `<bot-home>` (`<DSH_HOME>/bot`).
-- `DS_BOT_HOME`: Desktop App environment variable overriding `DSH_HOME`; new installations default to `~/.momo-bot` when no saved path or override exists.
+- `DS_BOT_HOME`: Desktop App environment variable overriding `DSH_HOME` (defaults to `~/.ds-bot`).
 - `DS_BOT_WORKSPACE`: Overrides the default Bot workspace folder (defaults to `~/MoMo bot`, or `<DSH_HOME>/bot/workspace` if `$DS_BOT_HOME` is set alone).
 - `DS_BOT_SHELL_DATA`: Overrides the Electron `<userData>` path holding `locations.json`, browser `Partitions`, and `logs/main.log` (`%APPDATA%\MoMo bot` on Windows).
 - `DS_BOT_APP=1`: Set when running under the Desktop App host.

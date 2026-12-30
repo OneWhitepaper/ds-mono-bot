@@ -8,9 +8,10 @@
 // Usage: node scripts/start-assets.mjs [--check]   (--check exits 1 when a block is stale and
 // writes nothing)
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import * as curves from '../../ds-bot/src/client/springs.js'
 import { themeCss } from '../../ds-bot/src/client/themes.js'
-import { MOMO_CAT } from '../../ds-bot/src/client/momo-cat.js'
-import { MOMO_CAT_ART } from '../../ds-bot/src/client/momo-cat-art.js'
+import { MOMO_CAT } from '../../ds-bot/src/shared/momo-cat.js'
+import { MOMO_CAT_ART } from '../../ds-bot/src/shared/momo-cat-art.js'
 import { MOMO_DESKTOP_THEME, MOMO_SECONDARY_INK } from '../src/desktop-theme.mjs'
 
 const client = new URL('../../ds-bot/src/client/', import.meta.url)
@@ -77,29 +78,13 @@ function tokens(scope = ':root') {
   ]
 }
 
-// motion.js imports React for its hooks; its springs are plain arithmetic, so the module runs
-// here with the React names stubbed out and its own modules imported from their files.
-async function motion() {
-  const source = readFileSync(new URL('motion.js', client), 'utf8')
-  const imports = source.match(/^import .*$/gmu) ?? []
-  const react = imports.map(line => line.match(/^import \{([^}]*)\} from 'react'\r?$/u)).filter(Boolean)
-  const others = imports.filter(line => !/from 'react'\r?$/u.test(line))
-  if (react.length !== 1 || !others.every(line => / from '\.\/[\w-]+\.js'\r?$/u.test(line))) {
-    throw new Error('motion.js: expected one import from react and the rest from ./ modules')
-  }
-  let code = source.replace(react[0][0], `const {${react[0][1].replaceAll(' as ', ': ')}} = {}`)
-  for (const line of others) code = code.replace(line, line.replace(/'\.\/([\w-]+\.js)'/u, (_, file) => `'${new URL(file, client).href}'`))
-  return import(`data:text/javascript,${encodeURIComponent(code)}`)
-}
-
-async function springs(scope = ':root') {
-  const curves = await motion()
+function springs(scope = ':root') {
   return [
-    '/* Generated from ds-bot/src/client/motion.js by scripts/start-assets.mjs; do not edit. */',
+    '/* Generated from ds-bot/src/client/springs.js by scripts/start-assets.mjs; do not edit. */',
     `${scope} {`,
     ...SPRINGS.flatMap((name) => {
       const curve = curves[`SPRING_${name.toUpperCase()}`]
-      if (!curve) throw new Error(`motion.js no longer exports SPRING_${name.toUpperCase()}`)
+      if (!curve) throw new Error(`springs.js no longer exports SPRING_${name.toUpperCase()}`)
       return [`  --spring-${name}: ${curve.easing};`, `  --spring-${name}-ms: ${curve.duration}ms;`]
     }),
     '}',
@@ -119,8 +104,8 @@ function between(text, open, close, block) {
 
 const files = {
   'start.html': async html => between(html, '<!-- mascot -->', '<!-- /mascot -->', mascot()),
-  'start.css': async css => between(between(between(css, '/* tokens */', '/* /tokens */', tokens()), '/* springs */', '/* /springs */', await springs()), '/* mascot motion */', '/* /mascot motion */', mascotMotion()),
-  '../page-card.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens(CARD_FALLBACK_SCOPE)), '/* springs */', '/* /springs */', await springs(CARD_SCOPE)),
+  'start.css': async css => between(between(between(css, '/* tokens */', '/* /tokens */', tokens()), '/* springs */', '/* /springs */', springs()), '/* mascot motion */', '/* /mascot motion */', mascotMotion()),
+  '../page-card.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens(CARD_FALLBACK_SCOPE)), '/* springs */', '/* /springs */', springs(CARD_SCOPE)),
 }
 const check = process.argv.includes('--check')
 const stale = []

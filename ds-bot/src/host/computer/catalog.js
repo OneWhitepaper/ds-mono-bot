@@ -5,19 +5,20 @@
 export const PROVIDERS = { cua: 'cua', driver: 'cua-driver' }
 export const KINDS = ['observe', 'background', 'foreground']
 
-// The macOS provider's single `cua` tool dispatches on params.method. Pure reads and
-// consent-gated selection need no lease. Explicit system input, activation, hover,
-// the legacy system-pointer mouseMove and permission UI use the user's foreground.
-// Other known input retains its application-directed classification.
+// The native CUA provider's single `cua` tool dispatches on params.method. Pure reads and
+// consent-gated selection need no lease; activate, hover, and any call requesting explicit
+// system input (`useSystemInput` in DSH 0.3.0+, or `useSystemPointer` in 0.2.2) raise an
+// app or move the visible pointer/keyboard focus, so they are foreground; permission UI
+// opens on the user's screen. Everything else stays in the app's background.
 const CUA_OBSERVE = new Set([
-  'getCapabilities', 'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'listActions',
-  'screenshot', 'permissionStatus', 'applicationIcons',
+  'getCapabilities', 'getActionSchema', 'listApps', 'findApps', 'getApp', 'listWindows',
+  'getState', 'listActions', 'screenshot', 'permissionStatus', 'applicationIcons',
 ])
 const CUA_FOREGROUND = new Set(['activate', 'hover', 'requestPermission', 'openPermissionSettings'])
-const CUA_SYSTEM_INPUT = new Set(['click', 'pressKey', 'sendKeyEvent', 'drag', 'mouseMove', 'toggleMouse'])
 const CUA_BACKGROUND = new Set([
-  'click', 'scroll', 'drag', 'setValue', 'selectText', 'invoke', 'performAction',
-  'performSecondaryAction', 'typeText', 'paste', 'pressKey', 'sendKeyEvent', 'show', 'launchApp',
+  'click', 'scroll', 'drag', 'mouseMove', 'toggleMouse', 'setValue', 'selectText', 'invoke',
+  'performAction', 'performSecondaryAction', 'typeText', 'paste', 'pressKey', 'sendKeyEvent',
+  'show', 'launchApp',
 ])
 
 // The Cua Driver provider serves one tool per method as `cua_driver_native__<name>`.
@@ -47,13 +48,20 @@ const DRIVER_BACKGROUND = new Set([
 export function classify(name, args = {}) {
   if (name === 'cua') {
     const method = typeof args?.method === 'string' ? args.method : ''
-    const kind = CUA_SYSTEM_INPUT.has(method) && args?.params?.useSystemInput === true ? 'foreground'
-      : method === 'mouseMove'
-      ? (args?.params?.useSystemPointer === true ? 'foreground' : 'background')
+    const systemInput = args?.params?.useSystemInput === true || args?.params?.useSystemPointer === true
+    const kind = systemInput
+      ? 'foreground'
       : CUA_OBSERVE.has(method) ? 'observe'
         : CUA_FOREGROUND.has(method) ? 'foreground'
           : CUA_BACKGROUND.has(method) ? 'background' : 'foreground'
     return { provider: PROVIDERS.cua, kind, method }
+  }
+  // DSH 0.3.0+ built-in CUA exposes `cua_run_code` on non-PTC agents; each nested `cua`
+  // subcall inside it passes through `tools/pre-execute` and is gated per method.
+  // Classifying the outer container as `observe` masks it for `off` Bots while allowing
+  // `view`+ Bots to run programs whose individual calls stay governed by their level.
+  if (name === 'cua_run_code') {
+    return { provider: PROVIDERS.cua, kind: 'observe', method: 'runCode' }
   }
   if (typeof name === 'string' && name.startsWith(DRIVER_PREFIX)) {
     const method = name.slice(DRIVER_PREFIX.length)
@@ -88,13 +96,6 @@ export const DRIVER_REFUSED = new Set([
   'set_config', 'start_recording', 'stop_recording', 'replay_trajectory', 'install_ffmpeg',
   'set_agent_cursor_enabled', 'set_agent_cursor_motion', 'set_agent_cursor_theme',
 ])
-
-// A PTC root exposes only its program entry. Deny accepts future tool names, so
-// these known provider bindings can be masked before that root publishes its SDK.
-export const COMPUTER_TOOL_NAMES = Object.freeze(['cua', ...[...new Set([
-  ...DRIVER_OBSERVE, ...DRIVER_BACKGROUND, ...DRIVER_REFUSED,
-  'bring_to_front', 'move_cursor', 'escalate_session',
-])].map(name => `${DRIVER_PREFIX}${name}`)])
 
 // The kind a level admits. 'off' sees nothing; 'full' matches foreground and
 // skips per-app prompts for non-protected apps.

@@ -75,9 +75,12 @@ test('renderer-only drafts and retries use bounded LRU maps and cancel their rep
   const providerPage = readFileSync(join(clientDir, 'providers-page.js'), 'utf8')
   assert.match(providerPage, /MAX_PROVIDER_DRAFTS = 64/)
   assert.match(providerPage, /lruSet\(drafts, memoryKey,/)
+  const learningState = readFileSync(join(clientDir, 'learning-state.js'), 'utf8')
   const learningCard = readFileSync(join(clientDir, 'learning-card.js'), 'utf8')
-  assert.match(learningCard, /MAX_FAILED_ANSWERS = 128/)
-  assert.equal((learningCard.match(/lruSet\(failedAnswers,/g) ?? []).length, 2)
+  assert.match(learningState, /MAX_FAILED_ANSWERS = 128/)
+  assert.equal((learningState.match(/lruSet\(failedAnswers,/g) ?? []).length, 1)
+  assert.doesNotMatch(learningCard, /failedAnswers\.set\(/)
+  assert.match(learningCard, /recordFailedAnswer/)
   const composerArea = readFileSync(join(repoRoot, 'app', 'ui', 'src', 'composer-area.js'), 'utf8')
   assert.match(composerArea, /MAX_DRAFT_REVISIONS = 256/)
   assert.match(composerArea, /let draftRevisionSeq = 0/)
@@ -104,14 +107,15 @@ test('every --bt-* CSS variable referenced in client styles is defined or an all
   const files = readdirSync(clientDir, { recursive: true }).filter(name => name.endsWith('.js'))
   const defined = new Set([
     // Runtime-injected CSS variables set via JS inline styles or themes.js/inks.js/skin.js
-    '--bt-accent-ink', '--bt-size', '--bt-stack-size', '--bt-lc-w', '--bt-mem-w',
+    '--bt-accent-ink', '--bt-size', '--bt-stack-size', '--bt-lc-w', '--bt-mem-w', '--bt-chat-left',
     '--bt-panel-w', '--bt-fold-top', '--bt-fill', '--bt-origin', '--bt-first-sep',
     '--bt-placeholder', '--bt-steer-unread', '--bt-level', '--bt-caption-start',
     '--bt-leftcol-fill', '--bt-fx-blur-2', '--bt-fx-blur-3', '--bt-fx-blur-4',
     '--bt-fx-blur-5', '--bt-fx-blur-6', '--bt-browser-bar', '--bt-col-w',
     '--bt-tint', '--bt-bg', '--bt-fg', '--bt-ink-mix', '--bt-ring',
-    '--bt-hue', '--bt-im-', '--bt-effort-p', '--bt-dot-p',
+    '--bt-hue', '--bt-im-', '--bt-preset-', '--bt-effort-p', '--bt-dot-p',
     '--bt-skin-sidebar', '--bt-skin-main', '--bt-skin-card',
+    '--bt-bot-light-pale', '--bt-bot-light-deep', '--bt-bot-dark-pale', '--bt-bot-dark-deep',
   ])
   const used = new Map()
   for (const file of files) {
@@ -259,7 +263,8 @@ test('PendingComputerHandoff keeps footer inside section and opens details compu
     hold: { id: 'h-1', callId: 'c-1', reason: 'Sign in', by: 'bot' },
     actions,
   })
-  const tree = typeof raw?.type === 'function' ? raw.type(raw.props) : raw
+  let tree = raw
+  while (typeof tree?.type === 'function') tree = tree.type(tree.props)
   const section = findAll(tree, n => n.type === 'section')[0]
   assert.ok(section, 'section.bt-q.bt-handoff should render')
   const foots = findAll(section, n => n.props?.className === 'bt-q-foot')
@@ -447,7 +452,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
     openOverlays.push(menuEl)
     observerCb([{ type: 'childList', target: chatFlowTarget, addedNodes: [menuEl], removedNodes: [] }])
     assert.equal(rafQueue.size, 1, 'inline [role="menu"] inside [data-chat-flow] must schedule rAF')
-    for (const fn of Array.from(rafQueue.values())) fn()
+    for (const fn of [...rafQueue.values()]) fn()
     rafQueue.clear()
     renderView()
     assert.deepEqual(shownCalls.at(-1), ['t1', null], 'overlapping inline menu must hide native guest view')
@@ -456,7 +461,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
     openOverlays.length = 0
     observerCb([{ type: 'childList', target: chatFlowTarget, addedNodes: [], removedNodes: [menuEl] }])
     assert.equal(rafQueue.size, 1, 'removing inline [role="menu"] inside [data-chat-flow] must schedule rAF')
-    for (const fn of Array.from(rafQueue.values())) fn()
+    for (const fn of [...rafQueue.values()]) fn()
     rafQueue.clear()
     renderView()
     assert.deepEqual(shownCalls.at(-1), ['t1', { left: 400, top: 0, width: 500, height: 700 }], 'closing inline menu restores guest view')
@@ -472,7 +477,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
 })
 
 test('AppearancePage preset and default accent swatches cancel pending debounced custom accent', async () => {
-  const code = await loadClientBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadClientBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   const icon = () => null
@@ -516,7 +521,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
         setPrefs: patch => { saved.push(patch); return Promise.resolve() },
         folders: () => Promise.resolve({ team: '/tmp/work' }),
       }
-      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page: 'appearance', id: null, roster, actions, useUpdate: sel => sel({}),
       }))
       const colorInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'color')[0]
@@ -531,7 +536,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
       btn.props.onClick()
       assert.equal(timers.size, timersBefore, 'clicking swatch must clear pending debounce timer')
 
-      for (const fn of Array.from(timers.values())) fn()
+      for (const fn of [...timers.values()]) fn()
       timers.clear()
       harness.unmount()
       return saved
@@ -543,7 +548,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
     const presetSaved = runScenario(tree => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-swatch')[0])
     assert.equal(presetSaved.length, 1, 'preset accent must not be overwritten by cancelled custom accent')
     assert.notEqual(presetSaved[0].accent, '#ff00aa')
-    assert.ok(typeof presetSaved[0].accent === 'string' && presetSaved[0].accent.startsWith('#'))
+    assert.equal(presetSaved[0].accent, 'deepseek', 'preset accents save their identity, not a literal color')
   } finally {
     harness.unmount()
     globalThis.window = origWin
@@ -580,9 +585,9 @@ test('PanelStrip repositions active capsule when sibling tab titles grow, tabs s
 
   try {
     const botTab = { isConnected: true, offsetLeft: 0, offsetWidth: 40 }
-    const tab1 = { isConnected: true, offsetLeft: 44, offsetWidth: 60 }
-    const tab2 = { isConnected: true, offsetLeft: 108, offsetWidth: 80 }
-    const tab3 = { isConnected: true, offsetLeft: 44, offsetWidth: 96 }
+    const tab1 = { isConnected: true, offsetLeft: 44, offsetWidth: 60, dataset: { key: 'browser:t1' } }
+    const tab2 = { isConnected: true, offsetLeft: 108, offsetWidth: 80, dataset: { key: 'browser:t2' } }
+    const tab3 = { isConnected: true, offsetLeft: 44, offsetWidth: 96, dataset: { key: 'browser:t3' } }
     let currentTabs = { t1: tab1, t2: tab2 }
     const box = {
       offsetWidth: 400,
@@ -594,6 +599,7 @@ test('PanelStrip repositions active capsule when sibling tab titles grow, tabs s
       },
       querySelectorAll(sel) {
         if (sel === '.bt-ptab-bot, .bt-ptab-wrap') return [botTab, ...Object.values(currentTabs)]
+        if (sel === '.bt-ptab-wrap') return Object.values(currentTabs)
         return []
       },
     }
@@ -701,7 +707,7 @@ test('useEscape priority stack lets DetailsDrawer rename and ImportMenu consume 
 
   const fireWindowEscape = (extra = {}) => {
     const event = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {}, ...extra }
-    for (const fn of Array.from(listeners)) fn(event)
+    for (const fn of [...listeners]) fn(event)
     return event
   }
 
@@ -1128,13 +1134,14 @@ test('BotPanel and PanelStrip unify workspace tabs with Details/Side chat, keep 
       useComputer: sel => sel({}),
     }
 
-    // 1. DSH plugin mode (workspace omitted): zero workspace DOM, no strip when no tabs/sides/task.
+    // 1. DSH plugin mode (workspace omitted): zero workspace DOM; the strip is there from the start, so opening the first tab moves nothing.
     let tree = harness.render(harness.React.createElement(BotPanel, {
       ...baseProps,
       roster: { ...roster, sideChats: {} },
       pane: { id: 'b1', view: 'details', renaming: false, tab: null, side: null },
     }))
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-ptabs').length, 0)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ptabs').length, 1)
+    assert.equal(findAll(tree, n => n.props?.role === 'tab' && String(n.props.className).startsWith('bt-ptab')).length, 1)
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('bt-panel-workspace')).length, 0)
     assert.equal(tree.props['data-view'], 'details')
     assert.equal(tree.props.style['--bt-panel-w'], '320px')
@@ -1166,6 +1173,8 @@ test('BotPanel and PanelStrip unify workspace tabs with Details/Side chat, keep 
     const termWrap = findAll(tree, n => n.props?.['data-ws-tab'] === 'terminal')[0]
     findAll(termWrap, n => n.props?.role === 'tab')[0].props.onAuxClick({ button: 1, preventDefault() {} })
     assert.deepEqual(closedTabs, ['files', 'terminal'])
+    // Terminal was in front: Details, the tab used before it, is shown as it closes.
+    assert.deepEqual(viewsSet.splice(0), ['details'])
 
     // 3. Switching to Details keeps workspace mounted with hidden=true and visible=false!
     tree = harness.render(harness.React.createElement(BotPanel, {
@@ -1208,10 +1217,10 @@ test('BotPanel and PanelStrip unify workspace tabs with Details/Side chat, keep 
     assert.equal(tree.props['data-view'], 'workspace')
     assert.equal(findAll(tree, n => n.props?.className === 'bt-drawer-body').length, 0)
 
-    // 5. PanelStrip active capsule tracks [data-ws-tab="..."] including plugin IDs with colons.
+    // 5. PanelStrip active capsule tracks workspace tab keys including plugin IDs with colons.
     harness.unmount()
-    const wsNodeA = { isConnected: true, offsetLeft: 50, offsetWidth: 70 }
-    const wsNodeB = { isConnected: true, offsetLeft: 124, offsetWidth: 90 }
+    const wsNodeA = { isConnected: true, offsetLeft: 50, offsetWidth: 70, dataset: { key: 'ws:files' } }
+    const wsNodeB = { isConnected: true, offsetLeft: 124, offsetWidth: 90, dataset: { key: 'ws:plugin:ext' } }
     const box = {
       offsetWidth: 400,
       scrollLeft: 0,
@@ -1256,6 +1265,57 @@ test('BotPanel and PanelStrip unify workspace tabs with Details/Side chat, keep 
     assert.equal(capsule.style.left, '124px')
     assert.equal(capsule.style.right, '186px')
     assert.equal(panelClosed, 0)
+    harness.unmount()
+
+    // 6. Reopening PanelStrip during the `leaving` linger window after closing a peeked tab
+    // must NOT misdetect an external tab disappearance and hijack the newly opened view.
+    const selectedWs = []
+    const viewCalls = []
+    const renderLingerStrip = ({ leaving, view, wsTabs, activeWs }) => {
+      harness.render(harness.React.createElement(PanelStrip, {
+        bot: { id: 'b1', name: 'Chief' },
+        roomSubject: undefined,
+        subject: 'b1',
+        view,
+        ids: [],
+        active: null,
+        sides: [],
+        side: null,
+        hasSubjectDetails: true,
+        leaving,
+        workspace: {
+          tabs: wsTabs,
+          active: activeWs,
+          onSelect: id => selectedWs.push(id),
+          onCloseTab() {},
+        },
+        canBrowse: false,
+        reading: false,
+        onView: v => viewCalls.push(v),
+        actions,
+        useBrowserPages: sel => sel({}),
+      }), (stripTree) => {
+        const wrapNode = findAll(stripTree, n => n.props?.className === 'bt-ptabs-in')[0]
+        const indNode = findAll(stripTree, n => n.props?.className === 'bt-ptab-ind')[0]
+        if (!wrapNode.props.ref.current) {
+          wrapNode.props.ref.current = box
+          indNode.props.ref.current = capsule
+        }
+      })
+    }
+    const filesTab = { id: 'files', label: 'Files', icon: DummyIcon, closable: true }
+    const peekTab = { id: 'preview:peek.js', label: 'peek.js', icon: DummyIcon, closable: true, collapses: true }
+    // Visit Files first so the MRU trail ends on ws:files, then open peek.js over a closed panel.
+    renderLingerStrip({ leaving: false, view: 'workspace', wsTabs: [filesTab], activeWs: 'files' })
+    renderLingerStrip({ leaving: false, view: 'workspace', wsTabs: [filesTab, peekTab], activeWs: 'preview:peek.js' })
+    // Peek collapses the panel; Overlays keeps PanelStrip mounted with leaving: true during the 300ms linger.
+    renderLingerStrip({ leaving: true, view: 'workspace', wsTabs: [filesTab], activeWs: 'files' })
+    // User reopens onto Details within 300ms: must NOT hijack back to ws:files.
+    selectedWs.length = 0
+    viewCalls.length = 0
+    renderLingerStrip({ leaving: false, view: 'details', wsTabs: [filesTab], activeWs: 'files' })
+    assert.deepEqual(selectedWs, [], 'reopening onto Details during leaving linger must not hijack to ws:files')
+    assert.deepEqual(viewCalls, [], 'reopening onto Details during leaving linger must not override onView')
     harness.unmount()
   } finally {
     harness.unmount()
@@ -1302,13 +1362,13 @@ test('PanelStrip translates vertical wheel to horizontal scroll, tracks overflow
 
     // macOS drag rule excludes .bt-ptabs-in so wheel/trackpad scrolling is never swallowed.
     assert.match(SHELL_CSS, /html\[data-platform=darwin\] \.bt-panel \[data-window-drag\] :is\([^)]*\.bt-ptabs-in[^)]*\)\{-webkit-app-region:no-drag\}/)
-    // The MoMo agent mark keeps the sidebar row background transparent.
+    // DSH Agent whale sits cleanly on transparent background without a fake-selected grey disc.
     assert.match(SIDEBAR_CSS, /\.bt-agent-ava\{[^}]*background:transparent/)
     assert.doesNotMatch(SIDEBAR_CSS, /\.bt-agent-ava\{[^}]*background:var\(--bt-hover\)/)
 
     const listeners = new Map()
     const botTab = { isConnected: true, offsetLeft: 0, offsetWidth: 64 }
-    const tabFiles = { isConnected: true, offsetLeft: 68, offsetWidth: 96 }
+    const tabFiles = { isConnected: true, offsetLeft: 68, offsetWidth: 96, dataset: { key: 'ws:files' } }
     const box = {
       offsetWidth: 260,
       clientWidth: 260,

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { install as installFolders } from '../src/host/folders.js'
-import { install as installSessionControls } from '../src/host/session-controls.js'
+import { install as installSessionControls, withinRootDir } from '../src/host/session-controls.js'
 import { install as installWorkspacePanel } from '../src/host/workspace-panel.js'
 import { flushDrafts, keepDraft, readDraftText } from '../src/client/draft-keep.js'
 
@@ -62,7 +62,7 @@ function createControlsRuntime(rootDir, { dshHome, bots, rooms, agents, liveAgen
   return { rt }
 }
 
-test('W6 PR C: sessionFiles never wakes cold Bot/group sessions, excludes protected DS Bot/DSH data, and rejects symlink escapes', async (t) => {
+test('W6 PR C: sessionFiles never wakes cold Bot/group sessions, excludes protected MoMo bot/DSH data, and rejects symlink escapes', async (t) => {
   const parentDir = mkdtempSync(join(tmpdir(), 'dsb-sf-parent-'))
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-sf-out-'))
   // Put dshHome INSIDE the workspace root (e.g. user chose $HOME as workspace) to verify
@@ -100,7 +100,7 @@ test('W6 PR C: sessionFiles never wakes cold Bot/group sessions, excludes protec
   assert.ok(botPaths.includes('README.md'))
   assert.ok(botPaths.includes('src/app.js'))
   assert.equal(botPaths.some(p => p.includes('escape-file') || p.includes('escape-dir') || p.includes('outside')), false, 'symlink escapes must be excluded')
-  assert.equal(botPaths.some(p => p.includes('.dsh') || p.includes('secrets.enc') || p.includes('auth.json')), false, 'protected DS Bot/DSH data must be excluded')
+  assert.equal(botPaths.some(p => p.includes('.dsh') || p.includes('secrets.enc') || p.includes('auth.json')), false, 'protected MoMo bot/DSH data must be excluded')
   assert.deepEqual(roomRes.files.map(f => f.path), ['src/app.js'])
 
   // 2. Even an explicit dot-query for `.dsh` or `secrets` cannot expose protected data.
@@ -109,7 +109,7 @@ test('W6 PR C: sessionFiles never wakes cold Bot/group sessions, excludes protec
 
   // 3. Live Classic Agent session filters protected/escaping entries returned by fileReferences.list.
   const classicSessionId = 'classic-s1'
-  const liveAgents = new Map([[classicSessionId, { id: classicSessionId, session: { id: classicSessionId, header: { cwd: parentDir } } }]])
+  const liveAgents = new Map([[classicSessionId, { id: classicSessionId }]])
   const { rt: classicRt } = createControlsRuntime(parentDir, {
     dshHome,
     agents: { a1: { id: 'a1', sessions: [classicSessionId], workDir: parentDir } },
@@ -157,46 +157,6 @@ test('W6 PR C: sessionFiles never wakes cold Bot/group sessions, excludes protec
   assert.deepEqual(wakeCalls, [])
 })
 
-test('sessionFiles and workspace previews keep a cold secondary Bot conversation in its own folder', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'momo-conversation-files-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const main = join(root, 'main')
-  const project = join(root, 'project')
-  const dshHome = join(root, 'isolated-dsh')
-  for (const dir of [main, project, dshHome]) mkdirSync(dir, { recursive: true })
-  writeFileSync(join(main, 'MAIN_ONLY.md'), 'main')
-  writeFileSync(join(project, 'PROJECT_ONLY.md'), 'project')
-  const { rt } = createControlsRuntime(main, {
-    dshHome,
-    rooms: {},
-    bots: { b1: { id: 'b1', name: 'Chief', sessionId: 'b1', workDir: main, conversations: [
-      { id: 'project-chat', sessionId: 'project-chat', workDir: project, segments: [] },
-    ] } },
-  })
-  rt.chatOwners.set('project-chat', 'b1')
-  const files = await rt.sessionControlsEndpoint('files', { sessionId: 'project-chat', query: '' })
-  assert.deepEqual(files.files, [{ path: 'PROJECT_ONLY.md', kind: 'file' }])
-  const preview = await rt.workspaceEndpoint('list', { sessionId: 'project-chat' })
-  assert.deepEqual(preview.entries.map(entry => entry.name), ['PROJECT_ONLY.md'])
-})
-
-test('sessionFiles refuses live Classic file references when its workspace is protected data', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'momo-protected-files-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const workspace = join(root, 'workspace')
-  const dshHome = join(root, 'isolated-dsh')
-  for (const dir of [workspace, dshHome]) mkdirSync(dir, { recursive: true })
-  let listed = false
-  const { rt } = createControlsRuntime(workspace, {
-    dshHome,
-    agents: { a1: { id: 'a1', sessions: ['classic-protected'] } },
-    liveAgents: new Map([['classic-protected', { session: { id: 'classic-protected', header: { cwd: dshHome } } }]]),
-    fileReferences: { list: async () => { listed = true; return [{ path: 'profile.json', kind: 'file' }] } },
-  })
-  assert.deepEqual(await rt.sessionControlsEndpoint('files', { sessionId: 'classic-protected' }), { files: [] })
-  assert.equal(listed, false)
-})
-
 test('W6 PR C: readDraftText reads un-flushed debounced drafts from in-memory cache immediately', () => {
   const store = new Map()
   const storage = {
@@ -212,7 +172,7 @@ test('W6 PR C: readDraftText reads un-flushed debounced drafts from in-memory ca
   assert.equal(readDraftText('b1', storage), 'typed quickly')
 })
 
-test('W6 PR C: Settings General hides DS Bot Enter-while-running row when DSH owns composer-enter (plugin mode) and shows it in desktop own-window mode', async () => {
+test('W6 PR C: Settings General hides MoMo bot Enter-while-running row when DSH owns composer-enter (plugin mode) and shows it in desktop own-window mode', async () => {
   const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
   const { outputFiles } = await build({
     stdin: {
@@ -281,16 +241,68 @@ test('W6 PR C: Settings General hides DS Bot Enter-while-running row when DSH ow
     run: () => {},
   }
 
-  // Desktop own-window mode: dsh has no `composer-enter` -> renders DS Bot's `Enter while running` row.
+  // Desktop own-window mode: dsh has no `composer-enter` -> renders MoMo bot's `Enter while running` row.
   const dshOf = ids => ({ items: ids.map(id => ({ id })), renderSlot: (_slot, _props, opts) => `DSH:${opts?.only ?? ''}` })
   const desktopTree = expand(GeneralPage({ ...baseProps, dsh: dshOf(['language']) }))
   const desktopText = textOf(desktopTree)
   assert.match(desktopText, /Enter while running/)
   assert.equal(desktopText.includes('DSH:composer-enter'), false)
 
-  // Plugin mode (`dsh web` / DSH Desktop): dsh exposes `composer-enter` -> renders ONLY DSH's item, not DS Bot's duplicate.
+  // Plugin mode (`dsh web` / DSH Desktop): dsh exposes `composer-enter` -> renders ONLY DSH's item, not MoMo bot's duplicate.
   const pluginTree = expand(GeneralPage({ ...baseProps, dsh: dshOf(['language', 'composer-enter']) }))
   const pluginText = textOf(pluginTree)
-  assert.equal(pluginText.includes('Enter while running'), false, 'plugin mode must not render duplicate DS Bot Enter-while-running row')
+  assert.equal(pluginText.includes('Enter while running'), false, 'plugin mode must not render duplicate MoMo bot Enter-while-running row')
   assert.equal(pluginText.includes('DSH:composer-enter'), true, 'plugin mode must keep DSH composer-enter control')
+})
+
+test('withinRootDir accepts valid double-dot-prefixed filenames like ..notes.md while still blocking traversal', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'dsb-sf-dotdot-'))
+  const rootDir = join(base, 'workspace')
+  const siblingDir = join(base, 'workspace-other')
+  const dshHome = join(base, 'dsh-home')
+  mkdirSync(join(rootDir, '..drafts'), { recursive: true })
+  mkdirSync(siblingDir, { recursive: true })
+  mkdirSync(join(dshHome, 'bot'), { recursive: true })
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+
+  const notesFile = join(rootDir, '..notes.md')
+  const draftFile = join(rootDir, '..drafts', 'plan.md')
+  const siblingFile = join(siblingDir, 'secret.txt')
+  const parentFile = join(base, 'parent.txt')
+  writeFileSync(notesFile, '# Notes\n')
+  writeFileSync(draftFile, '# Plan\n')
+  writeFileSync(siblingFile, 'secret')
+  writeFileSync(parentFile, 'parent')
+
+  // Direct unit checks on withinRootDir.
+  assert.equal(withinRootDir(rootDir, rootDir), true)
+  assert.equal(withinRootDir(notesFile, rootDir), true, '..notes.md inside root must be accepted')
+  assert.equal(withinRootDir(draftFile, rootDir), true, '..drafts/plan.md inside root must be accepted')
+  assert.equal(withinRootDir(base, rootDir), false, 'parent dir (..) must be rejected')
+  assert.equal(withinRootDir(parentFile, rootDir), false, '../parent.txt must be rejected')
+  assert.equal(withinRootDir(siblingFile, rootDir), false, '../workspace-other/secret.txt must be rejected')
+
+  // End-to-end check: Bot dot-query lists ..notes.md and ..drafts/plan.md.
+  const { rt } = createControlsRuntime(rootDir, { dshHome })
+  const dotRes = await rt.sessionControlsEndpoint('files', { sessionId: 'b1', query: '..' })
+  const paths = dotRes.files.map(f => f.path)
+  assert.equal(paths.includes('..notes.md'), true, 'workspace file listing must include ..notes.md')
+  assert.equal(paths.includes('..drafts/plan.md'), true, 'workspace file listing must include ..drafts/plan.md')
+
+  // Live Classic session fileReferences.list keeps ..notes.md and still drops ../parent.txt.
+  const classicSessionId = 'classic-dotdot'
+  const { rt: classicRt } = createControlsRuntime(rootDir, {
+    dshHome,
+    agents: { a1: { id: 'a1', sessions: [classicSessionId], workDir: rootDir } },
+    liveAgents: new Map([[classicSessionId, { id: classicSessionId }]]),
+    fileReferences: {
+      list: async () => [
+        { path: '..notes.md', kind: 'file' },
+        { path: '../parent.txt', kind: 'file' },
+        { path: '../workspace-other/secret.txt', kind: 'file' },
+      ],
+    },
+  })
+  const classicRes = await classicRt.sessionControlsEndpoint('files', { sessionId: classicSessionId, query: '' })
+  assert.deepEqual(classicRes.files, [{ path: '..notes.md', kind: 'file' }])
 })

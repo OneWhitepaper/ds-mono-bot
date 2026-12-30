@@ -35,7 +35,7 @@ function statusHint(api) {
   if (api.status === 'readonly') return t('Read-only window: API is served by the primary window.')
   if (api.status === 'error' && api.error) return api.error
   if (api.status === 'running' && api.baseUrl) return t('Running at {url}', { url: api.baseUrl })
-  return t('Off. External apps cannot reach MoMo bot.')
+  return null
 }
 
 function targetSummary(token) {
@@ -204,6 +204,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
       h(Row, {
         label: t('Enable local API server'),
         tour: 'api-switch',
+        settingId: 'api-enable',
         hint: statusHint(api),
         className: api.status === 'error' ? 'bt-phone-warn' : '',
       },
@@ -213,7 +214,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
         disabled: busy || readOnly,
         onChange: enabled => void run(actions.apiSet({ enabled })),
       })),
-      h(Row, { label: t('OpenAI compatibility'), hint: t('Expose /compat/openai/v1/* endpoints for existing OpenAI clients.') },
+      h(Row, { label: t('OpenAI compatibility'), settingId: 'api-openai-compat' },
         h(Switch, {
           on: api.openaiCompat !== false,
           label: t('OpenAI compatibility'),
@@ -280,6 +281,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
     h(Section, {
       title: t('Access tokens'),
       tour: 'api-add',
+      settingId: 'api-tokens',
       action: !creating && !readOnly
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setCreating(true) }, t('New token'))
         : null,
@@ -322,7 +324,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
           : null,
         privateBots.length > 0
           ? h('div', { className: 'bt-api-private-box' },
-            h('span', { className: 'bt-api-group-label' }, t('Private Bots (excluded by default)')),
+            h('span', { className: 'bt-api-group-label' }, t('Include private Bots')),
             h('div', { className: 'bt-api-chip-grid' }, privateBots.map(bot => h('label', { key: bot.id, className: 'bt-api-chip' },
               h('input', { type: 'checkbox', checked: privateBotIds.includes(bot.id), onChange: () => toggleItem(privateBotIds, setPrivateBotIds, bot.id) }),
               h('span', null, bot.name)))),
@@ -351,8 +353,8 @@ export function ApiPage({ roster, actions, Section, Row }) {
             : null),
         h('div', { className: 'bt-api-limits' },
           h('label', { className: 'bt-api-field' },
-            h('span', null, t('Expires in days (optional)')),
-            h('input', { className: 'bt-input', type: 'number', min: 1, max: 3650, value: expireDays, onChange: e => setExpireDays(e.target.value) })),
+            h('span', null, t('Expires in days')),
+            h('input', { className: 'bt-input', type: 'number', min: 1, max: 3650, placeholder: t('Never expires'), value: expireDays, onChange: e => setExpireDays(e.target.value) })),
           h('label', { className: 'bt-api-field' },
             h('span', null, t('Max concurrent runs')),
             h('input', { className: 'bt-input', type: 'number', min: 1, max: 500, value: maxConcurrent, onChange: e => setMaxConcurrent(e.target.value) })),
@@ -369,9 +371,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
           }, t('Create token'))))
       : null,
 
-    (api.tokens ?? []).length === 0
-      ? h(Row, { label: t('No tokens yet') })
-      : api.tokens.map(token => h('div', { key: token.keyId, className: 'bt-set-row bt-api-token-row' },
+    (api.tokens ?? []).map(token => h('div', { key: token.keyId, className: 'bt-set-row bt-api-token-row' },
         h('div', { className: 'bt-set-copy' },
           h('div', { className: 'bt-api-token-title' },
             h('span', null, token.name),
@@ -395,6 +395,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
 
     h(Section, {
       title: t('Recent API activity'),
+      settingId: 'api-audit',
       action: h('div', { className: 'bt-api-audit-actions' },
         auditOpen ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: loadAudit }, t('Refresh')) : null,
         auditOpen && !readOnly && audit.entries.length > 0
@@ -403,7 +404,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setAuditOpen(v => !v) }, auditOpen ? t('Hide') : t('Show'))),
     },
     !auditOpen
-      ? h(Row, { label: t('Audit log records metadata only (never tokens or message text).') })
+      ? null
       : audit.entries.length === 0
         ? h(Row, { label: t('No API requests recorded yet') })
         : audit.entries.map((entry, idx) => h('div', { key: `${entry.time}-${idx}`, className: 'bt-set-row bt-api-audit-row' },

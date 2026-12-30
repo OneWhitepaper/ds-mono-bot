@@ -1,4 +1,4 @@
-// macOS in-place self-updater for the signed MoMo distribution.
+// macOS in-place self-updater for ad-hoc signed builds.
 // Squirrel.Mac (used by electron-updater on darwin) rejects ad-hoc signed bundles because their
 // CDHash changes on every build. This module implements the same updater contract that
 // watchUpdates() expects: it downloads the matching macOS zip from GitHub Releases over HTTPS,
@@ -11,12 +11,35 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { accessSync, constants, createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
-import { isNewer, parseVersion, RELEASES_URL } from './updates.mjs'
-import { APP_ID, APPLE_TEAM_ID, ARTIFACT_PREFIX, COMPUTER_USE_BUNDLE_ID } from './legacy.mjs'
+import {
+  isSafeSingleName,
+  makeHttpStatusError,
+  parseSha256Sums,
+  resolveGitHubAssetFromWebFallback,
+  SUMS_ASSET,
+} from './update-feed-helpers.mjs'
+import {
+  cleanReleaseVersion,
+  compareVersionDesc,
+  defaultUpdateChannel,
+  fetchGitHubReleasesPages,
+  isEligibleUpdate,
+  isNewer,
+  isRollbackEligible,
+  LATEST_RELEASE_API_URL,
+  normalizeUpdateChannel,
+  parseVersion,
+  RELEASES_URL,
+  summarizeReleaseNotes,
+} from './updates.mjs'
+
+export { parseSha256Sums }
+
+import { APP_ID, APPLE_TEAM_ID, COMPUTER_USE_BUNDLE_ID } from './legacy.mjs'
 
 const DEFAULT_BUNDLE_ID = APP_ID
-const SUMS_ASSET = 'SHA256SUMS.txt'
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+const ROLLBACK_CACHE_TTL_MS = 10 * 60_000
 
 // Detached helper script: waits for the Electron process to exit, stages the verified new bundle
 // beside the target on the same filesystem, atomically exchanges it with NSFileManager's
@@ -133,20 +156,6 @@ export function resolveMacAppBundle(execPath, { access = accessSync } = {}) {
   return { eligible: true, appPath }
 }
 
-/** Parse a `SHA256SUMS.txt` file into a map of filename -> lowercase 64-char hex digest. */
-export function parseSha256Sums(text) {
-  const result = new Map()
-  if (typeof text !== 'string') return result
-  for (const rawLine of text.split(/\r?\n/u)) {
-    const line = rawLine.trim()
-    if (line === '') continue
-    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/u.exec(line)
-    if (match === null) continue
-    result.set(match[2].trim(), match[1].toLowerCase())
-  }
-  return result
-}
-
 function isLoopbackHttp(url) {
   try {
     const parsed = new URL(url)
@@ -167,6 +176,15 @@ function isAllowedFeedUrl(url) {
   }
 }
 
+function isHttpsPageUrl(url) {
+  if (typeof url !== 'string') return false
+  try {
+    return new URL(url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 function isAllowedAssetUrl(url, allowLocalHttp) {
   if (typeof url !== 'string' || url.trim() === '') return false
   try {
@@ -177,11 +195,6 @@ function isAllowedAssetUrl(url, allowLocalHttp) {
   } catch {
     return false
   }
-}
-
-function isSafeSingleName(name) {
-  return typeof name === 'string' && name !== '' && name !== '.' && name !== '..'
-    && !name.includes('/') && !name.includes('\\') && !name.includes('\0')
 }
 
 function execFileAsync(execFileImpl, file, args, options = {}) {
@@ -311,22 +324,69 @@ export function createMacUpdater({
   spawn = defaultSpawn,
   quit,
   onWillQuit,
+  onBeforeRollbackSwap,
+  onRollbackSwapAborted,
   shouldInstallOnQuit = () => true,
   log = console,
   pid = process.pid,
   access = accessSync,
   stat = statSync,
+  channel,
 }) {
   const emitter = new EventEmitter()
   let feedUrl = RELEASES_URL
+  let activeChannel = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
   let pendingRelease = null
   let staged = null
   let activeDownload = null
+  let activeCancel = null
+  let activeCheckController = null
+  let checkGen = 0
   let quitHookRegistered = false
   let pendingExplicitRelaunch = null
   let installTriggered = false
+  let rollbackCache = { at: 0, locale: '', versions: [], releases: new Map() }
+  let rollbackListInFlight = null
+  let rollbackListGen = 0
+  let lastRollbackLocale = ''
+  let feedEtagCache = null
+  let latestEtagCache = null
+
+  const abortInFlightCheck = () => {
+    checkGen += 1
+    if (activeCheckController !== null) {
+      const controller = activeCheckController
+      activeCheckController = null
+      controller.abort()
+    }
+  }
 
   const allowLocalHttp = () => isLoopbackHttp(feedUrl)
+
+  const isStagedValid = (entry = staged) => {
+    if (!entry) return false
+    return entry.isRollback === true
+      ? isRollbackEligible(entry.version, current)
+      : isEligibleUpdate(entry.version, current, activeChannel)
+  }
+
+  const discardStagedIfIneligible = () => {
+    if (staged && !isStagedValid(staged)) {
+      const dir = staged.stageDir
+      staged = null
+      pendingExplicitRelaunch = null
+      safeRm(dir)
+    }
+  }
+
+  const discardRollback = () => {
+    if (staged?.isRollback === true) {
+      const dir = staged.stageDir
+      staged = null
+      pendingExplicitRelaunch = null
+      safeRm(dir)
+    }
+  }
 
   const spawnSwap = ({ relaunch }) => {
     if (!staged) return false
@@ -352,12 +412,26 @@ export function createMacUpdater({
     quitHookRegistered = true
     onWillQuit(() => {
       if (installTriggered || !staged) return
+      if (!isStagedValid(staged)) {
+        discardStagedIfIneligible()
+        return
+      }
       if (pendingExplicitRelaunch !== null) {
+        if (staged.isRollback === true && typeof onBeforeRollbackSwap === 'function') {
+          try {
+            onBeforeRollbackSwap(staged.version)
+          } catch (error) {
+            log.error(`MoMo bot: failed to save rollback preferences before swap: ${error instanceof Error ? error.message : String(error)}`)
+            pendingExplicitRelaunch = null
+            onRollbackSwapAborted?.(error)
+            return
+          }
+        }
         installTriggered = true
         spawnSwap({ relaunch: pendingExplicitRelaunch })
         return
       }
-      if (updater.autoInstallOnAppQuit === true && shouldInstallOnQuit()) {
+      if (staged.isRollback !== true && updater.autoInstallOnAppQuit === true && shouldInstallOnQuit()) {
         installTriggered = true
         spawnSwap({ relaunch: false })
       }
@@ -418,16 +492,24 @@ export function createMacUpdater({
     return stagedApp
   }
 
-  const downloadUpdate = (cancellationToken) => {
+  const downloadAndStageRelease = (release, cancellationToken, { isRollback = false } = {}) => {
     if (activeDownload !== null) return activeDownload
-    if (pendingRelease === null) return Promise.reject(new Error('No pending update to download'))
-    const release = pendingRelease
-    const signal = cancellationToken?.signal
+    const internalController = new AbortController()
+    const abortDownload = () => { internalController.abort() }
+    if (cancellationToken?.cancelled || cancellationToken?.signal?.aborted) {
+      abortDownload()
+    } else {
+      cancellationToken?.signal?.addEventListener?.('abort', abortDownload, { once: true })
+      cancellationToken?.onCancel?.(abortDownload)
+    }
+    const signal = internalController.signal
     const stageName = `v${release.version}-${Date.now()}`
     if (!isSafeSingleName(stageName) || !isSafeSingleName(release.assetName)) {
       return Promise.reject(new Error('Unsafe update version or asset name'))
     }
     const stageDir = join(stagingRoot, stageName)
+    const cancelRef = { cancel: abortDownload }
+    activeCancel = cancelRef
 
     const run = (async () => {
       try {
@@ -443,16 +525,20 @@ export function createMacUpdater({
 
         const headers = { 'user-agent': `MoMo-Bot/${current}` }
         const sumsResponse = await fetch(release.sumsUrl, { headers, signal })
-        if (!sumsResponse.ok) throw new Error(`Failed to download ${SUMS_ASSET}: HTTP ${String(sumsResponse.status)}`)
+        if (!sumsResponse.ok) throw await makeHttpStatusError(sumsResponse, `Failed to download ${SUMS_ASSET}`)
         if (sumsResponse.url && !isAllowedAssetUrl(sumsResponse.url, localHttp)) {
           throw new Error(`${SUMS_ASSET} redirected to a non-HTTPS URL`)
         }
         const sums = parseSha256Sums(await sumsResponse.text())
         const expectedHash = sums.get(release.assetName)
-        if (!expectedHash) throw new Error(`${SUMS_ASSET} does not list ${release.assetName}`)
+        if (!expectedHash) {
+          const err = new Error(`${SUMS_ASSET} does not list ${release.assetName}`)
+          err.code = 'ERR_UPDATER_NO_CHECKSUM'
+          throw err
+        }
 
         const zipResponse = await fetch(release.zipUrl, { headers, signal })
-        if (!zipResponse.ok) throw new Error(`Failed to download ${release.assetName}: HTTP ${String(zipResponse.status)}`)
+        if (!zipResponse.ok) throw await makeHttpStatusError(zipResponse, `Failed to download ${release.assetName}`)
         if (zipResponse.url && !isAllowedAssetUrl(zipResponse.url, localHttp)) {
           throw new Error(`${release.assetName} redirected to a non-HTTPS URL`)
         }
@@ -479,81 +565,385 @@ export function createMacUpdater({
 
         if (signal?.aborted) throw makeCancelledError()
         const stagedApp = await verifyExtractedBundle(extractDir, release.version, signal)
-        if (signal?.aborted) throw makeCancelledError()
+        const stillAllowed = isRollback
+          ? isRollbackEligible(release.version, current)
+          : isEligibleUpdate(release.version, current, activeChannel)
+        if (signal?.aborted || !stillAllowed) throw makeCancelledError()
 
         const previousStageDir = staged?.stageDir
-        staged = { version: release.version, appPath: stagedApp, stageDir, releaseNotes: release.releaseNotes }
+        staged = {
+          version: release.version,
+          appPath: stagedApp,
+          stageDir,
+          releaseNotes: release.releaseNotes,
+          isRollback,
+        }
+        pendingExplicitRelaunch = null
         if (previousStageDir && previousStageDir !== stageDir) safeRm(previousStageDir)
-
-        if (updater.autoInstallOnAppQuit === true) ensureQuitHook()
 
         const downloadedInfo = {
           version: release.version,
+          ...(isRollback ? { isRollback: true } : {}),
           ...(release.releaseNotes ? { releaseNotes: release.releaseNotes } : {}),
         }
         emitter.emit('update-downloaded', downloadedInfo)
+        // Register the quit-install hook AFTER emitting update-downloaded so listeners
+        // (e.g. watchUpdates clearing a prior rollbackFailed guard) can re-arm autoInstallOnAppQuit first.
+        if (!isRollback && updater.autoInstallOnAppQuit === true) ensureQuitHook()
         return [stagedApp]
       } catch (error) {
         safeRm(stageDir)
-        if (!isCancelledError(error, cancellationToken)) {
+        if (!isCancelledError(error, cancellationToken) && !signal.aborted) {
           emitter.emit('error', error instanceof Error ? error : new Error(String(error)))
         }
         throw error
       }
-    })().finally(() => { activeDownload = null })
+    })().finally(() => {
+      cancellationToken?.signal?.removeEventListener?.('abort', abortDownload)
+      if (activeDownload === run) activeDownload = null
+      if (activeCancel === cancelRef) activeCancel = null
+    })
 
     activeDownload = run
     return run
   }
 
-  const checkForUpdates = async () => {
-    emitter.emit('checking-for-update')
-    try {
-      if (!isAllowedFeedUrl(feedUrl)) {
-        throw new Error('Update feed URL must use HTTPS (or loopback HTTP)')
-      }
-      const response = await fetch(feedUrl, {
-        headers: { accept: 'application/vnd.github+json', 'user-agent': `MoMo-Bot/${current}` },
-      })
-      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
-      if (response.url && !isAllowedFeedUrl(response.url)) {
-        throw new Error('Update feed redirected to an untrusted URL')
-      }
-      const releases = await response.json()
-      if (!Array.isArray(releases)) throw new Error('releases response is not an array')
+  const downloadUpdate = (cancellationToken) => {
+    if (activeDownload !== null) return activeDownload
+    if (pendingRelease === null) return Promise.reject(new Error('No pending update to download'))
+    return downloadAndStageRelease(pendingRelease, cancellationToken, { isRollback: false })
+  }
 
-      const currentVersion = parseVersion(current)
-      const allowPrerelease = currentVersion !== null && currentVersion.pre !== null
+  const fetchRollbackCatalog = async ({ fresh = false, locale, signal } = {}) => {
+    const localeKey = typeof locale === 'string' ? locale : ''
+    if (localeKey !== '') lastRollbackLocale = localeKey
+    if (!fresh && rollbackCache.at > 0 && (rollbackCache.locale ?? '') === localeKey
+      && Date.now() - rollbackCache.at < ROLLBACK_CACHE_TTL_MS) {
+      return { supported: true, canInstall: true, versions: rollbackCache.versions, releases: rollbackCache.releases }
+    }
+    if (!fresh && rollbackListInFlight !== null && !signal && rollbackListInFlight.locale === localeKey) {
+      return rollbackListInFlight.promise
+    }
+    const gen = ++rollbackListGen
+    const entry = signal ? null : { locale: localeKey, promise: null }
+    const task = (async () => {
       const localHttp = allowLocalHttp()
-      let found
-
+      const releases = await fetchGitHubReleasesPages({
+        current,
+        feed: feedUrl,
+        fetch,
+        signal,
+        validateUrl: isAllowedFeedUrl,
+        isEligibleRelease: (release, ver) => {
+          if (!Array.isArray(release.assets)) return false
+          const assetName = `MoMo-Bot-${ver}-mac-${arch}.zip`
+          if (!isSafeSingleName(assetName)) return false
+          const zipAsset = release.assets.find(entry => entry?.name === assetName)
+          const sumsAsset = release.assets.find(entry => entry?.name === SUMS_ASSET)
+          return Boolean(zipAsset && sumsAsset
+            && isAllowedAssetUrl(zipAsset.browser_download_url, localHttp)
+            && isAllowedAssetUrl(sumsAsset.browser_download_url, localHttp))
+        },
+      })
+      const byVersion = new Map()
+      const releaseMap = new Map()
       for (const release of releases) {
-        if (release === null || typeof release !== 'object' || release.draft === true
-          || (release.prerelease === true && !allowPrerelease)) continue
-        const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
-        if (!isNewer(version, current)) continue
+        if (release === null || typeof release !== 'object' || release.draft === true) continue
+        const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : ''
+        const version = cleanReleaseVersion(tag)
+        if (!version || !isRollbackEligible(version, current)) continue
         if (!Array.isArray(release.assets)) continue
-        const assetName = `${ARTIFACT_PREFIX}-${version}-mac-${arch}.zip`
+        const assetName = `MoMo-Bot-${version}-mac-${arch}.zip`
         if (!isSafeSingleName(assetName)) continue
         const zipAsset = release.assets.find(entry => entry?.name === assetName)
         const sumsAsset = release.assets.find(entry => entry?.name === SUMS_ASSET)
         if (!zipAsset || !sumsAsset) continue
         if (!isAllowedAssetUrl(zipAsset.browser_download_url, localHttp)
           || !isAllowedAssetUrl(sumsAsset.browser_download_url, localHttp)) {
-          log.error('MoMo bot: update check skipped release with non-HTTPS asset URL')
           continue
         }
+        if (byVersion.has(version)) continue
         const releaseNotes = typeof release.body === 'string' ? release.body : ''
-        if (found === undefined || isNewer(version, found.version)) {
+        const summary = summarizeReleaseNotes(releaseNotes, { maxItems: 1, maxChars: 140, locale })
+        const page = isHttpsPageUrl(release.html_url) ? release.html_url : null
+        releaseMap.set(version, {
+          version,
+          assetName,
+          zipUrl: zipAsset.browser_download_url,
+          sumsUrl: sumsAsset.browser_download_url,
+          releaseNotes,
+        })
+        byVersion.set(version, {
+          version,
+          tag,
+          prerelease: release.prerelease === true || parseVersion(version)?.pre !== null,
+          publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+          page,
+          ...(summary ? { summary } : {}),
+          canInstall: true,
+        })
+      }
+      const versions = [...byVersion.values()].sort((a, b) => compareVersionDesc(a.version, b.version))
+      if (gen === rollbackListGen && !signal?.aborted) {
+        rollbackCache = { at: Date.now(), locale: localeKey, versions, releases: releaseMap }
+      }
+      return { supported: true, canInstall: true, versions, releases: releaseMap }
+    })().finally(() => {
+      if (entry !== null && rollbackListInFlight === entry) rollbackListInFlight = null
+    })
+    if (entry !== null) {
+      entry.promise = task
+      rollbackListInFlight = entry
+    }
+    return task
+  }
+
+  const listVersions = async (options = {}) => {
+    const res = await fetchRollbackCatalog(options)
+    return { supported: res.supported, canInstall: res.canInstall, versions: res.versions }
+  }
+
+  const downloadRollback = async (targetVersion, cancellationToken) => {
+    const clean = cleanReleaseVersion(targetVersion)
+    if (!clean || !isRollbackEligible(clean, current)) {
+      throw new Error(`Rollback target must be older than ${current}`)
+    }
+    if (cancellationToken?.cancelled || cancellationToken?.signal?.aborted) {
+      throw makeCancelledError()
+    }
+    abortInFlightCheck()
+    if (activeDownload !== null) {
+      const prevCancel = activeCancel
+      const prevDownload = activeDownload
+      try { prevCancel?.cancel?.() } catch { /* ignore */ }
+      await prevDownload.catch(() => {})
+      if (cancellationToken?.cancelled || cancellationToken?.signal?.aborted) {
+        throw makeCancelledError()
+      }
+      if (activeDownload !== null) {
+        throw new Error('Another update download is already in progress')
+      }
+    }
+    let release = rollbackCache.releases.get(clean) ?? null
+    if (!release) {
+      const fetched = await fetchRollbackCatalog({
+        fresh: true,
+        locale: lastRollbackLocale || undefined,
+        signal: cancellationToken?.signal,
+      })
+      if (cancellationToken?.cancelled || cancellationToken?.signal?.aborted) {
+        throw makeCancelledError()
+      }
+      release = fetched.releases.get(clean) ?? rollbackCache.releases.get(clean) ?? null
+    }
+    if (!release) {
+      throw new Error(`Version ${clean} is not available for macOS (${arch})`)
+    }
+    if (activeDownload !== null) {
+      throw new Error('Another update download is already in progress')
+    }
+    return await downloadAndStageRelease(release, cancellationToken, { isRollback: true })
+  }
+
+  const checkForUpdates = async () => {
+    abortInFlightCheck()
+    const gen = checkGen
+    const controller = new AbortController()
+    activeCheckController = controller
+    const { signal } = controller
+    const resolvedChannel = activeChannel
+    const isStale = () => gen !== checkGen || signal.aborted
+
+    try {
+      emitter.emit('checking-for-update')
+      if (isStale()) return null
+      const requestFeedUrl = feedUrl
+      if (!isAllowedFeedUrl(requestFeedUrl)) {
+        throw new Error('Update feed URL must use HTTPS (or loopback HTTP)')
+      }
+
+      let found
+      let sawCurrentOrNewerStable = false
+      let releases = null
+      let apiError = null
+      let apiSecurityFailure = false
+
+      try {
+        const cachedFeed = feedEtagCache !== null && feedEtagCache.feedUrl === requestFeedUrl ? feedEtagCache : null
+        const reqHeaders = { accept: 'application/vnd.github+json', 'user-agent': `MoMo-Bot/${current}` }
+        if (cachedFeed !== null) reqHeaders['if-none-match'] = cachedFeed.etag
+        const response = await fetch(requestFeedUrl, { headers: reqHeaders, signal })
+        if (isStale()) return null
+        if (response.url && !isAllowedFeedUrl(response.url)) {
+          apiSecurityFailure = true
+          throw new Error('Update feed redirected to an untrusted URL')
+        }
+        if (response.status === 304 && cachedFeed !== null) {
+          releases = cachedFeed.releases
+          const refreshedEtag = response.headers?.get?.('etag')
+          if (feedUrl === requestFeedUrl && typeof refreshedEtag === 'string' && refreshedEtag.trim() !== '') {
+            feedEtagCache = { feedUrl: requestFeedUrl, etag: refreshedEtag.trim(), releases }
+          }
+        } else if (!response.ok) {
+          throw await makeHttpStatusError(response)
+        } else {
+          const parsed = await response.json()
+          if (isStale()) return null
+          if (!Array.isArray(parsed)) throw new Error('releases response is not an array')
+          releases = parsed
+          if (feedUrl === requestFeedUrl) {
+            const nextEtag = response.headers?.get?.('etag')
+            if (typeof nextEtag === 'string' && nextEtag.trim() !== '') {
+              feedEtagCache = { feedUrl: requestFeedUrl, etag: nextEtag.trim(), releases }
+            } else {
+              feedEtagCache = null
+            }
+          }
+        }
+      } catch (error) {
+        if (isStale()) return null
+        if (apiSecurityFailure || requestFeedUrl !== RELEASES_URL) throw error
+        apiError = error instanceof Error ? error : new Error(String(error))
+      }
+
+      if (apiError !== null) {
+        const fallback = await resolveGitHubAssetFromWebFallback({
+          current,
+          channel: resolvedChannel,
+          assetNameForVersion: version => `MoMo-Bot-${version}-mac-${arch}.zip`,
+          fetch,
+          signal,
+          apiError,
+          isStale,
+        })
+        if (fallback.stale || isStale()) return null
+        if (fallback.found) {
           found = {
-            version,
-            assetName,
-            zipUrl: zipAsset.browser_download_url,
-            sumsUrl: sumsAsset.browser_download_url,
-            releaseNotes,
+            version: fallback.found.version,
+            assetName: fallback.found.assetName,
+            zipUrl: fallback.found.zipUrl,
+            sumsUrl: fallback.found.sumsUrl,
+            releaseNotes: fallback.found.releaseNotes,
+          }
+        }
+      } else {
+        const allowPrerelease = resolvedChannel === 'alpha'
+        const localHttp = allowLocalHttp()
+
+        const consider = (release) => {
+          if (release === null || typeof release !== 'object' || release.draft === true) return
+          const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
+          const parsedVer = parseVersion(version)
+          if (parsedVer === null) return
+          if (!Array.isArray(release.assets)) return
+          const assetName = `MoMo-Bot-${version}-mac-${arch}.zip`
+          if (!isSafeSingleName(assetName)) return
+          const zipAsset = release.assets.find(entry => entry?.name === assetName)
+          const sumsAsset = release.assets.find(entry => entry?.name === SUMS_ASSET)
+          if (!zipAsset || !sumsAsset) return
+          const hasValidUrls = isAllowedAssetUrl(zipAsset.browser_download_url, localHttp)
+            && isAllowedAssetUrl(sumsAsset.browser_download_url, localHttp)
+          if (release.prerelease !== true && parsedVer.pre === null && hasValidUrls
+            && parseVersion(current) !== null && !isNewer(current, version)) {
+            sawCurrentOrNewerStable = true
+          }
+          if (release.prerelease === true && !allowPrerelease) return
+          if (!isEligibleUpdate(version, current, resolvedChannel)) return
+          if (!hasValidUrls) {
+            log.error('MoMo bot: update check skipped release with non-HTTPS asset URL')
+            return
+          }
+          const releaseNotes = typeof release.body === 'string' ? release.body : ''
+          if (found === undefined || isNewer(version, found.version)) {
+            found = {
+              version,
+              assetName,
+              zipUrl: zipAsset.browser_download_url,
+              sumsUrl: sumsAsset.browser_download_url,
+              releaseNotes,
+            }
+          }
+        }
+
+        for (const release of releases) consider(release)
+
+        if (!sawCurrentOrNewerStable && requestFeedUrl === RELEASES_URL && releases.length >= 100) {
+          let latestApiError = null
+          let latestSecurityFailure = false
+          try {
+            const latestHeaders = { accept: 'application/vnd.github+json', 'user-agent': `MoMo-Bot/${current}` }
+            if (latestEtagCache !== null) latestHeaders['if-none-match'] = latestEtagCache.etag
+            const latestResponse = await fetch(LATEST_RELEASE_API_URL, { headers: latestHeaders, signal })
+            if (isStale()) return null
+            if (latestResponse.url && !isAllowedFeedUrl(latestResponse.url)) {
+              latestSecurityFailure = true
+            } else if (latestResponse.status === 304 && latestEtagCache !== null) {
+              const refreshedEtag = latestResponse.headers?.get?.('etag')
+              if (feedUrl === requestFeedUrl && typeof refreshedEtag === 'string' && refreshedEtag.trim() !== '') {
+                latestEtagCache = { etag: refreshedEtag.trim(), release: latestEtagCache.release }
+              }
+              consider(latestEtagCache.release)
+            } else if (latestResponse.ok) {
+              const latestRelease = await latestResponse.json()
+              if (isStale()) return null
+              if (feedUrl === requestFeedUrl) {
+                const nextLatestEtag = latestResponse.headers?.get?.('etag')
+                if (typeof nextLatestEtag === 'string' && nextLatestEtag.trim() !== '') {
+                  latestEtagCache = { etag: nextLatestEtag.trim(), release: latestRelease }
+                } else {
+                  latestEtagCache = null
+                }
+              }
+              consider(latestRelease)
+            } else if (latestResponse.status !== 404) {
+              latestApiError = await makeHttpStatusError(latestResponse)
+            }
+          } catch (error) {
+            if (isStale()) return null
+            latestApiError = error instanceof Error ? error : new Error(String(error))
+          }
+
+          if (latestApiError !== null && !latestSecurityFailure) {
+            try {
+              const fallback = await resolveGitHubAssetFromWebFallback({
+                current,
+                channel: 'stable',
+                assetNameForVersion: version => `MoMo-Bot-${version}-mac-${arch}.zip`,
+                fetch,
+                signal,
+                apiError: latestApiError,
+                isStale,
+              })
+              if (fallback.stale || isStale()) return null
+              if (fallback.found && (found === undefined || isNewer(fallback.found.version, found.version))) {
+                found = {
+                  version: fallback.found.version,
+                  assetName: fallback.found.assetName,
+                  zipUrl: fallback.found.zipUrl,
+                  sumsUrl: fallback.found.sumsUrl,
+                  releaseNotes: fallback.found.releaseNotes,
+                }
+              }
+            } catch (fallbackError) {
+              if (isStale()) return null
+              // Fail closed when page 1 neither proved up-to-date nor found an update,
+              // so a 304 + rate-limited /releases/latest never falsely reports `current`.
+              if (found === undefined) throw fallbackError
+            }
           }
         }
       }
+
+      if (found !== undefined && typeof updater.isUpdateAvailable === 'function') {
+        const available = await updater.isUpdateAvailable({
+          version: found.version,
+          ...(found.releaseNotes ? { releaseNotes: found.releaseNotes } : {}),
+        })
+        if (isStale()) return null
+        if (!available) found = undefined
+      }
+
+      if (isStale()) return null
 
       if (found === undefined) {
         pendingRelease = null
@@ -568,16 +958,17 @@ export function createMacUpdater({
         ...(found.releaseNotes ? { releaseNotes: found.releaseNotes } : {}),
       }
       emitter.emit('update-available', updateInfo)
+      if (isStale()) return null
 
       if (updater.autoDownload) {
-        const controller = new AbortController()
+        const downloadController = new AbortController()
         const cancellationToken = {
           cancelled: false,
-          signal: controller.signal,
+          signal: downloadController.signal,
           cancel() {
             if (this.cancelled) return
             this.cancelled = true
-            controller.abort()
+            downloadController.abort()
           },
         }
         const downloadPromise = downloadUpdate(cancellationToken)
@@ -585,29 +976,95 @@ export function createMacUpdater({
       }
       return { isUpdateAvailable: true, updateInfo }
     } catch (error) {
+      if (isStale()) return null
       const failure = error instanceof Error ? error : new Error(String(error))
       emitter.emit('error', failure)
       throw failure
+    } finally {
+      if (activeCheckController === controller) activeCheckController = null
     }
   }
 
   const updater = Object.assign(emitter, {
+    currentVersion: current,
     autoDownload: true,
     autoInstallOnAppQuit: true,
+    allowPrerelease: activeChannel === 'alpha',
+    allowDowngrade: false,
+    getStagedVersion() {
+      return staged !== null && staged.isRollback !== true && isEligibleUpdate(staged.version, current, activeChannel) ? staged.version : null
+    },
+    getStagedRollbackVersion() {
+      return staged !== null && staged.isRollback === true && isRollbackEligible(staged.version, current) ? staged.version : null
+    },
+    async isUpdateAvailable(updateInfo) {
+      const version = updateInfo?.version
+      if (!isEligibleUpdate(version, current, activeChannel)) return false
+      if (staged !== null && staged.isRollback !== true && isEligibleUpdate(staged.version, current, activeChannel) && !isNewer(version, staged.version)) {
+        return false
+      }
+      return true
+    },
+    setChannel(nextChannel) {
+      const normalized = normalizeUpdateChannel(nextChannel)
+      if (normalized === null || normalized === activeChannel) return
+      activeChannel = normalized
+      updater.allowPrerelease = normalized === 'alpha'
+      abortInFlightCheck()
+      pendingRelease = null
+      if (activeCancel) {
+        const cancel = activeCancel
+        activeCancel = null
+        try { cancel.cancel() } catch { /* ignore */ }
+      }
+      discardStagedIfIneligible()
+    },
+    stop() {
+      abortInFlightCheck()
+      if (activeCancel) {
+        const cancel = activeCancel
+        activeCancel = null
+        try { cancel.cancel() } catch { /* ignore */ }
+      }
+    },
     setFeedURL(options) {
       const next = typeof options === 'string' ? options : options?.url
-      if (typeof next === 'string' && next.trim() !== '') feedUrl = next.trim()
+      if (typeof next === 'string' && next.trim() !== '') {
+        feedUrl = next.trim()
+        abortInFlightCheck()
+        feedEtagCache = null
+        latestEtagCache = null
+        rollbackListGen += 1
+        rollbackCache = { at: 0, locale: '', versions: [], releases: new Map() }
+        rollbackListInFlight = null
+      }
     },
     checkForUpdates,
     downloadUpdate,
+    listVersions,
+    downloadRollback,
+    discardRollback,
     quitAndInstall(_isSilent = true, isForceRunAfter = true) {
       if (!staged || installTriggered) return
+      if (!isStagedValid(staged)) {
+        discardStagedIfIneligible()
+        return
+      }
       const relaunch = isForceRunAfter !== false
       if (typeof onWillQuit === 'function') {
         pendingExplicitRelaunch = relaunch
         ensureQuitHook()
         quit?.()
         return
+      }
+      if (staged.isRollback === true && typeof onBeforeRollbackSwap === 'function') {
+        try {
+          onBeforeRollbackSwap(staged.version)
+        } catch (error) {
+          log.error(`MoMo bot: failed to save rollback preferences before swap: ${error instanceof Error ? error.message : String(error)}`)
+          onRollbackSwapAborted?.(error)
+          return
+        }
       }
       installTriggered = true
       spawnSwap({ relaunch })

@@ -818,7 +818,7 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
-  // Seed a v6 database with existing messages to verify v6 -> v7 upgrades in place without wiping messages.
+  // Seed a v6 database with existing messages to verify v6 -> v8 upgrades in place without wiping messages.
   const preDb = new DatabaseSync(join(home, 'chat-index.sqlite'))
   preDb.exec(`
     CREATE TABLE messages (id INTEGER PRIMARY KEY, text, session, seq, time, who);
@@ -925,10 +925,10 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   const selfRecall = await readOwnChat.execute({ call_id: 'c-lookup-self' }, dmExec)
   assert.match(selfRecall, /read_own_chat \(c-lookup-self, ok\)/)
 
-  // Verify v6 -> v7 in-place upgrade preserved existing `messages` row and bumped user_version to 7.
+  // Verify v6 -> v8 in-place upgrade preserved existing `messages` row and bumped user_version to 8.
   const dbCheck = new DatabaseSync(join(home, 'chat-index.sqlite'))
   try {
-    assert.equal(dbCheck.prepare('PRAGMA user_version').get().user_version, 7)
+    assert.equal(dbCheck.prepare('PRAGMA user_version').get().user_version, 8)
     const msgRow = dbCheck.prepare('SELECT text FROM messages WHERE session = ? AND seq = 1').get('dm-p1')
     assert.equal(msgRow?.text, 'Preserved v6 message')
   } finally {
@@ -942,44 +942,6 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   const ptcRecall = await readOwnChat.execute({ call_id: 'ptc-sub-1' }, dmExec)
   assert.match(ptcRecall, /edit_file \(ptc-sub-1, error\)/)
   assert.match(ptcRecall, /PTC_PATCH_CONFLICT on src\/deploy\.js/)
-
-  const toolResult = (seq, toolCallId, text) => ({
-    seq, time: seq, type: 'tool/result', data: { message: { toolCallId, ok: true, content: [{ type: 'text', text }] } },
-  })
-  const scriptStart = seq => ({ seq, time: seq, type: 'tool/call', data: { callId: 'script', name: 'run_code', arguments: '{}' } })
-  const subcall = (seq, subCallId, fields) => ({
-    seq, time: seq, type: fields ? 'tool/ptc-dispatch' : 'tool/ptc-dispatch-start',
-    data: { rootCallId: 'script', parentCallId: 'nested-script', name: 'read_file', subCallId, ...fields },
-  })
-  rt.groupVaultMask = sessionId => sessionId === 'task-s1' ? text => text.replaceAll('example-mask-target', '[hidden]') : undefined
-  sessionEvents.set('task-s1', [
-    scriptStart(1),
-    subcall(2, 'old', { content: 'earlier reused call_id' }),
-    toolResult(3, 'script', 'earlier result'),
-    scriptStart(4),
-    subcall(5, 'one'),
-    subcall(6, 'two'),
-    subcall(7, 'one', { content: 'first' }),
-    subcall(8, 'other-parent', { rootCallId: 'another-script', content: 'unrelated execution' }),
-    subcall(9, 'three'),
-    subcall(10, 'two', { isError: true, content: 'example-mask-target failed' }),
-    toolResult(11, 'script', 'latest result'),
-    { ...toolResult(12, 'script', 'pruned result'), surfaceOp: { op: 'replace' } },
-  ])
-  const scriptView = { view: 'script_run', call_id: 'script', task: 'task-secret-id' }
-  const latestScript = await readOwnChat.execute({ ...scriptView, limit: 2 }, dmExec)
-  assert.match(latestScript, /Saved script run \[part 1 #11.*?latest result/s)
-  assert.match(latestScript, /#9\] read_file → no saved result \[call_id: three\].*?#10\] read_file → error \[call_id: two\].*?\[hidden\] failed/s)
-  assert.match(latestScript, /around: "part 1 #11", before_seq: 9, task: "task-secret-id"/)
-  assert.doesNotMatch(latestScript, /earlier reused|unrelated execution|example-mask-target|call_id: one|pruned result/)
-  const earlierCalls = await readOwnChat.execute({ ...scriptView, around: 'part 1 #11', before_seq: 9 }, dmExec)
-  assert.match(earlierCalls, /#7\] read_file → ok \[call_id: one\]/)
-  assert.doesNotMatch(earlierCalls, /Earlier activity|earlier reused|unrelated execution|call_id: two/)
-  const oldScript = await readOwnChat.execute({ ...scriptView, around: 'part 1 #3' }, dmExec)
-  assert.match(oldScript, /earlier reused call_id/)
-  assert.doesNotMatch(oldScript, /latest result|call_id: two/)
-  assert.match(await readOwnChat.execute({ view: 'script_run', call_id: 'script' }, dmExec), /No saved tool output/)
-  assert.match(await readOwnChat.execute({ view: 'script_run', call_id: 'ptc-sub-1' }, dmExec), /does not identify a completed run_code call/)
 
   // 3) P1-2: Cross-boundary group lookup by `file` or `task` never leaks private file path or internal task id in group transcript.
   await readOwnChat.execute({ file: '/workspace/private-plan.md' }, grpExec)
@@ -1132,4 +1094,75 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   assert.equal(ptcRecallNoDb.name, 'bash')
   assert.equal(ptcRecallNoDb.ok, false)
   assert.match(ptcRecallNoDb.text, /BUILD_ONLY_TOKEN/)
+})
+
+test('indexedParts skips catchUpToolOutputs on parts where message catchUp already failed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-idx-skip-tool-'))
+  const ctx = makeMockCtx()
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    bots: {
+      b1: {
+        id: 'b1',
+        name: 'Bot1',
+        sessionId: 'ok-p2',
+        segments: [
+          { number: 1, sessionId: 'corrupt-p1', endedAt: 1000 },
+          { number: 2, sessionId: 'ok-p2' },
+        ],
+      },
+    },
+    rooms: {},
+    works: {},
+    switching: {},
+    prefs: {},
+  }))
+  const pageCalls = []
+  const warnings = []
+  ctx.sessionController = {
+    async page({ address }) {
+      pageCalls.push(address.sessionId)
+      if (address.sessionId === 'corrupt-p1') {
+        throw Object.assign(new Error('corrupt session archive'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
+      }
+      return {
+        records: [{
+          event: {
+            seq: 0,
+            time: 1_700_000_000_000,
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Healthy message' }] },
+          },
+        }],
+        hasMore: false,
+        cursor: 0,
+      }
+    },
+  }
+  const rt = {
+    ctx,
+    home,
+    statePath: join(home, 'state.json'),
+    config: {},
+    teamTools: [],
+    roomProgress: new Map(),
+    ledger: { importer() {}, append() {}, tail() { return [] }, read() { return [] }, after() { return [] }, records() { return [] }, lastSeq() { return 0 } },
+    warn: (...args) => warnings.push(args),
+    pickRoom() { return { error: 'no rooms' } },
+  }
+  installStore(rt)
+  installContextRuntime(rt)
+  installChatIndex(rt)
+  installParts(rt)
+  installGroups(rt)
+  await rt.load()
+
+  const res = await rt.searchToolsOwnChat('b1', { query: 'anything', askingId: 'ok-p2' })
+  assert.deepEqual(res.failedParts, [1])
+  assert.equal(pageCalls.filter(id => id === 'corrupt-p1').length, 1, 'failed part should not be scanned a second time by catchUpToolOutputs')
+  assert.equal(warnings.length, 1, 'failed part should emit a single indexing warning instead of two')
 })

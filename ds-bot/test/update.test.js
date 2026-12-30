@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
-import { cleanVersion, IN_PLACE_IDLE_TIMEOUT_MS, install, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { cleanVersion, defaultUpdateChannel, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginRollback, isEligiblePluginUpdate, MIN_COMPATIBLE_ROLLBACK_VERSION, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { SCHEMA_VERSION } from '../src/host/coordination-db.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const flush = async () => { for (let index = 0; index < 14; index += 1) await Promise.resolve() }
@@ -45,7 +46,7 @@ test('startup update checks wait 90 seconds, but manual checks run immediately',
 })
 
 // The update module alone, on a stub plugin manager and a scripted fetch.
-function start({ source, registries, answers = {}, result = { application: 'restart-required' }, remove = { application: 'applied' }, enable = { application: 'applied', changed: true }, config = {}, profileDir, profile, loader, runPluginCommand, home, pnpmCommand }) {
+function start({ source, registries, answers = {}, result = { application: 'restart-required' }, remove = { application: 'applied' }, enable = { application: 'applied', changed: true }, config = {}, profileDir, profile, loader, runPluginCommand, home, pnpmCommand, currentVersion }) {
   const fetched = []
   const installs = []
   const removes = []
@@ -68,17 +69,23 @@ function start({ source, registries, answers = {}, result = { application: 'rest
     setBundleEnabled: async (name, on) => { enables.push([name, on]); return typeof enable === 'function' ? enable() : enable },
   }
   const profileContext = profile ?? (profileDir ? { dir: profileDir } : undefined)
+  // Pin default channel to 'stable' unless a test explicitly configures or omits it via
+  // `Object.hasOwn(config, 'updateChannel')`, so stable-channel tests stay deterministic
+  // when Alpha CI stamps package.json with a `-alpha.N` prerelease version.
+  const effectiveConfig = Object.hasOwn(config, 'updateChannel')
+    ? config
+    : { updateChannel: 'stable', ...config }
   const rt = {
     ctx: {
       get: name => (name === 'pluginManager' ? pluginManager : name === 'profileContext' ? profileContext : name === 'loader' ? loader : undefined),
       effect: execute => { dispose = execute() },
     },
-    config,
+    config: effectiveConfig,
     home,
     ...(runPluginCommand ? { runPluginCommand } : {}),
     warn: (...args) => warnings.push(args),
   }
-  install(rt)
+  install(rt, currentVersion)
   return { rt, fetched, installs, removes, enables, warnings, dispose: () => dispose?.() }
 }
 
@@ -101,57 +108,94 @@ test('the install source decides where a newer version is looked for', () => {
   assert.deepEqual(sourceOf('npm:ds-bot@^0.1.0'), { kind: 'registry' })
   assert.deepEqual(sourceOf('link:E:/项目库/My Bots/ds-bot'), { kind: 'path' })
   assert.deepEqual(sourceOf('/home/user/ds-bot'), { kind: 'path' })
-  assert.deepEqual(sourceOf('github:OneWhitepaper/ds-mono-bot#v0.1.0&path:/ds-bot'),
-    { kind: 'git', owner: 'OneWhitepaper', repo: 'ds-mono-bot', ref: 'v0.1.0', rest: ['path:/ds-bot'] })
-  assert.deepEqual(sourceOf('git+https://github.com/OneWhitepaper/ds-mono-bot.git#main'),
-    { kind: 'git', owner: 'OneWhitepaper', repo: 'ds-mono-bot', rest: [] })
+  assert.deepEqual(sourceOf('github:Fei2411/DS-Bot#v0.1.0&path:/ds-bot'),
+    { kind: 'git', owner: 'Fei2411', repo: 'DS-Bot', ref: 'v0.1.0', rest: ['path:/ds-bot'] })
+  assert.deepEqual(sourceOf('git+https://github.com/Fei2411/DS-Bot.git#main'),
+    { kind: 'git', owner: 'Fei2411', repo: 'DS-Bot', rest: [] })
   assert.deepEqual(sourceOf('https://example.com/ds-bot-0.1.0.tgz'), { kind: 'tarball' })
   assert.deepEqual(sourceOf(undefined), { kind: 'unknown' })
 })
 
-test('inherited npm and foreign GitHub sources cannot replace the MoMo distribution', async () => {
-  for (const source of [`${PKG.name}@^${PKG.version}`, 'github:Fei-Craft/DS-Bot#v0.3.10&path:/ds-bot', 'github:someone/clone#v0.1.0']) {
-    const { rt, fetched, installs } = start({ source, config: { updateRegistry: 'https://registry.example' } })
-    assert.equal((await rt.updateCheck({ fresh: true })).available, false)
-    assert.deepEqual(fetched, [])
-    assert.deepEqual(installs, [])
-    assert.throws(() => rt.updateStart(), /No MoMo bot update/)
-  }
+test('a registry install finds the newest version on the next registry and installs it from there', async () => {
+  const { rt, fetched, installs } = start({
+    source: `${PKG.name}@^${PKG.version}`,
+    answers: {
+      [`https://registry.npmjs.org/${PKG.name}/latest`]: new Error('offline'),
+      [`https://registry.npmmirror.com/${PKG.name}/latest`]: { version: '9.0.0' },
+    },
+    result: { application: 'restart-required', version: '9.0.0' },
+  })
+  const view = await rt.updateCheck()
+  assert.deepEqual(fetched, [`https://registry.npmjs.org/${PKG.name}/latest`, `https://registry.npmmirror.com/${PKG.name}/latest`])
+  assert.equal(view.available, true)
+  assert.equal(view.latest, '9.0.0')
+  assert.equal(view.current, PKG.version)
+  assert.equal(view.source, 'registry')
+  assert.equal(view.notesUrl, 'https://github.com/OneWhitepaper/ds-mono-bot/releases')
+  assert.equal(rt.updateStart().phase, 'installing')
+  await flush()
+  assert.deepEqual(installs, [[`${PKG.name}@9.0.0`, { registry: 'https://registry.npmmirror.com/' }]])
+  const done = await rt.updateCheck()
+  assert.equal(done.phase, 'installed')
+  assert.equal(done.installed, '9.0.0')
+  assert.equal(done.available, false)
+})
+
+test('a private registry of pnpm\'s own is asked alone, and an answer stands for a while', async () => {
+  const { rt, fetched } = start({
+    source: `${PKG.name}@^${PKG.version}`,
+    registries: { registry: null, fallbackRegistries: ['https://registry.npmmirror.com/'], resolved: 'https://npm.corp.example/' },
+    answers: { [`https://npm.corp.example/${PKG.name}/latest`]: { version: PKG.version } },
+  })
+  const view = await rt.updateCheck()
+  assert.equal(view.available, false)
+  assert.deepEqual(fetched, [`https://npm.corp.example/${PKG.name}/latest`])
+  await rt.updateCheck()
+  assert.equal(fetched.length, 1)
+  await rt.updateCheck({ fresh: true })
+  assert.equal(fetched.length, 2)
 })
 
 test('a versioned GitHub install follows the latest release tag and keeps its path', async () => {
   const { rt, installs } = start({
-    source: 'github:OneWhitepaper/ds-mono-bot#v0.1.0&path:/ds-bot',
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.1.0' } },
+    source: 'github:Fei2411/DS-Bot#v0.1.0&path:/ds-bot',
+    answers: { 'https://api.github.com/repos/Fei2411/DS-Bot/releases/latest': { tag_name: 'v9.1.0' } },
   })
   const view = await rt.updateCheck()
   assert.equal(view.available, true)
   assert.equal(view.latest, '9.1.0')
   rt.updateStart()
   await flush()
-  assert.deepEqual(installs, [['github:OneWhitepaper/ds-mono-bot#v9.1.0&path:/ds-bot', {}]])
+  assert.deepEqual(installs, [['github:Fei2411/DS-Bot#v9.1.0&path:/ds-bot', {}]])
 })
 
-test('an owner release cannot redirect the install to another product repository', async () => {
+test('a versioned GitHub install follows the release to the repository\'s current address', async () => {
   const { rt, installs } = start({
-    source: 'github:OneWhitepaper/ds-mono-bot#v0.1.0&path:/ds-bot',
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': {
-      tag_name: 'v9.1.0', html_url: 'https://github.com/foreign/other-product/releases/tag/v9.1.0',
-    } },
+    source: 'github:old-owner/retired-dsbot#v0.1.0&path:/ds-bot',
+    answers: {
+      'https://api.github.com/repos/old-owner/retired-dsbot/releases/latest': {
+        tag_name: 'v9.1.0',
+        html_url: 'https://github.com/Fei2411/DS-Bot/releases/tag/v9.1.0',
+      },
+    },
   })
-  assert.equal((await rt.updateCheck()).available, false)
-  assert.deepEqual(installs, [])
+  const view = await rt.updateCheck()
+  assert.equal(view.available, true)
+  assert.equal(view.latest, '9.1.0')
+  rt.updateStart()
+  await flush()
+  assert.deepEqual(installs, [['github:Fei2411/DS-Bot#v9.1.0&path:/ds-bot', {}]])
 })
 
 test('a linked checkout, an unversioned git install, or a disabled check never asks the network', async () => {
-  for (const source of [`link:/work/${PKG.name}`, 'github:OneWhitepaper/ds-mono-bot#main', undefined]) {
+  for (const source of [`link:/work/${PKG.name}`, 'github:Fei2411/DS-Bot#main', undefined]) {
     const { rt, fetched } = start({ source })
     const view = await rt.updateCheck()
     assert.equal(view.available, false)
     assert.deepEqual(fetched, [])
     assert.throws(() => rt.updateStart(), /No MoMo bot update/)
   }
-  const { rt, fetched } = start({ source: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`, config: { updateCheck: false } })
+  const { rt, fetched } = start({ source: `${PKG.name}@^${PKG.version}`, config: { updateCheck: false } })
   assert.equal((await rt.updateCheck({ fresh: true })).available, false)
   assert.deepEqual(fetched, [])
 })
@@ -159,7 +203,7 @@ test('a linked checkout, an unversioned git install, or a disabled check never a
 test('in the desktop app, which updates as a whole, it never asks the network and offers nothing', async (t) => {
   process.env.DS_BOT_APP = '1'
   t.after(() => { delete process.env.DS_BOT_APP })
-  const { rt, fetched } = start({ source: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`, answers: { ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest']: { tag_name: 'v9.0.0' } } })
+  const { rt, fetched } = start({ source: `${PKG.name}@^${PKG.version}`, answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } } })
   const view = await rt.updateCheck({ fresh: true })
   assert.equal(view.source, 'app')
   assert.equal(view.available, false)
@@ -170,7 +214,7 @@ test('in the desktop app, which updates as a whole, it never asks the network an
 test('the star count comes from the repository, is kept for an hour, and survives a failed answer', async () => {
   const repo = 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot'
   const answers = { [repo]: new Error('offline') }
-  const { rt, fetched } = start({ source: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`, answers })
+  const { rt, fetched } = start({ source: `${PKG.name}@^${PKG.version}`, answers })
   assert.equal(rt.updateView().repoUrl, 'https://github.com/OneWhitepaper/ds-mono-bot')
   assert.equal(await rt.repoStars(), null)
   answers[repo] = { stargazers_count: 42 }
@@ -182,13 +226,13 @@ test('the star count comes from the repository, is kept for an hour, and survive
 
 test('without a source from the plugin manager, the profile\'s own dependency entry decides', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-update-'))
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot` } }))
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: `^${PKG.version}` } }))
   const { rt } = start({
     profileDir: dir,
-    answers: { ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest']: { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
   })
   const view = await rt.updateCheck()
-  assert.equal(view.source, 'git')
+  assert.equal(view.source, 'registry')
   assert.equal(view.available, true)
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: 'link:/work/ds-bot' } }))
   assert.equal((await rt.updateCheck({ fresh: true })).source, 'path')
@@ -198,9 +242,9 @@ test('without a source from the plugin manager, the profile\'s own dependency en
 test('a check that finds nothing clears the version a check before it found', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-update-'))
   const setSource = source => writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: source } }))
-  setSource(`github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`)
-  const latest = 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest'
-  const answers = { [latest]: { tag_name: 'v9.0.0' } }
+  setSource(`^${PKG.version}`)
+  const latest = `https://registry.npmjs.org/${PKG.name}/latest`
+  const answers = { [latest]: { version: '9.0.0' } }
   const { rt } = start({ profileDir: dir, answers })
   const offered = await rt.updateCheck()
   assert.equal(offered.available, true)
@@ -213,7 +257,7 @@ test('a check that finds nothing clears the version a check before it found', as
   assert.throws(() => rt.updateStart(), /No MoMo bot update/)
   // Back on the registry with no copy answering: the offer stays cleared.
   delete answers[latest]
-  setSource(`github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`)
+  setSource(`^${PKG.version}`)
   const gone = await rt.updateCheck({ fresh: true })
   assert.equal(gone.available, false)
   assert.equal(gone.latest, null)
@@ -223,8 +267,9 @@ test('a check that finds nothing clears the version a check before it found', as
 test('a failed install reports why and can be tried again', async () => {
   let attempt = 0
   const { rt, installs } = start({
-    source: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`,
-    answers: { ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest']: { tag_name: 'v9.0.0' } },
+    source: `${PKG.name}@^${PKG.version}`,
+    config: { updateRegistry: 'https://registry.example' },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: () => (++attempt === 1
       ? { application: 'failed', error: { code: 'incompatible-version', diagnostic: 'needs a newer DSH' } }
       : { application: 'restart-required', version: '9.0.0' }),
@@ -240,15 +285,14 @@ test('a failed install reports why and can be tried again', async () => {
   await flush()
   assert.equal((await rt.updateCheck()).phase, 'installed')
   assert.equal(installs.length, 2)
-  assert.deepEqual(installs[0][1], {})
+  assert.deepEqual(installs[0][1], { registry: 'https://registry.example/' })
 })
 
 // Under HMR the manager refuses a spec the profile already depends on with
 // 'already-installed'; the update upgrades in place through DSH's profile package
 // operation without ever calling removeBundle, and leaves a clean note at
 // <home>/update.json for the next DSH start (#2574).
-const UPDATE_SOURCE = `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`
-const NOTE = 'github:OneWhitepaper/ds-mono-bot#v9.0.0&path:/ds-bot'
+const NOTE = `${PKG.name}@9.0.0`
 const newHome = () => mkdtempSync(join(tmpdir(), 'ds-bot-update-home-'))
 const newProfile = () => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-update-profile-'))
@@ -265,8 +309,9 @@ const noteIn = home => JSON.parse(readFileSync(join(home, 'update.json'), 'utf8'
 test('a plain refusal or success needs no removal and writes no note', async () => {
   const home = newHome()
   const { rt, installs, removes } = start({
-    source: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`,
-    answers: { ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest']: { tag_name: 'v9.0.0' } },
+    source: `${PKG.name}@^${PKG.version}`,
+    config: { updateRegistry: 'https://registry.example' },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { application: 'restart-required', version: '9.0.0' },
     home,
   })
@@ -285,9 +330,9 @@ test('an already-installed refusal upgrades in place without removing the bundle
   const profileDir = newProfile()
   const runs = []
   const { rt, installs, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profile: {
       name: 'desktop',
@@ -305,10 +350,10 @@ test('an already-installed refusal upgrades in place without removing the bundle
   await rt.updateCheck()
   rt.updateStart()
   await settle(rt)
-  assert.deepEqual(installs, [[NOTE, {}]])
+  assert.deepEqual(installs, [[NOTE, { registry: 'https://registry.example/' }]])
   assert.deepEqual(removes, [])
   assert.equal(runs.length, 1)
-  assert.deepEqual(runs[0].args, ['add', NOTE])
+  assert.deepEqual(runs[0].args, ['add', NOTE, '--save-exact', '--registry=https://registry.example/'])
   assert.equal(runs[0].context.profile, 'desktop')
   assert.equal(runs[0].context.dir, profileDir)
   assert.equal(runs[0].options.command, '/bundled/pnpm')
@@ -337,9 +382,9 @@ test('a failed or timed-out in-place upgrade rolls back profile files and leaves
   const beforeManifest = readFileSync(manifestPath, 'utf8')
   const beforeLock = readFileSync(lockPath, 'utf8')
   const { rt, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async () => {
@@ -373,9 +418,9 @@ test('an in-place upgrade aborted on host shutdown/restart cancels cleanly and p
   let capturedSignal
   let releaseRun
   const { rt, removes, dispose } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async (_context, _args, options) => {
@@ -412,9 +457,9 @@ test('an incompatible in-place upgrade surfaces incompatible-version and keeps t
   const home = newHome()
   const profileDir = newProfile()
   const { rt, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async () => ({
@@ -442,9 +487,9 @@ test('an already-installed refusal with a loader-backed runProfilePnpm runs unde
   const profileDir = newProfile()
   const events = []
   const { rt, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profile: { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir },
     loader: {
@@ -477,18 +522,18 @@ test('an already-installed refusal with a loader-backed runProfilePnpm runs unde
   assert.deepEqual(removes, [])
   assert.equal(events.length, 2)
   assert.deepEqual(events[0], ['lock', join(profileDir, 'package.json')])
-  assert.deepEqual(events[1], ['runProfilePnpm', profileDir, ['add', NOTE], { name: PKG.name, version: '9.0.0' }])
+  assert.deepEqual(events[1], ['runProfilePnpm', profileDir, ['add', NOTE, '--save-exact', '--registry=https://registry.example/'], { name: PKG.name, version: '9.0.0' }])
   assert.equal((await rt.updateCheck()).phase, 'installed')
   rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('when already-installed has no profileContext for in-place update, it fails safely without removing DS Bot', async () => {
+test('when already-installed has no profileContext for in-place update, it fails safely without removing MoMo bot', async () => {
   const home = newHome()
   const { rt, removes, installs } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     home,
   })
@@ -506,11 +551,11 @@ test('when already-installed has no profileContext for in-place update, it fails
 
 test('a newer release is offered in the run that reported the last update', async () => {
   const home = newHome()
-  writeFileSync(join(home, 'update.json'), JSON.stringify({ from: '0.2.0', to: PKG.version, spec: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`, startedAt: new Date().toISOString() }))
+  writeFileSync(join(home, 'update.json'), JSON.stringify({ from: '0.2.0', to: PKG.version, spec: `${PKG.name}@${PKG.version}`, startedAt: new Date().toISOString() }))
   const { rt } = start({
     home,
-    source: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`,
-    answers: { ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest']: { tag_name: 'v9.0.0' } },
+    source: `${PKG.name}@^${PKG.version}`,
+    answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
   })
   assert.equal(rt.updateView().phase, 'updated')
   const view = await rt.updateCheck({ fresh: true })
@@ -521,7 +566,7 @@ test('a newer release is offered in the run that reported the last update', asyn
 
 test('the note for the version now running shows the update once and is consumed', async () => {
   const home = newHome()
-  writeFileSync(join(home, 'update.json'), JSON.stringify({ from: '0.2.0', to: PKG.version, spec: `github:OneWhitepaper/ds-mono-bot#v${PKG.version}&path:/ds-bot`, startedAt: new Date().toISOString() }))
+  writeFileSync(join(home, 'update.json'), JSON.stringify({ from: '0.2.0', to: PKG.version, spec: `${PKG.name}@${PKG.version}`, startedAt: new Date().toISOString() }))
   const { rt, warnings } = start({ home })
   const view = rt.updateView()
   assert.equal(view.phase, 'updated')
@@ -574,9 +619,9 @@ test('issue #2574 regression: already-installed never removes the plugin before 
   }, null, 2)
   writeFileSync(manifestPath, initialManifest)
   const { rt, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: count => (count === 1 ? { error: { code: 'already-installed' } } : { application: 'cancelled' }),
     remove: () => {
       // Simulate DSH Desktop removeBundle wiping ds-bot from manifest and returning package-moved.
@@ -614,9 +659,9 @@ test('rollback restores manifest/lockfile atomically and repairs mutated or dele
   const events = []
   let lockDepth = 0
   const { rt, removes, warnings } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profile: { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir },
     loader: {
@@ -713,9 +758,9 @@ test('aborted upgrade that deleted node_modules repairs with pinned exact oldVer
   const calls = []
   let releaseAdd
   const { rt, warnings, dispose } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async (_context, args, options) => {
@@ -746,7 +791,7 @@ test('aborted upgrade that deleted node_modules repairs with pinned exact oldVer
   assert.equal(calls.length, 2)
   assert.equal(calls[0].signal.aborted, true)
   // Without an original lockfile, repair pins exact oldVersion so `^oldVersion` cannot re-resolve to the new release.
-  assert.deepEqual(calls[1].args, ['add', `${PKG.name}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force'])
+  assert.deepEqual(calls[1].args, ['add', `${PKG.name}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'])
   assert.notEqual(calls[1].signal, calls[0].signal)
   assert.equal(calls[1].abortedAtStart, false)
   assert.ok(warnings.some(args => String(args[0]).includes('failed to repair node_modules')), JSON.stringify(warnings))
@@ -772,9 +817,9 @@ test('no-lockfile rollback installs pinned oldVersion and atomically restores or
   const beforeManifest = readFileSync(manifestPath, 'utf8')
   const calls = []
   const { rt, warnings } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async (_context, args) => {
@@ -799,7 +844,7 @@ test('no-lockfile rollback installs pinned oldVersion and atomically restores or
   rt.updateStart()
   await settle(rt)
   assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1], ['add', `${PKG.name}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force'])
+  assert.deepEqual(calls[1], ['add', `${PKG.name}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'])
   assert.equal(readFileSync(manifestPath, 'utf8'), beforeManifest)
   assert.equal(existsSync(join(profileDir, 'pnpm-lock.yaml')), false)
   assert.equal(JSON.parse(readFileSync(installedManifest, 'utf8')).version, PKG.version)
@@ -820,9 +865,9 @@ test('rollback still repairs when package.json version matches but entry file is
     writeFileSync(installedEntry, 'export const healthy = true\n')
     const calls = []
     const { rt, warnings } = start({
-      source: UPDATE_SOURCE,
+      source: `${PKG.name}@^${PKG.version}`,
       config: { updateRegistry: 'https://registry.example' },
-      answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+      answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
       result: { error: { code: 'already-installed' } },
       profileDir,
       runPluginCommand: async (_context, args) => {
@@ -859,9 +904,9 @@ test('in-place update refuses safely when transactional file lock API is unavail
   const profileDir = newProfile()
   let fallbackCalled = 0
   const { rt, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profile: { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir },
     loader: {
@@ -902,9 +947,9 @@ test('in-place update refuses safely when installed oldVersion cannot be determi
   writeFileSync(join(installedDir, 'package.json'), JSON.stringify({ name: PKG.name, version: 'not-a-semver' }))
   let invoked = 0
   const { rt, removes } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async () => {
@@ -940,9 +985,9 @@ test('rollback detects when repair exits 0 without restoring pre-update entry co
     const calls = []
     let removedBeforeRepair = false
     const { rt, warnings } = start({
-      source: UPDATE_SOURCE,
+      source: `${PKG.name}@^${PKG.version}`,
       config: { updateRegistry: 'https://registry.example' },
-      answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+      answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
       result: { error: { code: 'already-installed' } },
       profileDir,
       runPluginCommand: async (_context, args) => {
@@ -1051,8 +1096,8 @@ test('no-lockfile rollback preserves original GitHub-tag install spec instead of
 test('no-lockfile rollback preserves non-registry git, tarball, file, and workspace specs', async () => {
   const cases = [
     {
-      originalSpec: 'git+https://github.com/Fei-Craft/DS-Bot.git#v0.4.0',
-      expectedArgs: ['add', 'git+https://github.com/Fei-Craft/DS-Bot.git#v0.4.0', '--config.lockfile=false', '--prefer-offline', '--force'],
+      originalSpec: 'git+https://github.com/OneWhitepaper/ds-mono-bot.git#v0.4.0',
+      expectedArgs: ['add', 'git+https://github.com/OneWhitepaper/ds-mono-bot.git#v0.4.0', '--config.lockfile=false', '--prefer-offline', '--force'],
     },
     {
       originalSpec: 'https://example.com/ds-bot-0.4.0.tgz',
@@ -1087,9 +1132,9 @@ test('no-lockfile rollback preserves non-registry git, tarball, file, and worksp
     const beforeManifest = readFileSync(manifestPath, 'utf8')
     const calls = []
     const { rt, warnings } = start({
-      source: UPDATE_SOURCE,
+      source: `${PKG.name}@^${PKG.version}`,
       config: { updateRegistry: 'https://registry.example' },
-      answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+      answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
       result: { error: { code: 'already-installed' } },
       profileDir,
       runPluginCommand: async (_context, args) => {
@@ -1145,9 +1190,9 @@ test('no-lockfile rollback pins npm alias targets to exact oldVersion and restor
     const beforeManifest = readFileSync(manifestPath, 'utf8')
     const calls = []
     const { rt, warnings } = start({
-      source: UPDATE_SOURCE,
+      source: originalSpec,
       config: { updateRegistry: 'https://registry.example' },
-      answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+      answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
       result: { error: { code: 'already-installed' } },
       profileDir,
       runPluginCommand: async (_context, args) => {
@@ -1176,7 +1221,7 @@ test('no-lockfile rollback pins npm alias targets to exact oldVersion and restor
     assert.equal(calls.length, 2, originalSpec)
     assert.deepEqual(
       calls[1],
-      ['add', `${PKG.name}@npm:${aliasPkg}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force'],
+      ['add', `${PKG.name}@npm:${aliasPkg}@${PKG.version}`, '--save-exact', '--config.lockfile=false', '--prefer-offline', '--force', '--registry=https://registry.example/'],
       originalSpec,
     )
     assert.equal(readFileSync(manifestPath, 'utf8'), beforeManifest, originalSpec)
@@ -1193,9 +1238,9 @@ test('a missing profile.packageManager falls back to the plugin manager\'s confi
   const profileDir = newProfile()
   const runs = []
   const { rt } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profile: { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir },
     pnpmCommand: '/configured/bin/pnpm',
@@ -1227,9 +1272,9 @@ test('disposal waits for the in-flight update rollback to finish instead of kill
   let releaseAdd
   let releaseRepair
   const { rt, dispose } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async (_context, args, options) => {
@@ -1281,9 +1326,9 @@ test('rollback restore preserves the existing manifest file mode instead of forc
   chmodSync(lockPath, 0o640)
   const beforeManifest = readFileSync(manifestPath, 'utf8')
   const { rt } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profileDir,
     runPluginCommand: async () => {
@@ -1315,7 +1360,7 @@ import { join } from 'node:path'
 appendFileSync(${JSON.stringify(lockLog)}, 'lock-held:' + existsSync(join(process.cwd(), 'package.json.lock')) + '\\n')
 if (process.argv[2] !== 'add') process.exit(1)
 const spec = process.argv[3] ?? ''
-const match = /#v([\\d.]+)/.exec(spec)
+const match = /ds-bot@([\\d.]+)/.exec(spec)
 if (!match) process.exit(1)
 const dir = join(process.cwd(), 'node_modules', 'ds-bot')
 mkdirSync(dir, { recursive: true })
@@ -1324,8 +1369,9 @@ writeFileSync(join(dir, 'cordis.patch.yml'), '[]\\n')
 writeFileSync(join(dir, 'index.js'), 'export default {}\\n')
 process.exit(0)
 `)
-  const fakePnpm = join(profileDir, 'fake-pnpm.sh')
-  writeFileSync(fakePnpm, `#!/bin/sh
+  const fakePnpm = join(profileDir, process.platform === 'win32' ? 'fake-pnpm.cmd' : 'fake-pnpm.sh')
+  if (process.platform === 'win32') writeFileSync(fakePnpm, `@"${process.execPath}" "${fakePnpmScript}" %*\r\n`)
+  else writeFileSync(fakePnpm, `#!/bin/sh
 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakePnpmScript)} "$@"
 `)
   chmodSync(fakePnpm, 0o755)
@@ -1334,9 +1380,9 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakePnpmScript)} "$@"
   // child-process plumbing run for real against the fake pnpm binary. The configured
   // pnpmCommand reaches the runner through the plugin-manager fallback.
   const { rt } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: { error: { code: 'already-installed' } },
     profile: { name: 'desktop', dir: profileDir, installAnchor: join(profileDir, 'anchor.json'), cwd: profileDir },
     pnpmCommand: fakePnpm,
@@ -1363,9 +1409,9 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
   let releaseInstall
   let runCalls = 0
   const { rt, dispose } = start({
-    source: UPDATE_SOURCE,
+    source: `${PKG.name}@^${PKG.version}`,
     config: { updateRegistry: 'https://registry.example' },
-    answers: { 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': { tag_name: 'v9.0.0' } },
+    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
     result: async () => new Promise((resolve) => { releaseInstall = resolve }),
     profileDir,
     runPluginCommand: async () => {
@@ -1379,7 +1425,7 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
   await flush()
   assert.equal(typeof releaseInstall, 'function', 'installBundle is in flight')
 
-  // Simulate DSH HMR stopping the old DS Bot fiber while pluginManager.installBundle awaits
+  // Simulate DSH HMR stopping the old MoMo bot fiber while pluginManager.installBundle awaits
   // reconciliation: dispose() must settle immediately without waiting on installBundle.
   const startMs = Date.now()
   await dispose()
@@ -1393,4 +1439,362 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
   assert.equal(runCalls, 0, 'late already-installed refusal after disposal must never start upgradeInPlace')
   rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+})
+
+test('plugin update channel supports alpha dist-tag and allows same-core stable promotion', async () => {
+  assert.equal(defaultUpdateChannel('0.4.10'), 'stable')
+  assert.equal(defaultUpdateChannel('0.4.10-alpha.1'), 'alpha')
+  // Stable channel never installs prereleases.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'alpha'), true)
+  // Standard SemVer: 0.4.10-alpha.5 < 0.4.10, so same-core stable promotion is an upgrade.
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'stable'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.8', '0.4.7-alpha.3', 'stable'), true)
+  // Alpha channel advances monotonically; both channels reject downgrades.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.4', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'alpha'), false)
+
+  const { rt, fetched } = start({
+    source: `${PKG.name}@^${PKG.version}`,
+    config: { updateChannel: 'alpha', updateRegistry: 'https://registry.example' },
+    answers: {
+      [`https://registry.example/${PKG.name}/alpha`]: { version: '9.1.0-alpha.2' },
+      [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' },
+    },
+  })
+  const view = await rt.updateCheck({ fresh: true })
+  assert.equal(view.channel, 'alpha')
+  assert.equal(view.latest, '9.1.0-alpha.2')
+  assert.equal(view.available, true)
+  assert.ok(fetched.includes(`https://registry.example/${PKG.name}/alpha`))
+
+  // When stable channel sees an older latest and alpha tag exists, stable ignores alpha completely.
+  const { rt: stableRt, fetched: stableFetched } = start({
+    source: `${PKG.name}@^${PKG.version}`,
+    config: { updateChannel: 'stable', updateRegistry: 'https://registry.example' },
+    answers: {
+      [`https://registry.example/${PKG.name}/alpha`]: { version: '9.1.0-alpha.2' },
+      [`https://registry.example/${PKG.name}/latest`]: { version: PKG.version },
+    },
+  })
+  const stableView = await stableRt.updateCheck({ fresh: true })
+  assert.equal(stableView.channel, 'stable')
+  assert.equal(stableView.available, false)
+  assert.equal(stableFetched.includes(`https://registry.example/${PKG.name}/alpha`), false)
+
+  // Versioned GitHub installs on the alpha channel query the full releases list and pick prereleases.
+  const { rt: ghAlphaRt, fetched: ghAlphaFetched } = start({
+    source: 'github:OneWhitepaper/ds-mono-bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100': [
+        { tag_name: 'v9.2.0-alpha.1', draft: false, prerelease: true },
+        { tag_name: 'v9.1.0', draft: false, prerelease: false },
+      ],
+    },
+  })
+  const ghAlphaView = await ghAlphaRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaView.channel, 'alpha')
+  assert.equal(ghAlphaView.available, true)
+  assert.equal(ghAlphaView.latest, '9.2.0-alpha.1')
+  assert.deepEqual(ghAlphaFetched, ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100'])
+
+  // Alpha channel falls back to /releases/latest when 100 page-1 entries have no eligible release.
+  const { rt: ghAlphaFallbackRt, fetched: ghAlphaFallbackFetched } = start({
+    source: 'github:OneWhitepaper/ds-mono-bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100': Array.from({ length: 100 }, (_, i) => ({
+        tag_name: `v0.0.1-alpha.${i + 1}`,
+        draft: false,
+        prerelease: true,
+      })),
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghAlphaFallbackView = await ghAlphaFallbackRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaFallbackView.available, true)
+  assert.equal(ghAlphaFallbackView.latest, '9.3.0')
+  assert.deepEqual(ghAlphaFallbackFetched, [
+    'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+    'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+  ])
+
+  // Alpha channel with 100 eligible prereleases on page 1 (up to 9.3.0-alpha.100) must still
+  // consult /releases/latest when no valid current-or-newer stable appeared on page 1, so off-page 9.3.0 wins.
+  const { rt: ghAlphaBeatsPrereleaseRt, fetched: ghAlphaBeatsPrereleaseFetched } = start({
+    source: 'github:OneWhitepaper/ds-mono-bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100': Array.from({ length: 100 }, (_, i) => ({
+        tag_name: `v9.3.0-alpha.${100 - i}`,
+        draft: false,
+        prerelease: true,
+      })),
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghAlphaBeatsPrereleaseView = await ghAlphaBeatsPrereleaseRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaBeatsPrereleaseView.available, true)
+  assert.equal(ghAlphaBeatsPrereleaseView.latest, '9.3.0')
+  assert.deepEqual(ghAlphaBeatsPrereleaseFetched, [
+    'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+    'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+  ])
+
+  // Alpha channel: a page-1 stable entry at current version with non-HTTPS html_url must NOT block /releases/latest fallback.
+  const { rt: ghInsecureHtmlRt, fetched: ghInsecureHtmlFetched } = start({
+    source: 'github:OneWhitepaper/ds-mono-bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100': [
+        {
+          tag_name: `v${PKG.version}`,
+          draft: false,
+          prerelease: false,
+          html_url: `http://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v${PKG.version}`,
+        },
+        ...Array.from({ length: 99 }, (_, i) => ({
+          tag_name: `v9.3.0-alpha.${99 - i}`,
+          draft: false,
+          prerelease: true,
+        })),
+      ],
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghInsecureHtmlView = await ghInsecureHtmlRt.updateCheck({ fresh: true })
+  assert.equal(ghInsecureHtmlView.available, true)
+  assert.equal(ghInsecureHtmlView.latest, '9.3.0')
+  assert.deepEqual(ghInsecureHtmlFetched, [
+    'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+    'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+  ])
+})
+
+test('plugin version rollback lists older versions from registry/git and installs selected older version transactionally', async () => {
+  // Self-enforcing schema compatibility guard: bump MIN_COMPATIBLE_ROLLBACK_VERSION if SCHEMA_VERSION increases.
+  assert.equal(SCHEMA_VERSION, 6)
+  assert.equal(MIN_COMPATIBLE_ROLLBACK_VERSION, '0.4.7')
+  assert.equal(isEligiblePluginRollback('0.4.14', '0.4.15'), true)
+  assert.equal(isEligiblePluginRollback('0.4.7', '0.4.15'), true)
+  assert.equal(isEligiblePluginRollback('0.4.3', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.3.10', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.5-alpha.1', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.15', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.16', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.15', '0.4.16-alpha.2'), true)
+  assert.equal(isEligiblePluginRollback('0.4.16', '0.4.16-alpha.2'), false)
+
+  // Path installs do not support rollback.
+  const { rt: pathRt } = start({ source: 'file:../ds-bot' })
+  assert.deepEqual(await pathRt.updateVersions(), { supported: false, canInstall: false, versions: [] })
+
+  // updateCheck: false still resolves install source locally without making network requests.
+  const { rt: disabledCheckRt } = start({
+    source: `^${PKG.version}`,
+    config: { updateCheck: false },
+    answers: {},
+  })
+  const disabledView = await disabledCheckRt.updateCheck()
+  assert.equal(disabledView.enabled, false)
+  assert.equal(disabledView.source, 'registry')
+
+  // Use a fixture newer than the compatible rollback targets.
+  const currentVersion = '0.4.15'
+  // Registry source lists older compatible versions sorted newest-first with timestamps and installs selected version.
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-rollback-'))
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-rollback-home-'))
+  try {
+    mkdirSync(join(dir, 'node_modules', PKG.name), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: `^${currentVersion}` } }))
+    writeFileSync(join(dir, 'node_modules', PKG.name, 'package.json'), JSON.stringify({ name: PKG.name, version: currentVersion, main: 'index.js' }))
+    writeFileSync(join(dir, 'node_modules', PKG.name, 'index.js'), 'export default {}\n')
+
+    const ranCommands = []
+    let targetInstalled = '0.4.10'
+    const { rt, installs } = start({
+      currentVersion,
+      source: `^${currentVersion}`,
+      profileDir: dir,
+      home,
+      result: { application: 'failed', error: { code: 'already-installed' } },
+      runPluginCommand: async (_ctx, args) => {
+        ranCommands.push(args)
+        writeFileSync(join(dir, 'node_modules', PKG.name, 'package.json'), JSON.stringify({ name: PKG.name, version: targetInstalled, main: 'index.js' }))
+        return { exitCode: 0, output: '' }
+      },
+      answers: {
+        'https://registry.npmjs.org/ds-bot': {
+          versions: {
+            '0.3.10': {},
+            '0.4.3': {},
+            '0.4.9': {},
+            '0.4.10': {},
+            '0.4.11-alpha.1': {},
+            [currentVersion]: {},
+            '9.9.9': {},
+          },
+          time: {
+            '0.4.9': '2026-11-01T00:00:00.000Z',
+            '0.4.10': '2026-11-10T00:00:00.000Z',
+            '0.4.11-alpha.1': '2026-11-12T00:00:00.000Z',
+          },
+        },
+      },
+    })
+
+    const listed = await rt.updateVersions({ fresh: true })
+    assert.equal(listed.supported, true)
+    assert.equal(listed.canInstall, true)
+    assert.deepEqual(listed.versions.map(v => v.version), ['0.4.11-alpha.1', '0.4.10', '0.4.9'])
+    assert.equal(listed.versions[1].publishedAt, '2026-11-10T00:00:00.000Z')
+    assert.equal(listed.versions[0].prerelease, true)
+    assert.equal(listed.versions[1].prerelease, false)
+
+    await assert.rejects(() => rt.updateRollback(currentVersion), /older/u)
+    await assert.rejects(() => rt.updateRollback('9.9.9'), /older/u)
+    await assert.rejects(() => rt.updateRollback('0.4.3'), /at least 0\.4\.7/u)
+    await assert.rejects(() => rt.updateRollback('0.3.10'), /at least 0\.4\.7/u)
+    await assert.rejects(() => rt.updateRollback('0.4.8'), /not available/u)
+
+    const started = await rt.updateRollback('0.4.10')
+    assert.equal(started.phase, 'installing')
+    assert.equal(started.installed, null)
+    assert.equal(started.action, 'rollback')
+    assert.equal(started.targetVersion, '0.4.10')
+
+    await settle(rt)
+    const done = rt.updateView()
+    assert.equal(done.phase, 'installed')
+    assert.equal(done.action, 'rollback')
+    assert.equal(done.installed, '0.4.10')
+    assert.equal(installs[0][0], 'ds-bot@0.4.10')
+    assert.equal(ranCommands[0][0], 'add')
+    assert.equal(ranCommands[0][1], 'ds-bot@0.4.10')
+    assert.ok(ranCommands[0].includes('--save-exact'))
+    const marker = JSON.parse(readFileSync(join(home, 'update.json'), 'utf8'))
+    assert.equal(marker.to, '0.4.10')
+    assert.equal(marker.action, 'rollback')
+
+    // Starting another rollback before restart clears stale status.installed immediately.
+    targetInstalled = '0.4.9'
+    const startedSecond = await rt.updateRollback('0.4.9')
+    assert.equal(startedSecond.phase, 'installing')
+    assert.equal(startedSecond.installed, null)
+    assert.equal(startedSecond.targetVersion, '0.4.9')
+    await settle(rt)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // GitHub tag source lists older non-draft compatible releases.
+  const { rt: gitRt } = start({
+    currentVersion,
+    source: 'github:OneWhitepaper/ds-mono-bot#v0.4.14&path:/ds-bot',
+    answers: {
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100': [
+        { tag_name: 'v9.0.0', draft: false, prerelease: false, html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v9.0.0' },
+        { tag_name: 'v0.4.10', draft: false, prerelease: false, published_at: '2026-11-15T00:00:00Z', html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.4.10' },
+        { tag_name: 'v0.4.3', draft: false, prerelease: false, published_at: '2026-11-01T00:00:00Z', html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.4.3' },
+        { tag_name: 'v0.4.9', draft: true, prerelease: false, html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.4.9' },
+      ],
+    },
+  })
+  const gitListed = await gitRt.updateVersions({ fresh: true })
+  assert.equal(gitListed.supported, true)
+  assert.deepEqual(gitListed.versions.map(v => v.version), ['0.4.10'])
+
+  // After restarting onto a rolled-back version, discovering a newer version clears stale installed/action metadata.
+  const restartHome = newHome()
+  try {
+    writeFileSync(join(restartHome, 'update.json'), JSON.stringify({
+      from: '9.0.0',
+      to: PKG.version,
+      spec: `${PKG.name}@${PKG.version}`,
+      action: 'rollback',
+      startedAt: new Date().toISOString(),
+    }))
+    const { rt: restarted } = start({
+      home: restartHome,
+      source: `${PKG.name}@^${PKG.version}`,
+      answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
+    })
+    assert.equal(restarted.updateView().phase, 'updated')
+    assert.equal(restarted.updateView().action, 'rollback')
+    assert.equal(restarted.updateView().installed, PKG.version)
+
+    const checked = await restarted.updateCheck({ fresh: true })
+    assert.equal(checked.phase, 'idle')
+    assert.equal(checked.available, true)
+    assert.equal(checked.latest, '9.0.0')
+    assert.equal(checked.installed, null)
+    assert.equal(checked.action, null)
+    assert.equal(checked.targetVersion, null)
+    assert.equal(checked.rollbackSupported, true)
+
+    // Remote update-check masks rollbackSupported to false while local keeps it true.
+    const { updateRoutes } = await import('../src/host/channel-routes/domains.js')
+    const routes = updateRoutes(restarted, { fail: (message, code) => Object.assign(new Error(message), { code }) })
+    const localReply = await routes['update-check'].handler({ body: { fresh: false }, remote: false })
+    const remoteReply = await routes['update-check'].handler({ body: { fresh: false }, remote: true })
+    assert.equal(localReply.rollbackSupported, true)
+    assert.equal(remoteReply.rollbackSupported, false)
+    await assert.rejects(() => routes['update-versions'].handler({ body: {}, remote: true }), { code: 'bot/refused' })
+    await assert.rejects(() => routes['update-rollback'].handler({ body: { version: '0.4.10' }, remote: true }), { code: 'bot/refused' })
+
+    // Concurrent updateCheck() calls while a check is in flight must both resolve to full views (never undefined).
+    let releaseSlowFetch
+    const slowFetchStarted = new Promise(resolve => { releaseSlowFetch = resolve })
+    let finishSlowFetch
+    const { rt: concurrentRt } = start({
+      source: `${PKG.name}@^${PKG.version}`,
+    })
+    globalThis.fetch = async () => {
+      releaseSlowFetch()
+      await new Promise(resolve => { finishSlowFetch = resolve })
+      return { ok: true, status: 200, json: async () => ({ version: '9.0.0' }) }
+    }
+    const firstCheck = concurrentRt.updateCheck({ fresh: true })
+    await slowFetchStarted
+    const secondCheck = concurrentRt.updateCheck({ fresh: false })
+    finishSlowFetch()
+    const [viewA, viewB] = await Promise.all([firstCheck, secondCheck])
+    assert.equal(viewA?.current, PKG.version)
+    assert.equal(viewB?.current, PKG.version)
+    assert.equal(viewB?.latest, '9.0.0')
+    assert.equal(viewB?.rollbackSupported, true)
+  } finally {
+    rmSync(restartHome, { recursive: true, force: true, maxRetries: 5 })
+  }
 })

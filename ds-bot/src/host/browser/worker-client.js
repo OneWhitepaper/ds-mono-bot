@@ -4,15 +4,35 @@
 import { fork, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gateScope } from './gate.js'
-import { redactBrowserDiagnosticUrl } from './worker-diagnostics.js'
+import { redactBrowserDiagnosticUrl } from './url-safety.js'
 
 const WORKER_ENTRY = fileURLToPath(new URL('./worker.js', import.meta.url))
 const CLOSE_TIMEOUT_MS = 5_000
 const KILL_GRACE_MS = 2_000
 const POST_EXIT_DRAIN_MS = 200
-const OPEN_TIMEOUT_MS = 45_000
+const STDERR_TAIL_MAX = 8 * 1024
 const MAX_RETAINED_GATES = 64
 const REASONS = new Set(['login', 'payment', 'captcha', 'other'])
+
+function redactDiagnosticText(text) {
+  let out = String(text ?? '')
+  if (out.includes('://')) {
+    out = out.replace(/((?:https?|wss?|socks(?:4a?|5h?)?):\/\/)[^\s"'`<>)\]]+/giu, match => {
+      try {
+        const parsed = new URL(match)
+        const base = `${parsed.protocol}//${parsed.host}`
+        if (parsed.pathname.startsWith('/devtools/browser/')) {
+          return `${base}/devtools/browser/<redacted>`
+        }
+        return `${base}${parsed.pathname}${parsed.search ? '?<redacted>' : ''}`
+      } catch {
+        return match.replace(/((?:https?|wss?|socks(?:4a?|5h?)?):\/\/)[^/\s"'<>@]+@/giu, '$1<hidden>@').replace(/[?#][^\s"'`<>)\]]*/gu, '?<redacted>')
+      }
+    })
+  }
+  out = out.replace(/(token=)[^&\s"'<>]+/giu, '$1<hidden>')
+  return out
+}
 
 const ALLOWED_ENV_EXACT = new Set([
   'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
@@ -26,7 +46,7 @@ const ALLOWED_ENV_EXACT = new Set([
   'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   'ELECTRON_RUN_AS_NODE',
 ])
-const ALLOWED_ENV_PREFIX_RE = /^(?:XDG_|LC_|PLAYWRIGHT_)/iu
+const ALLOWED_ENV_PREFIX_RE = /^(?:XDG_|LC_|PLAYWRIGHT_|DS_BOT_BROWSER_)/iu
 
 export function buildBrowserWorkerEnv(sourceEnv = process.env, versions = process.versions) {
   const env = {}
@@ -65,6 +85,28 @@ function deserializeError(payload, fallback = 'Browser action failed.') {
   return err
 }
 
+function summarizeCrash({ fatalInfo, stderrTail, code, signal }) {
+  if (fatalInfo?.error?.message) {
+    const name = fatalInfo.error.name && fatalInfo.error.name !== 'Error' ? `${fatalInfo.error.name}: ` : ''
+    return redactDiagnosticText(`${name}${fatalInfo.error.message}`).slice(0, 240)
+  }
+  const firstLine = stderrTail.trim().split(/\r?\n/u).find(line => line.trim() !== '')
+  if (firstLine) return redactDiagnosticText(firstLine.trim()).slice(0, 240)
+  if (signal) return `signal ${signal}`
+  return `exit ${String(code ?? 'unknown')}`
+}
+
+function collectCrashUrls(fatalInfo, lastUrl) {
+  const seen = new Set()
+  for (const url of fatalInfo?.urls ?? []) {
+    const clean = redactBrowserDiagnosticUrl(url)
+    if (clean) seen.add(clean)
+  }
+  const fallback = redactBrowserDiagnosticUrl(lastUrl)
+  if (fallback) seen.add(fallback)
+  return [...seen]
+}
+
 /**
  * Open one Bot's browser session inside a dedicated child worker process.
  * If Playwright or Chromium triggers an internal assertion or unhandled rejection,
@@ -84,6 +126,7 @@ export async function openIsolatedBotBrowser({
   getHold,
   onHold,
   subscribeHolds,
+  onActivity,
   uploadRoots,
   logger,
   workerEntry = WORKER_ENTRY,
@@ -98,7 +141,7 @@ export async function openIsolatedBotBrowser({
   const child = forkImpl(workerEntry, [], {
     execArgv: [],
     env: buildBrowserWorkerEnv(),
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     serialization: 'json',
     windowsHide: true,
     ...(useDetachedGroup ? { detached: true } : {}),
@@ -109,6 +152,7 @@ export async function openIsolatedBotBrowser({
   let closing = null
   let intentionalClose = false
   let fatalInfo = null
+  let stderrTail = ''
   let currentUrl = ''
   let lastRequestedUrl = ''
   let lastImage = ''
@@ -126,6 +170,16 @@ export async function openIsolatedBotBrowser({
     child.once('exit', () => resolve())
     child.once('error', () => resolve())
   })
+
+  if (child.stderr) {
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', chunk => {
+      stderrTail += chunk
+      if (stderrTail.length > STDERR_TAIL_MAX) {
+        stderrTail = stderrTail.slice(-STDERR_TAIL_MAX)
+      }
+    })
+  }
 
   function send(message) {
     if (!child.connected) return false
@@ -292,13 +346,17 @@ export async function openIsolatedBotBrowser({
     // Reap any surviving POSIX process-group descendants (e.g. wedged standalone Chromium) after crash.
     // On Windows, worker.js reaps its own tree via taskkill while still alive before exit.
     if (reapProcessGroup && child.pid !== undefined && process.platform !== 'win32') void signalTree('SIGKILL')
-    const url = redactBrowserDiagnosticUrl(currentUrl || lastRequestedUrl)
-    const urlText = url ? ` while on ${url}` : ''
-    const reason = spawnError ? 'could not start' : (fatalInfo?.kind === 'uncaughtException' || fatalInfo?.kind === 'unhandledRejection')
-      ? 'internal error' : (signal ? `signal ${signal}` : `exit ${String(code ?? 'unknown')}`)
-    const detail = `The browser worker stopped unexpectedly${urlText} (${reason}). Retry browser_open or your next browser action to restart it.`
-    if (logger?.warn) logger.warn('ds-bot: %s', detail)
-    else console.warn(`ds-bot: ${detail}`)
+    const reason = spawnError
+      ? redactDiagnosticText(spawnError.message || String(spawnError))
+      : summarizeCrash({ fatalInfo, stderrTail, code, signal })
+    const urls = collectCrashUrls(fatalInfo, currentUrl || lastRequestedUrl)
+    const urlText = urls.length > 0 ? ` while on ${urls.join(', ')}` : ''
+    const detail = `The browser worker for ${botId} stopped unexpectedly${urlText} (${reason}). Retry browser_open or your next browser action to restart it.`
+    const warn = logger?.warn?.bind(logger) ?? console.warn
+    warn('ds-bot: %s', detail)
+    if (fatalInfo?.error?.stack) {
+      warn('ds-bot: browser worker stack (%s): %s', botId, redactDiagnosticText(fatalInfo.error.stack.split(/\r?\n/u).slice(0, 6).join(' | ')))
+    }
     const crashError = new Error(detail)
     failAllPending(crashError)
     lifetime.abort(crashError)
@@ -308,7 +366,7 @@ export async function openIsolatedBotBrowser({
   child.once('exit', (code, signal) => {
     observedExitCode = code
     observedExitSignal = signal
-    // Allow a buffered fatal IPC message to arrive before finalizing the crash.
+    // Allow buffered IPC 'fatal' message and stderr chunks to drain before finalizing crash diagnostics.
     postExitTimer = setTimeout(() => {
       handleWorkerEnd(observedExitCode, observedExitSignal, null)
     }, POST_EXIT_DRAIN_MS)
@@ -322,7 +380,8 @@ export async function openIsolatedBotBrowser({
     if (!message || typeof message !== 'object') return
     if (message.type === 'fatal') {
       fatalInfo = message
-      // Evict while the worker still has time to close Chromium and release the profile.
+      // Finalize crash state immediately so mount.js evicts the dying worker and awaits
+      // trackClosing() instead of caching it during the worker's 1500ms FATAL_CLOSE_TIMEOUT_MS window.
       handleWorkerEnd(null, null, null, { reapProcessGroup: false })
       return
     }
@@ -330,6 +389,8 @@ export async function openIsolatedBotBrowser({
       if (message.name === 'hold') {
         hold = message.hold ?? null
         onHold?.(message.hold ?? null)
+      } else if (message.name === 'activity') {
+        onActivity?.()
       } else if (message.name === 'closed') {
         if (intentionalClose) return
         stopHoldSync()
@@ -356,7 +417,6 @@ export async function openIsolatedBotBrowser({
       void (async () => {
         let cbAbort = null
         try {
-          if (closed || fatalInfo !== null) throw new Error('The browser session is closed.')
           let value
           if (name === 'gate') {
             const callEntry = pending.get(callId)
@@ -373,11 +433,9 @@ export async function openIsolatedBotBrowser({
           } else if (name === 'getHold') {
             value = getHold?.() ?? null
           } else if (name === 'handoff') {
-            if (!pending.has(callId) || pending.get(callId).abortError) throw new Error('The browser call was cancelled.')
             const msg = performHandoff(args[0], args[1], args[2])
             value = { message: msg, hold: activeHoldOf() }
           } else if (name === 'resume') {
-            if (!pending.has(callId) || pending.get(callId).abortError) throw new Error('The browser call was cancelled.')
             const msg = performResume(args[0])
             value = { message: msg }
           } else {
@@ -415,12 +473,7 @@ export async function openIsolatedBotBrowser({
   function requestOpen() {
     const id = `req-${++nextReqId}`
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id)
-        reject(new Error('The browser worker did not open in time.'))
-      }, OPEN_TIMEOUT_MS)
-      timer.unref?.()
-      pending.set(id, { resolve, reject, cleanup: () => clearTimeout(timer) })
+      pending.set(id, { resolve, reject })
       const ok = send({
         type: 'open',
         id,
@@ -437,12 +490,13 @@ export async function openIsolatedBotBrowser({
           hasDownloadDirFn: typeof downloadDir === 'function',
           staticDownloadDir: typeof downloadDir === 'string' ? downloadDir : undefined,
           hasUploadRootsFn: typeof uploadRoots === 'function',
+          hasGetHold: typeof getHold === 'function',
           initialHold: getHold?.() ?? null,
+          hasOnActivity: typeof onActivity === 'function',
         },
       })
       if (!ok) {
         pending.delete(id)
-        clearTimeout(timer)
         reject(new Error('Failed to start browser worker IPC channel.'))
       }
     })
@@ -470,8 +524,8 @@ export async function openIsolatedBotBrowser({
     }
     const kind = REASONS.has(reason) ? reason : 'other'
     const noteText = String(note ?? '').slice(0, 300)
-    hold = { by: 'bot', reason: kind, note: noteText }
-    onHold?.({ ...hold, ...origin })
+    hold = { reason: kind, note: noteText }
+    onHold?.({ by: 'bot', reason: kind, note: noteText, ...origin })
     send({ type: 'hold-sync', hold: activeHoldOf() })
     const recorded = getHold?.()
     const guidance = origin?.callId !== undefined && recorded && recorded.callId === undefined
@@ -516,21 +570,20 @@ export async function openIsolatedBotBrowser({
     if (method === 'open' && typeof args[0] === 'string') lastRequestedUrl = args[0]
     const id = `req-${++nextReqId}`
     const gate = gateScope.getStore()
-    const actionSignal = signal ?? (method === 'close' ? undefined : gate?.turnSignal)
     if (gate) rememberGate(id, gate)
     return new Promise((resolve, reject) => {
       let onAbort
       const cleanup = () => {
-        if (onAbort && actionSignal) actionSignal.removeEventListener('abort', onAbort)
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort)
       }
-      if (actionSignal) {
-        if (actionSignal.aborted) {
+      if (signal) {
+        if (signal.aborted) {
           activeGates.delete(id)
-          reject(actionSignal.reason instanceof Error ? actionSignal.reason : new Error(String(actionSignal.reason || 'The browser action was aborted.')))
+          reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.')))
           return
         }
         onAbort = () => {
-          const err = actionSignal.reason instanceof Error ? actionSignal.reason : new Error(String(actionSignal.reason || 'The browser action was aborted.'))
+          const err = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.'))
           const entry = pending.get(id)
           if (entry) entry.abortError = err
           for (const [cbId, cbEntry] of pendingCbAborts) {
@@ -541,7 +594,7 @@ export async function openIsolatedBotBrowser({
           }
           send({ type: 'abort', id, error: serializeError(err) })
         }
-        actionSignal.addEventListener('abort', onAbort, { once: true })
+        signal.addEventListener('abort', onAbort, { once: true })
       }
       pending.set(id, { resolve, reject, cleanup })
       const ok = send({
@@ -595,7 +648,7 @@ export async function openIsolatedBotBrowser({
     frame: () => rpc('frame', [], { syncHold: false }),
     handoff: (reason, note, origin) => performHandoff(reason, note, origin),
     resume: origin => performResume(origin),
-    runScript: (source, origin, signal) => rpc('runScript', [source, origin], { signal }),
+    runScript: (source, origin, signal, options) => rpc('runScript', options === undefined ? [source, origin] : [source, origin, undefined, options], { signal }),
     async close() {
       closing ??= (async () => {
         stopHoldSync()

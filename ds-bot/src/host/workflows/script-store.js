@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { hostname } from 'node:os'
 import { homeLock, pidAlive, processStartDefault } from '../home-lock.js'
-import { workflowData } from './data.js'
+import { workflowData, workflowError } from './data.js'
 import { writeFileAtomic } from './core/atomic.js'
 
 const MAX_RECORD = 1024 * 1024
@@ -15,7 +15,7 @@ const ZERO = '0'.repeat(64)
 const held = new Map()
 const damage = () => workflowError('refused', 'Workflow storage failed integrity checks. Verify this run before continuing.')
 const tooLarge = () => workflowError('invalid', 'This workflow record or attachment is too large to save.')
-export const workflowError = (code, message) => Object.assign(new Error(message), { code: `bot/${code}` })
+export { workflowError }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const validWorkflowId = id => typeof id === 'string' && UUID.test(id)
 

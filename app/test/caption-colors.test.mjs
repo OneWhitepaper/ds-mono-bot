@@ -9,6 +9,7 @@ function mountCaptionColors({
   mica = true,
   columnBg = 'rgb(250, 250, 250)',
   columnFg = 'rgb(20, 20, 20)',
+  titlebarBg = null,
   overlayLayers = [],
   canvasPixel = [10, 20, 30, 255],
   hidden = false,
@@ -37,7 +38,7 @@ function mountCaptionColors({
     nodeType: 1,
     nodeName: 'DIV',
     parentElement: null,
-    contains(el) { return el === this || el === col },
+    contains(el) { return el === this || el === col || el === titlebar },
   }
   const col = {
     nodeType: 1,
@@ -46,6 +47,7 @@ function mountCaptionColors({
     getBoundingClientRect: () => ({ width: 320, height: 600 }),
     contains(el) { return el === this },
   }
+  const titlebar = { ...col }
   const titleEl = { nodeType: 1, nodeName: 'TITLE', parentElement: null }
   const titleText = { nodeType: 3, nodeName: '#text', parentElement: titleEl }
   const styleEl = { nodeType: 1, nodeName: 'STYLE', parentElement: null }
@@ -90,6 +92,7 @@ function mountCaptionColors({
     head,
     get hidden() { return isHidden },
     querySelector(selector) {
+      if (selector === '.dsb-titlebar' && titlebarBg !== null) return titlebar
       if (selector.includes('_sidebarCol') || selector.includes('_rightbarCol') || selector.includes('_centerCol')) return col
       return null
     },
@@ -154,6 +157,7 @@ function mountCaptionColors({
     MutationObserver: FakeMutationObserver,
     HTMLElement: class {},
     getComputedStyle(element, pseudo) {
+      if (element === titlebar) return { backgroundColor: titlebarBg, color: fg }
       if (element === col) return { backgroundColor: bg, color: fg }
       if (element === frame) return { backgroundColor: 'rgba(0, 0, 0, 0)', color: fg }
       const found = layers.find(layer => layer === element)
@@ -212,6 +216,7 @@ function mountCaptionColors({
     setHidden(value) { isHidden = value; fire(docListeners, 'visibilitychange') },
     mutate(records) { observerCallback?.(records) },
     resize() { fire(winListeners, 'resize') },
+    appearanceChanged() { fire(winListeners, 'ds-bot:appearance-changed') },
     headLoad() { fire(headListeners, 'load') },
     flushTimers,
     flushRafs,
@@ -235,6 +240,23 @@ test('captionColors parses rgb/rgba and composites dialog overlays in pure JS wi
   assert.equal(env.canvasCreated, 0, 'pure-JS parser handles standard rgb/rgba without canvas readback')
 })
 
+test('native caption controls let the global title bar background show through', () => {
+  const env = mountCaptionColors({ titlebarBg: 'rgb(235, 237, 240)', columnBg: 'rgb(255, 255, 255)' })
+  assert.deepEqual(env.sent, [['#00000000', 'rgb(20, 20, 20)']])
+  const transparent = mountCaptionColors({ titlebarBg: 'rgba(0, 0, 0, 0)' })
+  assert.deepEqual(transparent.sent, [['#00000000', 'rgb(20, 20, 20)']])
+})
+
+test('appearance changes refresh native title bar symbols after constructed stylesheet updates', () => {
+  const env = mountCaptionColors({ titlebarBg: 'rgba(37, 29, 49, 0.4)' })
+  env.setColors('rgb(255, 255, 255)', 'rgb(244, 237, 248)')
+  env.appearanceChanged()
+  assert.equal(env.pendingTimers, 0)
+  assert.equal(env.pendingRafs, 1)
+  env.flushRafs()
+  assert.deepEqual(env.sent.at(-1), ['#00000000', 'rgb(244, 237, 248)'])
+})
+
 test('captionColors falls back to lazy canvas only for exotic color formats', () => {
   const env = mountCaptionColors({
     columnBg: 'oklch(0.7 0.1 200)',
@@ -250,7 +272,7 @@ test('captionColors scopes MutationObservers to exclude body subtree and head ch
   const bodyObs = env.observed.find(entry => entry.target === env.body && entry.options.childList === true)
   assert.ok(bodyObs, 'body observer registered')
   assert.equal(bodyObs.options.subtree, undefined, 'body observer must not watch subtree')
-  assert.deepEqual([...bodyObs.options.attributeFilter], ['data-ds-dark-theme', 'data-bt-material', 'data-bt-bg', 'style'])
+  assert.deepEqual([...bodyObs.options.attributeFilter], ['data-ds-dark-theme', 'data-bt-theme', 'data-bt-material', 'data-bt-bg', 'style'])
 
   const headObs = env.observed.find(entry => entry.target === env.head)
   assert.ok(headObs, 'head observer registered')

@@ -8,20 +8,17 @@ import { hostText, t } from './i18n.js'
 // client's compiled-style entry (index.js) needs no change for this page.
 export const SERVICES_CSS = `
 .bt-svc{display:grid;gap:20px}
-.bt-svc-state{display:flex;align-items:flex-start;gap:6px;min-width:0;max-width:100%;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:normal;overflow-wrap:anywhere}
-.bt-svc-state>span:last-child{min-width:0}
+.bt-svc-state{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-svc-state[data-state=missing]{color:var(--bt-danger)}
-.bt-svc-dot{flex:none;width:7px;height:7px;margin-top:4.5px;border-radius:50%;background:var(--bt-ink-3);corner-shape:round}
+.bt-svc-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3);corner-shape:round}
 .bt-svc-state[data-state=ready] .bt-svc-dot{background:var(--bt-green)}
 .bt-svc-state[data-state=warn] .bt-svc-dot{background:var(--bt-warn)}
 .bt-svc-state[data-state=missing] .bt-svc-dot{background:var(--bt-danger)}
 .bt-svc-line{padding:10px 16px}
-.bt-svc .bt-set-row>.bt-set-control:has(>.bt-svc-actions){max-width:65%}
+.bt-svc-line .bt-svc-state{white-space:normal;align-items:flex-start}
+.bt-svc-line .bt-svc-dot{margin-top:4.5px}
 .bt-svc-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}
-@container (max-width:440px){
-  .bt-svc .bt-set-row>.bt-set-control:has(>.bt-svc-actions){max-width:100%}
-  .bt-svc-actions{justify-content:flex-start}
-}
+@container (max-width:440px){.bt-svc-actions{justify-content:flex-start}}
 .bt-svc-note{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-svc :focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 `
@@ -120,33 +117,33 @@ export function ServicesForm({ status, selection, busy, saved, asrBusy, speechAv
         h('div', { className: 'bt-svc-actions' },
           ready ? h(Pill, { state: key.configured ? 'ready' : 'warn', text: key.configured ? t('Key set') : t('Needs an API key') }) : null,
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onOpenModels }, t('Providers')))),
-      h(Row, { label: t('DeepSeek Web Search') },
+      h(Row, { label: t('DeepSeek Web Search'), settingId: 'svc-web-search' },
         onOpenWebSearch
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onOpenWebSearch }, t('Configure'))
           : pluginsAvailable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onOpenPlugins }, t('Open Plugins')) : null),
       saved || busy ? h('div', { className: 'bt-svc-line' },
         h('span', { className: 'bt-svc-note', role: 'status' }, saved ? t('Saved.') : t('Saving…'))) : null),
     h(Section, { key: 'caps' },
-      h(Row, { label: t('Image and document reading'), tour: 'svc-ocr' },
+      h(Row, { label: t('Image and document reading'), tour: 'svc-ocr', settingId: 'svc-ocr' },
         h('div', { className: 'bt-svc-actions' },
           ocrView.state !== 'off' ? h(Pill, { state: ocrView.state, text: ocrView.text }) : null,
           h(Switch, {
             label: t('Image and document reading'), on: prefs.ocr === true, disabled: readOnly || busy || !ready,
             onChange: on => save({ ocr: on }),
           }))),
-      h(Row, { label: t('Read replies aloud'), tour: 'svc-tts', hint: t('Use the speaker beside a finished reply in Bot or Agent mode. Voice chat uses the same selection.') },
+      h(Row, { label: t('Read replies aloud'), tour: 'svc-tts', settingId: 'svc-tts' },
         h('div', { className: 'bt-svc-actions' },
           ttsView.state !== 'off' ? h(Pill, { state: ttsView.state, text: ttsView.text }) : null,
           h(Choice, {
             label: t('Read replies aloud'), value: prefs.tts, disabled: readOnly || busy || !ready, Segmented,
             options: [['system', t('System')], ['deepseek', t('DeepSeek')]], pick: id => save({ tts: id }),
           }))),
-      prefs.tts === 'deepseek' ? h(Row, { label: t('Voice') },
+      prefs.tts === 'deepseek' ? h(Row, { label: t('Voice'), settingId: 'svc-voice' },
         h(Choice, {
           label: t('Voice'), value: prefs.voice, disabled: readOnly || busy || !ready, Segmented,
           options: voices.map(id => [id, voiceName(id)]), pick: id => save({ voice: id }),
         })) : null,
-      h(Row, { label: t('Speech recognition'), hint: asrHint },
+      h(Row, { label: t('Speech recognition'), hint: asrHint, settingId: 'svc-asr' },
         h('div', { className: 'bt-svc-actions' },
           asrOff ? h(Pill, { state: 'off', text: t('Off') }) : null,
           asrView.state === 'missing' ? h(Pill, { state: 'missing', text: asrView.text }) : null,

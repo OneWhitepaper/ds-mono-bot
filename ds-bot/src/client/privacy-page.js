@@ -1,39 +1,162 @@
-// Collection is disabled by the MoMo bot distribution, including inherited opt-ins.
-import { createElement as h } from 'react'
+// Settings → Privacy & first-run privacy notice card.
+// Exposes clear controls for MoMo bot's optional anonymous telemetry, an inspector for
+// recently sent JSON payloads, and DSH upstream log/feedback controls.
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { Switch } from './ui/controls.js'
 import { MOMO_REPO_URL } from '../shared/brand.js'
 import { t } from './i18n.js'
+import { InfoLabel } from './info-label.js'
 import { SPRING_SHAPE } from './motion.js'
 
 const linkProps = href => ({ className: 'bt-soft bt-soft-sm bt-about-link', href, target: '_blank', rel: 'noopener noreferrer' })
 
-export function PrivacyPage({ Section, Row }) {
+function PrivatePolicy({ Section, Row }) {
   return [
     h('div', { key: 'policy', className: 'bt-note bt-priv-banner', role: 'status' }, t('Telemetry is disabled in MoMo bot.')),
     h(Section, { key: 'privacy', title: t('Privacy') },
-      h(Row, { label: t('Anonymous usage statistics'), hint: t('Off') }),
-      h(Row, { label: t('Anonymous error reports'), hint: t('Off') }),
-      h(Row, { label: t('Upload Session Log to DeepSeek API'), hint: t('Off') }),
-      h(Row, { label: t('Send feedback sessions to DeepSeek'), hint: t('Off') }),
+      h(Row, { settingId: 'privacy-usage', label: t('Anonymous usage statistics'), hint: t('Off') }),
+      h(Row, { settingId: 'privacy-errors', label: t('Anonymous error reports'), hint: t('Off') }),
+      h(Row, { settingId: 'privacy-session-log', label: t('Upload Session Log to DeepSeek API'), hint: t('Off') }),
+      h(Row, { settingId: 'privacy-feedback-sessions', label: t('Send feedback sessions to DeepSeek'), hint: t('Off') }),
       h(Row, { label: t('Models'), hint: t('Model providers and connectors still receive the requests you choose to send.') }),
       h(Row, { label: t('Privacy policy') }, h('a', linkProps(`${MOMO_REPO_URL}/blob/main/PRIVACY.md`), t('Open')))),
   ]
 }
 
-// Older host snapshots can still ask to mount this component during an upgrade.
+export function PrivacyPage(props) {
+  if (!props.actions?.telemetryStatus) return PrivatePolicy(props)
+  return h(HostPrivacyPage, props)
+}
+
+function HostPrivacyPage({ actions, run, Section, Row, readOnly = false }) {
+  const [state, setState] = useState(null)
+  const [showLog, setShowLog] = useState(false)
+  const [note, setNote] = useState('')
+  const noteTimer = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      clearTimeout(noteTimer.current)
+    }
+  }, [])
+  const flashNote = (message) => {
+    clearTimeout(noteTimer.current)
+    setNote(message)
+    if (message) {
+      noteTimer.current = setTimeout(() => { if (mounted.current) setNote('') }, 2200)
+    }
+  }
+  const load = () => (typeof actions.telemetryStatus === 'function' ? actions.telemetryStatus() : Promise.resolve(null)).then((next) => { setState(next); return next })
+  useEffect(() => { void run(load()) }, [])
+
+  const save = (patch) => {
+    flashNote('')
+    return run((typeof actions.telemetryUpdate === 'function' ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Saved')) }))
+  }
+  const resetId = () => {
+    flashNote('')
+    return run((typeof actions.telemetryResetId === 'function' ? actions.telemetryResetId() : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Anonymous ID rotated.')) }))
+  }
+  const clearLog = () => {
+    flashNote('')
+    return run((typeof actions.telemetryClearLog === 'function' ? actions.telemetryClearLog() : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Cleared sent telemetry history.')) }))
+  }
+
+  if (state?.distributionDisabled) return PrivatePolicy({ Section, Row })
+  const disabled = state?.envDisabled === true
+  const recent = state?.recentSent ?? []
+  const logText = recent.length === 0
+    ? t('No data has been sent yet.')
+    : JSON.stringify(recent, null, 2)
+
+  return [
+    disabled
+      ? h('div', { key: 'env', className: 'bt-note bt-priv-banner', role: 'status' },
+          t('Data sharing is disabled by {env}.', { env: state.envReason }))
+      : null,
+    h(Section, { key: 'dsbot', title: t('MoMo bot data') },
+      h(Row, {
+        label: h(InfoLabel, { label: t('Anonymous usage statistics'), info: t('Daily active count, versions, OS, built-in features, and rough token totals.') }),
+        settingId: 'privacy-usage',
+      }, h(Switch, {
+        label: t('Anonymous usage statistics'),
+        on: !disabled && state?.usage === true && state?.noticeAccepted === true,
+        disabled: readOnly || state === null || disabled,
+        onChange: usage => save(state?.noticeAccepted === true ? { usage } : { usage, errors: false, noticeAccepted: true }),
+      })),
+      h(Row, {
+        label: h(InfoLabel, { label: t('Anonymous error reports'), info: t('Error codes and MoMo bot source frames only. No messages, file paths, or chats.') }),
+        settingId: 'privacy-errors',
+      }, h(Switch, {
+        label: t('Anonymous error reports'),
+        on: !disabled && state?.errors === true && state?.noticeAccepted === true,
+        disabled: readOnly || state === null || disabled,
+        onChange: errors => save(state?.noticeAccepted === true ? { errors } : { usage: false, errors, noticeAccepted: true }),
+      })),
+      h(Row, {
+        label: h(InfoLabel, { label: t('Anonymous ID'), info: state ? `${state.anonId} · ${t('Rotates monthly on {month}', { month: state.anonMonth })}` : null }),
+      }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null, onClick: resetId }, t('Change'))),
+      h(Row, {
+        label: t('Recently sent data'),
+      },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: state === null, 'aria-expanded': showLog, onClick: () => setShowLog(v => !v) }, showLog ? t('Hide') : t('Show')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null || recent.length === 0, onClick: clearLog }, t('Clear'))),
+      showLog ? h('div', { className: 'bt-set-row bt-fb-preview' }, h('pre', { tabIndex: 0, 'aria-label': t('Recently sent data') }, logText)) : null,
+      state?.privacyUrl
+        ? h(Row, { label: t('Privacy policy') }, h('a', linkProps(state.privacyUrl), t('Open')))
+        : null),
+    note ? h('div', { key: 'note', className: 'bt-note bt-fb-note', role: 'status' }, note) : null,
+    h(Section, { key: 'dsh', title: t('DeepSeek Harness') },
+      state?.dshSessionLogWritable === false
+        ? h('div', { className: 'bt-set-row', role: 'status' },
+          h('div', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' }, t('Engine settings are read-only in this profile.'))))
+        : null,
+      h(Row, {
+        label: h(InfoLabel, { label: t('Upload Session Log to DeepSeek API'), info: t('Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.') }),
+        settingId: 'privacy-session-log',
+      },
+      state?.dshSessionLogOverridden === true
+        ? h('button', {
+          type: 'button',
+          className: 'bt-mini',
+          disabled: readOnly || state === null || state?.dshSessionLogWritable === false,
+          onClick: () => save({ resetDshSessionLog: true }),
+        }, t('Reset'))
+        : null,
+      h(Switch, {
+        label: t('Upload Session Log to DeepSeek API'),
+        on: state?.dshSessionLog === true,
+        disabled: readOnly || state === null || state?.dshSessionLogWritable === false,
+        onChange: dshSessionLog => save({ dshSessionLog }),
+      })),
+      h(Row, {
+        label: h(InfoLabel, { label: t('Send feedback sessions to DeepSeek'), info: t('Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.') }),
+        settingId: 'privacy-feedback-sessions',
+      }, h(Switch, {
+        label: t('Send feedback sessions to DeepSeek'),
+        on: state?.dshFeedbackTelemetry === true,
+        disabled: readOnly || state === null,
+        onChange: dshFeedbackTelemetry => save({ dshFeedbackTelemetry }),
+      }))),
+  ]
+}
+
+// One-time privacy notice shown before any telemetry is ever sent.
+// Usage statistics start checked; error reports start unchecked; "Turn all off" declines both.
 export function TelemetryNotice() { return null }
 
 export const PRIVACY_CSS = `
 .bt-priv-banner{margin:0 4px 12px;color:var(--bt-warn)}
-.bt-priv-layer{position:fixed;inset:0;z-index:65;display:flex;align-items:center;justify-content:center;padding:16px}
-.bt-priv-layer[data-leaving] .bt-scrim{opacity:0;transition:opacity .16s ease-out}
-.bt-priv-layer[data-leaving] .bt-priv-dialog{animation:bt-dialog-sink .16s ease-in forwards}
-.bt-priv-dialog{position:relative;z-index:1;width:min(460px,100%);background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);padding:20px;display:flex;flex-direction:column;gap:14px;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-ui-dialog-mask[data-leaving]>.bt-priv-dialog{animation:bt-dialog-sink .16s ease forwards}
+.bt-priv-dialog{position:relative;z-index:1;box-sizing:border-box;width:min(460px,100%);max-height:min(760px,calc(100% - 16px));overflow-y:auto;background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);padding:20px;display:flex;flex-direction:column;gap:14px;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-priv-head{display:flex;align-items:flex-start;gap:12px}
 .bt-priv-icon{flex:none;width:36px;height:36px;border-radius:10px;background:var(--bt-hover);color:var(--bt-accent);display:inline-flex;align-items:center;justify-content:center}
 .bt-priv-head-copy{min-width:0;display:flex;flex-direction:column;gap:4px}
 .bt-priv-title{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-priv-sub{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-priv-card{overflow:hidden}
+.bt-priv-card{flex-shrink:0;overflow:hidden}
 .bt-priv-row{cursor:default}
 .bt-priv-row:hover{background:none}
 .bt-priv-foot-note{margin:0 2px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}

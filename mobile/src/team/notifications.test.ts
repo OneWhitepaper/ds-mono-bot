@@ -3,8 +3,11 @@ import { test } from 'node:test'
 import { setLang } from '../ui/i18n.ts'
 import {
   androidNotificationStatus,
+  buildOpenChatUrl,
   classifyNotice,
   formatNoticeNotification,
+  formatNoticePublicBody,
+  iosNotificationStatus,
   parseOpenChatUrl,
   readNotifyPrefsFromRecord,
   shouldPostSystemNotification,
@@ -91,6 +94,24 @@ test('formatNoticeNotification respects message preview privacy, optional hostNa
     { title: 'Chief', body: 'Asks for the secret API_KEY' },
   )
   assert.deepEqual(
+    formatNoticeNotification({ kind: 'secret', need: 'replace', name: 'Chief', text: 'API_KEY' }, { preview: true }),
+    { title: 'Chief', body: 'Asks to update the secret API_KEY' },
+  )
+  assert.deepEqual(
+    formatNoticeNotification({ kind: 'secret', need: 'replace', name: 'Chief', text: 'API_KEY' }, { preview: false }),
+    { title: 'Chief', body: 'Waiting for a secret' },
+  )
+  setLang('zh')
+  assert.deepEqual(
+    formatNoticeNotification({ kind: 'secret', need: 'replace', name: 'Chief', text: 'API_KEY' }, { preview: true }),
+    { title: 'Chief', body: '请求更新密钥 API_KEY' },
+  )
+  assert.deepEqual(
+    formatNoticeNotification({ kind: 'secret', need: 'replace', name: 'Chief', text: 'API_KEY' }, { preview: false }),
+    { title: 'Chief', body: '等待填写密钥' },
+  )
+  setLang('en')
+  assert.deepEqual(
     formatNoticeNotification({ kind: 'message', name: 'Chief', text: 'All green' }, { preview: false }),
     { title: 'Chief', body: 'New reply' },
   )
@@ -121,11 +142,37 @@ test('every kind the inbox announces goes to Needs you, and says nothing of its 
 
 test('parseOpenChatUrl decodes bot, room, and needs notification tap links safely', () => {
   assert.deepEqual(parseOpenChatUrl('momobot://open?kind=bot&id=b1&host=h1'), { kind: 'bot', id: 'b1', hostId: 'h1' })
+  assert.deepEqual(parseOpenChatUrl('momobot://open?kind=room&id=r9'), { kind: 'room', id: 'r9' })
   assert.deepEqual(parseOpenChatUrl('momobot://open?kind=needs&host=h2'), { kind: 'needs', hostId: 'h2' })
-  assert.deepEqual(parseOpenChatUrl('dsbot://open?kind=bot&id=b1&host=h1'), { kind: 'bot', id: 'b1', hostId: 'h1' })
-  assert.deepEqual(parseOpenChatUrl('dsbot://open?kind=room&id=r9'), { kind: 'room', id: 'r9' })
-  assert.deepEqual(parseOpenChatUrl('dsbot://open?kind=needs&host=h2'), { kind: 'needs', hostId: 'h2' })
-  assert.equal(parseOpenChatUrl('dsbot://open?kind=bot'), null)
-  assert.equal(parseOpenChatUrl('dsbot://pair?code=123'), null)
+  assert.equal(parseOpenChatUrl('momobot://open?kind=bot'), null)
+  assert.equal(parseOpenChatUrl('momobot://pair?code=123'), null)
   assert.equal(parseOpenChatUrl('https://example.com'), null)
+})
+
+test('readNotifyPrefsFromRecord defaults liveActivity to true and honors explicit off', () => {
+  assert.equal(readNotifyPrefsFromRecord({}).liveActivity, true)
+  assert.equal(readNotifyPrefsFromRecord({ notifyLiveActivity: 'on' }).liveActivity, true)
+  assert.equal(readNotifyPrefsFromRecord({ notifyLiveActivity: 'off' }).liveActivity, false)
+})
+
+test('iosNotificationStatus maps permission states cleanly', () => {
+  assert.equal(iosNotificationStatus('granted'), 'Allowed')
+  assert.equal(iosNotificationStatus('undetermined'), 'Allow')
+  assert.equal(iosNotificationStatus('denied'), 'Off')
+  assert.equal(iosNotificationStatus(null), undefined)
+  assert.equal(iosNotificationStatus(undefined), undefined)
+})
+
+test('buildOpenChatUrl round-trips with parseOpenChatUrl and formatNoticePublicBody redacts text', () => {
+  const botUrl = buildOpenChatUrl({ kind: 'bot', id: 'b1', hostId: 'h1' })
+  assert.deepEqual(parseOpenChatUrl(botUrl), { kind: 'bot', id: 'b1', hostId: 'h1' })
+  const roomUrl = buildOpenChatUrl({ kind: 'room', id: 'r2' })
+  assert.deepEqual(parseOpenChatUrl(roomUrl), { kind: 'room', id: 'r2' })
+  const needsUrl = buildOpenChatUrl({ kind: 'needs', hostId: 'h3' })
+  assert.deepEqual(parseOpenChatUrl(needsUrl), { kind: 'needs', hostId: 'h3' })
+
+  setLang('en')
+  assert.equal(formatNoticePublicBody({ kind: 'secret', name: 'Chief', text: 'TOP_SECRET_KEY' }), 'Waiting for a secret')
+  assert.equal(formatNoticePublicBody({ kind: 'message', name: 'Chief', text: 'Private reply body' }), 'New reply')
+  setLang('system')
 })

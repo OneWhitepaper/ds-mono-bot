@@ -1,3 +1,4 @@
+import { installCheckSchedules } from './schedule-checks.js'
 // Scheduled tasks. DSH's schedule service stores each task with the Session it belongs
 // to and, when it is due, sends its prompt to that Session as a new message. This
 // module lists the team's tasks for Settings, creates and removes them there, and moves
@@ -7,7 +8,8 @@
 // the service is optional and every endpoint reports whether it is there.
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { installCheckSchedules, isCheckSchedule } from './schedule-checks.js'
+import { isContextOnlySource } from './context-messages.js'
+import { createScriptSchedules, isScriptTaskId } from './script-schedules.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { conversationOfPart, threadCurrentOfPart, threadOfPart } from './threads.js'
 
@@ -15,10 +17,9 @@ const MAX_TITLE = 120
 
 // DSH's schedule service fans out one `[SCHEDULE CHANGE]` notice per involved Session
 // on EVERY edit — even one that changes nothing. Those notices pile up in a busy or
-// high-frequency chat and surface as the notification storm of #2373. DS Bot therefore
+// high-frequency chat and surface as the notification storm of #2373. MoMo bot therefore
 // (a) never writes a no-op change itself, and (b) coalesces pending notices for the same
 // task so only the newest one survives. Only genuine changes may still notify.
-const SCHEDULE_CHANGE_PREFIX = '[SCHEDULE CHANGE]'
 
 // `formatScheduleLocalTime` exists on dsh-schedule 0.2.2-rc.x; older optional installs
 // may lack it entirely, and in strict pnpm plugin isolation the dynamic import may not
@@ -58,14 +59,28 @@ const scheduleFormatters = () => {
   return scheduleFmtPromise
 }
 
-const textOfContent = content => (Array.isArray(content) ? content.map(block => block?.text ?? '').join('\n') : String(content ?? ''))
+// Only real text blocks carry text: a leading non-text block (an image or file ref) must
+// not contribute a `''` that puts a phantom newline in front of the first line.
+const textOfContent = content => (Array.isArray(content)
+  ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+  : String(content ?? ''))
+
+// DSH marks one administrative `[SCHEDULE CHANGE]` notice (dsh-schedule's notify()) with
+// the same source.kind 'schedule' as a genuine reminder delivery. The first line still
+// separates them without ambiguity: every delivery frames its content as JSON field lines
+// under `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]`, so a prompt that even starts
+// with or mentions `[SCHEDULE CHANGE]` can never move it to the first line. The header
+// must be its own line: `[SCHEDULE CHANGE]ing the plan` is user text, not a notice.
+// parts.js reuses this single matcher when it hands queued input to a fresh part.
+const SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/
+export const isScheduleChangeNotice = (message) => message?.source?.kind === 'schedule'
+  && SCHEDULE_CHANGE_FIRST_LINE.test(textOfContent(message.content).trimStart())
 
 // A `[SCHEDULE CHANGE]` notice's task id, or undefined for any other message
 // (including genuine `[SCHEDULE REMINDER]` deliveries, which must never be coalesced).
 const scheduleChangeTaskId = (message) => {
-  if (message?.source?.kind !== 'schedule') return undefined
+  if (!isScheduleChangeNotice(message)) return undefined
   const text = textOfContent(message.content)
-  if (!text.startsWith(SCHEDULE_CHANGE_PREFIX)) return undefined
   const match = /^schedule_id_json: (.*)$/m.exec(text)
   if (match === null) return undefined
   try {
@@ -134,11 +149,14 @@ function projectSchedule(task, mask) {
   }))
 }
 const TIMING_KINDS = { at: 'at', every_seconds: 'every', daily: 'daily', weekly: 'weekly' }
-const OWN_TASK_TOOLS = ['schedule_edit', 'schedule_view']
+const OWN_TASK_TOOLS = ['schedule_edit', 'schedule_view', 'schedule_delete']
+const SCHEDULE_UNOWNED_DENIED_TOOLS = [...OWN_TASK_TOOLS, 'schedule_create']
 // DSH 0.2.2's list page: 100 by default, at most 500.
 const LIST_PAGE = 100
 const LIST_READ_LIMIT = 500
 const OTHER_TASK_REFUSAL = 'This task belongs to another chat. A Bot reads and changes only the tasks of its own chat.'
+const NO_OWNER_SCHEDULE_REFUSAL = 'This Bot session has no scheduled-task owner and cannot create, read, or change scheduled tasks.'
+const callerSessionId = exec => exec?.agent?.id ?? exec?.agent?.session?.id
 const sameOwner = (a, b) => a !== undefined && b !== undefined && a.botId === b.botId && a.roomId === b.roomId && a.conversationId === b.conversationId
 const timingOf = (selector) => {
   const [key] = Object.keys(selector)
@@ -187,7 +205,7 @@ export function install(rt) {
   const attachWaiters = new Set()
 
   const settleAttachWaiters = (attached) => {
-    for (const resolve of Array.from(attachWaiters)) resolve(attached)
+    for (const resolve of [...attachWaiters]) resolve(attached)
     attachWaiters.clear()
   }
   const waitForAttach = (ms = ENABLE_ATTACH_WAIT_MS) => {
@@ -199,7 +217,9 @@ export function install(rt) {
         attachWaiters.delete(done)
         resolve(attached)
       }
-      // The caller awaits this bounded RPC timer, even on an otherwise idle Host.
+      // Keep the bounded RPC wait timer ref'd so Node 22 does not drain the event
+      // loop while an active `schedule-enable` call is awaiting it; `done()` clears
+      // it on attach, timeout, and `ctx.dispose()` via `settleAttachWaiters(false)`.
       const timer = setTimeout(() => done(service !== null), ms)
       attachWaiters.add(done)
     })
@@ -256,8 +276,13 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
-  ctx.effect(() => () => {
+  const offPartRetirement = rt.registerPartRetirementHook?.({
+    isPending: () => rt.schedulesPending?.() === true,
+    prepare: (fromId, toId, opts) => rt.moveSchedules(fromId, toId, opts),
+  })
+  ctx.effect?.(() => () => {
     disposed = true
+    offPartRetirement?.()
     clearGraceTimer()
     settleAttachWaiters(false)
   }, 'ds-bot: schedule attach grace')
@@ -302,12 +327,25 @@ export function install(rt) {
     return past?.botId && !past.roomId ? { ...past, conversationId: past.conversationId ?? conversationOfPart(rt.botOf(past.botId), sessionId)?.id ?? past.botId } : past
   }
 
+  const scripts = createScriptSchedules(rt)
+  rt.inScheduledCheck = scripts.inScheduledCheck
+  rt.canScriptSchedule = (sessionId) => {
+    if (!scripts.isAvailable() || rt.readOnly?.() !== undefined || rt.isBotSession?.(sessionId) !== true || rt.taskOwners?.has(sessionId)) return false
+    if (rt.chatOwners?.has(sessionId)) return rt.botOf(rt.chatOwners.get(sessionId)) !== undefined
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    if (groupOwner !== undefined) {
+      const room = rt.roomOf(groupOwner.roomId)
+      return room !== undefined && room.members?.includes(groupOwner.botId) && rt.botOf(groupOwner.botId) !== undefined
+    }
+    return false
+  }
+
   function groupScheduleRoomFor(sessionId) {
     if (rt.chatOwners.has(sessionId) || rt.taskOwners.has(sessionId)) return undefined
     const owner = rt.groupOwners.get(sessionId)
-    if (owner === undefined || rt.botOf(owner.botId) === undefined || rt.deletingRooms?.has(owner.roomId)) return undefined
+    if (owner === undefined || rt.botOf(owner.botId) === undefined) return undefined
     const room = rt.roomOf(owner.roomId)
-    return room?.members.includes(owner.botId) && room.sessions?.[owner.botId] === sessionId ? room : undefined
+    return room?.members.includes(owner.botId) ? room : undefined
   }
   const roomRunner = room => room?.sessions?.[room.admin ?? room.members?.[0]]
   const checkTarget = body => {
@@ -329,7 +367,7 @@ export function install(rt) {
   rt.canScheduleInGroup = sessionId => rt.readOnly() === undefined && hasGroupScheduleService() && groupScheduleRoomFor(sessionId) !== undefined
 
   const createdGroupSchedules = new WeakMap()
-  rt.discardGroupSchedule = async (exec, recovery = 'Unlock the vault on the writable host and check Settings → Scheduled tasks.') => {
+  rt.discardGroupSchedule = async (exec) => {
     const created = createdGroupSchedules.get(exec)
     if (created === undefined) return
     createdGroupSchedules.delete(exec)
@@ -349,7 +387,7 @@ export function install(rt) {
         if (result?.deleted === true) return
       } catch { /* The delete could not be confirmed. */ }
     }
-    throw new Error(`Scheduled task ${id} was created and may already have run. Do not retry. ${recovery}`)
+    throw new Error(`Scheduled task ${id} was created and may already have run. Do not retry. Unlock the vault on the writable host and check Settings → Scheduled tasks.`)
   }
 
   rt.teamTools.push(defineTool({
@@ -387,13 +425,7 @@ export function install(rt) {
       if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
       const agent = exec.agent
       const depth = Math.max(agent?.session?.header?.delegationDepth ?? 0, agent?.options?.subagentDepth ?? 0)
-      const sessionId = agent?.id
-      const actingRoom = () => {
-        const live = rt.live.get(sessionId)
-        if (live?.info?.role === 'request' || live?.joined?.some(item => item.info?.role === 'request')) return undefined
-        return groupScheduleRoomFor(sessionId)
-      }
-      const room = depth === 0 ? actingRoom() : undefined
+      const room = depth === 0 ? groupScheduleRoomFor(callerSessionId(exec)) : undefined
       if (room === undefined) throw invalid('Only a Bot speaking as a member of its current group chat can schedule a message there.')
       if (!hasGroupScheduleService()) throw invalid('Automation tasks for group chats are unavailable in DSH.')
       const title = args.title.trim()
@@ -410,11 +442,6 @@ export function install(rt) {
         target,
       }, undefined, exec.signal)
       createdGroupSchedules.set(exec, { schedule, id: task.id, scheduledAt: task.scheduledAt, updatedAt: task.updatedAt })
-      const currentRoom = actingRoom()
-      if (currentRoom?.id !== room.id || rt.sessionOfRoom(currentRoom) !== target.sessionId) {
-        await rt.discardGroupSchedule(exec, 'Check Settings → Scheduled tasks.')
-        throw invalid('The group or its member session changed while scheduling.')
-      }
       return {
         groupName: room.name,
         id: task.id,
@@ -450,10 +477,11 @@ export function install(rt) {
   async function roomsMatchingSchedules(mask) {
     const schedule = service
     try {
+      const rooms = new Set([...scripts.roomsMatching(mask), ...checks.roomsMatching(mask)])
       if (schedule === null) {
-        return schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null ? Object.keys(state.rooms) : []
+        if (schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null) return Object.keys(state.rooms)
+        return [...rooms]
       }
-      const rooms = new Set(checks.roomsMatching(mask))
       for (const entry of await schedule.catalog()) {
         const roomId = roomOfSchedule(entry)
         if (roomId !== undefined && redactDeep(entry, mask) !== entry) rooms.add(roomId)
@@ -485,11 +513,97 @@ export function install(rt) {
       : redactDeep(block, mask))
   }
 
-  async function projectScheduledStep(sessionId, decision) {
+  // A group's own relay Session: its current part (`roomOwners`, plus the first part the
+  // room id itself answers for) or an earlier part still lying around (`pastOwners` keeps
+  // one with a roomId and no botId, unlike a member's own segments). Member sessions and
+  // Bot chats are never relay Sessions.
+  const isRelaySession = (sessionId) => rt.roomOf(sessionId) !== undefined
+    || (rt.pastOwners?.get(sessionId)?.roomId !== undefined && rt.pastOwners.get(sessionId).botId === undefined)
+
+  // Every `[SCHEDULE CHANGE]` notice a relay Session's durable inbox still holds, in both
+  // pending lists, is noise the relay never reads. Removing each one durably (one splice
+  // per notice) also covers copies persisted before this filter existed: they must never
+  // sit ahead of a genuine delivery, because the loop claims only the head of next-turn
+  // per turn, so a stranded head notice would end the waking turn as a noise-only no-op
+  // and leave the real reminder queued behind it.
+  const purgeRelayNotices = (inbox) => {
+    if (typeof inbox?.remove !== 'function') return
+    for (const pending of [...inbox.nextStep ?? [], ...inbox.nextTurn ?? []]) {
+      if (!isScheduleChangeNotice(pending)) continue
+      if (typeof pending.id !== 'string' || pending.id === '') continue
+      try { inbox.remove(pending.id) } catch { /* a notice that already left the inbox is gone anyway */ }
+    }
+  }
+
+  async function projectScheduledStep(sessionId, decision, step, agent) {
     if (!decision?.messages?.some(message => message.source?.kind === 'schedule')) return decision
-    if (rt.groupVaultMask(sessionId) === undefined) return decision
+    // A group chat's own Session is only the relay: it never reads its messages, but every
+    // admitted one commits as `user/message` and is forwarded to the group as a post from
+    // the user. A `[SCHEDULE CHANGE]` notice declares itself "not a delivery of the task",
+    // so it is dropped from admission here — before it can be logged, queued as a fake user
+    // post or invite the members ahead of the task's time. Genuine reminders always enter.
+    // Bots' and members' own chats keep the notice as informational context — but only
+    // when the batch carries genuine input for it to ride on (see the collapse below).
+    const relay = isRelaySession(sessionId)
+    const messages = relay ? decision.messages.filter(message => !isScheduleChangeNotice(message)) : decision.messages
+    // A `[SCHEDULE CHANGE]` notice is never a reason to wake a model step: it declares
+    // itself "not a delivery of the task and needs no action". The delivery path makes
+    // it a waking kind ('schedule' is in parts.js' WAKING_KINDS — the genuine reminder
+    // needs that), so a notice alone used to open a whole turn the model answered with
+    // [PASS], and its commit then surfaced in the chat as a phantom "Routine started"
+    // row. Defense in depth for notices persisted in an inbox before this gate existed:
+    // when every waking input of the batch is such a notice and nothing but context-only
+    // messages (runtime/time context, snapshots — the same non-waking sources
+    // isContextOnlySource classifies) would survive, the step itself has no input to run.
+    // The collapse mirrors parts.js' takeOverStep: a reject ends the opening
+    // step as a no-op without a model call (the turn's ending is recorded as 'blocked',
+    // which turns.js deliberately does not read as a failure, unlike 'error'); it also
+    // passes straight through the outer clock listeners, so no time-context message revives
+    // the empty batch into a wasted step. Past the first step an empty batch ends the turn
+    // completed instead of degrading it to blocked.
+    //
+    // The exact cost of the mid-turn empty enter, verified against the real loop and the
+    // real dsh-time-context plugin (schedules.test.js): the loop claims synchronously
+    // inside send(), so only input written without any insertion event (a reload-window
+    // delivery) can still reach this collapse. The clock listeners compose outside this
+    // listener in production (they are prepended, and a reload may reorder them either
+    // way), and they append their reading to ANY non-reject decision whose injection is
+    // due — including this emptied one. After a turn-ending plain-text step (or finished
+    // tool turn): when the clock is not due, enter:[] hits the loop's empty-batch break
+    // and the turn ends with 0 extra model calls; when the clock is due, exactly 1 extra
+    // clock-only step runs. Mid-tool-chain (while tool results still drive the next step),
+    // enter:[] lets the normal follow-up step proceed cleanly instead of degrading the
+    // turn to blocked, and never truncates queued input. Reject would truncate tool-chain
+    // turns and strand queued input (the reject path never re-reads the inbox), so the
+    // bounded single clock step is the correct trade.
+    //
+    // The gate is noise-driven, not relay-driven: on a relay Session notices are dropped
+    // outright above, while on a member's or Bot's own chat they stay as context — so the
+    // batch collapses only when the notices (dropped or merely present) were its every
+    // waking input. A genuine [SCHEDULE REMINDER] delivery or any other real input beside
+    // them never collapses, and there the notice rides along as the readable context it
+    // exists to be. What a pure notice wake loses is nothing: committed or not, the notice
+    // is identical noise, and anything it announces is visible in schedule_list.
+    const noiseOnly = decision.messages.some(isScheduleChangeNotice)
+      && !messages.some(message => !isContextOnlySource(message?.source) && !isScheduleChangeNotice(message))
+    if (noiseOnly) {
+      // dsh-agent-loop's step-1 reject path closes the turn without re-reading the inbox,
+      // so anything still queued in next-turn would sit until some unrelated later wake.
+      // Once the driver is fully idle, its remaining input is re-driven through the public
+      // send/inbox surface (the same move parts.js' wake() performs), so a genuine reminder
+      // stranded behind a pre-upgrade notice starts its turn at once. Mid-turn the empty
+      // batch needs no such push: the turn's normal break re-reads the inbox itself.
+      if (step === 1 && typeof rt.redriveInbox === 'function' && agent !== undefined && agent !== null) {
+        const redrive = rt.redriveInbox
+        void agent.whenIdle?.().then(() => {
+          if (redrive(agent)) rt.warn('ds-bot: re-drove input stranded behind a collapsed schedule notice on %s', sessionId)
+        }).catch(() => {})
+      }
+      return step === 1 ? { kind: 'reject' } : { kind: 'enter', messages: [] }
+    }
+    if (rt.groupVaultMask(sessionId) === undefined) return messages === decision.messages ? decision : { ...decision, messages }
     await rt.loadSecrets()
-    return { ...decision, messages: decision.messages.map(message => message.source?.kind === 'schedule'
+    return { ...decision, messages: messages.map(message => message.source?.kind === 'schedule'
       ? { ...message, content: projectScheduleContent(sessionId, message.content) }
       : message) }
   }
@@ -511,8 +625,18 @@ export function install(rt) {
   }
 
   async function schedulesView({ remote = false } = {}) {
+    const scriptReady = scripts.isAvailable()
+    if (scriptReady || scripts.hasTasks()) await rt.loadSecrets?.()
+    const scriptTasks = scripts.hasTasks() ? scripts.listViewTasks(Date.now()) : []
     if (service === null) {
-      if (restartRequired) return { available: false, tasks: [], restartRequired: true }
+      if (restartRequired) {
+        return {
+          available: false,
+          tasks: scriptTasks,
+          restartRequired: true,
+          ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady, canPause: true } : {}),
+        }
+      }
       const pm = pluginManagerOf()
       const target = await findScheduleTarget(pm)
       let canEnable = false
@@ -524,7 +648,7 @@ export function install(rt) {
         const entryId = row.entryId ?? row.id
         if (row.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function'
+          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function' && typeof rt.plugins?.enableDshPluginGated === 'function'
         } else if (row.fiberPhase === 'failed' || row.status === 'error' || diagnosticOf(row) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(row)
@@ -540,7 +664,7 @@ export function install(rt) {
         const { bundle } = target
         if (bundle.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function'
+          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function' && typeof rt.plugins?.enableDshBundleGated === 'function'
         } else if (diagnosticOf(bundle) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(bundle)
@@ -552,7 +676,8 @@ export function install(rt) {
       }
       return {
         available: false,
-        tasks: [],
+        tasks: scriptTasks,
+        ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady, canPause: true } : {}),
         ...(canEnable ? { canEnable: true } : {}),
         ...(reason !== undefined ? { reason } : {}),
         ...(error !== undefined ? { error } : {}),
@@ -575,8 +700,18 @@ export function install(rt) {
       const mask = rt.groupVaultMask(sessionId)
       tasks.push(mask === undefined ? task : projectSchedule(task, mask))
     }
+    const merged = scriptTasks.length > 0
+      ? [...tasks, ...scripts.listViewTasks(now)]
+        .sort((a, b) => String(a.scheduledAt ?? '').localeCompare(String(b.scheduledAt ?? '')) || String(a.id).localeCompare(String(b.id)))
+      : tasks
     // DSH 0.2.1 keeps tasks by Session and has no pause.
-    return { available: true, canPause: hostWide(service), canCheck: !remote && hostWide(service) && rt.teamWriteAccess?.() === 'locked', tasks: [...tasks, ...checks.list(remote)] }
+    return {
+      available: true,
+      canPause: hostWide(service),
+      ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady } : {}),
+      ...(!remote && hostWide(service) && rt.teamWriteAccess?.() === 'locked' ? { canCheck: true } : {}),
+      tasks: [...merged, ...checks.list(remote)],
+    }
   }
 
   rt.conversationArchiveBlocked = async (bot, entry) => {
@@ -621,17 +756,17 @@ export function install(rt) {
           const { row } = target
           const entryId = row.entryId ?? row.id
           if (row.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function') {
+          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function' || typeof rt.plugins?.enableDshPluginGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setPluginEnabled(entryId, true)
+          outcome = await rt.plugins.enableDshPluginGated(entryId, { row, allowHostSystemEntry: true, allowBuiltinScheduleEntry: true })
         } else {
           const { bundle } = target
           if (bundle.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof pm.setBundleEnabled !== 'function') {
+          if (typeof pm.setBundleEnabled !== 'function' || typeof rt.plugins?.enableDshBundleGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setBundleEnabled(bundle.name, true)
+          outcome = await rt.plugins.enableDshBundleGated(bundle.name, { bundle, manage: false })
         }
         if (outcome?.application === 'overridden' || outcome?.outcome === 'overridden') {
           throw refused('Scheduled tasks are locked by your configuration.')
@@ -655,7 +790,12 @@ export function install(rt) {
       })().finally(() => { enableInFlight = null })
       return enableInFlight
     },
-    async 'schedule-create'(body) {
+    async 'schedule-create'(body, meta) {
+      if (body.mode === 'script') {
+        if (meta?.remote) throw refused('Check-script tasks can only be created on this computer.')
+        await scripts.createTask(body)
+        return schedulesView(meta)
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       const bot = rt.botOf(body.target)
       const room = rt.roomOf(body.target)
@@ -674,9 +814,13 @@ export function install(rt) {
       return schedulesView()
     },
     async 'schedule-delete'(body, meta) {
-      if (isCheckSchedule(body.id)) return checkAction('remove', body, meta)
+      if (checks.hasTask(body.id)) return checkAction('remove', body, meta)
+      if (isScriptTaskId(body.id)) {
+        await scripts.deleteTask(body.id)
+        return schedulesView()
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
-      if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string' || ownerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
         // Ids are Host-wide here, so the task must still deliver to the team Session named.
         if (await teamTask(body.id, body.sessionId) === undefined) throw invalid('No such task')
@@ -690,9 +834,14 @@ export function install(rt) {
     // The edit names the version it read, so a delivery that ended a one-time task or a
     // Bot's own change in between is not overwritten; a conflict reads the task again.
     async 'schedule-pause'(body, meta) {
-      if (isCheckSchedule(body.id)) return checkAction(body.active === true ? 'resume' : 'pause', body, meta)
+      if (checks.hasTask(body.id)) return checkAction(body.active === true ? 'resume' : 'pause', body, meta)
+      if (isScriptTaskId(body.id)) {
+        await scripts.setPaused(body.id, body.active === true)
+        return schedulesView()
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string') throw invalid('No such task')
       const active = body.active === true
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const entry = await teamTask(body.id, body.sessionId)
@@ -720,6 +869,15 @@ export function install(rt) {
         return schedulesView()
       }
       throw invalid('The task just changed. Try again.')
+    },
+    async 'schedule-run'(body) {
+      if (!isScriptTaskId(body.id)) throw invalid('Only check-script tasks can run here.')
+      const result = await scripts.runTask(body.id, { dryRun: body.dryRun === true, scheduled: false })
+      return { result, view: await schedulesView() }
+    },
+    async 'schedule-test'(body) {
+      const result = await scripts.testDraft(body)
+      return { result }
     },
   }
 
@@ -798,17 +956,24 @@ export function install(rt) {
 
   // DSH 0.2.2's task ids are Host-wide, so a Bot's schedule tools reach only the tasks
   // that deliver to its own chat, or to the same group place, in any of its parts.
+  // A Bot session with no schedule owner (for example a Router Worker or an unmapped Bot
+  // session) must fail closed rather than probing Host tasks or creating orphan schedules.
   ctx.on('tools/pre-execute', async (exec, next) => {
     const decision = await next()
-    if (decision.kind !== 'allow' || !OWN_TASK_TOOLS.includes(exec.name) || service === null || !hostWide(service)) return decision
+    if (decision.kind !== 'allow' || service === null) return decision
+    const isOwnTaskTool = OWN_TASK_TOOLS.includes(exec.name)
+    if (!isOwnTaskTool && exec.name !== 'schedule_create') return decision
     await rt.load()
-    const caller = exec.agent?.id
+    const caller = callerSessionId(exec)
     if (!rt.isBotSession(caller)) return decision
+    const own = ownerOf(caller)
+    if (own === undefined) return { kind: 'deny', reason: NO_OWNER_SCHEDULE_REFUSAL }
+    if (!isOwnTaskTool || !hostWide(service)) return decision
     const entry = (await service.catalog()).find(task => task.id === exec.arguments?.id)
     // An unknown id gets DSH's own not-found result.
     if (entry === undefined) return decision
     const target = sessionOf(entry)
-    if (target !== undefined && sameOwner(ownerOf(caller), ownerOf(target))) return decision
+    if (target !== undefined && sameOwner(own, ownerOf(target))) return decision
     return { kind: 'deny', reason: OTHER_TASK_REFUSAL }
   })
   // schedule_list pages over every Host task and cannot filter by Session, and only the
@@ -828,7 +993,26 @@ export function install(rt) {
   // Both filters share this single `tools/execute` listener so plugin hook registration
   // order stays identical for downstream listeners (such as secret redaction).
   ctx.on('tools/execute', async function listOwnSchedules(exec, next) {
-    if (service === null || !hostWide(service)) return next()
+    if (service === null) return next()
+    const isList = exec.name === 'schedule_list'
+    const isUnownedDenied = SCHEDULE_UNOWNED_DENIED_TOOLS.includes(exec.name)
+    if (!isList && !isUnownedDenied) return next()
+    await rt.load()
+    const caller = callerSessionId(exec)
+    const isBot = rt.isBotSession(caller)
+    const own = isBot ? ownerOf(caller) : undefined
+    if (isBot && own === undefined) {
+      if (isList) {
+        const asked = exec.arguments ?? {}
+        const rawLimit = asked.limit ?? LIST_PAGE
+        const rawOffset = asked.offset ?? 0
+        const limit = Number.isSafeInteger(rawLimit) && rawLimit >= 1 && rawLimit <= LIST_READ_LIMIT ? rawLimit : LIST_PAGE
+        const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
+        return { isError: false, value: { items: [], shown: 0, total: 0, limit, offset } }
+      }
+      throw refused(NO_OWNER_SCHEDULE_REFUSAL)
+    }
+    if (!hostWide(service)) return next()
     if (exec.name === 'schedule_edit') {
       // The no-op fast path answers from cache instead of running the tool, so it must never
       // bypass DSH's own caller authorization: a call without an Agent is `internal_error` in
@@ -842,12 +1026,15 @@ export function install(rt) {
       if (args?.action !== 'update' || typeof args.id !== 'string' || args.id === '') return next()
       let entry
       try {
-        await rt.load()
         entry = (await service.catalog()).find(task => task.id === args.id)
       } catch {
         return next()
       }
       if (entry === undefined) return next()
+      if (isBot) {
+        const target = sessionOf(entry)
+        if (target === undefined || !sameOwner(own, ownerOf(target))) return next()
+      }
       // The optimistic lock is part of the write contract: a caller editing against a stale
       // `updatedAt` must hit the real service so it gets `schedule_conflict` and nothing
       // changes — even when every field it passed already matches the current record.
@@ -913,10 +1100,7 @@ export function install(rt) {
         return next()
       }
     }
-    if (exec.name !== 'schedule_list') return next()
-    await rt.load()
-    const own = rt.isBotSession(exec.agent?.id) ? ownerOf(exec.agent.id) : undefined
-    if (own === undefined) return next()
+    if (!isList || !isBot) return next()
     const asked = exec.arguments ?? {}
     const limit = asked.limit ?? LIST_PAGE
     const offset = asked.offset ?? 0
@@ -954,21 +1138,54 @@ export function install(rt) {
   // Every notice already describes the task's CURRENT state and needs no action, so when
   // a newer notice for the same task arrives, pending older ones for it are obsolete and
   // are dropped here; reminders and messages of any other kind are never touched.
+  // A group relay Session drops the notice outright instead: its agent never reads it,
+  // while any copy left pending in nextStep can be promoted into a waking followup when a
+  // folder switch moves the group on to a fresh part. Member sessions and Bot chats keep
+  // theirs — their agents genuinely read it — and a notice without a parseable task id is
+  // still a noise notice on a relay Session, so the immediate drop precedes the id check.
+  //
+  // The relay purge sweeps the whole inbox on every insertion, not just the new arrival:
+  // the event fires inside send() BEFORE the driver is woken, so notices persisted before
+  // this filter existed leave the queue while there is still time — a waking delivery's
+  // first claim then picks the genuine input behind them instead of the noise copy, which
+  // is the exact race that used to strand a real reminder behind a pre-upgrade notice.
   ctx.on('agent/inbox/inserted', ({ agent, message } = {}) => {
     if (message === undefined || message === null) return
-    const taskId = scheduleChangeTaskId(message)
-    if (taskId === undefined) return
     const inbox = agent?.inbox
     if (typeof inbox?.remove !== 'function') return
+    if (isRelaySession(agent?.id)) {
+      purgeRelayNotices(inbox)
+      return
+    }
+    const taskId = scheduleChangeTaskId(message)
+    if (taskId === undefined) return
     const insertedId = message.id
     for (const list of [inbox.nextStep ?? [], inbox.nextTurn ?? []]) {
-      for (const pending of Array.from(list)) {
+      for (const pending of [...list]) {
         if (pending === message || (insertedId !== undefined && pending?.id === insertedId)) continue
         if (scheduleChangeTaskId(pending) !== taskId) continue
         if (typeof pending?.id !== 'string' || pending.id === '') continue
         try { inbox.remove(pending.id) } catch { /* a notice that already left the inbox is gone anyway */ }
       }
     }
+  })
+
+  // A relay Session resumed or created under this version may carry notices its inbox
+  // persisted before the insertion filter existed. They leave before anything can claim,
+  // forward or promote them: the creation listeners run before the agent is handed out,
+  // and the insertion sweep above covers every later arrival. State is adopted
+  // synchronously inside rt.load(), so a loaded store answers at once; only a creation
+  // from inside the load itself (an adopt listener resolving an agent) defers the sweep
+  // past it — awaiting rt.load() directly here would deadlock that very load.
+  ctx.on('agent/created', ({ agent } = {}) => {
+    if (agent === undefined || agent === null || typeof agent.inbox?.remove !== 'function') return
+    if (rt.hasLoaded?.() === true) {
+      if (isRelaySession(agent.id)) purgeRelayNotices(agent.inbox)
+      return
+    }
+    void rt.load().then(() => {
+      if (isRelaySession(agent.id)) purgeRelayNotices(agent.inbox)
+    }).catch(() => {})
   })
 
   async function blockedScheduleSessionIds() {
@@ -989,5 +1206,5 @@ export function install(rt) {
   }
 
   Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
-    blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep })
+    blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

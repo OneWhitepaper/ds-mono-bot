@@ -1,17 +1,34 @@
-import { ZH as DESKTOP_ZH } from '../../../ds-bot/src/client/locales/zh.js'
+import { LOCAL_AGENT_HOST_ERRORS as DESKTOP_LOCAL_AGENT_HOST_ERRORS, ZH as DESKTOP_ZH } from '../../../ds-bot/src/client/locales/zh.js'
+import {
+  extractFailureReason,
+  FAILURE_SHORT_LABELS,
+  isAuthLikeFailure,
+  LOCAL_AGENT_HOST_REASON_CODES,
+  PROVIDER_REASON_MAX,
+  shouldShowProviderReason,
+} from '../../../ds-bot/src/shared/failure-reason.js'
 
 // Phone copy shares the desktop dictionary. Mobile-only strings have their own
 // Chinese entries here; the English source stays the key, as on the desktop.
 const ZH = DESKTOP_ZH as Record<string, string>
+const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readonly (readonly [RegExp, string])[]
 // Words the desktop uses in another sense (its "New" badge, "Light" motion, the
-// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified");
+// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified", the
+// "Files" tree, an "Active" run, a "Blocked" task, a "Month" to
+// pick, "Steps" to follow, the "System" itself, "Private" as a topic, a run's "Status");
 // the phone's own meaning wins for these.
-const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified'])
+const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified',
+  'Files', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private', 'Status'])
 
 const MOBILE_ZH: Record<string, string> = {
+  'queued': '排队中',
+  'answer': '回答',
+  'view': '卡片',
+  'note': '笔记',
   "This is the phone app's code. In Settings → Phone on the computer, use Open in a browser or Copy browser link.": '这是手机 App 的配对码。请在电脑的设置 → 手机中选择“在浏览器中打开”或“复制浏览器链接”。',
   'This is a browser pairing link. In Settings → Phone on the computer, scan the QR code to pair the phone app.': '这是浏览器配对链接。请在电脑的设置 → 手机中扫描二维码以配对手机 App。',
   'Not available from a browser. Use the phone app or the computer.': '浏览器不支持此操作。请使用手机 App 或电脑。',
+  'Start a new part in a group chat from the computer.': '群聊换段请在电脑上操作。',
   'This is not a MoMo bot pairing code.': '这不是 MoMo bot 配对码。',
   'MoMo bot is open in another tab': 'MoMo bot 已在另一个标签页中打开',
   'This browser cannot keep a single MoMo bot tab active. Use a browser with Web Locks over HTTPS or localhost.': '此浏览器无法确保只有一个 MoMo bot 标签页处于活动状态。请使用支持 Web Locks 的浏览器，并通过 HTTPS 或 localhost 访问。',
@@ -33,14 +50,35 @@ const MOBILE_ZH: Record<string, string> = {
   'Retry': '重试',
   'Poke': '戳一戳',
   'Pet': '摸一摸',
-  'Add photos': '添加照片', 'Not sent. Tap to retry': '未发出，点按重试', 'Latest messages': '最新消息', 'Forget {name}?': '忘记 {name}？', 'Clear diagnostics?': '清空诊断记录？',
+  'Add photos': '添加照片',
+  'Add attachments': '添加附件',
+  'Photos': '照片',
+  'Files': '文件',
+  'Drop photos or files to attach': '拖放图片或文件到此处添加',
+  'Uploading…': '上传中…',
+  'A file did not arrive. Send it again.': '有文件没传到，请重新发送。',
+  'This is not a file MoMo bot can send': '这不是 MoMo bot 能发送的文件',
+  'Update MoMo bot on the computer to send files larger than 2.8 MB': '请更新电脑端 MoMo bot 以发送超过 2.8 MB 的文件',
+  'This file is too large to send (max 3 MB)': '文件太大，无法发送（最大 3 MB）',
+  'You can send up to 20 files per message': '每条消息最多可发送 20 个文件',
+  'Not sent. Tap to retry': '未发出，点按重试', 'Latest messages': '最新消息', 'Forget {name}?': '忘记 {name}？', 'Use Full access?': '使用完全权限？', 'Turn off shared permissions?': '关闭全员统一权限？', 'Turn off': '关闭', 'Members with Full access can edit files and run commands without asking.': '拥有完全权限的成员将可直接修改文件并执行命令，无需再确认。', 'Clear diagnostics?': '清空诊断记录？',
   'Pick at least two Bots. The admin leads the group.': '至少选两个 Bot，管理员带领这个群。', 'Reconnecting…': '正在重新连接…',
   'A photo did not arrive. Send it again.': '有张照片没传到，请重新发送。', 'This is not a photo MoMo bot can send': '这不是 MoMo bot 能发送的照片',
   'The computer did not accept this phone. Show a new QR code on the computer and scan it again.': '电脑没有接受这台手机。在电脑上出示新的二维码，再扫一次。',
   'The computer is not connected to the Server. Check that MoMo bot is open and phone access is on.': '电脑没有连上服务器。确认 MoMo bot 已打开且手机访问已开启。',
   'Not connected to the computer yet.': '还没有连上电脑。',
   'Card': '卡片',
+  'Type your own…': '输入自己的回答…',
+  '{nodes} nodes · {edges} edges': '{nodes} 个节点 · {edges} 条连线',
+  '{count} curves': '{count} 条曲线',
+  '{count} locations': '{count} 个地点',
+  'Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.': '请使用 wss:// 连接服务器。在 Android 上，ws:// 仅适用于可信网络中的私有 IP、IPv4 链路本地地址或回环地址。',
   "Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.": '连不上服务器。请检查网络；如果电脑的服务器地址改了，在「电脑」里重新配对。',
+  'The relay server is busy right now due to high traffic. Please try again later.': '中转服务器当前资源紧张，请稍后再试。',
+  'The relay server is currently at capacity. Please try again later.': '中转服务器当前负载已满，请稍后再试。',
+  'The computer has too many remote connections right now. Please try again shortly.': '电脑当前远控连接过多，请稍后再试。',
+  'The relay connection was interrupted by heavy traffic. Please try again shortly.': '中转服务器流量紧张或网络拥塞，连接已中断，请稍后再试。',
+  'Too many calls at once.': '同时请求过多，请稍后再试。',
   'Update MoMo bot on the computer to use this phone.': '请先更新电脑上的 MoMo bot，再用这台手机。',
   'Open team list': '打开团队列表', 'Close team list': '关闭团队列表', 'Pairing link': '配对链接',
   'Forget this computer': '忘记这台电脑',
@@ -57,17 +95,6 @@ const MOBILE_ZH: Record<string, string> = {
   'Message {name}': '发消息给 {name}',
   'Your answer': '你的回答',
   'No messages yet': '还没有消息',
-  'Start a new part in a Bot chat.': '请在 Bot 私聊中换到新的一段。',
-  'Send this command without attachments.': '请不要为此指令添加附件。',
-  'Send this command on its own.': '请单独发送此指令。',
-  'Bot mentions': '提及 Bot',
-  'Chat commands': '聊天指令',
-  'Send /new-part on its own, without text or attachments.': '请单独发送 /new-part，不要附加文字或附件。',
-  'Add file': '添加文件', 'Add attachment': '添加附件', 'Remove {name}': '移除 {name}',
-  'Choose a file no larger than 3 MB.': '请选择不超过 3 MB 的文件。',
-  'A message can include up to 20 files.': '一条消息最多可以附加 20 个文件。',
-  'Choose fewer attachments for this message.': '请减少这条消息的附件。',
-  'The computer did not accept this file.': '电脑未接收此文件。', 'This file could not be read.': '无法读取此文件。',
   '{count} new': '{count} 条新消息',
   'asked for work': '来要工作',
   'replied': '回复了',
@@ -75,6 +102,11 @@ const MOBILE_ZH: Record<string, string> = {
   'stopped': '停下了',
   'Details': '详情',
   'Edit Bot': '编辑 Bot',
+  'Yesterday': '昨天',
+  'Add instructions in Bot settings': '在 Bot 设置里写下它的职责', 'This image cannot be saved or shared': '这张图片无法保存或分享',
+  'Records': '记录', 'Summary': '概要', 'Value': '值', 'Provider': '服务商', 'Edit memory': '编辑记忆', 'Add to memory': '添加记忆',
+  'MoMo bot account': 'MoMo bot 账号',
+  'Close side chat': '关闭旁聊',
   'Group settings': '群设置',
   'Bot': 'Bot',
   'Main Bot': '主 Bot',
@@ -84,7 +116,6 @@ const MOBILE_ZH: Record<string, string> = {
   'Folder': '文件夹',
   'More': '更多',
   'Memory': '记忆',
-  'Schedules': '定时任务',
   'Usage': '用量',
   'Actions': '操作',
   'Duplicate': '复制',
@@ -100,7 +131,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Character color': '颜色',
   'Instructions': '指令',
   'What this Bot does': '这个 Bot 做什么',
-  'What this Bot is responsible for…': '这个 Bot 负责什么…',
+  'What this Bot is for…': '这个 Bot 是做什么的…',
   'Privacy': '隐私',
   'Private': '私有',
   'Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.': '其他 Bot 看不到它的文件夹、记忆和聊天，它分享出去的内容都要经过你批准。',
@@ -134,7 +165,17 @@ const MOBILE_ZH: Record<string, string> = {
   'This file is too large to preview': '文件太大，无法预览',
   'Save {name}': '保存 {name}',
   'Saving to the device is not available on this phone': '这台手机还不能保存到本机',
+  'Not saved': '没有保存',
   'Could not save this file': '保存这个文件失败',
+  'Share': '分享', 'Sharing…': '正在分享…', 'Could not share this photo': '分享这张图片失败',
+  'Save to gallery': '保存到相册', 'Saving…': '正在保存…', 'Saved to the gallery': '已保存到相册',
+  'Could not save this photo to the gallery': '保存到相册失败',
+  'This image format cannot be saved to the gallery': '这种图片格式不能保存到相册',
+  'This image format cannot be saved or shared': '这种图片格式不能保存或分享',
+  'An image from a link cannot be saved or shared': '来自链接的图片不能保存或分享',
+  'This image is too large to keep': '这张图片太大，无法保存或分享',
+  'The link is not an image': '这个链接不是图片',
+  'Saving to the gallery is not available on this phone': '这台手机还不能保存到相册',
   'Paused after {count} Bot relays. Waiting: {names}': '{count} 次 Bot 接力后暂停。还在等：{names}',
   'Side chat': '旁聊', 'Ask about the work so far': '问一下目前的进展',
   'Answering…': '正在回答…', 'Cancel this side question': '取消这个旁问',
@@ -222,20 +263,6 @@ const MOBILE_ZH: Record<string, string> = {
   '{provider} API key': '{provider} API 密钥',
   'This key comes from outside MoMo bot, such as an environment variable, and cannot be changed here.': '这个密钥来自 MoMo bot 之外，比如环境变量，这里不能改。',
   'Models': '模型', 'No models': '没有模型', '{count} models': '{count} 个模型',
-  'Thinking level': '思考强度', 'Local agents': '本地 Agent', 'CLI default': 'CLI 默认模型',
-  'Change what {name} runs on?': '要切换 {name} 的运行引擎吗？',
-  'Change and start a new part': '切换引擎并换段', 'Switching…': '正在切换…',
-  'Search local agents': '搜索本地 Agent', 'Search models': '搜索模型',
-  'No matching models.': '没有匹配的模型。', 'No models are set up in DeepSeek Harness yet.': 'DeepSeek Harness 还未配置模型。',
-  'Looking for agent CLIs…': '正在查找 Agent CLI…', 'No agent CLIs found': '未找到 Agent CLI',
-  'No matching local agents.': '没有匹配的本地 Agent。', 'Not signed in': '未登录',
-  'Reading models…': '正在读取模型…', 'Models and providers…': '模型与服务商…',
-  'Its own chat starts a new part with a handoff before the next turn.': '下一轮开始前，私聊会换段并交接上下文。',
-  'Its own chat and {count} group chats each start a new part with a handoff before the next turn.': '下一轮开始前，私聊和 {count} 个群聊都会换段并交接上下文。',
-  'Earlier messages stay readable. Its memory and instructions stay the same.': '仍可查看此前的消息，原有记忆和指令会保留。',
-  'Its shared MCP servers and skills do not reach a local agent.': '本地 Agent 无法使用共享的 MCP 服务器和技能。',
-  '{agent} is not signed in. Sign in first, or its turns fail.': '{agent} 尚未登录，请先登录后再运行。',
-  'The privacy rules of a private Bot do not cover the tools of a local agent.': '私有 Bot 的隐私规则不适用于本地 Agent 的工具。',
   ' and {count} more': ' 还有 {count} 个', 'Remove key': '移除密钥', 'Saved.': '已保存。',
   'Remove provider': '移除服务商',
   'Remove {name}? Bots on its models need another model.': '移除 {name}？用它的模型的 Bot 需要换一个模型。',
@@ -318,10 +345,11 @@ const MOBILE_ZH: Record<string, string> = {
   'Browser handoffs': '浏览器交接',
   'Approval': '批准',
   'Question': '提问',
-  'Allow a secret': '填写密钥',
+  'Allow a secret': '允许使用密钥',
   'the Bot': 'Bot',
   '{name} could not answer: {reason}': '{name} 无法回答：{reason}',
-  'Copy data (CSV)': '复制数据（CSV）',
+  '{name} could not answer': '{name} 无法回答',
+  'Copy as CSV': '复制为 CSV',
   'Something went wrong': '出了点问题',
   'Unknown error': '未知错误',
   'New reply': '新回复',
@@ -343,6 +371,48 @@ const MOBILE_ZH: Record<string, string> = {
   'APK file is not in the update cache': '安装包不在更新缓存目录中',
   'An update download is already in progress': '已有更新正在下载中',
   'Invalid relay server address': '中转服务器地址无效',
+  'MoMo bot': 'MoMo bot',
+  'Account': '账号',
+  'Zhihu': '知乎',
+  'Sign in': '登录',
+  'Sign in with MoMo bot': '使用 MoMo bot 账号登录',
+  'Official relay': '官方中转',
+  'Complete sign-in in your browser': '请在浏览器中完成登录',
+  'Open browser': '打开浏览器',
+  'Remote MCP unavailable': '暂不支持远程连接',
+  'Sign in required': '需要登录',
+  'Signed in': '已登录',
+  'Sign out': '退出登录',
+  'Loading…': '加载中…',
+  'No sign-in methods are configured on this server.': '当前服务器尚未配置可用的登录方式。',
+  'Sign in with your MoMo bot account to use this Relay Server.': '请先登录 MoMo bot 账号以使用此中转服务器。',
+  'Your MoMo bot session expired. Sign in again.': '你的 MoMo bot 登录已过期，请重新登录。',
+  'Your MoMo bot session is no longer valid. Sign in again.': '你的 MoMo bot 登录已失效，请重新登录。',
+  'Waiting for {provider} sign-in…': '正在等待 {provider} 登录…',
+  'Did not come back here? Paste the callback link from your browser.': '没有自动回到这里？粘贴浏览器里的回调链接。',
+  'Callback link': '回调链接',
+  'Clipboard is empty. Copy the callback link from your browser first.': '剪贴板为空，请先在浏览器里复制回调链接。',
+  'Could not open the browser automatically. Copy the sign-in link and open it in your browser.': '无法自动打开浏览器，请复制登录链接后在浏览器中打开。',
+  'That is not a MoMo bot sign-in callback link.': '这不是有效的 MoMo bot 登录回调链接。',
+  'Sign-in could not be verified. Please try again.': '登录校验失败，请重新登录。',
+  'Sign-in expired. Please try again.': '登录已过期，请重新登录。',
+  'Missing authorization code.': '缺少授权码，请重试。',
+  'Auth server address must use https://': '认证服务器地址必须使用 https://',
+  'Could not finish signing in. Please try again.': '未能完成登录，请重试。',
+  'Could not reach the sign-in server. Check your network and try again.': '无法连接登录服务器，请检查网络后重试。',
+  'Could not open this link.': '无法打开该链接。',
+  '{name} paused because tool calls kept failing or repeating. Reply with guidance.': '{name} 的工具调用连续失败或重复循环，已自动暂停。回复指导即可继续。',
+  '{name} paused after switching conversation parts several times without stopping. Reply with guidance.': '{name} 已连续多次自动换段仍未结束，已自动暂停。回复指导即可继续。',
+  'Open the scheduled tasks of this chat': '打开当前对话的定时任务',
+  'View and edit saved memories': '查看和编辑已保存的记忆',
+  "Side chat is only available in a Bot's private chat.": '旁聊仅支持在 Bot 私聊中使用。',
+  '/side does not take attachments.': '/side 不支持发送附件。',
+  'Write a question after /side.': '请在 /side 后面输入问题。',
+  '{command} is not available in this chat.': '{command} 在当前对话中不可用。',
+  '{command} does not take attachments.': '{command} 不支持发送附件。',
+  '{command} does not take arguments.': '{command} 不接受额外参数。',
+  'Mention': '提及',
+  'Commands': '命令',
   'This side chat was closed. Your draft is kept; pick another side chat or start a new one.': '这个旁聊已关闭。已为你保留输入内容，请另选一个旁聊或新建。',
   'Dynamic Island & Live Activities': '灵动岛与实时活动',
   'Live Updates & Island': '实时更新与灵动岛',
@@ -409,12 +479,13 @@ const MOBILE_ZH: Record<string, string> = {
   '1 Bot': '1 个 Bot',
   '1 Bot also working': '还有 1 个 Bot 也在跑',
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
+  'Stuck': '卡住',
 }
 
 const systemZh = (): boolean => {
   try { return Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase().startsWith('zh') } catch { return false }
 }
-const isZh = (): boolean => langOverride === 'zh' || (langOverride === 'system' && systemZh())
+export const isZh = (): boolean => langOverride === 'zh' || (langOverride === 'system' && systemZh())
 
 const fill = (text: string, params?: Record<string, string | number>) =>
   params === undefined ? text : text.replace(/\{(\w+)\}/g, (match, name: string) => (params[name] === undefined ? match : String(params[name])))
@@ -441,6 +512,58 @@ export function t(key: string, params?: Record<string, string | number>): string
   return zh ? autospaced(text) : text
 }
 
+// A detail that already ends with a period must not print a doubled one once the
+// localized guidance follows it (mirrors i18n.js joinLocalizedSentence on the desktop).
+const joinLocalizedSentence = (text: string) => text.replace(/[.。]+\s*(?=[请請])/g, '。').replace(/。。+/g, '。')
+
+// Local-agent host failure messages reuse the desktop local-agent rules in Chinese
+// and fall back verbatim for unknown reasons.
+export function localAgentHostText(message: string): string {
+  if (message === '' || !isZh()) return message
+  const trimmed = message.trim()
+  for (const [pattern, template] of LOCAL_AGENT_HOST_ZH) {
+    if (pattern.test(trimmed)) return joinLocalizedSentence(trimmed.replace(pattern, template))
+  }
+  return message
+}
+
+export { isAuthLikeFailure, shouldShowProviderReason }
+
+// Short localized words for a known failure code, sharing desktop diagnostics.js FAILURES.
+export function knownFailure(code?: string): string | undefined {
+  if (typeof code !== 'string' || !Object.hasOwn(FAILURE_SHORT_LABELS, code)) return undefined
+  return t(FAILURE_SHORT_LABELS[code as keyof typeof FAILURE_SHORT_LABELS])
+}
+
+// The extra detail line below a DM failure/blocked card title: only shown when
+// shouldShowProviderReason says the upstream message adds to the title (hiding
+// redundant English text on QUOTA, RATE_LIMIT, LOCAL_AGENT_SIGNIN, plain MISSING,
+// and auth-shaped failures), matching desktop turn-error.js / diagnostics.js.
+export function cardFailureReasonText(message: string | undefined, code: string | undefined, status?: number): string {
+  if (!shouldShowProviderReason(code, status, message)) return ''
+  if (message === undefined || message.trim() === '') return ''
+  const extracted = extractFailureReason(message, { code, max: false })
+  if (extracted === '') return ''
+  const localized = isZh() && typeof code === 'string' && LOCAL_AGENT_HOST_REASON_CODES.has(code)
+    ? localAgentHostText(extracted)
+    : extracted
+  return localized.length > PROVIDER_REASON_MAX ? `${localized.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : localized
+}
+
+// The reason a group round failure line names: prefers the extracted/localized
+// detail when shouldShowProviderReason allows it, and otherwise falls back to the
+// code's localized short label (AUTH label for auth-shaped failures, never leaking
+// keys; knownFailure(code) for known codes like RATE_LIMIT/NO_ADAPTER/SERVER) so
+// generic noise or empty text never leaves the user with no cause or a raw code.
+export function failureReasonText(text: string | undefined, code: string | undefined, status?: number): string {
+  const detail = cardFailureReasonText(text, code, status)
+  if (detail !== '') return detail
+  if (isAuthLikeFailure(code, status)) return knownFailure('AUTH') ?? ''
+  const short = knownFailure(code)
+  if (short !== undefined) return short
+  return typeof code === 'string' && code.trim() !== '' ? code : ''
+}
+
 // Built by hand: Hermes formats dates in the system locale whatever locale is
 // asked for, so a phone set to English would show English dates in a Chinese UI.
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -465,8 +588,19 @@ export function clockLabel(time: number, now = Date.now()): string {
   const days = daysBefore(time, now)
   if (days === 0) return t('Today {time}', { time: clock(time) })
   if (days === 1) return t('Yesterday {time}', { time: clock(time) })
+  if (days === -1) return t('Tomorrow {time}', { time: clock(time) })
   const d = new Date(time)
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
   return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
+}
+// A chat list's stamp: the hour today, then the day, then the date.
+export function rowClock(time: number, now = Date.now()): string {
+  const days = daysBefore(time, now)
+  if (days <= 0) return clock(time)
+  if (days === 1) return t('Yesterday')
+  const d = new Date(time)
+  if (days < 7) return (isZh() ? WEEK_ZH : WEEK_EN)[d.getDay()]
+  if (d.getFullYear() !== new Date(now).getFullYear()) return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+  return isZh() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`
 }
 export const messageClock = (time: number, now = Date.now()) => (daysBefore(time, now) === 0 ? clock(time) : clockLabel(time, now))

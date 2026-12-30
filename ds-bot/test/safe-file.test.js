@@ -2,13 +2,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { lstat, open as openFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { approvedRealDirectory, drainFileHandle, openFileWithinRoot, readFileWithinRoot, rootedAccessPath, sameRealEntry } from '../src/host/safe-file.js'
 
 const fixture = (t, name) => {
-  // Match fs.promises.realpath, including Windows 8.3 ancestor expansion.
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `dsb-safe-file-${name}-`)))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `dsb-safe-file-${name}-`)))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
   return root
 }
@@ -89,7 +88,10 @@ test('readFileWithinRoot never serves a partial read of a concurrently truncated
   }
   const root = fixture(t, 'truncate')
   const target = join(root, 'shrinking.bin')
+  // Large enough that Node's multi-chunk read crosses several loop turns,
+  // giving the in-place truncate a real window to land mid-read.
   const original = Buffer.alloc(8 * 1024 * 1024, 'x')
+  const truncatedBuf = original.subarray(0, 3)
 
   // Truncate in place at staggered moments around the open/read window. Any
   // linearization is legitimate: the full content (truncation after the read),
@@ -100,19 +102,20 @@ test('readFileWithinRoot never serves a partial read of a concurrently truncated
   // window exercise the fix; rounds that miss it still assert the invariant.
   for (let round = 0; round < 40; round += 1) {
     writeFileSync(target, original)
-    const truncated = original.subarray(0, 3).toString()
     const attempt = readFileWithinRoot(root, target, 16 * 1024 * 1024).then(
-      bytes => bytes.toString(),
-      error => error?.safeFileReason,
+      bytes => ({ ok: true, bytes }),
+      error => ({ ok: false, reason: error?.safeFileReason }),
     )
     for (let beat = 0; beat < round % 4; beat += 1) await new Promise(resolve => setImmediate(resolve))
     truncateSync(target, 3)
     const outcome = await attempt
-    if (outcome !== 'changed') {
+    if (outcome.ok) {
       assert.ok(
-        outcome === original.toString() || outcome === truncated,
-        `partial read of ${outcome.length} bytes served for a concurrently truncated file`,
+        outcome.bytes.equals(original) || outcome.bytes.equals(truncatedBuf),
+        `partial read of ${outcome.bytes.length} bytes served for a concurrently truncated file`,
       )
+    } else {
+      assert.equal(outcome.reason, 'changed')
     }
   }
 
@@ -137,7 +140,10 @@ test('approvedRealDirectory and reads tolerate a case-only spelling of a real wo
   // realpath reports the on-disk casing. The entry itself is verified by lstat
   // and inode, so a case-only difference must not be read as an escape.
   const disk = await realpath(workspace)
-  const swapped = join(dirname(workspace), 'WORKSPACE')
+  const swapped = workspace.split(sep).map((segment) => {
+    if (segment !== 'WorkSpace') return segment
+    return 'WORKSPACE'
+  }).join(sep)
   const spelledRoot = await realpath(swapped).catch(() => undefined)
   if (spelledRoot !== disk) {
     t.skip('this volume is case-sensitive')

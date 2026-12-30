@@ -19,6 +19,15 @@ test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and
   assert.deepEqual(files.sort(), ['preset-chat', 'preset-cordis', 'preset-minimal', 'preset-ptc', 'preset-standard'].map(name => `${name}.patch.yml`))
   for (const file of files) {
     const desktop = rows(join(engineDir, file))
+    if (file === 'preset-cordis.patch.yml') {
+      // Existing profiles can still open this preset after Harness retired it.
+      assert.equal(desktop[0].config.availability, 'hidden')
+      const desktopPersona = desktop[0].config.plugins.find(row => row.id === 'persona')
+      assert.match(desktopPersona.config.prefix, /You are a coding agent powered by the \{\{model\}\} model/u)
+      assert.match(desktopPersona.config.prefix, /DSH Web frontend plugins \(`dsh\.client`\) are not mounted/u)
+      assert.match(desktopPersona.config.prefix, /<DSH_HOME>\/ui-plugins\/|dsBot\.ui/u)
+      continue
+    }
     const upstream = rows(join(upstreamPresets, file.slice('preset-'.length)))
     // MoMo exposes both options in shared settings, with quiet todo reminders
     // and explicit subagent interruption available in newly created sessions.
@@ -32,21 +41,9 @@ test('built-in MoMo Agent presets preserve the pinned DSH Agent preset tools and
         expected.config = { ...expected.config, reminder: { enabled: false } }
       }
     }
-    if (file === 'preset-cordis.patch.yml') {
-      const desktopPersona = desktop[0].config.plugins.find(row => row.id === 'persona')
-      const upstreamPersona = upstream[0].config.plugins.find(row => row.id === 'persona')
-      assert.match(desktopPersona.config.prefix, /You are a coding agent powered by the \{\{model\}\} model/u)
-      assert.match(desktopPersona.config.prefix, /DSH Web frontend plugins \(`dsh\.client`\) are not mounted/u)
-      assert.match(desktopPersona.config.prefix, /<DSH_HOME>\/ui-plugins\/|dsBot\.ui/u)
-      desktopPersona.config.prefix = upstreamPersona.config.prefix
-    }
     if (file === 'preset-chat.patch.yml') {
       const config = desktop[0].config
-      assert.ok(config.name)
-      assert.ok(config.description)
       assert.equal(config.plugins[0].config.prefix, 'You are a conversational assistant in MoMo bot.')
-      delete config.name
-      delete config.description
       config.plugins[0].config.prefix = upstream[0].config.plugins[0].config.prefix
     }
     // Retain the original group id for saved MoMo preset overrides.

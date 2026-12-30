@@ -1,18 +1,21 @@
+import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 // Images for text-only models. Every model may take images; before a Session request
 // reaches a model that cannot read them, each image becomes text from a vision model.
 // Texts are kept per attachment, so later requests repeat the same words and the
 // prompt cache still hits.
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { carryPrefixReusableCompaction } from './cache-prefix.js'
+import { carryPrefixReusableCompaction, isSessionPrefixWarm } from './cache-prefix.js'
 import { OCR_CACHE_MAX, OCR_PROMPT, OCR_RETRY_MS, OCR_TIMEOUT_MS } from './constants.js'
 import { replaceFile } from './files.js'
 import { assembleLlmStream } from './models.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { splitRef } from './text.js'
 
 const DEFAULT_MAX_LIVE_IMAGES = 4
+const DEFAULT_WARM_MAX_LIVE_IMAGES = 10
 const DEFAULT_OFFLOAD_PRESSURE_RATIO = 0.5
+const DEFAULT_WARM_OFFLOAD_PRESSURE_RATIO = 0.8
 
 // ---------------------------------------------------------------------------
 // Offloaded-image placeholder wording (#2976).
@@ -224,12 +227,14 @@ export function install(rt) {
 
   // `textOnlyModels` names models whose provider claims image input but rejects it.
   const textOnlyModels = new Set(config.textOnlyModels ?? [])
-  const maxLiveImages = Number.isInteger(config.imageOffloadMaxLive) && config.imageOffloadMaxLive >= 0
+  const explicitMaxLive = Number.isInteger(config.imageOffloadMaxLive) && config.imageOffloadMaxLive >= 0
+  const maxLiveImages = explicitMaxLive
     ? config.imageOffloadMaxLive
     : DEFAULT_MAX_LIVE_IMAGES
-  const pressureRatio = typeof config.imageOffloadPressureRatio === 'number'
+  const explicitPressureRatio = typeof config.imageOffloadPressureRatio === 'number'
     && config.imageOffloadPressureRatio > 0
     && config.imageOffloadPressureRatio <= 1
+  const pressureRatio = explicitPressureRatio
     ? config.imageOffloadPressureRatio
     : DEFAULT_OFFLOAD_PRESSURE_RATIO
   const ocrPath = join(home, 'ocr.json')
@@ -256,6 +261,15 @@ export function install(rt) {
 
   const liveImages = message => Array.isArray(message?.content)
     && message.content.some(block => block?.type === 'image' && !block.offloaded)
+
+  // Scripts used to leave image blocks that name no stored image. A request with one of them
+  // fails before it is sent, so a Session that has one could never answer again.
+  const isUnsavedImage = block => block?.type === 'image' && !block.offloaded && typeof block.attachment?.attachmentId !== 'string'
+  const withoutUnsavedImages = messages => (messages.some(message => liveImages(message) && message.content.some(isUnsavedImage))
+    ? messages.map(message => (liveImages(message) && message.content.some(isUnsavedImage)
+        ? { ...message, content: message.content.map(block => (isUnsavedImage(block) ? { type: 'text', text: '[Image not available: it was not saved]' } : block)) }
+        : message))
+    : messages)
 
   const liveFiles = message => Array.isArray(message?.content)
     && message.content.some(block => block?.type === 'file')
@@ -330,7 +344,12 @@ export function install(rt) {
     }
     const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
     const finish = assembler.finish
-    if (finish.kind === 'error' || finish.kind === 'aborted') throw new Error(finish.failure?.message ?? finish.kind)
+    if (finish.kind === 'error' || finish.kind === 'aborted') {
+      const err = new Error(finish.failure?.message ?? finish.kind)
+      if (finish.failure?.code !== undefined) err.code = finish.failure.code
+      if (finish.failure?.status !== undefined) err.status = finish.failure.status
+      throw err
+    }
     const text = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
     if (text === '') throw new Error('the vision model returned no text')
     const model = (await rt.catalog()).find(entry => entry.ref === route.ref)?.name ?? route.model
@@ -583,6 +602,7 @@ export function install(rt) {
   }
 
   ctx.on('llm/stream', (options, next) => {
+    if (isProviderGateRewritten(options)) return next()
     const incoming = options.messages ?? []
     // The synchronous fast path must not read isBotSession: session ownership is
     // populated inside rt.load(), so on a cold start it answers false for a real
@@ -591,7 +611,14 @@ export function install(rt) {
     // of the provider name), so the offloaded-image case can still be filtered
     // here; the bot/team checks run after the load below.
     const notLocalAgent = rt.isLocalAgentRef?.(`${options.provider}/${options.model}`) !== true
-    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || rt.ownRequest(options)
+    // A side chat sends the history of its chat as a request of MoMo bot's own.
+    if (options.sessionId !== undefined && rt.ownRequest(options)) {
+      const saved = withoutUnsavedImages(incoming)
+      if (saved === incoming) return next()
+      rt.carryUsageTag?.(incoming, saved)
+      return ctx.llm.stream({ ...options, messages: saved })
+    }
+    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined
       || !(incoming.some(liveImages) || incoming.some(liveFiles) || (notLocalAgent && incoming.some(hasOffloadedImage)))) return next()
     return (async function* imagesAsTextOrPass() {
       await rt.load()
@@ -599,8 +626,10 @@ export function install(rt) {
       const session = bot
         ? (ctx.get?.('agents')?.get?.(options.sessionId)?.session ?? ctx.get?.('sessions')?.get?.(options.sessionId))
         : undefined
-      const projected = bot ? withOffloadedImagesAsText(incoming, session) : incoming
-      const preview = options.purpose === undefined && isAgentLoopRequest(options)
+      // Offloaded images first: they are looked up by their place among the images of the message.
+      const projected = withoutUnsavedImages(bot ? withOffloadedImagesAsText(incoming, session) : incoming)
+      const initiator = ctx.get?.('agents')?.currentInitiator?.()
+      const preview = options.purpose === undefined && (isAgentLoopRequest(options) || initiator?.session?.id === options.sessionId)
         ? { accepts: () => readsImages(options.provider, options.model, true),
             describe: attachments => describeEditReferences(attachments, options.provider, options.sessionId, options.signal) }
         : undefined
@@ -609,7 +638,7 @@ export function install(rt) {
       // `next` cannot take new messages, so a rewritten request starts over. Its
       // file blocks are already followed by their hints and its converted
       // images are text, so this listener lets that request through untouched.
-      if (rt.roomOf(options.sessionId) !== undefined || !hinted.some(liveImages) || await readsImages(options.provider, options.model)) {
+      if (rt.roomOf(options.sessionId) !== undefined || await readsImages(options.provider, options.model) || !hinted.some(liveImages)) {
         yield* hinted === incoming ? next() : ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: hinted }))
         return
       }
@@ -650,7 +679,7 @@ export function install(rt) {
     return kind === 'error' || kind === 'aborted'
   }
 
-  const pressureTriggered = async (session) => {
+  const pressureTriggered = async (session, { warm = false } = {}) => {
     if (maxLiveImages === 0) return true
     if (typeof rt.contextRuntime?.linesForSession !== 'function') return false
     try {
@@ -663,26 +692,44 @@ export function install(rt) {
         : rt.sessionTokens?.(session)
       if (!Number.isFinite(tokens)) return false
       const lines = await rt.contextRuntime.linesForSession(session, {
-        ...routeOpt,
+        ...(routeOpt ?? {}),
         checkRatio: config.checkRatio,
         checkTokens: config.checkTokens,
       })
-      return Number.isFinite(lines?.check) && lines.check > 0 && tokens >= lines.check * pressureRatio
+      const effectiveRatio = warm && !explicitPressureRatio
+        ? Math.max(pressureRatio, DEFAULT_WARM_OFFLOAD_PRESSURE_RATIO)
+        : pressureRatio
+      return Number.isFinite(lines?.check) && lines.check > 0 && tokens >= lines.check * effectiveRatio
     } catch {
       return false
     }
   }
 
-  const offloadSelection = (candidates, highPressure) => {
+  const offloadSelection = (candidates, highPressure, { warm = false } = {}) => {
     const liveCount = liveImageCount(candidates)
     if (liveCount === 0) return { liveCount, targets: [], keepsLive: false }
     if (highPressure) return { liveCount, targets: candidates, keepsLive: false }
-    if (liveCount <= maxLiveImages) return { liveCount, targets: [], keepsLive: true }
+    const limit = warm && !explicitMaxLive ? Math.max(maxLiveImages, DEFAULT_WARM_MAX_LIVE_IMAGES) : maxLiveImages
+    if (liveCount <= limit) return { liveCount, targets: [], keepsLive: true }
     return {
       liveCount,
-      targets: oldestOffloadTargets(candidates, liveCount - maxLiveImages),
-      keepsLive: maxLiveImages > 0,
+      targets: oldestOffloadTargets(candidates, liveCount - limit),
+      keepsLive: limit > 0,
     }
+  }
+
+  // Reclaims earlier-turn images on a cold-cache wakeup (zero extra prefix miss).
+  async function offloadColdImages(session, { beforeSeq } = {}) {
+    if (closed || rt.readOnly() !== undefined || !session || !Number.isInteger(beforeSeq)) return 0
+    if (!ctx.sessions.messageProjections.some(projection => projection.type === 'image/offload')) return 0
+    const candidates = offloadTargets(session, beforeSeq)
+    if (liveImageCount(candidates) === 0) return 0
+    const highPressure = await pressureTriggered(session, { warm: false })
+    const selection = offloadSelection(candidates, highPressure, { warm: false })
+    if (selection.targets.length === 0) return 0
+    session.append('image/offload', { targets: selection.targets })
+    await ctx.sessions.flush(session)
+    return selection.targets.reduce((count, target) => count + target.imageIndexes.length, 0)
   }
 
   ctx.on('agent/status', ({ agent, status }) => {
@@ -733,13 +780,14 @@ export function install(rt) {
             checkedSessions.add(session)
             return
           }
-          const highPressure = await pressureTriggered(session)
+          const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
+          const highPressure = await pressureTriggered(session, { warm })
           if (!isLiveSession()) return
           if (blockedInsideLock()) {
             sessionsWithImages.add(sessionId)
             return
           }
-          const selection = offloadSelection(offloadTargets(session, beforeSeq), highPressure)
+          const selection = offloadSelection(offloadTargets(session, beforeSeq), highPressure, { warm })
           if (selection.liveCount === 0) {
             checkedSessions.add(session)
             return
@@ -767,13 +815,14 @@ export function install(rt) {
             checkedSessions.add(session)
             return
           }
-          const highPressure = await pressureTriggered(session)
+          const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
+          const highPressure = await pressureTriggered(session, { warm })
           if (!isLiveSession()) return
           if (blockedBeforeLock()) {
             sessionsWithImages.add(sessionId)
             return
           }
-          const selection = offloadSelection(candidates, highPressure)
+          const selection = offloadSelection(candidates, highPressure, { warm })
           if (selection.targets.length === 0) {
             sessionsWithImages.add(sessionId)
             return
@@ -803,5 +852,5 @@ export function install(rt) {
     ocrFailed.clear()
   }, 'ds-bot: images cleanup')
 
-  Object.assign(rt, { imagesForGroup, readsImages })
+  Object.assign(rt, { imagesForGroup, readsImages, offloadColdImages })
 }

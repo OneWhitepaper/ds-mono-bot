@@ -371,11 +371,10 @@ test('iOS Swift and Objective-C bridge files implement full Wire Contract A with
   assert.match(widgetPlist, /\$\(CURRENT_PROJECT_VERSION\)/)
 })
 
-test('DsBotAvatarShapes.swift stays in sync with ds-bot/src/client/characters.js', async () => {
+test('DsBotAvatarShapes.swift stays in sync with ds-bot/src/shared/characters.js', async () => {
   const { pathToFileURL } = require('node:url')
-  const { CHARACTERS } = await import(pathToFileURL(join(__dirname, '../../ds-bot/src/client/characters.js')).href)
-  const { MOMO_CAT } = await import(pathToFileURL(join(__dirname, '../../ds-bot/src/client/momo-cat.js')).href)
-  let expected = `// Generated from the MoMo artwork in ds-bot/src/client/ by
+  const { CHARACTERS } = await import(pathToFileURL(join(__dirname, '../../ds-bot/src/shared/characters.js')).href)
+  let expected = `// Generated from ds-bot/src/shared/characters.js (CHARACTERS) by
 // mobile/scripts/gen-island-avatar-shapes.mjs — do not edit by hand.
 // Static rest poses of the MoMo bot character avatars, drawn in a 100-unit box.
 import SwiftUI
@@ -402,7 +401,7 @@ struct DsBotAvatarShape {
 
 let dsBotAvatarShapes: [String: DsBotAvatarShape] = [
 `
-  for (const [id, character] of Object.entries({ ...CHARACTERS, 'momo-cat': { body: MOMO_CAT.path, eyes: MOMO_CAT.eyes } })) {
+  for (const [id, character] of Object.entries(CHARACTERS)) {
     const paints = (character.paints ?? [])
       .map(paint => `DsBotAvatarPaint(path: ${JSON.stringify(paint[0])}, hex: ${JSON.stringify(paint[1])}, opacity: ${paint[2]})`)
       .join(', ')

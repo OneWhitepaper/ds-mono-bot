@@ -1,4 +1,5 @@
-// Lossless cold-cache surface compaction for DS Bot sessions.
+import { serviceOf } from './services.js'
+// Lossless cold-cache surface compaction for MoMo bot sessions.
 // Runs ONLY at cold-cache wakeups (`!isSessionPrefixWarm(session)`) so active
 // KV prefix caches are never invalidated. Every replacement preserves the raw
 // durable event log for human transcripts and `read_own_chat({ call_id })`
@@ -9,8 +10,8 @@
 //   4. Earlier `skill-catalog` snapshots strictly superseded by a newer complete catalog.
 import { isAbsolute, normalize as normalizePath, resolve as resolvePath } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { isBaselineCompleteCatalog, readSkillCatalogEntries } from './skill-catalog-diff.js'
 import { estimateTokens, textOf } from './text.js'
-import { serviceOf } from './services.js'
 
 export const DEFAULT_MIN_COLD_SAVINGS_TOKENS = 1_500
 const MIN_SKILL_ARCHIVE_CHARS = 1_200
@@ -100,10 +101,11 @@ function findSkillContentBlocks(text) {
 function formatReadOwnChatCall(callId, recallScope, { pinSeq } = {}) {
   if (typeof callId !== 'string' || callId === '') return ''
   const parts = []
+  const group = recallScope?.groupId ?? recallScope?.groupName
   if (typeof recallScope?.taskId === 'string' && recallScope.taskId !== '') {
     parts.push(`task: ${JSON.stringify(recallScope.taskId)}`)
-  } else if (typeof recallScope?.groupId === 'string' && recallScope.groupId !== '') {
-    parts.push(`group: ${JSON.stringify(recallScope.groupId)}`)
+  } else if (typeof group === 'string' && group !== '') {
+    parts.push(`group: ${JSON.stringify(group)}`)
   }
   parts.push(`call_id: ${JSON.stringify(callId)}`)
   if (Number.isInteger(pinSeq) && pinSeq >= 0) {
@@ -370,9 +372,70 @@ function resolveOriginalSeq(session, event, fallbackSeq) {
   return seq
 }
 
+function escapeSkillAttr(value) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
+}
+
+function escapeSkillText(value) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+// Mirrors `@deepseek-ai/dsh-skill`'s canonical `renderSkillContent()` output so
+// cold-cache verification can prove byte-for-byte identity against the live skill
+// definition even when a custom tool stub omits `output.render`. Returns `undefined`
+// (fail-closed) when required fields or resourceBase kinds are missing/unknown.
+export function renderCanonicalSkillContent(skill) {
+  if (skill === null || typeof skill !== 'object') return undefined
+  if (typeof skill.name !== 'string' || skill.name === '') return undefined
+  if (typeof skill.provider !== 'string' || skill.provider === '') return undefined
+  if (typeof skill.content !== 'string') return undefined
+
+  let resourceHint
+  const base = skill.resourceBase
+  if (base === undefined) {
+    resourceHint = [
+      `Resources for this skill are managed by provider "${escapeSkillText(skill.provider)}".`,
+      'Load referenced resources only as needed.',
+    ]
+  } else if (base !== null && typeof base === 'object') {
+    if (base.kind === 'directory' && typeof base.path === 'string') {
+      resourceHint = [
+        `Base directory for this skill: ${escapeSkillText(base.path)}`,
+        'Resolve relative paths mentioned by this skill against the base directory before using them. Load referenced resources only as needed.',
+      ]
+    } else if (base.kind === 'url' && typeof base.url === 'string') {
+      resourceHint = [
+        `Base URL for this skill: ${escapeSkillText(base.url)}`,
+        'Resolve relative URLs mentioned by this skill against the base URL before using them. Load referenced resources only as needed.',
+      ]
+    } else if (base.kind === 'opaque' && typeof base.description === 'string') {
+      resourceHint = [
+        `Resources for this skill: ${escapeSkillText(base.description)}`,
+        'Load referenced resources only as needed.',
+      ]
+    } else {
+      return undefined
+    }
+  } else {
+    return undefined
+  }
+
+  return [
+    `<skill_content name="${escapeSkillAttr(skill.name)}">`,
+    '<skill_resources>',
+    ...resourceHint,
+    '</skill_resources>',
+    '',
+    '<skill_instructions>',
+    skill.content,
+    '</skill_instructions>',
+    '</skill_content>',
+  ].join('\n')
+}
+
 // Collect the distinct skill names referenced by archivable `<skill_content>` blocks
 // strictly before the protected cutoff so callers only fetch/render those live skills.
-function collectCandidateSkillNames(session, {
+export function collectCandidateSkillNames(session, {
   beforeSeq,
   protectedTurns = PROTECTED_TURNS,
 } = {}) {
@@ -492,9 +555,8 @@ export function planColdCacheCompaction(session, {
     if (event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog') {
       const source = event.data.source
       if (source.archived === true) continue
-      const entries = source.entries
-      if (source.form === 'catalog' && source.incomplete !== true && source.compactDiff !== true
-        && Array.isArray(entries) && entries.every(entry => typeof entry?.name === 'string' && entry.name !== '' && typeof entry.description === 'string')) {
+      const entries = readSkillCatalogEntries(source)
+      if (isBaselineCompleteCatalog(source) && entries !== undefined) {
         latestCompleteCatalogIndex = index
       }
       continue
@@ -754,8 +816,6 @@ export function compactColdCacheSurface(session, {
           turnId: _tid,
           coordWorkId: _cwid,
           coordNoteSeq: _cnseq,
-          ledgerKey: _ledgerKey,
-          ledgerSeq: _ledgerSeq,
           ledgerDispatchSeqs: _ldseqs,
           ...cleanSource
         } = baseSource
@@ -786,8 +846,6 @@ export function compactColdCacheSurface(session, {
   return { replaced, savedTokens, savedChars }
 }
 
-// Scoped registration and byte-identical render output prove that a skill can
-// still be loaded after its historical block is removed from the model prompt.
 export async function reloadableColdSkills(ctx, agent, beforeSeq, signal) {
   const contents = new Map()
   const names = collectCandidateSkillNames(agent.session, { beforeSeq })

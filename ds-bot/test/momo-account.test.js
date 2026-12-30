@@ -19,7 +19,7 @@ import { install as installChannel } from '../src/host/channel.js'
 import { install as installConversations } from '../src/host/conversations.js'
 import { install as installModels } from '../src/host/models.js'
 
-function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-model', api: 'openai-completions' }], route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'fake-local-key' }, initialRoutes = {}, initialKeys = {}, savedRoutes, savedBackups, savedSelection, savedPreferences, accountId = 12, issuer = 'https://models.example.test', usage, useNativeIPC, now } = {}) {
+function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-model', api: 'openai-completions' }], route = { baseURL: 'http://127.0.0.1:34567/v1', secret: 'fake-local-key' }, initialRoutes = {}, initialKeys = {}, savedRoutes, savedBackups, savedSelection, savedPreferences, accountId = 12, issuer = 'https://models.example.test', profileIssuer, usage, useNativeIPC, now } = {}) {
   const effects = [], disposers = [], calls = [], keys = { ...initialKeys }, ipc = new EventEmitter()
   const routes = { own: { api: 'openai-completions', apiKeyEnv: 'OWN_KEY', models: [{ id: 'own-model' }] }, ...structuredClone(initialRoutes) }
   let revision = 0, keyWrites = 0
@@ -48,9 +48,10 @@ function fixture(t, { app = true, state = 'connected', models = [{ id: 'cloud-mo
     refresh: async () => {}, load: async () => {}, save: async ({ stage, commit } = {}) => { stage?.()?.(); commit?.() }, readOnly: () => undefined, phoneServe() {}, warn() {},
   }
   for (const name of ['bootstrap', 'loadSecrets', 'secretStoreStatus', 'secretsView', 'activityView', 'workView', 'roomWorkView', 'approvalsView', 'memoryNews',
-    'memoryReviews', 'learningView', 'learningSettledView', 'connectorsView', 'capabilityStatusesView', 'phoneView']) rt[name] = () => ({})
+    'learningView', 'learningSettledView', 'connectorsView', 'capabilityStatusesView', 'phoneView']) rt[name] = () => ({})
+  rt.memoryReviews = () => 0
   installProviders(rt); installChannel(rt)
-  const status = () => ({ state, configured: true, issuer, account: state === 'connected' ? { id: accountId, username: 'demo', quota: 500, usedQuota: 100, secret: 'never-show' } : undefined, access_token: 'never-show' })
+  const status = () => ({ state, configured: true, issuer, profileIssuer, account: state === 'connected' ? { id: accountId, username: 'demo', quota: 500, usedQuota: 100, secret: 'never-show' } : undefined, access_token: 'never-show' })
   const request = async (method, body) => {
     calls.push({ method, body })
     const name = method.slice('momo-account:'.length)
@@ -170,6 +171,26 @@ test('only writable local desktop account settings can change picker selection',
 })
 
 const editCloudModel = 'momo-account-model-preferences-set'
+
+test('an official issuer migration preserves local picker and route preferences for the same account', async t => {
+  const legacyIssuer = 'https://39.107.37.149'
+  const issuer = 'https://momo.agentera.com.cn'
+  const before = fixture(t, { issuer: legacyIssuer })
+  await before.start()
+  assert.equal((await before.post('momo-account-model-selection-set', { modelIds: [] })).ok, true)
+  const { preferenceScope } = (await before.post('momo-account-model-selection')).value
+  const preferences = { contextWindow: 12000, maxTokens: 2048 }
+  assert.equal((await before.post(editCloudModel, { id: 'cloud-model', api: 'openai-completions', preferences, preferenceScope })).ok, true)
+
+  const { momoAccountModelSelection: savedSelection, momoAccountModelPreferences: savedPreferences } = before.rt.state
+  for (const [scope, retained] of [[{ profileIssuer: legacyIssuer }, true], [{ profileIssuer: legacyIssuer, accountId: 13 }, false], [{}, false]]) {
+    const reopened = fixture(t, { issuer, savedSelection, savedPreferences, ...scope })
+    await reopened.start()
+    assert.equal((await reopened.post('momo-account-status')).value.issuer, issuer)
+    assert.equal(reopened.rt.isMoMoModelHidden('cloud-model'), retained)
+    assert.deepEqual(reopened.rt.momoModelPreferences('momo-cloud/cloud-model'), retained ? preferences : undefined)
+  }
+})
 
 test('cloud preferences narrow only the exact published route and preserve stable IDs and original capabilities', async t => {
   const api = 'openai-completions'

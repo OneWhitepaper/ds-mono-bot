@@ -15,9 +15,11 @@ function journalHost(t, saved) {
     selfOf: id => ['bot', 'side'].includes(id) ? 'bot' : undefined,
     readOnly: () => undefined, hasLoaded: () => true, load: async () => {},
     onSaved: listener => { savedListeners.add(listener); return () => savedListeners.delete(listener) },
-    save: async () => {
+    save: async ({ stage, commit } = {}) => {
       saves += 1
-      disk = structuredClone(state)
+      const revert = stage?.()
+      try { disk = structuredClone(state) } finally { revert?.() }
+      commit?.()
       for (const listener of savedListeners) listener()
     },
   }
@@ -107,6 +109,22 @@ test('failed persistence restores the prior read boundary', async (t) => {
   rt.save = async () => { throw new Error('write failed') }
   await assert.rejects(rt.inboxRead({ sessions: [{ sessionId: 'side', turn: 8 }] }), /write failed/)
   assert.equal(rt.inboxView().reads.side.turn, 2)
+})
+
+test('overlapping failed read and unread writes leave only the last committed marker', async (t) => {
+  const { rt } = openHost(t)
+  const markRead = turn => rt.inboxRead({ sessions: [{ sessionId: 'writer', turn }] })
+  await markRead(2)
+  const save = rt.save
+  rt.save = options => save({ ...options, beforeCommit() { throw new Error('write failed') } })
+  await Promise.all([
+    assert.rejects(markRead(4), /write failed/),
+    assert.rejects(rt.inboxUnread({ sessionId: 'writer' }), /write failed/),
+  ])
+  rt.save = save
+  assert.equal(rt.inboxView().reads.writer.turn, 2)
+  await Promise.all([markRead(6), markRead(3)])
+  assert.equal(rt.inboxView().reads.writer.turn, 6)
 })
 
 test('a read-only host neither settles another host\'s absent approval nor changes read markers', async (t) => {

@@ -1,16 +1,25 @@
 // Generated from ../link by `npm run build` (scripts/build-link.mjs). Do not edit by hand.
+import { createRequire as __dsbLinkCreateRequire } from 'node:module'; const require = __dsbLinkCreateRequire(import.meta.url);
+
 // src/frames.ts
 var PROTOCOL_VERSION = 1;
 var LINK_PATH = "/v1/link";
+var RELAY_CAPABILITY = "transport.relay";
+var RELAY_BINARY_CAPABILITY = "transport.relay.binary";
 var MAX_CONTROL_FRAME_BYTES = 64 * 1024;
 var MAX_RELAY_FRAME_BYTES = 1024 * 1024;
 var SECURE_FRAGMENT_CHUNK_BYTES = 48 * 1024;
 var MAX_RELAY_BYTES_PER_SECOND = 8 * MAX_RELAY_FRAME_BYTES;
 var MAX_RELAY_FRAMES_PER_SECOND = 512;
 var MAX_SECURE_MESSAGE_BYTES = 4 * 1024 * 1024;
+var BINARY_RELAY_VERSION = 1;
+var BINARY_RELAY_HEADER_BYTES = 26;
 var SECURE_FRAGMENT_MAGIC = new Uint8Array([68, 83, 66, 70]);
 var SECURE_FRAGMENT_VERSION = 1;
 var SECURE_FRAGMENT_HEADER_BYTES = 17;
+var BINARY_MESSAGE_MAGIC = new Uint8Array([68, 83, 66, 66]);
+var BINARY_MESSAGE_VERSION = 1;
+var BINARY_MESSAGE_HEADER_BYTES = 9;
 var MAX_IN_FLIGHT_SECURE_MESSAGES = 8;
 var SECURE_ASSEMBLY_TTL_MS = 3e4;
 var textEncoder = new TextEncoder();
@@ -60,16 +69,106 @@ function decodeControlFrame(data, limits = {}) {
   assertControlFrameSize(byteLength, frame.type, limits);
   return frame;
 }
-function encodeMessage(message) {
-  return textEncoder.encode(JSON.stringify(message));
+var BINARY_REPLY_TAG = /* @__PURE__ */ Symbol.for("dsbot.link.binaryReply");
+function withBinary(value, binary) {
+  return { [BINARY_REPLY_TAG]: true, value, binary };
+}
+function isBinaryReply(value) {
+  return typeof value === "object" && value !== null && value[BINARY_REPLY_TAG] === true;
+}
+function encodeMessage(message, binary) {
+  const jsonBytes = textEncoder.encode(JSON.stringify(message));
+  if (binary === void 0) return jsonBytes;
+  const out = new Uint8Array(BINARY_MESSAGE_HEADER_BYTES + jsonBytes.byteLength + binary.byteLength);
+  out.set(BINARY_MESSAGE_MAGIC, 0);
+  out[4] = BINARY_MESSAGE_VERSION;
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint32(5, jsonBytes.byteLength);
+  out.set(jsonBytes, BINARY_MESSAGE_HEADER_BYTES);
+  out.set(binary, BINARY_MESSAGE_HEADER_BYTES + jsonBytes.byteLength);
+  return out;
+}
+function decodeMessageWithBinary(data) {
+  if (typeof data !== "string" && isBinaryMessage(data)) {
+    if (data.byteLength < BINARY_MESSAGE_HEADER_BYTES || data[4] !== BINARY_MESSAGE_VERSION) {
+      throw new Error("Binary remote message header is invalid.");
+    }
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const metaLen = view.getUint32(5);
+    const binStart = BINARY_MESSAGE_HEADER_BYTES + metaLen;
+    if (metaLen === 0 || binStart > data.byteLength) {
+      throw new Error("Binary remote message length is invalid.");
+    }
+    const metaText = textDecoder.decode(data.subarray(BINARY_MESSAGE_HEADER_BYTES, binStart));
+    const message = parseRemoteMessage(JSON.parse(metaText));
+    return { message, binary: data.subarray(binStart) };
+  }
+  return { message: decodeMessage(data) };
 }
 function decodeMessage(data) {
   const text = typeof data === "string" ? data : textDecoder.decode(data);
-  const value = JSON.parse(text);
+  return parseRemoteMessage(JSON.parse(text));
+}
+function parseRemoteMessage(value) {
   if (!isEnvelope(value) || !messageTypes.includes(value.type)) {
     throw new Error("Remote message is invalid.");
   }
   return value;
+}
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function uuidToBytes(uuid) {
+  if (!UUID_RE.test(uuid)) return void 0;
+  const hex = uuid.replace(/-/g, "");
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+var HEX = "0123456789abcdef";
+function uuidBytesToHex(bytes, offset = 0) {
+  let out = "";
+  for (let i = 0; i < 16; i += 1) {
+    const b = bytes[offset + i];
+    out += HEX[b >> 4] + HEX[b & 15];
+  }
+  return out;
+}
+function encodeBinaryRelayFrame(connectionIdBytes, counter, ciphertext, limits = {}) {
+  if (connectionIdBytes.byteLength !== 16) throw new Error("Binary relay connection id must be 16 bytes.");
+  if (!Number.isSafeInteger(counter) || counter < 0) throw new Error("Binary relay counter is invalid.");
+  const total = BINARY_RELAY_HEADER_BYTES + ciphertext.byteLength;
+  assertControlFrameSize(total, "relay", limits);
+  const frame = new Uint8Array(total);
+  frame[0] = BINARY_RELAY_VERSION;
+  frame[1] = 0;
+  frame.set(connectionIdBytes, 2);
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  view.setUint32(18, Math.floor(counter / 4294967296));
+  view.setUint32(22, counter >>> 0);
+  frame.set(ciphertext, BINARY_RELAY_HEADER_BYTES);
+  return frame;
+}
+function decodeBinaryRelayFrame(data, limits = {}) {
+  assertControlFrameSize(data.byteLength, "relay", limits);
+  if (data.byteLength < BINARY_RELAY_HEADER_BYTES || data[0] !== BINARY_RELAY_VERSION || data[1] !== 0) {
+    throw new Error("Binary relay frame header is invalid.");
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const counter = view.getUint32(18) * 4294967296 + view.getUint32(22);
+  if (!Number.isSafeInteger(counter)) throw new Error("Binary relay counter is invalid.");
+  return {
+    connectionIdHex: uuidBytesToHex(data, 2),
+    counter,
+    ciphertext: data.subarray(BINARY_RELAY_HEADER_BYTES)
+  };
+}
+function isBinaryMessage(frame) {
+  if (frame.byteLength < BINARY_MESSAGE_MAGIC.byteLength) return false;
+  for (let index = 0; index < BINARY_MESSAGE_MAGIC.byteLength; index += 1) {
+    if (frame[index] !== BINARY_MESSAGE_MAGIC[index]) return false;
+  }
+  return true;
 }
 function parseControlFrame(value) {
   if (!isEnvelope(value) || !controlFrameTypes.includes(value.type)) {
@@ -187,9 +286,738 @@ function randomId() {
   return globalThis.crypto.randomUUID();
 }
 
+// src/dsh-api.ts
+var DEFAULT_DSH_SERVER = "https://dsh.r2049.cn";
+var DSH_WS_PATH = "/ws/v1/connect";
+var DSH_GATEWAY_CACHE_MS = 5 * 6e4;
+var DSH_RELAY_ATTACH_CAPABILITY = "transport.relay.attach";
+var DSH_GATEWAY_DISCOVERY_CAPABILITY = "gateway.discovery.v1";
+var DSH_CONTROL_CAPABILITIES = [
+  "transport.relay",
+  DSH_RELAY_ATTACH_CAPABILITY,
+  DSH_GATEWAY_DISCOVERY_CAPABILITY
+];
+var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+var DEFAULT_REQUEST_TIMEOUT_MS = 1e4;
+var REFRESH_LEAD_MS = 6e4;
+var DEVICE_PLATFORM_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+var DshApiError = class extends Error {
+  code;
+  serverCode;
+  status;
+  retryable;
+  constructor(code, message, options = {}) {
+    super(message);
+    this.name = "DshApiError";
+    this.code = code;
+    this.serverCode = options.serverCode;
+    this.status = options.status;
+    this.retryable = options.retryable ?? false;
+  }
+};
+function isDshLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+function normalizeDshServerUrl(raw) {
+  const trimmed = String(raw ?? "").trim().replace(/\/+$/, "");
+  if (trimmed === "") throw new Error("DSH Remote server URL is required.");
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid DSH Remote server URL.");
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "" || parsed.hash !== "") {
+    throw new Error("DSH Remote server URL must not contain credentials, query, or fragment.");
+  }
+  const isHttps = parsed.protocol === "https:";
+  const isLoopback = parsed.protocol === "http:" && isDshLoopbackHost(parsed.hostname);
+  if (!isHttps && !isLoopback || parsed.host === "") {
+    throw new Error("DSH Remote server URL must use https://.");
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  return cleanPath === "" || cleanPath === "/" ? parsed.origin : `${parsed.origin}${cleanPath}`;
+}
+function isDshServerUrl(raw) {
+  try {
+    normalizeDshServerUrl(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function dshDefaultWsUrl(serverUrl) {
+  const normalized = normalizeDshServerUrl(serverUrl);
+  const parsed = new URL(normalized);
+  parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+  const prefix = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = `${prefix}${DSH_WS_PATH}`;
+  return parsed.toString();
+}
+function normalizeDshPlatform(raw) {
+  const cleaned = String(raw ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 32);
+  if (cleaned !== "" && DEVICE_PLATFORM_RE.test(cleaned)) return cleaned;
+  return "unknown";
+}
+function isGatewayOrigin(serverOrigin, api) {
+  if (typeof api !== "string") return false;
+  try {
+    const url = new URL(api);
+    return url.origin === api && url.port !== "0" && (url.protocol === "https:" || url.protocol === "http:" && api === serverOrigin);
+  } catch {
+    return false;
+  }
+}
+function parseDshGatewayRoute(serverUrl, value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const serverOrigin = new URL(normalizeDshServerUrl(serverUrl)).origin;
+  const { lane, gatewayId, apiBaseUrl, deviceWsUrl } = value;
+  if (lane !== "standard" && lane !== "pro") return void 0;
+  if (gatewayId !== void 0 && (lane !== "standard" || typeof gatewayId !== "string" || gatewayId.trim() === "")) {
+    return void 0;
+  }
+  if (lane === "standard" && gatewayId === void 0 && deviceWsUrl === void 0 && (apiBaseUrl === void 0 || apiBaseUrl === serverOrigin || apiBaseUrl === serverUrl)) {
+    return { lane, origin: serverOrigin, wsUrl: dshDefaultWsUrl(serverUrl) };
+  }
+  if (!isGatewayOrigin(serverOrigin, apiBaseUrl)) return void 0;
+  const expectedWsUrl = `${apiBaseUrl.replace(/^http/, "ws")}${DSH_WS_PATH}`;
+  if (deviceWsUrl !== expectedWsUrl) return void 0;
+  return { lane, origin: apiBaseUrl, wsUrl: deviceWsUrl };
+}
+function validateDshRelayEndpoint(raw, serverUrl) {
+  if (typeof raw !== "string" || raw.trim() === "") return void 0;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return void 0;
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "" || parsed.host === "") return void 0;
+  if (parsed.protocol === "wss:") return parsed.toString();
+  if (parsed.protocol === "ws:") {
+    try {
+      const base = new URL(normalizeDshServerUrl(serverUrl));
+      if (base.protocol === "http:" && isDshLoopbackHost(base.hostname) && isDshLoopbackHost(parsed.hostname)) {
+        return parsed.toString();
+      }
+    } catch {
+    }
+  }
+  return void 0;
+}
+function sameOriginScanUrl(raw, baseUrl) {
+  if (typeof raw !== "string" || raw.trim() === "") return void 0;
+  try {
+    const parsed = new URL(raw);
+    const base = new URL(baseUrl);
+    if (parsed.origin !== base.origin || parsed.username !== "" || parsed.password !== "") return void 0;
+    return parsed.toString();
+  } catch {
+    return void 0;
+  }
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parseTokenPair(body) {
+  if (!isRecord(body) || typeof body.accessToken !== "string" || body.accessToken.length < 16 || typeof body.refreshToken !== "string" || body.refreshToken.length < 16 || typeof body.accessTokenExpiresAt !== "number" || !Number.isSafeInteger(body.accessTokenExpiresAt) || body.accessTokenExpiresAt <= 0 || typeof body.refreshTokenExpiresAt !== "number" || !Number.isSafeInteger(body.refreshTokenExpiresAt) || body.refreshTokenExpiresAt <= 0) {
+    throw new DshApiError("INVALID_MESSAGE", "The server returned invalid device tokens.");
+  }
+  return {
+    accessToken: body.accessToken,
+    accessTokenExpiresAt: body.accessTokenExpiresAt,
+    refreshToken: body.refreshToken,
+    refreshTokenExpiresAt: body.refreshTokenExpiresAt
+  };
+}
+function mapHttpStatusToCode(status, serverCode) {
+  if (typeof serverCode === "string" && serverCode.trim() !== "") return serverCode.trim();
+  if (status === 401) return "AUTH_INVALID";
+  if (status === 403) return "AUTH_FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 429) return "RATE_LIMITED";
+  if (status >= 500) return "SERVER_UNREACHABLE";
+  return "INVALID_MESSAGE";
+}
+function isDshTerminalAuthCode(code) {
+  return code === "DEVICE_REVOKED" || code === "AUTH_INVALID" || code === "ACCOUNT_AUTH_REQUIRED" || code === "ACCOUNT_AUTH_INVALID" || code === "INVALID_REFRESH_TOKEN" || code === "TOKEN_REVOKED";
+}
+function isDshExplicitTerminalAuthError(error) {
+  return error.serverCode !== void 0 && isDshTerminalAuthCode(error.code);
+}
+function isDshAuthExpiredCode(code) {
+  return code === "AUTH_EXPIRED" || code === "TOKEN_EXPIRED" || code === "ACCOUNT_AUTH_EXPIRED";
+}
+var DshApiClient = class {
+  baseUrl;
+  fetchFn;
+  timeoutMs;
+  constructor(serverUrl = DEFAULT_DSH_SERVER, options = {}) {
+    this.baseUrl = normalizeDshServerUrl(serverUrl);
+    this.fetchFn = options.fetch ?? globalThis.fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+  async startOAuthQrLogin(provider = "dsbot", signal) {
+    const path = `/api/v1/auth/oauth/qr/start?provider=${encodeURIComponent(provider)}`;
+    const body = await this.request(path, { method: "POST", body: "{}" }, void 0, signal);
+    if (!isRecord(body) || typeof body.qrId !== "string" || body.qrId.length < 16 || typeof body.expiresIn !== "number" || !Number.isSafeInteger(body.expiresIn) || body.expiresIn <= 0 || body.provider !== void 0 && body.provider !== provider) {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in session.");
+    }
+    const scanUrl = sameOriginScanUrl(body.scanUrl, this.baseUrl);
+    if (scanUrl === void 0) {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in URL.");
+    }
+    return { qrId: body.qrId, scanUrl, expiresIn: body.expiresIn, provider };
+  }
+  async pollOAuthQrLogin(qrId, signal) {
+    const body = await this.request(`/api/v1/auth/oauth/qr/${encodeURIComponent(qrId)}`, { method: "GET" }, void 0, signal);
+    if (!isRecord(body)) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in status.");
+    if (body.status === "pending" || body.status === "expired") return { status: body.status };
+    if (body.status !== "complete" || typeof body.token !== "string" || body.token.length < 16) {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in completion.");
+    }
+    return { status: "complete", token: body.token };
+  }
+  async accountMe(accountToken, signal) {
+    const body = await this.request("/api/v1/auth/me", { method: "GET" }, accountToken, signal);
+    if (!isRecord(body) || typeof body.account !== "string" || body.account.trim() === "") {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid account profile.");
+    }
+    return { account: body.account.trim() };
+  }
+  async registerDevice(device, accountToken, signal) {
+    const payload = {
+      v: PROTOCOL_VERSION,
+      device: {
+        deviceId: device.deviceId,
+        name: device.name.trim().slice(0, 64) || "MoMo bot",
+        role: device.role,
+        platform: normalizeDshPlatform(device.platform),
+        identityKey: device.identityKey,
+        clientVersion: device.clientVersion.trim().slice(0, 64) || "0.0.0",
+        ...device.role === "host" && device.harnessVersion ? { harnessVersion: device.harnessVersion.trim().slice(0, 64) } : {}
+      }
+    };
+    const body = await this.request("/api/v1/devices/register", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }, accountToken, signal);
+    return parseTokenPair(body);
+  }
+  async refreshTokens(deviceId, refreshToken, signal) {
+    const body = await this.request("/api/v1/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ deviceId, refreshToken })
+    }, void 0, signal);
+    return parseTokenPair(body);
+  }
+  async routeHost(accessToken, signal) {
+    try {
+      const body = await this.request("/api/v1/routing/host", {
+        method: "GET",
+        headers: { "X-DSH-Shared-Gateway": "1" }
+      }, accessToken, signal);
+      const route = parseDshGatewayRoute(this.baseUrl, body);
+      if (route === void 0) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid host gateway route.");
+      return route;
+    } catch (error) {
+      if (error instanceof DshApiError && error.status === 404) {
+        return { lane: "standard", origin: new URL(this.baseUrl).origin, wsUrl: dshDefaultWsUrl(this.baseUrl) };
+      }
+      throw error;
+    }
+  }
+  async routeHostForClient(hostDeviceId, accessToken, signal) {
+    try {
+      const body = await this.request(`/api/v1/routing/hosts/${encodeURIComponent(hostDeviceId)}`, {
+        method: "GET"
+      }, accessToken, signal);
+      const route = parseDshGatewayRoute(this.baseUrl, body);
+      if (route === void 0) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid gateway route.");
+      return route;
+    } catch (error) {
+      if (error instanceof DshApiError && error.status === 404) {
+        return { lane: "standard", origin: new URL(this.baseUrl).origin, wsUrl: dshDefaultWsUrl(this.baseUrl) };
+      }
+      throw error;
+    }
+  }
+  async listDevices(accessToken, signal) {
+    const body = await this.request("/api/v1/devices", { method: "GET" }, accessToken, signal);
+    const rawItems = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.devices) ? body.devices : isRecord(body) && Array.isArray(body.items) ? body.items : null;
+    if (rawItems === null) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid device list.");
+    const out = [];
+    for (const item of rawItems) {
+      if (!isRecord(item) || typeof item.deviceId !== "string" || typeof item.name !== "string" || item.role !== "host" && item.role !== "client" || typeof item.platform !== "string" || typeof item.identityKey !== "string") continue;
+      out.push({
+        deviceId: item.deviceId,
+        name: item.name,
+        role: item.role,
+        platform: item.platform,
+        identityKey: item.identityKey,
+        clientVersion: typeof item.clientVersion === "string" ? item.clientVersion : ""
+      });
+    }
+    return out;
+  }
+  async revokeSelf(accessToken, signal) {
+    await this.request("/api/v1/devices/self", { method: "DELETE" }, accessToken, signal);
+  }
+  async probeProviders(signal) {
+    const started = Date.now();
+    const body = await this.request("/api/v1/auth/oauth/providers", { method: "GET" }, void 0, signal);
+    const items = isRecord(body) && Array.isArray(body.items) ? body.items : [];
+    const hasDsBot = items.some((item) => isRecord(item) && item.id === "dsbot");
+    return { ok: true, latencyMs: Math.max(0, Date.now() - started), hasDsBot };
+  }
+  async request(path, init, bearerToken, signal) {
+    if (signal?.aborted) {
+      throw new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false });
+    }
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    const headers = {
+      accept: "application/json",
+      ...init.body !== void 0 ? { "content-type": "application/json" } : {},
+      ...bearerToken ? { authorization: `Bearer ${bearerToken}` } : {},
+      ...init.headers ?? {}
+    };
+    try {
+      const response = await this.fetchFn(`${this.baseUrl}${path}`, {
+        method: init.method,
+        headers,
+        ...init.body !== void 0 ? { body: init.body } : {},
+        redirect: "error",
+        signal: controller.signal
+      });
+      const text = await response.text();
+      let parsed = void 0;
+      if (text.length > 0) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          if (response.status === 429) {
+            throw new DshApiError("RATE_LIMITED", "The relay server is busy right now due to high traffic. Please try again later.", { status: 429, retryable: true });
+          }
+          if (response.status >= 500) {
+            throw new DshApiError("SERVER_UNREACHABLE", "The relay server is temporarily unavailable.", { status: response.status, retryable: true });
+          }
+          throw new DshApiError("INVALID_MESSAGE", "The server returned invalid JSON.", { status: response.status, retryable: false });
+        }
+      }
+      if (!response.ok) {
+        const errObj = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : void 0;
+        const rawServerCode = errObj?.code ?? (isRecord(parsed) ? parsed.code : void 0);
+        const serverCode = typeof rawServerCode === "string" && rawServerCode.trim() !== "" ? rawServerCode.trim() : void 0;
+        const code = mapHttpStatusToCode(response.status, serverCode);
+        const detail = typeof errObj?.message === "string" && errObj.message !== "" ? errObj.message : isRecord(parsed) && typeof parsed.detail === "string" && parsed.detail !== "" ? parsed.detail : `Server returned HTTP ${response.status}.`;
+        const retryable = errObj?.retryable === true || response.status === 429 || response.status >= 500;
+        throw new DshApiError(code, detail, { status: response.status, retryable, serverCode });
+      }
+      return parsed;
+    } catch (error) {
+      if (error instanceof DshApiError) throw error;
+      if (signal?.aborted) {
+        throw new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false });
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DshApiError("SERVER_UNREACHABLE", message || "Could not reach the relay server.", { retryable: true });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+};
+var DshCredentialManager = class {
+  options;
+  now;
+  refreshLeadMs;
+  inFlight;
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    this.refreshLeadMs = options.refreshLeadMs ?? REFRESH_LEAD_MS;
+  }
+  async getValidCredentials(options = {}) {
+    return await this.getValidCredentialsInternal(options, 0);
+  }
+  async getValidCredentialsInternal(options, attempt) {
+    const current = await this.options.load();
+    if (current === null || current === void 0) return null;
+    const now = this.now();
+    const needsRefresh = options.forceRefresh === true || current.accessTokenExpiresAt - now <= this.refreshLeadMs;
+    if (!needsRefresh) return current;
+    if (current.refreshTokenExpiresAt <= now) {
+      await this.options.clear?.(current);
+      throw new DshApiError("ACCOUNT_AUTH_EXPIRED", "Your MoMo bot session expired. Sign in again.");
+    }
+    const waitWithSignal = async (promise) => {
+      const signal = options.signal;
+      if (signal === void 0) return promise;
+      if (signal.aborted) throw new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false });
+      return await new Promise((resolve2, reject) => {
+        const onAbort = () => reject(new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false }));
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+          (val) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve2(val);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          }
+        );
+      });
+    };
+    const resolveOutcome = async (outcome) => {
+      if (outcome.kind === "creds") return outcome.value;
+      if (attempt < 1) {
+        return await this.getValidCredentialsInternal({ forceRefresh: false, signal: options.signal }, attempt + 1);
+      }
+      throw new DshApiError("ACCOUNT_AUTH_INVALID", "Your MoMo bot session changed during refresh.", { retryable: false });
+    };
+    const sessionKey = `${current.deviceId}\0${current.refreshToken}`;
+    if (this.inFlight !== void 0 && this.inFlight.key === sessionKey) {
+      return await resolveOutcome(await waitWithSignal(this.inFlight.promise));
+    }
+    const task = (async () => {
+      const loaded = await this.options.load();
+      if (loaded === null || loaded === void 0) return { kind: "creds", value: null };
+      const latest = loaded;
+      if (options.forceRefresh !== true && latest.accessTokenExpiresAt - this.now() > this.refreshLeadMs) {
+        return { kind: "creds", value: latest };
+      }
+      let refreshed;
+      try {
+        refreshed = await this.options.api.refreshTokens(latest.deviceId, latest.refreshToken);
+      } catch (error) {
+        const shouldClear = error instanceof DshApiError && (error.serverCode !== void 0 || error.status === 401) && (isDshTerminalAuthCode(error.code) || isDshAuthExpiredCode(error.code));
+        if (shouldClear) {
+          await this.options.clear?.(latest);
+          const mappedCode = error.code === "DEVICE_REVOKED" ? "DEVICE_REVOKED" : "ACCOUNT_AUTH_EXPIRED";
+          throw new DshApiError(mappedCode, error.message, { status: error.status, retryable: false, serverCode: error.serverCode });
+        }
+        throw error;
+      }
+      const updated = {
+        ...latest,
+        ...refreshed
+      };
+      const persisted = await this.options.save(updated, latest);
+      if (persisted === false) {
+        const after = await this.options.load();
+        if (after === null || after === void 0) {
+          throw new DshApiError("ACCOUNT_AUTH_REQUIRED", "Sign in with your MoMo bot account to use this Relay Server.", { retryable: false });
+        }
+        if (after.deviceId !== latest.deviceId || after.refreshToken !== latest.refreshToken) {
+          if (after.accessTokenExpiresAt - this.now() > this.refreshLeadMs) {
+            return { kind: "creds", value: after };
+          }
+          if (after.refreshTokenExpiresAt > this.now()) {
+            return { kind: "retry" };
+          }
+        }
+        throw new DshApiError("ACCOUNT_AUTH_INVALID", "Your MoMo bot session changed during refresh.", { retryable: false });
+      }
+      return { kind: "creds", value: updated };
+    })();
+    const entry = { key: sessionKey, promise: task };
+    this.inFlight = entry;
+    const cleanup = () => {
+      if (this.inFlight === entry) this.inFlight = void 0;
+    };
+    task.then(cleanup, cleanup);
+    return await resolveOutcome(await waitWithSignal(task));
+  }
+};
+
+// src/dsh-frames.ts
+var fatalTextDecoder2 = new TextDecoder("utf-8", { fatal: true });
+function createDshFrame(type, payload, id = randomFrameId()) {
+  return {
+    v: PROTOCOL_VERSION,
+    id,
+    type,
+    timestamp: Date.now(),
+    payload
+  };
+}
+function positiveFrameLimit(value, fallback) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.min(value, fallback) : fallback;
+}
+function sanitizeDshFrameLimits(limits) {
+  return {
+    maxControlFrameBytes: positiveFrameLimit(limits.maxControlFrameBytes, MAX_CONTROL_FRAME_BYTES),
+    maxRelayFrameBytes: positiveFrameLimit(limits.maxRelayFrameBytes, MAX_RELAY_FRAME_BYTES)
+  };
+}
+function assertDshFrameSize(byteLength, type, limits) {
+  const cap = type === "relay" ? positiveFrameLimit(limits.maxRelayFrameBytes, MAX_RELAY_FRAME_BYTES) : positiveFrameLimit(limits.maxControlFrameBytes, MAX_CONTROL_FRAME_BYTES);
+  if (byteLength > cap) {
+    throw new Error(`DSH ${type} frame exceeds the ${cap}-byte limit.`);
+  }
+}
+function encodeDshFrame(frame, limits = {}) {
+  const encoded = JSON.stringify(frame);
+  assertDshFrameSize(utf8ByteLength(encoded), frame.type, limits);
+  return encoded;
+}
+function decodeDshFrame(data, limits = {}, mode = "control") {
+  const byteLength = typeof data === "string" ? utf8ByteLength(data) : data.byteLength;
+  if (byteLength > MAX_RELAY_FRAME_BYTES) throw new Error("DSH frame exceeds the Relay frame limit.");
+  const text = typeof data === "string" ? data : fatalTextDecoder2.decode(data);
+  const value = JSON.parse(text);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("DSH frame is invalid.");
+  }
+  const frame = value;
+  if (frame.v !== PROTOCOL_VERSION || typeof frame.id !== "string" || frame.id.length === 0 || typeof frame.type !== "string" || frame.type.length === 0 || typeof frame.timestamp !== "number" || !Number.isFinite(frame.timestamp) || frame.payload === null || typeof frame.payload !== "object" || Array.isArray(frame.payload)) {
+    throw new Error("DSH frame envelope is invalid.");
+  }
+  assertDshFrameSize(byteLength, mode === "relay-data" ? "relay" : frame.type, limits);
+  return frame;
+}
+function extractDshRelayAssignment(payload, serverUrl) {
+  if (payload.relayEndpoint === void 0 && payload.relayTicket === void 0) return void 0;
+  const endpoint = validateDshRelayEndpoint(payload.relayEndpoint, serverUrl);
+  const ticket = typeof payload.relayTicket === "string" && payload.relayTicket.trim() !== "" ? payload.relayTicket : void 0;
+  if (endpoint === void 0 || ticket === void 0) return void 0;
+  const relayNodeId = typeof payload.relayNodeId === "string" && payload.relayNodeId !== "" ? payload.relayNodeId : void 0;
+  const relayEpoch = typeof payload.relayEpoch === "number" && Number.isSafeInteger(payload.relayEpoch) ? payload.relayEpoch : void 0;
+  return {
+    relayEndpoint: endpoint,
+    relayTicket: ticket,
+    ...relayNodeId !== void 0 ? { relayNodeId } : {},
+    ...relayEpoch !== void 0 ? { relayEpoch } : {}
+  };
+}
+function randomFrameId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+// src/errors.ts
+var RELAY_ERROR_MESSAGES = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+var RELAY_CAPACITY_CODES = new Set(Object.keys(RELAY_ERROR_MESSAGES));
+var RELAY_BACKOFF_CODES = /* @__PURE__ */ new Set([
+  "RATE_LIMITED",
+  "SERVER_FULL",
+  "SLOW_CONSUMER"
+]);
+var KNOWN_CLOSE_REASON_CODES = /* @__PURE__ */ new Set([
+  ...RELAY_CAPACITY_CODES,
+  "ACCOUNT_AUTH_REQUIRED",
+  "ACCOUNT_AUTH_EXPIRED",
+  "ACCOUNT_AUTH_INVALID"
+]);
+var ACCOUNT_AUTH_FALLBACK_MESSAGES = {
+  ACCOUNT_AUTH_REQUIRED: "Sign in with your MoMo bot account to use this Relay Server.",
+  ACCOUNT_AUTH_EXPIRED: "Your MoMo bot session expired. Sign in again.",
+  ACCOUNT_AUTH_INVALID: "Your MoMo bot session is no longer valid. Sign in again."
+};
+var DEFAULT_PROBE_COOLDOWN_MS = 15e3;
+var DEFAULT_PROBE_ERROR_COOLDOWN_MS = 2e3;
+var DEFAULT_PROBE_TIMEOUT_MS = 1500;
+var MAX_PROBE_BODY_BYTES = 4096;
+var MAX_PROBE_CACHE_ENTRIES = 64;
+var probeCache = /* @__PURE__ */ new Map();
+function clearRelayCapacityProbeCache(wsUrl) {
+  if (wsUrl === void 0) {
+    probeCache.clear();
+    return;
+  }
+  const probeUrl = relayAuthInfoProbeUrl(wsUrl);
+  if (probeUrl !== void 0) probeCache.delete(probeUrl);
+}
+function relayErrorMessage(code, fallback) {
+  if (Object.hasOwn(RELAY_ERROR_MESSAGES, code)) return RELAY_ERROR_MESSAGES[code];
+  if (fallback !== void 0 && fallback !== "") return fallback;
+  if (Object.hasOwn(ACCOUNT_AUTH_FALLBACK_MESSAGES, code)) return ACCOUNT_AUTH_FALLBACK_MESSAGES[code];
+  return code;
+}
+function relayErrorCodeFromText(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return KNOWN_CLOSE_REASON_CODES.has(trimmed) ? trimmed : void 0;
+}
+function relayCapacityCode(error) {
+  if (error?.source === "rpc") return void 0;
+  const code = error?.code;
+  if (typeof code === "string" && RELAY_CAPACITY_CODES.has(code)) return code;
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : void 0;
+  if (typeof message === "string") {
+    const trimmed = message.trim();
+    if (RELAY_CAPACITY_CODES.has(trimmed)) return trimmed;
+  }
+  return void 0;
+}
+function isRelayCapacityError(error) {
+  return relayCapacityCode(error) !== void 0;
+}
+function isRelayBackoffCode(code) {
+  return code !== void 0 && RELAY_BACKOFF_CODES.has(code);
+}
+var HTTP_503_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+503\b|status(?:\s+code)?\s*[:=]?\s*503\b|unexpected server response:\s*503\b|was\s+['"]?503\b|503\s+service unavailable\b)/i;
+var HTTP_429_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|unexpected server response:\s*429\b|was\s+['"]?429\b|429\s+too many requests\b)/i;
+function safeRead(obj, key) {
+  if (obj === null || obj === void 0 || typeof obj !== "object") return void 0;
+  try {
+    return obj[key];
+  } catch {
+    return void 0;
+  }
+}
+function extractHttpCapacityCode(event) {
+  if (event === null || event === void 0 || typeof event !== "object") return void 0;
+  const nestedError = safeRead(event, "error");
+  const numeric = [
+    safeRead(event, "status"),
+    safeRead(event, "statusCode"),
+    safeRead(nestedError, "status"),
+    safeRead(nestedError, "statusCode")
+  ];
+  for (const status of numeric) {
+    if (status === 503) return "SERVER_FULL";
+    if (status === 429) return "RATE_LIMITED";
+  }
+  const texts = [safeRead(event, "message"), safeRead(nestedError, "message")];
+  for (const text of texts) {
+    if (typeof text !== "string" || text === "") continue;
+    if (HTTP_503_CONTEXT_RE.test(text)) return "SERVER_FULL";
+    if (HTTP_429_CONTEXT_RE.test(text)) return "RATE_LIMITED";
+  }
+  return void 0;
+}
+function relayAuthInfoProbeUrl(wsUrl) {
+  try {
+    const parsed = new URL(wsUrl);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return void 0;
+    parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+    const prefix = parsed.pathname.replace(/\/v1\/link\/?$/, "").replace(/\/+$/, "");
+    parsed.pathname = `${prefix}/v1/auth-info`;
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return void 0;
+  }
+}
+function cacheProbeResult(key, code, now, ttlMs) {
+  if (ttlMs <= 0) return;
+  if (probeCache.has(key)) probeCache.delete(key);
+  probeCache.set(key, { at: now, ttlMs, code });
+  while (probeCache.size > MAX_PROBE_CACHE_ENTRIES) {
+    const oldest = probeCache.keys().next().value;
+    if (oldest === void 0) break;
+    probeCache.delete(oldest);
+  }
+}
+async function readBoundedProbeText(res) {
+  const reader = res.body?.getReader?.();
+  if (reader === void 0) {
+    const text = await res.text();
+    return text.length <= MAX_PROBE_BODY_BYTES ? text : void 0;
+  }
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === void 0) continue;
+      total += value.byteLength;
+      if (total > MAX_PROBE_BODY_BYTES) {
+        await reader.cancel().catch(() => {
+        });
+        return void 0;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return void 0;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+async function probeRelayCapacity(wsUrl, options = {}) {
+  const probeUrl = relayAuthInfoProbeUrl(wsUrl);
+  if (probeUrl === void 0) return void 0;
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  if (typeof fetchFn !== "function") return void 0;
+  if (options.signal?.aborted) return void 0;
+  const nowFn = options.now ?? Date.now;
+  const now = nowFn();
+  const cooldownMs = options.cooldownMs ?? DEFAULT_PROBE_COOLDOWN_MS;
+  const cached = probeCache.get(probeUrl);
+  if (cached !== void 0 && cooldownMs > 0 && now - cached.at < Math.min(cooldownMs, cached.ttlMs)) {
+    return cached.code;
+  }
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetchFn(probeUrl, {
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: controller.signal
+    });
+    let code;
+    if (res.status === 503) {
+      code = "SERVER_FULL";
+      await res.body?.cancel?.().catch(() => {
+      });
+    } else if (res.status === 429) {
+      code = "RATE_LIMITED";
+      await res.body?.cancel?.().catch(() => {
+      });
+    } else if (res.ok) {
+      const body = await readBoundedProbeText(res);
+      if (body !== void 0) {
+        try {
+          const json = JSON.parse(body);
+          if (json?.capacityCode === "SERVER_FULL" || json?.capacityCode === "RATE_LIMITED") {
+            code = json.capacityCode;
+          }
+        } catch {
+        }
+      }
+    } else {
+      await res.body?.cancel?.().catch(() => {
+      });
+    }
+    cacheProbeResult(probeUrl, code, nowFn(), cooldownMs);
+    return code;
+  } catch {
+    if (!options.signal?.aborted) {
+      cacheProbeResult(probeUrl, void 0, nowFn(), Math.min(cooldownMs, DEFAULT_PROBE_ERROR_COOLDOWN_MS));
+    }
+    return void 0;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 // node_modules/@noble/hashes/esm/cryptoNode.js
 import * as nc from "node:crypto";
-var crypto = nc && typeof nc === "object" && "webcrypto" in nc ? nc.webcrypto : nc && typeof nc === "object" && "randomBytes" in nc ? nc : void 0;
+var crypto2 = nc && typeof nc === "object" && "webcrypto" in nc ? nc.webcrypto : nc && typeof nc === "object" && "randomBytes" in nc ? nc : void 0;
 
 // node_modules/@noble/hashes/esm/utils.js
 /*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */
@@ -319,11 +1147,11 @@ function createHasher(hashCons) {
   return hashC;
 }
 function randomBytes(bytesLength = 32) {
-  if (crypto && typeof crypto.getRandomValues === "function") {
-    return crypto.getRandomValues(new Uint8Array(bytesLength));
+  if (crypto2 && typeof crypto2.getRandomValues === "function") {
+    return crypto2.getRandomValues(new Uint8Array(bytesLength));
   }
-  if (crypto && typeof crypto.randomBytes === "function") {
-    return Uint8Array.from(crypto.randomBytes(bytesLength));
+  if (crypto2 && typeof crypto2.randomBytes === "function") {
+    return Uint8Array.from(crypto2.randomBytes(bytesLength));
   }
   throw new Error("crypto.getRandomValues must be defined");
 }
@@ -1912,7 +2740,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
   });
   const { prehash } = eddsaOpts;
   const { BASE, Fp: Fp2, Fn: Fn2 } = Point;
-  const randomBytes6 = eddsaOpts.randomBytes || randomBytes;
+  const randomBytes7 = eddsaOpts.randomBytes || randomBytes;
   const adjustScalarBytes3 = eddsaOpts.adjustScalarBytes || ((bytes) => bytes);
   const domain = eddsaOpts.domain || ((data, ctx, phflag) => {
     _abool2(phflag, "phflag");
@@ -1994,7 +2822,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
     signature: 2 * _size,
     seed: _size
   };
-  function randomSecretKey(seed = randomBytes6(lengths.seed)) {
+  function randomSecretKey(seed = randomBytes7(lengths.seed)) {
     return _abytes2(seed, lengths.seed, "seed");
   }
   function keygen(seed) {
@@ -2458,7 +3286,7 @@ var sha2562 = sha256;
 
 // node_modules/@noble/ciphers/esm/cryptoNode.js
 import * as nc2 from "node:crypto";
-var crypto2 = nc2 && typeof nc2 === "object" && "webcrypto" in nc2 ? nc2.webcrypto : nc2 && typeof nc2 === "object" && "randomBytes" in nc2 ? nc2 : void 0;
+var crypto3 = nc2 && typeof nc2 === "object" && "webcrypto" in nc2 ? nc2.webcrypto : nc2 && typeof nc2 === "object" && "randomBytes" in nc2 ? nc2 : void 0;
 
 // node_modules/@noble/ciphers/esm/utils.js
 /*! noble-ciphers - MIT License (c) 2023 Paul Miller (paulmillr.com) */
@@ -2619,11 +3447,11 @@ function copyBytes2(bytes) {
 
 // node_modules/@noble/ciphers/esm/webcrypto.js
 function randomBytes2(bytesLength = 32) {
-  if (crypto2 && typeof crypto2.getRandomValues === "function") {
-    return crypto2.getRandomValues(new Uint8Array(bytesLength));
+  if (crypto3 && typeof crypto3.getRandomValues === "function") {
+    return crypto3.getRandomValues(new Uint8Array(bytesLength));
   }
-  if (crypto2 && typeof crypto2.randomBytes === "function") {
-    return Uint8Array.from(crypto2.randomBytes(bytesLength));
+  if (crypto3 && typeof crypto3.randomBytes === "function") {
+    return Uint8Array.from(crypto3.randomBytes(bytesLength));
   }
   throw new Error("crypto.getRandomValues must be defined");
 }
@@ -2641,6 +3469,28 @@ function deviceIdFor(publicKey) {
   const key = fromBase64Url(publicKey);
   if (key.byteLength !== 32) throw new Error("X25519 public keys must be 32 bytes");
   return `d-${toBase64Url(sha2562(key).slice(0, 16))}`;
+}
+var DSH_DEVICE_ID_PREFIX = new TextEncoder().encode("dsbot-dsh-device-id-v1:");
+var DSH_DEVICE_ID_RE = /^(?:[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
+var HEX_DIGITS = "0123456789abcdef";
+function dshDeviceIdFor(publicKey) {
+  const key = fromBase64Url(publicKey);
+  if (key.byteLength !== 32) throw new Error("X25519 public keys must be 32 bytes");
+  const input = new Uint8Array(DSH_DEVICE_ID_PREFIX.byteLength + key.byteLength);
+  input.set(DSH_DEVICE_ID_PREFIX, 0);
+  input.set(key, DSH_DEVICE_ID_PREFIX.byteLength);
+  const bytes = sha2562(input).slice(0, 16);
+  bytes[6] = bytes[6] & 15 | 128;
+  bytes[8] = bytes[8] & 63 | 128;
+  let hex = "";
+  for (let i = 0; i < 16; i += 1) {
+    const b = bytes[i];
+    hex += HEX_DIGITS[b >> 4] + HEX_DIGITS[b & 15];
+  }
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+function isDshDeviceId(value) {
+  return typeof value === "string" && DSH_DEVICE_ID_RE.test(value);
 }
 function randomToken(bytes = 32) {
   return toBase64Url(randomBytes2(bytes));
@@ -2674,6 +3524,1001 @@ function fromBase64Url(value) {
   for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
   return out;
 }
+
+// src/transport.ts
+var BaseTransport = class {
+  handlers = /* @__PURE__ */ new Set();
+  closeHandlers = /* @__PURE__ */ new Set();
+  onMessage(cb) {
+    this.handlers.add(cb);
+    return () => this.handlers.delete(cb);
+  }
+  onClose(cb) {
+    this.closeHandlers.add(cb);
+    return () => this.closeHandlers.delete(cb);
+  }
+  emit(data) {
+    for (const handler of this.handlers) handler(data);
+  }
+  emitClose() {
+    for (const handler of [...this.closeHandlers]) handler();
+  }
+};
+var nextSends = /* @__PURE__ */ new WeakMap();
+async function waitForRelayCapacity(socket, wireBytes = 0) {
+  const started = Date.now();
+  let waitMs = 25;
+  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
+    const elapsed = Date.now() - started;
+    if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
+    const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
+    await new Promise((resolve2) => setTimeout(resolve2, sleepMs));
+    waitMs = Math.min(waitMs * 2, 200);
+  }
+  if (wireBytes > 0) {
+    const now = Date.now();
+    const due = Math.max(now, nextSends.get(socket) ?? now);
+    const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
+    nextSends.set(socket, due + interval);
+    if (due > now) await new Promise((resolve2) => setTimeout(resolve2, Math.ceil(due - now)));
+  }
+  if (socket.readyState !== 1) throw new Error("Relay transport closed");
+}
+
+// src/dsh-client-transport.ts
+var MAX_ROUTE_CACHE = 64;
+var MAX_PENDING_INCOMING_RELAY = 512;
+var MAX_PENDING_INCOMING_RELAY_BYTES = 4 * 1024 * 1024;
+var clientRouteCache = /* @__PURE__ */ new Map();
+function remapAuthExpired(error) {
+  if (error instanceof Error) {
+    const code = error.code;
+    if (typeof code === "string" && isDshAuthExpiredCode(code)) {
+      ;
+      error.code = "ACCOUNT_AUTH_EXPIRED";
+    }
+  }
+  return error;
+}
+function clearDshClientRouteCache(serverUrl, hostDeviceId) {
+  if (serverUrl === void 0) {
+    clientRouteCache.clear();
+    return;
+  }
+  let normalized;
+  try {
+    normalized = normalizeDshServerUrl(serverUrl);
+  } catch {
+    return;
+  }
+  if (hostDeviceId !== void 0) {
+    clientRouteCache.delete(`${normalized}|${hostDeviceId}`);
+    return;
+  }
+  const prefix = `${normalized}|`;
+  for (const key of clientRouteCache.keys()) {
+    if (key.startsWith(prefix)) clientRouteCache.delete(key);
+  }
+}
+function getCachedRoute(key, now) {
+  const entry = clientRouteCache.get(key);
+  if (entry === void 0) return void 0;
+  if (now - entry.at >= DSH_GATEWAY_CACHE_MS) {
+    clientRouteCache.delete(key);
+    return void 0;
+  }
+  return entry.route;
+}
+function setCachedRoute(key, route, now) {
+  if (clientRouteCache.has(key)) clientRouteCache.delete(key);
+  clientRouteCache.set(key, { route, at: now });
+  while (clientRouteCache.size > MAX_ROUTE_CACHE) {
+    const oldest = clientRouteCache.keys().next().value;
+    if (oldest === void 0) break;
+    clientRouteCache.delete(oldest);
+  }
+}
+var DshRemoteTransport = class extends BaseTransport {
+  handshakeHandlers = /* @__PURE__ */ new Set();
+  serverUrl;
+  api;
+  options;
+  now;
+  socket;
+  dataSocket;
+  dataReady = false;
+  dataAttachTimer;
+  abortDataAttach;
+  relayAssignment;
+  supportsRelayAttach = false;
+  bytesSent = 0;
+  bytesReceived = 0;
+  connectionId;
+  relayCounter = 0;
+  lastReceivedCounter = -1;
+  sendTail = Promise.resolve();
+  handshakeStarted = false;
+  handshakeComplete = false;
+  pendingIncomingRelay = [];
+  pendingIncomingRelayBytes = 0;
+  closeReason;
+  readyResolve;
+  readyReject;
+  handshakeTimer;
+  controlFrameLimits = {};
+  connectGen = 0;
+  connecting = false;
+  abortPreConnect;
+  lastControlHeard = 0;
+  lastDataHeard = 0;
+  dataWakeGraceUntil = 0;
+  controlProbeAt = 0;
+  pingSentAt = 0;
+  probeDeadline = 0;
+  probeTimer;
+  endCurrent;
+  constructor(serverUrl, options) {
+    super();
+    this.serverUrl = normalizeDshServerUrl(serverUrl);
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    this.api = new DshApiClient(this.serverUrl, {
+      fetch: options.fetch,
+      timeoutMs: options.handshakeTimeoutMs ?? 1e4
+    });
+  }
+  async connect() {
+    if (this.socket !== void 0 || this.connecting) return;
+    const gen = ++this.connectGen;
+    try {
+      await this.connectAttempt(gen, false);
+    } catch (error) {
+      if (this.connectGen !== gen) throw error;
+      const code = error?.code;
+      if (code === "AUTH_EXPIRED") {
+        try {
+          await this.connectAttempt(gen, true);
+          return;
+        } catch (retryError) {
+          throw remapAuthExpired(retryError);
+        }
+      }
+      throw error;
+    }
+  }
+  async connectAttempt(gen, forceRefresh) {
+    this.connecting = true;
+    const preConnectController = new AbortController();
+    const abortPre = () => preConnectController.abort();
+    this.abortPreConnect = abortPre;
+    let accessToken;
+    let wsUrl;
+    const routeKey = `${this.serverUrl}|${this.options.targetDeviceId}`;
+    let tokenLoaded = false;
+    try {
+      const token = await this.options.getAccessToken({ forceRefresh });
+      if (this.connectGen !== gen || preConnectController.signal.aborted) {
+        throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+      }
+      if (typeof token !== "string" || token.trim() === "") {
+        throw Object.assign(new Error(relayErrorMessage("ACCOUNT_AUTH_REQUIRED")), { code: "ACCOUNT_AUTH_REQUIRED" });
+      }
+      tokenLoaded = true;
+      accessToken = token;
+      const cached = forceRefresh ? void 0 : getCachedRoute(routeKey, this.now());
+      if (cached !== void 0) {
+        wsUrl = cached.wsUrl;
+      } else {
+        const route = await this.api.routeHostForClient(this.options.targetDeviceId, accessToken, preConnectController.signal);
+        if (this.connectGen !== gen || preConnectController.signal.aborted) {
+          throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+        }
+        setCachedRoute(routeKey, route, this.now());
+        wsUrl = route.wsUrl;
+      }
+    } catch (error) {
+      if (error instanceof DshApiError) {
+        if (error.code === "DEVICE_REVOKED" && (!tokenLoaded || error.serverCode === "DEVICE_REVOKED")) {
+          this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", error.message, "DEVICE_REVOKED");
+          throw Object.assign(new Error(error.message), { code: "ACCOUNT_AUTH_INVALID", dshCode: "DEVICE_REVOKED" });
+        }
+        if (error.code === "ACCOUNT_AUTH_EXPIRED" && !tokenLoaded) {
+          throw Object.assign(new Error(error.message), { code: "ACCOUNT_AUTH_EXPIRED" });
+        }
+        if (isDshExplicitTerminalAuthError(error)) {
+          if (tokenLoaded) this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", error.message, error.code);
+          throw Object.assign(new Error(error.message), { code: "ACCOUNT_AUTH_INVALID" });
+        }
+        if (isDshAuthExpiredCode(error.code) || error.status === 401) {
+          throw Object.assign(new Error(error.message), { code: "AUTH_EXPIRED" });
+        }
+        throw Object.assign(new Error(error.message), { code: error.code });
+      }
+      throw error;
+    } finally {
+      if (this.abortPreConnect === abortPre) this.abortPreConnect = void 0;
+      if (this.connectGen === gen) this.connecting = false;
+    }
+    if (this.connectGen !== gen) {
+      throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+    }
+    this.socket = this.options.createSocket?.(wsUrl) ?? new WebSocket(wsUrl);
+    this.controlFrameLimits = {};
+    this.relayCounter = 0;
+    this.lastReceivedCounter = -1;
+    this.sendTail = Promise.resolve();
+    this.handshakeStarted = false;
+    this.handshakeComplete = false;
+    this.pendingIncomingRelay = [];
+    this.pendingIncomingRelayBytes = 0;
+    this.supportsRelayAttach = false;
+    this.relayAssignment = void 0;
+    this.dataReady = false;
+    this.closeReason = void 0;
+    this.socket.binaryType = "arraybuffer";
+    await new Promise((resolve2, reject) => {
+      this.readyResolve = resolve2;
+      this.readyReject = reject;
+      this.handshakeTimer = setTimeout(
+        () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
+        this.options.handshakeTimeoutMs ?? 15e3
+      );
+      const socket = this.socket;
+      const stale = () => this.socket !== socket;
+      let ended = false;
+      let suspendGraceUsed = false;
+      let watchdog;
+      const detachHandlers = () => {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+      };
+      const endSocket = (reason, emit = true) => {
+        if (ended) return;
+        ended = true;
+        detachHandlers();
+        if (reason !== void 0) this.closeReason = reason;
+        this.retireDataSocket();
+        try {
+          socket.close();
+        } catch {
+        }
+        if (this.socket === socket) {
+          this.socket = void 0;
+          this.connectionId = void 0;
+          this.relayAssignment = void 0;
+          this.endCurrent = void 0;
+          this.pendingIncomingRelay = [];
+          this.pendingIncomingRelayBytes = 0;
+          this.handshakeStarted = false;
+          this.handshakeComplete = false;
+        }
+        if (watchdog !== void 0) clearInterval(watchdog);
+        this.clearProbe();
+        if (emit) this.emitClose();
+      };
+      this.endCurrent = endSocket;
+      const startedAt = this.now();
+      this.lastControlHeard = startedAt;
+      this.lastDataHeard = startedAt;
+      this.dataWakeGraceUntil = 0;
+      this.clearProbe();
+      socket.onmessage = (event) => {
+        if (stale()) return;
+        this.lastControlHeard = this.now();
+        suspendGraceUsed = false;
+        this.controlProbeAt = 0;
+        this.maybeClearProbeTimer();
+        void this.handleControlMessage(event.data, socket);
+      };
+      socket.onopen = () => {
+        if (stale() || socket.readyState !== 1) return;
+        try {
+          this.sendControl("hello", {
+            role: "client",
+            deviceId: this.options.deviceId,
+            accessToken,
+            protocols: [PROTOCOL_VERSION],
+            capabilities: [...this.offeredCapabilities()],
+            clientVersion: this.options.clientVersion ?? "ds-bot-mobile"
+          });
+        } catch (error) {
+          this.failConnection(error instanceof Error ? error : new Error("Failed to send hello frame"));
+        }
+      };
+      socket.onerror = () => {
+        if (stale()) return;
+        clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+        this.failConnection(Object.assign(new Error(`DshRemoteTransport failed to connect to ${wsUrl}`), { code: "SERVER_UNREACHABLE" }));
+      };
+      socket.onclose = (event) => {
+        if (ended) return;
+        if (this.socket !== void 0 && stale()) return;
+        ended = true;
+        detachHandlers();
+        this.retireDataSocket();
+        if (watchdog !== void 0) clearInterval(watchdog);
+        this.clearProbe();
+        const closeCode = typeof event?.code === "number" ? event.code : void 0;
+        const closeReason = typeof event?.reason === "string" ? event.reason : "";
+        if (closeCode === 1013 && closeReason === "rediscover gateway") {
+          clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+        }
+        let closeErr;
+        const wasReady = this.readyReject === void 0;
+        if (closeCode === 4004) {
+          closeErr = Object.assign(new Error("Your MoMo bot session is no longer valid. Sign in again."), { code: "ACCOUNT_AUTH_INVALID", dshCode: "DEVICE_REVOKED" });
+          this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", closeErr.message, "DEVICE_REVOKED");
+        } else if (closeCode === 4001) {
+          const authCode = wasReady ? "ACCOUNT_AUTH_EXPIRED" : "AUTH_EXPIRED";
+          closeErr = Object.assign(new Error("Your MoMo bot session expired. Sign in again."), { code: authCode });
+        }
+        if (!wasReady) {
+          clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+          this.failConnection(closeErr ?? Object.assign(new Error("Relay control channel closed before it was ready"), { code: "SERVER_UNREACHABLE" }));
+        } else if (closeErr !== void 0 && this.closeReason === void 0) {
+          this.closeReason = closeErr;
+        }
+        if (this.socket === socket) {
+          this.socket = void 0;
+          this.connectionId = void 0;
+          this.relayAssignment = void 0;
+          this.endCurrent = void 0;
+          this.pendingIncomingRelay = [];
+          this.pendingIncomingRelayBytes = 0;
+          this.handshakeStarted = false;
+          this.handshakeComplete = false;
+        }
+        if (wasReady) this.emitClose();
+      };
+      const watchdogIntervalMs = this.options.watchdogIntervalMs ?? 5e3;
+      const probeTimeoutMs = this.options.probeTimeoutMs ?? 1e4;
+      const silenceMs = this.options.watchdogSilenceMs ?? 3e4;
+      const wakeGapMs = watchdogIntervalMs * 2;
+      const suspendJumpMs = Math.max(wakeGapMs, probeTimeoutMs);
+      let lastTick = this.now();
+      watchdog = setInterval(() => {
+        if (ended || this.socket !== socket) return;
+        const now = this.now();
+        const tickGap = now - lastTick;
+        lastTick = now;
+        if (this.connectionId === void 0) return;
+        const hasDataPlane = this.dataReady && this.dataSocket?.readyState === 1;
+        const dataSilentLimitMs = Math.max(75e3, silenceMs * 2.5);
+        const stalledWhileProbing = this.controlProbeAt > 0 && tickGap >= wakeGapMs;
+        if ((tickGap >= suspendJumpMs || stalledWhileProbing) && !suspendGraceUsed) {
+          suspendGraceUsed = true;
+          if (hasDataPlane && this.lastDataHeard > 0) {
+            const dataWakeGraceMs = Math.min(dataSilentLimitMs, Math.max(35e3, silenceMs));
+            this.dataWakeGraceUntil = Math.max(this.dataWakeGraceUntil, now + dataWakeGraceMs);
+          }
+          if (this.probeTimer === void 0 || now >= this.probeDeadline || stalledWhileProbing) {
+            this.clearProbe();
+            this.probe(probeTimeoutMs);
+          }
+          return;
+        }
+        const controlTimedOut = this.controlProbeAt > 0 && now - Math.max(this.lastControlHeard, this.controlProbeAt) >= probeTimeoutMs;
+        const dataTimedOut = hasDataPlane && this.lastDataHeard > 0 && now >= this.dataWakeGraceUntil && now - this.lastDataHeard >= dataSilentLimitMs;
+        if (controlTimedOut || dataTimedOut) {
+          endSocket(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+          return;
+        }
+        const needControlProbe = this.controlProbeAt > 0 ? now - this.pingSentAt >= Math.max(1e3, Math.floor(probeTimeoutMs / 2)) : now - this.lastControlHeard >= silenceMs;
+        if (needControlProbe) {
+          this.probeNow(now);
+        }
+      }, watchdogIntervalMs);
+    });
+  }
+  async send(data) {
+    const run = this.sendTail.then(() => this.sendSerialized(data));
+    this.sendTail = run.then(() => void 0, () => void 0);
+    return run;
+  }
+  async sendSerialized(data) {
+    if (this.connectionId === void 0) throw new Error("relay connection has not been authorized");
+    const targetSocket = this.relayAssignment !== void 0 ? this.dataReady ? this.dataSocket : void 0 : this.socket;
+    if (targetSocket?.readyState !== 1) throw new Error("relay transport is not connected");
+    const counter = this.relayCounter;
+    const frame = encodeDshFrame(createDshFrame("relay", {
+      connectionId: this.connectionId,
+      targetDeviceId: this.options.targetDeviceId,
+      counter,
+      ciphertext: toBase64Url(data)
+    }), this.controlFrameLimits);
+    await waitForRelayCapacity(targetSocket, utf8ByteLength(frame));
+    const currentTarget = this.relayAssignment !== void 0 ? this.dataReady ? this.dataSocket : void 0 : this.socket;
+    if (currentTarget !== targetSocket || targetSocket.readyState !== 1) {
+      throw new Error("relay transport is not connected");
+    }
+    targetSocket.send(frame);
+    this.bytesSent += data.byteLength;
+    this.relayCounter = counter + 1;
+  }
+  connectionInfo() {
+    if (this.connectionId === void 0) throw new Error("relay connection has not been authorized");
+    return {
+      connectionId: this.connectionId,
+      localDeviceId: this.options.deviceId,
+      remoteDeviceId: this.options.targetDeviceId
+    };
+  }
+  async sendHandshake(step, data) {
+    if (this.socket?.readyState !== 1 || this.connectionId === void 0) {
+      throw new Error("relay connection has not been authorized");
+    }
+    this.handshakeStarted = true;
+    this.sendControl("secure.handshake", {
+      connectionId: this.connectionId,
+      targetDeviceId: this.options.targetDeviceId,
+      step,
+      data: toBase64Url(data)
+    });
+  }
+  onHandshake(cb) {
+    this.handshakeHandlers.add(cb);
+    return () => this.handshakeHandlers.delete(cb);
+  }
+  probe(timeoutMs) {
+    const socket = this.socket;
+    if (socket === void 0 || this.connectionId === void 0) return;
+    if (socket.readyState > 1 || this.dataReady && this.dataSocket !== void 0 && this.dataSocket.readyState > 1) {
+      this.endCurrent?.(Object.assign(new Error("The connection to the Server closed"), { code: "SERVER_UNREACHABLE" }));
+      return;
+    }
+    if (socket.readyState !== 1) return;
+    const limit = timeoutMs ?? (this.options.probeTimeoutMs ?? 1e4);
+    const now = this.now();
+    if (this.controlProbeAt === 0 || now - this.pingSentAt >= Math.min(limit, 1e3)) {
+      this.probeNow(now);
+    }
+    const deadline = now + limit;
+    if (this.probeTimer !== void 0 && deadline >= this.probeDeadline) return;
+    if (this.probeTimer !== void 0) clearTimeout(this.probeTimer);
+    this.probeDeadline = deadline;
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = void 0;
+      this.probeDeadline = 0;
+      if (this.socket !== socket || this.controlProbeAt === 0) return;
+      this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+    }, Math.max(0, limit));
+  }
+  async close() {
+    this.connectGen += 1;
+    this.connecting = false;
+    this.abortPreConnect?.();
+    if (this.readyReject !== void 0) {
+      this.failConnection(Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" }), false);
+      return;
+    }
+    this.clearHandshake();
+    this.clearProbe();
+    this.retireDataSocket();
+    const end = this.endCurrent;
+    if (end !== void 0) {
+      end();
+      return;
+    }
+    try {
+      this.socket?.close();
+    } catch {
+    }
+    this.socket = void 0;
+    this.connectionId = void 0;
+  }
+  getStats() {
+    const dataOk = this.relayAssignment === void 0 || this.dataReady && this.dataSocket?.readyState === 1;
+    const connected = this.socket?.readyState === 1 && dataOk;
+    return { mode: connected ? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
+  }
+  offeredCapabilities() {
+    return this.options.capabilities ?? DSH_CONTROL_CAPABILITIES;
+  }
+  clearProbe() {
+    this.controlProbeAt = 0;
+    this.pingSentAt = 0;
+    this.probeDeadline = 0;
+    if (this.probeTimer !== void 0) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = void 0;
+    }
+  }
+  maybeClearProbeTimer() {
+    if (this.controlProbeAt === 0 && this.probeTimer !== void 0) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = void 0;
+      this.probeDeadline = 0;
+    }
+  }
+  probeNow(now = this.now()) {
+    if (this.socket === void 0) return;
+    this.pingSentAt = now;
+    if (this.controlProbeAt === 0) this.controlProbeAt = now;
+    try {
+      this.sendControl("ping", { nonce: String(now) });
+    } catch {
+      this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+    }
+  }
+  async handleControlMessage(raw, socket) {
+    if (this.socket !== socket) return;
+    try {
+      if (typeof raw !== "string") throw new Error("DSH control frames must be text JSON");
+      const frame = decodeDshFrame(raw, this.controlFrameLimits, "control");
+      if (frame.type === "hello.ack") {
+        const payload = frame.payload;
+        if (payload.protocol !== PROTOCOL_VERSION) throw new Error("Server selected an unsupported protocol version");
+        const negotiated = acceptNegotiatedCapabilities(this.offeredCapabilities(), payload.capabilities);
+        this.controlFrameLimits = sanitizeDshFrameLimits(payload);
+        if (!negotiated.includes(RELAY_CAPABILITY)) throw new Error("Server did not negotiate the required Relay capability");
+        this.supportsRelayAttach = negotiated.includes(DSH_RELAY_ATTACH_CAPABILITY);
+        this.sendControl("connect.request", {
+          hostDeviceId: this.options.targetDeviceId,
+          preferredTransports: ["relay"]
+        });
+        return;
+      }
+      if (frame.type === "connect.accepted") {
+        if (this.connectionId !== void 0) throw new Error("Duplicate connect.accepted");
+        const payload = frame.payload;
+        if (typeof payload.connectionId !== "string" || payload.connectionId.length === 0) {
+          throw new Error("connect.accepted did not include a connectionId");
+        }
+        this.connectionId = payload.connectionId;
+        const assignment = this.supportsRelayAttach ? extractDshRelayAssignment(payload, this.serverUrl) : void 0;
+        this.relayAssignment = assignment;
+        if (assignment !== void 0) {
+          await this.openDataSocket(assignment, socket);
+          if (this.socket !== socket) return;
+        }
+        this.sendControl("transport.selected", {
+          connectionId: this.connectionId,
+          targetDeviceId: this.options.targetDeviceId,
+          transport: "relay"
+        });
+        this.finishConnection();
+        return;
+      }
+      if (frame.type === "connect.rejected") {
+        const payload = frame.payload;
+        const rawCode = typeof payload.code === "string" && payload.code !== "" ? payload.code : void 0;
+        const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+        const message = rawCode !== void 0 ? relayErrorMessage(rawCode, rawMessage ?? "Computer rejected the connection") : rawMessage ?? "Computer rejected the connection";
+        throw Object.assign(new Error(message), rawCode !== void 0 ? { code: rawCode } : {});
+      }
+      if (frame.type === "error") {
+        const payload = frame.payload;
+        const rawCode = typeof payload.code === "string" && payload.code !== "" ? payload.code : void 0;
+        const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+        const isTunnelError = typeof payload.connectionId === "string" && payload.connectionId !== "";
+        if (isTunnelError) {
+          const message2 = rawCode !== void 0 ? relayErrorMessage(rawCode, rawMessage ?? "Relay tunnel error") : rawMessage ?? "Relay tunnel error";
+          throw Object.assign(new Error(message2), rawCode !== void 0 ? { code: rawCode } : {});
+        }
+        const code = rawCode === "DEVICE_REVOKED" ? "ACCOUNT_AUTH_INVALID" : isDshAuthExpiredCode(rawCode) ? this.readyReject !== void 0 ? "AUTH_EXPIRED" : "ACCOUNT_AUTH_EXPIRED" : isDshTerminalAuthCode(rawCode) ? "ACCOUNT_AUTH_INVALID" : rawCode;
+        const message = code !== void 0 ? relayErrorMessage(code, rawMessage ?? "Server rejected the relay connection") : rawMessage ?? "Server rejected the relay connection";
+        if (code === "ACCOUNT_AUTH_INVALID") {
+          this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", message, rawCode);
+        }
+        throw Object.assign(new Error(message), { code, ...rawCode === "DEVICE_REVOKED" ? { dshCode: "DEVICE_REVOKED" } : {} });
+      }
+      if (frame.type === "relay") {
+        if (this.dataReady) return;
+        this.acceptIncomingRelay(frame.payload);
+        return;
+      }
+      if (frame.type === "secure.handshake") {
+        const payload = frame.payload;
+        if (payload.connectionId !== this.connectionId || payload.targetDeviceId !== this.options.deviceId || !Number.isSafeInteger(payload.step) || typeof payload.data !== "string") {
+          throw new Error("Received a secure handshake frame for an unknown connection");
+        }
+        const data = fromBase64Url(payload.data);
+        for (const handler of this.handshakeHandlers) handler(payload.step, data);
+        if (payload.step === 2) {
+          this.handshakeComplete = true;
+          if (this.pendingIncomingRelay.length > 0 && this.socket === socket) {
+            const queued = this.pendingIncomingRelay;
+            this.pendingIncomingRelay = [];
+            this.pendingIncomingRelayBytes = 0;
+            for (const queuedPayload of queued) {
+              if (this.socket !== socket) break;
+              this.deliverIncomingRelay(queuedPayload);
+            }
+          }
+        }
+        return;
+      }
+      if (frame.type === "ping") {
+        this.sendControl("pong", frame.payload);
+      }
+    } catch (error) {
+      if (this.socket === socket) {
+        this.failConnection(error instanceof Error ? error : new Error("Invalid DSH control frame"));
+      }
+    }
+  }
+  acceptIncomingRelay(payload) {
+    if (!this.handshakeComplete && (this.handshakeStarted || this.handshakeHandlers.size > 0)) {
+      const approxBytes = typeof payload.ciphertext === "string" ? payload.ciphertext.length : 0;
+      if (this.pendingIncomingRelay.length >= MAX_PENDING_INCOMING_RELAY || this.pendingIncomingRelayBytes + approxBytes > MAX_PENDING_INCOMING_RELAY_BYTES) {
+        throw new Error(
+          `Pre-handshake relay buffer exceeded (${this.pendingIncomingRelay.length + 1} frames, ${this.pendingIncomingRelayBytes + approxBytes} bytes)`
+        );
+      }
+      this.pendingIncomingRelay.push(payload);
+      this.pendingIncomingRelayBytes += approxBytes;
+      return;
+    }
+    this.deliverIncomingRelay(payload);
+  }
+  deliverIncomingRelay(payload) {
+    if (payload.connectionId !== this.connectionId || payload.targetDeviceId !== this.options.deviceId || !Number.isSafeInteger(payload.counter) || payload.counter <= this.lastReceivedCounter || typeof payload.ciphertext !== "string") {
+      throw new Error("Received a relay frame for an unknown connection");
+    }
+    this.lastReceivedCounter = payload.counter;
+    const data = fromBase64Url(payload.ciphertext);
+    this.bytesReceived += data.byteLength;
+    this.emit(data);
+  }
+  async openDataSocket(assignment, controlSocket) {
+    if (this.connectionId === void 0 || this.dataSocket !== void 0) return;
+    const socket = this.options.createSocket?.(assignment.relayEndpoint) ?? new WebSocket(assignment.relayEndpoint);
+    socket.binaryType = "arraybuffer";
+    this.dataSocket = socket;
+    await new Promise((resolve2, reject) => {
+      let settled = false;
+      const settle = (error) => {
+        if (settled) return;
+        settled = true;
+        if (this.abortDataAttach === abortAttach) this.abortDataAttach = void 0;
+        if (this.dataAttachTimer !== void 0) {
+          clearTimeout(this.dataAttachTimer);
+          this.dataAttachTimer = void 0;
+        }
+        if (error === void 0) resolve2();
+        else reject(error);
+      };
+      const abortAttach = (error) => settle(error);
+      this.abortDataAttach = abortAttach;
+      this.dataAttachTimer = setTimeout(() => {
+        if (this.dataSocket !== socket) return;
+        this.retireDataSocket(socket);
+        settle(Object.assign(new Error("Relay data attach timed out"), { code: "SERVER_UNREACHABLE" }));
+      }, this.options.handshakeTimeoutMs ?? 15e3);
+      socket.onopen = () => {
+        if (this.dataSocket !== socket || this.socket !== controlSocket || this.connectionId === void 0) return;
+        try {
+          socket.send(encodeDshFrame(createDshFrame("relay.attach", {
+            connectionId: this.connectionId,
+            deviceId: this.options.deviceId,
+            peerDeviceId: this.options.targetDeviceId,
+            ticket: assignment.relayTicket
+          }), this.controlFrameLimits));
+        } catch (error) {
+          this.retireDataSocket(socket);
+          settle(error instanceof Error ? error : new Error("Failed to send relay.attach"));
+        }
+      };
+      socket.onmessage = (event) => {
+        if (this.dataSocket !== socket) return;
+        this.lastDataHeard = this.now();
+        this.dataWakeGraceUntil = 0;
+        try {
+          if (typeof event.data !== "string") throw new Error("Relay data frames must be text JSON");
+          const frame = decodeDshFrame(event.data, this.controlFrameLimits, "relay-data");
+          if (frame.type === "relay.ready") {
+            if (frame.payload.connectionId !== this.connectionId || assignment.relayEpoch !== void 0 && frame.payload.epoch !== assignment.relayEpoch) {
+              throw new Error("Relay data attach assignment mismatch");
+            }
+            this.dataReady = true;
+            this.lastDataHeard = this.now();
+            this.dataWakeGraceUntil = 0;
+            settle();
+            return;
+          }
+          if (frame.type === "ping") {
+            socket.send(encodeDshFrame(createDshFrame("pong", frame.payload), this.controlFrameLimits));
+            return;
+          }
+          if (frame.type === "pong") return;
+          if (frame.type === "relay") {
+            if (!this.dataReady) throw new Error("Relay data frame received before relay.ready");
+            this.acceptIncomingRelay(frame.payload);
+            return;
+          }
+          if (frame.type === "relay.detach" || frame.type === "error") {
+            const msg = typeof frame.payload.message === "string" && frame.payload.message !== "" ? frame.payload.message : "Relay data channel detached";
+            const err = Object.assign(new Error(msg), { code: "SERVER_UNREACHABLE" });
+            if (!settled) {
+              this.retireDataSocket(socket);
+              settle(err);
+            } else {
+              this.failConnection(err);
+            }
+          }
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error("Invalid Relay data frame");
+          if (!settled) {
+            this.retireDataSocket(socket);
+            settle(err);
+          } else {
+            this.failConnection(err);
+          }
+        }
+      };
+      socket.onerror = () => {
+        if (this.dataSocket !== socket) return;
+        const err = Object.assign(new Error("Relay data socket failed"), { code: "SERVER_UNREACHABLE" });
+        if (!settled) {
+          this.retireDataSocket(socket);
+          settle(err);
+        } else {
+          this.failConnection(err);
+        }
+      };
+      socket.onclose = () => {
+        if (this.dataSocket !== socket) return;
+        const err = Object.assign(new Error("Relay data socket closed"), { code: "SERVER_UNREACHABLE" });
+        this.retireDataSocket(socket);
+        if (!settled) settle(err);
+        else this.failConnection(err);
+      };
+    });
+  }
+  retireDataSocket(target) {
+    const socket = target ?? this.dataSocket;
+    if (socket === void 0) return;
+    if (this.dataSocket === socket) {
+      this.dataSocket = void 0;
+      this.dataReady = false;
+      if (this.dataAttachTimer !== void 0) {
+        clearTimeout(this.dataAttachTimer);
+        this.dataAttachTimer = void 0;
+      }
+      const abort = this.abortDataAttach;
+      this.abortDataAttach = void 0;
+      abort?.(Object.assign(new Error("Relay data socket closed"), { code: "SERVER_UNREACHABLE" }));
+    }
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+    }
+  }
+  sendControl(type, payload) {
+    if (this.socket?.readyState !== 1) throw new Error("relay control socket is not open");
+    this.socket.send(encodeDshFrame(createDshFrame(type, payload), this.controlFrameLimits));
+  }
+  finishConnection() {
+    this.clearHandshake();
+    this.readyResolve?.();
+    this.readyResolve = void 0;
+    this.readyReject = void 0;
+  }
+  notifyServerAuthError(code, message, dshCode) {
+    try {
+      this.options.onAuthError?.(code, message, dshCode !== void 0 ? { dshCode } : void 0);
+    } catch {
+    }
+  }
+  failConnection(error, clearRoute = true) {
+    this.clearHandshake();
+    if (clearRoute) {
+      clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+    }
+    const reject = this.readyReject;
+    this.readyResolve = void 0;
+    this.readyReject = void 0;
+    if (reject === void 0) {
+      const end2 = this.endCurrent;
+      if (end2 !== void 0) {
+        end2(error);
+        return;
+      }
+      this.closeReason = error;
+      this.retireDataSocket();
+      try {
+        this.socket?.close();
+      } catch {
+      }
+      this.socket = void 0;
+      this.connectionId = void 0;
+      return;
+    }
+    reject(error);
+    const end = this.endCurrent;
+    if (end !== void 0) {
+      end(void 0, false);
+      return;
+    }
+    this.retireDataSocket();
+    try {
+      this.socket?.close();
+    } catch {
+    }
+    this.socket = void 0;
+    this.connectionId = void 0;
+  }
+  clearHandshake() {
+    if (this.handshakeTimer !== void 0) clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = void 0;
+  }
+};
+
+// src/host-tunnels.ts
+var MAX_CALLS_PER_TUNNEL = 32;
+var MAX_EMIT_PENDING = 256;
+var DEFAULT_MAX_PENDING_TUNNELS = 32;
+var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4;
+function positiveLimit(value, fallback) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+function transitionHostStatus(current, next, apply, statusWaiters, onStatus) {
+  if (next === current) return;
+  apply(next);
+  for (const waiter of [...statusWaiters]) waiter();
+  statusWaiters.clear();
+  onStatus?.(next);
+}
+var HostTunnelController = class {
+  pendingTunnels = /* @__PURE__ */ new Map();
+  readyTunnels = /* @__PURE__ */ new Map();
+  options;
+  constructor(options) {
+    this.options = options;
+  }
+  /** Phones with a finished handshake. */
+  connectedDevices() {
+    return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
+  }
+  /** Ends every link of a device, for example when the user removes it. */
+  disconnect(deviceId) {
+    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
+      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, "DEVICE_REVOKED");
+    }
+  }
+  /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
+  emit(event, data, forDevice) {
+    let shared;
+    for (const tunnel of this.readyTunnels.values()) {
+      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
+        this.options.dropTunnel(tunnel, "SEND_FAILED");
+        continue;
+      }
+      let message;
+      if (forDevice === void 0) {
+        message = shared ??= encodeMessage(createMessage("event", { event, data }));
+      } else {
+        const deviceData = forDevice(tunnel.deviceId);
+        if (deviceData === void 0) continue;
+        message = encodeMessage(createMessage("event", { event, data: deviceData }));
+      }
+      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
+      void this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
+        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
+      });
+    }
+  }
+  tunnelFor(connectionId) {
+    return this.pendingTunnels.get(connectionId) ?? this.readyTunnels.get(connectionId);
+  }
+  readyLimit() {
+    return positiveLimit(this.options.maxTunnels, 16);
+  }
+  readyReservationUnion() {
+    const devices = new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId));
+    for (const tunnel of this.pendingTunnels.values()) {
+      if (tunnel.readyReserved === true) devices.add(tunnel.deviceId);
+    }
+    return devices;
+  }
+  reserveReadySlot(tunnel) {
+    const devices = this.readyReservationUnion();
+    if (!devices.has(tunnel.deviceId) && devices.size >= this.readyLimit()) return false;
+    tunnel.readyReserved = true;
+    return true;
+  }
+  releaseReadySlot(tunnel) {
+    tunnel.readyReserved = void 0;
+  }
+  notifyReadyCount() {
+    try {
+      this.options.onReadyCount?.(this.connectedDevices().length);
+    } catch {
+    }
+  }
+  makePendingRoom(deviceId) {
+    const perDevice = positiveLimit(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE);
+    const sameDevice = [...this.pendingTunnels.values()].filter((tunnel) => tunnel.deviceId === deviceId);
+    for (let index = 0; index <= sameDevice.length - perDevice; index += 1) {
+      this.options.dropTunnel(sameDevice[index], "PENDING_EVICTED");
+    }
+    const maxPending = positiveLimit(this.options.maxPendingTunnels, DEFAULT_MAX_PENDING_TUNNELS);
+    while (this.pendingTunnels.size >= maxPending) {
+      const oldest = this.pendingTunnels.values().next().value;
+      if (oldest === void 0) break;
+      this.options.dropTunnel(oldest, "PENDING_EVICTED");
+    }
+  }
+  async serve(tunnel, message, binary) {
+    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
+    const { method, params } = message.payload;
+    const requestId = message.id;
+    let reply;
+    let replyBinary;
+    if (typeof method !== "string" || method.length === 0) {
+      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
+    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
+      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
+    } else {
+      const controller = new AbortController();
+      tunnel.calls.set(requestId, controller);
+      try {
+        const rawResult = await this.options.handle(method, params, {
+          deviceId: tunnel.deviceId,
+          signal: controller.signal,
+          ...binary !== void 0 ? { binary } : {},
+          supportsBinary: tunnel.binaryRpc
+        });
+        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
+          reply = createMessage("rpc.response", { requestId, result: rawResult.value ?? null });
+          replyBinary = rawResult.binary;
+        } else {
+          reply = createMessage("rpc.response", { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null });
+        }
+      } catch (error) {
+        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
+        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
+      } finally {
+        tunnel.calls.delete(requestId);
+      }
+      if (controller.signal.aborted) return;
+    }
+    if (this.tunnelFor(tunnel.connectionId) !== tunnel) return;
+    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
+  }
+  /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
+  sendSecure(tunnel, data) {
+    const run = tunnel.sendTail.then(async () => {
+      for (const plaintext of tunnel.outgoing.encode(data)) {
+        const socket = this.options.getSocket(tunnel);
+        if (this.tunnelFor(tunnel.connectionId) !== tunnel || socket === void 0) {
+          throw new Error("The tunnel closed.");
+        }
+        const ciphertext = tunnel.noise.encrypt(plaintext);
+        const limits = this.options.getLimits();
+        if (tunnel.binaryRelay && tunnel.connectionIdBytes !== void 0) {
+          const frame = encodeBinaryRelayFrame(tunnel.connectionIdBytes, tunnel.counter, ciphertext, limits);
+          await waitForRelayCapacity(socket, frame.byteLength);
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
+            throw new Error("The tunnel closed.");
+          }
+          this.options.sendBinary(socket, frame);
+        } else {
+          const frame = encodeControlFrame(createControlFrame("relay", {
+            connectionId: tunnel.connectionId,
+            targetDeviceId: tunnel.deviceId,
+            counter: tunnel.counter,
+            ciphertext: toBase64Url(ciphertext)
+          }), limits);
+          await waitForRelayCapacity(socket, utf8ByteLength(frame));
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
+            throw new Error("The tunnel closed.");
+          }
+          this.options.sendText(socket, frame);
+        }
+        tunnel.counter += 1;
+      }
+    });
+    tunnel.sendTail = run.catch(() => void 0);
+    return run;
+  }
+};
 
 // node_modules/@lukeburns/clatterjs/dist/constants.js
 var MAX_KEY_LEN = 32;
@@ -4553,18 +6398,18 @@ function validateTableBytes(numPoints, fpBytes) {
   if (bytes > TABLE_BYTES_MAX)
     throw new Error("invalid window size: table would need ~" + Math.ceil(bytes / 2 ** 20) + " MiB, max " + TABLE_BYTES_MAX / 2 ** 20 + " MiB");
 }
-function probeRandomBytes(randomBytes6, length) {
-  if (randomBytes6 === void 0)
+function probeRandomBytes(randomBytes7, length) {
+  if (randomBytes7 === void 0)
     return void 0;
-  afunction(randomBytes6, "randomBytes");
+  afunction(randomBytes7, "randomBytes");
   try {
-    const probe = randomBytes6(length);
+    const probe = randomBytes7(length);
     if (!isBytes4(probe) || probe.length !== length)
       return void 0;
   } catch {
     return void 0;
   }
-  return randomBytes6;
+  return randomBytes7;
 }
 function validateMSMPoints2(points, c) {
   aarray(points, "points");
@@ -4657,9 +6502,9 @@ var ScalarMultiplier = class {
   baseCanBeBlinded;
   bits;
   // Parametrized with a given Point class (not individual point)
-  constructor(Point, randomBytes6) {
+  constructor(Point, randomBytes7) {
     validatePointCons(Point);
-    this.randomBytes = probeRandomBytes(randomBytes6, BLIND_BYTES);
+    this.randomBytes = probeRandomBytes(randomBytes7, BLIND_BYTES);
     this.Point = Point;
     this.BASE = Point.BASE;
     this.ZERO = Point.ZERO;
@@ -4931,7 +6776,7 @@ function edwards2(params, extraOpts = {}) {
   if (FpLegendre2(Fp2, CURVE.d) !== -1)
     throw new Error("edwards: CURVE.d must be a non-square in Fp for complete addition formulas");
   validateObject2(opts, {}, { uvRatio: "function", randomBytes: "function" });
-  const randomBytes6 = opts.randomBytes === void 0 ? randomBytes4 : opts.randomBytes;
+  const randomBytes7 = opts.randomBytes === void 0 ? randomBytes4 : opts.randomBytes;
   const MASK = _2n6 << BigInt(Fp2.BYTES * 8) - _1n10;
   function isOdd(n) {
     if (!Fp2.isOdd)
@@ -5192,7 +7037,7 @@ function edwards2(params, extraOpts = {}) {
     }
   }
   const normalize = (points) => normalizeZ2(Point, points);
-  const wnaf = new ScalarMultiplier(Point, randomBytes6);
+  const wnaf = new ScalarMultiplier(Point, randomBytes7);
   if (wnaf.bits >= 6)
     Point.BASE.precompute(6);
   Object.freeze(Point.prototype);
@@ -7442,6 +9287,131 @@ function noiseIk() {
 
 // src/noise.ts
 var NOISE_IK_PROTOCOL = "Noise_IK_25519_ChaChaPoly_SHA256";
+var nodeCrypto = (() => {
+  try {
+    const getBuiltin = globalThis.process?.getBuiltinModule;
+    const mod3 = typeof getBuiltin === "function" ? getBuiltin("node:crypto") : void 0;
+    if (mod3 && typeof mod3.createCipheriv === "function" && typeof mod3.createHash === "function" && (typeof mod3.getCiphers !== "function" || mod3.getCiphers().includes("chacha20-poly1305"))) return mod3;
+  } catch {
+  }
+  return void 0;
+})();
+var NONCE_BUF = new Uint8Array(12);
+var NONCE_VIEW = new DataView(NONCE_BUF.buffer);
+function writeChaChaNonce(nonce) {
+  NONCE_VIEW.setUint32(0, 0, true);
+  NONCE_VIEW.setBigUint64(4, nonce, true);
+  return NONCE_BUF;
+}
+function asCipherError(error, op) {
+  if (error instanceof CipherError) return error;
+  return new CipherError(op, error instanceof Error ? error.message : String(error));
+}
+var activeCipher = nodeCrypto === void 0 ? chachaPoly : {
+  name: "ChaChaPoly",
+  keyLen: 32,
+  tagLen: 16,
+  encrypt(key, nonce, ad, plaintext, out) {
+    try {
+      const cipher = nodeCrypto.createCipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) cipher.setAAD(ad, { plaintextLength: plaintext.byteLength });
+      const enc = cipher.update(plaintext);
+      const fin = cipher.final();
+      const tag = cipher.getAuthTag();
+      out.set(enc, 0);
+      if (fin.byteLength > 0) out.set(fin, enc.byteLength);
+      out.set(tag, enc.byteLength + fin.byteLength);
+    } catch (error) {
+      throw asCipherError(error, "Encrypt");
+    }
+  },
+  encryptInPlace(key, nonce, ad, inOut, plaintextLen) {
+    const pt = inOut.subarray(0, plaintextLen);
+    try {
+      const cipher = nodeCrypto.createCipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) cipher.setAAD(ad, { plaintextLength: pt.byteLength });
+      const enc = cipher.update(pt);
+      const fin = cipher.final();
+      const tag = cipher.getAuthTag();
+      inOut.set(enc, 0);
+      if (fin.byteLength > 0) inOut.set(fin, enc.byteLength);
+      inOut.set(tag, enc.byteLength + fin.byteLength);
+      return enc.byteLength + fin.byteLength + tag.byteLength;
+    } catch (error) {
+      throw asCipherError(error, "Encrypt");
+    }
+  },
+  decrypt(key, nonce, ad, ciphertext, out) {
+    if (ciphertext.byteLength < 16) throw new CipherError("Decrypt", "ciphertext shorter than tag");
+    const bodyLen = ciphertext.byteLength - 16;
+    try {
+      const decipher = nodeCrypto.createDecipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) decipher.setAAD(ad, { plaintextLength: bodyLen });
+      decipher.setAuthTag(ciphertext.subarray(bodyLen));
+      const dec = decipher.update(ciphertext.subarray(0, bodyLen));
+      const fin = decipher.final();
+      out.set(dec, 0);
+      if (fin.byteLength > 0) out.set(fin, dec.byteLength);
+    } catch (error) {
+      throw asCipherError(error, "Decrypt");
+    }
+  },
+  decryptInPlace(key, nonce, ad, inOut, ciphertextLen) {
+    if (ciphertextLen < 16) throw new CipherError("Decrypt", "ciphertext shorter than tag");
+    const bodyLen = ciphertextLen - 16;
+    try {
+      const decipher = nodeCrypto.createDecipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) decipher.setAAD(ad, { plaintextLength: bodyLen });
+      decipher.setAuthTag(inOut.subarray(bodyLen, ciphertextLen));
+      const dec = decipher.update(inOut.subarray(0, bodyLen));
+      const fin = decipher.final();
+      inOut.set(dec, 0);
+      if (fin.byteLength > 0) inOut.set(fin, dec.byteLength);
+      return dec.byteLength + fin.byteLength;
+    } catch (error) {
+      throw asCipherError(error, "Decrypt");
+    }
+  },
+  rekey(key) {
+    return chachaPoly.rekey(key);
+  }
+};
+var ONE_BYTE = new Uint8Array([1]);
+var TWO_BYTE = new Uint8Array([2]);
+var THREE_BYTE = new Uint8Array([3]);
+var activeHash = nodeCrypto === void 0 ? sha256H : /* @__PURE__ */ (() => {
+  const doHash = (data) => Uint8Array.from(nodeCrypto.createHash("sha256").update(data).digest());
+  const hmac1 = (key, data) => Uint8Array.from(nodeCrypto.createHmac("sha256", key).update(data).digest());
+  const hmacMany = (key, parts) => {
+    const h = nodeCrypto.createHmac("sha256", key);
+    for (const part of parts) h.update(part);
+    return Uint8Array.from(h.digest());
+  };
+  return {
+    name: "SHA256",
+    hashLen: 32,
+    blockLen: 64,
+    hash: doHash,
+    hmac: hmac1,
+    hmacMany,
+    hkdf(ck, ikm) {
+      const temp = hmac1(ck, ikm);
+      const o1 = hmac1(temp, ONE_BYTE);
+      const o2 = hmacMany(temp, [o1, TWO_BYTE]);
+      return [o1, o2];
+    },
+    hkdf3(ck, ikm) {
+      const temp = hmac1(ck, ikm);
+      const o1 = hmac1(temp, ONE_BYTE);
+      const o2 = hmacMany(temp, [o1, TWO_BYTE]);
+      const o3 = hmacMany(temp, [o2, THREE_BYTE]);
+      return [o1, o2, o3];
+    },
+    newOutput() {
+      return new Uint8Array(32);
+    }
+  };
+})();
 var NoiseIkSession = class {
   handshake;
   expectedRemoteStatic;
@@ -7457,8 +9427,8 @@ var NoiseIkSession = class {
       initiator,
       s: { secretKey: localPrivate, publicKey: localPublic },
       ...initiator ? { rs: Uint8Array.from(this.expectedRemoteStatic) } : {},
-      cipher: chachaPoly,
-      hash: sha256H,
+      cipher: activeCipher,
+      hash: activeHash,
       rng: options.random ?? randomBytes2
     });
     if (this.handshake.getName() !== NOISE_IK_PROTOCOL) {
@@ -7550,10 +9520,24 @@ function constantTimeEqual(left, right) {
 }
 
 // src/pairing.ts
+var BINARY_RPC_FEATURE = "binary-rpc";
 var MAX_NAME = 64;
 var MAX_CODE = 128;
 var PAIRING_SCHEME = "momobot:";
 var LEGACY_PAIRING_SCHEME = "dsbot:";
+var LOOPBACK_HOSTS2 = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isAllowedDshServer(server) {
+  let parsed;
+  try {
+    parsed = new URL(server);
+  } catch {
+    return false;
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "" || parsed.hash !== "") return false;
+  if (parsed.protocol === "https:") return parsed.host.length > 0;
+  if (parsed.protocol === "http:") return LOOPBACK_HOSTS2.has(parsed.hostname.toLowerCase());
+  return false;
+}
 function encodeHandshakeHello(hello) {
   return new TextEncoder().encode(JSON.stringify(checkHello(hello)));
 }
@@ -7563,7 +9547,7 @@ function decodeHandshakeHello(data) {
 }
 function checkHello(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("The handshake hello is invalid.");
-  const { name, pairingCode } = value;
+  const { name, pairingCode, features } = value;
   const hello = {};
   if (name !== void 0) {
     if (typeof name !== "string" || name.length > MAX_NAME) throw new Error("The device name is invalid.");
@@ -7575,11 +9559,21 @@ function checkHello(value) {
     }
     hello.pairingCode = pairingCode;
   }
+  if (features !== void 0) {
+    if (!Array.isArray(features) || features.length > 16 || !features.every((item) => typeof item === "string" && item.length > 0 && item.length <= 32)) {
+      throw new Error("The handshake features are invalid.");
+    }
+    hello.features = features;
+  }
   return hello;
 }
 function pairingUri(offer) {
+  if (offer.protocol === "dsh-remote" && offer.device === "browser") {
+    throw new Error("DSH Remote pairing does not support browser devices.");
+  }
   const query = new URLSearchParams({
     v: "1",
+    ...offer.protocol === "dsh-remote" ? { proto: "dsh" } : {},
     server: offer.server,
     host: offer.hostDeviceId,
     key: offer.hostKey,
@@ -7599,10 +9593,19 @@ function parsePairingUri(uri) {
     if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name}.`);
     return value;
   };
+  const proto = url.searchParams.get("proto");
+  if (proto !== null && proto !== "dsh") {
+    throw new Error("The pairing code uses an unsupported protocol.");
+  }
   const server = field("server");
-  if (!/^wss?:$/.test(new URL(server).protocol)) throw new Error("The pairing code names an invalid Server.");
+  if (proto === "dsh") {
+    if (!isAllowedDshServer(server)) throw new Error("The pairing code names an invalid Server.");
+  } else {
+    if (!/^wss?:$/.test(new URL(server).protocol)) throw new Error("The pairing code names an invalid Server.");
+  }
   const offer = {
-    server,
+    ...proto === "dsh" ? { protocol: "dsh-remote" } : {},
+    server: proto === "dsh" ? server.replace(/\/+$/, "") : server,
     hostDeviceId: field("host"),
     hostKey: field("key"),
     code: field("code"),
@@ -7610,8 +9613,10 @@ function parsePairingUri(uri) {
   };
   const device = url.searchParams.get("device");
   if (device !== null && device !== "browser") throw new Error("The pairing device is invalid.");
+  if (proto === "dsh" && device === "browser") throw new Error("The pairing device is invalid.");
   if (device === "browser") offer.device = device;
-  if (deviceIdFor(offer.hostKey) !== offer.hostDeviceId) throw new Error("The pairing code does not match its computer.");
+  const expectedHostId = proto === "dsh" ? dshDeviceIdFor(offer.hostKey) : deviceIdFor(offer.hostKey);
+  if (expectedHostId !== offer.hostDeviceId) throw new Error("The pairing code does not match its computer.");
   return offer;
 }
 var DeviceRegistry = class {
@@ -7697,52 +9702,1236 @@ function sameText(a, b) {
   return diff === 0;
 }
 
-// src/transport.ts
-var BaseTransport = class {
-  handlers = /* @__PURE__ */ new Set();
-  closeHandlers = /* @__PURE__ */ new Set();
-  onMessage(cb) {
-    this.handlers.add(cb);
-    return () => this.handlers.delete(cb);
+// src/socket-close.ts
+var closeStates = /* @__PURE__ */ new WeakMap();
+function closeSocketWithHardDeadline(socket, code, reason, timeoutMs) {
+  let state = closeStates.get(socket);
+  if (state?.closing === true) return;
+  state = { closing: true };
+  closeStates.set(socket, state);
+  const finish = () => {
+    const current = closeStates.get(socket);
+    if (current !== state) return;
+    closeStates.delete(socket);
+    if (current.timer !== void 0) clearTimeout(current.timer);
+    socket.removeEventListener?.("close", finish);
+  };
+  if (typeof socket.once === "function") socket.once("close", finish);
+  else socket.addEventListener?.("close", finish, { once: true });
+  try {
+    if (socket.readyState >= 3) {
+      finish();
+      return;
+    }
+    if (socket.readyState <= 1) socket.close(code, reason.slice(0, 120));
+    state.timer = setTimeout(() => {
+      try {
+        socket.terminate?.();
+      } catch {
+      }
+      finish();
+    }, timeoutMs);
+    state.timer.unref?.();
+  } catch {
+    try {
+      socket.terminate?.();
+    } catch {
+    }
+    finish();
   }
-  onClose(cb) {
-    this.closeHandlers.add(cb);
-    return () => this.closeHandlers.delete(cb);
-  }
-  emit(data) {
-    for (const handler of this.handlers) handler(data);
-  }
-  emitClose() {
-    for (const handler of [...this.closeHandlers]) handler();
-  }
-};
-var nextSends = /* @__PURE__ */ new WeakMap();
-async function waitForRelayCapacity(socket, wireBytes = 0) {
-  const started = Date.now();
-  let waitMs = 25;
-  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
-    const elapsed = Date.now() - started;
-    if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
-    const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
-    await new Promise((resolve2) => setTimeout(resolve2, sleepMs));
-    waitMs = Math.min(waitMs * 2, 200);
-  }
-  if (wireBytes > 0) {
-    const now = Date.now();
-    const due = Math.max(now, nextSends.get(socket) ?? now);
-    const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
-    nextSends.set(socket, due + interval);
-    if (due > now) await new Promise((resolve2) => setTimeout(resolve2, Math.ceil(due - now)));
-  }
-  if (socket.readyState !== 1) throw new Error("Relay transport closed");
 }
 
-// src/host.ts
-var RELAY_CAPABILITY = "transport.relay";
-var MAX_CALLS_PER_TUNNEL = 32;
-var MAX_EMIT_PENDING = 64;
+// src/socket-diagnostics.ts
+var DEFAULT_MAX_DIAGNOSTIC_LENGTH = 320;
+var MAX_CAUSE_DEPTH = 6;
+var MAX_AGGREGATE_ERRORS = 3;
+var MAX_AGGREGATE_SCAN = 16;
+var MAX_VISIT_NODES = 64;
+var PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
+var URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi;
+var ENCODED_SCHEME_SEP_RE = /%3[Aa]%2[Ff]%2[Ff]/g;
+var CREDENTIAL_PATTERNS = [
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "[hidden]"],
+  [/\bsk-[A-Za-z0-9_*.-]{6,}/g, "[hidden]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}/g, "[hidden]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{16,}/g, "[hidden]"],
+  [/\bglpat-[A-Za-z0-9_-]{12,}/g, "[hidden]"],
+  [/\bnpm_[A-Za-z0-9]{20,}/g, "[hidden]"],
+  [/\bhf_[A-Za-z0-9]{20,}/g, "[hidden]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[hidden]"],
+  [/\bLTAI[A-Za-z0-9]{12,20}\b/g, "[hidden]"],
+  [/\bAKID[A-Za-z0-9]{28,36}\b/g, "[hidden]"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{8,}/g, "[hidden]"],
+  [/\bAIza[A-Za-z0-9_-]{20,}/g, "[hidden]"],
+  [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, "[hidden]"],
+  [/\bwhsec_[A-Za-z0-9]{16,}/g, "[hidden]"],
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"]
+];
+var SHARED_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
+  "token",
+  "authtoken",
+  "accesstoken",
+  "refreshtoken",
+  "idtoken",
+  "sessiontoken",
+  "accounttoken",
+  "apitoken",
+  "bearertoken",
+  "xauthtoken",
+  "apikey",
+  "xapikey",
+  "secret",
+  "clientsecret",
+  "privatekey",
+  "authorization",
+  "proxyauthorization",
+  "password",
+  "passwd",
+  "pwd",
+  "cookie",
+  "setcookie",
+  "pairingcode",
+  "jwt",
+  "credential",
+  "xamzsignature",
+  "xamzsecuritytoken",
+  "xamzcredential"
+]);
+var QUERY_ONLY_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
+  "key",
+  "auth",
+  "sig",
+  "signature",
+  "code",
+  "session",
+  "sid"
+]);
+function normalizeSensitiveKey(raw) {
+  return raw.toLowerCase().replace(/[_-]/g, "");
+}
+function isSensitiveCredentialKey(rawKey, mode) {
+  const normalized = normalizeSensitiveKey(rawKey);
+  if (SHARED_SENSITIVE_KEYS.has(normalized)) return true;
+  return mode === "query" && QUERY_ONLY_SENSITIVE_KEYS.has(normalized);
+}
+var QUERY_KEY_BREAK = /[\s=&?#;:,/"'`()<>\]{}[]/;
+var QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/;
+var WELL_FORMED_QUERY_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/;
+var KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t\u00A0]*[:=][ \t\u00A0]*((?:\\{0,3}["'])?)/g;
+var KEY_VALUE_BREAK = /[\s"',}]/;
+var COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/;
+var KNOWN_AUTH_SCHEMES = /* @__PURE__ */ new Set([
+  "bearer",
+  "basic",
+  "token",
+  "apikey",
+  "api-key",
+  "negotiate",
+  "ntlm",
+  "digest",
+  "hoba",
+  "mutual",
+  "hmac",
+  "hawk",
+  "dpop",
+  "oauth",
+  "aws4-hmac-sha256",
+  "aws",
+  "scram-sha-256",
+  "scram-sha-1",
+  "vapid",
+  "gnap",
+  "concealed",
+  "bot",
+  "ssws",
+  "sharedkey",
+  "sharedkeylite",
+  "private-token",
+  "mac"
+]);
+var AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/;
+var QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/;
+var AUTH_PARAM_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}/;
+var AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/;
+var HEADER_NAME_START_RE = /^([A-Za-z][A-Za-z0-9_-]{0,40}):[ \t\u00A0]/;
+var COLON_PREFIX_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:$/;
+var KNOWN_HTTP_HEADER_NAMES = /* @__PURE__ */ new Set([
+  "authorization",
+  "proxy-authorization",
+  "proxy-authenticate",
+  "www-authenticate",
+  "cookie",
+  "set-cookie",
+  "host",
+  "user-agent",
+  "content-type",
+  "content-length",
+  "origin",
+  "accept",
+  "upgrade",
+  "connection",
+  "referer",
+  "server",
+  "via",
+  "forwarded",
+  "date",
+  "location",
+  "cache-control",
+  "pragma",
+  "transfer-encoding"
+]);
+var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i;
+var ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g;
+function startsWithNextHeader(slice) {
+  const match = HEADER_NAME_START_RE.exec(slice);
+  if (match === null) return false;
+  const lower = match[1].toLowerCase();
+  return KNOWN_HTTP_HEADER_NAMES.has(lower) || lower.startsWith("x-") || lower.startsWith("sec-websocket-") || lower.startsWith("accept-") || SHARED_SENSITIVE_KEYS.has(normalizeSensitiveKey(lower));
+}
+function isHexCharCode(code) {
+  return code >= 48 && code <= 57 || code >= 65 && code <= 70 || code >= 97 && code <= 102;
+}
+function hexPairAt(text, pos) {
+  if (pos + 1 >= text.length) return void 0;
+  if (!isHexCharCode(text.charCodeAt(pos)) || !isHexCharCode(text.charCodeAt(pos + 1))) return void 0;
+  return text.slice(pos, pos + 2).toLowerCase();
+}
+function isWhitespaceChar(ch) {
+  return ch !== void 0 && /\s/.test(ch);
+}
+function isHorizontalSpace(ch) {
+  return ch === " " || ch === "	" || ch === " ";
+}
+function skipWhitespace(text, pos) {
+  let next = pos;
+  while (next < text.length && isWhitespaceChar(text[next])) next += 1;
+  return next;
+}
+function skipEncodedWhitespace(text, pos) {
+  let next = pos;
+  while (next < text.length) {
+    if (isWhitespaceChar(text[next])) {
+      next += 1;
+      continue;
+    }
+    if (text[next] === "%") {
+      const hex = hexPairAt(text, next + 1);
+      if (hex === "20" || hex === "09" || hex === "0a" || hex === "0d") {
+        next += 3;
+        continue;
+      }
+    }
+    break;
+  }
+  return next;
+}
+function stripControlChars(raw) {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 10 || code === 13 || code === 9) {
+      out += " ";
+    } else if (code >= 32 && code !== 127) {
+      out += raw[i];
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+function redactEncodedUrlUserinfo(text) {
+  if (!text.includes("%")) return text;
+  ENCODED_SCHEME_SEP_RE.lastIndex = 0;
+  let out = "";
+  let copied = 0;
+  let match;
+  while ((match = ENCODED_SCHEME_SEP_RE.exec(text)) !== null) {
+    const sepIdx = match.index;
+    let schemeStart = sepIdx;
+    while (schemeStart > 0 && sepIdx - schemeStart < 31 && /[A-Za-z0-9.-]/.test(text[schemeStart - 1])) {
+      if (schemeStart >= 3 && text[schemeStart - 3] === "%" && hexPairAt(text, schemeStart - 2) !== void 0) break;
+      schemeStart -= 1;
+    }
+    while (schemeStart < sepIdx && !/[A-Za-z]/.test(text[schemeStart])) {
+      schemeStart += 1;
+    }
+    const schemeLen = sepIdx - schemeStart;
+    if (schemeLen < 2) continue;
+    const precededByPercentEscape = schemeStart >= 3 && text[schemeStart - 3] === "%" && hexPairAt(text, schemeStart - 2) !== void 0;
+    if (schemeStart > 0 && !precededByPercentEscape && /[A-Za-z0-9_]/.test(text[schemeStart - 1])) continue;
+    const authStart = sepIdx + 9;
+    let lastAt = -1;
+    let j = authStart;
+    while (j < text.length) {
+      const ch = text[j];
+      if (/[\s/?#"'`<>]/.test(ch)) break;
+      if (ch === "@") {
+        lastAt = j;
+        j += 1;
+        continue;
+      }
+      if (ch === "%") {
+        const hex = hexPairAt(text, j + 1);
+        if (hex !== void 0) {
+          if (hex === "40") {
+            lastAt = j;
+            j += 3;
+            continue;
+          }
+          if (hex === "2f" || hex === "3f" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || hex === "22" || hex === "27" || hex === "3c" || hex === "3e") {
+            break;
+          }
+          j += 3;
+          continue;
+        }
+      }
+      j += 1;
+    }
+    if (lastAt > authStart) {
+      out += text.slice(copied, authStart) + "[hidden]";
+      copied = lastAt;
+    }
+    ENCODED_SCHEME_SEP_RE.lastIndex = j;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+function scanQueryValueEnd(text, valueStart) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (QUERY_VALUE_BREAK.test(ch)) break;
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function scanEncodedQueryValueEnd(text, valueStart) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (QUERY_VALUE_BREAK.test(ch)) break;
+    if (ch === "%") {
+      const hex = hexPairAt(text, valueEnd + 1);
+      if (hex === void 0) break;
+      if (hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d") break;
+      valueEnd += 3;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function readQuoteDelimiter(text, pos) {
+  let bs = 0;
+  while (bs < 3 && text[pos + bs] === "\\") bs += 1;
+  const ch = text[pos + bs];
+  if (ch === '"' || ch === "'") return text.slice(pos, pos + bs + 1);
+  return "";
+}
+function scanQuotedEnd(text, valueStart, openQuote, queryDelim) {
+  const bsLen = openQuote.length - 1;
+  const quoteChar = openQuote[bsLen];
+  let j = valueStart;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\r" || ch === "\n") return void 0;
+    if (queryDelim !== void 0) {
+      if (ch === "&" || ch === "#") return void 0;
+      if (queryDelim === "encoded" && ch === "%") {
+        const hex = hexPairAt(text, j + 1);
+        if (hex === "26" || hex === "23") return void 0;
+      }
+    }
+    if (ch === "\\") {
+      let bs = 1;
+      while (j + bs < text.length && text[j + bs] === "\\") bs += 1;
+      const quotePos = j + bs;
+      if (text[quotePos] !== quoteChar) {
+        j = quotePos;
+        continue;
+      }
+      if (bsLen === 0) {
+        if (bs % 2 === 0) return { valueEnd: quotePos, closeEnd: quotePos + 1 };
+        j = quotePos + 1;
+        continue;
+      }
+      if (bsLen === 1) {
+        if (bs % 4 === 1) return { valueEnd: quotePos - 1, closeEnd: quotePos + 1 };
+        if (bs % 4 === 3) {
+          j = quotePos + 1;
+          continue;
+        }
+        return void 0;
+      }
+      if (bsLen === 2) {
+        if (bs < 2) return void 0;
+        if (bs % 2 === 1 || bs % 8 === 6) {
+          j = quotePos + 1;
+          continue;
+        }
+        return { valueEnd: quotePos - 2, closeEnd: quotePos + 1 };
+      }
+      if (bs % 8 === 3) return { valueEnd: quotePos - 3, closeEnd: quotePos + 1 };
+      if (bs % 8 === 7) {
+        j = quotePos + 1;
+        continue;
+      }
+      return void 0;
+    }
+    if (ch === quoteChar) {
+      if (bsLen === 0) return { valueEnd: j, closeEnd: j + 1 };
+      return void 0;
+    }
+    j += 1;
+  }
+  return void 0;
+}
+function skipQueryAuthSpaces(text, pos) {
+  let next = pos;
+  while (next < text.length) {
+    const ch = text[next];
+    if (ch === " " || ch === "	" || ch === " " || ch === "+") {
+      next += 1;
+      continue;
+    }
+    if (ch === "%") {
+      const hex = hexPairAt(text, next + 1);
+      if (hex === "20" || hex === "09") {
+        next += 3;
+        continue;
+      }
+    }
+    break;
+  }
+  return next;
+}
+function scanEncodedQuotedEnd(text, valueStart, quoteHex, encoded) {
+  let j = valueStart;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\r" || ch === "\n" || ch === "&" || ch === "#") return void 0;
+    if (ch === "%") {
+      const hex = hexPairAt(text, j + 1);
+      if (hex === void 0) {
+        j += 1;
+        continue;
+      }
+      if (hex === "0a" || hex === "0d" || encoded && (hex === "26" || hex === "23")) return void 0;
+      if (hex === "5c") {
+        let bs = 1;
+        while (text[j + bs * 3] === "%" && hexPairAt(text, j + bs * 3 + 1) === "5c") bs += 1;
+        const afterPos = j + bs * 3;
+        if (text[afterPos] === "%" && hexPairAt(text, afterPos + 1) === quoteHex) {
+          if (bs % 2 === 0) return afterPos + 3;
+          j = afterPos + 3;
+          continue;
+        }
+        j = afterPos;
+        continue;
+      }
+      if (hex === quoteHex) return j + 3;
+      j += 3;
+      continue;
+    }
+    if (ch === "\\") {
+      let bs = 1;
+      while (j + bs < text.length && text[j + bs] === "\\") bs += 1;
+      const afterPos = j + bs;
+      if (text[afterPos] === "%" && hexPairAt(text, afterPos + 1) === quoteHex) {
+        if (bs % 2 === 0) return afterPos + 3;
+        j = afterPos + 3;
+        continue;
+      }
+      j = afterPos;
+      continue;
+    }
+    j += 1;
+  }
+  return void 0;
+}
+function scanQueryAuthParamValueEnd(text, valueStart, encoded) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (QUERY_VALUE_BREAK.test(ch) || ch === "," || ch === "+") break;
+    if (ch === "%") {
+      const hex = hexPairAt(text, valueEnd + 1);
+      if (hex === void 0) {
+        if (encoded) break;
+        valueEnd += 1;
+        continue;
+      }
+      if (hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || hex === "2c" || encoded && (hex === "22" || hex === "27")) {
+        break;
+      }
+      valueEnd += 3;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function scanSingleQueryAuthParam(text, pos, encoded) {
+  const nameMatch = AUTH_PARAM_NAME_RE.exec(text.slice(pos, pos + 48));
+  if (nameMatch === null) return -1;
+  const eqPos = skipQueryAuthSpaces(text, pos + nameMatch[0].length);
+  let afterEq;
+  if (text[eqPos] === "=") {
+    afterEq = eqPos + 1;
+  } else if (text[eqPos] === "%" && hexPairAt(text, eqPos + 1) === "3d") {
+    afterEq = eqPos + 3;
+  } else {
+    return -1;
+  }
+  const valStart = skipQueryAuthSpaces(text, afterEq);
+  if (valStart >= text.length) return -1;
+  const openQuote = readQuoteDelimiter(text, valStart);
+  if (openQuote !== "") {
+    const innerStart = valStart + openQuote.length;
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? "encoded" : "raw");
+    if (quotedEnd !== void 0) return quotedEnd.closeEnd;
+    const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded);
+    return unquotedEnd > innerStart ? unquotedEnd : -1;
+  }
+  if (text[valStart] === "%") {
+    const quoteHex = hexPairAt(text, valStart + 1);
+    if (quoteHex === "22" || quoteHex === "27") {
+      const innerStart = valStart + 3;
+      const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded);
+      if (quotedEnd !== void 0) return quotedEnd;
+      const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded);
+      return unquotedEnd > innerStart ? unquotedEnd : -1;
+    }
+  }
+  const ch = text[valStart];
+  if (ch === "=" || ch === "," || ch === ";" || ch === ")" || ch === "]" || QUERY_VALUE_BREAK.test(ch)) return -1;
+  const end = scanQueryAuthParamValueEnd(text, valStart, encoded);
+  return end > valStart ? end : -1;
+}
+function scanQueryAuthParamListEnd(text, start, encoded) {
+  const firstEnd = scanSingleQueryAuthParam(text, start, encoded);
+  if (firstEnd <= start) return -1;
+  let cursor = firstEnd;
+  while (cursor < text.length) {
+    let next = skipQueryAuthSpaces(text, cursor);
+    if (text[next] === ",") {
+      next += 1;
+    } else if (text[next] === "%" && hexPairAt(text, next + 1) === "2c") {
+      next += 3;
+    } else {
+      break;
+    }
+    next = skipQueryAuthSpaces(text, next);
+    const nextEnd = scanSingleQueryAuthParam(text, next, encoded);
+    if (nextEnd <= next) break;
+    cursor = nextEnd;
+  }
+  return cursor;
+}
+function scanQueryQuotedValueEnd(text, start, encoded) {
+  const openQuote = readQuoteDelimiter(text, start);
+  if (openQuote !== "") {
+    const innerStart = start + openQuote.length;
+    if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]))) {
+      return start;
+    }
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? "encoded" : "raw");
+    if (quotedEnd !== void 0) return quotedEnd.closeEnd;
+    const fallbackEnd = encoded ? scanEncodedQueryValueEnd(text, innerStart) : scanQueryValueEnd(text, innerStart);
+    return fallbackEnd > innerStart ? fallbackEnd : start;
+  }
+  if (text[start] === "%") {
+    const quoteHex = hexPairAt(text, start + 1);
+    if (quoteHex === "22" || quoteHex === "27") {
+      const innerStart = start + 3;
+      if (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart])) return start;
+      const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded);
+      if (quotedEnd !== void 0) return quotedEnd;
+      const fallbackEnd = encoded ? scanEncodedQueryValueEnd(text, innerStart) : scanQueryValueEnd(text, innerStart);
+      return fallbackEnd > innerStart ? fallbackEnd : start;
+    }
+  }
+  return start;
+}
+function scanQueryAuthPayloadEnd(text, start, isAuthKey, encoded) {
+  if (start >= text.length) return start;
+  if (isAuthKey) {
+    const paramEnd = scanQueryAuthParamListEnd(text, start, encoded);
+    if (paramEnd > start) return paramEnd;
+  }
+  const quotedEnd = scanQueryQuotedValueEnd(text, start, encoded);
+  if (quotedEnd > start) return quotedEnd;
+  return encoded ? scanEncodedQueryValueEnd(text, start) : scanQueryValueEnd(text, start);
+}
+function scanQueryAuthValueEnd(text, valueStart, isAuthKey, encoded) {
+  const quotedEnd = scanQueryQuotedValueEnd(text, valueStart, encoded);
+  if (quotedEnd > valueStart) return quotedEnd;
+  const baseEnd = encoded ? scanEncodedQueryValueEnd(text, valueStart) : scanQueryValueEnd(text, valueStart);
+  let schemeEnd = valueStart;
+  while (schemeEnd < text.length && schemeEnd - valueStart < 32 && /[A-Za-z0-9._-]/.test(text[schemeEnd])) {
+    schemeEnd += 1;
+  }
+  if (schemeEnd > valueStart && /[A-Za-z]/.test(text[valueStart])) {
+    const schemeLower = text.slice(valueStart, schemeEnd).toLowerCase();
+    if (schemeLower === "bearer" || schemeLower === "basic" || isAuthKey && KNOWN_AUTH_SCHEMES.has(schemeLower)) {
+      const afterSep = skipQueryAuthSpaces(text, schemeEnd);
+      if (afterSep > schemeEnd) {
+        const payloadEnd = scanQueryAuthPayloadEnd(text, afterSep, isAuthKey, encoded);
+        if (payloadEnd > afterSep) return Math.max(baseEnd, payloadEnd);
+      }
+    }
+  }
+  return baseEnd;
+}
+function redactEncodedQueryCredentials(text) {
+  if (!text.includes("%")) return text;
+  let out = "";
+  let copied = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "%") {
+      i += 1;
+      continue;
+    }
+    const boundaryHex = hexPairAt(text, i + 1);
+    if (boundaryHex !== "3f" && boundaryHex !== "26" && boundaryHex !== "23") {
+      i += 1;
+      continue;
+    }
+    let keyStart = i + 3;
+    if (boundaryHex === "26" && text.slice(keyStart, keyStart + 3).toLowerCase() === "amp") {
+      if (text[keyStart + 3] === "%" && hexPairAt(text, keyStart + 4) === "3b") {
+        keyStart += 6;
+      } else if (text[keyStart + 3] === ";") {
+        keyStart += 4;
+      }
+    }
+    let keyEnd = keyStart;
+    let keyUnits = 0;
+    while (keyEnd < text.length && keyUnits < 64) {
+      const ch = text[keyEnd];
+      if (ch === "%") {
+        const hex = hexPairAt(text, keyEnd + 1);
+        if (hex === void 0 || hex === "3d" || hex === "3f" || hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || hex === "3b" || hex === "3a" || hex === "2c" || hex === "2f") {
+          break;
+        }
+        keyEnd += 3;
+        keyUnits += 1;
+        continue;
+      }
+      if (/[A-Za-z0-9_.-]/.test(ch)) {
+        keyEnd += 1;
+        keyUnits += 1;
+        continue;
+      }
+      break;
+    }
+    if (keyUnits === 0) {
+      i = keyStart;
+      continue;
+    }
+    const eqPos = skipEncodedWhitespace(text, keyEnd);
+    if (text[eqPos] !== "%" || hexPairAt(text, eqPos + 1) !== "3d") {
+      i = keyEnd;
+      continue;
+    }
+    const rawKey = text.slice(keyStart, keyEnd);
+    const afterEq = eqPos + 3;
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+    }
+    if (!isSensitiveCredentialKey(key, "query")) {
+      i = afterEq;
+      continue;
+    }
+    const valueStart = skipEncodedWhitespace(text, afterEq);
+    const normalizedKey = normalizeSensitiveKey(key);
+    const isAuthKey = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
+    const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, true);
+    if (valueEnd > valueStart) {
+      out += text.slice(copied, valueStart) + "[hidden]";
+      copied = valueEnd;
+      i = valueEnd;
+    } else {
+      i = valueStart;
+    }
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+function redactQueryCredentials(text) {
+  let out = "";
+  let copied = 0;
+  let i = 0;
+  const keySpans = [];
+  const outPos = (index) => out.length + (index - copied);
+  while (i < text.length) {
+    const boundary = text[i];
+    if (boundary !== "?" && boundary !== "&" && boundary !== "#") {
+      i += 1;
+      continue;
+    }
+    const keyStart = boundary === "&" && text.slice(i, i + 5).toLowerCase() === "&amp;" ? i + 5 : i + 1;
+    let keyEnd = keyStart;
+    while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd])) keyEnd += 1;
+    if (keyEnd === keyStart) {
+      i = keyStart;
+      continue;
+    }
+    const eqPos = skipWhitespace(text, keyEnd);
+    if (text[eqPos] !== "=") {
+      i = keyEnd;
+      continue;
+    }
+    const rawKey = text.slice(keyStart, keyEnd);
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+    }
+    const sensitive = isSensitiveCredentialKey(key, "query");
+    if (!sensitive) {
+      if (boundary !== "#" && rawKey.length <= 64 && WELL_FORMED_QUERY_KEY_RE.test(rawKey)) {
+        keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+      }
+      i = eqPos + 1;
+      continue;
+    }
+    const valueStart = skipWhitespace(text, eqPos + 1);
+    const normalizedKey = normalizeSensitiveKey(key);
+    const isAuthKey = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
+    const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, false);
+    if (valueEnd > valueStart) {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+      out += text.slice(copied, valueStart) + "[hidden]";
+      copied = valueEnd;
+    } else if (valueStart >= text.length || QUERY_VALUE_BREAK.test(text[valueStart]) || text[valueStart] === ")") {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+    }
+    i = valueEnd;
+  }
+  return { text: copied === 0 ? text : out + text.slice(copied), keySpans };
+}
+function atomicPlaceholderSpans(text) {
+  if (!text.includes("[")) return [];
+  const spans = [];
+  ATOMIC_PLACEHOLDER_RE.lastIndex = 0;
+  let match;
+  while ((match = ATOMIC_PLACEHOLDER_RE.exec(text)) !== null) {
+    spans.push([match.index, match.index + match[0].length]);
+  }
+  return spans;
+}
+function insideAnySpan(spans, offset) {
+  for (const [start, end] of spans) {
+    if (offset >= start && offset < end) return true;
+  }
+  return false;
+}
+function scanUnquotedKeyValueEnd(text, valueStart, isCookie) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (isCookie && valueEnd > valueStart && text[valueEnd - 1] === "=") {
+      const openQuote = readQuoteDelimiter(text, valueEnd);
+      if (openQuote !== "") {
+        const innerStart = valueEnd + openQuote.length;
+        if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]))) {
+          break;
+        }
+        const quotedEnd = scanQuotedEnd(text, innerStart, openQuote);
+        if (quotedEnd !== void 0) {
+          valueEnd = quotedEnd.closeEnd;
+          continue;
+        }
+        valueEnd = innerStart;
+        continue;
+      }
+    }
+    if (KEY_VALUE_BREAK.test(ch)) break;
+    if (ch === "\\") {
+      let bs = 1;
+      while (valueEnd + bs < text.length && text[valueEnd + bs] === "\\") bs += 1;
+      const afterBs = text[valueEnd + bs];
+      if (afterBs === '"' || afterBs === "'") {
+        valueEnd += bs % 2 === 1 ? bs - 1 : bs;
+        break;
+      }
+      valueEnd += bs;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:)\]]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    } else if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      if (bracketDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:)\]]/.test(after)) break;
+      } else {
+        bracketDepth -= 1;
+      }
+    } else if (ch === ";") {
+      const after = text[valueEnd + 1];
+      if (after === void 0 || /[\s"'`<>{}]/.test(after)) {
+        if (isCookie) {
+          let next = valueEnd + 1;
+          while (text[next] === " " || text[next] === "	") next += 1;
+          if (COOKIE_PAIR_START_RE.test(text.slice(next, next + 128))) {
+            valueEnd = next;
+            continue;
+          }
+        }
+        break;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function scanSingleAuthParam(text, pos) {
+  const keyMatch = AUTH_PARAM_KEY_RE.exec(text.slice(pos, pos + 64));
+  if (keyMatch === null) return -1;
+  const valStart = pos + keyMatch[0].length;
+  if (valStart >= text.length) return -1;
+  const openQuote = readQuoteDelimiter(text, valStart);
+  if (openQuote !== "") {
+    const innerStart = valStart + openQuote.length;
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote);
+    if (quotedEnd !== void 0) return quotedEnd.closeEnd;
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false);
+    return unquotedEnd > innerStart ? unquotedEnd : -1;
+  }
+  const ch = text[valStart];
+  if (ch === "=" || KEY_VALUE_BREAK.test(ch) || ch === ";" || ch === ")" || ch === "]") return -1;
+  const end = scanUnquotedKeyValueEnd(text, valStart, false);
+  return end > valStart ? end : -1;
+}
+function scanAuthParamListEnd(text, start) {
+  const firstEnd = scanSingleAuthParam(text, start);
+  if (firstEnd <= start) return -1;
+  let cursor = firstEnd;
+  while (cursor < text.length) {
+    let next = cursor;
+    while (text[next] === " " || text[next] === "	") next += 1;
+    if (text[next] !== ",") break;
+    next += 1;
+    while (text[next] === " " || text[next] === "	") next += 1;
+    const nextEnd = scanSingleAuthParam(text, next);
+    if (nextEnd <= next) break;
+    cursor = nextEnd;
+  }
+  return cursor;
+}
+function scanAuthPayloadEnd(text, start) {
+  if (start >= text.length) return start;
+  const paramEnd = scanAuthParamListEnd(text, start);
+  if (paramEnd > start) return paramEnd;
+  const openQuote = readQuoteDelimiter(text, start);
+  if (openQuote !== "") {
+    const innerStart = start + openQuote.length;
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote);
+    if (quotedEnd !== void 0) return quotedEnd.closeEnd;
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false);
+    return unquotedEnd > innerStart ? unquotedEnd : start;
+  }
+  return scanUnquotedKeyValueEnd(text, start, false);
+}
+function scanKeyValueEnd(text, valueStart, openQuote, normalizedKey) {
+  if (openQuote !== "") {
+    const quotedEnd = scanQuotedEnd(text, valueStart, openQuote);
+    if (quotedEnd !== void 0) {
+      return { valueEnd: quotedEnd.valueEnd, closeEnd: quotedEnd.closeEnd, quoted: true };
+    }
+  }
+  const isCookie = normalizedKey === "cookie" || normalizedKey === "setcookie";
+  const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie);
+  return { valueEnd, closeEnd: valueEnd, quoted: false };
+}
+function redactKeyValueCredentials(text, keySpans) {
+  const placeholderSpans = atomicPlaceholderSpans(text);
+  KEY_VALUE_CANDIDATE_RE.lastIndex = 0;
+  let out = "";
+  let copied = 0;
+  let match;
+  while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
+    const keyStart = match.index + match[1].length;
+    const rawKey = match[2];
+    const openQuote = match[3] ?? "";
+    if (!isSensitiveCredentialKey(rawKey, "keyValue")) continue;
+    if (keySpans.length > 0 && insideAnySpan(keySpans, keyStart)) continue;
+    if (placeholderSpans.length > 0 && insideAnySpan(placeholderSpans, keyStart)) continue;
+    const normalizedKey = normalizeSensitiveKey(rawKey);
+    const isAuthHeader = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
+    const valueStart = match.index + match[0].length;
+    if (openQuote === "" && startsWithNextHeader(text.slice(valueStart, valueStart + 48))) {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart;
+      continue;
+    }
+    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey);
+    let valueEnd = scanned.valueEnd;
+    const quoted = scanned.quoted;
+    if (valueEnd === valueStart) {
+      if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = scanned.closeEnd;
+      continue;
+    }
+    let authSchemePrefix = "";
+    if (quoted) {
+      const quotedRaw = text.slice(valueStart, valueEnd);
+      const schemeMatch = QUOTED_AUTH_SCHEME_RE.exec(quotedRaw);
+      if (schemeMatch !== null && schemeMatch[0].length < quotedRaw.length) {
+        const schemeLower = schemeMatch[1].toLowerCase();
+        if (schemeLower === "bearer" || schemeLower === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(schemeLower)) {
+          authSchemePrefix = schemeMatch[0];
+        }
+      }
+    } else {
+      const firstWordRaw = text.slice(valueStart, valueEnd);
+      const firstWord = firstWordRaw.toLowerCase();
+      const hasSpaceAfter = isHorizontalSpace(text[valueEnd]);
+      if (hasSpaceAfter && firstWord !== "[hidden]") {
+        let afterSpace = valueEnd;
+        while (isHorizontalSpace(text[afterSpace])) afterSpace += 1;
+        const isNextHeader = startsWithNextHeader(text.slice(afterSpace, afterSpace + 48));
+        if (!isNextHeader) {
+          if (firstWord === "bearer" || firstWord === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord)) {
+            let nextEnd;
+            if (isAuthHeader) {
+              nextEnd = scanAuthPayloadEnd(text, afterSpace);
+            } else {
+              const afterQuote = readQuoteDelimiter(text, afterSpace);
+              if (afterQuote !== "") {
+                const innerStart = afterSpace + afterQuote.length;
+                const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote);
+                if (quotedEnd !== void 0) {
+                  nextEnd = quotedEnd.closeEnd;
+                } else {
+                  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false);
+                  nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace;
+                }
+              } else {
+                nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false);
+              }
+            }
+            if (nextEnd > afterSpace) {
+              authSchemePrefix = text.slice(valueStart, afterSpace);
+              valueEnd = nextEnd;
+            }
+          } else if (isAuthHeader && AUTH_SCHEME_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== "(") {
+            const nextEnd = scanAuthPayloadEnd(text, afterSpace);
+            if (nextEnd > afterSpace) {
+              valueEnd = nextEnd;
+            }
+          } else if (COLON_PREFIX_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== "(") {
+            const afterQuote = readQuoteDelimiter(text, afterSpace);
+            let nextEnd;
+            if (afterQuote !== "") {
+              const innerStart = afterSpace + afterQuote.length;
+              const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote);
+              if (quotedEnd !== void 0) {
+                nextEnd = quotedEnd.closeEnd;
+              } else {
+                const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false);
+                nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace;
+              }
+            } else {
+              nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false);
+            }
+            if (nextEnd > afterSpace) {
+              valueEnd = nextEnd;
+            }
+          }
+        }
+      }
+    }
+    const rawValue = text.slice(valueStart, valueEnd);
+    const nextIndex = quoted ? scanned.closeEnd : valueEnd;
+    if (ALREADY_REDACTED_VALUE_RE.test(rawValue) || authSchemePrefix !== "" && rawValue.slice(authSchemePrefix.length) === "[hidden]") {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex;
+      continue;
+    }
+    out += text.slice(copied, valueStart) + authSchemePrefix + "[hidden]";
+    copied = valueEnd;
+    KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+function truncateDiagnosticText(out, maxLength) {
+  const keep = Math.max(1, maxLength - 1);
+  let cut = keep;
+  const openBracket = out.lastIndexOf("[", cut - 1);
+  if (openBracket > 0) {
+    const closeBracket = out.indexOf("]", openBracket);
+    if (closeBracket >= cut && closeBracket - openBracket <= 24) {
+      cut = openBracket;
+    }
+  }
+  return `${out.slice(0, cut)}…`;
+}
+function sanitizeSocketDiagnosticText(input, maxLength = DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate) {
+  if (typeof input !== "string") return "";
+  let out = stripControlChars(input);
+  if (out === "") return "";
+  out = out.replace(PEM_BLOCK_RE, "[hidden]");
+  out = out.replace(URL_USERINFO_RE, "$1[hidden]@");
+  out = redactEncodedUrlUserinfo(out);
+  for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  out = redactEncodedQueryCredentials(out);
+  const queryCleaned = redactQueryCredentials(out);
+  out = redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans);
+  if (typeof beforeTruncate === "function") {
+    try {
+      const transformed = beforeTruncate(out);
+      if (typeof transformed === "string") out = transformed;
+    } catch {
+    }
+  }
+  if (Number.isFinite(maxLength) && out.length > maxLength) {
+    return truncateDiagnosticText(out, maxLength);
+  }
+  return out;
+}
+function sanitizeRelayUrl(rawUrl) {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (trimmed === "") return "";
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return sanitizeSocketDiagnosticText(trimmed);
+  }
+}
+function safeGet(obj, key) {
+  if (obj === null || obj === void 0 || typeof obj !== "object" && typeof obj !== "function") return void 0;
+  try {
+    return obj[key];
+  } catch {
+    return void 0;
+  }
+}
+function safeIsArray(value) {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+function normalizeErrorCode(raw) {
+  if (typeof raw !== "string") return void 0;
+  const clean5 = stripControlChars(raw);
+  if (clean5 === "" || clean5.length > 64) return void 0;
+  if (!/^[A-Za-z0-9_.:-]+$/.test(clean5)) return void 0;
+  if (sanitizeSocketDiagnosticText(clean5, 64) !== clean5) return void 0;
+  return clean5;
+}
+function normalizeHttpStatus(raw) {
+  if (typeof raw !== "number" || !Number.isInteger(raw)) return void 0;
+  if (raw < 100 || raw > 599) return void 0;
+  return raw;
+}
+function addDistinctMessage(messages, raw, beforeTruncate) {
+  const clean5 = sanitizeSocketDiagnosticText(raw, DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate);
+  if (clean5 === "") return;
+  const lower = clean5.toLowerCase();
+  for (let i = 0; i < messages.length; i += 1) {
+    const existingLower = messages[i].toLowerCase();
+    if (existingLower === lower || existingLower.includes(lower)) return;
+    if (lower.includes(existingLower)) {
+      messages[i] = clean5;
+      return;
+    }
+  }
+  messages.push(clean5);
+}
+function extractSocketErrorDetails(event, options) {
+  if (event === null || event === void 0) return {};
+  const beforeTruncate = options?.beforeTruncate;
+  if (typeof event === "string") {
+    const detail2 = sanitizeSocketDiagnosticText(event, DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate);
+    return detail2 ? { detail: detail2 } : {};
+  }
+  if (typeof event !== "object") return {};
+  const messages = [];
+  const codes = [];
+  let statusCode;
+  let fallbackSyscall;
+  let fallbackErrno;
+  let visitedNodes = 0;
+  const seen = /* @__PURE__ */ new WeakSet();
+  const pushCode = (raw) => {
+    const code2 = normalizeErrorCode(raw);
+    if (code2 !== void 0 && !codes.includes(code2)) codes.push(code2);
+  };
+  const visit = (value, depth) => {
+    if (depth > MAX_CAUSE_DEPTH || visitedNodes >= MAX_VISIT_NODES || value === null || value === void 0) return;
+    if (typeof value === "string") {
+      addDistinctMessage(messages, value, beforeTruncate);
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    visitedNodes += 1;
+    const messageVal = safeGet(value, "message");
+    if (typeof messageVal === "string") addDistinctMessage(messages, messageVal, beforeTruncate);
+    pushCode(safeGet(value, "code"));
+    if (statusCode === void 0) {
+      statusCode = normalizeHttpStatus(safeGet(value, "statusCode")) ?? normalizeHttpStatus(safeGet(value, "status"));
+      if (statusCode === void 0) {
+        const responseVal = safeGet(value, "response");
+        if (responseVal !== null && responseVal !== void 0 && typeof responseVal === "object") {
+          statusCode = normalizeHttpStatus(safeGet(responseVal, "statusCode")) ?? normalizeHttpStatus(safeGet(responseVal, "status"));
+        }
+      }
+    }
+    if (fallbackSyscall === void 0) {
+      const syscallVal = safeGet(value, "syscall");
+      if (typeof syscallVal === "string") {
+        const syscall = normalizeErrorCode(syscallVal);
+        if (syscall !== void 0) fallbackSyscall = syscall;
+      }
+    }
+    if (fallbackErrno === void 0) {
+      const errnoVal = safeGet(value, "errno");
+      if (typeof errnoVal === "number" || typeof errnoVal === "string") {
+        fallbackErrno = errnoVal;
+      }
+    }
+    const nestedError = safeGet(value, "error");
+    if (nestedError !== void 0) visit(nestedError, depth + 1);
+    const nestedCause = safeGet(value, "cause");
+    if (nestedCause !== void 0) visit(nestedCause, depth + 1);
+    const errorsVal = safeGet(value, "errors");
+    if (safeIsArray(errorsVal)) {
+      const rawLength = safeGet(errorsVal, "length");
+      const len = typeof rawLength === "number" && Number.isFinite(rawLength) && rawLength > 0 ? Math.min(Math.floor(rawLength), MAX_AGGREGATE_SCAN) : 0;
+      let taken = 0;
+      for (let idx = 0; idx < len; idx += 1) {
+        if (taken >= MAX_AGGREGATE_ERRORS || visitedNodes >= MAX_VISIT_NODES) break;
+        const beforeCount = messages.length + codes.length;
+        visit(safeGet(errorsVal, idx), depth + 1);
+        if (messages.length + codes.length > beforeCount) taken += 1;
+      }
+    }
+  };
+  visit(event, 0);
+  const rawCode = codes.length > 0 ? codes[codes.length - 1] : void 0;
+  const code = rawCode !== void 0 && typeof beforeTruncate === "function" ? sanitizeSocketDiagnosticText(rawCode, 64, beforeTruncate) || void 0 : rawCode;
+  let detail = messages.join("; ");
+  if (statusCode !== void 0 && !detail.includes(String(statusCode))) {
+    detail = detail ? `${detail} (HTTP ${statusCode})` : `HTTP ${statusCode}`;
+  }
+  if (code !== void 0) {
+    if (detail === "") {
+      detail = code;
+    } else if (!detail.toLowerCase().includes(code.toLowerCase())) {
+      detail = `${code}: ${detail}`;
+    }
+  } else if (detail === "" && fallbackSyscall !== void 0) {
+    detail = fallbackErrno !== void 0 ? `${fallbackSyscall} (errno ${fallbackErrno})` : fallbackSyscall;
+  }
+  const sanitizedDetail = detail ? sanitizeSocketDiagnosticText(detail, DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate) : "";
+  return {
+    ...code !== void 0 ? { code } : {},
+    ...sanitizedDetail !== "" ? { detail: sanitizedDetail } : {}
+  };
+}
+function extractSocketCloseDetails(event, options) {
+  if (event === null || event === void 0 || typeof event !== "object") return {};
+  const rawCode = safeGet(event, "code");
+  const closeCode = typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 65535 ? rawCode : void 0;
+  const rawReasonVal = safeGet(event, "reason");
+  const rawReason = typeof rawReasonVal === "string" ? sanitizeSocketDiagnosticText(rawReasonVal, DEFAULT_MAX_DIAGNOSTIC_LENGTH, options?.beforeTruncate) : "";
+  const closeReason = rawReason !== "" ? rawReason : void 0;
+  const rawWasClean = safeGet(event, "wasClean");
+  const wasClean = typeof rawWasClean === "boolean" ? rawWasClean : void 0;
+  return {
+    ...closeCode !== void 0 ? { closeCode } : {},
+    ...closeReason !== void 0 ? { closeReason } : {},
+    ...wasClean !== void 0 ? { wasClean } : {}
+  };
+}
+function formatSocketErrorMessage(info, closeInfo) {
+  const parts = [];
+  if (info.detail) parts.push(info.detail);
+  if (closeInfo?.closeCode !== void 0 && closeInfo.closeReason !== void 0) {
+    parts.push(`code ${closeInfo.closeCode}: ${closeInfo.closeReason}`);
+  } else if (closeInfo?.closeCode !== void 0) {
+    parts.push(`code ${closeInfo.closeCode}`);
+  } else if (closeInfo?.closeReason !== void 0) {
+    parts.push(closeInfo.closeReason);
+  }
+  return parts.length > 0 ? `The Server did not answer the connection (${parts.join("; ")}).` : "The Server did not answer the connection.";
+}
+function formatSocketCloseMessage(info) {
+  if (info.closeCode !== void 0 && info.closeReason !== void 0) {
+    return `The Server closed the connection (code ${info.closeCode}: ${info.closeReason}).`;
+  }
+  if (info.closeCode !== void 0) {
+    return `The Server closed the connection (code ${info.closeCode}).`;
+  }
+  if (info.closeReason !== void 0) {
+    return `The Server closed the connection (${info.closeReason}).`;
+  }
+  return "The Server closed the connection.";
+}
+function isNormalSocketClose(accepted, info) {
+  if (!accepted) return false;
+  if (info.closeCode === 1e3 && info.wasClean !== false) return true;
+  if (info.closeCode === void 0 && info.closeReason === void 0 && info.wasClean !== false) return true;
+  return false;
+}
+
+// src/dsh-host.ts
 var SERVER_SILENCE_MS = 75e3;
+var HOST_DATA_WAKE_GRACE_MS = 35e3;
+var HOST_WATCHDOG_INTERVAL_MS = 1e4;
+var HOST_PROBE_SILENCE_MS = 35e3;
+var HOST_PROBE_TIMEOUT_MS = 15e3;
 var HANDSHAKE_TIMEOUT_MS = 15e3;
+var SOCKET_CLOSE_DEADLINE_MS = 1e3;
 var TunnelError = class extends Error {
   code;
   constructor(code, message) {
@@ -7750,30 +10939,84 @@ var TunnelError = class extends Error {
     this.code = code;
   }
 };
-var HostLink = class {
+var DshHostLink = class {
+  serverUrl;
+  api;
   options;
-  tunnels = /* @__PURE__ */ new Map();
+  now;
+  tunnels;
   socket;
   limits = {};
+  supportsRelayAttach = false;
+  cachedRoute;
   running = false;
   loopDone;
   wake;
   endAttempt;
   currentStatus = "stopped";
   lastError;
+  lastErrorCode;
+  lastDiagnostic;
+  lastAuthError;
+  forceRefreshNext = false;
+  currentAttemptToken;
+  lastRefreshedAccessToken;
+  immediateReconnect = false;
   statusWaiters = /* @__PURE__ */ new Set();
   constructor(options) {
-    if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
-      throw new Error("The computer's device id does not match its identity key.");
+    if (dshDeviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
+      throw new Error("The computer's DSH device id does not match its identity key.");
     }
+    this.serverUrl = normalizeDshServerUrl(options.serverUrl);
     this.options = options;
+    this.now = options.now ?? Date.now;
+    this.api = new DshApiClient(this.serverUrl, { fetch: options.fetch });
+    this.tunnels = new HostTunnelController({
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
+      getSocket: (tunnel) => tunnel.relayAssignment !== void 0 ? tunnel.dataReady ? tunnel.dataSocket : void 0 : this.socket,
+      sendBinary: () => {
+        throw new Error("DSH Remote uses JSON relay framing");
+      },
+      sendText: (socket, frame) => socket.send(frame),
+      getLimits: () => this.limits,
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onReadyCount: options.onReadyCount
+    });
   }
   get status() {
     return this.currentStatus;
   }
-  /** Why the last connect attempt failed, kept for surfaces that show 'offline'. */
   get error() {
     return this.lastError;
+  }
+  get errorCode() {
+    return this.lastErrorCode;
+  }
+  get diagnostic() {
+    return this.lastDiagnostic;
+  }
+  get authError() {
+    return this.lastAuthError;
+  }
+  reconnectNow() {
+    this.lastErrorCode = void 0;
+    this.lastAuthError = void 0;
+    this.forceRefreshNext = false;
+    this.currentAttemptToken = void 0;
+    this.lastRefreshedAccessToken = void 0;
+    this.cachedRoute = void 0;
+    if (!this.running) return;
+    this.immediateReconnect = true;
+    if (this.wake !== void 0) {
+      this.wake();
+      return;
+    }
+    const socket = this.socket;
+    this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS);
   }
   start() {
     if (this.running) return;
@@ -7783,8 +11026,901 @@ var HostLink = class {
   async stop() {
     this.running = false;
     this.wake?.();
-    this.socket?.close();
+    const socket = this.socket;
     this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS);
+    await this.loopDone;
+    this.loopDone = void 0;
+  }
+  async waitOnline(timeoutMs = 1e4) {
+    const started = this.now();
+    while (this.currentStatus !== "online") {
+      const left = timeoutMs - (this.now() - started);
+      if (left <= 0) throw new Error("The computer did not reach the Server in time.");
+      await new Promise((resolve2) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.statusWaiters.delete(done);
+          resolve2();
+        };
+        const timer = setTimeout(done, left);
+        this.statusWaiters.add(done);
+      });
+    }
+  }
+  connectedDevices() {
+    return this.tunnels.connectedDevices();
+  }
+  disconnect(deviceId) {
+    this.tunnels.disconnect(deviceId);
+  }
+  emit(event, data, forDevice) {
+    this.tunnels.emit(event, data, forDevice);
+  }
+  setStatus(status) {
+    try {
+      transitionHostStatus(this.currentStatus, status, (next) => {
+        this.currentStatus = next;
+      }, this.statusWaiters, this.options.onStatus);
+    } catch {
+    }
+  }
+  reportDiagnostic(entry) {
+    const diagnostic = { ...entry, at: this.now() };
+    this.lastDiagnostic = diagnostic;
+    try {
+      this.options.onError?.(diagnostic);
+    } catch {
+    }
+  }
+  async loop() {
+    const [min, max] = this.options.retryMs ?? [1e3, 6e4];
+    let delay = min;
+    while (this.running) {
+      this.immediateReconnect = false;
+      this.setStatus("connecting");
+      const { reachedServer, reroute } = await this.connectOnce().catch(() => ({ reachedServer: false, reroute: false }));
+      this.dropAll();
+      if (!this.running) break;
+      if (this.immediateReconnect) {
+        this.immediateReconnect = false;
+        this.lastErrorCode = void 0;
+        this.lastAuthError = void 0;
+        delay = min;
+        continue;
+      }
+      this.setStatus("offline");
+      const capacityBackoff = isRelayBackoffCode(this.lastErrorCode);
+      if (reachedServer && !capacityBackoff) delay = min;
+      if (capacityBackoff) delay = Math.min(max, Math.max(delay, min * 5));
+      const waitMs = this.forceRefreshNext || reroute ? min : this.lastAuthError === "ACCOUNT_AUTH_REQUIRED" || this.lastAuthError === "ACCOUNT_AUTH_INVALID" || this.lastAuthError === "DEVICE_REVOKED" ? max : delay;
+      await new Promise((resolve2) => {
+        const done = () => {
+          clearTimeout(timer);
+          if (this.wake === done) this.wake = void 0;
+          resolve2();
+        };
+        const timer = setTimeout(done, waitMs * (0.8 + Math.random() * 0.4));
+        this.wake = done;
+      });
+      delay = this.forceRefreshNext || reroute || this.immediateReconnect ? min : Math.min(delay * 2, max);
+    }
+    this.setStatus("stopped");
+  }
+  async connectOnce() {
+    const forceRefresh = this.forceRefreshNext;
+    this.forceRefreshNext = false;
+    this.currentAttemptToken = void 0;
+    const preAbort = new AbortController();
+    const abortPre = () => preAbort.abort();
+    this.endAttempt = abortPre;
+    let creds;
+    try {
+      creds = await this.options.getCredentials({ forceRefresh, signal: preAbort.signal });
+    } catch (error) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+        return { reachedServer: false, reroute: false };
+      }
+      const code = error instanceof DshApiError ? error.code : "SERVER_UNREACHABLE";
+      const msg = error instanceof Error ? error.message : String(error);
+      this.recordAuthOrServerError(code, msg, { kind: "error", accepted: false, url: sanitizeRelayUrl(this.serverUrl) });
+      return { reachedServer: false, reroute: false };
+    }
+    if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      return { reachedServer: false, reroute: false };
+    }
+    if (!creds || typeof creds.accessToken !== "string" || creds.accessToken.trim() === "") {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      this.recordAuthOrServerError("ACCOUNT_AUTH_REQUIRED", "Sign in with your MoMo bot account to use this Relay Server.");
+      return { reachedServer: false, reroute: false };
+    }
+    if (creds.deviceId !== this.options.identity.deviceId) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      this.recordAuthOrServerError("ACCOUNT_AUTH_INVALID", "Your MoMo bot session is no longer valid. Sign in again.");
+      return { reachedServer: false, reroute: false };
+    }
+    this.currentAttemptToken = creds.accessToken;
+    if (forceRefresh) {
+      this.lastRefreshedAccessToken = creds.accessToken;
+    } else if (this.lastRefreshedAccessToken !== void 0 && this.lastRefreshedAccessToken !== creds.accessToken) {
+      this.lastRefreshedAccessToken = void 0;
+    }
+    let wsUrl;
+    try {
+      const route = await this.resolveHostRoute(creds.accessToken, preAbort.signal);
+      wsUrl = route.wsUrl;
+    } catch (error) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+        return { reachedServer: false, reroute: false };
+      }
+      this.cachedRoute = void 0;
+      if (error instanceof DshApiError) {
+        const mapped = isDshExplicitTerminalAuthError(error) ? error.code : error.status === 401 ? "AUTH_EXPIRED" : error.serverCode === void 0 && isDshTerminalAuthCode(error.code) ? "SERVER_UNREACHABLE" : error.code;
+        this.recordAuthOrServerError(mapped, error.message, { kind: "error", accepted: false, url: sanitizeRelayUrl(this.serverUrl) });
+      } else {
+        const message = error instanceof Error ? error.message : "Could not resolve relay gateway.";
+        this.lastAuthError = void 0;
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        this.reportDiagnostic({ kind: "error", message, accepted: false, url: sanitizeRelayUrl(this.serverUrl) });
+      }
+      return { reachedServer: false, reroute: false };
+    }
+    if (this.endAttempt === abortPre) this.endAttempt = void 0;
+    if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+      return { reachedServer: false, reroute: false };
+    }
+    const accessToken = creds.accessToken;
+    const sanitizedUrl = sanitizeRelayUrl(wsUrl);
+    return await new Promise((resolve2) => {
+      let accepted = false;
+      let reroute = false;
+      let ended = false;
+      let attemptReported = false;
+      let lastHeard = this.now();
+      let lastTick = lastHeard;
+      let probeAt = 0;
+      let suspendGraceUsed = false;
+      let socket;
+      try {
+        socket = this.options.createSocket?.(wsUrl) ?? new WebSocket(wsUrl);
+        socket.binaryType = "arraybuffer";
+      } catch (error) {
+        const info = extractSocketErrorDetails(error);
+        const message = formatSocketErrorMessage(info);
+        this.lastError = message;
+        this.reportDiagnostic({ kind: "error", message, ...info.code ? { code: info.code } : {}, accepted: false, url: sanitizedUrl });
+        resolve2({ reachedServer: false, reroute: false });
+        return;
+      }
+      this.socket = socket;
+      this.limits = {};
+      this.supportsRelayAttach = false;
+      let watchdog;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        if (watchdog !== void 0) clearInterval(watchdog);
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        if (this.socket === socket) this.socket = void 0;
+        if (this.endAttempt === end) this.endAttempt = void 0;
+        if (!accepted || reroute) this.cachedRoute = void 0;
+        resolve2({ reachedServer: accepted, reroute });
+      };
+      this.endAttempt = end;
+      const closeAndEnd = () => {
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS);
+      };
+      const reportProtocolError = (error) => {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = sanitizeSocketDiagnosticText(rawMessage) || "The Server rejected the connection.";
+        this.lastAuthError = void 0;
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        attemptReported = true;
+        this.reportDiagnostic({ kind: "protocol", message, accepted, url: sanitizedUrl });
+        closeAndEnd();
+      };
+      const probeServer = (now) => {
+        if (this.socket !== socket || socket.readyState !== 1) {
+          closeAndEnd();
+          return;
+        }
+        probeAt = now;
+        try {
+          this.sendControl("ping", { nonce: String(now) });
+        } catch {
+          this.lastError = "The Server connection failed.";
+          attemptReported = true;
+          this.reportDiagnostic({ kind: "error", message: this.lastError, accepted, url: sanitizedUrl });
+          closeAndEnd();
+        }
+      };
+      const watchdogIntervalMs = this.options.watchdogIntervalMs ?? HOST_WATCHDOG_INTERVAL_MS;
+      const suspendJumpMs = Math.max(HOST_WATCHDOG_INTERVAL_MS * 3, watchdogIntervalMs * 3);
+      watchdog = setInterval(() => {
+        const now = this.now();
+        const tickGap = now - lastTick;
+        lastTick = now;
+        if (!accepted) {
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            this.lastError = "The Server did not answer in time.";
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "HANDSHAKE_TIMEOUT", message: this.lastError, accepted: false, url: sanitizedUrl });
+            closeAndEnd();
+          }
+          return;
+        }
+        if (tickGap >= suspendJumpMs && !suspendGraceUsed) {
+          suspendGraceUsed = true;
+          const wakeGraceUntil = now + HOST_DATA_WAKE_GRACE_MS;
+          for (const tunnel of [...this.tunnels.readyTunnels.values(), ...this.tunnels.pendingTunnels.values()]) {
+            if (!tunnel.dataReady || tunnel.dataSocket === void 0) continue;
+            tunnel.dataWakeGraceUntil = Math.max(tunnel.dataWakeGraceUntil, wakeGraceUntil);
+          }
+          probeServer(now);
+          return;
+        }
+        if (probeAt > 0) {
+          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) {
+            this.lastError = "The Server stopped answering.";
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "PING_TIMEOUT", message: this.lastError, accepted: true, url: sanitizedUrl });
+            closeAndEnd();
+            return;
+          }
+        } else if (now - lastHeard >= HOST_PROBE_SILENCE_MS) {
+          probeServer(now);
+        }
+        for (const tunnel of [...this.tunnels.readyTunnels.values(), ...this.tunnels.pendingTunnels.values()]) {
+          if (!tunnel.dataReady || tunnel.dataSocket === void 0) continue;
+          const silentExpired = now >= tunnel.dataWakeGraceUntil && now - tunnel.lastDataHeard >= SERVER_SILENCE_MS;
+          if (tunnel.dataSocket.readyState !== 1 || silentExpired) {
+            this.dropTunnel(tunnel, void 0);
+          }
+        }
+      }, watchdogIntervalMs);
+      watchdog.unref?.();
+      socket.onopen = () => {
+        if (this.socket !== socket || socket.readyState !== 1) return;
+        try {
+          this.sendControl("hello", {
+            role: "host",
+            deviceId: this.options.identity.deviceId,
+            accessToken,
+            protocols: [PROTOCOL_VERSION],
+            capabilities: [...DSH_CONTROL_CAPABILITIES],
+            clientVersion: this.options.clientVersion ?? "ds-bot"
+          });
+        } catch (error) {
+          reportProtocolError(error);
+        }
+      };
+      socket.onmessage = (event) => {
+        lastHeard = this.now();
+        probeAt = 0;
+        suspendGraceUsed = false;
+        if (typeof event.data !== "string") {
+          reportProtocolError(new Error("Control frames must be text."));
+          return;
+        }
+        let frame;
+        try {
+          frame = decodeDshFrame(event.data, this.limits, "control");
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (frame.type === "hello.ack") {
+          try {
+            this.acceptHello(frame.payload);
+          } catch (error) {
+            reportProtocolError(error);
+            return;
+          }
+          accepted = true;
+          attemptReported = false;
+          this.lastError = void 0;
+          this.lastErrorCode = void 0;
+          this.lastDiagnostic = void 0;
+          this.lastAuthError = void 0;
+          this.forceRefreshNext = false;
+          this.lastRefreshedAccessToken = void 0;
+          this.setStatus("online");
+          return;
+        }
+        if (!accepted) {
+          if (frame.type === "error") {
+            const payload = frame.payload;
+            const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "AUTH_INVALID";
+            const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
+            attemptReported = true;
+            this.recordAuthOrServerError(code, rawMessage, { kind: "protocol", accepted: false, url: sanitizedUrl });
+            closeAndEnd();
+            return;
+          }
+          reportProtocolError(new Error("The Server did not answer hello first."));
+          return;
+        }
+        let shouldClose = false;
+        try {
+          shouldClose = this.handleFrame(frame, sanitizedUrl);
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (shouldClose) {
+          attemptReported = true;
+          closeAndEnd();
+        }
+      };
+      socket.onerror = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        if (ended || attemptReported) return;
+        const info = extractSocketErrorDetails(event);
+        const message = formatSocketErrorMessage(info);
+        this.lastAuthError = void 0;
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        attemptReported = true;
+        this.reportDiagnostic({
+          kind: "error",
+          message,
+          ...info.code ? { code: info.code } : {},
+          ...info.detail ? { detail: info.detail } : {},
+          accepted,
+          url: sanitizedUrl
+        });
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+      };
+      socket.onclose = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        const closeInfo = extractSocketCloseDetails(event);
+        if (closeInfo.closeCode === 1013 && closeInfo.closeReason === "rediscover gateway") {
+          reroute = true;
+          this.cachedRoute = void 0;
+          end();
+          return;
+        }
+        if (!attemptReported) {
+          if (closeInfo.closeCode === 4004) {
+            attemptReported = true;
+            this.recordAuthOrServerError("DEVICE_REVOKED", "This computer was disconnected from the official relay. Sign in again.", {
+              kind: "close",
+              closeCode: 4004,
+              closeReason: closeInfo.closeReason,
+              wasClean: closeInfo.wasClean,
+              accepted,
+              url: sanitizedUrl
+            });
+          } else if (closeInfo.closeCode === 4001) {
+            attemptReported = true;
+            this.recordAuthOrServerError("AUTH_EXPIRED", "Your MoMo bot session expired. Sign in again.", {
+              kind: "close",
+              closeCode: 4001,
+              closeReason: closeInfo.closeReason,
+              wasClean: closeInfo.wasClean,
+              accepted,
+              url: sanitizedUrl
+            });
+          } else if (!accepted || !isNormalSocketClose(true, closeInfo)) {
+            const message = formatSocketCloseMessage(closeInfo);
+            this.lastAuthError = void 0;
+            this.lastErrorCode = void 0;
+            this.lastError = message;
+            attemptReported = true;
+            this.reportDiagnostic({
+              kind: "close",
+              message,
+              ...closeInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}`, closeCode: closeInfo.closeCode } : {},
+              ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+              ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+              accepted,
+              url: sanitizedUrl
+            });
+          }
+        }
+        end();
+      };
+    });
+  }
+  async resolveHostRoute(accessToken, signal) {
+    if (this.cachedRoute !== void 0 && this.now() - this.cachedRoute.at < DSH_GATEWAY_CACHE_MS) {
+      return this.cachedRoute.route;
+    }
+    const route = await this.api.routeHost(accessToken, signal);
+    this.cachedRoute = { route, at: this.now() };
+    return route;
+  }
+  acceptHello(payload) {
+    if (payload.protocol !== PROTOCOL_VERSION) throw new Error("The Server chose an unsupported protocol.");
+    const negotiated = acceptNegotiatedCapabilities(DSH_CONTROL_CAPABILITIES, payload.capabilities);
+    if (!negotiated.includes(RELAY_CAPABILITY)) {
+      throw new Error("The Server does not relay.");
+    }
+    this.supportsRelayAttach = negotiated.includes(DSH_RELAY_ATTACH_CAPABILITY);
+    this.limits = sanitizeDshFrameLimits(payload);
+  }
+  recordAuthOrServerError(code, rawMessage, diag) {
+    const sanitizedCode = sanitizeSocketDiagnosticText(code, 64) || "ERROR";
+    const sanitizedRaw = typeof rawMessage === "string" ? sanitizeSocketDiagnosticText(rawMessage) : "";
+    let mappedAuth;
+    if (isDshAuthExpiredCode(sanitizedCode)) {
+      const localSessionExpired = sanitizedCode === "ACCOUNT_AUTH_EXPIRED" && this.currentAttemptToken === void 0;
+      const rejectedRefreshedToken = this.currentAttemptToken !== void 0 && this.lastRefreshedAccessToken !== void 0 && this.currentAttemptToken === this.lastRefreshedAccessToken;
+      if (localSessionExpired) {
+        this.forceRefreshNext = false;
+        this.lastRefreshedAccessToken = void 0;
+        mappedAuth = "ACCOUNT_AUTH_EXPIRED";
+      } else if (!rejectedRefreshedToken) {
+        this.forceRefreshNext = true;
+        mappedAuth = "ACCOUNT_AUTH_EXPIRED";
+      } else {
+        this.forceRefreshNext = false;
+        this.lastRefreshedAccessToken = void 0;
+        mappedAuth = "ACCOUNT_AUTH_INVALID";
+      }
+    } else if (sanitizedCode === "DEVICE_REVOKED") {
+      this.forceRefreshNext = false;
+      mappedAuth = "DEVICE_REVOKED";
+    } else if (sanitizedCode === "ACCOUNT_AUTH_REQUIRED") {
+      this.forceRefreshNext = false;
+      mappedAuth = "ACCOUNT_AUTH_REQUIRED";
+    } else if (isDshTerminalAuthCode(sanitizedCode)) {
+      this.forceRefreshNext = false;
+      mappedAuth = "ACCOUNT_AUTH_INVALID";
+    } else {
+      this.forceRefreshNext = false;
+      mappedAuth = void 0;
+    }
+    const message = relayErrorMessage(mappedAuth ?? sanitizedCode, sanitizedRaw !== "" ? sanitizedRaw : void 0);
+    this.lastErrorCode = mappedAuth ?? sanitizedCode;
+    this.lastError = message;
+    this.lastAuthError = mappedAuth;
+    if (diag !== void 0) {
+      this.reportDiagnostic({ ...diag, code: this.lastErrorCode, message });
+    }
+    if (mappedAuth !== void 0) {
+      try {
+        this.options.onAuthError?.(mappedAuth, message);
+      } catch {
+      }
+    }
+  }
+  handleFrame(frame, sanitizedUrl) {
+    const payload = frame.payload;
+    if (frame.type === "ping") {
+      this.sendControl("pong", payload);
+      return false;
+    }
+    if (frame.type === "pong") return false;
+    if (frame.type === "connect.incoming") {
+      this.incoming(payload);
+      return false;
+    }
+    if (frame.type === "error") {
+      if (typeof payload.connectionId === "string") {
+        const tunnel2 = this.tunnels.tunnelFor(payload.connectionId);
+        if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
+        return false;
+      }
+      const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "ERROR";
+      const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
+      this.recordAuthOrServerError(code, rawMessage, { kind: "protocol", accepted: true, url: sanitizedUrl });
+      return true;
+    }
+    if (frame.type === "transport.selected") {
+      const selected = payload;
+      const tunnel2 = typeof selected.connectionId === "string" ? this.tunnels.tunnelFor(selected.connectionId) : void 0;
+      if (tunnel2 === void 0) return false;
+      if (selected.transport !== "relay") {
+        this.dropTunnel(tunnel2, "TRANSPORT_UNSUPPORTED");
+        return false;
+      }
+      if (tunnel2.relayAssignment !== void 0 && tunnel2.dataSocket === void 0 && !tunnel2.dataReady) {
+        this.openDataSocket(tunnel2);
+      }
+      if ((tunnel2.relayAssignment === void 0 || tunnel2.dataReady) && tunnel2.pendingHandshake !== void 0) {
+        const pending = tunnel2.pendingHandshake;
+        tunnel2.pendingHandshake = void 0;
+        void this.completeHandshake(tunnel2, pending);
+      }
+      return false;
+    }
+    if (frame.type !== "secure.handshake" && frame.type !== "relay") return false;
+    const tunnel = typeof payload.connectionId === "string" ? this.tunnels.tunnelFor(payload.connectionId) : void 0;
+    if (tunnel === void 0) return false;
+    try {
+      if (payload.targetDeviceId !== this.options.identity.deviceId) {
+        throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
+      }
+      if (frame.type === "secure.handshake") {
+        this.handleHandshake(tunnel, payload);
+      } else {
+        if (tunnel.relayAssignment !== void 0 && tunnel.dataReady) return false;
+        this.handleRelay(tunnel, payload);
+      }
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+    }
+    return false;
+  }
+  incoming(payload) {
+    const { connectionId, clientDeviceId, clientIdentityKey } = payload;
+    if (typeof connectionId !== "string" || connectionId.length === 0) return;
+    const reject = (code) => this.sendControl("connect.rejected", { connectionId, code, message: code });
+    let validKey = false;
+    try {
+      validKey = typeof clientIdentityKey === "string" && dshDeviceIdFor(clientIdentityKey) === clientDeviceId;
+    } catch {
+    }
+    if (!validKey || this.tunnels.tunnelFor(connectionId) !== void 0) {
+      reject("INVALID_MESSAGE");
+      return;
+    }
+    let admitted = false;
+    try {
+      admitted = this.options.admits(clientDeviceId, clientIdentityKey) === true;
+    } catch {
+    }
+    if (!admitted) {
+      reject("NOT_PAIRED");
+      return;
+    }
+    this.tunnels.makePendingRoom(clientDeviceId);
+    const { identity } = this.options;
+    const relayAssignment = this.supportsRelayAttach ? extractDshRelayAssignment(payload, this.serverUrl) : void 0;
+    const tunnel = {
+      connectionId,
+      binaryRelay: false,
+      binaryRpc: false,
+      deviceId: clientDeviceId,
+      identityKey: clientIdentityKey,
+      noise: new NoiseIkSession({
+        role: "responder",
+        localPrivateKey: identity.privateKey,
+        localPublicKey: identity.publicKey,
+        remotePublicKey: clientIdentityKey,
+        prologue: createNoisePrologue(connectionId, identity.deviceId, clientDeviceId)
+      }),
+      stage: "accepted",
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      counter: 0,
+      lastCounter: -1,
+      sendTail: Promise.resolve(),
+      calls: /* @__PURE__ */ new Map(),
+      relayAssignment,
+      dataReady: false,
+      lastDataHeard: this.now(),
+      dataWakeGraceUntil: 0
+    };
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
+      tunnel.handshakeTimer = setTimeout(() => {
+        tunnel.handshakeTimer = void 0;
+        if (tunnel.stage !== "ready") this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT");
+      }, handshakeTimeoutMs);
+      tunnel.handshakeTimer.unref?.();
+    }
+    this.tunnels.pendingTunnels.set(connectionId, tunnel);
+    this.sendControl("connect.accepted", { connectionId });
+    if (relayAssignment !== void 0) {
+      this.openDataSocket(tunnel);
+    }
+  }
+  openDataSocket(tunnel) {
+    const assignment = tunnel.relayAssignment;
+    if (assignment === void 0 || tunnel.dataSocket !== void 0) return;
+    let dataSocket;
+    try {
+      dataSocket = this.options.createSocket?.(assignment.relayEndpoint) ?? new WebSocket(assignment.relayEndpoint);
+      dataSocket.binaryType = "arraybuffer";
+    } catch {
+      this.dropTunnel(tunnel, "DATA_ATTACH_FAILED");
+      return;
+    }
+    tunnel.dataSocket = dataSocket;
+    const attachTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+    if (Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0) {
+      tunnel.dataAttachTimer = setTimeout(() => {
+        tunnel.dataAttachTimer = void 0;
+        if (tunnel.dataSocket === dataSocket && !tunnel.dataReady) {
+          this.dropTunnel(tunnel, "DATA_ATTACH_TIMEOUT");
+        }
+      }, attachTimeoutMs);
+      tunnel.dataAttachTimer.unref?.();
+    }
+    dataSocket.onopen = () => {
+      if (tunnel.dataSocket !== dataSocket || this.tunnels.tunnelFor(tunnel.connectionId) !== tunnel) return;
+      try {
+        dataSocket.send(encodeDshFrame(createDshFrame("relay.attach", {
+          connectionId: tunnel.connectionId,
+          deviceId: this.options.identity.deviceId,
+          peerDeviceId: tunnel.deviceId,
+          ticket: assignment.relayTicket
+        }), this.limits));
+      } catch {
+        this.dropTunnel(tunnel, "DATA_ATTACH_FAILED");
+      }
+    };
+    dataSocket.onmessage = (event) => {
+      if (tunnel.dataSocket !== dataSocket || this.tunnels.tunnelFor(tunnel.connectionId) !== tunnel) return;
+      tunnel.lastDataHeard = this.now();
+      tunnel.dataWakeGraceUntil = 0;
+      try {
+        if (typeof event.data !== "string") throw new TunnelError("INVALID_MESSAGE", "Relay data frames must be text.");
+        const frame = decodeDshFrame(event.data, this.limits, "relay-data");
+        if (frame.type === "relay.ready") {
+          if (frame.payload.connectionId !== tunnel.connectionId || assignment.relayEpoch !== void 0 && frame.payload.epoch !== assignment.relayEpoch) {
+            throw new TunnelError("INVALID_MESSAGE", "Relay data assignment mismatch.");
+          }
+          if (tunnel.dataAttachTimer !== void 0) {
+            clearTimeout(tunnel.dataAttachTimer);
+            tunnel.dataAttachTimer = void 0;
+          }
+          tunnel.dataReady = true;
+          if (tunnel.pendingHandshake !== void 0) {
+            const pending = tunnel.pendingHandshake;
+            tunnel.pendingHandshake = void 0;
+            void this.completeHandshake(tunnel, pending);
+          }
+          return;
+        }
+        if (frame.type === "ping") {
+          dataSocket.send(encodeDshFrame(createDshFrame("pong", frame.payload), this.limits));
+          return;
+        }
+        if (frame.type === "pong") return;
+        if (frame.type === "relay") {
+          if (!tunnel.dataReady) throw new TunnelError("INVALID_MESSAGE", "Relay data frame received before relay.ready.");
+          if (frame.payload.targetDeviceId !== this.options.identity.deviceId) {
+            throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
+          }
+          this.handleRelay(tunnel, frame.payload);
+          return;
+        }
+        if (frame.type === "relay.detach" || frame.type === "error") {
+          this.dropTunnel(tunnel, void 0);
+        }
+      } catch (error) {
+        this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+      }
+    };
+    dataSocket.onerror = () => {
+      if (tunnel.dataSocket === dataSocket) this.dropTunnel(tunnel, tunnel.dataReady ? void 0 : "DATA_ATTACH_FAILED");
+    };
+    dataSocket.onclose = () => {
+      if (tunnel.dataSocket === dataSocket) this.dropTunnel(tunnel, tunnel.dataReady ? void 0 : "DATA_ATTACH_FAILED");
+    };
+  }
+  handleHandshake(tunnel, payload) {
+    if (tunnel.stage === "ready") return;
+    if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
+      throw new TunnelError("INVALID_MESSAGE", "Handshake out of order.");
+    }
+    if (tunnel.relayAssignment !== void 0 && !tunnel.dataReady) {
+      if (tunnel.pendingHandshake === void 0) {
+        tunnel.pendingHandshake = payload;
+      }
+      return;
+    }
+    void this.completeHandshake(tunnel, payload);
+  }
+  async completeHandshake(tunnel, payload) {
+    try {
+      if (tunnel.stage !== "accepted") return;
+      tunnel.stage = "handshake";
+      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
+      if (!this.tunnels.reserveReadySlot(tunnel)) throw new TunnelError("HOST_BUSY", "The computer has no free phone slot.");
+      let allowed;
+      try {
+        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch (error) {
+        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
+        throw error;
+      }
+      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+      if (!allowed) throw new TunnelError("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.options.name === void 0 ? {} : { name: this.options.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
+      const replacing = [...this.tunnels.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
+      this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+      this.tunnels.releaseReadySlot(tunnel);
+      tunnel.stage = "ready";
+      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel);
+      this.sendControl("secure.handshake", {
+        connectionId: tunnel.connectionId,
+        targetDeviceId: tunnel.deviceId,
+        step: 2,
+        data: toBase64Url(reply)
+      });
+      this.tunnels.notifyReadyCount();
+      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "HANDSHAKE_FAILED");
+    }
+  }
+  handleRelay(tunnel, payload) {
+    if (tunnel.stage !== "ready" || payload.connectionId !== tunnel.connectionId || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
+      throw new TunnelError("INVALID_MESSAGE", "Relay frame out of order.");
+    }
+    tunnel.lastCounter = payload.counter;
+    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
+    if (plain === void 0) return;
+    const { message, binary } = decodeMessageWithBinary(plain);
+    void this.tunnels.serve(tunnel, message, binary);
+  }
+  dropTunnel(tunnel, code) {
+    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
+    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
+    if (!wasPending && !wasReady) return;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    if (tunnel.dataAttachTimer !== void 0) {
+      clearTimeout(tunnel.dataAttachTimer);
+      tunnel.dataAttachTimer = void 0;
+    }
+    const dataSocket = tunnel.dataSocket;
+    tunnel.dataSocket = void 0;
+    tunnel.dataReady = false;
+    tunnel.pendingHandshake = void 0;
+    if (dataSocket !== void 0) {
+      dataSocket.onopen = null;
+      dataSocket.onmessage = null;
+      dataSocket.onerror = null;
+      dataSocket.onclose = null;
+      closeSocketWithHardDeadline(dataSocket, 1e3, "drop", SOCKET_CLOSE_DEADLINE_MS);
+    }
+    this.tunnels.releaseReadySlot(tunnel);
+    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.tunnels.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    if (code !== void 0) {
+      try {
+        this.sendControl("connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
+      } catch {
+      }
+    }
+  }
+  dropAll() {
+    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
+      this.dropTunnel(tunnel, void 0);
+    }
+  }
+  sendControl(type, payload) {
+    if (this.socket?.readyState !== 1) throw new Error("The Server connection is not open.");
+    this.socket.send(encodeDshFrame(createDshFrame(type, payload), this.limits));
+  }
+};
+
+// src/host.ts
+var SERVER_SILENCE_MS2 = 75e3;
+var HOST_WATCHDOG_INTERVAL_MS2 = 1e4;
+var HOST_PROBE_SILENCE_MS2 = 35e3;
+var HOST_PROBE_TIMEOUT_MS2 = 15e3;
+var HANDSHAKE_TIMEOUT_MS2 = 15e3;
+var SOCKET_CLOSE_DEADLINE_MS2 = 1e3;
+var EMPTY_ERROR_CLOSE_GRACE_MS = 50;
+var TunnelError2 = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+var HostLink = class {
+  options;
+  tunnels;
+  tunnelsByHex = /* @__PURE__ */ new Map();
+  socket;
+  limits = {};
+  serverBinaryRelay = false;
+  running = false;
+  loopDone;
+  wake;
+  endAttempt;
+  currentStatus = "stopped";
+  lastError;
+  lastErrorCode;
+  lastDiagnostic;
+  lastAuthError;
+  forceRefreshNext = false;
+  immediateReconnect = false;
+  statusWaiters = /* @__PURE__ */ new Set();
+  constructor(options) {
+    if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
+      throw new Error("The computer's device id does not match its identity key.");
+    }
+    this.options = options;
+    this.tunnels = new HostTunnelController({
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
+      getSocket: () => this.socket,
+      sendBinary: (socket, frame) => socket.send(frame),
+      sendText: (socket, frame) => socket.send(frame),
+      getLimits: () => this.limits,
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onReadyCount: options.onReadyCount
+    });
+  }
+  get status() {
+    return this.currentStatus;
+  }
+  /** Why the last connect attempt failed, kept for surfaces that show 'offline'. */
+  get error() {
+    return this.lastError;
+  }
+  /** Machine-readable Server error code for the last failure, when the Server sent one. */
+  get errorCode() {
+    return this.lastErrorCode;
+  }
+  /** Structured sanitized details for the latest relay connection error or abnormal close. */
+  get diagnostic() {
+    return this.lastDiagnostic;
+  }
+  /** Set when the Server rejected the cloud account token (e.g. ACCOUNT_AUTH_REQUIRED). */
+  get authError() {
+    return this.lastAuthError;
+  }
+  /** Wakes or restarts the reconnect loop immediately, e.g. right after the user signs in or out. */
+  reconnectNow() {
+    this.lastErrorCode = void 0;
+    this.lastAuthError = void 0;
+    this.forceRefreshNext = false;
+    if (!this.running) return;
+    this.immediateReconnect = true;
+    if (this.wake !== void 0) {
+      this.wake();
+      return;
+    }
+    const socket = this.socket;
+    this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS2);
+  }
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.loopDone = this.loop();
+  }
+  async stop() {
+    this.running = false;
+    this.wake?.();
+    const socket = this.socket;
+    this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS2);
     await this.loopDone;
     this.loopDone = void 0;
   }
@@ -7806,155 +11942,784 @@ var HostLink = class {
   }
   /** Phones with a finished handshake. */
   connectedDevices() {
-    return [...this.tunnels.values()].filter((tunnel) => tunnel.stage === "ready").map((tunnel) => tunnel.deviceId);
+    return this.tunnels.connectedDevices();
   }
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId) {
-    for (const tunnel of [...this.tunnels.values()]) if (tunnel.deviceId === deviceId) this.dropTunnel(tunnel, "DEVICE_REVOKED");
+    this.tunnels.disconnect(deviceId);
   }
   /** Tells every connected phone that something changed. */
   emit(event, data, forDevice) {
-    let shared;
-    for (const tunnel of this.tunnels.values()) {
-      if (tunnel.stage !== "ready") continue;
-      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        this.dropTunnel(tunnel, "SEND_FAILED");
-        continue;
-      }
-      const message = forDevice === void 0 ? shared ??= encodeMessage(createMessage("event", { event, data })) : encodeMessage(createMessage("event", { event, data: forDevice(tunnel.deviceId) }));
-      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
-      void this.sendSecure(tunnel, message).catch(() => this.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
-        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
-      });
-    }
+    this.tunnels.emit(event, data, forDevice);
   }
   setStatus(status) {
-    if (status === this.currentStatus) return;
-    this.currentStatus = status;
-    for (const waiter of [...this.statusWaiters]) waiter();
-    this.statusWaiters.clear();
-    this.options.onStatus?.(status);
+    try {
+      transitionHostStatus(this.currentStatus, status, (next) => {
+        this.currentStatus = next;
+      }, this.statusWaiters, this.options.onStatus);
+    } catch {
+    }
+  }
+  reportDiagnostic(entry, reportEntry = entry) {
+    const at = Date.now();
+    const diagnostic = { ...entry, at };
+    this.lastDiagnostic = diagnostic;
+    const delivered = reportEntry === entry ? diagnostic : { ...reportEntry, at };
+    try {
+      this.options.onError?.(delivered);
+    } catch {
+    }
   }
   async loop() {
     const [min, max] = this.options.retryMs ?? [1e3, 6e4];
     let delay = min;
     while (this.running) {
+      this.immediateReconnect = false;
       this.setStatus("connecting");
-      const reachedServer = await this.connectOnce().catch(() => false);
+      const { reachedServer, upgradeFailed, deferredDiagnostic } = await this.connectOnce().catch(() => ({ reachedServer: false, upgradeFailed: false, deferredDiagnostic: void 0 }));
       this.dropAll();
       if (!this.running) break;
+      if (this.immediateReconnect) {
+        this.immediateReconnect = false;
+        this.lastErrorCode = void 0;
+        this.lastAuthError = void 0;
+        delay = min;
+        continue;
+      }
+      let probedCapacity = false;
+      if (!reachedServer && upgradeFailed && this.lastErrorCode === void 0 && this.options.probeCapacity !== false) {
+        const probeController = new AbortController();
+        const abortProbe = () => probeController.abort();
+        this.endAttempt = abortProbe;
+        let probed;
+        try {
+          probed = await probeRelayCapacity(this.options.url, {
+            fetchFn: this.options.fetch,
+            signal: probeController.signal
+          });
+        } catch {
+          probed = void 0;
+        } finally {
+          if (this.endAttempt === abortProbe) this.endAttempt = void 0;
+        }
+        if (!this.running) break;
+        if (this.immediateReconnect) {
+          this.immediateReconnect = false;
+          this.lastErrorCode = void 0;
+          this.lastAuthError = void 0;
+          delay = min;
+          continue;
+        }
+        if (probed !== void 0) {
+          probedCapacity = true;
+          this.recordServerError(probed, void 0, {
+            kind: "error",
+            accepted: false,
+            url: sanitizeRelayUrl(this.options.url)
+          });
+        }
+      }
+      if (!probedCapacity && deferredDiagnostic !== void 0 && this.running && !this.immediateReconnect) {
+        this.lastError = deferredDiagnostic.localEntry.message;
+        this.reportDiagnostic(deferredDiagnostic.localEntry, deferredDiagnostic.reportEntry);
+      }
       this.setStatus("offline");
-      if (reachedServer) delay = min;
+      const capacityBackoff = isRelayBackoffCode(this.lastErrorCode);
+      if (reachedServer && !capacityBackoff) delay = min;
+      if (capacityBackoff) delay = Math.min(max, Math.max(delay, min * 5));
+      const waitMs = this.forceRefreshNext ? min : this.lastAuthError === "ACCOUNT_AUTH_REQUIRED" || this.lastAuthError === "ACCOUNT_AUTH_INVALID" ? max : delay;
       await new Promise((resolve2) => {
         const done = () => {
           clearTimeout(timer);
           if (this.wake === done) this.wake = void 0;
           resolve2();
         };
-        const timer = setTimeout(done, delay * (0.8 + Math.random() * 0.4));
+        const timer = setTimeout(done, waitMs * (0.8 + Math.random() * 0.4));
         this.wake = done;
       });
-      delay = Math.min(delay * 2, max);
+      delay = this.forceRefreshNext || this.immediateReconnect ? min : Math.min(delay * 2, max);
     }
     this.setStatus("stopped");
   }
   /** One control connection; resolves when it closes, with whether the Server accepted us. */
-  connectOnce() {
-    return new Promise((resolve2) => {
+  async connectOnce() {
+    const forceRefresh = this.forceRefreshNext;
+    this.forceRefreshNext = false;
+    let prefetchedToken = this.options.accountToken;
+    if (this.options.getAccountToken !== void 0) {
+      let aborted = false;
+      prefetchedToken = await new Promise((resolve2) => {
+        let settled = false;
+        const finish = (token) => {
+          if (settled) return;
+          settled = true;
+          if (this.endAttempt === abort) this.endAttempt = void 0;
+          resolve2(token);
+        };
+        const abort = () => {
+          aborted = true;
+          finish(void 0);
+        };
+        this.endAttempt = abort;
+        void Promise.resolve().then(() => this.options.getAccountToken({ forceRefresh })).then((token) => finish(token || this.options.accountToken)).catch(() => finish(this.options.accountToken));
+      });
+      if (aborted || !this.running || this.immediateReconnect) return { reachedServer: false, upgradeFailed: false };
+    }
+    return await new Promise((resolve2) => {
       let accepted = false;
+      let opened = false;
+      let ended = false;
+      let attemptReported = false;
+      let skipCapacityProbe = false;
+      let deferredDiagnostic;
       let lastHeard = Date.now();
-      const socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
+      let lastTick = lastHeard;
+      let probeAt = 0;
+      let suspendGraceUsed = false;
+      const sanitizedUrl = sanitizeRelayUrl(this.options.url);
+      const redactPublic = this.options.redactDiagnosticText;
+      const reportOptions = redactPublic !== void 0 ? { beforeTruncate: redactPublic } : void 0;
+      let socket;
+      try {
+        socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
+        socket.binaryType = "arraybuffer";
+      } catch (error) {
+        if (socket !== void 0 && socket !== null && typeof socket === "object") {
+          try {
+            closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
+          } catch {
+          }
+        }
+        if (this.running && !this.immediateReconnect) {
+          const info = extractSocketErrorDetails(error);
+          const rawFallback = safeErrorMessage(error);
+          const fallbackDetail = sanitizeSocketDiagnosticText(rawFallback);
+          const detail = info.detail ?? (fallbackDetail !== "" ? fallbackDetail : void 0);
+          const message = formatSocketErrorMessage({
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...detail !== void 0 ? { detail } : {}
+          });
+          this.clearAuthError();
+          this.lastErrorCode = void 0;
+          this.lastError = message;
+          const localEntry = {
+            kind: "error",
+            message,
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...detail !== void 0 ? { detail } : {},
+            accepted: false,
+            url: sanitizedUrl
+          };
+          let reportEntry = localEntry;
+          if (reportOptions !== void 0) {
+            const pubInfo = extractSocketErrorDetails(error, reportOptions);
+            const pubFallback = sanitizeSocketDiagnosticText(rawFallback, void 0, redactPublic);
+            const pubDetail = pubInfo.detail ?? (pubFallback !== "" ? pubFallback : void 0);
+            const pubMessage = formatSocketErrorMessage({
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubDetail !== void 0 ? { detail: pubDetail } : {}
+            });
+            reportEntry = {
+              kind: "error",
+              message: pubMessage,
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubDetail !== void 0 ? { detail: pubDetail } : {},
+              accepted: false,
+              url: sanitizedUrl
+            };
+          }
+          this.reportDiagnostic(localEntry, reportEntry);
+        }
+        resolve2({ reachedServer: false, upgradeFailed: false });
+        return;
+      }
       this.socket = socket;
       this.limits = {};
-      const watchdog = setInterval(() => {
-        if (Date.now() - lastHeard > SERVER_SILENCE_MS) socket.close();
-      }, 15e3);
-      socket.onopen = () => {
-        this.sendControl("hello", {
-          role: "host",
-          deviceId: this.options.identity.deviceId,
-          identityKey: this.options.identity.publicKey,
-          accessToken: this.options.accessToken,
-          protocols: [PROTOCOL_VERSION],
-          capabilities: [RELAY_CAPABILITY]
-        });
-      };
-      socket.onmessage = (event) => {
-        lastHeard = Date.now();
-        try {
-          if (typeof event.data !== "string") throw new Error("Control frames must be text.");
-          const frame = decodeControlFrame(event.data, this.limits);
-          if (frame.type === "hello.ack") {
-            this.acceptHello(frame.payload);
-            accepted = true;
-            this.lastError = void 0;
-            this.setStatus("online");
-            return;
-          }
-          if (!accepted) throw new Error("The Server did not answer hello first.");
-          this.handleFrame(frame);
-        } catch (error) {
-          this.lastError = error instanceof Error ? error.message : String(error);
-          socket.close();
+      this.serverBinaryRelay = false;
+      let watchdog;
+      let errorCloseTimer;
+      let pendingEmptyError = false;
+      let provisionalEmptyError = false;
+      const clearPendingEmptyError = () => {
+        pendingEmptyError = false;
+        provisionalEmptyError = false;
+        if (errorCloseTimer !== void 0) {
+          clearTimeout(errorCloseTimer);
+          errorCloseTimer = void 0;
         }
       };
       const end = () => {
-        clearInterval(watchdog);
+        if (ended) return;
+        ended = true;
+        if (watchdog !== void 0) clearInterval(watchdog);
+        if (provisionalEmptyError && !attemptReported && this.lastDiagnostic === void 0) {
+          this.lastError = void 0;
+        }
+        clearPendingEmptyError();
         socket.onopen = null;
         socket.onmessage = null;
         socket.onerror = null;
         socket.onclose = null;
         if (this.socket === socket) this.socket = void 0;
         if (this.endAttempt === end) this.endAttempt = void 0;
-        resolve2(accepted);
+        resolve2({
+          reachedServer: accepted,
+          upgradeFailed: !opened && !skipCapacityProbe,
+          ...deferredDiagnostic !== void 0 ? { deferredDiagnostic } : {}
+        });
       };
-      this.endAttempt = end;
       let closing = false;
-      socket.onerror = () => {
-        this.lastError = "The Server did not answer the connection.";
-        if (closing) return;
-        closing = true;
-        socket.close();
+      this.endAttempt = end;
+      const finishEmptyError = (closeInfo, closeEvent) => {
+        if (!pendingEmptyError || ended || attemptReported || !this.running || this.immediateReconnect) return;
+        clearPendingEmptyError();
+        const pubCloseInfo = closeEvent !== void 0 && reportOptions !== void 0 ? extractSocketCloseDetails(closeEvent, reportOptions) : closeInfo;
+        const reasonCode = relayErrorCodeFromText(closeInfo?.closeReason);
+        if (reasonCode !== void 0) {
+          attemptReported = true;
+          this.recordServerError(reasonCode, void 0, {
+            kind: "error",
+            ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+            ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+            ...pubCloseInfo?.closeReason !== void 0 ? { reportCloseReason: pubCloseInfo.closeReason } : {},
+            ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+            accepted,
+            url: sanitizedUrl
+          });
+        } else {
+          this.clearAuthError();
+          this.lastErrorCode = void 0;
+          const message = formatSocketErrorMessage({}, closeInfo);
+          attemptReported = true;
+          const localEntry = {
+            kind: "error",
+            message,
+            ...closeInfo?.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
+            ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+            ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+            ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+          const reportEntry = pubCloseInfo === closeInfo ? localEntry : {
+            kind: "error",
+            message: formatSocketErrorMessage({}, pubCloseInfo),
+            ...pubCloseInfo?.closeCode !== void 0 ? { code: `WS_CLOSE_${pubCloseInfo.closeCode}` } : {},
+            ...pubCloseInfo?.closeCode !== void 0 ? { closeCode: pubCloseInfo.closeCode } : {},
+            ...pubCloseInfo?.closeReason !== void 0 ? { closeReason: pubCloseInfo.closeReason } : {},
+            ...pubCloseInfo?.wasClean !== void 0 ? { wasClean: pubCloseInfo.wasClean } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+          if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && closeInfo?.closeReason === void 0 && closeInfo?.wasClean !== true) {
+            deferredDiagnostic = { localEntry, reportEntry };
+          } else {
+            if (!opened && (closeInfo?.closeReason !== void 0 || closeInfo?.wasClean === true)) {
+              skipCapacityProbe = true;
+            }
+            this.lastError = message;
+            this.reportDiagnostic(localEntry, reportEntry);
+          }
+        }
         end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
       };
-      socket.onclose = () => {
-        if (!accepted && this.lastError === void 0) this.lastError = "The Server closed the connection.";
+      const closeAndEnd = () => {
+        if (pendingEmptyError && !attemptReported) {
+          finishEmptyError();
+          return;
+        }
+        closing = true;
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS2);
+      };
+      const reportProtocolError = (error) => {
+        const info = extractSocketErrorDetails(error);
+        const rawMessage = safeErrorMessage(error);
+        const sanitized = sanitizeSocketDiagnosticText(rawMessage);
+        const message = sanitized || (info.code ? `The Server rejected the connection (${info.code}).` : "The Server rejected the connection.");
+        this.clearAuthError();
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        attemptReported = true;
+        const localEntry = {
+          kind: "protocol",
+          message,
+          ...info.code !== void 0 ? { code: info.code } : {},
+          accepted,
+          url: sanitizedUrl
+        };
+        let reportEntry = localEntry;
+        if (reportOptions !== void 0) {
+          const pubInfo = extractSocketErrorDetails(error, reportOptions);
+          const pubSanitized = sanitizeSocketDiagnosticText(rawMessage, void 0, redactPublic);
+          const pubMessage = pubSanitized || (pubInfo.code ? `The Server rejected the connection (${pubInfo.code}).` : "The Server rejected the connection.");
+          reportEntry = {
+            kind: "protocol",
+            message: pubMessage,
+            ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+        }
+        this.reportDiagnostic(localEntry, reportEntry);
+        closeAndEnd();
+      };
+      const probeServer = (now) => {
+        if (this.socket !== socket || socket.readyState !== 1) {
+          closeAndEnd();
+          return;
+        }
+        probeAt = now;
+        try {
+          this.sendControl("ping", { nonce: now });
+        } catch (error) {
+          const info = extractSocketErrorDetails(error);
+          const message = info.detail ? `The Server connection failed (${info.detail}).` : "The Server connection failed.";
+          this.clearAuthError();
+          this.lastErrorCode = void 0;
+          this.lastError = message;
+          attemptReported = true;
+          const localEntry = {
+            kind: "error",
+            message,
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...info.detail !== void 0 ? { detail: info.detail } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+          let reportEntry = localEntry;
+          if (reportOptions !== void 0) {
+            const pubInfo = extractSocketErrorDetails(error, reportOptions);
+            const pubMessage = pubInfo.detail ? `The Server connection failed (${pubInfo.detail}).` : "The Server connection failed.";
+            reportEntry = {
+              kind: "error",
+              message: pubMessage,
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubInfo.detail !== void 0 ? { detail: pubInfo.detail } : {},
+              accepted,
+              url: sanitizedUrl
+            };
+          }
+          this.reportDiagnostic(localEntry, reportEntry);
+          closeAndEnd();
+        }
+      };
+      watchdog = setInterval(() => {
+        if (pendingEmptyError) return;
+        const now = Date.now();
+        const tickGap = now - lastTick;
+        lastTick = now;
+        if (!accepted) {
+          if (now - lastHeard > SERVER_SILENCE_MS2) {
+            const message = "The Server did not answer in time.";
+            this.clearAuthError();
+            this.lastErrorCode = void 0;
+            this.lastError = message;
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "HANDSHAKE_TIMEOUT", message, accepted: false, url: sanitizedUrl });
+            closeAndEnd();
+          }
+          return;
+        }
+        if (tickGap >= HOST_WATCHDOG_INTERVAL_MS2 * 3 && !suspendGraceUsed) {
+          suspendGraceUsed = true;
+          probeServer(now);
+          return;
+        }
+        if (probeAt > 0) {
+          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS2) {
+            const message = "The Server stopped answering.";
+            this.clearAuthError();
+            this.lastErrorCode = void 0;
+            this.lastError = message;
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "PING_TIMEOUT", message, accepted: true, url: sanitizedUrl });
+            closeAndEnd();
+          }
+          return;
+        }
+        if (now - lastHeard >= HOST_PROBE_SILENCE_MS2) probeServer(now);
+      }, HOST_WATCHDOG_INTERVAL_MS2);
+      watchdog.unref?.();
+      socket.onopen = () => {
+        if (this.socket !== socket || socket.readyState !== 1) return;
+        opened = true;
+        try {
+          this.sendControl("hello", {
+            role: "host",
+            deviceId: this.options.identity.deviceId,
+            identityKey: this.options.identity.publicKey,
+            accessToken: this.options.accessToken,
+            ...prefetchedToken ? { accountToken: prefetchedToken } : {},
+            protocols: [PROTOCOL_VERSION],
+            capabilities: [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY]
+          });
+        } catch (error) {
+          const info = extractSocketErrorDetails(error);
+          const message = info.detail || "Failed to send hello frame.";
+          this.clearAuthError();
+          this.lastErrorCode = void 0;
+          this.lastError = message;
+          attemptReported = true;
+          const localEntry = {
+            kind: "error",
+            message,
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...info.detail !== void 0 ? { detail: info.detail } : {},
+            accepted: false,
+            url: sanitizedUrl
+          };
+          let reportEntry = localEntry;
+          if (reportOptions !== void 0) {
+            const pubInfo = extractSocketErrorDetails(error, reportOptions);
+            reportEntry = {
+              kind: "error",
+              message: pubInfo.detail || "Failed to send hello frame.",
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubInfo.detail !== void 0 ? { detail: pubInfo.detail } : {},
+              accepted: false,
+              url: sanitizedUrl
+            };
+          }
+          this.reportDiagnostic(localEntry, reportEntry);
+          closeAndEnd();
+        }
+      };
+      socket.onmessage = (event) => {
+        lastHeard = Date.now();
+        probeAt = 0;
+        suspendGraceUsed = false;
+        if (typeof event.data !== "string") {
+          try {
+            if (!accepted || !this.serverBinaryRelay) throw new Error("Control frames must be text.");
+            const bytes = toUint8Array(event.data);
+            if (bytes === void 0) throw new Error("Binary relay frame is invalid.");
+            this.handleBinaryRelay(bytes);
+          } catch (error) {
+            reportProtocolError(error);
+          }
+          return;
+        }
+        let frame;
+        try {
+          frame = decodeControlFrame(event.data, this.limits);
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (frame.type === "hello.ack") {
+          try {
+            this.acceptHello(frame.payload);
+          } catch (error) {
+            reportProtocolError(error);
+            return;
+          }
+          clearPendingEmptyError();
+          closing = false;
+          accepted = true;
+          attemptReported = false;
+          clearRelayCapacityProbeCache(this.options.url);
+          this.lastError = void 0;
+          this.lastErrorCode = void 0;
+          this.lastDiagnostic = void 0;
+          this.lastAuthError = void 0;
+          this.forceRefreshNext = false;
+          this.setStatus("online");
+          return;
+        }
+        if (!accepted) {
+          if (frame.type === "error") {
+            const payload = frame.payload;
+            const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "AUTH_INVALID";
+            const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
+            attemptReported = true;
+            this.recordServerError(code, rawMessage, {
+              kind: "protocol",
+              accepted: false,
+              url: sanitizedUrl
+            });
+            closeAndEnd();
+            return;
+          }
+          reportProtocolError(new Error("The Server did not answer hello first."));
+          return;
+        }
+        let shouldClose = false;
+        try {
+          shouldClose = this.handleFrame(frame, sanitizedUrl);
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (shouldClose) {
+          attemptReported = true;
+          closeAndEnd();
+        }
+      };
+      socket.onerror = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        if (ended || attemptReported || closing && !pendingEmptyError) return;
+        const info = extractSocketErrorDetails(event);
+        const httpCode = extractHttpCapacityCode(event);
+        if (pendingEmptyError) {
+          if (httpCode === void 0 && info.detail === void 0 && info.code === void 0) return;
+          clearPendingEmptyError();
+        }
+        closing = true;
+        if (httpCode !== void 0) {
+          const pubInfo = reportOptions !== void 0 ? extractSocketErrorDetails(event, reportOptions) : info;
+          attemptReported = true;
+          this.recordServerError(httpCode, void 0, {
+            kind: "error",
+            ...info.detail !== void 0 ? { detail: info.detail } : {},
+            ...pubInfo.detail !== void 0 ? { reportDetail: pubInfo.detail } : {},
+            accepted,
+            url: sanitizedUrl
+          });
+          end();
+          closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
+          return;
+        }
+        this.clearAuthError();
+        this.lastErrorCode = void 0;
+        if (info.detail === void 0 && info.code === void 0) {
+          if (opened || this.options.probeCapacity === false) {
+            this.lastError = formatSocketErrorMessage(info);
+            provisionalEmptyError = true;
+          }
+          pendingEmptyError = true;
+          errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS);
+          errorCloseTimer.unref?.();
+          return;
+        }
+        const message = formatSocketErrorMessage(info);
+        attemptReported = true;
+        const localEntry = {
+          kind: "error",
+          message,
+          ...info.code !== void 0 ? { code: info.code } : {},
+          ...info.detail !== void 0 ? { detail: info.detail } : {},
+          accepted,
+          url: sanitizedUrl
+        };
+        let reportEntry = localEntry;
+        if (reportOptions !== void 0) {
+          const pubInfo = extractSocketErrorDetails(event, reportOptions);
+          reportEntry = {
+            kind: "error",
+            message: formatSocketErrorMessage(pubInfo),
+            ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+            ...pubInfo.detail !== void 0 ? { detail: pubInfo.detail } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+        }
+        if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && info.code === void 0) {
+          deferredDiagnostic = { localEntry, reportEntry };
+        } else {
+          if (!opened) skipCapacityProbe = true;
+          this.lastError = message;
+          this.reportDiagnostic(localEntry, reportEntry);
+        }
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
+      };
+      socket.onclose = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        const closeInfo = extractSocketCloseDetails(event);
+        if (pendingEmptyError) {
+          if (accepted && relayErrorCodeFromText(closeInfo.closeReason) === void 0 && isNormalSocketClose(true, closeInfo)) {
+            clearPendingEmptyError();
+            this.lastError = void 0;
+            end();
+            return;
+          }
+          finishEmptyError(closeInfo, event);
+          return;
+        }
+        if (!attemptReported) {
+          const pubCloseInfo = reportOptions !== void 0 ? extractSocketCloseDetails(event, reportOptions) : closeInfo;
+          const reasonCode = relayErrorCodeFromText(closeInfo.closeReason);
+          if (reasonCode !== void 0) {
+            attemptReported = true;
+            this.recordServerError(reasonCode, void 0, {
+              kind: "close",
+              ...closeInfo.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+              ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+              ...pubCloseInfo.closeReason !== void 0 ? { reportCloseReason: pubCloseInfo.closeReason } : {},
+              ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+              accepted,
+              url: sanitizedUrl
+            });
+          } else if (!accepted || !isNormalSocketClose(true, closeInfo)) {
+            this.clearAuthError();
+            this.lastErrorCode = void 0;
+            const message = formatSocketCloseMessage(closeInfo);
+            attemptReported = true;
+            const localEntry = {
+              kind: "close",
+              message,
+              ...closeInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
+              ...closeInfo.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+              ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+              ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+              accepted,
+              url: sanitizedUrl
+            };
+            const reportEntry = pubCloseInfo === closeInfo ? localEntry : {
+              kind: "close",
+              message: formatSocketCloseMessage(pubCloseInfo),
+              ...pubCloseInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${pubCloseInfo.closeCode}` } : {},
+              ...pubCloseInfo.closeCode !== void 0 ? { closeCode: pubCloseInfo.closeCode } : {},
+              ...pubCloseInfo.closeReason !== void 0 ? { closeReason: pubCloseInfo.closeReason } : {},
+              ...pubCloseInfo.wasClean !== void 0 ? { wasClean: pubCloseInfo.wasClean } : {},
+              accepted,
+              url: sanitizedUrl
+            };
+            if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && closeInfo.closeReason === void 0 && closeInfo.wasClean !== true) {
+              deferredDiagnostic = { localEntry, reportEntry };
+            } else {
+              if (!opened && (closeInfo.closeReason !== void 0 || closeInfo.wasClean === true)) {
+                skipCapacityProbe = true;
+              }
+              this.lastError = message;
+              this.reportDiagnostic(localEntry, reportEntry);
+            }
+          }
+        }
         end();
       };
     });
   }
   acceptHello(payload) {
     if (payload.protocol !== PROTOCOL_VERSION) throw new Error("The Server chose an unsupported protocol.");
-    if (!acceptNegotiatedCapabilities([RELAY_CAPABILITY], payload.capabilities).includes(RELAY_CAPABILITY)) {
+    const negotiated = acceptNegotiatedCapabilities([RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY], payload.capabilities);
+    if (!negotiated.includes(RELAY_CAPABILITY)) {
       throw new Error("The Server does not relay.");
     }
+    this.serverBinaryRelay = negotiated.includes(RELAY_BINARY_CAPABILITY);
     this.limits = { maxControlFrameBytes: payload.maxControlFrameBytes, maxRelayFrameBytes: payload.maxRelayFrameBytes };
   }
-  handleFrame(frame) {
+  handleBinaryRelay(bytes) {
+    const decoded = decodeBinaryRelayFrame(bytes, this.limits);
+    const tunnel = this.tunnelsByHex.get(decoded.connectionIdHex);
+    if (tunnel === void 0) return;
+    try {
+      if (!tunnel.binaryRelay || tunnel.stage !== "ready" || decoded.counter <= tunnel.lastCounter) {
+        throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
+      }
+      tunnel.lastCounter = decoded.counter;
+      const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
+      if (plain === void 0) return;
+      const { message, binary } = decodeMessageWithBinary(plain);
+      void this.tunnels.serve(tunnel, message, binary);
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
+    }
+  }
+  clearAuthError() {
+    this.lastAuthError = void 0;
+    this.forceRefreshNext = false;
+  }
+  recordServerError(code, rawMessage, diag) {
+    const sanitizedCode = sanitizeSocketDiagnosticText(code, 64) || "ERROR";
+    const sanitizedRaw = typeof rawMessage === "string" ? sanitizeSocketDiagnosticText(rawMessage) : "";
+    const message = relayErrorMessage(sanitizedCode, sanitizedRaw !== "" ? sanitizedRaw : void 0);
+    this.lastErrorCode = sanitizedCode;
+    this.lastError = message;
+    if (sanitizedCode === "ACCOUNT_AUTH_EXPIRED") {
+      this.forceRefreshNext = true;
+      this.lastAuthError = sanitizedCode;
+    } else if (sanitizedCode === "ACCOUNT_AUTH_REQUIRED" || sanitizedCode === "ACCOUNT_AUTH_INVALID") {
+      this.forceRefreshNext = false;
+      this.lastAuthError = sanitizedCode;
+    } else {
+      this.clearAuthError();
+    }
+    if (diag !== void 0) {
+      const localEntry = {
+        kind: diag.kind,
+        code: sanitizedCode,
+        message,
+        ...diag.detail !== void 0 ? { detail: diag.detail } : {},
+        ...diag.closeCode !== void 0 ? { closeCode: diag.closeCode } : {},
+        ...diag.closeReason !== void 0 ? { closeReason: diag.closeReason } : {},
+        ...diag.wasClean !== void 0 ? { wasClean: diag.wasClean } : {},
+        accepted: diag.accepted,
+        url: diag.url
+      };
+      let reportEntry = localEntry;
+      const redactPublic = this.options.redactDiagnosticText;
+      if (redactPublic !== void 0) {
+        const pubCode = sanitizeSocketDiagnosticText(code, 64, redactPublic) || "ERROR";
+        const pubRaw = typeof rawMessage === "string" ? sanitizeSocketDiagnosticText(rawMessage, void 0, redactPublic) : "";
+        const pubMessage = relayErrorMessage(pubCode, pubRaw !== "" ? pubRaw : void 0);
+        const pubDetail = diag.reportDetail ?? (diag.detail !== void 0 ? sanitizeSocketDiagnosticText(diag.detail, void 0, redactPublic) : void 0);
+        const pubCloseReason = diag.reportCloseReason ?? (diag.closeReason !== void 0 ? sanitizeSocketDiagnosticText(diag.closeReason, void 0, redactPublic) : void 0);
+        reportEntry = {
+          kind: diag.kind,
+          code: pubCode,
+          message: pubMessage,
+          ...pubDetail !== void 0 && pubDetail !== "" ? { detail: pubDetail } : {},
+          ...diag.closeCode !== void 0 ? { closeCode: diag.closeCode } : {},
+          ...pubCloseReason !== void 0 && pubCloseReason !== "" ? { closeReason: pubCloseReason } : {},
+          ...diag.wasClean !== void 0 ? { wasClean: diag.wasClean } : {},
+          accepted: diag.accepted,
+          url: diag.url
+        };
+      }
+      this.reportDiagnostic(localEntry, reportEntry);
+    }
+    if (sanitizedCode === "ACCOUNT_AUTH_EXPIRED" || sanitizedCode === "ACCOUNT_AUTH_REQUIRED" || sanitizedCode === "ACCOUNT_AUTH_INVALID") {
+      try {
+        this.options.onAuthError?.(sanitizedCode, message);
+      } catch {
+      }
+    }
+  }
+  handleFrame(frame, sanitizedUrl) {
     const payload = frame.payload;
     if (frame.type === "ping") {
       this.sendControl("pong", payload);
-      return;
+      return false;
     }
     if (frame.type === "connect.incoming") {
       this.incoming(payload);
-      return;
+      return false;
     }
     if (frame.type === "error") {
-      const tunnel2 = typeof payload.connectionId === "string" ? this.tunnels.get(payload.connectionId) : void 0;
-      if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
-      return;
+      if (typeof payload.connectionId === "string") {
+        const tunnel2 = this.tunnels.tunnelFor(payload.connectionId);
+        if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
+        return false;
+      }
+      const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "ERROR";
+      const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
+      this.recordServerError(code, rawMessage, {
+        kind: "protocol",
+        accepted: true,
+        url: sanitizedUrl
+      });
+      return true;
     }
-    if (frame.type !== "secure.handshake" && frame.type !== "relay") return;
-    const tunnel = typeof payload.connectionId === "string" ? this.tunnels.get(payload.connectionId) : void 0;
-    if (tunnel === void 0) return;
+    if (frame.type !== "secure.handshake" && frame.type !== "relay") return false;
+    const tunnel = typeof payload.connectionId === "string" ? this.tunnels.tunnelFor(payload.connectionId) : void 0;
+    if (tunnel === void 0) return false;
     try {
-      if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
+      if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError2("INVALID_MESSAGE", "Frame for another device.");
       if (frame.type === "secure.handshake") void this.handshake(tunnel, payload);
       else this.relay(tunnel, payload);
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+      this.dropTunnel(tunnel, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
     }
+    return false;
   }
   incoming(payload) {
     const { connectionId, clientDeviceId, clientIdentityKey } = payload;
@@ -7965,21 +12730,29 @@ var HostLink = class {
       validKey = typeof clientIdentityKey === "string" && deviceIdFor(clientIdentityKey) === clientDeviceId;
     } catch {
     }
-    if (!validKey || this.tunnels.has(connectionId)) {
+    if (!validKey || this.tunnels.tunnelFor(connectionId) !== void 0) {
       reject("INVALID_MESSAGE");
       return;
     }
-    if (this.tunnels.size >= (this.options.maxTunnels ?? 16)) {
-      reject("HOST_BUSY");
-      return;
+    let admitted = false;
+    try {
+      admitted = this.options.admits(clientDeviceId, clientIdentityKey) === true;
+    } catch {
     }
-    if (!this.options.admits(clientDeviceId, clientIdentityKey)) {
+    if (!admitted) {
       reject("NOT_PAIRED");
       return;
     }
+    this.tunnels.makePendingRoom(clientDeviceId);
     const { identity } = this.options;
+    const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(connectionId) : void 0;
+    const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
     const tunnel = {
       connectionId,
+      connectionIdBytes: idBytes,
+      connectionIdHex: idHex,
+      binaryRelay: idBytes !== void 0,
+      binaryRpc: false,
       deviceId: clientDeviceId,
       identityKey: clientIdentityKey,
       noise: new NoiseIkSession({
@@ -7997,7 +12770,7 @@ var HostLink = class {
       sendTail: Promise.resolve(),
       calls: /* @__PURE__ */ new Map()
     };
-    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS2;
     if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
       tunnel.handshakeTimer = setTimeout(() => {
         tunnel.handshakeTimer = void 0;
@@ -8005,103 +12778,78 @@ var HostLink = class {
       }, handshakeTimeoutMs);
       tunnel.handshakeTimer.unref?.();
     }
-    this.tunnels.set(connectionId, tunnel);
-    this.sendControl("connect.accepted", { connectionId });
+    this.tunnels.pendingTunnels.set(connectionId, tunnel);
+    if (idHex !== void 0) this.tunnelsByHex.set(idHex, tunnel);
+    this.sendControl("connect.accepted", { connectionId, ...tunnel.binaryRelay ? { binary: true } : {} });
   }
   async handshake(tunnel, payload) {
     try {
       if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
-        throw new TunnelError("INVALID_MESSAGE", "Handshake out of order.");
+        throw new TunnelError2("INVALID_MESSAGE", "Handshake out of order.");
       }
       tunnel.stage = "handshake";
       const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
-      const allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
-      if (this.tunnels.get(tunnel.connectionId) !== tunnel) return;
-      if (!allowed) throw new TunnelError("NOT_PAIRED", "The phone is not paired.");
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(this.options.name === void 0 ? {} : { name: this.options.name }));
+      if (!this.tunnels.reserveReadySlot(tunnel)) throw new TunnelError2("HOST_BUSY", "The computer has no free phone slot.");
+      let allowed;
+      try {
+        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch (error) {
+        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
+        throw error;
+      }
+      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+      if (!allowed) throw new TunnelError2("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.options.name === void 0 ? {} : { name: this.options.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
       if (tunnel.handshakeTimer !== void 0) {
         clearTimeout(tunnel.handshakeTimer);
         tunnel.handshakeTimer = void 0;
       }
+      const replacing = [...this.tunnels.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
+      this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+      this.tunnels.releaseReadySlot(tunnel);
       tunnel.stage = "ready";
-      this.options.onReadyCount?.(this.connectedDevices().length);
+      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel);
+      this.tunnels.notifyReadyCount();
       this.sendControl("secure.handshake", {
         connectionId: tunnel.connectionId,
         targetDeviceId: tunnel.deviceId,
         step: 2,
         data: toBase64Url(reply)
       });
+      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "HANDSHAKE_FAILED");
+      this.dropTunnel(tunnel, error instanceof TunnelError2 ? error.code : "HANDSHAKE_FAILED");
     }
   }
   relay(tunnel, payload) {
     if (tunnel.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
-      throw new TunnelError("INVALID_MESSAGE", "Relay frame out of order.");
+      throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
     }
     tunnel.lastCounter = payload.counter;
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
     if (plain === void 0) return;
-    void this.serve(tunnel, decodeMessage(plain));
-  }
-  async serve(tunnel, message) {
-    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
-    const { method, params } = message.payload;
-    const requestId = message.id;
-    let reply;
-    if (typeof method !== "string" || method.length === 0) {
-      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
-    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
-      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
-    } else {
-      const controller = new AbortController();
-      tunnel.calls.set(requestId, controller);
-      try {
-        const result = await this.options.handle(method, params, { deviceId: tunnel.deviceId, signal: controller.signal });
-        reply = createMessage("rpc.response", { requestId, result: result ?? null });
-      } catch (error) {
-        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
-        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
-      } finally {
-        tunnel.calls.delete(requestId);
-      }
-      if (controller.signal.aborted) return;
-    }
-    if (this.tunnels.get(tunnel.connectionId) !== tunnel) return;
-    await this.sendSecure(tunnel, encodeMessage(reply)).catch(() => this.dropTunnel(tunnel, "SEND_FAILED"));
-  }
-  /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
-  sendSecure(tunnel, data) {
-    const run = tunnel.sendTail.then(async () => {
-      for (const plaintext of tunnel.outgoing.encode(data)) {
-        if (this.tunnels.get(tunnel.connectionId) !== tunnel || this.socket === void 0) throw new Error("The tunnel closed.");
-        const ciphertext = tunnel.noise.encrypt(plaintext);
-        const socket = this.socket;
-        const frame = encodeControlFrame(createControlFrame("relay", {
-          connectionId: tunnel.connectionId,
-          targetDeviceId: tunnel.deviceId,
-          counter: tunnel.counter,
-          ciphertext: toBase64Url(ciphertext)
-        }), this.limits);
-        await waitForRelayCapacity(socket, utf8ByteLength(frame));
-        if (this.tunnels.get(tunnel.connectionId) !== tunnel || this.socket !== socket || socket.readyState !== 1) {
-          throw new Error("The tunnel closed.");
-        }
-        socket.send(frame);
-        tunnel.counter += 1;
-      }
-    });
-    tunnel.sendTail = run.catch(() => void 0);
-    return run;
+    const { message, binary } = decodeMessageWithBinary(plain);
+    void this.tunnels.serve(tunnel, message, binary);
   }
   dropTunnel(tunnel, code) {
-    if (this.tunnels.get(tunnel.connectionId) !== tunnel) return;
+    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
+    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
+    if (!wasPending && !wasReady) return;
     if (tunnel.handshakeTimer !== void 0) {
       clearTimeout(tunnel.handshakeTimer);
       tunnel.handshakeTimer = void 0;
     }
-    this.tunnels.delete(tunnel.connectionId);
-    if (tunnel.stage === "ready") this.options.onReadyCount?.(this.connectedDevices().length);
+    this.tunnels.releaseReadySlot(tunnel);
+    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
+    if (tunnel.connectionIdHex !== void 0) this.tunnelsByHex.delete(tunnel.connectionIdHex);
+    if (wasReady) this.tunnels.notifyReadyCount();
     for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
     tunnel.calls.clear();
     tunnel.noise.destroy();
@@ -8115,13 +12863,34 @@ var HostLink = class {
     }
   }
   dropAll() {
-    for (const tunnel of [...this.tunnels.values()]) this.dropTunnel(tunnel, void 0);
+    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) this.dropTunnel(tunnel, void 0);
   }
   sendControl(type, payload) {
     if (this.socket?.readyState !== 1) throw new Error("The Server connection is not open.");
     this.socket.send(encodeControlFrame(createControlFrame(type, payload), this.limits));
   }
 };
+function safeErrorMessage(error) {
+  if (typeof error === "string") return error;
+  if (error !== null && error !== void 0 && typeof error === "object") {
+    try {
+      const msg = error.message;
+      if (typeof msg === "string") return msg;
+    } catch {
+    }
+  }
+  try {
+    return error instanceof Error ? "" : String(error);
+  } catch {
+    return "";
+  }
+}
+function toUint8Array(raw) {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  return void 0;
+}
 
 // node_modules/@noble/ciphers/esm/_arx.js
 var _utf8ToBytes = (str) => Uint8Array.from(str.split("").map((c) => c.charCodeAt(0)));
@@ -9094,21 +13863,27 @@ function constantTimeEqual2(a, b) {
 }
 
 // src/relay-transport.ts
-var RELAY_CAPABILITY2 = "transport.relay";
 var RelayTransport = class extends BaseTransport {
   handshakeHandlers = /* @__PURE__ */ new Set();
   socket;
   bytesSent = 0;
   bytesReceived = 0;
   connectionId;
+  connectionIdBytes;
+  connectionIdHex;
+  serverBinaryRelay = false;
+  binaryRelay = false;
   relayCounter = 0;
+  lastReceivedCounter = -1;
   /** Why the Host or Server dropped a connection that was already set up, such as a phone no longer paired. */
   closeReason;
-  handshake;
   readyResolve;
   readyReject;
   handshakeTimer;
   controlFrameLimits = {};
+  connectGen = 0;
+  connecting = false;
+  abortPreConnect;
   /** Last frame heard from the current socket, unanswered probe start/last ping timestamps (0 = none), and its timer. */
   lastHeard = 0;
   probeAt = 0;
@@ -9125,107 +13900,219 @@ var RelayTransport = class extends BaseTransport {
     this.options = options;
   }
   async connect() {
-    if (this.socket !== void 0) return this.handshake;
+    if (this.socket !== void 0 || this.connecting) return;
+    const gen = ++this.connectGen;
+    let prefetchedToken = this.options.accountToken;
+    if (this.options.getAccountToken !== void 0) {
+      this.connecting = true;
+      try {
+        const fetched = await new Promise((resolve2, reject) => {
+          let settled = false;
+          const finish = (err, value) => {
+            if (settled) return;
+            settled = true;
+            if (this.abortPreConnect === onAbort) this.abortPreConnect = void 0;
+            if (err !== void 0) reject(err);
+            else resolve2(value);
+          };
+          const onAbort = () => finish(Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" }));
+          this.abortPreConnect = onAbort;
+          void Promise.resolve().then(() => this.options.getAccountToken()).then((token) => finish(void 0, token || this.options.accountToken)).catch(() => finish(void 0, this.options.accountToken));
+        });
+        if (this.connectGen !== gen) {
+          throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+        }
+        prefetchedToken = fetched;
+      } finally {
+        if (this.connectGen === gen) this.connecting = false;
+      }
+    }
     this.socket = this.options.createSocket?.(this.url) ?? new WebSocket(this.url);
     this.controlFrameLimits = {};
     this.relayCounter = 0;
+    this.lastReceivedCounter = -1;
+    this.serverBinaryRelay = false;
+    this.binaryRelay = false;
+    this.connectionIdBytes = void 0;
+    this.connectionIdHex = void 0;
     this.closeReason = void 0;
     this.socket.binaryType = "arraybuffer";
-    this.handshake = new Promise((resolve2, reject) => {
-      this.readyResolve = resolve2;
-      this.readyReject = reject;
-      this.handshakeTimer = setTimeout(
-        () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
-        this.options.handshakeTimeoutMs ?? 1e4
-      );
-      const socket = this.socket;
-      const stale = () => this.socket !== socket;
-      let ended = false;
-      let watchdog;
-      const detachHandlers = () => {
-        socket.onopen = null;
-        socket.onmessage = null;
-        socket.onerror = null;
-        socket.onclose = null;
-      };
-      const endSocket = (reason, emit = true) => {
-        if (ended) return;
-        ended = true;
-        detachHandlers();
-        if (reason !== void 0) this.closeReason = reason;
-        socket.close();
-        if (this.socket === socket) {
+    let opened = false;
+    let upgradeError = false;
+    try {
+      await new Promise((resolve2, reject) => {
+        this.readyResolve = resolve2;
+        this.readyReject = reject;
+        this.handshakeTimer = setTimeout(
+          () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
+          this.options.handshakeTimeoutMs ?? 1e4
+        );
+        this.handshakeTimer.unref?.();
+        const socket = this.socket;
+        const stale = () => this.socket !== socket;
+        let ended = false;
+        let suspendGraceUsed = false;
+        let watchdog;
+        const detachHandlers = () => {
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.onclose = null;
+        };
+        const endSocket = (reason, emit = true) => {
+          if (ended) return;
+          ended = true;
+          detachHandlers();
+          if (reason !== void 0) this.closeReason = reason;
+          socket.close();
+          if (this.socket === socket) {
+            this.socket = void 0;
+            this.connectionId = void 0;
+            this.connectionIdBytes = void 0;
+            this.connectionIdHex = void 0;
+            this.binaryRelay = false;
+            this.endCurrent = void 0;
+          }
+          if (watchdog !== void 0) clearInterval(watchdog);
+          this.clearProbe();
+          if (emit) this.emitClose();
+        };
+        this.endCurrent = endSocket;
+        this.lastHeard = Date.now();
+        this.clearProbe();
+        socket.onmessage = (event) => {
+          if (!stale()) {
+            this.lastHeard = Date.now();
+            suspendGraceUsed = false;
+            this.clearProbe();
+            this.handleSocketMessage(event.data);
+          }
+        };
+        socket.onopen = () => {
+          if (stale() || socket.readyState !== 1) return;
+          opened = true;
+          try {
+            this.sendControl("hello", {
+              role: "client",
+              deviceId: this.options.deviceId,
+              identityKey: this.options.identityKey,
+              accessToken: this.options.accessToken,
+              ...prefetchedToken ? { accountToken: prefetchedToken } : {},
+              protocols: [PROTOCOL_VERSION],
+              capabilities: this.offeredCapabilities()
+            });
+          } catch (error) {
+            this.failConnection(error instanceof Error ? error : new Error("Failed to send hello frame"));
+          }
+        };
+        socket.onerror = (event) => {
+          if (stale()) return;
+          const httpCode = extractHttpCapacityCode(event);
+          if (httpCode !== void 0) {
+            this.failConnection(Object.assign(new Error(relayErrorMessage(httpCode)), { code: httpCode }));
+            return;
+          }
+          if (!opened) upgradeError = true;
+          this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
+        };
+        socket.onclose = (event) => {
+          if (ended) return;
+          if (this.socket !== void 0 && stale()) return;
+          ended = true;
+          detachHandlers();
+          if (watchdog !== void 0) clearInterval(watchdog);
+          this.clearProbe();
+          const reasonCode = relayErrorCodeFromText(event?.reason);
+          const closeErr = reasonCode !== void 0 ? Object.assign(new Error(relayErrorMessage(reasonCode)), { code: reasonCode }) : void 0;
+          if (this.readyReject !== void 0) {
+            if (closeErr === void 0 && !opened) upgradeError = true;
+            this.failConnection(closeErr ?? Object.assign(new Error("Relay control channel closed before it was ready"), { code: "SERVER_UNREACHABLE" }));
+          } else if (closeErr !== void 0 && this.closeReason === void 0) {
+            this.closeReason = closeErr;
+          }
           this.socket = void 0;
           this.connectionId = void 0;
-          this.endCurrent = void 0;
-        }
-        if (watchdog !== void 0) clearInterval(watchdog);
-        this.clearProbe();
-        if (emit) this.emitClose();
-      };
-      this.endCurrent = endSocket;
-      this.lastHeard = Date.now();
-      this.clearProbe();
-      socket.onmessage = (event) => {
-        if (!stale()) {
-          this.lastHeard = Date.now();
-          this.clearProbe();
-          this.handleSocketMessage(event.data);
-        }
-      };
-      socket.onopen = () => {
-        if (stale()) return;
-        this.sendControl("hello", {
-          role: "client",
-          deviceId: this.options.deviceId,
-          identityKey: this.options.identityKey,
-          accessToken: this.options.accessToken,
-          protocols: [PROTOCOL_VERSION],
-          capabilities: this.offeredCapabilities()
-        });
-      };
-      socket.onerror = () => {
-        if (!stale()) this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
-      };
-      socket.onclose = () => {
-        if (ended) return;
-        if (this.socket !== void 0 && stale()) return;
-        ended = true;
-        detachHandlers();
-        if (watchdog !== void 0) clearInterval(watchdog);
-        this.clearProbe();
-        if (this.readyReject !== void 0) this.failConnection(Object.assign(new Error("Relay control channel closed before it was ready"), { code: "SERVER_UNREACHABLE" }));
-        this.socket = void 0;
-        this.connectionId = void 0;
-        this.emitClose();
-      };
-      watchdog = setInterval(() => {
-        if (ended || this.socket !== socket || this.connectionId === void 0) return;
-        const now = Date.now();
-        if (this.probeAt > 0) {
-          if (now - Math.max(this.lastHeard, this.probeAt) >= (this.options.probeTimeoutMs ?? 1e4)) {
-            endSocket(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+          this.connectionIdBytes = void 0;
+          this.connectionIdHex = void 0;
+          this.binaryRelay = false;
+          this.emitClose();
+        };
+        const watchdogIntervalMs = this.options.watchdogIntervalMs ?? 5e3;
+        const probeTimeoutMs = this.options.probeTimeoutMs ?? 1e4;
+        const silenceMs = this.options.watchdogSilenceMs ?? 15e3;
+        const wakeGapMs = watchdogIntervalMs * 2;
+        const suspendJumpMs = Math.max(wakeGapMs, probeTimeoutMs);
+        let lastTick = Date.now();
+        watchdog = setInterval(() => {
+          if (ended || this.socket !== socket) return;
+          const now = Date.now();
+          const tickGap = now - lastTick;
+          lastTick = now;
+          if (this.connectionId === void 0) return;
+          const stalledWhileProbing = this.probeAt > 0 && tickGap >= wakeGapMs;
+          if ((tickGap >= suspendJumpMs || stalledWhileProbing) && !suspendGraceUsed) {
+            suspendGraceUsed = true;
+            if (this.probeTimer === void 0 || now >= this.probeDeadline || stalledWhileProbing) {
+              this.clearProbe();
+              this.probe(probeTimeoutMs);
+            }
+            return;
           }
-          return;
+          if (this.probeAt > 0) {
+            if (now - Math.max(this.lastHeard, this.probeAt) >= probeTimeoutMs) {
+              endSocket(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+            } else if (now - this.pingSentAt >= Math.max(1e3, Math.floor(probeTimeoutMs / 2))) {
+              this.probeNow(now);
+            }
+            return;
+          }
+          if (now - this.lastHeard >= silenceMs) this.probeNow(now);
+        }, watchdogIntervalMs);
+        watchdog.unref?.();
+      });
+    } catch (error) {
+      if (upgradeError && this.connectGen === gen && error?.code === "SERVER_UNREACHABLE" && this.options.probeCapacity !== false) {
+        const probeController = new AbortController();
+        const onAbort = () => probeController.abort();
+        this.connecting = true;
+        this.abortPreConnect = onAbort;
+        try {
+          const probed = await probeRelayCapacity(this.url, {
+            fetchFn: this.options.fetch,
+            signal: probeController.signal,
+            timeoutMs: Math.min(1500, this.options.handshakeTimeoutMs ?? 1e4)
+          });
+          if (probed !== void 0 && this.connectGen === gen) {
+            throw Object.assign(new Error(relayErrorMessage(probed)), { code: probed });
+          }
+        } finally {
+          if (this.abortPreConnect === onAbort) this.abortPreConnect = void 0;
+          if (this.connectGen === gen) this.connecting = false;
         }
-        if (now - this.lastHeard >= (this.options.watchdogSilenceMs ?? 15e3)) this.probeNow();
-      }, this.options.watchdogIntervalMs ?? 5e3);
-    });
-    return this.handshake;
+      }
+      throw error;
+    }
   }
   async send(data) {
     if (this.socket?.readyState !== 1) throw new Error("relay transport is not connected");
     if (this.connectionId === void 0) throw new Error("relay connection has not been authorized");
     const socket = this.socket;
-    const frame = encodeControlFrame(createControlFrame("relay", {
-      connectionId: this.connectionId,
-      targetDeviceId: this.options.targetDeviceId,
-      counter: this.relayCounter,
-      ciphertext: toBase64Url(data)
-    }), this.controlFrameLimits);
-    await waitForRelayCapacity(socket, utf8ByteLength(frame));
-    if (this.socket !== socket || socket.readyState !== 1) throw new Error("relay transport is not connected");
-    socket.send(frame);
+    if (this.binaryRelay && this.connectionIdBytes !== void 0) {
+      const frame = encodeBinaryRelayFrame(this.connectionIdBytes, this.relayCounter, data, this.controlFrameLimits);
+      await waitForRelayCapacity(socket, frame.byteLength);
+      if (this.socket !== socket || socket.readyState !== 1) throw new Error("relay transport is not connected");
+      socket.send(frame);
+    } else {
+      const frame = encodeControlFrame(createControlFrame("relay", {
+        connectionId: this.connectionId,
+        targetDeviceId: this.options.targetDeviceId,
+        counter: this.relayCounter,
+        ciphertext: toBase64Url(data)
+      }), this.controlFrameLimits);
+      await waitForRelayCapacity(socket, utf8ByteLength(frame));
+      if (this.socket !== socket || socket.readyState !== 1) throw new Error("relay transport is not connected");
+      socket.send(frame);
+    }
     this.bytesSent += data.byteLength;
     this.relayCounter += 1;
   }
@@ -9274,6 +14161,7 @@ var RelayTransport = class extends BaseTransport {
       if (this.socket !== socket || this.probeAt === 0) return;
       this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
     }, Math.max(0, limit));
+    this.probeTimer.unref?.();
   }
   clearProbe() {
     this.probeAt = 0;
@@ -9295,10 +14183,14 @@ var RelayTransport = class extends BaseTransport {
     }
   }
   async close() {
+    this.connectGen += 1;
+    this.connecting = false;
+    this.abortPreConnect?.();
+    if (this.readyReject !== void 0) {
+      this.failConnection(Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" }));
+      return;
+    }
     this.clearHandshake();
-    this.readyReject?.(Object.assign(new Error("The relay connection was closed before it was ready."), { code: "CLIENT_CLOSED" }));
-    this.readyResolve = void 0;
-    this.readyReject = void 0;
     this.clearProbe();
     const end = this.endCurrent;
     if (end !== void 0) {
@@ -9314,21 +14206,37 @@ var RelayTransport = class extends BaseTransport {
     return { mode: connected ? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
   }
   offeredCapabilities() {
-    return this.options.capabilities ?? [RELAY_CAPABILITY2];
+    return this.options.capabilities ?? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY];
   }
   handleSocketMessage(raw) {
     try {
-      if (typeof raw !== "string") throw new Error("Relay control frames must be text JSON");
+      if (typeof raw !== "string") {
+        if (!this.binaryRelay || this.connectionIdHex === void 0) {
+          throw new Error("Relay control frames must be text JSON");
+        }
+        const bytes = toUint8Array2(raw);
+        if (bytes === void 0) throw new Error("Relay binary frame is invalid");
+        const decoded = decodeBinaryRelayFrame(bytes, this.controlFrameLimits);
+        if (decoded.connectionIdHex !== this.connectionIdHex || decoded.counter <= this.lastReceivedCounter) {
+          throw new Error("Received a relay frame for an unknown connection");
+        }
+        this.lastReceivedCounter = decoded.counter;
+        this.bytesReceived += decoded.ciphertext.byteLength;
+        this.emit(decoded.ciphertext);
+        return;
+      }
       const frame = decodeControlFrame(raw, this.controlFrameLimits);
       if (frame.type === "hello.ack") {
         const payload = frame.payload;
         if (payload.protocol !== PROTOCOL_VERSION) throw new Error("Server selected an unsupported protocol version");
+        clearRelayCapacityProbeCache(this.url);
         const negotiated = acceptNegotiatedCapabilities(this.offeredCapabilities(), payload.capabilities);
         this.controlFrameLimits = {
           maxControlFrameBytes: payload.maxControlFrameBytes,
           maxRelayFrameBytes: payload.maxRelayFrameBytes
         };
-        if (!negotiated.includes(RELAY_CAPABILITY2)) throw new Error("Server did not negotiate the required Relay capability");
+        if (!negotiated.includes(RELAY_CAPABILITY)) throw new Error("Server did not negotiate the required Relay capability");
+        this.serverBinaryRelay = negotiated.includes(RELAY_BINARY_CAPABILITY);
         this.sendControl("connect.request", { hostDeviceId: this.options.targetDeviceId });
         return;
       }
@@ -9338,13 +14246,19 @@ var RelayTransport = class extends BaseTransport {
           throw new Error("connect.accepted did not include a connectionId");
         }
         this.connectionId = payload.connectionId;
+        const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(payload.connectionId) : void 0;
+        this.connectionIdBytes = idBytes;
+        this.connectionIdHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
+        this.binaryRelay = idBytes !== void 0;
         this.finishConnection();
         return;
       }
       if (frame.type === "connect.rejected" || frame.type === "error") {
         const payload = frame.payload;
-        const message = typeof payload.message === "string" ? payload.message : "Server rejected the relay connection";
-        throw Object.assign(new Error(message), { code: payload.code });
+        const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : void 0;
+        const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+        const message = code !== void 0 ? relayErrorMessage(code, rawMessage ?? "Server rejected the relay connection") : rawMessage ?? "Server rejected the relay connection";
+        throw Object.assign(new Error(message), { code });
       }
       if (frame.type === "relay") {
         const payload = frame.payload;
@@ -9408,11 +14322,16 @@ var RelayTransport = class extends BaseTransport {
     this.connectionId = void 0;
   }
   clearHandshake() {
-    this.handshake = void 0;
     if (this.handshakeTimer !== void 0) clearTimeout(this.handshakeTimer);
     this.handshakeTimer = void 0;
   }
 };
+function toUint8Array2(raw) {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  return void 0;
+}
 
 // src/rpc-client.ts
 var RpcClientError = class extends Error {
@@ -9431,6 +14350,7 @@ var RpcClient = class {
   unsubscribeClose;
   connecting;
   closeNotified = false;
+  closeGeneration = 0;
   transport;
   timeoutMs;
   constructor(transport, timeoutMs = 3e4) {
@@ -9439,12 +14359,18 @@ var RpcClient = class {
   }
   async connect() {
     if (this.unsubscribeTransport !== void 0) return this.connecting;
+    const generation = this.closeGeneration;
     this.closeNotified = false;
     const unsubscribe = this.transport.onMessage((data) => this.handleMessage(data));
     this.unsubscribeTransport = unsubscribe;
     this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
     try {
-      this.connecting = this.transport.connect();
+      this.connecting = this.transport.connect().catch((error) => {
+        if (generation !== this.closeGeneration && error?.code === "SERVER_UNREACHABLE") {
+          throw new RpcClientError("CLIENT_CLOSED", "The client closed while connecting.", { cause: error });
+        }
+        throw error;
+      });
       await this.connecting;
     } catch (error) {
       if (this.unsubscribeTransport === unsubscribe) this.detach();
@@ -9453,7 +14379,19 @@ var RpcClient = class {
       if (this.unsubscribeTransport === unsubscribe) this.connecting = void 0;
     }
   }
+  supportsBinary() {
+    return this.transport.supportsBinary?.() === true;
+  }
   rpc(method, params, options = {}) {
+    return this.sendRpc(method, params, void 0, false, options);
+  }
+  rpcBinary(method, params, binary, options = {}) {
+    if (binary !== void 0 && !this.supportsBinary()) {
+      return Promise.reject(new RpcClientError("RPC_ABORTED", `RPC ${method} requires binary support`));
+    }
+    return this.sendRpc(method, params, binary, true, options);
+  }
+  sendRpc(method, params, binary, binaryResult, options) {
     const { signal } = options;
     if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
     const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
@@ -9462,7 +14400,7 @@ var RpcClient = class {
       const timer = setTimeout(() => {
         this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      const pending = { method, resolve: resolve2, reject, timer };
+      const pending = { method, binaryResult, resolve: resolve2, reject, timer };
       if (signal !== void 0) {
         const onAbort = () => {
           if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
@@ -9473,7 +14411,7 @@ var RpcClient = class {
       this.pending.set(request.id, pending);
     });
     try {
-      this.transport.send(encodeMessage(request)).catch((error) => this.rejectPending(request.id, sendError(error)));
+      this.transport.send(encodeMessage(request, binary)).catch((error) => this.rejectPending(request.id, sendError(error)));
     } catch (error) {
       this.rejectPending(request.id, sendError(error));
     }
@@ -9492,6 +14430,9 @@ var RpcClient = class {
     }
     return () => this.closeHandlers.delete(handler);
   }
+  get closeReason() {
+    return this.transport.closeReason;
+  }
   getStats() {
     return this.transport.getStats();
   }
@@ -9499,6 +14440,7 @@ var RpcClient = class {
     this.transport.probe?.(timeoutMs);
   }
   async close() {
+    this.closeGeneration++;
     this.detach();
     this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
     const closing = this.transport.close();
@@ -9518,13 +14460,16 @@ var RpcClient = class {
     this.notifyClose();
   }
   handleMessage(data) {
-    const message = decodeMessage(data);
+    const { message, binary } = decodeMessageWithBinary(data);
     if (message.type === "rpc.response") {
       const payload = message.payload;
-      this.takePending(payload.requestId)?.resolve(payload.result);
+      const pending = this.takePending(payload.requestId);
+      if (pending !== void 0) {
+        pending.resolve(pending.binaryResult ? { result: payload.result, binary } : payload.result);
+      }
     } else if (message.type === "rpc.error") {
       const payload = message.payload;
-      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code }));
+      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: "rpc" }));
     } else if (message.type === "event") {
       for (const handler of this.eventHandlers) handler(message.payload);
     }
@@ -9608,7 +14553,11 @@ var SecureTransport = class {
     });
     this.noise = noise;
     try {
-      const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(this.options.hello ?? {}), this.options.handshakeTimeoutMs ?? 1e4);
+      const localHello = {
+        ...this.options.hello,
+        features: this.options.hello?.features ?? [BINARY_RPC_FEATURE]
+      };
+      const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(localHello), this.options.handshakeTimeoutMs ?? 1e4);
       if (generation !== this.generation) throw new Error("The link closed during the secure handshake.");
       this.remoteHello = decodeHandshakeHello(reply);
     } catch (error) {
@@ -9649,6 +14598,9 @@ var SecureTransport = class {
   onClose(handler) {
     return this.inner.onClose?.(handler) ?? (() => void 0);
   }
+  get closeReason() {
+    return this.inner.closeReason;
+  }
   probe(timeoutMs) {
     this.inner.probe?.(timeoutMs);
   }
@@ -9666,6 +14618,10 @@ var SecureTransport = class {
   }
   getStats() {
     return this.inner.getStats();
+  }
+  /** Whether both sides negotiated raw binary sidecar RPC payloads over Noise. */
+  supportsBinary() {
+    return this.remoteHello?.features?.includes(BINARY_RPC_FEATURE) === true;
   }
   /** What the computer said about itself in the handshake, such as its name. */
   hostHello() {
@@ -9720,16 +14676,1141 @@ async function waitForResponder(inner, noise, hello, timeoutMs) {
   });
 }
 
-// server/server.ts
-import { createServer } from "node:http";
-
-// server/gateway.ts
+// src/direct-host.ts
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { WebSocket as WebSocket2, WebSocketServer } from "ws";
 
+// src/upgrade-reject.ts
+var DEFAULT_UPGRADE_REJECT_TIMEOUT_MS = 1e3;
+var noopError = () => {
+};
+function normalizeUpgradeRejectTimeoutMs(timeoutMs) {
+  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? Math.max(0, Math.floor(timeoutMs)) : DEFAULT_UPGRADE_REJECT_TIMEOUT_MS;
+}
+function createUpgradeRejector(timeoutMs) {
+  const destroyMs = normalizeUpgradeRejectTimeoutMs(timeoutMs);
+  const tracked = /* @__PURE__ */ new Map();
+  const reject = (socket, response) => {
+    rejectUpgradeSocket(socket, response, tracked, destroyMs);
+  };
+  const destroyAll = () => {
+    for (const [socket, cleanup] of [...tracked.entries()]) {
+      cleanup();
+      try {
+        socket.destroy();
+      } catch {
+      }
+    }
+  };
+  return {
+    reject,
+    destroyAll,
+    get size() {
+      return tracked.size;
+    }
+  };
+}
+function rejectUpgradeSocket(socket, response, tracked, timeoutMs) {
+  if (socket.destroyed || socket.closed) return;
+  if (tracked?.has(socket)) return;
+  const destroyMs = normalizeUpgradeRejectTimeoutMs(timeoutMs);
+  const detachError = () => {
+    socket.off?.("error", noopError);
+  };
+  socket.on("error", noopError);
+  socket.once("close", detachError);
+  let cleaned = false;
+  let destroyTimer;
+  const onClose = () => {
+    cleanup();
+  };
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (destroyTimer !== void 0) {
+      clearTimeout(destroyTimer);
+      destroyTimer = void 0;
+    }
+    tracked?.delete(socket);
+    socket.off?.("close", onClose);
+  };
+  tracked?.set(socket, cleanup);
+  socket.once("close", onClose);
+  destroyTimer = setTimeout(() => {
+    cleanup();
+    try {
+      socket.destroy();
+    } catch {
+    }
+  }, destroyMs);
+  destroyTimer.unref?.();
+  if (socket.writableEnded) {
+    cleanup();
+    try {
+      socket.destroy();
+    } catch {
+    }
+    return;
+  }
+  try {
+    socket.resume();
+    socket.end(response);
+  } catch {
+    cleanup();
+    try {
+      socket.destroy();
+    } catch {
+    }
+  }
+}
+
+// src/direct-host.ts
+var SERVER_VERSION = "ds-bot-direct/0.1.0";
+var HEARTBEAT_MS = 25e3;
+var HELLO_TIMEOUT_MS = 1e4;
+var CONNECT_TIMEOUT_MS = 15e3;
+var HANDSHAKE_TIMEOUT_MS3 = 15e3;
+var SOCKET_CLOSE_DEADLINE_MS3 = 250;
+var LIMITS = {
+  maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+  maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES
+};
+var DirectError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+var DirectHostLink = class {
+  options;
+  tunnels;
+  upgradeRejector;
+  server;
+  wss;
+  heartbeat;
+  peers = /* @__PURE__ */ new Set();
+  socketsByAddr = /* @__PURE__ */ new Map();
+  physicalSockets = /* @__PURE__ */ new Set();
+  admissionOverdrafts = 0;
+  generation = 0;
+  running = false;
+  currentStatus = "stopped";
+  lastError;
+  boundHost;
+  boundPort;
+  startPromise;
+  stopPromise;
+  statusWaiters = /* @__PURE__ */ new Set();
+  constructor(options) {
+    if (typeof options.host !== "string" || options.host.trim() === "") {
+      throw new Error("DirectHostLink requires an explicit bind host (e.g. 127.0.0.1 or a Tailscale IP).");
+    }
+    if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
+      throw new Error("The computer's device id does not match its identity key.");
+    }
+    this.options = { ...options, host: options.host.trim() };
+    this.tunnels = new HostTunnelController({
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
+      getSocket: (tunnel) => tunnel.ws.readyState === WebSocket2.OPEN ? tunnel.ws : void 0,
+      sendBinary: (socket, frame) => socket.send(frame, { binary: true }),
+      sendText: (socket, frame) => socket.send(frame),
+      getLimits: () => LIMITS,
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onReadyCount: options.onReadyCount
+    });
+    this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs);
+  }
+  get status() {
+    return this.currentStatus;
+  }
+  get error() {
+    return this.lastError;
+  }
+  get authError() {
+    return void 0;
+  }
+  get listeningHost() {
+    return this.boundHost;
+  }
+  get listeningPort() {
+    return this.boundPort;
+  }
+  get url() {
+    if (this.boundHost === void 0 || this.boundPort === void 0) return void 0;
+    const shown = this.boundHost.includes(":") ? `[${this.boundHost}]` : this.boundHost;
+    return `ws://${shown}:${this.boundPort}${LINK_PATH}`;
+  }
+  reconnectNow() {
+  }
+  start() {
+    if (this.running) return;
+    const gen = ++this.generation;
+    this.running = true;
+    this.stopPromise = void 0;
+    this.lastError = void 0;
+    this.setStatus("connecting");
+    this.startPromise = this.listen(gen);
+  }
+  async waitOnline(timeoutMs = 1e4) {
+    const started = Date.now();
+    while (this.currentStatus !== "online") {
+      if (this.currentStatus === "offline" || this.currentStatus === "stopped") {
+        throw new Error(this.lastError ?? "The direct listener could not start.");
+      }
+      const left = timeoutMs - (Date.now() - started);
+      if (left <= 0) throw new Error("The direct listener did not start in time.");
+      await new Promise((resolve2) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.statusWaiters.delete(done);
+          resolve2();
+        };
+        const timer = setTimeout(done, left);
+        this.statusWaiters.add(done);
+      });
+    }
+  }
+  async stop() {
+    if (!this.running && this.stopPromise !== void 0) return this.stopPromise;
+    const stoppedGen = this.generation;
+    const stopToken = ++this.generation;
+    this.running = false;
+    const pending = this.startPromise;
+    this.startPromise = void 0;
+    if (this.heartbeat !== void 0) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = void 0;
+    }
+    for (const peer of [...this.peers]) {
+      if (peer.record.generation <= stoppedGen) this.closePeer(peer);
+    }
+    const rejector = this.upgradeRejector;
+    this.upgradeRejector = createUpgradeRejector(this.options.upgradeRejectTimeoutMs);
+    rejector.destroyAll();
+    this.destroyPhysicalSockets(stoppedGen);
+    const wss = this.wss;
+    this.wss = void 0;
+    wss?.close();
+    const server = this.server;
+    this.server = void 0;
+    this.boundHost = void 0;
+    this.boundPort = void 0;
+    const closing = (async () => {
+      if (server !== void 0) {
+        server.closeAllConnections();
+        await new Promise((resolve2) => {
+          if (!server.listening) {
+            try {
+              server.close(() => resolve2());
+            } catch {
+              resolve2();
+            }
+            return;
+          }
+          server.close(() => resolve2());
+        });
+      }
+      if (pending !== void 0) await pending.catch(() => {
+      });
+      for (const peer of [...this.peers]) {
+        if (peer.record.generation <= stoppedGen) this.closePeer(peer);
+      }
+      rejector.destroyAll();
+      this.destroyPhysicalSockets(stoppedGen);
+      if (this.generation === stopToken) {
+        this.boundHost = void 0;
+        this.boundPort = void 0;
+        this.setStatus("stopped");
+      }
+    })();
+    this.stopPromise = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.stopPromise === closing) this.stopPromise = void 0;
+    }
+  }
+  cleanupListener(gen, server, wss, rejector) {
+    for (const peer of [...this.peers]) {
+      if (peer.record.generation === gen) this.closePeer(peer);
+    }
+    rejector?.destroyAll();
+    this.destroyPhysicalSockets(gen, true);
+    if (this.wss === wss) this.wss = void 0;
+    try {
+      wss?.close();
+    } catch {
+    }
+    if (this.server === server) this.server = void 0;
+    if (server !== void 0) {
+      try {
+        server.closeAllConnections();
+      } catch {
+      }
+      try {
+        server.close();
+      } catch {
+      }
+    }
+    if (this.generation === gen) {
+      if (this.heartbeat !== void 0) {
+        clearInterval(this.heartbeat);
+        this.heartbeat = void 0;
+      }
+      this.boundHost = void 0;
+      this.boundPort = void 0;
+    }
+  }
+  destroyPhysicalSockets(generation, exact = false) {
+    for (const record of [...this.physicalSockets]) {
+      if (exact ? record.generation !== generation : record.generation > generation) continue;
+      this.releasePhysicalSocket(record);
+      if (!record.socket.destroyed) {
+        if (record.socket.listenerCount("error") === 0) record.socket.on("error", () => {
+        });
+        try {
+          record.socket.destroy();
+        } catch {
+        }
+      }
+    }
+  }
+  connectedDevices() {
+    return this.tunnels.connectedDevices();
+  }
+  disconnect(deviceId) {
+    this.tunnels.disconnect(deviceId);
+  }
+  emit(event, data, forDevice) {
+    this.tunnels.emit(event, data, forDevice);
+  }
+  setStatus(status) {
+    transitionHostStatus(this.currentStatus, status, (next) => {
+      this.currentStatus = next;
+    }, this.statusWaiters, this.options.onStatus);
+  }
+  maxPhysicalSockets() {
+    return this.tunnels.readyLimit() * 4;
+  }
+  maxAdmissionOverdrafts() {
+    return Math.min(4, this.maxPhysicalSockets());
+  }
+  admitPhysicalSocket(address) {
+    const maxPerAddr = positiveLimit(this.options.maxSocketsPerAddress, 32);
+    const totalFull = this.physicalSockets.size >= this.maxPhysicalSockets();
+    const addressFull = (this.socketsByAddr.get(address) ?? 0) >= maxPerAddr;
+    if (!totalFull && !addressFull) return true;
+    let evicted = false;
+    if (addressFull) {
+      if (!this.evictReclaimableForAdmission(address)) return false;
+      evicted = true;
+    }
+    if (totalFull && !evicted && !this.evictReclaimableForAdmission(void 0)) return false;
+    return true;
+  }
+  evictReclaimableForAdmission(address) {
+    if (this.admissionOverdrafts >= this.maxAdmissionOverdrafts()) return false;
+    const candidate = this.oldestReclaimablePeer(address);
+    if (candidate === void 0) return false;
+    if (!candidate.record.admissionOverdraft) {
+      candidate.record.admissionOverdraft = true;
+      this.admissionOverdrafts += 1;
+    }
+    this.gracefulClosePeer(candidate, 4001, "PREAUTH_EVICTED");
+    return true;
+  }
+  oldestReclaimablePeer(address) {
+    let best;
+    let bestWeight = 0;
+    for (const peer of this.peers) {
+      if (peer.retired || address !== void 0 && peer.address !== address) continue;
+      const tunnel = peer.tunnel;
+      const pending = tunnel !== void 0 && this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
+      if (tunnel !== void 0 && !pending) continue;
+      const weight = tunnel === void 0 ? 0 : 1;
+      if (best === void 0 || weight < bestWeight || weight === bestWeight && peer.acceptedAt < best.acceptedAt) {
+        best = peer;
+        bestWeight = weight;
+      }
+    }
+    return best;
+  }
+  releasePhysicalSocket(record) {
+    if (!this.physicalSockets.delete(record)) return;
+    if (record.admissionOverdraft) this.admissionOverdrafts = Math.max(0, this.admissionOverdrafts - 1);
+    const current = this.socketsByAddr.get(record.address) ?? 0;
+    if (current <= 1) this.socketsByAddr.delete(record.address);
+    else this.socketsByAddr.set(record.address, current - 1);
+  }
+  async listen(gen) {
+    let wss;
+    let server;
+    let rejector;
+    try {
+      wss = new WebSocketServer({
+        noServer: true,
+        maxPayload: MAX_RELAY_FRAME_BYTES,
+        perMessageDeflate: false
+      });
+      rejector = createUpgradeRejector(this.options.upgradeRejectTimeoutMs);
+      server = createServer((req, res) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (req.method === "GET" && pathname === "/healthz") {
+          res.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
+          return;
+        }
+        if (req.method === "GET" && pathname === "/v1/auth-info") {
+          res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff"
+          }).end(JSON.stringify({ authMode: "off" }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      const activeWss = wss;
+      const activeServer = server;
+      const activeRejector = rejector;
+      activeServer.on("upgrade", (req, socket, head) => {
+        if (socket.destroyed || socket.closed) return;
+        if (!this.running || this.generation !== gen || this.server !== activeServer) {
+          socket.on("error", () => {
+          });
+          try {
+            socket.destroy();
+          } catch {
+          }
+          return;
+        }
+        let pathname = "";
+        try {
+          pathname = new URL(req.url ?? "/", "http://local").pathname;
+        } catch {
+          activeRejector.reject(socket, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        if (pathname !== LINK_PATH) {
+          activeRejector.reject(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        if (req.headers.origin !== void 0) {
+          activeRejector.reject(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        const address = req.socket.remoteAddress ?? "unknown";
+        if (!this.admitPhysicalSocket(address)) {
+          const status = this.physicalSockets.size >= this.maxPhysicalSockets() ? "503 Service Unavailable" : "429 Too Many Requests";
+          activeRejector.reject(socket, `HTTP/1.1 ${status}\r
+Connection: close\r
+\r
+`);
+          return;
+        }
+        if (socket.destroyed || socket.closed) return;
+        const record = { socket, address, openedAt: Date.now(), admissionOverdraft: false, generation: gen };
+        this.physicalSockets.add(record);
+        this.socketsByAddr.set(address, (this.socketsByAddr.get(address) ?? 0) + 1);
+        socket.once("close", () => this.releasePhysicalSocket(record));
+        activeWss.handleUpgrade(req, socket, head, (ws) => {
+          if (!this.running || this.generation !== gen || this.server !== activeServer) {
+            this.releasePhysicalSocket(record);
+            try {
+              ws.terminate();
+            } catch {
+            }
+            return;
+          }
+          this.acceptPeer(ws, address, record);
+        });
+      });
+      this.wss = activeWss;
+      this.server = activeServer;
+      this.upgradeRejector = activeRejector;
+      await new Promise((resolve2, reject) => {
+        const cleanup = () => {
+          activeServer.off("error", onError);
+          activeServer.off("listening", onListening);
+          activeServer.off("close", onClose);
+        };
+        const onError = (error) => {
+          cleanup();
+          reject(error);
+        };
+        const onListening = () => {
+          cleanup();
+          resolve2();
+        };
+        const onClose = () => {
+          cleanup();
+          resolve2();
+        };
+        activeServer.once("error", onError);
+        activeServer.once("listening", onListening);
+        activeServer.once("close", onClose);
+        activeServer.listen(this.options.port, this.options.host);
+      });
+      if (!this.running || this.generation !== gen || this.server !== activeServer || !activeServer.listening) {
+        this.cleanupListener(gen, activeServer, activeWss, activeRejector);
+        return;
+      }
+      const addr = activeServer.address();
+      this.boundHost = addr.address;
+      this.boundPort = addr.port;
+      this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_MS);
+      this.heartbeat.unref();
+      this.lastError = void 0;
+      this.setStatus("online");
+    } catch (error) {
+      this.cleanupListener(gen, server, wss, rejector);
+      if (!this.running || this.generation !== gen) return;
+      this.running = false;
+      this.lastError = error instanceof Error ? error.message : String(error);
+      this.setStatus("offline");
+    }
+  }
+  beat() {
+    const now = Date.now();
+    for (const peer of [...this.peers]) {
+      if (now - peer.lastPong > HEARTBEAT_MS * 2.5) {
+        this.closePeer(peer);
+        continue;
+      }
+      if (peer.helloDone && peer.ws.readyState === WebSocket2.OPEN) {
+        peer.nonce = randomUUID();
+        try {
+          this.sendControl(peer.ws, "ping", { nonce: peer.nonce });
+        } catch {
+          this.closePeer(peer);
+        }
+      }
+    }
+  }
+  acceptPeer(ws, address, record) {
+    const peer = {
+      ws,
+      address,
+      helloDone: false,
+      binaryRelay: false,
+      lastPong: Date.now(),
+      acceptedAt: record.openedAt,
+      retired: false,
+      record
+    };
+    this.peers.add(peer);
+    peer.helloTimer = setTimeout(() => {
+      peer.helloTimer = void 0;
+      if (!peer.helloDone) this.closePeer(peer);
+    }, HELLO_TIMEOUT_MS);
+    peer.helloTimer.unref();
+    ws.on("message", (data, isBinary) => {
+      if (peer.retired || !this.peers.has(peer)) return;
+      peer.lastPong = Date.now();
+      this.onPeerMessage(peer, data, isBinary);
+    });
+    ws.on("close", () => this.cleanupPeer(peer));
+    ws.on("error", () => this.cleanupPeer(peer));
+  }
+  onPeerMessage(peer, raw, isBinary) {
+    if (peer.retired || !this.peers.has(peer)) return;
+    try {
+      if (isBinary) {
+        if (!peer.helloDone || !peer.binaryRelay || peer.tunnel === void 0 || !peer.tunnel.binaryRelay) {
+          throw new DirectError("INVALID_MESSAGE", "Control frames must be text JSON.");
+        }
+        this.handleBinaryRelay(peer.tunnel, rawToUint8Array(raw));
+        return;
+      }
+      const text = typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : Buffer.concat(raw).toString("utf8");
+      const frame = decodeControlFrame(text, LIMITS);
+      if (!peer.helloDone) {
+        if (frame.type !== "hello") throw new DirectError("INVALID_MESSAGE", "Expected hello first.");
+        this.handleHello(peer, frame.payload);
+        return;
+      }
+      this.handleFrame(peer, frame);
+    } catch (error) {
+      const code = error instanceof DirectError ? error.code : "INVALID_MESSAGE";
+      const message = error instanceof Error ? error.message : String(error);
+      if (peer.tunnel !== void 0) {
+        this.dropTunnel(peer.tunnel, code);
+      } else {
+        try {
+          this.sendControl(peer.ws, "error", { code, message });
+        } catch {
+        }
+      }
+      this.gracefulClosePeer(peer, 4001, code);
+    }
+  }
+  handleHello(peer, payload) {
+    if (payload.role !== "client") throw new DirectError("INVALID_MESSAGE", "Direct listener only accepts client connections.");
+    if (!Array.isArray(payload.protocols) || !payload.protocols.includes(PROTOCOL_VERSION)) {
+      throw new DirectError("UNSUPPORTED_PROTOCOL", "Protocol version is not supported.");
+    }
+    if (!Array.isArray(payload.capabilities) || !payload.capabilities.includes(RELAY_CAPABILITY)) {
+      throw new DirectError("CAPABILITY_NOT_SUPPORTED", "Required relay capability missing.");
+    }
+    const { deviceId, identityKey } = payload;
+    let validKey = false;
+    try {
+      validKey = typeof identityKey === "string" && typeof deviceId === "string" && deviceIdFor(identityKey) === deviceId;
+    } catch {
+    }
+    if (!validKey) throw new DirectError("AUTH_INVALID", "Invalid device identity.");
+    const hasBinaryRelay = payload.capabilities.includes(RELAY_BINARY_CAPABILITY);
+    peer.deviceId = deviceId;
+    peer.identityKey = identityKey;
+    peer.helloDone = true;
+    peer.binaryRelay = hasBinaryRelay;
+    if (peer.helloTimer !== void 0) {
+      clearTimeout(peer.helloTimer);
+      peer.helloTimer = void 0;
+    }
+    const connectTimeoutMs = this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+    if (Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0) {
+      peer.connectTimer = setTimeout(() => {
+        peer.connectTimer = void 0;
+        if (peer.tunnel === void 0) this.gracefulClosePeer(peer, 4001, "CONNECT_TIMEOUT");
+      }, connectTimeoutMs);
+      peer.connectTimer.unref();
+    }
+    this.sendControl(peer.ws, "hello.ack", {
+      protocol: PROTOCOL_VERSION,
+      serverVersion: SERVER_VERSION,
+      connectionSessionId: randomUUID(),
+      heartbeatIntervalMs: HEARTBEAT_MS,
+      maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+      maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
+      capabilities: hasBinaryRelay ? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY] : [RELAY_CAPABILITY],
+      authMode: "off"
+    });
+  }
+  handleFrame(peer, frame) {
+    const payload = frame.payload;
+    if (frame.type === "ping") {
+      this.sendControl(peer.ws, "pong", { nonce: payload.nonce });
+      return;
+    }
+    if (frame.type === "pong") {
+      if (peer.nonce !== void 0 && payload.nonce === peer.nonce) {
+        peer.lastPong = Date.now();
+        peer.nonce = void 0;
+      }
+      return;
+    }
+    if (frame.type === "connect.request") {
+      this.handleConnectRequest(peer, frame.payload);
+      return;
+    }
+    const tunnel = peer.tunnel;
+    if (tunnel === void 0 || payload.connectionId !== tunnel.connectionId) {
+      throw new DirectError("CONNECTION_NOT_FOUND", "Unknown connection.");
+    }
+    if (payload.targetDeviceId !== this.options.identity.deviceId) {
+      throw new DirectError("INVALID_MESSAGE", "Frame targets another host.");
+    }
+    if (frame.type === "secure.handshake") {
+      void this.handleHandshake(tunnel, frame.payload);
+      return;
+    }
+    if (frame.type === "relay") {
+      this.handleRelay(tunnel, frame.payload);
+      return;
+    }
+    throw new DirectError("INVALID_MESSAGE", "Unexpected frame type.");
+  }
+  handleConnectRequest(peer, payload) {
+    if (payload.hostDeviceId !== this.options.identity.deviceId) {
+      this.sendControl(peer.ws, "error", { code: "HOST_OFFLINE", message: "The computer is offline.", retryable: true });
+      return;
+    }
+    const clientDeviceId = peer.deviceId;
+    const clientIdentityKey = peer.identityKey;
+    if (peer.tunnel !== void 0) {
+      this.dropTunnel(peer.tunnel, "INVALID_MESSAGE");
+      return;
+    }
+    const connectionId = randomUUID();
+    if (!this.options.admits(clientDeviceId, clientIdentityKey)) {
+      this.sendControl(peer.ws, "connect.rejected", { connectionId, code: "NOT_PAIRED", message: "NOT_PAIRED" });
+      return;
+    }
+    if (peer.connectTimer !== void 0) {
+      clearTimeout(peer.connectTimer);
+      peer.connectTimer = void 0;
+    }
+    this.tunnels.makePendingRoom(clientDeviceId);
+    const { identity } = this.options;
+    const idBytes = peer.binaryRelay ? uuidToBytes(connectionId) : void 0;
+    const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
+    const tunnel = {
+      connectionId,
+      connectionIdBytes: idBytes,
+      connectionIdHex: idHex,
+      binaryRelay: idBytes !== void 0,
+      binaryRpc: false,
+      ws: peer.ws,
+      deviceId: clientDeviceId,
+      identityKey: clientIdentityKey,
+      noise: new NoiseIkSession({
+        role: "responder",
+        localPrivateKey: identity.privateKey,
+        localPublicKey: identity.publicKey,
+        remotePublicKey: clientIdentityKey,
+        prologue: createNoisePrologue(connectionId, identity.deviceId, clientDeviceId)
+      }),
+      stage: "accepted",
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      counter: 0,
+      lastCounter: -1,
+      sendTail: Promise.resolve(),
+      calls: /* @__PURE__ */ new Map()
+    };
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS3;
+    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
+      tunnel.handshakeTimer = setTimeout(() => {
+        tunnel.handshakeTimer = void 0;
+        if (tunnel.stage !== "ready") this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT");
+      }, handshakeTimeoutMs);
+      tunnel.handshakeTimer.unref();
+    }
+    peer.tunnel = tunnel;
+    this.tunnels.pendingTunnels.set(connectionId, tunnel);
+    this.sendControl(peer.ws, "connect.accepted", { connectionId, ...tunnel.binaryRelay ? { binary: true } : {} });
+  }
+  async handleHandshake(tunnel, payload) {
+    try {
+      if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
+        throw new DirectError("INVALID_MESSAGE", "Handshake out of order.");
+      }
+      tunnel.stage = "handshake";
+      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
+      if (!this.tunnels.reserveReadySlot(tunnel)) throw new DirectError("HOST_BUSY", "The computer has no free phone slot.");
+      let allowed;
+      try {
+        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch (error) {
+        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
+        throw error;
+      }
+      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+      if (!allowed) throw new DirectError("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.options.name === void 0 ? {} : { name: this.options.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
+      const replacing = [...this.tunnels.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
+      this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+      this.tunnels.releaseReadySlot(tunnel);
+      tunnel.stage = "ready";
+      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel);
+      this.tunnels.notifyReadyCount();
+      this.sendControl(tunnel.ws, "secure.handshake", {
+        connectionId: tunnel.connectionId,
+        targetDeviceId: tunnel.deviceId,
+        step: 2,
+        data: toBase64Url(reply)
+      });
+      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof DirectError ? error.code : "HANDSHAKE_FAILED");
+    }
+  }
+  handleBinaryRelay(tunnel, bytes) {
+    if (tunnel.stage !== "ready" || tunnel.connectionIdHex === void 0) {
+      throw new DirectError("INVALID_MESSAGE", "Binary relay frame received before tunnel was ready.");
+    }
+    const decoded = decodeBinaryRelayFrame(bytes, LIMITS);
+    if (decoded.connectionIdHex !== tunnel.connectionIdHex || decoded.counter <= tunnel.lastCounter) {
+      throw new DirectError("INVALID_MESSAGE", "Binary relay frame out of order.");
+    }
+    tunnel.lastCounter = decoded.counter;
+    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
+    if (plain === void 0) return;
+    const { message, binary } = decodeMessageWithBinary(plain);
+    void this.tunnels.serve(tunnel, message, binary);
+  }
+  handleRelay(tunnel, payload) {
+    if (tunnel.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
+      throw new DirectError("INVALID_MESSAGE", "Relay frame out of order.");
+    }
+    tunnel.lastCounter = payload.counter;
+    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
+    if (plain === void 0) return;
+    const { message, binary } = decodeMessageWithBinary(plain);
+    void this.tunnels.serve(tunnel, message, binary);
+  }
+  dropTunnel(tunnel, code) {
+    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
+    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
+    if (!wasPending && !wasReady) return;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    this.tunnels.releaseReadySlot(tunnel);
+    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
+    for (const peer of this.peers) {
+      if (peer.tunnel === tunnel) peer.tunnel = void 0;
+    }
+    if (wasReady) this.tunnels.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    if (code !== void 0 && tunnel.ws.readyState === WebSocket2.OPEN) {
+      try {
+        this.sendControl(tunnel.ws, "connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
+      } catch {
+      }
+    }
+    if (code !== void 0) {
+      const owningPeer = [...this.peers].find((peer) => peer.ws === tunnel.ws);
+      if (owningPeer !== void 0) this.gracefulClosePeer(owningPeer, 4001, code);
+    }
+  }
+  gracefulClosePeer(peer, closeCode, reason) {
+    this.cleanupPeer(peer);
+    closeSocketWithHardDeadline(peer.ws, closeCode, reason, SOCKET_CLOSE_DEADLINE_MS3);
+  }
+  cleanupPeer(peer) {
+    if (!this.peers.has(peer)) return;
+    peer.retired = true;
+    this.peers.delete(peer);
+    if (peer.helloTimer !== void 0) {
+      clearTimeout(peer.helloTimer);
+      peer.helloTimer = void 0;
+    }
+    if (peer.connectTimer !== void 0) {
+      clearTimeout(peer.connectTimer);
+      peer.connectTimer = void 0;
+    }
+    if (peer.tunnel !== void 0) {
+      const tunnel = peer.tunnel;
+      peer.tunnel = void 0;
+      this.dropTunnel(tunnel, void 0);
+    }
+  }
+  closePeer(peer) {
+    this.cleanupPeer(peer);
+    try {
+      peer.ws.terminate();
+    } catch {
+    }
+  }
+  sendControl(ws, type, payload) {
+    if (ws.readyState !== WebSocket2.OPEN) throw new Error("The client connection is not open.");
+    ws.send(encodeControlFrame(createControlFrame(type, payload), LIMITS));
+  }
+};
+function rawToUint8Array(raw) {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  return Buffer.concat(raw);
+}
+
+// server/server.ts
+import { chmodSync, lstatSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { createServer as createServer2 } from "node:http";
+import { createConnection } from "node:net";
+import { isAbsolute as isAbsolute2 } from "node:path";
+
+// server/auth.ts
+import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+var DEFAULT_AUDIENCE = "dsbot-cloud";
+var DEFAULT_JWKS_TTL_MS = 5 * 6e4;
+var DEFAULT_JWKS_REFRESH_MIN_INTERVAL_MS = 1e4;
+var UNKNOWN_KID_TTL_MS = 6e4;
+var MAX_UNKNOWN_KIDS = 1024;
+var JWKS_FETCH_TIMEOUT_MS = 8e3;
+var MAX_TOKEN_CHARS = 4096;
+function isLoopbackHostname(hostname) {
+  const bare = hostname.toLowerCase();
+  return bare === "127.0.0.1" || bare === "localhost" || bare === "[::1]" || bare === "::1";
+}
+function normalizeAuthOrigin(rawIssuer) {
+  if (typeof rawIssuer !== "string" || rawIssuer.trim() === "") return void 0;
+  try {
+    const parsed = new URL(rawIssuer.trim());
+    if (parsed.username !== "" || parsed.password !== "") return void 0;
+    const isHttps = parsed.protocol === "https:";
+    const isLoopbackHttp = parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname);
+    if (!isHttps && !isLoopbackHttp) return void 0;
+    return parsed.origin;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeSecureHttpUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || rawUrl.trim() === "") return void 0;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "") return void 0;
+    const isHttps = parsed.protocol === "https:";
+    const isLoopbackHttp = parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname);
+    if (!isHttps && !isLoopbackHttp) return void 0;
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return void 0;
+  }
+}
+function decodeBase64Url(segment) {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) throw new Error("Invalid base64url");
+  return Buffer.from(segment, "base64url");
+}
+function importStaticKeys(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "") return [];
+  if (trimmed.startsWith("-----BEGIN ")) {
+    const key = createPublicKey(trimmed);
+    if (key.asymmetricKeyType !== "ed25519") throw new Error("Static public key must be Ed25519");
+    return [{ key }];
+  }
+  const parsed = JSON.parse(trimmed);
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.keys) ? parsed.keys : [parsed];
+  return importJwkList(list);
+}
+function importJwkList(list, options = {}) {
+  const keys = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const jwk = item;
+    if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || typeof jwk.x !== "string") continue;
+    const publicOnly = { kty: "OKP", crv: "Ed25519", x: jwk.x };
+    try {
+      const key = createPublicKey({ key: publicOnly, format: "jwk" });
+      keys.push({ kid: typeof jwk.kid === "string" && jwk.kid !== "" ? jwk.kid : void 0, key });
+    } catch (error) {
+      if (!options.skipInvalid) throw error;
+    }
+  }
+  return keys;
+}
+var AccountAuthenticator = class {
+  mode;
+  issuer;
+  authOrigin;
+  audience;
+  jwksUrl;
+  staticKeys;
+  jwksTtlMs;
+  jwksRefreshMinIntervalMs;
+  clockSkewSec;
+  fetchFn;
+  cachedKeys = [];
+  cacheExpiresAt = 0;
+  lastFetchAt = 0;
+  unknownKids = /* @__PURE__ */ new Map();
+  lastFetchOk = false;
+  inFlight;
+  constructor(config) {
+    this.mode = config.mode;
+    if (config.issuer !== void 0 && config.issuer.trim() !== "") {
+      const normalized = normalizeSecureHttpUrl(config.issuer);
+      if (normalized === void 0) {
+        throw new Error("DSBOT_LINK_AUTH_ISSUER must be an https:// URL (or loopback http:// for local testing)");
+      }
+      this.issuer = normalized;
+      this.authOrigin = normalizeAuthOrigin(normalized);
+    }
+    if (config.jwksUrl !== void 0 && config.jwksUrl.trim() !== "") {
+      const normalizedJwks = normalizeSecureHttpUrl(config.jwksUrl);
+      if (normalizedJwks === void 0) {
+        throw new Error("DSBOT_LINK_AUTH_JWKS_URL must be an https:// URL (or loopback http:// for local testing)");
+      }
+      this.jwksUrl = normalizedJwks;
+    } else if (this.issuer !== void 0) {
+      this.jwksUrl = `${this.issuer}/.well-known/jwks.json`;
+    }
+    this.audience = config.audience?.trim() || DEFAULT_AUDIENCE;
+    this.staticKeys = config.publicKey ? importStaticKeys(config.publicKey) : [];
+    this.jwksTtlMs = config.jwksCacheTtlMs ?? DEFAULT_JWKS_TTL_MS;
+    this.jwksRefreshMinIntervalMs = config.jwksRefreshMinIntervalMs ?? DEFAULT_JWKS_REFRESH_MIN_INTERVAL_MS;
+    this.clockSkewSec = config.clockSkewSec ?? 30;
+    this.fetchFn = config.fetchFn ?? fetch;
+    if (this.mode !== "off" && this.staticKeys.length === 0 && this.jwksUrl === void 0) {
+      throw new Error("Relay account auth requires DSBOT_LINK_AUTH_PUBLIC_KEY, DSBOT_LINK_AUTH_JWKS_URL, or DSBOT_LINK_AUTH_ISSUER");
+    }
+  }
+  info() {
+    return {
+      authMode: this.mode,
+      ...this.issuer !== void 0 ? { authIssuer: this.issuer } : {}
+    };
+  }
+  async verify(token, nowSec = Math.floor(Date.now() / 1e3)) {
+    if (this.mode === "off") return { ok: true };
+    const raw = typeof token === "string" ? token.trim() : "";
+    if (raw === "") {
+      if (this.mode === "optional") return { ok: true };
+      return {
+        ok: false,
+        code: "ACCOUNT_AUTH_REQUIRED",
+        message: "Sign in with your MoMo bot account to use this Relay Server."
+      };
+    }
+    if (raw.length > MAX_TOKEN_CHARS) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token is invalid." };
+    }
+    const parts = raw.split(".");
+    if (parts.length !== 3) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token is invalid." };
+    }
+    let header;
+    let payload;
+    let signature;
+    try {
+      header = JSON.parse(decodeBase64Url(parts[0]).toString("utf8"));
+      payload = JSON.parse(decodeBase64Url(parts[1]).toString("utf8"));
+      signature = decodeBase64Url(parts[2]);
+    } catch {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token is invalid." };
+    }
+    if (!header || typeof header !== "object" || Array.isArray(header) || header.alg !== "EdDSA" || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token is invalid." };
+    }
+    const kid = typeof header.kid === "string" && header.kid !== "" ? header.kid : void 0;
+    const signingData = Buffer.from(`${parts[0]}.${parts[1]}`, "utf8");
+    const first = await this.keysFor(kid, false);
+    let verified = verifyWithAny(signingData, signature, first.keys, kid);
+    if (!verified && this.jwksUrl !== void 0 && !first.fetched && !this.isUnknownKid(kid)) {
+      const retry = await this.keysFor(kid, true);
+      if (retry.fetched) verified = verifyWithAny(signingData, signature, retry.keys, kid);
+    }
+    if (!verified) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token signature is invalid." };
+    }
+    if (typeof payload.sub !== "string" || payload.sub.trim() === "") {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token subject is missing." };
+    }
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token expiry is missing." };
+    }
+    if (nowSec - this.clockSkewSec >= payload.exp) {
+      return { ok: false, code: "ACCOUNT_AUTH_EXPIRED", message: "Account session expired. Refreshing sign-in." };
+    }
+    if (payload.nbf !== void 0 && (typeof payload.nbf !== "number" || !Number.isFinite(payload.nbf) || nowSec + this.clockSkewSec < payload.nbf)) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token is not valid yet." };
+    }
+    if (this.issuer !== void 0 && payload.iss !== this.issuer) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token issuer does not match this Server." };
+    }
+    const aud = payload.aud;
+    const audMatch = Array.isArray(aud) ? aud.includes(this.audience) : aud === this.audience;
+    if (!audMatch) {
+      return { ok: false, code: "ACCOUNT_AUTH_INVALID", message: "Account token audience is invalid." };
+    }
+    return { ok: true, accountId: payload.sub };
+  }
+  isUnknownKid(kid) {
+    if (kid === void 0) return false;
+    const expiresAt = this.unknownKids.get(kid);
+    if (expiresAt === void 0) return false;
+    if (Date.now() >= expiresAt) {
+      this.unknownKids.delete(kid);
+      return false;
+    }
+    return true;
+  }
+  markUnknownKid(kid) {
+    if (kid === void 0) return;
+    const now = Date.now();
+    if (this.unknownKids.size >= MAX_UNKNOWN_KIDS) {
+      for (const [entry, exp] of this.unknownKids) {
+        if (now >= exp) this.unknownKids.delete(entry);
+      }
+      if (this.unknownKids.size >= MAX_UNKNOWN_KIDS) this.unknownKids.clear();
+    }
+    this.unknownKids.set(kid, now + UNKNOWN_KID_TTL_MS);
+  }
+  async keysFor(kid, forceRefresh) {
+    const now = Date.now();
+    const hasStaticMatch = this.staticKeys.length > 0 && (kid === void 0 || this.staticKeys.some((k) => k.kid === void 0 || k.kid === kid));
+    if (hasStaticMatch && !forceRefresh) return { keys: this.staticKeys, fetched: false };
+    if (this.jwksUrl === void 0) return { keys: this.staticKeys, fetched: false };
+    const cacheValid = this.cachedKeys.length > 0 && now < this.cacheExpiresAt;
+    const cacheHasKid = kid === void 0 || this.cachedKeys.some((k) => k.kid === void 0 || k.kid === kid);
+    if (!forceRefresh && cacheValid && cacheHasKid) {
+      return { keys: [...this.staticKeys, ...this.cachedKeys], fetched: false };
+    }
+    if (!forceRefresh && cacheValid && this.isUnknownKid(kid)) {
+      return { keys: [...this.staticKeys, ...this.cachedKeys], fetched: false };
+    }
+    if (this.inFlight === void 0) {
+      if (this.lastFetchAt > 0 && now - this.lastFetchAt < this.jwksRefreshMinIntervalMs) {
+        if (cacheValid && !cacheHasKid && this.lastFetchOk) this.markUnknownKid(kid);
+        return { keys: [...this.staticKeys, ...this.cachedKeys], fetched: false };
+      }
+      this.lastFetchAt = now;
+      this.inFlight = this.fetchJwks().then((keys) => {
+        const ok = keys.length > 0;
+        if (ok) {
+          this.cachedKeys = keys;
+          this.cacheExpiresAt = Date.now() + this.jwksTtlMs;
+          for (const entry of keys) {
+            if (entry.kid !== void 0) this.unknownKids.delete(entry.kid);
+          }
+        }
+        this.lastFetchOk = ok;
+        return { keys: this.cachedKeys, ok };
+      }).catch(() => {
+        this.lastFetchOk = false;
+        return { keys: this.cachedKeys, ok: false };
+      }).finally(() => {
+        this.inFlight = void 0;
+      });
+    }
+    const result = await this.inFlight;
+    if (result.ok && kid !== void 0 && !result.keys.some((k) => k.kid === kid) && !this.staticKeys.some((k) => k.kid === kid)) {
+      this.markUnknownKid(kid);
+    }
+    return { keys: [...this.staticKeys, ...result.keys], fetched: true };
+  }
+  async fetchJwks() {
+    const res = await this.fetchFn(this.jwksUrl, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS)
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    if (!json || !Array.isArray(json.keys)) return [];
+    return importJwkList(json.keys, { skipInvalid: true });
+  }
+};
+function verifyWithAny(signingData, signature, keys, kid) {
+  const candidates = kid !== void 0 ? keys.filter((entry) => entry.kid === kid || entry.kid === void 0) : keys;
+  for (const entry of candidates) {
+    try {
+      if (cryptoVerify(null, signingData, entry.key, signature)) return true;
+    } catch {
+    }
+  }
+  return false;
+}
+
+// server/gateway.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { WebSocket as WebSocket3, WebSocketServer as WebSocketServer2 } from "ws";
+
 // server/store.ts
-import { createHash, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes as randomBytes6, timingSafeEqual } from "node:crypto";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 var LinkError = class extends Error {
   code;
@@ -9739,18 +15820,32 @@ var LinkError = class extends Error {
   }
 };
 var MAX_DEVICES = 1e5;
+var LAST_SEEN_TOUCH_MS = 36e5;
+var SAVE_DEBOUNCE_MS = 3e4;
 var DeviceStore = class {
   devices = /* @__PURE__ */ new Map();
   file;
+  lastSeenTouchMs;
+  saveDebounceMs;
   saveTimer;
-  constructor(file) {
+  dirty = false;
+  constructor(file, options = {}) {
     this.file = file;
+    this.lastSeenTouchMs = options.lastSeenTouchMs ?? LAST_SEEN_TOUCH_MS;
+    this.saveDebounceMs = options.saveDebounceMs ?? SAVE_DEBOUNCE_MS;
     if (file === void 0) return;
+    let saved;
     try {
-      const saved = JSON.parse(readFileSync(file, "utf8"));
-      for (const [id, record] of Object.entries(saved)) this.devices.set(id, record);
+      saved = JSON.parse(readFileSync(file, "utf8"));
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
+      return;
+    }
+    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) {
+      throw corruptStoreError(file, "top level is not a JSON object of device records");
+    }
+    for (const [id, record] of Object.entries(saved)) {
+      this.devices.set(id, validateDeviceRecord(record, file, id));
     }
   }
   get(deviceId) {
@@ -9769,19 +15864,21 @@ var DeviceStore = class {
     return removed;
   }
   /** Checks a hello and records the device on first sight. */
-  admit(deviceId, role, identityKey, accessToken) {
+  admit(deviceId, role, identityKey, accessToken, now = Date.now()) {
     const tokenHash = hash(accessToken);
     const known = this.devices.get(deviceId);
     if (known !== void 0) {
       if (known.role !== role || known.identityKey !== identityKey || !sameHash(known.tokenHash, tokenHash)) {
         throw new LinkError("AUTH_INVALID");
       }
-      known.lastSeen = Date.now();
-      this.scheduleSave();
+      if (now - known.lastSeen >= this.lastSeenTouchMs) {
+        known.lastSeen = now;
+        this.scheduleSave();
+      }
       return known;
     }
     if (this.devices.size >= MAX_DEVICES) throw new LinkError("SERVER_FULL");
-    const record = { role, identityKey, tokenHash, firstSeen: Date.now(), lastSeen: Date.now() };
+    const record = { role, identityKey, tokenHash, firstSeen: now, lastSeen: now };
     this.devices.set(deviceId, record);
     this.scheduleSave();
     return record;
@@ -9789,19 +15886,68 @@ var DeviceStore = class {
   flush() {
     if (this.saveTimer !== void 0) clearTimeout(this.saveTimer);
     this.saveTimer = void 0;
-    if (this.file === void 0) return;
-    mkdirSync(dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(Object.fromEntries(this.devices))}
-`, { mode: 384 });
-    renameSync(temp, this.file);
+    if (this.file === void 0 || !this.dirty) return;
+    const file = this.file;
+    mkdirSync(dirname(file), { recursive: true });
+    try {
+      unlinkSync(`${file}.tmp`);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    const temp = `${file}.${process.pid}.${randomBytes6(6).toString("hex")}.tmp`;
+    try {
+      writeFileSync(temp, `${JSON.stringify(Object.fromEntries(this.devices))}
+`, { flag: "wx", mode: 384, flush: true });
+      renameSync(temp, file);
+    } catch (error) {
+      try {
+        unlinkSync(temp);
+      } catch {
+      }
+      throw error;
+    }
+    this.dirty = false;
+    if (process.platform !== "win32") {
+      try {
+        const dirFd = openSync(dirname(file), "r");
+        try {
+          fsyncSync(dirFd);
+        } finally {
+          closeSync(dirFd);
+        }
+      } catch {
+      }
+    }
   }
   scheduleSave() {
+    this.dirty = true;
     if (this.file === void 0 || this.saveTimer !== void 0) return;
-    this.saveTimer = setTimeout(() => this.flush(), 1e3);
+    this.saveTimer = setTimeout(() => {
+      try {
+        this.flush();
+      } catch (error) {
+        console.warn("MoMo bot link Server: failed to persist device store; will retry:", error instanceof Error ? error.message : String(error));
+        this.scheduleSave();
+      }
+    }, this.saveDebounceMs);
     this.saveTimer.unref();
   }
 };
+function corruptStoreError(file, detail) {
+  return new Error(`Invalid device store file ${file}: ${detail}. Move the file aside to start with an empty device table.`);
+}
+function validateDeviceRecord(record, file, id) {
+  const bad = (detail) => corruptStoreError(file, `entry ${JSON.stringify(id)} ${detail}`);
+  if (typeof record !== "object" || record === null || Array.isArray(record)) throw bad("is not an object");
+  const candidate = record;
+  if (candidate.role !== "host" && candidate.role !== "client") throw bad("has no valid role");
+  if (typeof candidate.identityKey !== "string" || candidate.identityKey.length === 0) throw bad("has no identityKey string");
+  if (typeof candidate.tokenHash !== "string" || candidate.tokenHash.length === 0) throw bad("has no tokenHash string");
+  if (typeof candidate.firstSeen !== "number" || !Number.isFinite(candidate.firstSeen)) throw bad("has no finite firstSeen");
+  if (typeof candidate.lastSeen !== "number" || !Number.isFinite(candidate.lastSeen)) throw bad("has no finite lastSeen");
+  const { role, identityKey, tokenHash, firstSeen, lastSeen } = candidate;
+  return { role, identityKey, tokenHash, firstSeen, lastSeen };
+}
 function hash(token) {
   return createHash("sha256").update(token).digest("base64url");
 }
@@ -9812,43 +15958,93 @@ function sameHash(a, b) {
 }
 
 // server/gateway.ts
-var RELAY_CAPABILITY3 = "transport.relay";
-var HEARTBEAT_MS = 25e3;
+var HEARTBEAT_MS2 = 25e3;
+var HEARTBEAT_BUCKETS = 25;
+var HEARTBEAT_TICK_MS = HEARTBEAT_MS2 / HEARTBEAT_BUCKETS;
 var HOUR_MS = 36e5;
 var DEFAULT_MAX_BYTES_PER_HOUR = 512 * 1024 * 1024;
+var DEFAULT_MAX_SOCKET_BUFFERED_BYTES = 2 * 1024 * 1024;
+var DEFAULT_BACKPRESSURE_HIGH_WATER_BYTES = 256 * 1024;
+var DEFAULT_MAX_TOTAL_BUFFERED_BYTES = 64 * 1024 * 1024;
+var BACKPRESSURE_STALL_MS = 15e3;
+var MIN_NOISE_CIPHERTEXT_BYTES = 16;
+var DEFAULT_MAX_PENDING_LINKS_PER_HOST = 32;
+var DEFAULT_CONNECT_REQUESTS_PER_HOST_PER_SECOND = 8;
+var DEFAULT_CONNECT_REQUEST_BURST_PER_HOST = 32;
+var CLIENT_IDLE_TIMEOUT_MS = 15e3;
+var SOCKET_CLOSE_DEADLINE_MS4 = 1e3;
 var Gateway = class {
   peers = /* @__PURE__ */ new Map();
+  peersByDevice = /* @__PURE__ */ new Map();
+  // Spread pings across 25 1-second buckets so thousands of idle sockets do not wake up
+  // in lockstep and allocate TLS buffers all at once behind a reverse proxy.
+  buckets = Array.from({ length: HEARTBEAT_BUCKETS }, () => /* @__PURE__ */ new Set());
+  tickCursor = 0;
+  nextBucket = 0;
   links = /* @__PURE__ */ new Map();
-  wss = new WebSocketServer({ noServer: true, maxPayload: MAX_RELAY_FRAME_BYTES, perMessageDeflate: false });
+  linksByHex = /* @__PURE__ */ new Map();
+  stalledPeers = /* @__PURE__ */ new Set();
+  wss = new WebSocketServer2({ noServer: true, maxPayload: MAX_RELAY_FRAME_BYTES, perMessageDeflate: false });
   heartbeat;
   options;
+  upgradeRejector;
+  closed = false;
   sockets = /* @__PURE__ */ new Map();
   registrations = /* @__PURE__ */ new Map();
   traffic = /* @__PURE__ */ new Map();
+  connectBudgets = /* @__PURE__ */ new Map();
   lastPrune = 0;
+  totalQueuedBytes = 0;
   constructor(options) {
     this.options = options;
-    this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_MS);
+    this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs);
+    this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_TICK_MS);
     this.heartbeat.unref();
     this.prune();
   }
+  capacityCodeFor(req) {
+    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024)) return "SERVER_FULL";
+    const address = this.addressOf(req);
+    if ((this.sockets.get(address) ?? 0) >= (this.options.maxSocketsPerAddress ?? 256)) return "RATE_LIMITED";
+    return void 0;
+  }
   handleUpgrade(req, socket, head) {
+    if (socket.destroyed || socket.closed) return;
+    if (this.closed) {
+      socket.on("error", () => {
+      });
+      try {
+        socket.destroy();
+      } catch {
+      }
+      return;
+    }
     const address = this.addressOf(req);
     const open = this.sockets.get(address) ?? 0;
-    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024) || !sameOrigin(req)) {
-      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    if (!sameOrigin(req)) {
+      this.upgradeRejector.reject(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024)) {
+      this.upgradeRejector.reject(socket, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
     if (open >= (this.options.maxSocketsPerAddress ?? 256)) {
-      socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+      this.upgradeRejector.reject(socket, "HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
       return;
     }
+    if (socket.destroyed || socket.closed) return;
     this.sockets.set(address, open + 1);
     socket.once("close", () => this.release(address));
     this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, address));
   }
   close() {
+    this.closed = true;
     clearInterval(this.heartbeat);
+    for (const peer of this.peers.values()) {
+      if (peer.idleTimer !== void 0) clearTimeout(peer.idleTimer);
+    }
+    this.upgradeRejector.destroyAll();
     for (const ws of this.wss.clients) ws.terminate();
     this.wss.close();
   }
@@ -9889,104 +16085,300 @@ var Gateway = class {
     const now = Date.now();
     for (const [address, window] of this.registrations) if (now - window.start >= HOUR_MS) this.registrations.delete(address);
     for (const [address, window] of this.traffic) if (now - window.start >= HOUR_MS) this.traffic.delete(address);
+    for (const [hostDeviceId] of this.connectBudgets) {
+      if (!this.hasDeviceRole(hostDeviceId, "host")) this.connectBudgets.delete(hostDeviceId);
+    }
     if (this.options.deviceTtlMs === void 0 || now - this.lastPrune < HOUR_MS) return;
     this.lastPrune = now;
     this.options.store.prune(this.options.deviceTtlMs, now);
   }
   beat() {
-    this.prune();
-    for (const peer of this.peers.values()) {
-      if (Date.now() - peer.lastPong > 3 * HEARTBEAT_MS) {
-        this.disconnect(peer.id, "CONNECTION_FAILED");
+    const now = Date.now();
+    const bucketIdx = this.tickCursor;
+    this.tickCursor = (this.tickCursor + 1) % HEARTBEAT_BUCKETS;
+    if (bucketIdx === 0) {
+      this.prune();
+      for (const link of this.links.values()) {
+        if (link.stage !== "ready" && now - link.created > 3e4) this.drop(link, "CONNECTION_FAILED");
+      }
+    }
+    for (const peer of [...this.stalledPeers]) {
+      if (this.peers.get(peer.key) !== peer) {
+        this.stalledPeers.delete(peer);
         continue;
       }
-      peer.nonce = randomUUID();
+      if (peer.pausedAt > 0 && now - peer.pausedAt > BACKPRESSURE_STALL_MS) {
+        this.disconnectPeer(peer, "SLOW_CONSUMER");
+      }
+    }
+    for (const peer of [...this.buckets[bucketIdx]]) {
+      if (now - peer.lastPong > 3 * HEARTBEAT_MS2) {
+        this.disconnectPeer(peer, "CONNECTION_FAILED");
+        continue;
+      }
+      peer.nonce = randomUUID2();
       this.send(peer, createControlFrame("ping", { nonce: peer.nonce }));
     }
-    for (const link of this.links.values()) {
-      if (link.stage !== "ready" && Date.now() - link.created > 3e4) this.drop(link, "CONNECTION_FAILED");
+  }
+  maxSocketBufferedBytes() {
+    return this.options.maxSocketBufferedBytes ?? DEFAULT_MAX_SOCKET_BUFFERED_BYTES;
+  }
+  backpressureHighWaterBytes() {
+    return Math.min(
+      this.options.backpressureHighWaterBytes ?? DEFAULT_BACKPRESSURE_HIGH_WATER_BYTES,
+      Math.max(16 * 1024, Math.floor(this.maxSocketBufferedBytes() / 2))
+    );
+  }
+  maxTotalBufferedBytes() {
+    return this.options.maxTotalBufferedBytes ?? DEFAULT_MAX_TOTAL_BUFFERED_BYTES;
+  }
+  markStalled(receiver) {
+    if (receiver.pausedAt === 0) receiver.pausedAt = Date.now();
+    this.stalledPeers.add(receiver);
+  }
+  clearStalled(receiver) {
+    receiver.pausedAt = 0;
+    this.stalledPeers.delete(receiver);
+  }
+  pauseSender(sender, receiver) {
+    this.markStalled(receiver);
+    if (sender.role === "host") return;
+    if (sender.pausedBy.has(receiver)) return;
+    const wasPaused = sender.pausedBy.size > 0;
+    sender.pausedBy.add(receiver);
+    receiver.pausing.add(sender);
+    if (!wasPaused) {
+      const sock = sender.ws._socket;
+      sock?.pause?.();
+    }
+  }
+  resumeSendersFor(receiver) {
+    this.clearStalled(receiver);
+    if (receiver.pausing.size === 0) return;
+    for (const sender of receiver.pausing) {
+      sender.pausedBy.delete(receiver);
+      if (sender.pausedBy.size === 0 && sender.ws.readyState === WebSocket3.OPEN) {
+        const sock = sender.ws._socket;
+        sock?.resume?.();
+      }
+    }
+    receiver.pausing.clear();
+  }
+  clearBackpressure(peer) {
+    this.resumeSendersFor(peer);
+    for (const receiver of peer.pausedBy) {
+      receiver.pausing.delete(peer);
+      if (receiver.pausing.size === 0 && receiver.queuedBytes <= Math.floor(this.backpressureHighWaterBytes() / 2)) {
+        this.clearStalled(receiver);
+      }
+    }
+    peer.pausedBy.clear();
+  }
+  evictSlowestConsumersFor(neededBytes, protectedKey) {
+    const maxTotal = this.maxTotalBufferedBytes();
+    if (this.totalQueuedBytes + neededBytes <= maxTotal) return;
+    const candidates = [...this.peers.values()].filter((candidate) => candidate.queuedBytes > 0 && candidate.key !== protectedKey).sort((a, b) => b.queuedBytes - a.queuedBytes);
+    for (const victim of candidates) {
+      if (this.totalQueuedBytes + neededBytes <= maxTotal) break;
+      this.disconnectPeer(victim, "SLOW_CONSUMER");
+    }
+  }
+  sendRaw(peer, data, isBinary, byteLength, sender) {
+    if (peer.ws.readyState !== WebSocket3.OPEN) return;
+    const isControl = sender === void 0;
+    const maxSocket = this.maxSocketBufferedBytes();
+    const maxTotal = this.maxTotalBufferedBytes();
+    const currentBuffered = Math.max(peer.queuedBytes, peer.ws.bufferedAmount);
+    if (isControl) {
+      const maxControlSocket = Math.min(maxSocket, 256 * 1024);
+      const maxControlGlobal = maxTotal + Math.min(maxTotal, 8 * 1024 * 1024);
+      if (currentBuffered + byteLength > maxControlSocket) {
+        this.disconnectPeer(peer, "SLOW_CONSUMER");
+        return;
+      }
+      if (this.totalQueuedBytes + byteLength > maxControlGlobal) {
+        if (currentBuffered > 0) this.disconnectPeer(peer, "SLOW_CONSUMER");
+        return;
+      }
+    } else {
+      if (currentBuffered + byteLength > maxSocket) {
+        this.disconnectPeer(peer, "SLOW_CONSUMER");
+        return;
+      }
+      if (this.totalQueuedBytes + byteLength > maxTotal) {
+        this.evictSlowestConsumersFor(byteLength, sender.key);
+        if (peer.ws.readyState !== WebSocket3.OPEN || this.peers.get(peer.key) !== peer) return;
+        if (this.totalQueuedBytes + byteLength > maxTotal) {
+          if (peer.queuedBytes > 0 || byteLength > maxTotal) {
+            this.disconnectPeer(peer, "SLOW_CONSUMER");
+            return;
+          }
+          this.evictSlowestConsumersFor(byteLength);
+          if (this.totalQueuedBytes + byteLength > maxTotal) return;
+        }
+      }
+    }
+    peer.queuedBytes += byteLength;
+    this.totalQueuedBytes += byteLength;
+    const highWater = this.backpressureHighWaterBytes();
+    const lowWater = Math.floor(highWater / 2);
+    if (sender !== void 0 && Math.max(peer.queuedBytes, peer.ws.bufferedAmount) >= highWater) {
+      this.pauseSender(sender, peer);
+    }
+    let settled = false;
+    const onFlushed = () => {
+      if (settled) return;
+      settled = true;
+      const release = Math.min(byteLength, peer.queuedBytes);
+      peer.queuedBytes -= release;
+      this.totalQueuedBytes = Math.max(0, this.totalQueuedBytes - release);
+      if ((peer.pausing.size > 0 || peer.pausedAt > 0) && Math.max(peer.queuedBytes, peer.ws.bufferedAmount) <= lowWater) {
+        this.resumeSendersFor(peer);
+      }
+    };
+    try {
+      peer.ws.send(data, isBinary ? { binary: true } : { binary: false }, onFlushed);
+    } catch {
+      onFlushed();
     }
   }
   send(peer, frame) {
-    if (peer.ws.readyState !== WebSocket2.OPEN) return;
-    if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) {
-      this.disconnect(peer.id, "SLOW_CONSUMER");
-      return;
-    }
-    peer.ws.send(JSON.stringify(frame));
+    if (peer.ws.readyState !== WebSocket3.OPEN) return;
+    const text = JSON.stringify(frame);
+    this.sendRaw(peer, text, false, Buffer.byteLength(text));
   }
   drop(link, code) {
     if (!this.links.delete(link.id)) return;
-    for (const id of [link.host, link.client]) {
-      const peer = this.peers.get(id);
-      if (peer !== void 0) this.send(peer, createControlFrame("error", { code, message: code, connectionId: link.id, retryable: true }));
+    if (link.idHex !== void 0) this.linksByHex.delete(link.idHex);
+    for (const key of [link.hostKey, link.clientKey]) {
+      const peer = this.peers.get(key);
+      if (peer !== void 0) this.send(peer, createControlFrame("error", { code, message: relayErrorMessage(code), connectionId: link.id, retryable: true }));
     }
+    const client = this.peers.get(link.clientKey);
+    if (client !== void 0) this.updateClientIdle(client);
   }
-  disconnect(id, code) {
-    const peer = this.peers.get(id);
-    this.peers.delete(id);
-    for (const link of this.links.values()) if (link.host === id || link.client === id) this.drop(link, code);
-    if (peer !== void 0) {
-      peer.ws.close(code === "CONNECTION_REPLACED" ? 4003 : 4001, code);
-      setTimeout(() => peer.ws.terminate(), 1e3).unref();
+  disconnectPeer(peer, code) {
+    if (this.peers.get(peer.key) !== peer) return;
+    this.peers.delete(peer.key);
+    this.removeDevicePeer(peer);
+    this.buckets[peer.bucket].delete(peer);
+    this.clearBackpressure(peer);
+    if (peer.queuedBytes > 0) {
+      this.totalQueuedBytes = Math.max(0, this.totalQueuedBytes - peer.queuedBytes);
+      peer.queuedBytes = 0;
     }
+    if (peer.idleTimer !== void 0) {
+      clearTimeout(peer.idleTimer);
+      peer.idleTimer = void 0;
+    }
+    for (const link of [...this.links.values()]) {
+      if (link.hostKey === peer.key || link.clientKey === peer.key) this.drop(link, code);
+    }
+    closeSocketWithHardDeadline(peer.ws, code === "CONNECTION_REPLACED" ? 4003 : 4001, code, SOCKET_CLOSE_DEADLINE_MS4);
   }
   accept(ws, address) {
     let peer;
-    const deadline = setTimeout(() => ws.terminate(), 5e3);
+    let authenticating = false;
+    let deadline = setTimeout(() => ws.terminate(), 5e3);
+    deadline.unref();
+    const clearDeadline = () => {
+      if (deadline !== void 0) {
+        clearTimeout(deadline);
+        deadline = void 0;
+      }
+    };
     let windowStart = Date.now();
     let frames = 0;
     let bytes = 0;
     ws.on("error", () => {
     });
     ws.on("close", () => {
-      clearTimeout(deadline);
-      if (peer !== void 0 && this.peers.get(peer.id) === peer) this.disconnect(peer.id, "CONNECTION_FAILED");
+      clearDeadline();
+      if (peer !== void 0 && this.peers.get(peer.key) === peer) this.disconnectPeer(peer, "CONNECTION_FAILED");
     });
+    const failSocket = (code, message, retryable = false, closeCode = 4001) => {
+      if (ws.readyState === WebSocket3.OPEN) {
+        ws.send(JSON.stringify(createControlFrame("error", { code, message, retryable })));
+      }
+      if (peer !== void 0) this.disconnectPeer(peer, code);
+      else closeSocketWithHardDeadline(ws, closeCode, code, SOCKET_CLOSE_DEADLINE_MS4);
+    };
     ws.on("message", (raw, binary) => {
-      if (ws.readyState !== WebSocket2.OPEN) return;
+      if (ws.readyState !== WebSocket3.OPEN) return;
       let frame;
       try {
-        if (binary) throw new LinkError("INVALID_MESSAGE");
-        const text = raw.toString();
-        const size = Buffer.byteLength(text);
+        const size = rawByteLength(raw);
         if (Date.now() - windowStart >= 1e3) {
           windowStart = Date.now();
           frames = 0;
           bytes = 0;
         }
         if (++frames > MAX_RELAY_FRAMES_PER_SECOND || (bytes += size) > MAX_RELAY_BYTES_PER_SECOND) throw new LinkError("RATE_LIMITED");
-        this.chargeBytes(address, size);
+        this.chargeBytes(peer?.accountId ? `acct:${peer.accountId}` : address, size);
+        if (binary) {
+          if (peer === void 0 || !peer.binaryRelay) throw new LinkError("INVALID_MESSAGE");
+          if (this.peers.get(peer.key) !== peer) throw new LinkError("AUTH_INVALID");
+          this.handleBinaryRelay(peer, toBuffer(raw));
+          return;
+        }
+        const text = raw.toString();
         frame = decodeControlFrame(text, { maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES, maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES });
         if (peer === void 0) {
-          peer = this.hello(ws, frame, address);
-          clearTimeout(deadline);
+          if (authenticating) throw new LinkError("INVALID_MESSAGE");
+          const parsedHello = this.validateHello(frame);
+          const auth = this.options.accountAuth;
+          if (auth === void 0 || auth.mode === "off") {
+            peer = this.completeHello(ws, parsedHello, address, void 0);
+            clearDeadline();
+            return;
+          }
+          authenticating = true;
+          clearDeadline();
+          deadline = setTimeout(() => ws.terminate(), 1e4);
+          deadline.unref();
+          void auth.verify(parsedHello.accountToken).then((result) => {
+            authenticating = false;
+            if (ws.readyState !== WebSocket3.OPEN) return;
+            if (!result.ok) {
+              clearDeadline();
+              failSocket(result.code, result.message, result.code === "ACCOUNT_AUTH_EXPIRED", 4002);
+              return;
+            }
+            try {
+              peer = this.completeHello(ws, parsedHello, address, result.accountId);
+              clearDeadline();
+            } catch (err) {
+              clearDeadline();
+              const code = err instanceof LinkError ? err.code : "INVALID_MESSAGE";
+              failSocket(code, relayErrorMessage(code), isRelayBackoffCode(code), 4001);
+            }
+          }).catch(() => {
+            authenticating = false;
+            if (ws.readyState !== WebSocket3.OPEN) return;
+            clearDeadline();
+            failSocket("ACCOUNT_AUTH_INVALID", "Account verification failed.", true, 4002);
+          });
           return;
         }
-        if (this.peers.get(peer.id) !== peer) throw new LinkError("AUTH_INVALID");
-        this.handle(peer, frame);
+        if (this.peers.get(peer.key) !== peer) throw new LinkError("AUTH_INVALID");
+        this.handle(peer, frame, text, size);
       } catch (error) {
         const code = error instanceof LinkError ? error.code : "INVALID_MESSAGE";
-        const connectionId = frame?.payload?.connectionId;
+        const connectionId = error?.connectionId ?? frame?.payload?.connectionId;
         if (peer !== void 0 && typeof connectionId === "string" && code !== "RATE_LIMITED") {
           const link = this.links.get(connectionId);
-          if (link !== void 0 && (link.host === peer.id || link.client === peer.id)) this.drop(link, code);
-          else this.send(peer, createControlFrame("error", { code, message: code, connectionId, retryable: false }));
+          if (link !== void 0 && (link.hostKey === peer.key || link.clientKey === peer.key)) this.drop(link, code);
+          else this.send(peer, createControlFrame("error", { code, message: relayErrorMessage(code), connectionId, retryable: false }));
           return;
         }
-        if (ws.readyState === WebSocket2.OPEN) ws.send(JSON.stringify(createControlFrame("error", { code, message: code, retryable: false })));
-        if (peer !== void 0) this.disconnect(peer.id, code);
-        else {
-          ws.close(4001, code);
-          setTimeout(() => ws.terminate(), 1e3).unref();
-        }
+        failSocket(code, relayErrorMessage(code), isRelayBackoffCode(code), 4001);
       }
     });
   }
-  hello(ws, frame, address) {
+  validateHello(frame) {
     if (frame.type !== "hello") throw new LinkError("AUTH_REQUIRED");
     const p = frame.payload;
-    if (p.role !== "host" && p.role !== "client" || typeof p.deviceId !== "string" || typeof p.identityKey !== "string" || typeof p.accessToken !== "string" || p.accessToken.length < 32 || p.accessToken.length > 256 || !Array.isArray(p.protocols) || !Array.isArray(p.capabilities) || !p.capabilities.every((item) => typeof item === "string")) {
+    if (p.role !== "host" && p.role !== "client" || typeof p.deviceId !== "string" || typeof p.identityKey !== "string" || typeof p.accessToken !== "string" || p.accessToken.length < 32 || p.accessToken.length > 256 || p.accountToken !== void 0 && typeof p.accountToken !== "string" || !Array.isArray(p.protocols) || !Array.isArray(p.capabilities) || !p.capabilities.every((item) => typeof item === "string")) {
       throw new LinkError("AUTH_INVALID");
     }
     let derived;
@@ -9999,23 +16391,156 @@ var Gateway = class {
     if (p.role === "host" && this.options.allowedHostId !== void 0 && p.deviceId !== this.options.allowedHostId) {
       throw new LinkError("AUTH_INVALID");
     }
-    if (this.options.store.get(p.deviceId) === void 0) this.registerNew(address);
+    return p;
+  }
+  completeHello(ws, p, address, accountId) {
+    if (this.options.store.get(p.deviceId) === void 0) this.registerNew(accountId ? `acct:${accountId}` : address);
     this.options.store.admit(p.deviceId, p.role, p.identityKey, p.accessToken);
-    this.disconnect(p.deviceId, "CONNECTION_REPLACED");
-    const peer = { ws, id: p.deviceId, role: p.role, capabilities: p.capabilities, lastPong: Date.now() };
-    this.peers.set(peer.id, peer);
+    if (p.role === "host") {
+      for (const old of [...this.devicePeers(p.deviceId)]) this.disconnectPeer(old, "CONNECTION_REPLACED");
+    }
+    const bucket = this.nextBucket;
+    this.nextBucket = (this.nextBucket + 1) % HEARTBEAT_BUCKETS;
+    const hasRelay = p.capabilities.includes(RELAY_CAPABILITY);
+    const hasBinaryRelay = hasRelay && p.capabilities.includes(RELAY_BINARY_CAPABILITY);
+    const peer = {
+      key: randomUUID2(),
+      ws,
+      id: p.deviceId,
+      role: p.role,
+      capabilities: p.capabilities,
+      binaryRelay: hasBinaryRelay,
+      lastPong: Date.now(),
+      bucket,
+      queuedBytes: 0,
+      pausedAt: 0,
+      pausedBy: /* @__PURE__ */ new Set(),
+      pausing: /* @__PURE__ */ new Set(),
+      ...accountId !== void 0 ? { accountId } : {}
+    };
+    this.peers.set(peer.key, peer);
+    this.addDevicePeer(peer);
+    this.buckets[bucket].add(peer);
+    const negotiatedCapabilities = [];
+    if (hasRelay) negotiatedCapabilities.push(RELAY_CAPABILITY);
+    if (hasBinaryRelay) negotiatedCapabilities.push(RELAY_BINARY_CAPABILITY);
+    const authInfo = this.options.accountAuth?.info();
     this.send(peer, createControlFrame("hello.ack", {
       protocol: PROTOCOL_VERSION,
       serverVersion: this.options.serverVersion,
-      connectionSessionId: randomUUID(),
-      heartbeatIntervalMs: HEARTBEAT_MS,
+      connectionSessionId: randomUUID2(),
+      heartbeatIntervalMs: HEARTBEAT_MS2,
       maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
       maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
-      capabilities: peer.capabilities.includes(RELAY_CAPABILITY3) ? [RELAY_CAPABILITY3] : []
+      capabilities: negotiatedCapabilities,
+      ...authInfo ? authInfo : {},
+      ...accountId !== void 0 ? { accountId } : {}
     }));
+    this.updateClientIdle(peer);
     return peer;
   }
-  handle(peer, frame) {
+  addDevicePeer(peer) {
+    let set = this.peersByDevice.get(peer.id);
+    if (set === void 0) {
+      set = /* @__PURE__ */ new Set();
+      this.peersByDevice.set(peer.id, set);
+    }
+    set.add(peer);
+  }
+  removeDevicePeer(peer) {
+    const set = this.peersByDevice.get(peer.id);
+    if (set === void 0) return;
+    set.delete(peer);
+    if (set.size === 0) this.peersByDevice.delete(peer.id);
+  }
+  devicePeers(deviceId) {
+    return this.peersByDevice.get(deviceId) ?? /* @__PURE__ */ new Set();
+  }
+  hasDeviceRole(deviceId, role) {
+    for (const peer of this.devicePeers(deviceId)) if (peer.role === role) return true;
+    return false;
+  }
+  hostForDevice(deviceId) {
+    for (const peer of this.devicePeers(deviceId)) if (peer.role === "host") return peer;
+    return void 0;
+  }
+  clientHasLink(peer) {
+    for (const link of this.links.values()) if (link.clientKey === peer.key) return true;
+    return false;
+  }
+  updateClientIdle(peer) {
+    if (peer.idleTimer !== void 0) {
+      clearTimeout(peer.idleTimer);
+      peer.idleTimer = void 0;
+    }
+    if (peer.role !== "client" || this.peers.get(peer.key) !== peer || this.clientHasLink(peer)) return;
+    const timeoutMs = positiveLimit2(this.options.clientIdleTimeoutMs, CLIENT_IDLE_TIMEOUT_MS);
+    peer.idleTimer = setTimeout(() => {
+      peer.idleTimer = void 0;
+      if (!this.clientHasLink(peer)) this.disconnectPeer(peer, "IDLE_TIMEOUT");
+    }, timeoutMs);
+    peer.idleTimer.unref();
+  }
+  preReadyLinksForHost(hostDeviceId) {
+    let count = 0;
+    for (const link of this.links.values()) {
+      if (link.hostDeviceId === hostDeviceId && link.stage !== "ready") count += 1;
+    }
+    return count;
+  }
+  connectRejectionFor(host) {
+    if (this.preReadyLinksForHost(host.id) >= positiveLimit2(this.options.maxPendingLinksPerHost, DEFAULT_MAX_PENDING_LINKS_PER_HOST)) {
+      return "HOST_BUSY";
+    }
+    const rate = positiveNumber(this.options.maxConnectRequestsPerHostPerSecond, DEFAULT_CONNECT_REQUESTS_PER_HOST_PER_SECOND);
+    const burst = positiveLimit2(this.options.connectRequestBurstPerHost, DEFAULT_CONNECT_REQUEST_BURST_PER_HOST);
+    const now = Date.now();
+    let budget = this.connectBudgets.get(host.id);
+    if (budget === void 0) {
+      budget = { updated: now, tokens: burst };
+      this.connectBudgets.set(host.id, budget);
+    }
+    budget.tokens = Math.min(burst, budget.tokens + (now - budget.updated) * rate / 1e3);
+    budget.updated = now;
+    if (budget.tokens < 1) return "RATE_LIMITED";
+    budget.tokens -= 1;
+    return void 0;
+  }
+  rejectConnectRequest(peer, code) {
+    this.send(peer, createControlFrame("connect.rejected", {
+      connectionId: randomUUID2(),
+      code,
+      message: relayErrorMessage(code),
+      retryable: code !== "HOST_BUSY"
+    }));
+  }
+  /**
+   * Zero-copy binary relay forwarding: reads the 26-byte header directly from the Buffer,
+   * validates link state and monotonic counter, and forwards the original Buffer untouched.
+   */
+  handleBinaryRelay(peer, buf) {
+    if (buf.byteLength < BINARY_RELAY_HEADER_BYTES + MIN_NOISE_CIPHERTEXT_BYTES || buf.byteLength > MAX_RELAY_FRAME_BYTES || buf[0] !== BINARY_RELAY_VERSION || buf[1] !== 0) {
+      throw new LinkError("INVALID_MESSAGE");
+    }
+    const connHex = buf.toString("hex", 2, 18);
+    const link = this.linksByHex.get(connHex);
+    if (link === void 0) {
+      throw Object.assign(new LinkError("CONNECTION_NOT_FOUND"), { connectionId: hexToUuid(connHex) });
+    }
+    if (!link.binary || peer.key !== link.hostKey && peer.key !== link.clientKey) {
+      throw new LinkError("CONNECTION_NOT_FOUND");
+    }
+    const otherKey = peer.key === link.hostKey ? link.clientKey : link.hostKey;
+    const other = this.peers.get(otherKey);
+    if (other === void 0) throw Object.assign(new LinkError("CONNECTION_FAILED"), { connectionId: link.id });
+    const counter = buf.readUInt32BE(18) * 4294967296 + buf.readUInt32BE(22);
+    if (link.stage !== "ready" || !Number.isSafeInteger(counter) || counter <= (link.counters.get(peer.key) ?? -1)) {
+      throw Object.assign(new LinkError("INVALID_MESSAGE"), { connectionId: link.id });
+    }
+    link.counters.set(peer.key, counter);
+    this.sendRaw(other, buf, true, buf.byteLength, peer);
+  }
+  handle(peer, frame, rawText, rawBytes) {
     const p = frame.payload;
     if (frame.type === "ping") {
       this.send(peer, createControlFrame("pong", { nonce: p.nonce }));
@@ -10033,61 +16558,118 @@ var Gateway = class {
       return;
     }
     const link = typeof p.connectionId === "string" ? this.links.get(p.connectionId) : void 0;
-    if (link === void 0 || peer.id !== link.host && peer.id !== link.client) throw new LinkError("CONNECTION_NOT_FOUND");
-    const otherId = peer.id === link.host ? link.client : link.host;
-    const other = this.peers.get(otherId);
+    if (link === void 0 || peer.key !== link.hostKey && peer.key !== link.clientKey) throw new LinkError("CONNECTION_NOT_FOUND");
+    const otherKey = peer.key === link.hostKey ? link.clientKey : link.hostKey;
+    const other = this.peers.get(otherKey);
     if (other === void 0) throw new LinkError("CONNECTION_FAILED");
     if (frame.type === "connect.accepted") {
-      if (peer.id !== link.host || link.stage !== "pending") throw new LinkError("INVALID_MESSAGE");
+      if (peer.key !== link.hostKey || link.stage !== "pending") throw new LinkError("INVALID_MESSAGE");
       link.stage = "accepted";
-      this.send(other, frame);
+      const accepted = frame.payload;
+      if (link.binary && accepted.binary !== true) {
+        link.binary = false;
+        if (link.idHex !== void 0) {
+          this.linksByHex.delete(link.idHex);
+          link.idHex = void 0;
+        }
+      }
+      this.send(other, createControlFrame("connect.accepted", {
+        connectionId: link.id,
+        ...link.binary ? { binary: true } : {}
+      }));
       return;
     }
     if (frame.type === "connect.rejected") {
-      if (peer.id !== link.host) throw new LinkError("INVALID_MESSAGE");
+      if (peer.key !== link.hostKey) throw new LinkError("INVALID_MESSAGE");
       this.links.delete(link.id);
+      if (link.idHex !== void 0) this.linksByHex.delete(link.idHex);
       this.send(other, frame);
+      const client = this.peers.get(link.clientKey);
+      if (client !== void 0) this.updateClientIdle(client);
       return;
     }
-    if (p.targetDeviceId !== otherId) throw new LinkError("CONNECTION_NOT_FOUND");
+    if (p.targetDeviceId !== (peer.key === link.hostKey ? link.clientDeviceId : link.hostDeviceId)) throw new LinkError("CONNECTION_NOT_FOUND");
     if (frame.type === "secure.handshake") {
       const { step, data } = frame.payload;
       if (typeof data !== "string") throw new LinkError("INVALID_MESSAGE");
-      if (step === 1 && peer.id === link.client && link.stage === "accepted") link.stage = "handshake";
-      else if (step === 2 && peer.id === link.host && link.stage === "handshake") link.stage = "ready";
+      if (step === 1 && peer.key === link.clientKey && link.stage === "accepted") link.stage = "handshake";
+      else if (step === 2 && peer.key === link.hostKey && link.stage === "handshake") link.stage = "ready";
       else throw new LinkError("INVALID_MESSAGE");
-    } else if (frame.type === "relay") {
+      this.sendRaw(other, rawText, false, rawBytes, peer);
+      return;
+    }
+    if (frame.type === "relay") {
       const { counter, ciphertext } = frame.payload;
-      if (link.stage !== "ready" || !Number.isSafeInteger(counter) || typeof ciphertext !== "string" || counter <= (link.counters.get(peer.id) ?? -1)) {
+      if (link.stage !== "ready" || !Number.isSafeInteger(counter) || typeof ciphertext !== "string" || counter <= (link.counters.get(peer.key) ?? -1)) {
         throw new LinkError("INVALID_MESSAGE");
       }
-      link.counters.set(peer.id, counter);
-    } else {
-      throw new LinkError("INVALID_MESSAGE");
+      link.counters.set(peer.key, counter);
+      this.sendRaw(other, rawText, false, rawBytes, peer);
+      return;
     }
-    this.send(other, frame);
+    throw new LinkError("INVALID_MESSAGE");
   }
   connectRequest(peer, request) {
     if (peer.role !== "client") throw new LinkError("INVALID_MESSAGE");
-    const host = typeof request.hostDeviceId === "string" ? this.peers.get(request.hostDeviceId) : void 0;
+    const host = typeof request.hostDeviceId === "string" ? this.hostForDevice(request.hostDeviceId) : void 0;
     if (host === void 0 || host.role !== "host") {
       this.send(peer, createControlFrame("error", { code: "HOST_OFFLINE", message: "The computer is offline.", retryable: true }));
       return;
     }
-    if (!peer.capabilities.includes(RELAY_CAPABILITY3) || !host.capabilities.includes(RELAY_CAPABILITY3)) {
+    if (!peer.capabilities.includes(RELAY_CAPABILITY) || !host.capabilities.includes(RELAY_CAPABILITY)) {
       throw new LinkError("CAPABILITY_NOT_SUPPORTED");
     }
-    for (const old of this.links.values()) if (old.client === peer.id) this.drop(old, "CONNECTION_REPLACED");
+    for (const old of this.links.values()) {
+      if (old.clientKey === peer.key) throw new LinkError("INVALID_MESSAGE");
+    }
     if (this.links.size >= (this.options.maxLinks ?? 1024)) throw new LinkError("RATE_LIMITED");
-    const link = { id: randomUUID(), host: host.id, client: peer.id, stage: "pending", created: Date.now(), counters: /* @__PURE__ */ new Map() };
+    const rejection = this.connectRejectionFor(host);
+    if (rejection !== void 0) {
+      this.rejectConnectRequest(peer, rejection);
+      return;
+    }
+    const id = randomUUID2();
+    const canBinary = peer.binaryRelay && host.binaryRelay;
+    const idBytes = canBinary ? uuidToBytes(id) : void 0;
+    const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
+    const link = {
+      id,
+      idHex,
+      binary: idHex !== void 0,
+      hostKey: host.key,
+      clientKey: peer.key,
+      hostDeviceId: host.id,
+      clientDeviceId: peer.id,
+      stage: "pending",
+      created: Date.now(),
+      counters: /* @__PURE__ */ new Map()
+    };
     this.links.set(link.id, link);
+    if (idHex !== void 0) this.linksByHex.set(idHex, link);
+    this.updateClientIdle(peer);
     this.send(host, createControlFrame("connect.incoming", {
       connectionId: link.id,
       clientDeviceId: peer.id,
-      clientIdentityKey: this.options.store.get(peer.id).identityKey
+      clientIdentityKey: this.options.store.get(peer.id).identityKey,
+      ...link.binary ? { binary: true } : {}
     }));
   }
 };
+function rawByteLength(raw) {
+  if (Buffer.isBuffer(raw)) return raw.byteLength;
+  if (raw instanceof ArrayBuffer) return raw.byteLength;
+  let total = 0;
+  for (const part of raw) total += part.byteLength;
+  return total;
+}
+function toBuffer(raw) {
+  if (Buffer.isBuffer(raw)) return raw;
+  if (raw instanceof ArrayBuffer) return Buffer.from(raw);
+  return Buffer.concat(raw);
+}
+function hexToUuid(hex) {
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 function sameOrigin(req) {
   const origin = req.headers.origin;
   if (origin === void 0) return true;
@@ -10096,6 +16678,12 @@ function sameOrigin(req) {
   } catch {
     return false;
   }
+}
+function positiveLimit2(value, fallback) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+function positiveNumber(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 // server/web.ts
@@ -10134,7 +16722,7 @@ function plainHost(host) {
   if (/^[0-9.]+$/.test(name)) return isIP(name) === 4;
   return name.length <= 253 && name.replace(/\.$/, "").split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
 }
-function serveWeb(req, res, directory) {
+function serveWeb(req, res, directory, options = {}) {
   const pathname = (req.url ?? "").split("?")[0];
   if (req.method !== "GET" && req.method !== "HEAD" || pathname !== "/web" && !pathname.startsWith("/web/")) return false;
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -10144,14 +16732,23 @@ function serveWeb(req, res, directory) {
     res.writeHead(400).end();
     return true;
   }
-  res.setHeader("Content-Security-Policy", `default-src 'self'; connect-src 'self' ws://${host} wss://${host}; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'`);
+  const extraConnect = options.authOrigin && !/[\s;'"]/.test(options.authOrigin) ? ` ${options.authOrigin}` : "";
+  res.setHeader("Content-Security-Policy", `default-src 'self'; connect-src 'self' ws://${host} wss://${host}${extraConnect}; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'`);
   if (pathname === "/web") {
     res.writeHead(308, { location: "/web/" }).end();
     return true;
   }
-  void sendFile().catch(() => {
-    res.writeHead(500).end();
-  });
+  const failSafe = (status) => {
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      try {
+        res.writeHead(status).end();
+        return;
+      } catch {
+      }
+    }
+    if (!res.destroyed) res.destroy();
+  };
+  void sendFile().catch(() => failSafe(500));
   return true;
   async function sendFile() {
     let path;
@@ -10189,65 +16786,241 @@ function serveWeb(req, res, directory) {
       res.writeHead(200, headers).end(req.method === "HEAD" ? void 0 : body);
     } catch (error) {
       const code = error.code;
-      res.writeHead(code === "ENOENT" || code === "ENOTDIR" ? 404 : code === "EACCES" ? 403 : 500).end();
+      failSafe(code === "ENOENT" || code === "ENOTDIR" ? 404 : code === "EACCES" ? 403 : 500);
     }
   }
 }
 
 // server/server.ts
 var VERSION = "ds-bot-link/0.1.0";
-function startPrivateRelayServer({ port, identity, accessToken }) {
-  const store = new DeviceStore();
-  store.admit(identity.deviceId, "host", identity.publicKey, accessToken);
-  return listenRelay({ port, host: "127.0.0.1", maxSockets: 64 }, store, identity.deviceId);
+var SOCKET_PROBE_TIMEOUT_MS = 500;
+var DEFAULT_LAST_SEEN_TOUCH_MS = 36e5;
+function validateSocketPath(socketPath) {
+  if (process.platform === "win32") {
+    throw new Error("Unix domain socket listening is only supported on POSIX platforms.");
+  }
+  const maxBytes = process.platform === "darwin" ? 103 : 107;
+  if (Buffer.byteLength(socketPath, "utf8") > maxBytes) {
+    throw new Error(`Invalid Unix socket path "${socketPath}": exceeds ${maxBytes}-byte sun_path limit.`);
+  }
+  const expectedPathname = `${socketPath}:${LINK_PATH}`;
+  let parsedPathname = "";
+  try {
+    parsedPathname = new URL(`ws+unix://${expectedPathname}`).pathname;
+  } catch {
+  }
+  const unencodedPath = /^[A-Za-z0-9\-._~!$&'()*+,;=@/]+$/.test(socketPath);
+  if (!isAbsolute2(socketPath) || socketPath.includes(":") || !unencodedPath || parsedPathname !== expectedPathname) {
+    throw new Error(`Invalid Unix socket path "${socketPath}": must be absolute, contain no ":", and require no URL percent-encoding.`);
+  }
 }
-async function listenRelay(options, store, allowedHostId) {
-  const { port: listenPort, host, dataFile: _, webDir, ...limits } = options;
-  const gateway = new Gateway({ ...limits, store, serverVersion: VERSION, allowedHostId });
-  const server = createServer((req, res) => {
-    if (req.method === "GET" && req.url === "/healthz") {
+function probeLiveSocket(socketPath) {
+  return new Promise((resolve2) => {
+    const conn = createConnection({ path: socketPath });
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.destroy();
+      resolve2(result);
+    };
+    const timer = setTimeout(() => done("unknown"), SOCKET_PROBE_TIMEOUT_MS);
+    timer.unref();
+    conn.once("connect", () => done("live"));
+    conn.once("error", (error) => {
+      if (error.code === "ECONNREFUSED" || error.code === "ENOENT") done("stale");
+      else done("unknown");
+    });
+  });
+}
+async function prepareSocketPath(socketPath) {
+  let stat2;
+  try {
+    stat2 = lstatSync(socketPath);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  if (!stat2.isSocket()) {
+    throw new Error(`Refusing to remove non-socket path: ${socketPath}`);
+  }
+  const state = await probeLiveSocket(socketPath);
+  if (state === "live") {
+    throw Object.assign(new Error(`Unix socket is already in use: ${socketPath}`), { code: "EADDRINUSE" });
+  }
+  if (state !== "stale") {
+    throw new Error(`Refusing to remove socket with unknown state: ${socketPath}`);
+  }
+  try {
+    unlinkSync2(socketPath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+function removeOwnSocket(socketPath, expectedIno) {
+  let stat2;
+  try {
+    stat2 = lstatSync(socketPath);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  if (!stat2.isSocket() || stat2.ino !== expectedIno) return;
+  unlinkSync2(socketPath);
+}
+function startPrivateRelayServer({ port, identity, accessToken }) {
+  return listenRelay({ port, host: "127.0.0.1", maxSockets: 64 }, { identity, accessToken });
+}
+async function listenRelay(options, owner) {
+  const { port: listenPort, host, socketPath, socketMode, upgradeRejectTimeoutMs, dataFile, webDir, accountAuth: authConfig, ...limits } = options;
+  const rejectDestroyMs = normalizeUpgradeRejectTimeoutMs(upgradeRejectTimeoutMs);
+  if (socketPath) {
+    validateSocketPath(socketPath);
+    if (!limits.trustProxy) {
+      console.warn('MoMo bot link Server: socketPath is enabled without trustProxy=true; all clients will share one per-address rate-limit bucket ("unknown").');
+    }
+    await prepareSocketPath(socketPath);
+  }
+  const accountAuth = authConfig ? new AccountAuthenticator(authConfig) : void 0;
+  const lastSeenTouchMs = limits.deviceTtlMs !== void 0 ? Math.min(DEFAULT_LAST_SEEN_TOUCH_MS, Math.max(0, Math.floor(limits.deviceTtlMs / 2))) : void 0;
+  const store = new DeviceStore(dataFile, lastSeenTouchMs !== void 0 ? { lastSeenTouchMs } : void 0);
+  if (owner) store.admit(owner.identity.deviceId, "host", owner.identity.publicKey, owner.accessToken);
+  const gateway = new Gateway({
+    ...limits,
+    upgradeRejectTimeoutMs: rejectDestroyMs,
+    store,
+    serverVersion: VERSION,
+    accountAuth,
+    allowedHostId: owner?.identity.deviceId
+  });
+  const server = createServer2((req, res) => {
+    const pathname = (req.url ?? "").split("?")[0];
+    if (req.method === "GET" && pathname === "/healthz") {
       res.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
       return;
     }
-    if (webDir && serveWeb(req, res, webDir)) return;
+    if (req.method === "GET" && pathname === "/v1/auth-info") {
+      const info = accountAuth?.info() ?? { authMode: "off" };
+      const capacityCode = gateway.capacityCodeFor(req);
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff"
+      }).end(JSON.stringify(capacityCode === void 0 ? info : { ...info, capacityCode }));
+      return;
+    }
+    if (webDir && serveWeb(req, res, webDir, { authOrigin: accountAuth?.authOrigin })) return;
     res.writeHead(404).end();
   });
+  const upgradeRejector = createUpgradeRejector(rejectDestroyMs);
+  let closed = false;
   server.on("upgrade", (req, socket, head) => {
-    if (new URL(req.url ?? "/", "http://local").pathname !== LINK_PATH) {
-      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    if (socket.destroyed || socket.closed) return;
+    if (closed) {
+      socket.on("error", () => {
+      });
+      try {
+        socket.destroy();
+      } catch {
+      }
+      return;
+    }
+    let pathname;
+    try {
+      pathname = new URL(req.url ?? "/", "http://local").pathname;
+    } catch {
+      upgradeRejector.reject(socket, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    if (pathname !== LINK_PATH) {
+      upgradeRejector.reject(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       return;
     }
     gateway.handleUpgrade(req, socket, head);
   });
+  let url;
+  let socketIno;
   try {
-    await new Promise((resolve2, reject) => {
-      server.once("error", reject);
-      server.listen(listenPort ?? 0, host ?? "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve2();
+    if (socketPath) {
+      await new Promise((resolve2, reject) => {
+        server.once("error", reject);
+        server.listen(socketPath, () => {
+          server.off("error", reject);
+          resolve2();
+        });
       });
-    });
+      socketIno = lstatSync(socketPath).ino;
+      chmodSync(socketPath, socketMode ?? 432);
+      url = `ws+unix://${socketPath}:${LINK_PATH}`;
+    } else {
+      await new Promise((resolve2, reject) => {
+        server.once("error", reject);
+        server.listen(listenPort ?? 0, host ?? "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve2();
+        });
+      });
+      const { address, port } = server.address();
+      const shown = address.includes(":") ? `[${address}]` : address;
+      url = `ws://${shown}:${port}${LINK_PATH}`;
+    }
   } catch (error) {
+    closed = true;
     gateway.close();
+    upgradeRejector.destroyAll();
+    if (server.listening) {
+      server.closeAllConnections();
+      await new Promise((resolve2) => server.close(() => resolve2()));
+    }
+    if (socketPath && socketIno !== void 0) {
+      try {
+        removeOwnSocket(socketPath, socketIno);
+      } catch {
+      }
+    }
     throw error;
   }
-  const { address, port } = server.address();
-  const shown = address.includes(":") ? `[${address}]` : address;
   return {
-    url: `ws://${shown}:${port}${LINK_PATH}`,
+    url,
     async close() {
+      if (closed) return;
+      closed = true;
       gateway.close();
-      store.flush();
-      await new Promise((resolve2) => {
-        server.close(() => resolve2());
+      try {
+        store.flush();
+      } finally {
+        upgradeRejector.destroyAll();
         server.closeAllConnections();
-      });
+        await new Promise((resolve2) => server.close(() => resolve2()));
+        if (socketPath && socketIno !== void 0) {
+          try {
+            removeOwnSocket(socketPath, socketIno);
+          } catch {
+          }
+        }
+      }
     }
   };
 }
 export {
+  BINARY_RELAY_HEADER_BYTES,
+  BINARY_RELAY_VERSION,
+  BINARY_RPC_FEATURE,
   BaseTransport,
+  DEFAULT_DSH_SERVER,
+  DSH_CONTROL_CAPABILITIES,
+  DSH_GATEWAY_CACHE_MS,
+  DSH_GATEWAY_DISCOVERY_CAPABILITY,
+  DSH_RELAY_ATTACH_CAPABILITY,
+  DSH_WS_PATH,
   DeviceRegistry,
+  DirectHostLink,
+  DshApiClient,
+  DshApiError,
+  DshCredentialManager,
+  DshHostLink,
+  DshRemoteTransport,
   HostLink,
   LINK_PATH,
   MAX_CONTROL_FRAME_BYTES,
@@ -10262,6 +17035,9 @@ export {
   NoiseSessionError,
   PROTOCOL_VERSION,
   PUSH_ENVELOPE_VERSION,
+  RELAY_BINARY_CAPABILITY,
+  RELAY_CAPABILITY,
+  RELAY_ERROR_MESSAGES,
   RelayTransport,
   RpcClient,
   RpcClientError,
@@ -10270,32 +17046,72 @@ export {
   SecureMessageCodec,
   SecureTransport,
   acceptNegotiatedCapabilities,
+  clearDshClientRouteCache,
+  clearRelayCapacityProbeCache,
   controlFrameTypes,
   createControlFrame,
+  createDshFrame,
   createMessage,
   createNoisePrologue,
   createRpcRequest,
+  decodeBinaryRelayFrame,
   decodeControlFrame,
+  decodeDshFrame,
   decodeHandshakeHello,
   decodeMessage,
+  decodeMessageWithBinary,
   deviceIdFor,
+  dshDefaultWsUrl,
+  dshDeviceIdFor,
+  encodeBinaryRelayFrame,
   encodeControlFrame,
+  encodeDshFrame,
   encodeHandshakeHello,
   encodeMessage,
+  extractDshRelayAssignment,
+  extractHttpCapacityCode,
+  extractSocketCloseDetails,
+  extractSocketErrorDetails,
+  formatSocketCloseMessage,
+  formatSocketErrorMessage,
   fromBase64Url,
   generateKeyPair,
+  isBinaryReply,
+  isDshAuthExpiredCode,
+  isDshDeviceId,
+  isDshExplicitTerminalAuthError,
+  isDshLoopbackHost,
+  isDshServerUrl,
+  isDshTerminalAuthCode,
+  isNormalSocketClose,
   isPublicIpAddress,
+  isRelayBackoffCode,
+  isRelayCapacityError,
   isUrgentNoticeKind,
   isValidPushEndpoint,
   messageTypes,
+  normalizeDshPlatform,
+  normalizeDshServerUrl,
   openPushEnvelope,
   pairingUri,
+  parseDshGatewayRoute,
   parsePairingUri,
   parsePushEnvelope,
+  probeRelayCapacity,
   randomToken,
+  relayCapacityCode,
+  relayErrorCodeFromText,
+  relayErrorMessage,
+  sanitizeDshFrameLimits,
+  sanitizeRelayUrl,
+  sanitizeSocketDiagnosticText,
   sealPushEnvelope,
   startPrivateRelayServer,
   toBase64Url,
   utf8ByteLength,
-  waitForRelayCapacity
+  uuidBytesToHex,
+  uuidToBytes,
+  validateDshRelayEndpoint,
+  waitForRelayCapacity,
+  withBinary
 };

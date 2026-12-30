@@ -1,8 +1,9 @@
 import { posix, win32 } from 'node:path'
 import { WORKFLOW_MAX_BYTES, workflowSchema } from '../../shared/workflows/format.js'
 import { redactSecretsInText } from '../../shared/workflows/redact.js'
-import { workflowError } from './store.js'
 import { isScriptWorkflow, scriptDefinitionSchema } from '../../shared/workflows/script-definition.js'
+
+export const workflowError = (code, message) => Object.assign(new Error(message), { code: `bot/${code}` })
 
 const MASK = '••••••'
 const SECRET_KEY = /^(?:authorization|proxy[-_]?authorization|(?:set[-_]?)?cookie|credentials?|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|client[-_]?secret|password|passphrase|private[-_]?key|secret)$/i

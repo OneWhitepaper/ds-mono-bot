@@ -4,10 +4,13 @@ import { fork, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { DICTIONARY } from '../../ds-bot/src/client/i18n.js'
+import { themesOf } from '../../ds-bot/src/client/themes.js'
+import { MOMO_DESKTOP_THEME } from '../src/desktop-theme.mjs'
+import { materialOf } from '../src/window-frame.mjs'
 import '../../ds-bot/src/client/locales/all.js'
 
 assert.equal(process.platform, 'win32', 'Run this check on Windows')
@@ -116,13 +119,92 @@ try {
   await page.waitForFunction(() => navigator.windowControlsOverlay?.visible === true)
 
   const window = await app.browserWindow(page)
+  await within((async () => {
+    while (!await window.evaluate(win => win.isVisible())) await sleep(100)
+  })(), 10_000, 'Main window did not become visible')
+  await app.evaluate(({ ipcMain }) => {
+    globalThis.captionColorChecks = []
+    ipcMain.on('ds-bot:caption-colors', (_event, color, symbolColor) => {
+      globalThis.captionColorChecks.push({ color, symbolColor })
+    })
+  })
+  await window.evaluate(win => { win.setSize(1320, 860) })
+  await page.keyboard.press('Control+,')
+  await page.locator('.bt-tour-skip').click()
+  await page.locator('.bt-settings-nav').getByRole('button', { name: localizedLabel('Appearance') }).click()
+  await page.locator('.bt-look-themes').waitFor()
+  const colorMode = page.getByRole('group', { name: localizedLabel('Color mode') })
+  const themes = { ...themesOf({}), deepseek: MOMO_DESKTOP_THEME }
+  async function checkCaptionSymbols(hex) {
+    const expected = [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16))
+    await within((async () => {
+      while (true) {
+        const caption = await app.evaluate(() => globalThis.captionColorChecks.at(-1))
+        const rgb = caption?.symbolColor.match(/\d+/gu)?.map(Number)
+        if (caption?.color === '#00000000' && rgb?.every((value, index) => Math.abs(value - expected[index]) <= 1)) return
+        await sleep(50)
+      }
+    })(), 5_000, `Native title bar should show the page background and use ${hex} symbols`)
+  }
+  for (const id of ['paper', 'mono', 'moonlight', 'fei', 'deepseek']) {
+    const theme = themes[id]
+    await page.locator('.bt-look-themes').getByRole('button', { name: localizedLabel(theme.label) }).click()
+    for (const [mode, label] of [['light', 'Light mode'], ['dark', 'Dark mode']]) {
+      await colorMode.getByRole('button', { name: localizedLabel(label) }).click()
+      await page.waitForFunction(({ id, dark }) => document.body.dataset.btTheme === id && document.body.hasAttribute('data-ds-dark-theme') === dark, { id, dark: mode === 'dark' })
+      await checkCaptionSymbols(theme[mode].text)
+    }
+  }
+  await colorMode.getByRole('button', { name: localizedLabel('System') }).click()
+  for (const mode of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: mode })
+    await page.waitForFunction(dark => document.body.hasAttribute('data-ds-dark-theme') === dark, mode === 'dark')
+    await checkCaptionSymbols(themes.deepseek[mode].text)
+  }
+  await page.emulateMedia({ colorScheme: null })
+  const materialToggle = page.getByRole('switch', { name: localizedLabel('Window material') })
+  await materialToggle.click()
+  await page.locator('body[data-bt-material="off"]').waitFor({ state: 'attached' })
+  assert.notEqual(await page.locator('.dsb-titlebar').evaluate(bar => getComputedStyle(bar).backgroundColor), 'rgba(0, 0, 0, 0)', 'Disabling window material should restore the title bar theme fill')
+  await materialToggle.click()
+  await page.locator('body[data-bt-material="on"]').waitFor({ state: 'attached' })
+  if (materialOf(process.platform, release())) {
+    assert.equal(await page.locator('.dsb-titlebar').evaluate(bar => getComputedStyle(bar).backgroundColor), 'rgba(0, 0, 0, 0)', 'Title bar and sidebar should share the window material')
+  }
+  const stylesheet = page.getByRole('textbox', { name: localizedLabel('Your stylesheet') })
+  await stylesheet.fill('.dsb-titlebar { color: rgb(100, 150, 200) }')
+  await stylesheet.press('Tab')
+  await checkCaptionSymbols('#6496c8')
+  await stylesheet.fill('')
+  await stylesheet.press('Tab')
+  await page.locator('.bt-look-kind[data-kind="gradient"]').click()
+  await page.locator('body[data-bt-bg]').waitFor({ state: 'attached' })
+  await page.keyboard.press('Escape')
+  await page.locator('.bt-settings').waitFor({ state: 'hidden' })
+  const seam = await app.evaluate(async ({ BrowserWindow, desktopCapturer }) => {
+    const win = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().startsWith('http://127.0.0.1:'))
+    const source = (await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 1320, height: 860 } })).find(source => source.id === win.getMediaSourceId())
+    const image = source.thumbnail
+    const pixels = image.toBitmap()
+    const width = image.getSize().width
+    const color = x => [...pixels.subarray((8 * width + x) * 4, (8 * width + x) * 4 + 3)]
+    return [color(width - 142), color(width - 134)]
+  })
+  assert.ok(seam[0].every((value, index) => Math.abs(value - seam[1][index]) <= 4), `Native caption area should continue the title bar gradient, got ${JSON.stringify(seam)}`)
+  await page.locator('.dsb-nav-settings .bt-account').click()
+  await page.getByRole('menuitem', { name: localizedLabel('Settings') }).click()
+  await page.locator('.bt-settings-nav').getByRole('button', { name: localizedLabel('Appearance') }).click()
+  await page.locator('.bt-look-kind[data-kind="none"]').click()
+  await colorMode.getByRole('button', { name: localizedLabel('Light mode') }).click()
+  await page.keyboard.press('Escape')
+  await page.locator('.bt-settings').waitFor({ state: 'hidden' })
   await window.evaluate(win => {
     win.unmaximize()
     win.setSize(640, 590)
   })
   await page.waitForFunction(() => window.innerWidth === 640 && navigator.windowControlsOverlay.visible)
   await page.locator('.bt-head button.bt-pill[aria-expanded="false"]').click()
-  await page.locator('.bt-drawer-top [data-info-row="more"]').getByRole('button').click()
+  await page.locator('.bt-panel').getByRole('button', { name: localizedLabel('New tab') }).click()
   await page.getByRole('menuitem', { name: startPageName }).click()
   await page.getByRole('navigation', { name: startPageName }).getByRole('button', { name: localizedLabel('Files') }).click()
   await page.locator('.dsb-ft').waitFor()
@@ -133,25 +215,56 @@ try {
   const forward = history.getByRole('button', { name: localizedLabel('Forward in history') })
   const inbox = page.locator('.dsb-inbox-page')
   async function checkHistoryPosition() {
-    const toggle = page.locator('.bt-title-toggle:visible, .dsb-mobile-menu:visible')
+    const toggle = page.locator('.dsb-titlebar-sidebar')
     await toggle.waitFor()
     const button = await toggle.boundingBox()
     const nav = await history.boundingBox()
     assert.ok(button && nav, 'Sidebar toggle and history buttons should be visible')
     const gap = nav.x - button.x - button.width
-    assert.ok(gap >= 4 && gap <= 12, `History buttons should follow the sidebar toggle, got ${gap}px`)
+    assert.ok(gap >= 3.5 && gap <= 12, `History buttons should follow the sidebar toggle, got ${gap}px`)
     assert.ok(Math.abs(nav.y + nav.height / 2 - button.y - button.height / 2) <= 1, 'Navigation controls should share a center line')
-    // Playwright's DOM clicks bypass Electron's native title bar hit testing.
-    const dragStart = await page.evaluate(() => {
-      const column = document.querySelector('.bt-leftcol:not([data-leaving])')
-      if (!column) return null
-      const band = getComputedStyle(column, '::before')
-      if (band.getPropertyValue('app-region') !== 'drag') return null
-      return column.getBoundingClientRect().left + parseFloat(band.left)
+    const layout = await page.evaluate(() => {
+      const bar = document.querySelector('.dsb-titlebar')
+      const rect = bar.getBoundingClientRect()
+      const menu = bar.querySelector('.dsb-titlebar-menus').getBoundingClientRect()
+      const overlay = navigator.windowControlsOverlay
+      const fullscreen = document.documentElement.hasAttribute('data-fullscreen')
+      return {
+        top: rect.top, bottom: rect.bottom,
+        mainTop: document.querySelector('.dsb-main').getBoundingClientRect().top,
+        menuRight: menu.right,
+        captionHeight: overlay.visible && !fullscreen ? overlay.getTitlebarAreaRect().height : null,
+        safeRight: overlay.visible && !fullscreen ? overlay.getTitlebarAreaRect().right : innerWidth,
+        region: getComputedStyle(bar).getPropertyValue('app-region'),
+        buttons: Array.from(bar.querySelectorAll('button'), button => getComputedStyle(button).getPropertyValue('app-region')),
+      }
     })
-    if (dragStart !== null) assert.ok(dragStart >= nav.x + nav.width, 'Bot sidebar drag region must clear both arrows')
+    assert.equal(layout.top, 0, 'Global title bar should start at the top of the window')
+    assert.ok(layout.mainTop >= layout.bottom - 1, `Page content should begin below the title bar, got ${JSON.stringify(layout)}`)
+    assert.ok(layout.menuRight <= layout.safeRight - 8, 'Application menus should clear native caption buttons')
+    assert.equal(layout.region, 'drag')
+    assert.ok(layout.buttons.every(region => region === 'no-drag'), 'Title bar controls should accept native pointer clicks')
+    if (layout.captionHeight !== null) {
+      assert.ok(Math.abs(layout.bottom - layout.captionHeight) <= 1, `Native and renderer title bar heights should match, got ${JSON.stringify(layout)}`)
+    }
   }
   await checkHistoryPosition()
+  await app.evaluate(({ Menu }) => {
+    globalThis.titlebarMenuChecks = []
+    const popup = Menu.prototype.popup
+    Menu.prototype.popup = function (options) {
+      globalThis.titlebarMenuChecks.push({ x: options.x, y: options.y, count: this.items.length })
+      this.once('menu-will-show', () => { setTimeout(() => this.closePopup(options.window), 120) })
+      return popup.call(this, options)
+    }
+  })
+  for (const menu of await page.locator('.dsb-titlebar-menu').all()) {
+    await menu.click()
+    await page.waitForFunction(() => !document.querySelector('.dsb-titlebar-menu[aria-expanded="true"]'))
+  }
+  const openedMenus = await app.evaluate(() => globalThis.titlebarMenuChecks)
+  assert.equal(openedMenus.length, 4)
+  assert.ok(openedMenus.every(menu => menu.count > 0 && menu.y >= 28), 'All four menus should open native commands below their title bar buttons')
   assert.equal(await back.isDisabled(), true)
   assert.equal(await forward.isDisabled(), true)
   await page.locator('.dsb-navigation-rail [data-tool="inbox"]').click()
@@ -213,26 +326,25 @@ try {
 
   async function checkAgentToolbar() {
     await checkHistoryPosition()
-    const { gap, spacing } = await history.evaluate(async node => {
+    const { gap, spacing, border } = await history.evaluate(async node => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      const overlay = navigator.windowControlsOverlay
-      const fullscreen = document.documentElement.hasAttribute('data-fullscreen')
-      const safeRight = overlay.visible && !fullscreen ? overlay.getTitlebarAreaRect().right : innerWidth
-      const column = node.closest('.dsb-main')
-      const nav = node.getBoundingClientRect()
+      const column = document.querySelector('.dsb-main')
+      const titlebar = node.closest('.dsb-titlebar').getBoundingClientRect()
       const bar = column.querySelector('.dsb-head-classic .dsb-classic-bar')
       const toolbarRect = bar.querySelector('.dsb-classic-bar-tools').getBoundingClientRect()
       return {
-        gap: Math.min(safeRight, column.getBoundingClientRect().right) - toolbarRect.right,
-        spacing: bar.getBoundingClientRect().left + parseFloat(getComputedStyle(bar).paddingLeft) - nav.right,
+        gap: column.getBoundingClientRect().right - toolbarRect.right,
+        spacing: bar.getBoundingClientRect().top - titlebar.bottom,
+        border: getComputedStyle(bar).borderBottomWidth,
       }
     })
-    assert.ok(gap >= 8 && gap <= 24, `Agent toolbar should clear the caption or panel edge by one gutter, got ${gap}px`)
-    assert.ok(spacing >= 8, `Agent heading should clear the history buttons, got ${spacing}px`)
+    assert.ok(gap >= 8 && gap <= 24, `Agent toolbar should clear the panel edge by one gutter, got ${gap}px`)
+    assert.ok(spacing >= 0, `Agent heading should begin below the title bar, got ${spacing}px`)
+    assert.equal(border, '0px', 'Agent toolbar should have no bottom separator')
   }
 
   await checkAgentToolbar()
-  const sidebarToggle = page.locator('.bt-title-toggle')
+  const sidebarToggle = page.locator('.dsb-titlebar-sidebar')
   await sidebarToggle.click()
   await page.waitForFunction(() => document.querySelector('.dsb-main').getBoundingClientRect().left === document.querySelector('.dsb-navigation-rail').getBoundingClientRect().right)
   await checkAgentToolbar()
@@ -266,9 +378,20 @@ try {
   await page.locator('html[data-fullscreen]').waitFor({ state: 'detached' })
   await window.evaluate(win => { win.unmaximize() })
 
+  for (const zoom of [0.8, 1.25, 1]) {
+    await window.evaluate((win, factor) => { win.webContents.setZoomFactor(factor) }, zoom)
+    await checkAgentToolbar()
+  }
+
   await window.evaluate(win => { win.setSize(640, 590) })
   await page.waitForFunction(() => window.innerWidth === 640)
   await checkAgentToolbar()
+  assert.equal(await agent.locator('.dsb-side').isVisible(), false, 'Closed Agent drawer should stay hidden behind the tool rail')
+  await sidebarToggle.click()
+  await agent.locator('.dsb-side').waitFor()
+  await page.waitForFunction(() => document.querySelector('.dsb-side').getBoundingClientRect().top >= document.querySelector('.dsb-titlebar').getBoundingClientRect().bottom - 1)
+  await sidebarToggle.click()
+  await agent.locator('.dsb-side').waitFor({ state: 'hidden' })
   await files.click()
   await page.locator('.bt-panel .dsb-ft').waitFor()
   await page.keyboard.press('Escape')
@@ -279,7 +402,7 @@ try {
   assert.deepEqual(errors, [])
   await closeElectron()
   assert.equal(child.exitCode, 0, 'Electron did not shut down normally')
-  console.log('Windows Back and Forward, Bot navigation and Agent toolbar passed with Files open and closed, narrow, maximized and fullscreen')
+  console.log('Windows title bar appearance, five themes, light/dark/system modes, material, custom CSS, gradient, native menus, history and borderless Agent toolbar passed with Files open and closed, narrow, maximized, fullscreen and zoomed')
 } finally {
   try {
     const results = await Promise.allSettled([

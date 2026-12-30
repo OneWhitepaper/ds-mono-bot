@@ -229,14 +229,11 @@ test('an unusable capacity falls back to the default', () => {
 test('the running host logs MCP calls and serves them on mcp-calls', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-mcp-calls-'))
   const ctx = fakeContext()
-  let route
-  const register = ctx.connection.fetch.register
-  ctx.connection.fetch.register = options => {
-    if (options.path === '/api/bot') route = options
-    return register(options)
-  }
   const rt = createRuntime(ctx, { home })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const route = rt.channelRoutes().find(entry => entry.endpoint === 'mcp-calls')
+  assert.deepEqual(route, { endpoint: 'mcp-calls', domain: 'mcp-calls', kind: 'registered', readOnly: true })
 
   const listener = (ctx.listeners.get('tools/execute') ?? []).find(entry => entry.name === 'mcpCallLog')
   assert.ok(listener, 'the call log listens on tools/execute')
@@ -246,10 +243,7 @@ test('the running host logs MCP calls and serves them on mcp-calls', async (t) =
     async () => ({ isError: false, value: { content: [{ type: 'text', text: `ok ${secret}` }] }, content: [{ type: 'text', text: 'ok' }] }),
   )
 
-  const response = await route.fetch(new Request('http://localhost/api/bot', {
-    method: 'POST', body: JSON.stringify({ endpoint: 'mcp-calls', payload: {} }),
-  }))
-  const local = await response.json()
+  const local = await rt.channelCall('mcp-calls', {})
   assert.equal(local.ok, true)
   assert.equal(local.value.recorded, 1)
   assert.deepEqual(local.value.entries.map(entry => [entry.server, entry.tool, entry.status]), [['playwright', 'browser_navigate', 'ok']])

@@ -3,8 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { createSideAppLauncher } from '../src/client/side-app-launcher.js'
-import { drawerMenuKeys, panelHasStrip, stripMenuKeys } from '../src/client/side-model.js'
+import { drawerMenuKeys, stripMenuKeys } from '../src/client/side-model.js'
 
 // The `···` popover, bundled once and rendered with a minimal React stand-in;
 // the useState for `open` starts true so the items are on the tree.
@@ -77,90 +76,26 @@ const sideExports = (states) => {
 
 const chat = { id: 'c1', entries: [{ id: 'e1', status: 'done', question: 'q?', answer: 'a.', createdAt: 1, finishedAt: 2 }] }
 
-// The strip shows whenever the Bot has a browser tab or a side chat; side chats
-// need no browser bridge, so DSH Web gets them too.
-test('the strip shows with only side chats and no browser', () => {
-  assert.equal(panelHasStrip(false, 0, 1), true)
-  assert.equal(panelHasStrip(false, 0, 0), false)
-  assert.equal(panelHasStrip(true, 0, 0), false)
-  assert.equal(panelHasStrip(true, 1, 0), true)
-  assert.equal(panelHasStrip(true, 0, 2), true)
-  assert.equal(panelHasStrip(false, 0, 0, false, 1), true)
-  assert.equal(panelHasStrip(false, 0, 0, false, 0), false)
-})
-
-test('the strip `···` offers a browser tab only where the browser works', () => {
+test('the strip `+` offers a browser tab only where the browser works', () => {
   assert.deepEqual(stripMenuKeys({ canBrowse: true, canTerminal: true, canFiles: true }),
     ['new-tab', 'side', 'sep', 'terminal', 'files'])
   assert.deepEqual(stripMenuKeys({ canBrowse: false, canTerminal: false, canFiles: false }), ['side'])
   assert.deepEqual(stripMenuKeys({ canBrowse: false, canTerminal: true, canFiles: false }),
     ['side', 'sep', 'terminal'])
+  assert.deepEqual(stripMenuKeys({ canBrowse: false, canTerminal: true, canFiles: false, canStart: true }),
+    ['side', 'sep', 'terminal', 'start'])
+  assert.deepEqual(stripMenuKeys({ canBrowse: false, canWorker: true, canTerminal: false, canFiles: false }), ['side', 'worker'])
 })
 
 test('the details `···` hides when it would be empty', () => {
   assert.deepEqual(drawerMenuKeys({ bot: true, canBrowse: true, canTerminal: true, canFiles: true }),
     ['browser', 'side', 'sep', 'terminal', 'files'])
   assert.deepEqual(drawerMenuKeys({ bot: true, canBrowse: false, canTerminal: false, canFiles: false }), ['side'])
+  assert.deepEqual(drawerMenuKeys({ bot: true, canBrowse: false, canWorker: true, canTerminal: false, canFiles: false }), ['side', 'worker'])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: true, canBrowse: false, canTerminal: true, canFiles: true }),
     ['terminal', 'files'])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: true, canBrowse: false, canTerminal: false, canFiles: false }), [])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: false, canBrowse: false, canTerminal: true, canFiles: true }), [])
-})
-
-test('Harness Side Apps follow the live registry and stale menu entries cannot open tabs', () => {
-  const opened = []
-  const active = new Map()
-  const listeners = new Set()
-  const tabs = {
-    guide: () => [...active.values()].flatMap(({ guide, id, kind }) => guide.map(entry => ({ ...entry, providerId: id, kind }))),
-    get: kind => active.get(kind),
-    subscribe: (listener) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-  }
-  const services = { sidebarRight: { openTab() {} }, sidebarRightTabs: tabs }
-  let dispose
-  const ctx = {
-    inject(deps, install) {
-      assert.deepEqual(deps, ['sidebarRight', 'sidebarRightTabs'])
-      install({ get: name => services[name], effect: run => { dispose = run() } })
-    },
-  }
-  const sideApps = createSideAppLauncher(ctx, kind => opened.push(kind))
-  const assertLabels = (expected) => assert.deepEqual(sideApps.getSnapshot().map(entry => entry.title()), expected)
-  const update = () => { for (const listener of listeners) listener() }
-  const define = (kind, label, priority, guide = true) => ({
-    id: `fixture/${kind}`, kind, priority, guide: guide ? [{ id: 'menu', title: () => label }] : [],
-  })
-  assertLabels([])
-  const fixture = define('fixture', 'My Side App')
-  active.set('fixture', fixture)
-  active.set('files', define('files', 'An alternate file pane'))
-  active.set('viewer', define('viewer', 'A builtin viewer', 'builtin'))
-  active.set('hidden', define('hidden', 'A tool without a guide', undefined, false))
-  update()
-  assertLabels(['My Side App'])
-  const [original] = sideApps.getSnapshot()
-  original.open()
-  assert.deepEqual(opened, ['fixture'])
-
-  active.delete('fixture')
-  update()
-  assertLabels([])
-  original.open()
-  active.set('fixture', define('fixture', 'Reloaded Side App', 'extension'))
-  update()
-  assertLabels(['Reloaded Side App'])
-  original.open()
-  assert.deepEqual(opened, ['fixture'])
-
-  const [reloaded] = sideApps.getSnapshot()
-  dispose()
-  assertLabels([])
-  assert.equal(listeners.size, 0)
-  reloaded.open()
-  assert.deepEqual(opened, ['fixture'])
 })
 
 test('the `+` button opens the menu with an item per entry and accepts an optional custom icon', () => {
@@ -177,7 +112,9 @@ test('the `+` button opens the menu with an item per entry and accepts an option
   const customTree = PanelMenu({ items, className: 'bt-ptab-new', 'aria-label': 'Custom', icon: CustomIcon })
   const [customBtn] = find(customTree, node => node.type === 'button' && node.props?.className === 'bt-ptab-new')
   assert.equal(customBtn.children[0].type, CustomIcon)
-  const labels = find(tree, node => node.props?.role === 'menuitem').map(node => node.children.flat(Infinity).at(-1)?.children?.[0])
+  // An item is icon, label span and, only when checked, a check mark: read the label span, not the last child.
+  const labelOf = node => node.children.flat(Infinity).find(child => child?.type === 'span' && child.props?.className !== 'bt-pmenu-check')?.children?.[0]
+  const labels = find(tree, node => node.props?.role === 'menuitem').map(labelOf)
   assert.deepEqual([...labels], ['New browser tab', 'Side chat', 'Terminal', 'Files'])
   assert.equal(find(tree, node => node.props?.className === 'bt-pmenu-sep').length, 1)
 })

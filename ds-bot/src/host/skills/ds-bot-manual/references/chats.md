@@ -1,6 +1,6 @@
 # Chats, groups, goals and parts
 
-Each Bot is one identity with a main conversation and optional independent conversations. Expand the Bot in the sidebar and use **New conversation**; its menu also supports creating in a folder, naming, pinning, marking unread, branching, archiving and restoring. The main conversation cannot be archived. Finish pending work, approvals and scheduled tasks before archiving another conversation. Each conversation keeps its own history, drafts, working folder and task results. Bot settings and Bot-wide memory are shared by the identity. In a group the Bot speaks from another separate conversation. A group has members, an optional admin, shared memory and an optional shared working folder. Group work can use more model calls than one Bot.
+Each Bot has its own conversation. In a group it speaks from a separate conversation. A group has members, an optional admin, shared memory and an optional shared working folder. Group work can use more model calls than one Bot.
 
 To change a group's photo, open **Settings → Team → Group chats**, select the group and open its avatar editor. Use **Upload** or **Library**, or remove the photo to show members' avatars again. A Bot can do the same through the avatar argument of `create_group` and `update_group`: a local image path or a data URL, PNG/JPEG/WebP/GIF, up to 120 KB, and an empty string removes it.
 
@@ -12,7 +12,7 @@ Use **Settings → Group chats** to inspect and change groups. In a chat's **+**
 - `create_group` is Main Bot only. It joins the creator as admin unless another admin is named. It takes an optional avatar for the group's photo.
 - `update_group` changes name, notice, photo, members, admin, reply mode or work_dir. A Main Bot can manage any group; the group's admin can manage its group, but only a Main Bot can change its working folder or sidebar section.
 - `post_to_group` posts from outside a group. A plain update is visible without waking anyone. `intent: "notice"` keeps even @names passive. Use `intent: "request"` to start a discussion as Main Bot or admin, or name the members who should answer. A Main Bot can post to any group.
-- `delete_group` archives a group and is Main Bot only. Use it only when the user asks.
+- `delete_group` archives a group and is Main Bot only. Use it only when the user asks. A Main Bot can also call `delete_section` with one exact section id to remove a sidebar section only while it is still empty; entries are never moved out by the tool, so a non-empty section needs the sidebar menu's Ungroup section instead.
 - `group_goal` manages staged goals. The admin normally runs it. Load goal-grill before starting: align objective, acceptance, constraints, stages and assigned tasks with the user.
 - `group_task` tracks what members are working on and their progress on the shared task board. `group_todo` manages the group's shared checklist.
 
@@ -22,9 +22,7 @@ By default the admin answers ordinary user messages. In everyone mode, members a
 
 ## Context and handoffs
 
-Long conversations either condense older content into checkpoints or move to a fresh part with a handoff note. Earlier records remain readable. Use `read_own_chat` for exact wording or earlier part notes, and `read_group_chat` for group history. Search first, then use a returned anchor to read surrounding messages. Do not reconstruct missing details from memory.
-
-Use **Search conversations** to search saved messages across conversations and older parts, then read the exact source and nearby messages. `search_conversations` and `read_conversation` provide the same evidence to Bots within their own conversations and permitted groups. Search does not transfer the current task to the source conversation. Background tasks, approvals and scheduled work follow the conversation where they started even if the user switches views.
+Long conversations either condense older content into checkpoints or move to a fresh part with a handoff note. After a long break (8 hours by default, `Settings → General → Advanced`), a message about something new also opens a fresh part; one that goes on with earlier work stays where it is. Earlier records remain readable. Use `read_own_chat` for exact wording or earlier part notes, and `read_group_chat` for group history. Search first, then use a returned anchor to read surrounding messages. Do not reconstruct missing details from memory.
 
 ## Rights and problems
 

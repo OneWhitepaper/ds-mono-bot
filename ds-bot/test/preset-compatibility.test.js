@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { apply as applyPersona, PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-persona'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -18,10 +20,12 @@ const BOT_IDENTITY = 'bot-identity'
 
 async function mountPrompt({ identity = true } = {}) {
   const ctx = new Context()
-  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(SystemPrompt)
   // The host test lets createRuntime register this section on the same service.
   if (identity) {
-    ctx.get('systemPrompt').section({
+    ctx.systemPrompt.section({
       name: BOT_IDENTITY,
       order: 640,
       interpolate: false,
@@ -54,8 +58,8 @@ test('a scoped complete persona drops bot-identity; a scoped ordinary persona ke
   t.after(() => ordinary.scope.dispose())
   t.after(() => complete.scope.dispose())
 
-  const kept = await ctx.get('systemPrompt').assemble({ scope: ordinary.key })
-  const replaced = await ctx.get('systemPrompt').assemble({ scope: complete.key })
+  const kept = await ctx.systemPrompt.assemble({ scope: ordinary.key })
+  const replaced = await ctx.systemPrompt.assemble({ scope: complete.key })
   const keptNames = sectionNames(kept)
   const replacedNames = sectionNames(replaced)
 
@@ -81,7 +85,7 @@ function hostWithRealPrompt({ acquireScope, presets }) {
     const created = []
     const ctx = fakeContext({
       services: {
-        systemPrompt: root.get('systemPrompt'),
+        systemPrompt: root.systemPrompt,
         agentPresets: {
           list: async () => presets,
           acquireScope,
@@ -90,7 +94,7 @@ function hostWithRealPrompt({ acquireScope, presets }) {
       },
     })
     // prompt.js registers through ctx.systemPrompt, while presetFits reads ctx.get.
-    ctx.systemPrompt = root.get('systemPrompt')
+    ctx.systemPrompt = root.systemPrompt
     Object.assign(ctx, {
       llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
       workspaceRegistry: {

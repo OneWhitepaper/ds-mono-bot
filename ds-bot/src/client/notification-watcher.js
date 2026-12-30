@@ -2,6 +2,7 @@
 // never imports bot-settings.js (and Settings/Appearance/Model modules) just for `Switch`.
 import { useEffect, useRef, useState } from 'react'
 import { localeKey } from './i18n.js'
+import { mainViewSessionOf } from './text.js'
 import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
 import { botRecentOrderKey, cachedTrayBotIcon, ensureTrayBotIcon, selectTrayBots, trayIconKey, trayLabels, workSummaryKey } from './tray-status.js'
 
@@ -52,7 +53,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   const completions = (useBotCompletions ?? useNothing)(value => value)
   const registryRev = (useRegistry ?? useZero)(value => value)
   const list = useSessions(value => value)
-  const viewing = Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null
+  const viewing = mainViewSessionOf(list)?.id ?? null
   const recentOrderKey = useSessions(list => botRecentOrderKey(roster, list?.byId))
   const workKey = (useWork ?? useEmptyStr)(workSummaryKey)
   const [systemDark, setSystemDark] = useState(readSystemDark)
@@ -139,7 +140,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       roster, statuses, completions, work, recencyRank,
     })
     const labels = trayLabels()
-    const labelsSig = `${labels.recentBots}\0${labels.working}\0${labels.waiting}\0${labels.unread}\0${labels.open}\0${labels.settings}\0${labels.quit}\0${labels.stopAll}`
+    const labelsSig = `${labels.recentBots}\0${labels.working}\0${labels.waiting}\0${labels.unread}\0${labels.open}\0${labels.reloadTeam}\0${labels.settings}\0${labels.quit}\0${labels.stopAll}`
     const iconKeys = selected.map(entry => trayIconKey(entry.look, { dark: systemDark }))
     const send = (icons) => {
       const sigParts = [labelsSig]

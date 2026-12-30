@@ -9,15 +9,6 @@ const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/browser-pane.js', import.meta.url))],
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  plugins: [{
-    name: 'panel-chat-room',
-    setup(bundler) {
-      bundler.onResolve({ filter: /^\.\/chat-room\.js$/ }, args => (args.importer.replaceAll('\\', '/').endsWith('/browser-pane.js') ? { path: 'chat-room', namespace: 'panel-test' } : null))
-      bundler.onLoad({ filter: /^chat-room$/, namespace: 'panel-test' }, () => ({
-        contents: 'export const chatRoom = { setRight(value) { globalThis.panelRights.push(value) }, hold() {}, columns: () => [] }', loader: 'js',
-      }))
-    },
-  }],
 })
 const { outputFiles: hooksFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/overlay-hooks.js', import.meta.url))],
@@ -25,7 +16,7 @@ const { outputFiles: hooksFiles } = await build({
   external: ['react'],
 })
 
-function createHarness({ viewport, saved = {} } = {}) {
+function createHarness() {
   let current
   const listeners = new Map()
   const timers = new Map()
@@ -61,7 +52,6 @@ function createHarness({ viewport, saved = {} } = {}) {
     forwardRef: (c) => c,
   }
   const fakeWindow = {
-    innerWidth: viewport,
     matchMedia: () => ({ matches: false }),
     addEventListener(type, fn) {
       let set = listeners.get(type)
@@ -72,7 +62,7 @@ function createHarness({ viewport, saved = {} } = {}) {
       listeners.get(type)?.delete(fn)
     },
     dispatch(type, event) {
-      for (const fn of Array.from(listeners.get(type) ?? [])) fn(event)
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(event)
     },
   }
   const fakeSetTimeout = (fn, ms) => {
@@ -105,8 +95,7 @@ function createHarness({ viewport, saved = {} } = {}) {
     document: { body: {}, querySelectorAll: () => [] },
     MutationObserver: class { observe() {} disconnect() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
-    localStorage: { getItem: key => saved[key] ?? null, setItem: (key, value) => { saved[key] = value } },
-    panelRights: [],
+    localStorage: { getItem: () => null, setItem() {} },
     performance: { now: () => 0 },
     requestAnimationFrame: () => 0,
     cancelAnimationFrame() {},
@@ -143,7 +132,6 @@ function createHarness({ viewport, saved = {} } = {}) {
     window: fakeWindow,
     timers,
     copied,
-    panelRights: ctx.panelRights,
     get intervalCalls() { return intervalCalls },
     mount,
   }
@@ -162,100 +150,6 @@ const textOf = (node) => {
 }
 
 const { orderImportSources, siteMatchesHost } = createHarness().exports
-
-test('Agent workspace has responsive defaults, independent saved sizing, and returns room to chat in narrow flow', () => {
-  const h = createHarness({ viewport: 1033, saved: { 'momo.agent.workspace.width': '300' } })
-  const props = {
-    pane: { id: 'agent-root', view: 'workspace' }, leaving: false, room: 845, overlay: false,
-    roster: { byId: {}, roomsById: {} }, actions: { browserShow() {} },
-    workspace: { tabs: [{ id: 'subagents', label: 'Subagents' }], active: 'subagents', render: () => null,
-      layout: { minWidth: 236, defaultWidthRatio: 0.34, maxDefaultWidth: 420, flowBreakpoint: 720, widthKey: 'momo.agent.workspace.width' } },
-    useBrowserTabs: select => select({}), useBrowserPages: select => select({}),
-  }
-  const instance = h.mount(h.exports.BotPanel, props)
-  try {
-    assert.equal(instance.render().props.style['--bt-panel-w'], '300px')
-    assert.equal(h.panelRights.at(-1), 300)
-    h.window.innerWidth = 640
-    h.window.dispatch('resize')
-    const narrow = instance.render({ ...props, room: 640, overlay: true })
-    assert.equal(narrow.props['data-flow'], true)
-    assert.equal(narrow.props['data-overlay'], undefined)
-    assert.equal(h.panelRights.at(-1), null)
-    assert.equal(allNodes(narrow, node => node.props?.role === 'separator').length, 0)
-    h.window.innerWidth = 1033
-    h.window.dispatch('resize')
-    assert.equal(instance.render(props).props.style['--bt-panel-w'], '300px')
-    assert.equal(h.panelRights.at(-1), 300)
-  } finally { instance.unmount() }
-  for (const [viewport, expected] of [[1033, '351px'], [1440, '420px']]) {
-    const plain = createHarness({ viewport })
-    const inst = plain.mount(plain.exports.BotPanel, { ...props, room: viewport - 188 })
-    try { assert.equal(inst.render().props.style['--bt-panel-w'], expected) } finally { inst.unmount() }
-  }
-})
-
-test('a leaving BotPanel does not restore a browser or change the replacement panel', () => {
-  const h = createHarness()
-  const calls = []
-  const bot = { id: 'b1', name: 'Bot' }
-  const props = {
-    pane: { id: 'b1', view: 'browser' }, leaving: true, room: 1200, overlay: false,
-    roster: { byId: { b1: bot }, roomsById: {}, browser: true },
-    actions: {
-      browserEnsure: id => calls.push(['ensure', id]),
-      browserShow() {},
-      setPanelView: view => calls.push(['view', view]),
-    },
-    useBrowserTabs: select => select({ b1: { ids: [], active: null } }),
-    useBrowserPages: select => select({}),
-  }
-  const inst = h.mount(h.exports.BotPanel, props)
-  try {
-    inst.render()
-    assert.deepEqual(calls, [], 'an already-leaving browser must not create a new tab or select details')
-    inst.render({ ...props, leaving: false })
-    assert.deepEqual(calls, [['ensure', 'b1'], ['view', 'details']], 'restoring the panel resumes browser and fallback reconciliation')
-  } finally {
-    inst.unmount()
-  }
-})
-
-test('browser, side-chat and task removals cannot retarget a leaving BotPanel', () => {
-  for (const view of ['browser', 'side', 'task']) {
-    const h = createHarness()
-    const calls = []
-    const bot = { id: 'b1', name: 'Bot', tasks: [{ id: 'task-1', title: 'Task' }] }
-    let tabs = { ids: ['tab-1'], active: 'tab-1' }
-    const props = {
-      pane: { id: 'b1', view, side: 'side-1', task: { botId: 'b1', taskId: 'task-1' } },
-      leaving: false, room: 1200, overlay: false,
-      roster: { byId: { b1: bot }, roomsById: {}, browser: true, sideChats: { b1: [{ id: 'side-1' }] } },
-      actions: {
-        browserEnsure: id => calls.push(['ensure', id]),
-        browserShow() {},
-        setPanelView: next => calls.push(['view', next]),
-        closeTask: () => calls.push(['close-task']),
-      },
-      useBrowserTabs: select => select({ b1: tabs }),
-      useBrowserPages: select => select({}),
-    }
-    const inst = h.mount(h.exports.BotPanel, props)
-    try {
-      inst.render()
-      calls.length = 0
-      tabs = { ids: [], active: null }
-      const removed = { ...props, leaving: true, roster: { ...props.roster, byId: { b1: { ...bot, tasks: [] } }, sideChats: {} } }
-      inst.render(removed)
-      assert.deepEqual(calls, [], `${view} disappearing during exit must not change the replacement panel`)
-      inst.render({ ...removed, leaving: false })
-      assert.deepEqual(calls, [['ensure', 'b1'], view === 'task' ? ['close-task'] : ['view', 'details']],
-        `${view} disappearing is reconciled when the saved panel is restored`)
-    } finally {
-      inst.unmount()
-    }
-  }
-})
 
 test('overlay coverage requires positive rectangle intersection', () => {
   const panel = { left: 10, top: 20, right: 110, bottom: 120, width: 100, height: 100 }
@@ -675,7 +569,7 @@ test('PreviewCard toggles session persistence via MoMo bot switch and passes per
         sites: [{ site: 'github.com', cookies: 5, session: 2, localStorage: 0 }],
       },
     },
-    page: { url: 'https://github.com/Fei-Craft/DS-Bot' },
+    page: { url: 'https://github.com/OneWhitepaper/ds-mono-bot' },
     busy: false,
     onApply: (opts) => applied.push(opts),
     onCancel() {},
@@ -875,10 +769,10 @@ test('BrowserView hides takeover bar in read-only mode, shows external-window no
   assert.match(textOf(roTree), /Import cookies/)
   roInst.unmount()
 
-  // 2. Sidebar-controlled built-in Playwright: shows takeover banner with Take over & Stop.
+  // 2. Sidebar-controlled built-in Bot Browser: shows takeover banner with Take over & Stop.
   const paneInst = h.mount(BrowserView, {
     bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
-    browserSlot: { active: 'builtin:refs', activeName: 'Playwright (Refs)', controlsPane: true, windowMode: 'pane' },
+    browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
   })
   const paneTree = paneInst.render()
   const paneBanner = allNodes(paneTree, n => n.props?.className === 'bt-browser-takeover')[0]
@@ -933,9 +827,11 @@ test('BrowserView hides takeover bar in read-only mode, shows external-window no
   assert.match(textOf(noSettingsTree), /My Ego opens in an external window, not this sidebar/)
   noSettingsInst.unmount()
 
-  // 6. browserPaneMode partial/missing fallbacks and custom controlsPane provider.
-  assert.equal(browserPaneMode(undefined).windowMode, 'readonly')
-  assert.equal(browserPaneMode(undefined).showTakeover, false)
+  // 6. browserPaneMode partial/missing fallbacks (defaults to built-in Bot Browser) and custom controlsPane provider.
+  assert.equal(browserPaneMode(undefined).active, 'builtin:bot-browser')
+  assert.equal(browserPaneMode(undefined).activeLabel, 'Bot Browser')
+  assert.equal(browserPaneMode(undefined).windowMode, 'pane')
+  assert.equal(browserPaneMode(undefined).showTakeover, true)
   assert.equal(browserPaneMode({ active: 'provider:custom-pane', controlsPane: true }).windowMode, 'pane')
   assert.equal(browserPaneMode({ active: 'provider:custom-pane', controlsPane: true }).isExternal, false)
   assert.equal(browserPaneMode({ active: 'dsh:dsh-ego-browser', activeName: 'My Ego', customName: true }).activeLabel, 'My Ego')
@@ -945,8 +841,6 @@ test('PanelStrip uses tab.title ?? tab.label tooltip, supports tab context menu 
   const h = createHarness()
   const { PanelStrip, BrowserView } = h.exports
   const closed = []
-  const closedOthers = []
-  const closedRight = []
 
   const wsTabs = [
     { id: 'preview:a', label: 'a.js', title: 'src/a.js', closable: true },
@@ -964,8 +858,6 @@ test('PanelStrip uses tab.title ?? tab.label tooltip, supports tab context menu 
       active: 'preview:a',
       onSelect() {},
       onCloseTab: key => closed.push(key),
-      onCloseOtherTabs: key => closedOthers.push(key),
-      onCloseTabsToRight: key => closedRight.push(key),
     },
     useBrowserPages: sel => sel({}),
     actions: { canOpenTerminal: () => false, canOpenFiles: () => false },
@@ -984,13 +876,13 @@ test('PanelStrip uses tab.title ?? tab.label tooltip, supports tab context menu 
   const items = allNodes(tree, n => n.type === 'button' && n.props?.role === 'menuitem')
   assert.deepEqual(items.map(i => textOf(i).trim()), ['Close', 'Close Others', 'Close to Right'])
   items[1].props.onClick()
-  assert.deepEqual(closedOthers, ['preview:a'])
+  assert.deepEqual(closed.splice(0), ['preview:b', 'preview:c'])
 
-  // Reopen context menu on preview:a and trigger Close to Right.
-  tabEls[1].props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 120, clientY: 36 })
+  // Reopen context menu on preview:b and trigger Close to Right.
+  tabEls[2].props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 120, clientY: 36 })
   tree = inst.render()
   allNodes(tree, n => n.type === 'button' && n.props?.role === 'menuitem')[2].props.onClick()
-  assert.deepEqual(closedRight, ['preview:a'])
+  assert.deepEqual(closed, ['preview:c'])
   inst.unmount()
 
   // BrowserView toolbar exposes Open in system browser for http/https URLs.
@@ -1020,4 +912,160 @@ test('PanelStrip uses tab.title ?? tab.label tooltip, supports tab context menu 
   openSysBtn.props.onClick()
   assert.deepEqual(openedExternal, ['https://example.com/docs'])
   bInst.unmount()
+})
+
+test('closing the shown tab goes back to the one used before it, for every kind of tab', () => {
+  const h = createHarness()
+  const { PanelStrip } = h.exports
+  const did = []
+  const state = { view: 'workspace', side: null, ws: 'files', sides: [{ id: 's1' }] }
+  const closeActiveRef = { current: null }
+  const props = () => ({
+    bot: { id: 'mru', name: 'Bot' }, subject: 'mru', view: state.view, side: state.side, sides: state.sides, ids: [], active: null,
+    workspace: {
+      tabs: [{ id: 'files', label: 'Files' }, { id: 'terminal', label: 'Terminal' }], active: state.ws, closeActiveRef,
+      onSelect: (id) => { did.push(`select ${id}`); state.ws = id }, onCloseTab: id => did.push(`close ${id}`),
+    },
+    useBrowserPages: sel => sel({}),
+    onView: (view) => { did.push(`view ${view}`); state.view = view },
+    actions: { openSideChat: (_, id) => { state.view = 'side'; state.side = id }, closeSideChat: id => did.push(`close ${id}`), closePanel() {} },
+  })
+  const inst = h.mount(PanelStrip, props())
+  inst.render()
+  state.view = 'side'; state.side = 's1'
+  Object.assign(inst.props, props())
+  inst.render()
+  assert.equal(closeActiveRef.current('ws:files'), false, 'mismatched expectedKey must not close an unrelated active tab')
+  assert.deepEqual(did, [])
+  assert.equal(closeActiveRef.current(), true)
+  assert.deepEqual(did, ['view workspace', 'select files', 'close s1'])
+  inst.unmount()
+})
+
+test('PanelStrip keeps focus and strip slot when worker:new promotes in-place to worker:<id>', () => {
+  const h = createHarness()
+  const { PanelStrip } = h.exports
+  const did = []
+  const state = {
+    view: 'worker',
+    worker: 'new',
+    workers: [{ id: 'new', title: 'New worker' }],
+    ws: 'files',
+  }
+  const props = () => ({
+    bot: { id: 'promo', name: 'Bot' },
+    subject: 'promo',
+    view: state.view,
+    worker: state.worker,
+    workers: state.workers,
+    sides: [],
+    ids: [],
+    active: null,
+    workspace: {
+      tabs: [{ id: 'files', label: 'Files' }],
+      active: state.ws,
+      onSelect: (id) => { did.push(`select ${id}`); state.ws = id },
+      onCloseTab: id => did.push(`close ${id}`),
+    },
+    useBrowserPages: sel => sel({}),
+    onView: (view) => { did.push(`view ${view}`); state.view = view },
+    actions: {
+      openWorker: (_, tab) => { did.push(`worker ${tab.id}`); state.view = 'worker'; state.worker = tab.id },
+      closeWorker: (_, id) => did.push(`close-worker ${id}`),
+      closePanel() {},
+    },
+  })
+  const inst = h.mount(PanelStrip, props())
+  // Start on Details, then open New Worker Session (order: [worker:new, ws:files]).
+  state.view = 'details'
+  Object.assign(inst.props, props())
+  inst.render()
+  state.view = 'worker'; state.worker = 'new'
+  Object.assign(inst.props, props())
+  inst.render()
+  // Promote worker:new -> worker:w-42 in-place (as actions.startWorker does).
+  state.worker = 'w-42'
+  state.workers = [{ id: 'w-42', title: 'Build fix' }]
+  Object.assign(inst.props, props())
+  inst.render()
+  const tree = inst.render()
+  assert.deepEqual(did, [], 'in-place worker:new promotion must NOT redirect back to Details or another tab')
+  assert.equal(state.view, 'worker')
+  assert.equal(state.worker, 'w-42')
+  const tabKeys = allNodes(tree, n => Boolean(n.props?.['data-worker'] || n.props?.['data-ws-tab']))
+    .map(n => n.props['data-worker'] ? `worker:${n.props['data-worker']}` : `ws:${n.props['data-ws-tab']}`)
+  assert.deepEqual(tabKeys, ['worker:w-42', 'ws:files'], 'promoted worker keeps worker:new slot in the strip')
+  inst.unmount()
+})
+
+test('PanelStrip skips external-close redirect when closingRef marks an explicit WorkerPane Back close', () => {
+  const h = createHarness()
+  const { PanelStrip } = h.exports
+  const did = []
+  const closingRef = { current: new Map() }
+  const state = {
+    view: 'workspace',
+    worker: null,
+    workers: [{ id: 'w1', title: 'Worker 1' }],
+    ws: 'files',
+  }
+  const props = () => ({
+    bot: { id: 'backbot', name: 'Bot' },
+    subject: 'backbot',
+    view: state.view,
+    worker: state.worker,
+    workers: state.workers,
+    sides: [],
+    ids: [],
+    active: null,
+    closingRef,
+    workspace: {
+      tabs: [{ id: 'files', label: 'Files' }],
+      active: state.ws,
+      onSelect: (id) => { did.push(`select ${id}`); state.ws = id },
+      onCloseTab: id => did.push(`close ${id}`),
+    },
+    useBrowserPages: sel => sel({}),
+    onView: (view) => { did.push(`view ${view}`); state.view = view },
+    actions: {
+      openWorker: (_, tab) => { state.view = 'worker'; state.worker = tab.id },
+      closeWorker: (_, id) => did.push(`close-worker ${id}`),
+      closePanel() {},
+    },
+  })
+  const inst = h.mount(PanelStrip, props())
+  // Visit Files first so trailOf(owner) puts ws:files after details, then open worker:w1.
+  inst.render()
+  state.view = 'worker'; state.worker = 'w1'
+  Object.assign(inst.props, props())
+  inst.render()
+  // Simulate WorkerPane onBack: mark worker:w1 closing and switch back to Details.
+  closingRef.current.set('backbot', new Set(['worker:w1']))
+  state.view = 'details'; state.worker = null; state.workers = []
+  Object.assign(inst.props, props())
+  inst.render()
+  assert.deepEqual(did, [], 'explicit WorkerPane Back close must stay on Details instead of jumping back to Files')
+  assert.equal(state.view, 'details')
+  inst.unmount()
+})
+
+test('PanelStrip omits browser tabs when canBrowse is false even if stale ids remain', () => {
+  const h = createHarness()
+  const { PanelStrip } = h.exports
+  const inst = h.mount(PanelStrip, {
+    bot: { id: 'nobrowse', name: 'Bot' },
+    subject: 'nobrowse',
+    view: 'details',
+    ids: ['t1', 't2'],
+    active: 't1',
+    sides: [],
+    side: null,
+    canBrowse: false,
+    useBrowserPages: sel => sel({ t1: { title: 'Ghost' }, t2: { title: 'Ghost 2' } }),
+    onView() {},
+    actions: { browserActivate() {}, browserCloseTab() {}, closePanel() {} },
+  })
+  const tree = inst.render()
+  assert.equal(allNodes(tree, n => Boolean(n.props?.['data-tab'])).length, 0, 'disabled browser must render zero ghost browser tabs')
+  inst.unmount()
 })

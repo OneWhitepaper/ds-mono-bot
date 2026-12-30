@@ -1,27 +1,25 @@
+import { registerTheme } from '../../../ds-bot/src/client/themes.js'
+import { MOMO_DESKTOP_THEME, MOMO_DESKTOP_THEME_ID } from '../../src/desktop-theme.mjs'
+import { DesktopBrand } from './desktop-brand.js'
 import './office-preview.css'
-import { Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
-import { installMotionRest } from '../../../ds-bot/src/client/motion-rest.js'
-import { registerTheme } from '../../../ds-bot/src/client/themes.js'
-import { MOMO_DESKTOP_THEME, MOMO_DESKTOP_THEME_ID } from '../../src/desktop-theme.mjs'
 import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
-import { App, preloadChat } from './app.js'
-import { DesktopBrand } from './desktop-brand.js'
-import { installShortInputSpellcheck } from './desktop-native.js'
+import { App } from './app.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
-import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
-import { pluginRuntime } from './plugin-runtime.js'
+import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
+import { loadEngineSettingsBridgeChunk } from './engine-settings-loader.js'
+import { installShortInputSpellcheck } from './desktop-native.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
-import { loadExternalUiPlugins } from './ui-plugin-loader.js'
 import './app.css'
 import './native-turn-rail.css'
 import './generated-image-gallery.css'
@@ -33,6 +31,7 @@ import './classic-trajectory.css'
 import './composer-classic.css'
 import './message-parity.css'
 import './agent-session-layout.css'
+import './desktop-titlebar.css'
 import 'virtual:ds-bot-eager.css'
 
 registerMathStyleLoader(() => import('katex/dist/katex.min.css'))
@@ -46,6 +45,7 @@ const refreshSystemTag = typeof globalThis.dsBotApp?.systemLanguage === 'functio
     return tag
   }).catch(() => undefined)
   : null
+registerTheme(MOMO_DESKTOP_THEME_ID, MOMO_DESKTOP_THEME)
 const appLocale = createLocale(navigator.language, {
   getSystemTag: () => liveSystemTag || navigator.language,
   refreshSystemTag,
@@ -65,16 +65,15 @@ installLocale(appLocale, {
 // opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
 // plugin setup, and initial React mount.
 const guessedLang = appLocale.getLocale().active
-startInitialStatePrefetch(guessedLang, openSessionFollow, preloadChat)
+startInitialStatePrefetch(guessedLang, openSessionFollow)
 const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
   console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
   noteClientError('i18n-load', err)
 })
 
-installMotionRest()
-registerTheme(MOMO_DESKTOP_THEME_ID, MOMO_DESKTOP_THEME)
 pluginRuntime.provide('slots', slots)
-pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useState, useEffect, useMemo, useCallback, useRef }))
+pluginRuntime.provide('locale', appLocale)
+pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore }))
 pluginRuntime.use({
   id: 'ds-bot.builtin-tool-views',
   name: 'Built-in tool views',
@@ -93,7 +92,15 @@ pluginRuntime.use({
     return { apply: () => mod.registerClassicPlanView(slots) }
   },
 })
-registerEngineSettingsPlugin(pluginRuntime, { pages: ['settings'] })
+pluginRuntime.use({
+  id: 'ds-bot.engine-settings',
+  name: 'Engine settings',
+  pages: ['settings'],
+  load: async ({ attempt = 0 } = {}) => {
+    const mod = await loadEngineSettingsBridgeChunk(attempt)
+    return { apply: ctx => mod.applyEngineSettingsPlugin(ctx) }
+  },
+})
 globalThis.dsBotPlugins = pluginRuntime
 document.documentElement.lang = guessedLang
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
@@ -108,6 +115,19 @@ paintMode(readAppearance(readSavedPrefs()?.appearance).mode)
 const root = createRoot(document.getElementById('root'))
 const INITIAL_SYSTEM_LANG_WAIT_MS = 150
 const INITIAL_LOCALE_WAIT_MS = 800
+const onPluginsChange = ({ action } = {}) => import('./ui-plugin-loader.js')
+  .then(async (mod) => {
+    const meta = action === 'pluginsRetry'
+      ? await mod.reloadExternalUiPlugins?.(pluginRuntime)
+      : await mod.syncExternalUiPlugins?.(pluginRuntime)
+    if (typeof meta?.error === 'string' && meta.error.trim() !== '') {
+      noteClientError('ui-plugin-loader', new Error(meta.error))
+    }
+  })
+  .catch((err) => {
+    console.error('ds-bot: failed to sync external UI plugins', err)
+    noteClientError('ui-plugin-loader', err)
+  })
 const initialSystemLanguage = refreshSystemTag
   ? (() => {
     let timer = null
@@ -135,7 +155,7 @@ void initialSystemLanguage.then(async () => {
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
   // Start the team store immediately before first render (without blocking FCP) so
   // already-prefetched state and session streams connect without waiting for post-paint useEffect.
-  const team = createTeam()
+  const team = createTeam({ onPluginsChange })
   let prestartedStop = team.start()
   const safetyTimer = setTimeout(() => {
     if (prestartedStop) {
@@ -158,10 +178,39 @@ void initialSystemLanguage.then(async () => {
   noteClientError('boot-setup', err)
   return null
 }).then((initialTeam) => {
+  initialTeam ??= { team: createTeam({ onPluginsChange }) }
+  const targetTeam = initialTeam.team
+  let dshServicesReady = null
+  setExternalServicePreparer(pluginRuntime, () => {
+    dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
+      const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
+      pluginRuntime.provide('uiSession', uiSession)
+      pluginRuntime.provide('sessions', sessions)
+      pluginRuntime.provide('workspaces', workspaces)
+    }).catch((err) => {
+      dshServicesReady = null
+      throw err
+    })
+    return dshServicesReady
+  })
   document.documentElement.lang = appLocale.getLocale().active
   root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(DesktopBrand, null, h(App, { initialTeam }))))
-  // Load external UI plugins right after first render so they never contend with cold start.
-  const loadPlugins = () => { void loadExternalUiPlugins(pluginRuntime) }
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(loadPlugins)
-  else setTimeout(loadPlugins, 0)
+  // Defer post-paint helpers past first render so their chunks stay out of eager JS.
+  // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.
+  const runDeferredBoot = () => {
+    void import('../../../ds-bot/src/client/motion-rest.js')
+      .then(mod => mod.installMotionRest())
+      .catch((err) => {
+        console.error('ds-bot: failed to install motion rest', err)
+        noteClientError('motion-rest', err)
+      })
+    void import('./ui-plugin-loader.js')
+      .then(mod => mod.loadExternalUiPlugins(pluginRuntime))
+      .catch((err) => {
+        console.error('ds-bot: failed to load external UI plugins', err)
+        noteClientError('ui-plugin-loader', err)
+      })
+  }
+  if (!document.hidden && typeof requestAnimationFrame === 'function') requestAnimationFrame(runDeferredBoot)
+  else setTimeout(runDeferredBoot, 0)
 })

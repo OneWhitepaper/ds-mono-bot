@@ -51,7 +51,10 @@ async function load(rpc, globals = {}) {
     fetch: async (_path, init) => {
       const { endpoint, payload } = JSON.parse(init.body)
       calls.push({ endpoint, payload })
-      try { return { ok: true, json: async () => ({ ok: true, value: await rpc(endpoint, payload) }) } }
+      try {
+        const value = await rpc(endpoint, payload)
+        return { ok: true, json: async () => ({ ok: true, value }) }
+      }
       catch (error) { return { ok: true, json: async () => ({ ok: false, error: { code: 'bot/refused', message: error.message } }) } }
     },
   })

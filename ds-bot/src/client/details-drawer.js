@@ -1,9 +1,11 @@
-import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { isMainOf, conversationFor, currentConversationPart } from './sources.js'
-import { runStatsOf, usageOf } from './text.js'
-import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
-import { toolState, botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotMark, BotAvatar } from './mark.js'
-import { GlobeIcon, Favicon, PanelMenu, menuItemFor, useSideAppMenuItems } from './browser-pane.js'
+import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { isMainOf } from './sources.js'
+import { formatTokens, runStatsOf, usageOf } from './bot-figures.js'
+import { currentPart, messageClock } from './text.js'
+import { PlusIcon, CheckIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
+import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotMark, BotAvatar } from './mark.js'
+import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-menu.js'
+import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
 import { drawerMenuKeys } from './side-model.js'
 import { BotSettingsForm, InlineText } from './bot-settings.js'
@@ -14,17 +16,19 @@ import { MemoryRow } from './memory-panel.js'
 import { ScheduleSummary } from './schedules.js'
 import { useGlide, useMorph } from './motion.js'
 import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWork, workState } from './member-status.js'
-import { canSetGoal, goalView, hasGoalAdmin } from './goal.js'
+import { canSetGoal, goalView, hasGoalAdmin } from './goal-model.js'
 import { PermissionPicker, presetDanger, presetName } from './permission-picker.js'
 import { TaskBoard } from './task-board.js'
-import { DetailsTaskList, isActiveTask, tasksForChat } from './bot-tasks.js'
 import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
+import { WorkerInspectorView } from './worker-view.js'
+import { canStartWorker } from './worker-model.js'
 import { useEscape } from './overlay-hooks.js'
+import { Switch } from './ui/controls.js'
 import { t } from './i18n.js'
 
-const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
+const TAB_LABELS = { details: 'Details', workers: 'Workers', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
 
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
@@ -40,14 +44,41 @@ function PermissionRow({ bot, roster, actions, run }) {
     h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
 }
 
-// The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
+// What the Bot takes care of by itself: the text, when it looks next, and what today came to.
+// Below that the return it set for something the user asked for, which they can call off.
+function DutyRow({ bot, roster, actions, run }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot
+  const on = duty?.on === true
+  const readOnly = roster.readOnly === true
+  const save = patch => run(actions.updateBot(bot.id, { duty: patch }))
+  const line = (Icon, text, side, end) => h('div', { className: 'bt-own-line' },
+    h(Icon),
+    h('span', { className: 'bt-task-line-title', title: text }, text),
+    side ? h('span', { className: 'bt-task-line-when' }, side) : null,
+    end)
+  return h('div', { className: 'bt-own' },
+    h('div', { className: 'bt-own-head' },
+      h('span', { className: 'bt-section-title' }, t('Finds its own work')),
+      h(Switch, { label: t('Finds its own work'), on, disabled: readOnly, onChange: next => save({ on: next }) })),
+    on ? h(About, {
+      title: null, label: t('What it takes care of'), text: duty.text,
+      placeholder: t('What should it take care of? Leave this empty and it asks you.'),
+      onSave: readOnly ? undefined : text => save({ text }),
+    }) : null,
+    today ? line(CheckIcon, t('{count} done today', { count: today.done }), t('{tokens} tokens', { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t('Looks again'), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t('You stopped it'), null, readOnly ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => save({ on: true }) }, t('Continue'))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
+}
+
+// The current part's speed, cache hits and context, refreshed when a turn starts or ends.
 export function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ''}`
   const [read, setRead] = useState(null)
   useEffect(() => {
     if (!actions.runStats) return undefined
     let current = true
-    actions.runStats(bot.id, part).then(
+    actions.runStats(bot.id).then(
       (values) => { if (current) setRead({ scope, values }) },
       // The line stays as it was until the next read works.
       () => {},
@@ -143,7 +174,7 @@ function About({ text, title = 'About', label, placeholder, onSave }) {
   // A click that ends a text selection is a copy, not an edit.
   const edit = () => { if (!window.getSelection?.()?.toString()) setEditing(true) }
   return h('div', null,
-    h('div', { className: 'bt-section-title' }, t(title)),
+    title ? h('div', { className: 'bt-section-title' }, t(title)) : null,
     field
       ? h(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: 'bt-input bt-input-area', onSave: save, onDone: () => setEditing(false) })
       : h('div', {
@@ -233,18 +264,19 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
   ]
 }
 
-export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, workerPages, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+  useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const owner = roster.byId[sessionId]
-  const part = owner ? currentConversationPart(roster, sessionId) : sessionId
-  const conversation = conversationFor(roster, sessionId)
+  const part = owner ? currentPart(owner) : sessionId
   const isMainBot = isMainOf(roster, owner?.id)
+  const room = roster.roomsById[sessionId]
+  const hasWorkersTab = Boolean(owner?.workMode === 'router' || (owner ?? room)?.workers?.length)
   const [tab, setTab] = useState(
-    startTab === 'tasks' ? 'tasks'
+    startTab === 'workers' && hasWorkersTab ? 'workers'
       : startTab === 'computer' && owner && roster.computer?.enabled === true ? 'computer'
       : startTab === 'browser' && owner ? 'browser'
       : 'details',
   )
-  const room = roster.roomsById[sessionId]
   // The info pane swaps its overview for the Bot or group settings view in place.
   const [view, setView] = useState(startTab === 'settings' && (owner || room) ? 'settings' : 'overview')
   const [editing, setEditing] = useState(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])))
@@ -254,48 +286,40 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   useEscape(cancelRename, editing)
   const [error, setError] = useState('')
   const bot = owner
-  const sideAppItems = useSideAppMenuItems(actions, Boolean(bot || room))
-  const chatTasks = bot || room ? tasksForChat({ bot, room, roster, conversationId: conversation?.id }) : []
-  const activeTaskCount = chatTasks.filter(isActiveTask).length
-  // Tab sets: Tasks appears as its own clean tab only when this chat has background tasks.
   const tabs = [
     'details',
-    ...(chatTasks.length > 0 ? ['tasks'] : []),
+    ...(hasWorkersTab ? ['workers'] : []),
     ...(bot ? ['browser'] : []),
     ...(bot && roster.computer?.enabled === true ? ['computer'] : []),
   ]
   const activeTab = tabs.includes(tab) ? tab : 'details'
-  const glide = useGlide(`${activeTab}:${tabs.join(',')}`, { axis: 'both', syncKey: `${tabs.map(key => t(TAB_LABELS[key])).join(',')}:${activeTaskCount}` })
+  const glide = useGlide(`${activeTab}:${tabs.join(',')}`, { axis: 'both', syncKey: tabs.map(key => t(TAB_LABELS[key])).join(',') })
   // The settings view comes in from the right and the overview back from the left; a
   // new tab clears from a blur. The first view arrives with the panel.
   const last = useRef({ view, tab: activeTab, move: undefined })
-  if (last.current.view !== view) last.current = { view, tab: activeTab, move: view === 'settings' ? 'in' : 'out' }
+  if (last.current.view !== view) last.current = { view, tab: activeTab, move: view === 'overview' ? 'out' : 'in' }
   else if (last.current.tab !== activeTab) last.current = { view, tab: activeTab, move: 'tab' }
   const move = last.current.move
   const side = move === 'tab' ? undefined : move
   const close = () => actions.closeOverlay()
   const running = useSessionStatus(map => map.get(part)?.running === true)
-  const aggregateDoing = useActivity(map => map[bot?.id ?? sessionId])
-  const sessionWork = useWork?.(work => work.sessions === undefined ? undefined : JSON.stringify(work.sessions[part] ?? null))
-  const entry = sessionWork ? JSON.parse(sessionWork) : null
-  const doing = sessionWork === undefined ? aggregateDoing : entry ? entry.tool ? toolState(entry.tool) : 'thinking' : undefined
-  const sessionsRef = useRef(null)
-  useSessions((list) => { sessionsRef.current = list; return null })
+  const preparing = useBotPreparing(bot?.id, useWork)
   const failed = lastTurnFailed(bot, useSessions(list => latestTurnOf(list, part)))
+  const doing = useActivity(map => map[bot?.id ?? sessionId])
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer)
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer)
   const botMarkState = bot ? dmMarkState({
-    running,
+    running: running || preparing,
     doing,
     failed,
-    background: activeTaskCount > 0,
-    waitingApproval: chatTasks.some(task => task.status === 'waiting_approval'),
+    background: false,
+    waitingApproval: false,
     fgApproval,
     bgApproval,
     handoff,
     pending: botPendingOf(roster, bot),
   }) : 'idle'
-  const usage = useSessions(list => usageOf(list, [part, ...(conversation?.parts ?? bot?.parts ?? room?.parts ?? [])]))
+  const usage = useSessions(list => usageOf(list, [part, ...(bot?.parts ?? room?.parts ?? [])]))
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
@@ -307,24 +331,29 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
         h('span', { className: 'bt-subhead-title' }, bot ? t('Settings') : t('Group settings')),
         hasStrip ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon))),
       h('div', { key: 'set-body', className: 'bt-drawer-body bt-set-body', 'data-move': move }, errorLine,
-        bot ? h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }) : h(GroupSettingsForm, { room, roster, actions, run, onDeleted: close })),
+        bot ? h(BotSettingsForm, { key: bot.id, bot, roster, actions, run, drawer: true }) : h(GroupSettingsForm, { room, roster, actions, run, onDeleted: close })),
     ]
   }
   // The `+` button opens Browser, a new side chat, and workspace tabs; it hides
   // when none of them applies.
-  const more = drawerMenuKeys({
+  const baseMore = drawerMenuKeys({
     bot: bot !== undefined,
     room: room !== undefined,
     canBrowse: bot !== undefined && roster.browser === true && actions.openBrowser !== undefined,
+    canWorker: canStartWorker(bot, roster),
     canTerminal: actions.canOpenTerminal?.() === true,
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true,
   }).map(key => menuItemFor(key, actions, sessionId))
-  if (more.length > 0 && sideAppItems.length > 0) more.push({ sep: true })
-  more.push(...sideAppItems)
+  const pluginMore = (bot !== undefined || room !== undefined)
+    ? sideAppMenuItems(sessionId, actions, id => (onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id)), extraMenuItems)
+    : []
+  const more = pluginMore.length > 0
+    ? (baseMore.length > 0 ? [...baseMore, { sep: true }, ...pluginMore] : pluginMore)
+    : baseMore
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
-    more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
+    !hasStrip && more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),
@@ -369,47 +398,47 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     tabs.length > 1 ? h('div', { key: 'tabs', ref: glide.box, className: 'bt-tabs', role: 'tablist', 'data-move': side },
       h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),
       tabs.map(key => h('button', { key, type: 'button', role: 'tab', className: 'bt-tab', 'aria-selected': activeTab === key, onClick: () => setTab(key) },
-        t(TAB_LABELS[key]),
-        key === 'tasks' && activeTaskCount > 0 ? h('span', { className: 'bt-tab-badge' }, activeTaskCount) : null))) : null,
+        t(TAB_LABELS[key])))) : null,
     h('div', { key: `body:${activeTab}`, className: 'bt-drawer-body', 'data-move': move },
       errorLine,
-      activeTab === 'tasks' ? h(DetailsTaskList, { tasks: chatTasks, sessionId, showBot: room !== undefined, actions, run }) : null,
       room && activeTab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, useComputer, openSettings: () => setView('settings') }) : null,
       bot && activeTab === 'computer' ? h(ComputerView, { bot, actions, hooks: { useComputer } }) : null,
       bot && activeTab === 'details' ? [
         h(RunStats, { key: 'stats', bot, part, running, actions }),
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
-          h(ModelMenu, { bot, roster, actions, run, wide: true, inline: true }),
+          h(ModelMenu, { bot, roster, actions, run, wide: true, inline: true, allowEngineSwitch: bot.workMode !== 'router', disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),
+        h(DutyRow, { key: 'duty', bot, roster, actions, run }),
         h(BotConnectors, { key: 'connectors', bot, roster, actions, run, disabled: Boolean(roster?.readOnly) }),
         h('div', { key: 'folder', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Working folder')),
           h(WorkingFolders, {
-            workDir: conversation ? conversation.workDir : bot.workDir,
-            extraDirs: conversation && !conversation.isMain ? [] : bot.extraDirs ?? [],
-            multiple: bot.private !== true && (!conversation || conversation.isMain),
+            workDir: bot.workDir,
+            extraDirs: bot.extraDirs ?? [],
+            multiple: bot.private !== true,
             compact: true,
             wide: true,
             actions,
             run,
-            disabled: Boolean(roster.readOnly) || Boolean(conversation && !conversation.isMain),
+            disabled: roster.readOnly === true,
             onChange: patch => run(actions.updateBot(bot.id, patch)),
-          }),
-          conversation && !conversation.isMain && !roster.readOnly ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.newBotConversation(bot.id, { withFolder: true }) }, t('New conversation in a folder…')) : null),
-
+          })),
         roster.readOnly
           ? (bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions }) : null)
           : h(About, {
-              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is responsible for…'),
+              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is for…'),
               onSave: instructions => run(actions.updateBot(bot.id, { instructions })),
             }),
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),
         usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
-        h(ScheduleSummary, { key: 'routines', bot, actions, conversationId: conversation?.id }),
+        h(ScheduleSummary, { key: 'routines', bot, actions }),
       ] : null,
+      activeTab === 'workers' ? h(WorkerInspectorView, {
+        bot: bot ?? room, roster, actions, useWork, pages: workerPages, onOpen: worker => actions.openWorker(sessionId, worker),
+      }) : null,
       bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null)]
 }

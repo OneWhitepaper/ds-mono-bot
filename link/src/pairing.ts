@@ -1,9 +1,12 @@
-import { deviceIdFor, randomToken } from './keys.ts'
+import { deviceIdFor, dshDeviceIdFor, randomToken } from './keys.ts'
+
+export const BINARY_RPC_FEATURE = 'binary-rpc'
 
 /** What each side tells the other inside the encrypted handshake. */
 export interface HandshakeHello {
   name?: string
   pairingCode?: string
+  features?: string[]
 }
 
 export interface PushSubscription {
@@ -21,9 +24,12 @@ export interface PairedDevice {
   push?: PushSubscription
 }
 
+export type PairingProtocol = 'link' | 'dsh-remote'
+
 /** What the computer's pairing QR code carries to the phone. */
 export interface PairingOffer {
   device?: 'browser'
+  protocol?: 'dsh-remote'
   server: string
   hostDeviceId: string
   hostKey: string
@@ -35,6 +41,16 @@ const MAX_NAME = 64
 const MAX_CODE = 128
 const PAIRING_SCHEME = 'momobot:'
 const LEGACY_PAIRING_SCHEME = 'dsbot:'
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+function isAllowedDshServer(server: string): boolean {
+  let parsed: URL
+  try { parsed = new URL(server) } catch { return false }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') return false
+  if (parsed.protocol === 'https:') return parsed.host.length > 0
+  if (parsed.protocol === 'http:') return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+  return false
+}
 
 export function encodeHandshakeHello(hello: HandshakeHello): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(checkHello(hello)))
@@ -47,7 +63,7 @@ export function decodeHandshakeHello(data: Uint8Array): HandshakeHello {
 
 function checkHello(value: unknown): HandshakeHello {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('The handshake hello is invalid.')
-  const { name, pairingCode } = value as Record<string, unknown>
+  const { name, pairingCode, features } = value as Record<string, unknown>
   const hello: HandshakeHello = {}
   if (name !== undefined) {
     if (typeof name !== 'string' || name.length > MAX_NAME) throw new Error('The device name is invalid.')
@@ -59,12 +75,22 @@ function checkHello(value: unknown): HandshakeHello {
     }
     hello.pairingCode = pairingCode
   }
+  if (features !== undefined) {
+    if (!Array.isArray(features) || features.length > 16 || !features.every(item => typeof item === 'string' && item.length > 0 && item.length <= 32)) {
+      throw new Error('The handshake features are invalid.')
+    }
+    hello.features = features
+  }
   return hello
 }
 
 export function pairingUri(offer: PairingOffer): string {
+  if (offer.protocol === 'dsh-remote' && offer.device === 'browser') {
+    throw new Error('DSH Remote pairing does not support browser devices.')
+  }
   const query = new URLSearchParams({
     v: '1',
+    ...(offer.protocol === 'dsh-remote' ? { proto: 'dsh' } : {}),
     server: offer.server,
     host: offer.hostDeviceId,
     key: offer.hostKey,
@@ -85,10 +111,19 @@ export function parsePairingUri(uri: string): PairingOffer {
     if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name}.`)
     return value
   }
+  const proto = url.searchParams.get('proto')
+  if (proto !== null && proto !== 'dsh') {
+    throw new Error('The pairing code uses an unsupported protocol.')
+  }
   const server = field('server')
-  if (!/^wss?:$/.test(new URL(server).protocol)) throw new Error('The pairing code names an invalid Server.')
+  if (proto === 'dsh') {
+    if (!isAllowedDshServer(server)) throw new Error('The pairing code names an invalid Server.')
+  } else {
+    if (!/^wss?:$/.test(new URL(server).protocol)) throw new Error('The pairing code names an invalid Server.')
+  }
   const offer: PairingOffer = {
-    server,
+    ...(proto === 'dsh' ? { protocol: 'dsh-remote' as const } : {}),
+    server: proto === 'dsh' ? server.replace(/\/+$/, '') : server,
     hostDeviceId: field('host'),
     hostKey: field('key'),
     code: field('code'),
@@ -96,8 +131,10 @@ export function parsePairingUri(uri: string): PairingOffer {
   }
   const device = url.searchParams.get('device')
   if (device !== null && device !== 'browser') throw new Error('The pairing device is invalid.')
+  if (proto === 'dsh' && device === 'browser') throw new Error('The pairing device is invalid.')
   if (device === 'browser') offer.device = device
-  if (deviceIdFor(offer.hostKey) !== offer.hostDeviceId) throw new Error('The pairing code does not match its computer.')
+  const expectedHostId = proto === 'dsh' ? dshDeviceIdFor(offer.hostKey) : deviceIdFor(offer.hostKey)
+  if (expectedHostId !== offer.hostDeviceId) throw new Error('The pairing code does not match its computer.')
   return offer
 }
 
@@ -179,6 +216,9 @@ export class DeviceRegistry {
       return false
     }
     this.pairing = undefined
+    // Keep pairings keyed strictly by deviceId so a phone paired over both direct/custom
+    // relay (`d-...`) and official DSH Remote (UUIDv8) can coexist and switch modes without
+    // losing authorization or UnifiedPush registration on the other transport.
     this.devices.set(deviceId, { deviceId, identityKey, name: hello.name ?? '', pairedAt: this.now(), kind })
     this.onChange?.(this.list())
     return true

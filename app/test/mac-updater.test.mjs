@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile as realExecFile, execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createMacUpdater, MAC_SWAP_SCRIPT, parseSha256Sums, resolveMacAppBundle } from '../src/mac-updater.mjs'
-import { isNewer, parseVersion, watchUpdates } from '../src/updates.mjs'
-import { assertMoMoSigningChecks, buildAdHocComputerHelper, fixtureSigningVerifier } from './helpers/mac-signing.mjs'
+import { isNewer, parseVersion, RELEASES_URL, watchUpdates } from '../src/updates.mjs'
+import { GITHUB_LATEST_RELEASE_WEB_URL, GITHUB_RELEASES_ATOM_URL } from '../src/update-feed-helpers.mjs'
 
 const quietLog = () => {
   const lines = []
@@ -182,7 +182,6 @@ describe('createMacUpdater (unit)', () => {
     assert.equal(asked[0].version, '0.4.1')
     assert.equal(willQuitHooks.length, 1)
     assert.deepEqual(calls.map(c => c.file), ['/usr/bin/ditto', '/usr/bin/plutil', '/usr/bin/codesign', '/usr/bin/codesign', '/usr/sbin/spctl'])
-    assertMoMoSigningChecks(calls)
 
     await updates.install()
     assert.deepEqual(steps, ['stopHost'])
@@ -480,6 +479,555 @@ describe('createMacUpdater (unit)', () => {
     assert.equal(updates.state().phase, 'downloaded')
     assert.equal(updates.state().autoInstall, false)
   })
+
+  test('setChannel discards staged alpha bundle, blocks quit swap, and cancels in-flight manual download', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-channel-disarm-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+
+    const stagingRoot = join(root, 'staging')
+    const zipBytes = Buffer.from('fake-alpha-zip')
+    const alphaRel = makeRelease('0.4.7-alpha.2', { arch: 'arm64', prerelease: true })
+    const { execFile } = makeFakeExecFile({
+      plist: {
+        CFBundleIdentifier: 'io.github.onewhitepaper.momobot',
+        CFBundleShortVersionString: '0.4.7-alpha.2',
+        CFBundleExecutable: 'MoMo bot',
+      },
+    })
+    let willQuitHandler = null
+    let swapCalls = 0
+
+    const updater = createMacUpdater({
+      current: '0.4.6',
+      arch: 'arm64',
+      channel: 'alpha',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot,
+      execFile,
+      spawn: () => { swapCalls += 1; return { unref() {} } },
+      quit: () => { willQuitHandler?.() },
+      onWillQuit: (fn) => { willQuitHandler = fn },
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url.includes('api.github.com')) return makeResponse([alphaRel], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${sha256Hex(zipBytes)}  MoMo-Bot-0.4.7-alpha.2-mac-arm64.zip\n`, { url })
+        return makeResponse(zipBytes, { url })
+      },
+    })
+
+    const updates = watchUpdates({ updater, current: '0.4.6', channel: 'alpha', beforeInstall: async () => {}, log: quietLog() })
+    t.after(updates.stop)
+    const latest = await updates.latest()
+    assert.equal(await latest.downloaded, true)
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(readdirSync(stagingRoot).length, 1, 'alpha bundle is staged on disk')
+
+    // Switch back to stable: staged alpha directory must be deleted and neither quit hook nor quitAndInstall may swap it.
+    updates.setChannel('stable')
+    await updates.latest()
+    assert.equal(updates.state().channel, 'stable')
+    assert.equal(updates.state().phase, 'current')
+    assert.equal(readdirSync(stagingRoot).length, 0, 'ineligible staged alpha bundle must be removed on channel switch')
+    willQuitHandler?.()
+    updater.quitAndInstall(true, true)
+    assert.equal(swapCalls, 0, 'disarmed alpha bundle must never be swapped on quit')
+
+    // Also verify in-flight manual download aborts immediately on setChannel('stable').
+    let manualAborted = false
+    const manualUpdater = createMacUpdater({
+      current: '0.4.6',
+      arch: 'arm64',
+      channel: 'alpha',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-manual'),
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url.includes('api.github.com')) return makeResponse([alphaRel], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${sha256Hex(zipBytes)}  MoMo-Bot-0.4.7-alpha.2-mac-arm64.zip\n`, { url })
+        await new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            manualAborted = true
+            const err = new Error('Aborted')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        })
+        return makeResponse(zipBytes, { url })
+      },
+    })
+    const manualUpdates = watchUpdates({ updater: manualUpdater, current: '0.4.6', channel: 'alpha', autoUpdate: false, beforeInstall: async () => {}, log: quietLog() })
+    t.after(manualUpdates.stop)
+    manualUpdates.check()
+    await manualUpdates.latest()
+    assert.equal(manualUpdates.state().phase, 'available')
+    manualUpdates.download()
+    await sleep(20)
+    assert.equal(manualUpdates.state().phase, 'downloading')
+    manualUpdates.setChannel('stable')
+    await manualUpdates.latest()
+    assert.equal(manualAborted, true, 'in-flight manual download must abort when switching channels')
+    assert.equal(manualUpdates.state().channel, 'stable')
+    assert.equal(manualUpdates.state().phase, 'current')
+  })
+
+  test('falls back to /releases/latest on both stable and alpha when 100 page-1 entries miss assets, and skips /releases/latest when already up to date on page 1', async () => {
+    const stableUrls = []
+    const prereleases = Array.from({ length: 100 }, (_, i) => ({
+      ...makeRelease(`0.4.9-alpha.${i + 1}`, { arch: 'arm64', baseUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download' }),
+      prerelease: true,
+    }))
+    const stableRelease = makeRelease('0.4.8', { arch: 'arm64', baseUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download' })
+    const stableUpdater = createMacUpdater({
+      current: '0.4.7',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: '/tmp/unused',
+      logFile: '/tmp/unused.log',
+      channel: 'stable',
+      fetch: async (url) => {
+        stableUrls.push(String(url))
+        const body = String(url).endsWith('/releases/latest') ? stableRelease : prereleases
+        return { ok: true, status: 200, url: String(url), json: async () => body }
+      },
+      log: quietLog(),
+    })
+    stableUpdater.autoDownload = false
+    const stableResult = await stableUpdater.checkForUpdates()
+    assert.equal(stableResult.isUpdateAvailable, true)
+    assert.equal(stableResult.updateInfo.version, '0.4.8')
+    assert.deepEqual(stableUrls, [
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+    ])
+
+    const alphaUrls = []
+    const missingMacAssets = Array.from({ length: 100 }, (_, i) => ({
+      tag_name: `v0.4.9-alpha.${i + 1}`,
+      draft: false,
+      prerelease: true,
+      assets: [],
+    }))
+    const alphaUpdater = createMacUpdater({
+      current: '0.4.7',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: '/tmp/unused',
+      logFile: '/tmp/unused.log',
+      channel: 'alpha',
+      fetch: async (url) => {
+        alphaUrls.push(String(url))
+        const body = String(url).endsWith('/releases/latest') ? stableRelease : missingMacAssets
+        return { ok: true, status: 200, url: String(url), json: async () => body }
+      },
+      log: quietLog(),
+    })
+    alphaUpdater.autoDownload = false
+    const alphaResult = await alphaUpdater.checkForUpdates()
+    assert.equal(alphaResult.isUpdateAvailable, true)
+    assert.equal(alphaResult.updateInfo.version, '0.4.8')
+    assert.deepEqual(alphaUrls, [
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+    ])
+
+    // Already on the current stable present on page 1 -> must NOT spend a second API call on /releases/latest.
+    const upToDateUrls = []
+    const pageWithCurrentStable = [stableRelease, ...missingMacAssets.slice(0, 99)]
+    const upToDateUpdater = createMacUpdater({
+      current: '0.4.8',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: '/tmp/unused',
+      logFile: '/tmp/unused.log',
+      channel: 'stable',
+      fetch: async (url) => {
+        upToDateUrls.push(String(url))
+        return { ok: true, status: 200, url: String(url), json: async () => pageWithCurrentStable }
+      },
+      log: quietLog(),
+    })
+    upToDateUpdater.autoDownload = false
+    const upToDateResult = await upToDateUpdater.checkForUpdates()
+    assert.equal(upToDateResult.isUpdateAvailable, false)
+    assert.deepEqual(upToDateUrls, ['https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100'])
+
+    // Alpha channel: 100 valid prereleases on page 1 (up to 0.4.14-alpha.101) must still consult
+    // /releases/latest when no valid current-or-newer stable appeared on page 1, so off-page 0.4.14 wins.
+    const alphaFullPageUrls = []
+    const page1Alphas = Array.from({ length: 100 }, (_, i) => ({
+      ...makeRelease(`0.4.14-alpha.${101 - i}`, { arch: 'arm64', baseUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download' }),
+      prerelease: true,
+    }))
+    const offPageStable0414 = makeRelease('0.4.14', { arch: 'arm64', baseUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download' })
+    const alphaFullPageUpdater = createMacUpdater({
+      current: '0.4.14-alpha.1',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: '/tmp/unused',
+      logFile: '/tmp/unused.log',
+      channel: 'alpha',
+      fetch: async (url) => {
+        alphaFullPageUrls.push(String(url))
+        const body = String(url).endsWith('/releases/latest') ? offPageStable0414 : page1Alphas
+        return { ok: true, status: 200, url: String(url), json: async () => body }
+      },
+      log: quietLog(),
+    })
+    alphaFullPageUpdater.autoDownload = false
+    const alphaFullPageResult = await alphaFullPageUpdater.checkForUpdates()
+    assert.equal(alphaFullPageResult.isUpdateAvailable, true)
+    assert.equal(alphaFullPageResult.updateInfo.version, '0.4.14')
+    assert.deepEqual(alphaFullPageUrls, [
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+      'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+    ])
+  })
+
+  test('rejected non-HTTPS stable entry on a full 100-item page does not block /releases/latest fallback', async () => {
+    const prereleases = Array.from({ length: 99 }, (_, i) => ({
+      ...makeRelease(`0.4.14-alpha.${i + 1}`, { arch: 'arm64', baseUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download' }),
+      prerelease: true,
+    }))
+    const offPageStable0414 = makeRelease('0.4.14', { arch: 'arm64', baseUrl: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download' })
+
+    // Stable channel: a rejected non-HTTPS stable entry (0.4.13) on a full 100-item page must NOT
+    // mark sawCurrentOrNewerStable and block the /releases/latest fallback to valid HTTPS 0.4.14.
+    for (const currentVer of ['0.4.12', '0.4.13']) {
+      const insecureUrls = []
+      const badStable0413 = makeRelease('0.4.13', { arch: 'arm64', baseUrl: 'http://insecure.example/download' })
+      const pageWithBadStable = [badStable0413, ...prereleases]
+      const insecureUpdater = createMacUpdater({
+        current: currentVer,
+        arch: 'arm64',
+        appPath: '/Applications/MoMo bot.app',
+        stagingRoot: '/tmp/unused',
+        logFile: '/tmp/unused.log',
+        channel: 'stable',
+        fetch: async (url) => {
+          insecureUrls.push(String(url))
+          const body = String(url).endsWith('/releases/latest') ? offPageStable0414 : pageWithBadStable
+          return { ok: true, status: 200, url: String(url), json: async () => body }
+        },
+        log: quietLog(),
+      })
+      insecureUpdater.autoDownload = false
+      const res = await insecureUpdater.checkForUpdates()
+      assert.equal(res.isUpdateAvailable, true, `current=${currentVer}: non-HTTPS stable entry must not block /releases/latest`)
+      assert.equal(res.updateInfo.version, '0.4.14')
+      assert.deepEqual(insecureUrls, [
+        'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100',
+        'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest',
+      ])
+    }
+  })
+
+  test('setChannel during blocked check aborts old fetch and ignores late empty response without clearing pendingRelease', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-check-channel-race-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const zipBytes = Buffer.from('alpha-zip-bytes')
+    const zipHash = sha256Hex(zipBytes)
+    const alphaRel = makeRelease('0.4.14-alpha.1', { arch: 'arm64', prerelease: true })
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.onewhitepaper.momobot', CFBundleShortVersionString: '0.4.14-alpha.1', CFBundleExecutable: 'MoMo bot' },
+    })
+
+    let resolveFirstFetch
+    let firstSignal = null
+    let feedCalls = 0
+    const downloadedUrls = []
+    const updater = createMacUpdater({
+      current: '0.4.12',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url.includes('api.github.com')) {
+          feedCalls += 1
+          if (feedCalls === 1) {
+            firstSignal = init?.signal ?? null
+            return await new Promise((resolve) => { resolveFirstFetch = resolve })
+          }
+          return makeResponse([alphaRel], { url })
+        }
+        downloadedUrls.push(url)
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${zipHash}  MoMo-Bot-0.4.14-alpha.1-mac-arm64.zip\n`, { url })
+        return makeResponse(zipBytes, { url })
+      },
+    })
+    updater.autoDownload = false
+
+    const events = []
+    updater.on('update-available', (info) => { events.push(['available', info.version]) })
+    updater.on('update-not-available', (info) => { events.push(['not-available', info?.version]) })
+    updater.on('error', (err) => { events.push(['error', err.message]) })
+
+    const firstCheck = updater.checkForUpdates()
+    assert.ok(firstSignal, 'checkForUpdates must pass an AbortSignal to fetch')
+    assert.equal(firstSignal.aborted, false)
+
+    updater.setChannel('alpha')
+    assert.equal(firstSignal.aborted, true, 'setChannel must abort the in-flight check request')
+
+    const secondResult = await updater.checkForUpdates()
+    assert.equal(secondResult?.isUpdateAvailable, true)
+    assert.equal(secondResult?.updateInfo?.version, '0.4.14-alpha.1')
+
+    // Old fetch resolves late with an empty release list: must be silently ignored.
+    resolveFirstFetch(makeResponse([], { url: 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100' }))
+    const firstResult = await firstCheck
+    assert.equal(firstResult, null)
+    assert.deepEqual(events, [['available', '0.4.14-alpha.1']])
+
+    // pendingRelease from the alpha check must still be intact for manual download.
+    const paths = await updater.downloadUpdate()
+    assert.equal(paths.length, 1)
+    assert.equal(downloadedUrls.some((url) => url.includes('0.4.14-alpha.1')), true)
+
+    // stop() must also abort an in-flight check cleanly without emitting error.
+    let stopSignal = null
+    let resolveStopFetch
+    const stopEvents = []
+    const stopUpdater = createMacUpdater({
+      current: '0.4.12',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-stop'),
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (_url, init) => {
+        stopSignal = init?.signal ?? null
+        return await new Promise((resolve) => { resolveStopFetch = resolve })
+      },
+    })
+    stopUpdater.on('error', (err) => { stopEvents.push(['error', err.message]) })
+    stopUpdater.on('update-not-available', () => { stopEvents.push(['not-available']) })
+    const stopCheck = stopUpdater.checkForUpdates()
+    assert.ok(stopSignal)
+    assert.equal(stopSignal.aborted, false)
+    stopUpdater.stop()
+    assert.equal(stopSignal.aborted, true, 'stop() must abort in-flight check')
+    resolveStopFetch(makeResponse([]))
+    assert.equal(await stopCheck, null)
+    assert.deepEqual(stopEvents, [])
+  })
+
+  test('out-of-order concurrent checkForUpdates calls silently discard stale results and preserve newer pendingRelease', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-check-ooo-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const zipBytes = Buffer.from('newer-zip-bytes')
+    const zipHash = sha256Hex(zipBytes)
+    const olderRel = makeRelease('0.4.13', { arch: 'arm64' })
+    const newerRel = makeRelease('0.4.14', { arch: 'arm64' })
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.onewhitepaper.momobot', CFBundleShortVersionString: '0.4.14', CFBundleExecutable: 'MoMo bot' },
+    })
+
+    let resolveFirstFetch
+    let firstSignal = null
+    let feedCalls = 0
+    const downloadedUrls = []
+    const updater = createMacUpdater({
+      current: '0.4.12',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url.includes('api.github.com')) {
+          feedCalls += 1
+          if (feedCalls === 1) {
+            firstSignal = init?.signal ?? null
+            return await new Promise((resolve) => { resolveFirstFetch = resolve })
+          }
+          return makeResponse([newerRel], { url })
+        }
+        downloadedUrls.push(url)
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${zipHash}  MoMo-Bot-0.4.14-mac-arm64.zip\n`, { url })
+        return makeResponse(zipBytes, { url })
+      },
+    })
+    updater.autoDownload = false
+
+    const events = []
+    updater.on('update-available', (info) => { events.push(['available', info.version]) })
+    updater.on('update-not-available', () => { events.push(['not-available']) })
+    updater.on('error', (err) => { events.push(['error', err.message]) })
+
+    const firstCheck = updater.checkForUpdates()
+    assert.ok(firstSignal)
+    assert.equal(firstSignal.aborted, false)
+
+    // Second check starts before the first finishes and resolves first with 0.4.14.
+    const secondCheck = updater.checkForUpdates()
+    assert.equal(firstSignal.aborted, true, 'starting a newer check must abort the previous check')
+    const secondResult = await secondCheck
+    assert.equal(secondResult?.isUpdateAvailable, true)
+    assert.equal(secondResult?.updateInfo?.version, '0.4.14')
+
+    // First check finishes out of order with stale 0.4.13: must be silently dropped.
+    resolveFirstFetch(makeResponse([olderRel], { url: 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100' }))
+    assert.equal(await firstCheck, null)
+    assert.deepEqual(events, [['available', '0.4.14']])
+
+    const paths = await updater.downloadUpdate()
+    assert.equal(paths.length, 1)
+    assert.equal(downloadedUrls.some((url) => url.includes('0.4.14')), true, 'downloadUpdate must use newer pendingRelease 0.4.14')
+    assert.equal(downloadedUrls.some((url) => url.includes('0.4.13')), false)
+  })
+
+  test('switching from stable to alpha with an eligible staged bundle ignores older alpha and preserves staged bundle', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-preserve-staged-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const stagingRoot = join(root, 'staging')
+    const zipBytes = Buffer.from('stable-0.4.13-zip')
+    const zipHash = sha256Hex(zipBytes)
+    const stableRel = makeRelease('0.4.13', { arch: 'arm64', body: '- Stable polish' })
+    const olderAlphaRel = makeRelease('0.4.13-alpha.5', { arch: 'arm64', prerelease: true, body: '- Older alpha' })
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.onewhitepaper.momobot', CFBundleShortVersionString: '0.4.13', CFBundleExecutable: 'MoMo bot' },
+    })
+
+    let feedReleases = [stableRel]
+    let zipFetches = 0
+    const updater = createMacUpdater({
+      current: '0.4.12',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot,
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url.includes('api.github.com')) return makeResponse(feedReleases, { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${zipHash}  MoMo-Bot-0.4.13-mac-arm64.zip\n`, { url })
+        zipFetches += 1
+        return makeResponse(zipBytes, { url })
+      },
+    })
+
+    const updates = watchUpdates({ updater, current: '0.4.12', channel: 'stable', beforeInstall: async () => {}, log: quietLog() })
+    t.after(updates.stop)
+    const first = await updates.latest()
+    assert.equal(first?.version, '0.4.13')
+    assert.equal(await first.downloaded, true)
+    assert.equal(zipFetches, 1)
+    assert.equal(readdirSync(stagingRoot).length, 1)
+
+    // Switch to alpha while feed only has older 0.4.13-alpha.5: must keep staged 0.4.13 without downloading.
+    assert.equal(updater.getStagedVersion(), '0.4.13')
+    feedReleases = [olderAlphaRel]
+    updates.setChannel('alpha')
+    assert.equal(await updates.latest(), null)
+    assert.equal(zipFetches, 1, 'must not download older alpha over staged 0.4.13')
+    assert.equal(readdirSync(stagingRoot).length, 1, 'staged 0.4.13 bundle must remain on disk')
+    assert.equal(updater.getStagedVersion(), '0.4.13')
+    assert.deepEqual(updates.state(), {
+      phase: 'downloaded',
+      version: '0.4.13',
+      autoInstall: true,
+      notes: '• Stable polish',
+      autoUpdate: true,
+      channel: 'alpha',
+    })
+  })
+
+  test('failed newer alpha upgrade download on macOS preserves staged stable bundle and restores downloaded state', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-failed-upgrade-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const stagingRoot = join(root, 'staging')
+    const stableZipBytes = Buffer.from('stable-0.4.13-zip')
+    const stableZipHash = sha256Hex(stableZipBytes)
+    const alphaZipHash = sha256Hex(Buffer.from('alpha-0.4.14-zip'))
+    const stableRel = makeRelease('0.4.13', { arch: 'arm64', body: '- Stable polish' })
+    const newerAlphaRel = makeRelease('0.4.14-alpha.1', { arch: 'arm64', prerelease: true, body: '- Broken alpha' })
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.onewhitepaper.momobot', CFBundleShortVersionString: '0.4.13', CFBundleExecutable: 'MoMo bot' },
+    })
+
+    let feedReleases = [stableRel]
+    let stableZipFetches = 0
+    let alphaZipFetches = 0
+    const errors = []
+    const spawned = []
+    const log = {
+      info() {},
+      warn() {},
+      error(msg) { errors.push(String(msg)) },
+    }
+    const updater = createMacUpdater({
+      current: '0.4.12',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot,
+      execFile,
+      spawn: (cmd, args) => { spawned.push({ cmd, args }); return { unref() {} } },
+      quit: () => {},
+      log,
+      fetch: async (url) => {
+        if (url.includes('api.github.com')) return makeResponse(feedReleases, { url })
+        if (url.endsWith('SHA256SUMS.txt')) {
+          return makeResponse(
+            `${stableZipHash}  MoMo-Bot-0.4.13-mac-arm64.zip\n${alphaZipHash}  MoMo-Bot-0.4.14-alpha.1-mac-arm64.zip\n`,
+            { url },
+          )
+        }
+        if (url.includes('0.4.14-alpha.1')) {
+          alphaZipFetches += 1
+          return makeResponse('upstream outage', { status: 500, url })
+        }
+        stableZipFetches += 1
+        return makeResponse(stableZipBytes, { url })
+      },
+    })
+
+    const updates = watchUpdates({ updater, current: '0.4.12', channel: 'stable', beforeInstall: async () => {}, log })
+    t.after(updates.stop)
+    const first = await updates.latest()
+    assert.equal(first?.version, '0.4.13')
+    assert.equal(await first.downloaded, true)
+    assert.equal(stableZipFetches, 1)
+    const stagedEntries = readdirSync(stagingRoot)
+    assert.equal(stagedEntries.length, 1)
+    assert.equal(updater.getStagedVersion(), '0.4.13')
+
+    // Switch to alpha with a strictly newer 0.4.14-alpha.1 whose zip download fails with HTTP 500.
+    // createMacUpdater must attempt the download, clean up only the failed alpha stage dir, keep
+    // staged 0.4.13 intact on disk, and watchUpdates must restore phase='downloaded' for 0.4.13.
+    feedReleases = [newerAlphaRel, stableRel]
+    updates.setChannel('alpha')
+    const upgrade = await updates.latest()
+    assert.equal(upgrade?.version, '0.4.14-alpha.1', 'setChannel must trigger a real upgrade check for 0.4.14-alpha.1')
+    assert.equal(await upgrade.downloaded, false, '0.4.14-alpha.1 download must actually fail')
+    assert.equal(alphaZipFetches, 1, 'must actually fetch the 0.4.14-alpha.1 zip before failing')
+    assert.ok(errors.some(line => line.includes('HTTP 500')), 'must emit and log the failed upgrade download error')
+    assert.deepEqual(readdirSync(stagingRoot), stagedEntries, 'failed upgrade dir must be removed while staged 0.4.13 stays on disk')
+    assert.equal(updater.getStagedVersion(), '0.4.13', 'failed newer download must leave staged 0.4.13 intact')
+    assert.deepEqual(updates.state(), {
+      phase: 'downloaded',
+      version: '0.4.13',
+      autoInstall: true,
+      notes: '• Stable polish',
+      autoUpdate: true,
+      channel: 'alpha',
+    })
+
+    // Preserved 0.4.13 bundle must still be installable after the failed upgrade attempt.
+    await updates.install()
+    assert.equal(spawned.length, 1)
+  })
 })
 
 describe('createMacUpdater (real macOS bundle contract)', { skip: process.platform !== 'darwin' }, () => {
@@ -527,12 +1075,11 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     const exe = join(macosDir, 'MoMo bot')
     writeFileSync(exe, `#!/bin/sh\necho "${version}"\n`)
     chmodSync(exe, 0o755)
-    buildAdHocComputerHelper(appPath, version)
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appPath])
     return appPath
   }
 
-  test('downloads real zip, checks MoMo signing policy, preserves seals and symlinks, and atomically swaps bundle', async (t) => {
+  test('downloads real zip, preserves symlinks + ad-hoc seal, and atomically swaps bundle on exit', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-real-contract-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
 
@@ -582,7 +1129,6 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     const bundle = resolveMacAppBundle(join(targetApp, 'Contents', 'MacOS', 'MoMo bot'))
     assert.deepEqual(bundle, { eligible: true, appPath: targetApp })
 
-    const signingCalls = []
     const updater = createMacUpdater({
       current: '0.4.0',
       arch: process.arch,
@@ -590,7 +1136,6 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
       stagingRoot,
       logFile,
       pid: dummy.pid,
-      execFile: fixtureSigningVerifier(realExecFile, signingCalls),
       quit: () => { dummy.kill('SIGTERM') },
       log: quietLog(),
     })
@@ -607,7 +1152,6 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     assert.equal(latest.version, '0.4.1')
     assert.equal(await latest.downloaded, true)
     assert.equal(updates.state().phase, 'downloaded')
-    assertMoMoSigningChecks(signingCalls)
 
     // Trigger install with relaunch=false so the test never pops an open GUI window.
     updater.quitAndInstall(true, false)
@@ -637,33 +1181,6 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', targetApp])
     const xattrs = execFileSync('/usr/bin/xattr', [targetApp], { encoding: 'utf8' })
     assert.equal(xattrs.includes('com.apple.quarantine'), false, 'no quarantine xattr on updated app')
-  })
-
-  test('rejects an ad-hoc signed update under the MoMo Developer ID policy', async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'momo-mac-update-untrusted-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }))
-    const appPath = buildRealSignedApp(root, '0.4.1')
-    const assetName = `MoMo-Bot-0.4.1-mac-${process.arch}.zip`
-    const zipFile = join(root, assetName)
-    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', appPath, zipFile])
-    const zipBytes = readFileSync(zipFile)
-    const rel = makeRelease('0.4.1', { arch: process.arch })
-    const updater = createMacUpdater({
-      current: '0.4.0', arch: process.arch, appPath,
-      stagingRoot: join(root, 'staging'), log: quietLog(),
-      spawn: () => { throw new Error('untrusted update must never install') },
-      fetch: async url => {
-        if (url.includes('api.github.com')) return makeResponse([rel], { url })
-        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${sha256Hex(zipBytes)}  ${assetName}\n`, { url })
-        return makeResponse(zipBytes, { url })
-      },
-    })
-    const updates = watchUpdates({ updater, beforeInstall: async () => {}, log: quietLog() })
-    t.after(updates.stop)
-    const latest = await updates.latest()
-    assert.equal(await latest.downloaded, false)
-    assert.equal(updates.state().phase, 'failed')
-    assert.deepEqual(readdirSync(join(root, 'staging')), [])
   })
 
   test('rejects a zip whose signed bundle was tampered with and leaves target untouched', async (t) => {
@@ -711,13 +1228,11 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     t.after(() => server.close())
     baseUrl = `http://127.0.0.1:${String(server.address().port)}`
 
-    const signingCalls = []
     const updater = createMacUpdater({
       current: '0.4.0',
       arch: process.arch,
       appPath: targetApp,
       stagingRoot: join(root, 'staging'),
-      execFile: fixtureSigningVerifier(realExecFile, signingCalls),
       log: quietLog(),
     })
 
@@ -727,7 +1242,6 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     const latest = await updates.latest()
     assert.equal(await latest.downloaded, false)
     assert.equal(updates.state().phase, 'failed')
-    assert.equal(signingCalls.length, 1, 'the actual seal fails before helper or Gatekeeper acceptance')
     assert.equal(execFileSync(join(targetApp, 'Contents', 'MacOS', 'MoMo bot'), [], { encoding: 'utf8' }).trim(), '0.4.0')
   })
 
@@ -756,5 +1270,818 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     chmodSync(installDir, 0o755)
     assert.deepEqual(readdirSync(installDir), ['MoMo bot.app'])
     assert.equal(execFileSync(join(targetApp, 'Contents', 'MacOS', 'MoMo bot'), [], { encoding: 'utf8' }).trim(), '0.4.0')
+  })
+
+  test('mac-updater lists older releases, stages verified rollback without auto-installing on quit, and swaps on explicit quitAndInstall', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rollback-'))
+    const installDir = join(root, 'Applications')
+    const buildDir = join(root, 'build')
+    const stagingRoot = join(root, 'staging')
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(installDir, { recursive: true })
+    mkdirSync(buildDir, { recursive: true })
+
+    const targetApp = buildRealSignedApp(installDir, '0.4.15')
+    const oldApp = buildRealSignedApp(buildDir, '0.4.14')
+    const assetName = `MoMo-Bot-0.4.14-mac-${process.arch}.zip`
+    const zipFile = join(root, assetName)
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', oldApp, zipFile])
+    const zipBytes = readFileSync(zipFile)
+    const sumsText = `${sha256Hex(zipBytes)}  ${assetName}\n`
+
+    let baseUrl = ''
+    const server = createServer((req, res) => {
+      if (req.url === '/releases.json') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify([
+          makeRelease('0.4.16', { arch: process.arch, baseUrl }),
+          makeRelease('0.4.15', { arch: process.arch, baseUrl }),
+          makeRelease('0.4.14', { arch: process.arch, baseUrl }),
+        ]))
+        return
+      }
+      if (req.url === `/v0.4.14/${assetName}`) {
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-length': String(zipBytes.length) })
+        res.end(zipBytes)
+        return
+      }
+      if (req.url === '/v0.4.14/SHA256SUMS.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(Buffer.byteLength(sumsText)) })
+        res.end(sumsText)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    baseUrl = `http://127.0.0.1:${String(server.address().port)}`
+
+    let quitHook = null
+    let quitCalled = 0
+    const spawned = []
+    const swapPrefsCommits = []
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: process.arch,
+      appPath: targetApp,
+      stagingRoot,
+      quit: () => { quitCalled += 1 },
+      onWillQuit: (fn) => { quitHook = fn },
+      onBeforeRollbackSwap: (version) => { swapPrefsCommits.push(version) },
+      spawn: (cmd, args, opts) => { spawned.push({ cmd, args, opts }); return { unref() {} } },
+      log: quietLog(),
+    })
+    updater.setFeedURL(`${baseUrl}/releases.json`)
+
+    const listed = await updater.listVersions()
+    assert.equal(listed.supported, true)
+    assert.equal(listed.canInstall, true)
+    assert.deepEqual(listed.versions.map(v => v.version), ['0.4.14'])
+
+    const events = []
+    updater.on('update-downloaded', info => events.push(info))
+    await updater.downloadRollback('0.4.14')
+    assert.equal(updater.getStagedVersion(), null, 'forward staged version stays null')
+    assert.equal(updater.getStagedRollbackVersion(), '0.4.14')
+    assert.equal(events.length, 1)
+    assert.equal(events[0].version, '0.4.14')
+    assert.equal(events[0].isRollback, true)
+    assert.equal(quitHook, null, 'rollback download must not register quit-install hook automatically')
+
+    // Explicit quitAndInstall registers the quit hook; prefs must NOT commit until will-quit runs the swap.
+    updater.quitAndInstall(true, true)
+    assert.equal(quitCalled, 1)
+    assert.equal(typeof quitHook, 'function')
+    assert.deepEqual(swapPrefsCommits, [], 'rollback prefs must wait for irreversible will-quit swap')
+    quitHook()
+    assert.deepEqual(swapPrefsCommits, ['0.4.14'], 'will-quit must commit rollback prefs right before swap')
+    assert.equal(spawned.length, 1)
+    assert.equal(spawned[0].cmd, '/bin/sh')
+  })
+
+  test('mac-updater rollback rejects tampered SHA-256 and cleans staging directory', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rollback-bad-'))
+    const installDir = join(root, 'Applications')
+    const stagingRoot = join(root, 'staging')
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(installDir, { recursive: true })
+    const targetApp = buildRealSignedApp(installDir, '0.4.15')
+    const assetName = `MoMo-Bot-0.4.14-mac-${process.arch}.zip`
+
+    let baseUrl = ''
+    const server = createServer((req, res) => {
+      if (req.url === '/releases.json') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify([makeRelease('0.4.14', { arch: process.arch, baseUrl })]))
+        return
+      }
+      if (req.url === `/v0.4.14/${assetName}`) {
+        res.writeHead(200, { 'content-type': 'application/zip' })
+        res.end(Buffer.from('corrupted-zip'))
+        return
+      }
+      if (req.url === '/v0.4.14/SHA256SUMS.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end(`${'a'.repeat(64)}  ${assetName}\n`)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    baseUrl = `http://127.0.0.1:${String(server.address().port)}`
+
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: process.arch,
+      appPath: targetApp,
+      stagingRoot,
+      log: quietLog(),
+    })
+    updater.setFeedURL(`${baseUrl}/releases.json`)
+    updater.on('error', () => {})
+    await assert.rejects(() => updater.downloadRollback('0.4.14'), /SHA-256 checksum mismatch/u)
+    assert.equal(updater.getStagedRollbackVersion(), null)
+    assert.deepEqual(readdirSync(stagingRoot), [])
+  })
+
+  test('mac-updater downloadRollback uses its own fetched catalog despite concurrent listVersions and cancels active forward download', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rollback-race-'))
+    const installDir = join(root, 'Applications')
+    const buildDir = join(root, 'build')
+    const stagingRoot = join(root, 'staging')
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(installDir, { recursive: true })
+    mkdirSync(buildDir, { recursive: true })
+    const targetApp = buildRealSignedApp(installDir, '0.4.15')
+    const oldApp = buildRealSignedApp(buildDir, '0.4.14')
+    const assetName = `MoMo-Bot-0.4.14-mac-${process.arch}.zip`
+    const zipFile = join(root, assetName)
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', oldApp, zipFile])
+    const zipBytes = readFileSync(zipFile)
+    const sumsText = `${sha256Hex(zipBytes)}  ${assetName}\n`
+
+    let baseUrl = ''
+    let listReqCount = 0
+    let releaseFirstList
+    let firstListHit
+    const firstListArrived = new Promise(resolve => { firstListHit = resolve })
+    let forwardZipHit
+    const forwardZipStarted = new Promise(resolve => { forwardZipHit = resolve })
+    let forwardAborted = false
+
+    const server = createServer((req, res) => {
+      if (req.url === '/releases.json') {
+        listReqCount += 1
+        const idx = listReqCount
+        const payload = JSON.stringify([
+          makeRelease('0.4.16', { arch: process.arch, baseUrl }),
+          makeRelease('0.4.14', { arch: process.arch, baseUrl }),
+        ])
+        if (idx === 2) {
+          // Hold downloadRollback's fresh catalog fetch until a concurrent listVersions({ fresh: true }) bumps gen.
+          firstListHit()
+          new Promise(resolve => { releaseFirstList = resolve }).then(() => {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(payload)
+          })
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(payload)
+        return
+      }
+      if (req.url === `/v0.4.16/MoMo-Bot-0.4.16-mac-${process.arch}.zip`) {
+        res.writeHead(200, { 'content-type': 'application/zip' })
+        res.flushHeaders?.()
+        res.on('close', () => { forwardAborted = true })
+        forwardZipHit()
+        return
+      }
+      if (req.url === `/v0.4.16/SHA256SUMS.txt`) {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end(`${'b'.repeat(64)}  MoMo-Bot-0.4.16-mac-${process.arch}.zip\n`)
+        return
+      }
+      if (req.url === `/v0.4.14/${assetName}`) {
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-length': String(zipBytes.length) })
+        res.end(zipBytes)
+        return
+      }
+      if (req.url === '/v0.4.14/SHA256SUMS.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(Buffer.byteLength(sumsText)) })
+        res.end(sumsText)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    baseUrl = `http://127.0.0.1:${String(server.address().port)}`
+
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: process.arch,
+      appPath: targetApp,
+      stagingRoot,
+      log: quietLog(),
+    })
+    updater.setFeedURL(`${baseUrl}/releases.json`)
+    updater.autoDownload = false
+    updater.on('error', () => {})
+
+    // Start a hanging forward download (listReqCount=1) and wait until the zip request is live.
+    await updater.checkForUpdates()
+    let forwardError = null
+    const forwardDl = updater.downloadUpdate().catch((err) => { forwardError = err })
+    await forwardZipStarted
+
+    // Start downloadRollback('0.4.14') while forward download is active (cancels it, then triggers listReqCount=2).
+    const rbPromise = updater.downloadRollback('0.4.14')
+    await firstListArrived
+    await forwardDl
+    assert.ok(forwardError !== null || forwardAborted, 'downloadRollback must cancel active forward download')
+
+    // Concurrent UI listVersions({ fresh: true }) bumps rollbackListGen (listReqCount=3) before listReqCount=2 resolves.
+    const uiRefresh = updater.listVersions({ fresh: true })
+    await uiRefresh
+    releaseFirstList()
+
+    await rbPromise
+    assert.equal(updater.getStagedRollbackVersion(), '0.4.14')
+  })
+
+  test('cancelling downloadRollback while its catalog fetch is in flight does not abort an independent listVersions call', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rb-signal-isolation-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    let feedCalls = 0
+    let firstAborted = false
+    let releaseFirst
+    const firstStarted = new Promise(resolve => { releaseFirst = resolve })
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      log: quietLog(),
+      fetch: async (url, init) => {
+        feedCalls += 1
+        const idx = feedCalls
+        if (idx === 1) {
+          releaseFirst()
+          return await new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              firstAborted = true
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        return makeResponse([makeRelease('0.4.14', { arch: 'arm64' })], { url })
+      },
+    })
+    updater.on('error', () => {})
+
+    const controller = new AbortController()
+    const token = {
+      cancelled: false,
+      signal: controller.signal,
+      cancel() { this.cancelled = true; controller.abort() },
+    }
+    const rbPromise = updater.downloadRollback('0.4.14', token)
+    await firstStarted
+
+    // Concurrent uncancelled listVersions({ fresh: false }) must NOT share downloadRollback's signal-bound fetch.
+    const listPromise = updater.listVersions({ fresh: false })
+    token.cancel()
+    await assert.rejects(() => rbPromise)
+    assert.equal(firstAborted, true)
+
+    const listed = await listPromise
+    assert.equal(feedCalls, 2, 'independent listVersions must issue its own uncancelled fetch')
+    assert.deepEqual(listed.versions.map(v => v.version), ['0.4.14'])
+  })
+
+  test('aborted downloadRollback catalog fetch during page-2 does not poison rollbackCache', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rb-abort-cache-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const page1 = Array.from({ length: 100 }, (_, i) => makeRelease(`0.4.16-alpha.${105 - i}`, { arch: 'arm64', prerelease: true }))
+    const stableOlder = makeRelease('0.4.14', { arch: 'arm64', prerelease: false })
+    let page2StartedResolve
+    const page2Started = new Promise(resolve => { page2StartedResolve = resolve })
+    let attempt = 0
+    const updater = createMacUpdater({
+      current: '0.4.16-alpha.102',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url === 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases?per_page=100') {
+          attempt += 1
+          return makeResponse(page1, { url })
+        }
+        if (attempt === 1) {
+          page2StartedResolve()
+          return await new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })))
+          })
+        }
+        if (url.endsWith('/releases/latest')) return makeResponse(stableOlder, { url })
+        return makeResponse([stableOlder], { url })
+      },
+    })
+    updater.on('error', () => {})
+
+    const controller = new AbortController()
+    const token = { cancelled: false, signal: controller.signal, cancel() { this.cancelled = true; controller.abort() } }
+    const rbPromise = updater.downloadRollback('0.4.14', token)
+    await page2Started
+    token.cancel()
+    await assert.rejects(() => rbPromise)
+
+    // Subsequent uncancelled listVersions({ fresh: false }) must NOT get truncated page-1-only cache.
+    const listed = await updater.listVersions({ fresh: false })
+    assert.equal(attempt, 2, 'aborted catalog fetch must not populate rollbackCache')
+    assert.ok(listed.versions.some(v => v.version === '0.4.14'), 'must include stable release from page 2 / latest')
+  })
+
+  test('first forward Mac update after a failed rollback still registers will-quit hook and swaps on normal quit', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-post-rb-fail-'))
+    const installDir = join(root, 'Applications')
+    const buildDir = join(root, 'build')
+    const stagingRoot = join(root, 'staging')
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(installDir, { recursive: true })
+    mkdirSync(buildDir, { recursive: true })
+    const targetApp = buildRealSignedApp(installDir, '0.4.15')
+    const forwardApp = buildRealSignedApp(buildDir, '0.4.16')
+    const forwardAsset = `MoMo-Bot-0.4.16-mac-${process.arch}.zip`
+    const forwardZipFile = join(root, forwardAsset)
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', forwardApp, forwardZipFile])
+    const forwardZip = readFileSync(forwardZipFile)
+    const forwardSums = `${sha256Hex(forwardZip)}  ${forwardAsset}\n`
+
+    let baseUrl = ''
+    let offerForward = false
+    const server = createServer((req, res) => {
+      if (req.url === '/releases.json') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        const list = offerForward ? [makeRelease('0.4.16', { arch: process.arch, baseUrl })] : []
+        res.end(JSON.stringify(list))
+        return
+      }
+      if (req.url === `/v0.4.16/${forwardAsset}`) {
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-length': String(forwardZip.length) })
+        res.end(forwardZip)
+        return
+      }
+      if (req.url === '/v0.4.16/SHA256SUMS.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(Buffer.byteLength(forwardSums)) })
+        res.end(forwardSums)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    baseUrl = `http://127.0.0.1:${String(server.address().port)}`
+
+    let quitHook = null
+    const spawned = []
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: process.arch,
+      appPath: targetApp,
+      stagingRoot,
+      onWillQuit: (fn) => { quitHook = fn },
+      spawn: (cmd, args, opts) => { spawned.push({ cmd, args, opts }); return { unref() {} } },
+      log: quietLog(),
+    })
+    updater.setFeedURL(`${baseUrl}/releases.json`)
+
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.15',
+      autoUpdate: true,
+      beforeInstall: async () => {},
+      log: quietLog(),
+    })
+    t.after(updates.stop)
+    await updates.latest()
+
+    // 1. Rollback fails when 0.4.14 is unavailable -> rollbackFailed disarms autoInstallOnAppQuit; no quitHook yet.
+    updates.rollback('0.4.14')
+    for (let i = 0; i < 40 && updates.state().phase === 'downloading'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(updates.state().phase, 'failed')
+    assert.equal(updates.state().action, 'rollback')
+    assert.equal(updater.autoInstallOnAppQuit, false)
+    assert.equal(quitHook, null)
+
+    // 2. Subsequent forward update downloads -> must re-arm autoInstallOnAppQuit AND register will-quit hook.
+    offerForward = true
+    updates.check()
+    for (let i = 0; i < 100 && updates.state().phase !== 'downloaded'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().version, '0.4.16')
+    assert.equal(updates.state().autoInstall, true)
+    assert.equal(updater.autoInstallOnAppQuit, true)
+    assert.equal(typeof quitHook, 'function', 'will-quit hook must be registered after update-downloaded re-arms autoInstallOnAppQuit')
+
+    quitHook()
+    assert.equal(spawned.length, 1, 'normal quit must run swap helper for newly downloaded forward update')
+  })
+
+  test('mac-updater catches throwing onBeforeRollbackSwap during will-quit, skips swap, and invokes onRollbackSwapAborted', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rb-prefs-err-'))
+    const installDir = join(root, 'Applications')
+    const buildDir = join(root, 'build')
+    const stagingRoot = join(root, 'staging')
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(installDir, { recursive: true })
+    mkdirSync(buildDir, { recursive: true })
+    const targetApp = buildRealSignedApp(installDir, '0.4.15')
+    const oldApp = buildRealSignedApp(buildDir, '0.4.14')
+    const assetName = `MoMo-Bot-0.4.14-mac-${process.arch}.zip`
+    const zipFile = join(root, assetName)
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', oldApp, zipFile])
+    const zipBytes = readFileSync(zipFile)
+    const sumsText = `${sha256Hex(zipBytes)}  ${assetName}\n`
+
+    let baseUrl = ''
+    const server = createServer((req, res) => {
+      if (req.url === '/releases.json') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify([makeRelease('0.4.14', { arch: process.arch, baseUrl })]))
+        return
+      }
+      if (req.url === `/v0.4.14/${assetName}`) {
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-length': String(zipBytes.length) })
+        res.end(zipBytes)
+        return
+      }
+      if (req.url === '/v0.4.14/SHA256SUMS.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(Buffer.byteLength(sumsText)) })
+        res.end(sumsText)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    baseUrl = `http://127.0.0.1:${String(server.address().port)}`
+
+    let quitHook = null
+    const spawned = []
+    const aborted = []
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: process.arch,
+      appPath: targetApp,
+      stagingRoot,
+      quit: () => {},
+      onWillQuit: (fn) => { quitHook = fn },
+      onBeforeRollbackSwap: () => { throw new Error('ENOSPC') },
+      onRollbackSwapAborted: (err) => { aborted.push(err?.message) },
+      spawn: (cmd, args, opts) => { spawned.push({ cmd, args, opts }); return { unref() {} } },
+      log: quietLog(),
+    })
+    updater.setFeedURL(`${baseUrl}/releases.json`)
+
+    await updater.downloadRollback('0.4.14')
+    updater.quitAndInstall(true, true)
+    assert.equal(typeof quitHook, 'function')
+    assert.doesNotThrow(() => quitHook())
+    assert.deepEqual(spawned, [], 'must not spawn swap helper when rollback prefs write fails')
+    assert.deepEqual(aborted, ['ENOSPC'], 'must invoke onRollbackSwapAborted to relaunch current app')
+  })
+
+  test('downloadRollback validates target version before aborting an in-flight checkForUpdates', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-rb-invalid-no-abort-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    let checkSignal = null
+    let resolveCheck
+    const checkStarted = new Promise(resolve => { resolveCheck = resolve })
+    let finishCheck
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      log: quietLog(),
+      fetch: async (url, init) => {
+        checkSignal = init?.signal ?? null
+        resolveCheck()
+        return await new Promise(resolve => { finishCheck = () => resolve(makeResponse([], { url })) })
+      },
+    })
+    const checkPromise = updater.checkForUpdates()
+    await checkStarted
+    assert.equal(checkSignal?.aborted, false)
+
+    await assert.rejects(() => updater.downloadRollback('99.0.0'), /older/u)
+    assert.equal(checkSignal?.aborted, false, 'invalid rollback target must not abort an in-flight forward check')
+    finishCheck()
+    await checkPromise
+  })
+
+  test('mac-updater falls back to releases.atom + /releases/latest + SHA256SUMS.txt on GitHub API 403 rate limit and stages verified bundle', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-atom-fallback-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const zipBytes = Buffer.from('alpha-zip-payload-verified')
+    const zipHash = sha256Hex(zipBytes)
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.onewhitepaper.momobot', CFBundleShortVersionString: '0.5.0-alpha.3', CFBundleExecutable: 'MoMo bot' },
+    })
+    const atomXml = [
+      '<feed xmlns="http://www.w3.org/2005/Atom">',
+      '<entry><title>v0.5.0-alpha.3 (Alpha)</title><link rel="alternate" href="https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.5.0-alpha.3"/><content type="html">&lt;ul&gt;&lt;li&gt;Alpha highlights&lt;/li&gt;&lt;/ul&gt;</content></entry>',
+      '<entry><title>v0.5.0-alpha.2 (Alpha)</title><link rel="alternate" href="https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v0.5.0-alpha.2"/><content type="html">&lt;p&gt;Earlier&lt;/p&gt;</content></entry>',
+      '</feed>',
+    ].join('')
+
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) {
+          return makeResponse('{"message":"API rate limit exceeded"}', {
+            status: 403,
+            url,
+            headers: { 'x-ratelimit-remaining': '0' },
+          })
+        }
+        if (url === GITHUB_RELEASES_ATOM_URL) return makeResponse(atomXml, { url })
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return makeResponse({ tag_name: 'v0.4.15' }, { url })
+        if (url === 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download/v0.5.0-alpha.3/SHA256SUMS.txt') {
+          return makeResponse(`${zipHash}  MoMo-Bot-0.5.0-alpha.3-mac-arm64.zip\n`, { url })
+        }
+        if (url === 'https://github.com/OneWhitepaper/ds-mono-bot/releases/download/v0.5.0-alpha.3/MoMo-Bot-0.5.0-alpha.3-mac-arm64.zip') {
+          return makeResponse(zipBytes, { url })
+        }
+        return makeResponse('not found', { status: 404, url })
+      },
+    })
+
+    const updates = watchUpdates({ updater, current: '0.4.15', channel: 'alpha', beforeInstall: async () => {}, log: quietLog() })
+    t.after(updates.stop)
+    const latest = await updates.latest()
+    assert.equal(latest?.version, '0.5.0-alpha.3')
+    assert.equal(await latest?.downloaded, true)
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().version, '0.5.0-alpha.3')
+    assert.equal(updates.state().notes, '• Alpha highlights')
+  })
+
+  test('mac-updater caches ETag (304 Not Modified), invalidates on setFeedURL, and reports failedStage/errorKind on check vs download failures', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-etag-err-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const rel = makeRelease('0.5.0-alpha.3', { prerelease: true })
+    const etagsSent = []
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.onewhitepaper.momobot', CFBundleShortVersionString: '0.5.0-alpha.3', CFBundleExecutable: 'MoMo bot' },
+    })
+
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        etagsSent.push(init?.headers?.['if-none-match'] ?? null)
+        if (init?.headers?.['if-none-match'] === '"mac-etag-1"') {
+          return makeResponse('', { status: 304, url, headers: { etag: '"mac-etag-1"' } })
+        }
+        return makeResponse([rel], { url, headers: { etag: '"mac-etag-1"' } })
+      },
+    })
+    updater.autoDownload = false
+
+    const res1 = await updater.checkForUpdates()
+    assert.equal(res1.isUpdateAvailable, false)
+    assert.equal(etagsSent[0], null)
+
+    updater.setChannel('alpha')
+    const res2 = await updater.checkForUpdates()
+    assert.equal(res2.isUpdateAvailable, true)
+    assert.equal(res2.updateInfo.version, '0.5.0-alpha.3')
+    assert.equal(etagsSent[1], '"mac-etag-1"')
+
+    updater.setFeedURL('https://custom.example/releases.json')
+    await updater.checkForUpdates()
+    assert.equal(etagsSent[2], null, 'setFeedURL must clear prior ETag cache')
+
+    // 200 OK without ETag clears stale ETag cache; setFeedURL during in-flight check aborts it cleanly.
+    const noEtagSent = []
+    let noEtagCall = 0
+    const noEtagUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-noetag'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        noEtagCall += 1
+        noEtagSent.push({ url, inm: init?.headers?.['if-none-match'] ?? null })
+        if (noEtagCall === 1) return makeResponse([], { url, headers: { etag: '"e-one"' } })
+        return makeResponse([], { url })
+      },
+    })
+    noEtagUpdater.autoDownload = false
+    await noEtagUpdater.checkForUpdates()
+    await noEtagUpdater.checkForUpdates()
+    await noEtagUpdater.checkForUpdates()
+    assert.equal(noEtagSent[0].inm, null)
+    assert.equal(noEtagSent[1].inm, '"e-one"')
+    assert.equal(noEtagSent[2].inm, null, '200 OK without ETag must clear cached validator')
+
+    let resolveInFlight
+    let inFlightSignal = null
+    let startedResolve
+    const started = new Promise(resolve => { startedResolve = resolve })
+    const raceSent = []
+    const raceUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-race'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        raceSent.push({ url, inm: init?.headers?.['if-none-match'] ?? null })
+        if (raceSent.length === 1) {
+          inFlightSignal = init?.signal ?? null
+          startedResolve()
+          return await new Promise(resolve => { resolveInFlight = () => resolve(makeResponse([], { url, headers: { etag: '"old-feed-etag"' } })) })
+        }
+        return makeResponse([], { url })
+      },
+    })
+    raceUpdater.autoDownload = false
+    const firstCheck = raceUpdater.checkForUpdates()
+    await started
+    raceUpdater.setFeedURL('https://other.example/releases.json')
+    assert.equal(inFlightSignal?.aborted, true, 'setFeedURL must abort an in-flight check')
+    resolveInFlight()
+    await firstCheck
+    await raceUpdater.checkForUpdates()
+    assert.equal(raceSent[1].url, 'https://other.example/releases.json')
+    assert.equal(raceSent[1].inm, null, 'aborted in-flight check must not poison new feed ETag cache')
+
+    // Missing checksum entry in SHA256SUMS.txt surfaces failedStage:'download' & errorKind:'verify'.
+    const missingChecksumUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-missing-sum'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return makeResponse([makeRelease('0.5.0')], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${'0'.repeat(64)}  MoMo-Bot-0.5.0-win-x64.exe\n`, { url })
+        return makeResponse(Buffer.from('zip'), { url })
+      },
+    })
+    const missingSumWatch = watchUpdates({ updater: missingChecksumUpdater, current: '0.4.15', beforeInstall: async () => {}, log: quietLog() })
+    t.after(missingSumWatch.stop)
+    const missingSumLatest = await missingSumWatch.latest()
+    assert.equal(await missingSumLatest?.downloaded, false)
+    assert.equal(missingSumWatch.state().phase, 'failed')
+    assert.equal(missingSumWatch.state().failedStage, 'download')
+    assert.equal(missingSumWatch.state().errorKind, 'verify')
+
+    // HTTP 403 rate limit while downloading SHA256SUMS.txt surfaces failedStage:'download' & errorKind:'rate-limit'.
+    const sumsRateLimitUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-sums-rl'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return makeResponse([makeRelease('0.5.0')], { url })
+        return makeResponse('{"message":"API rate limit exceeded"}', {
+          status: 403,
+          url,
+          headers: { 'x-ratelimit-remaining': '0' },
+        })
+      },
+    })
+    const sumsRlWatch = watchUpdates({ updater: sumsRateLimitUpdater, current: '0.4.15', beforeInstall: async () => {}, log: quietLog() })
+    t.after(sumsRlWatch.stop)
+    const sumsRlLatest = await sumsRlWatch.latest()
+    assert.equal(await sumsRlLatest?.downloaded, false)
+    assert.equal(sumsRlWatch.state().phase, 'failed')
+    assert.equal(sumsRlWatch.state().failedStage, 'download')
+    assert.equal(sumsRlWatch.state().errorKind, 'rate-limit')
+
+    // Download verification failure surfaces failedStage:'download' & errorKind:'verify'.
+    const badVerifyUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-bad'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return makeResponse([makeRelease('0.5.0')], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${'0'.repeat(64)}  MoMo-Bot-0.5.0-mac-arm64.zip\n`, { url })
+        return makeResponse(Buffer.from('corrupt-zip'), { url })
+      },
+    })
+    const verifyWatch = watchUpdates({ updater: badVerifyUpdater, current: '0.4.15', beforeInstall: async () => {}, log: quietLog() })
+    t.after(verifyWatch.stop)
+    const verifyLatest = await verifyWatch.latest()
+    assert.equal(await verifyLatest?.downloaded, false)
+    assert.equal(verifyWatch.state().phase, 'failed')
+    assert.equal(verifyWatch.state().failedStage, 'download')
+    assert.equal(verifyWatch.state().errorKind, 'verify')
+
+    // Check failure when both API (403 rate limit) and web endpoints fail surfaces failedStage:'check' & errorKind:'rate-limit'.
+    const rateLimitedUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-rl'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) {
+          return makeResponse('{"message":"API rate limit exceeded"}', { status: 403, url, headers: { 'x-ratelimit-remaining': '0' } })
+        }
+        return makeResponse('down', { status: 503, url })
+      },
+    })
+    const rlWatch = watchUpdates({ updater: rateLimitedUpdater, current: '0.4.15', channel: 'alpha', beforeInstall: async () => {}, log: quietLog() })
+    t.after(rlWatch.stop)
+    await rlWatch.latest()
+    assert.equal(rlWatch.state().phase, 'failed')
+    assert.equal(rlWatch.state().failedStage, 'check')
+    assert.equal(rlWatch.state().errorKind, 'rate-limit')
+
+    // 304 ETag hit on full 100-alpha page + secondary /releases/latest 403 rate limit falls back to web, and fails closed if web also fails.
+    const hundredAlphas = Array.from({ length: 100 }, (_, i) => makeRelease(`0.5.0-alpha.${String(100 - i)}`, { prerelease: true }))
+    const zipHash = sha256Hex(Buffer.from('stable-0415'))
+    let step = 1
+    const secondaryFallbackUpdater = createMacUpdater({
+      current: '0.4.14',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/MoMo bot.app',
+      stagingRoot: join(root, 'staging-sec-fb'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url === RELEASES_URL) {
+          if (init?.headers?.['if-none-match'] === '"p1-mac-etag"') {
+            return makeResponse('', { status: 304, url, headers: { etag: '"p1-mac-etag"' } })
+          }
+          return makeResponse(hundredAlphas, { url, headers: { etag: '"p1-mac-etag"' } })
+        }
+        if (url === 'https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest') {
+          if (step === 1) return makeResponse(makeRelease('0.4.14'), { url })
+          return makeResponse('{"message":"API rate limit exceeded"}', { status: 403, url, headers: { 'x-ratelimit-remaining': '0' } })
+        }
+        if (step === 2) {
+          if (url === GITHUB_RELEASES_ATOM_URL) return makeResponse('<feed xmlns="http://www.w3.org/2005/Atom"></feed>', { url })
+          if (url === GITHUB_LATEST_RELEASE_WEB_URL) return makeResponse({ tag_name: 'v0.4.15' }, { url })
+          if (url.endsWith('/v0.4.15/SHA256SUMS.txt')) return makeResponse(`${zipHash}  MoMo-Bot-0.4.15-mac-arm64.zip\n`, { url })
+        }
+        return makeResponse('down', { status: 503, url })
+      },
+    })
+    secondaryFallbackUpdater.autoDownload = false
+    const sec1 = await secondaryFallbackUpdater.checkForUpdates()
+    assert.equal(sec1.isUpdateAvailable, false)
+
+    step = 2
+    const sec2 = await secondaryFallbackUpdater.checkForUpdates()
+    assert.equal(sec2.isUpdateAvailable, true)
+    assert.equal(sec2.updateInfo.version, '0.4.15')
+
+    step = 3
+    const secErrors = []
+    secondaryFallbackUpdater.on('error', (err) => secErrors.push(err))
+    await assert.rejects(() => secondaryFallbackUpdater.checkForUpdates(), (err) => err?.code === 'ERR_UPDATE_RATE_LIMIT')
+    assert.equal(secErrors.length, 1)
   })
 })

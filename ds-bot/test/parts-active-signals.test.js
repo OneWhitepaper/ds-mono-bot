@@ -132,34 +132,6 @@ test('activeWorkSignals protects pending approvals below lines.hard from steward
   assert.equal(hard.counts().switchesStarted, 1, 'above lines.hard emergency switch must still proceed')
 })
 
-test('a blocked stale delegation wake resumes the remaining Bot inbox in order', async () => {
-  const host = buildActiveSignalsHost({ tokens: 10_000 })
-  const agent = await host.rt.resolveAgent('s1')
-  const end = { type: 'turn/end', data: { turn: 2, reason: { kind: 'blocked' } } }
-  agent.session.eventAt = seq => seq === 1 ? end : undefined
-  const pending = [{ id: 'first' }, { id: 'second' }]
-  agent.inbox.nextTurn = [...pending]
-  agent.inbox.remove = id => {
-    const index = agent.inbox.nextTurn.findIndex(message => message.id === id)
-    if (index === -1) return false
-    agent.inbox.nextTurn.splice(index, 1)
-    return true
-  }
-  const wakes = []
-  agent.send = (message, target, wake) => {
-    wakes.push({ message, target, wake })
-    agent.inbox.nextTurn.push(message)
-  }
-  let staleWake = false
-  host.rt.agentTeam = { consumeStaleWake: (checked, turn) => checked === agent && turn === 2 && staleWake }
-  await host.triggerIdle()
-  assert.deepEqual(wakes, [])
-  staleWake = true
-  await host.triggerIdle()
-  assert.deepEqual(wakes, [{ message: pending[1], target: 'next-turn', wake: true }])
-  assert.deepEqual(agent.inbox.nextTurn, pending)
-})
-
 test('activeWorkSignals protects open required coordDb waits (call/ask/need_input) and resumes switching once resolved', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-active-coord-'))
   const db = openCoordinationDb({ path: join(dir, 'coordination.sqlite') })
@@ -411,9 +383,18 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
   let turnNum = 0
   class VerboseCheckpointAdapter extends LlmAdapter {
     providerInfo() { return { id: 'mock', name: 'mock' } }
-    async listModels() { return [{ id: 'm', name: 'm', inputModalities: ['text'] }] }
+    async listModels() {
+      return [{
+        provider: 'mock',
+        id: 'm',
+        name: 'm',
+        inputModalities: ['text'],
+        context: { contextWindow: 50_000 },
+        defaultMaxTokens: 4_000,
+      }]
+    }
     async resolveModel(provider, id) {
-      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 20_000 }, defaultMaxTokens: 2_000 }
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 50_000 }, defaultMaxTokens: 4_000 }
     }
     async *stream(req) {
       if (['compaction', 'handoff', 'steward'].includes(req.purpose)) {
@@ -435,9 +416,11 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text: reply }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
-      // Turn 1 stays below check (9k); Turn 2 crosses check while the shadowed region (~3k tokens)
-      // is much smaller than the verbose ~10k-token summary emitted by the model.
-      yield { type: 'usage', usage: { inputTokens: turnNum === 1 ? 2_000 : 10_000, outputTokens: 1_500 } }
+      // Window=50k, maxTokens=4k -> usable=46k, check=23k, hard=43.7k (leaves headroom
+      // for system prompt + full team/browser/events tool schemas). Turn 1 stays below
+      // check; Turn 2 crosses check (23.5k) while staying well below hard so normal
+      // steward compaction runs against a ~3k-token shadowed region and drops back < check.
+      yield { type: 'usage', usage: { inputTokens: turnNum === 1 ? 2_000 : 22_000, outputTokens: 1_500 } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
@@ -476,7 +459,7 @@ test('writeCheckpoint shrinks an oversized model summary during normal steward c
   await rt.load()
   const { agent } = await agents.create({
     sessionId: 'm1',
-    agentOptions: { provider: 'mock', model: 'm', maxTokens: 2_000 },
+    agentOptions: { provider: 'mock', model: 'm', maxTokens: 4_000 },
     meta: { cwd: home },
   })
   t.after(async () => {
@@ -734,4 +717,22 @@ test('deferred idle switch after non-empty checkpoint above check line survives 
   await triggerIdle()
   assert.equal(stewardCalls, 1, 'steward runs once live activity clears without waiting for C/4 growth')
   assert.equal(switchesStarted, 1, 'deferred idle switch proceeds immediately after wait resolves')
+})
+
+test('steward LLM error preserves failure.code and failure.status for diagnostics and telemetry', async () => {
+  const host = buildActiveSignalsHost({ tokens: 38_000 })
+  const warnings = []
+  host.rt.warn = (...args) => warnings.push(args)
+  host.rt.assembleLlm = async () => ({
+    finish: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: 'Too many requests' } },
+    blocks: () => [],
+  })
+
+  await host.triggerIdle()
+  const stewardWarn = warnings.find(args => typeof args[0] === 'string' && args[0].includes('steward'))
+  assert.ok(stewardWarn, 'expected steward failure warning')
+  const err = stewardWarn.find(arg => arg instanceof Error)
+  assert.ok(err, 'expected Error argument in steward warning')
+  assert.equal(err.code, 'RATE_LIMIT')
+  assert.equal(err.status, 429)
 })

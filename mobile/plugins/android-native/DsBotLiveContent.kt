@@ -134,7 +134,7 @@ data class DsBotLiveContent(
       val accentColor = parseAccentColor(optTrimmed(json, "accentHex", 16), kind)
       val character = optTrimmed(json, "character", 48)
       val preview = if (json.has("preview") && !json.isNull("preview")) json.optBoolean("preview", true) else true
-      val deepLink = optTrimmed(json, "deepLink", LINK_MAX)?.takeIf { it.startsWith("momobot://") }
+      val deepLink = optTrimmed(json, "deepLink", LINK_MAX)?.takeIf { it.startsWith("dsbot://") }
       val eventId = optTrimmed(json, "eventId", EVENT_ID_MAX)
       val staleLabel = optTrimmed(json, "staleLabel", 80)
 
@@ -190,7 +190,7 @@ data class DsBotLiveContent(
       return if (value.length <= maxLen) value else value.substring(0, maxLen)
     }
 
-    private fun wordSafeFit(raw: String?, limit: Int): String? {
+    internal fun wordSafeFit(raw: String?, limit: Int): String? {
       val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
       if (trimmed.length <= limit) return trimmed
       // For multi-word labels, keep the first complete word only if it fits cleanly.

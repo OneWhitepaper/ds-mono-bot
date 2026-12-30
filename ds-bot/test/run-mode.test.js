@@ -3,13 +3,13 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createRuntime } from '../index.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { probeSignIn } from '../src/host/local-agents/discover.js'
-import { agentAvatar, badgeOf, isLocalRoute, modelsFor } from '../src/client/agent-routes.js'
+import { agentAvatar, badgeOf, isLocalRoute, modelsFor } from '../src/shared/agent-routes.js'
 import { avatarAfter, createPayload, runModeNotes, startModel } from '../src/client/bot-draft.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -191,7 +191,7 @@ async function start(t, { saved = team(), presets } = {}) {
   }))).json()
   const tool = (name, args, sessionId) => rt.teamTools.find(def => def.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
   // `modelSelection`: where the step is about to go, as DSH captured it for the step.
-  const preStep = (sessionId, messages = [], step = 1, modelSelection) => ctx.listeners.get('agent/pre-step').at(-1)(
+  const preStep = (sessionId, messages = [], step = 1, modelSelection) => ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))(
     { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000), ...(modelSelection === undefined ? {} : { modelSelection }) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   // store.js writes state.json, then commits and indexes it, so a wait on the file can win
@@ -635,8 +635,25 @@ test('state, models and a model menu start no CLI; a local Bot\'s menu starts it
 
 const message = (id, text, source = { kind: 'user' }) => ({ id, role: 'user', content: [{ type: 'text', text }], source })
 
+const trackedTempDirs = new Set()
+const rmTempDir = (dir) => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedTempDirs.delete(dir)
+  } catch {}
+}
+const mkTrackedTempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  trackedTempDirs.add(dir)
+  return dir
+}
+after(() => {
+  for (const dir of trackedTempDirs) rmTempDir(dir)
+})
+
 function adapterFor(t, records = {}) {
   const engines = []
+  const ownedCwds = []
   const adapter = new LocalAgentAdapter({
     rt: { warn: () => {} },
     customAgents: () => [{ id: 'fake', name: 'Fake', command: 'x', args: [] }],
@@ -650,11 +667,25 @@ function adapterFor(t, records = {}) {
     record: sessionId => records[sessionId],
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    cwdFor: async () => {
+      const dir = mkTrackedTempDir('dsb-cwd-')
+      ownedCwds.push(dir)
+      return dir
+    },
+    probeCwd: () => {
+      const dir = mkTrackedTempDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
-  t.after(() => adapter.dispose())
+  t.after(async () => {
+    try {
+      await adapter.dispose()
+    } finally {
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
+    }
+  })
   return { adapter, engines, records }
 }
 const send = async (adapter, sessionId, messages, extra = {}) => {
@@ -722,7 +753,7 @@ test('a model the CLI does not take fails the turn and does not count as applied
   assert.equal(records.s1?.model, undefined)
   // A model it takes works in the same Session.
   const next = await send(adapter, 's1', [message('m1', 'hello')], { model: 'fake-large' })
-  assert.match(next.text, /^ok: [^]*hello$/)
+  assert.match(next.text, /^ok: [^]*User: hello\b/)
   assert.equal(records.s1.model, 'fake-large')
 })
 
@@ -792,9 +823,10 @@ test('a fresh CLI session gets a long handoff word for word', async (t) => {
   }
   const long = `[Handoff · part 2]\n${'x'.repeat(40_000)}\nthe end`
   const old = Array.from({ length: 20 }, (_, index) => message(`o${index}`, `old ${index} ${'y'.repeat(3000)}`))
-  await send(adapter, 's1', [message('h', long, { kind: 'ds-bot', handoff: true }), ...old, message('m1', 'and now')])
+  const answer = { id: 'answered-old', role: 'assistant', content: [{ type: 'text', text: 'Earlier work completed.' }] }
+  await send(adapter, 's1', [message('h', long, { kind: 'ds-bot', handoff: true }), ...old, answer, message('m1', 'and now')])
   assert.ok(prompts[0].includes(long), 'the handoff is whole')
-  assert.ok(prompts[0].endsWith('User: and now'), 'the latest input is last')
+  assert.match(prompts[0], /User: and now\n\n\[Current input\]\n\nEarlier messages and tool actions are reference only\.[^\n]+$/, 'the latest input is the last message before the replay instructions')
   assert.ok(prompts[0].length < long.length + 30_000, 'the rest keeps its window')
 })
 

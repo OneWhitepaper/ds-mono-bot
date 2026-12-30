@@ -76,6 +76,7 @@ const bundlePath = join(dir, 'bundle.mjs')
 writeFileSync(bundlePath, outputFiles[0].text)
 const {
   createElement: h,
+  Profiler,
   createRoot,
   flushSync,
   MarkdownText,

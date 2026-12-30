@@ -17,6 +17,7 @@ const MAX_SPEC_LENGTH = 500
 const AUTO_REVIEW_BUNDLE = '@deepseek-ai/dsh-experimental-auto-review'
 const BUILD_APPROVAL_TTL_MS = 10 * 60_000
 const AGENT_PRESET_SETTINGS_NS = 'agent-preset-registry'
+const CHAT_PRESET_SETTINGS_NS = 'ui-agent-preset'
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
@@ -179,7 +180,7 @@ function readPackageJsonAt(dir) {
 function classifyPackageSurface(pkg) {
   if (!pkg || typeof pkg !== 'object') return { hasDshClient: false, hasDsBotUi: false }
   const dshClient = Boolean(pkg.dsh && typeof pkg.dsh === 'object' && pkg.dsh.client && typeof pkg.dsh.client === 'object')
-  const clientExport = Boolean(pkg.exports && typeof pkg.exports === 'object' && Object.prototype.hasOwnProperty.call(pkg.exports, './client'))
+  const clientExport = Boolean(pkg.exports && typeof pkg.exports === 'object' && Object.hasOwn(pkg.exports, './client'))
   const depNames = [
     ...Object.keys(pkg.dependencies ?? {}),
     ...Object.keys(pkg.peerDependencies ?? {}),
@@ -316,7 +317,7 @@ export function install(rt) {
   const offSaved = rt.onSaved?.(dropPassiveCache)
   const offReleased = rt.onSessionReleased?.(dropPassiveCache)
   const offUnarchiving = rt.onSessionUnarchiving?.(dropPassiveCache)
-  const offTitle = ctx.on?.('session/event', (_session, event) => {
+  const offTitle = 'on' in ctx && ctx.on?.('session/event', (_session, event) => {
     if (event.type === 'session/title') dropPassiveCache()
   })
   const safeEffect = (fn, label) => {
@@ -328,7 +329,7 @@ export function install(rt) {
     offSaved?.()
     offReleased?.()
     offUnarchiving?.()
-    offTitle?.()
+    if (offTitle) offTitle()
     dropPassiveCache()
   }, 'ds-bot: engine-settings passive session cache')
 
@@ -473,6 +474,7 @@ export function install(rt) {
       || rt.live?.get(id)?.turn !== undefined
       || rt.hasPendingRecovery?.(id) === true
       || rt.hasSubagents?.(id) === true
+      || rt.hasDispatchedSessions?.(id) === true
       || rt.hasPendingApproval?.(id) === true
       || rt.waitsForApproval?.(id) === true
       || state.questions?.[id] !== undefined
@@ -644,7 +646,7 @@ export function install(rt) {
 
   // The Harness tool manages the profile directly; changes that can switch off Auto review belong in Plugins,
   // where they share the checks and lock with changes to session permissions.
-  ctx.on?.('tools/execute', async function protectAutoReview(exec, next) {
+  if ('on' in ctx) ctx.on?.('tools/execute', async function protectAutoReview(exec, next) {
     if (exec.name !== 'plugin_manager') return next()
     const { action, enabled, target } = exec.arguments ?? {}
     if (typeof target !== 'string') return next()
@@ -968,7 +970,7 @@ export function install(rt) {
     }
   }
 
-  async function readPresetsRoster() {
+  async function readPresetsRoster(mode) {
     const presets = agentPresetsService()
     if (presets === undefined) return { available: false, writable: false, revision: null, presets: [] }
     const raw = typeof presets.remoteExportList === 'function'
@@ -976,14 +978,81 @@ export function install(rt) {
       : (typeof presets.list === 'function' ? await presets.list() : { presets: [] })
     const list = Array.isArray(raw?.presets) ? raw.presets.map(cleanPresetRow) : []
     const settings = settingsService()
-    let revision = null
-    let writable = false
-    if (settings !== undefined) {
-      writable = Boolean(settings.writable)
-      const descriptor = settings.describe({ redactSecrets: true }).find(entry => String(entry.ns) === AGENT_PRESET_SETTINGS_NS)
-      if (descriptor && Number.isInteger(descriptor.revision)) revision = descriptor.revision
+    const descriptors = settings?.describe({ redactSecrets: true }) ?? []
+    const registry = descriptors.find(entry => entry.ns === AGENT_PRESET_SETTINGS_NS)
+    const chat = descriptors.find(entry => entry.ns === CHAT_PRESET_SETTINGS_NS)
+    const roster = {
+      available: true,
+      writable: Boolean(settings?.writable),
+      revision: Number.isInteger(registry?.revision) ? registry.revision : null,
+      presets: list,
+      ...(typeof raw?.legacyEnabled === 'boolean' ? { legacyEnabled: raw.legacyEnabled } : {}),
+      ...(Array.isArray(raw?.legacyIds) ? { legacyIds: raw.legacyIds.filter(id => typeof id === 'string') } : {}),
+      ...(Number.isInteger(chat?.revision) && list.some(row => row.id === 'chat' && row.name === undefined)
+        ? { chatRevision: chat.revision, chatEnabled: chat.value?.chatEnabled, chatSelected: registry?.value?.selectedDefault === 'chat' }
+        : {}),
     }
-    return { available: true, writable, revision, presets: list }
+    if (!mode) return roster
+    const label = list.find(row => row.id === mode.id) ?? raw?.unavailable?.[mode.id] ?? mode.label
+    return {
+      ...roster,
+      current: mode.id ? cleanPresetRow({ ...label, id: mode.id }) : null,
+      selectable: mode.selectable && typeof presets.select === 'function',
+      blank: mode.blank,
+    }
+  }
+
+  // Read a cold conversation without resuming it. Imported turns without a recorded
+  // preset can still be selectable, so the host projection decides, not the title.
+  function sessionMode(session, agent, presets) {
+    if (session.header?.origin === 'subagent') throw refused(`Choose an ordinary ${MOMO_AGENT_NAME} session`)
+    const values = agent
+      ? safeService('sessionProjections')?.getProjections?.(session, ['agentPreset', 'agentPresetSelectable', 'sessionListMetadata'])?.values
+      : session.projections?.values
+    const recorded = values?.agentPreset ?? (agent ? presets.presetForSession?.(session) : session.header?.agentPreset)
+    const composed = !recorded && agent ? presets.composedPreset?.(agent.ctx) : undefined
+    return {
+      id: recorded ?? composed ?? presets.defaultId,
+      label: recorded && agent ? presets.remoteLabel?.(agent) : undefined,
+      selectable: values?.agentPresetSelectable === true,
+      blank: values?.sessionListMetadata?.blank === true,
+    }
+  }
+
+  async function sessionPresetEndpoint(body, signal, select) {
+    const { sessionId, id } = body
+    await rt.load()
+    checkAgent(sessionId)
+    const presets = agentPresetsService()
+    if (!presets) return { available: false }
+    if (!select) {
+      const agent = rt.liveAgent(sessionId)
+      const mode = agent ? sessionMode(agent.session, agent, presets)
+        : await rt.observeSession(sessionId, observation => sessionMode(observation, null, presets), { projectionMode: 'all', signal })
+      if (!mode) return { available: false }
+      return readPresetsRoster(mode)
+    }
+    writeCheck()
+    const roster = await readPresetsRoster()
+    const target = roster.presets.find(row => row.id === id)
+    const hiddenChat = id === 'chat' && Number.isInteger(roster.chatRevision) && !roster.chatEnabled && !target?.isDefault
+    if (!target || target.broken !== undefined || hiddenChat || typeof presets.select !== 'function') throw refused('Choose an available agent preset.')
+    return rt.withSessionLease(sessionId, async () => {
+      const agent = await rt.resolveAgent(sessionId)
+      checkAgent(sessionId)
+      const before = sessionMode(agent.session, agent, presets)
+      if (body.syncDefault && (!before.blank || !before.selectable || !target.isDefault || before.id !== body.previous)) {
+        return readPresetsRoster(before)
+      }
+      if (!before.selectable) throw refused('This session has already started.')
+      try {
+        await presets.select(agent, target.id)
+      } catch (error) {
+        if (error?.code === 'agent-preset/locked') throw refused('This session has already started.')
+        throw error
+      }
+      return readPresetsRoster(sessionMode(agent.session, agent, presets))
+    })
   }
 
   rt.engineEndpoint = async (name, body = {}, signal, meta = {}) => {
@@ -1384,7 +1453,10 @@ export function install(rt) {
         if (body.enabled && body.acceptRisk !== true) {
           throw refused('Explicit risk acknowledgement is required to exempt an incompatible plugin version')
         }
-        return await pm.setVersionExemption(target, runtimeVersion, body.enabled, body.acceptRisk === true)
+        const runSerialized = typeof rt.plugins?.runSerializedOp === 'function'
+          ? rt.plugins.runSerializedOp
+          : fn => fn()
+        return await runSerialized(() => pm.setVersionExemption(target, runtimeVersion, body.enabled, body.acceptRisk === true))
       }
       case 'plugins-toggle-bundle': {
         writeCheck()
@@ -1392,7 +1464,51 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '' || typeof body.enabled !== 'boolean') throw invalid('Bundle name and enabled flag are required')
-        return await rt.withEngineBundleChange(bundleName, !body.enabled, () => pm.setBundleEnabled(bundleName, body.enabled), signal)
+        const runSerialized = typeof rt.plugins?.runSerializedOp === 'function'
+          ? rt.plugins.runSerializedOp
+          : fn => fn()
+        return await runSerialized(async () => {
+          const usePreEnableGate = body.enabled
+            && typeof rt.plugins?.enableDshBundleGated === 'function'
+          const beforeTools = body.enabled && !usePreEnableGate ? rt.plugins?.snapshotHostToolNames?.() : null
+          const res = usePreEnableGate
+            ? await rt.plugins.enableDshBundleGated(bundleName, { allowReservedCua: true, deferUnmask: true })
+            : await pm.setBundleEnabled(bundleName, body.enabled)
+          const app = res?.application ?? res?.outcome
+          if (body.enabled && app === 'applied') {
+            if (!usePreEnableGate) {
+              await rt.plugins?.recordExternalBundleTools?.(bundleName, beforeTools).catch((error) => {
+                rt.warn?.('ds-bot: capture tools after bundle toggle failed: %s', error)
+              })
+            }
+            // Run security/slot enforcement before clearing restart-required masks so a killed,
+            // consent-drifted, or inactive slot bundle toggled on via Engine Settings is never transiently unmasked.
+            const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
+            })
+            const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, {
+              beforeTools,
+              enforcementGenBefore: genBefore,
+            }).catch((error) => {
+              rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after bundle toggle failed: %s', error)
+              })
+            }
+            return res
+          }
+          await rt.plugins?.syncExternalBundleToggle?.(bundleName, body.enabled, res, { beforeTools }).catch((error) => {
+            rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
+          })
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
+          })
+          return res
+        })
       }
       case 'plugins-toggle-plugin': {
         writeCheck()
@@ -1400,8 +1516,51 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const id = typeof body.id === 'string' ? body.id.trim() : ''
         if (id === '' || typeof body.enabled !== 'boolean') throw invalid('Plugin id and enabled flag are required')
-        const change = () => pm.setPluginEnabled(id, body.enabled)
-        return await isAutoReviewPlugin(id) ? await rt.withEngineBundleChange(AUTO_REVIEW_BUNDLE, !body.enabled, change, signal) : await change()
+        const runSerialized = typeof rt.plugins?.runSerializedOp === 'function'
+          ? rt.plugins.runSerializedOp
+          : fn => fn()
+        return await runSerialized(async () => {
+          const ownerPkg = await rt.plugins?.resolvePluginOwnerBundle?.(id).catch(() => null)
+          const usePreEnableGate = body.enabled
+            && typeof rt.plugins?.enableDshPluginGated === 'function'
+          const beforeTools = body.enabled && !usePreEnableGate && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
+          const res = usePreEnableGate
+            ? await rt.plugins.enableDshPluginGated(id, { allowReservedCua: true, allowHostSystemEntry: true, deferUnmask: true })
+            : await pm.setPluginEnabled(id, body.enabled)
+          const app = res?.application ?? res?.outcome
+          if (body.enabled && (app === 'applied' || app === 'restart-required')) {
+            if (app === 'applied' && !usePreEnableGate && ownerPkg) {
+              await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
+                rt.warn?.('ds-bot: capture tools after plugin toggle failed: %s', error)
+              })
+            }
+            const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
+            })
+            const synced = await rt.plugins?.syncExternalPluginToggle?.(id, true, res, {
+              beforeTools: app === 'applied' ? beforeTools : null,
+              ownerPkg,
+              enforcementGenBefore: genBefore,
+            }).catch((error) => {
+              rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after plugin toggle failed: %s', error)
+              })
+            }
+            return res
+          }
+          await rt.plugins?.syncExternalPluginToggle?.(id, body.enabled, res, { beforeTools, ownerPkg }).catch((error) => {
+            rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
+          })
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
+          })
+          return res
+        })
       }
       case 'plugins-install': {
         writeCheck()
@@ -1412,11 +1571,171 @@ export function install(rt) {
         if (spec === '' || spec.length > MAX_SPEC_LENGTH || /[\x00-\x1f\x7f]/.test(spec)) {
           throw invalid('A valid plugin package spec is required')
         }
-        const enabled = body.enabled !== false
-        const registry = installRegistry(body.registry)
-        return await withBuildApproval(body.buildApproval, ['direct', spec, enabled, registry], approvedBuilds => pm.installBundle(spec, {
-          enabled, ...(registry ? { registry } : {}), ...(approvedBuilds ? { approvedBuilds } : {}),
-        }))
+        const runSerialized = typeof rt.plugins?.runSerializedOp === 'function'
+          ? rt.plugins.runSerializedOp
+          : fn => fn()
+        return await runSerialized(async () => {
+          await rt.plugins?.assertInstallAllowed?.({ spec, allowReservedCua: true })
+          const preInstallState = typeof rt.plugins?.snapshotPreInstallState === 'function'
+            ? await rt.plugins.snapshotPreInstallState(pm)
+            : null
+          let preInstallBundleNames = preInstallState?.bundles instanceof Map
+            ? new Set([...preInstallState.bundles.values()].filter(b => b.installed || b.enabled).map(b => b.name))
+            : null
+          if (preInstallBundleNames === null && typeof pm.listBundles === 'function') {
+            try {
+              const preBundles = await pm.listBundles()
+              if (Array.isArray(preBundles)) {
+                preInstallBundleNames = new Set(
+                  preBundles
+                    .filter(b => b && typeof b.name === 'string' && b.name && (b.installed || b.enabled))
+                    .map(b => b.name),
+                )
+              }
+            } catch { /* fail safe: leave null so rollback never removes potentially pre-existing system bundles */ }
+          }
+          const enableAfterInstall = body.enabled !== false
+          const usePreEnableGate = enableAfterInstall
+            && typeof rt.plugins?.enableDshBundleGated === 'function'
+            && typeof pm.setBundleEnabled === 'function'
+          if (usePreEnableGate) {
+            // Install disabled first so platform, integrity, kill-list, and consent checks
+            // run BEFORE any installed plugin code can execute in the host process.
+            const res = await pm.installBundle(spec, { enabled: false, registry: installRegistry(body.registry) })
+            const installApp = res?.application ?? res?.outcome
+            if (installApp === 'failed' || installApp === 'cancelled') {
+              return res
+            }
+            const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames, preInstallState }).catch(() => '') || ''
+            try {
+              await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames, preInstallState })
+            } catch (policyError) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: reconcile after rejected post-install bundle policy failed: %s', error)
+              })
+              throw policyError
+            }
+            if (bundleName) {
+              await rt.plugins?.syncExternalBundleInstall?.(bundleName, spec, res).catch((error) => {
+                rt.warn?.('ds-bot: sync provenance after gated bundle install failed: %s', error)
+              })
+            }
+            if (bundleName && installApp === 'restart-required') {
+              // Persist restart-required disable mask BEFORE gating enablement so a rejected
+              // gate (killed / consent-drifted / unverifiable) never leaves v1 tools unmasked.
+              await rt.plugins?.syncExternalBundleToggle?.(bundleName, false, res, { staleCodeRestart: true }).catch((error) => {
+                rt.warn?.('ds-bot: mask after restart-required bundle install failed: %s', error)
+              })
+            }
+            if (!bundleName) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: reconcile after unidentified bundle install failed: %s', error)
+              })
+              throw refused('Installed plugin could not be identified for security verification; left disabled.')
+            }
+            let enableRes
+            try {
+              enableRes = await rt.plugins.enableDshBundleGated(bundleName, {
+                allowReservedCua: true,
+                deferUnmask: true,
+              })
+            } catch (gateError) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: reconcile after rejected bundle install gate failed: %s', error)
+              })
+              throw gateError
+            }
+            const enableApp = enableRes?.application ?? enableRes?.outcome
+            if (installApp === 'restart-required') {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: reconcile after restart-required bundle install failed: %s', error)
+              })
+              if (enableApp === 'failed' || enableApp === 'cancelled' || enableApp === 'overridden') {
+                return {
+                  ...res,
+                  application: enableRes?.application ?? enableApp,
+                  ...(enableRes?.error ? { error: enableRes.error } : {}),
+                  ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+                }
+              }
+              return res
+            }
+            if (enableApp === 'applied') {
+              const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: reconcile after gated bundle install failed: %s', error)
+              })
+              const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, enableRes, {
+                enforcementGenBefore: genBefore,
+              }).catch((error) => {
+                rt.warn?.('ds-bot: sync after gated bundle install failed: %s', error)
+                return null
+              })
+              if (synced?.maskCleared) {
+                await rt.reconcilePlugins?.().catch((error) => {
+                  rt.warn?.('ds-bot: post-unmask reconcile after gated bundle install failed: %s', error)
+                })
+              }
+              return {
+                ...res,
+                application: enableRes?.application ?? res?.application,
+                ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+              }
+            }
+            if (enableApp === 'restart-required') {
+              await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, enableRes).catch((error) => {
+                rt.warn?.('ds-bot: sync after restart-required gated bundle install failed: %s', error)
+              })
+            }
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after gated bundle install failed: %s', error)
+            })
+            return {
+              ...res,
+              application: enableRes?.application ?? res?.application,
+              ...(enableRes?.error ? { error: enableRes.error } : {}),
+              ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+            }
+          }
+          if (enableAfterInstall) {
+            // Never pass `{ enabled: true }` to `pm.installBundle` without the pre-enable
+            // security gate: untrusted plugin code would execute inside the host process
+            // before kill-list, content-hash, and consent verification.
+            throw refused('Gated plugin activation is unavailable on this host; install plugins disabled first or use Settings → Plugins.')
+          }
+          const res = await pm.installBundle(spec, { enabled: false, registry: installRegistry(body.registry) })
+          const app = res?.application ?? res?.outcome
+          const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames, preInstallState }).catch(() => '') || ''
+          if (app !== 'failed' && app !== 'cancelled') {
+            try {
+              await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames, preInstallState })
+            } catch (policyError) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: reconcile after rejected post-install bundle policy failed: %s', error)
+              })
+              throw policyError
+            }
+          }
+          if (bundleName && app !== 'failed' && app !== 'cancelled') {
+            await rt.plugins?.syncExternalBundleInstall?.(bundleName, spec, res).catch((error) => {
+              rt.warn?.('ds-bot: sync provenance after bundle install failed: %s', error)
+            })
+          }
+          if (bundleName && (app === 'restart-required' || app === 'applied')) {
+            await rt.plugins?.syncExternalBundleToggle?.(
+              bundleName,
+              false,
+              res,
+              app === 'restart-required' ? { staleCodeRestart: true } : {},
+            ).catch((error) => {
+              rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
+            })
+          }
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle install failed: %s', error)
+          })
+          return res
+        })
       }
       case 'plugins-remove': {
         writeCheck()
@@ -1424,10 +1743,26 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '') throw invalid('Bundle name is required')
-        return await rt.withEngineBundleChange(bundleName, true, () => pm.removeBundle(bundleName), signal)
+        const runSerialized = typeof rt.plugins?.runSerializedOp === 'function'
+          ? rt.plugins.runSerializedOp
+          : fn => fn()
+        return await runSerialized(async () => {
+          const beforeSurface = rt.plugins?.snapshotBundleToolSurface?.(bundleName) ?? null
+          const res = await pm.removeBundle(bundleName)
+          await rt.plugins?.syncExternalBundleRemove?.(bundleName, res, { beforeSurface }).catch((error) => {
+            rt.warn?.('ds-bot: sync after bundle remove failed: %s', error)
+          })
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle remove failed: %s', error)
+          })
+          return res
+        })
       }
       case 'presets-list':
         return await readPresetsRoster()
+      case 'presets-session':
+      case 'presets-session-select':
+        return await sessionPresetEndpoint(body, signal, name === 'presets-session-select')
       case 'presets-read': {
         const presets = agentPresetsService()
         if (presets === undefined || typeof presets.readDocument !== 'function') {
@@ -1472,22 +1807,17 @@ export function install(rt) {
           ? [{ op: 'unset', path: ['selectedDefault'] }]
           : [{ op: 'set', path: ['selectedDefault'], value: target }]
         try {
+          // Older profiles could select Chat before the visibility preference existed.
+          if (current?.chatSelected && target !== 'chat' && current.chatEnabled === undefined) {
+            if (expectedRevision !== undefined && expectedRevision !== current.revision) throw stale('Preset settings changed elsewhere; reload and try again')
+            await settings.mutate(CHAT_PRESET_SETTINGS_NS, [{ op: 'set', path: ['chatEnabled'], value: true }], current.chatRevision)
+          }
           await settings.mutate(AGENT_PRESET_SETTINGS_NS, ops, expectedRevision)
         } catch (error) {
           if (error?.code === 'SETTINGS_CONFLICT') {
             throw stale(error.message || 'Preset settings changed elsewhere; reload and try again')
           }
           throw error
-        }
-        if (current !== null) {
-          const descriptor = settings.describe({ redactSecrets: true }).find(entry => String(entry.ns) === AGENT_PRESET_SETTINGS_NS)
-          const revision = descriptor && Number.isInteger(descriptor.revision) ? descriptor.revision : current.revision
-          return {
-            available: true,
-            writable: Boolean(settings.writable),
-            revision,
-            presets: current.presets.map(entry => ({ ...entry, isDefault: entry.id === target })),
-          }
         }
         return await readPresetsRoster()
       }

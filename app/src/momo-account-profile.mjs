@@ -3,8 +3,9 @@ import { join } from 'node:path'
 
 export function momoAccountKey(identity) {
   if (!identity) return undefined
-  if (typeof identity.issuer !== 'string' || !Number.isSafeInteger(identity.id) || identity.id <= 0) throw new Error('Invalid MoMo account identity.')
-  return createHash('sha256').update(`${identity.issuer}\0${identity.id}`).digest('hex')
+  const issuer = identity.profileIssuer ?? identity.issuer
+  if (typeof identity.issuer !== 'string' || typeof issuer !== 'string' || !Number.isSafeInteger(identity.id) || identity.id <= 0) throw new Error('Invalid MoMo account identity.')
+  return createHash('sha256').update(`${issuer}\0${identity.id}`).digest('hex')
 }
 
 export function momoAccountPlaces(base, identity) {

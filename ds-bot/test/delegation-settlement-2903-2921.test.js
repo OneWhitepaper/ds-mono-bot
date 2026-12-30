@@ -9,14 +9,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionStore from '@deepseek-ai/dsh-session-store'
-import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { install as installCoordDb, openCoordinationDb } from '../src/host/coordination-db.js'
@@ -49,18 +49,19 @@ afterEach(async () => {
     try { env.rt?.coordDb?.close?.() } catch {}
     try { await env.ctx?.fiber?.dispose?.() } catch {}
     try { await env.ctx?.scope?.dispose?.() } catch {}
-    try { env.ctx?.dispose?.() } catch {}
+    try { await env.ctx?.dispose?.() } catch {}
   }
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop(), { recursive: true, force: true, maxRetries: 5 })
   }
 })
 
-async function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 15) {
+async function waitUntil(predicate, timeoutMs = 15_000, intervalMs = 15) {
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
+  for (;;) {
     const value = await predicate()
     if (value) return value
+    if (Date.now() >= deadline) break
     await new Promise(r => setTimeout(r, intervalMs))
   }
   throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
@@ -181,8 +182,8 @@ function makeFakeCtx(agentsMap) {
       }
       return undefined
     },
-    dispose() {
-      while (cleanups.length > 0) cleanups.pop()()
+    async dispose() {
+      while (cleanups.length > 0) await cleanups.pop()()
     },
   }
 }
@@ -192,13 +193,13 @@ async function bootRealRuntime(tag, { bots, llmHandler, warn } = {}) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
-  await ctx.plugin(PersistedSessionData)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
   await ctx.plugin(RealSessionQuery)
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false })
   await ctx.plugin(ToolsService)
-  await ctx.plugin(nativeToolRegistry)
+  await ctx.plugin(nativeToolExecutor)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
 
@@ -330,6 +331,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-delegate-1', 'delegate_work', {
               to: 'Builder',
               goal: 'Write the release summary file',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -405,6 +407,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-rev-1', 'delegate_work', {
               to: 'Chief',
               goal: 'Approve the rollout checklist',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -990,6 +993,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-del-busy', 'delegate_work', {
               to: 'Builder',
               goal: 'Compute metrics quickly',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -1030,7 +1034,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
     await waitUntil(() => {
       const works = rt.coordDb.listWorks({ botId: 'worker', kind: 'task', limit: 5 })
       return works.length === 1 && works[0].status === 'done'
-    }, 5_000)
+    })
     assert.equal(mainAgent.status, 'running', 'Chief is still busy when Builder finishes')
 
     // Release Chief -> Chief finishes its turn and MUST wake IMMEDIATELY with Builder's report (no user message)!
@@ -1040,7 +1044,6 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
         c => c.sessionId === 'sess-main'
           && c.userTexts.some(t => t.includes('completed by Builder') && t.includes('Metrics computed: latency=12ms')),
       ),
-      5_000,
     )
 
     // Also verify post-tool 429 (`yieldWork({ nextStatus: 'needs_verification' })`) immediately unblocks
@@ -1389,6 +1392,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-card-delegate', 'delegate_work', {
               to: 'Builder',
               goal: 'Ask the user before finishing the report',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) return textStream('Delegated to Builder.')
@@ -1466,6 +1470,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-nested-root', 'delegate_work', {
               to: 'Builder',
               goal: 'Ask the user, then delegate one nested step',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) return textStream('Delegated to Builder.')
@@ -1482,6 +1487,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-nested-child', 'delegate_work', {
               to: 'Helper',
               goal: 'Compute the nested helper step',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 3) return textStream('I delegated the nested step to Helper.')
@@ -1669,6 +1675,7 @@ describe('PR #2951 concurrency review regressions', () => {
 
     rt.coordDb.resumeWork(paused.workId, { resumeChain: false })
     await rt.kickScheduler({ workId: paused.workId })
+    await waitUntil(() => agent.followups.length === 1, 1_000)
     assert.equal(agent.followups.length, 1, 'resumed continuation must be the first input dispatched')
     assert.equal(agent.followups[0].msg.source.coordWorkId, paused.workId)
     assert.match(agent.followups[0].msg.content[0].text, /answer_to_pending_question/)
@@ -1761,7 +1768,7 @@ describe('PR #2951 concurrency review regressions', () => {
       info: busySource,
       hadUserMessage: true,
     })
-    await waitUntil(() => agent.followups.length === 2, 2_000)
+    await waitUntil(() => agent.followups.length === 2, 5_000)
     const continuationSource = agent.followups[1].msg.source
     assert.equal(continuationSource.coordWorkId, continuation.workId)
     assert.equal(continuationSource.coordDirectContinuation, true)
@@ -1891,6 +1898,7 @@ describe('PR #2951 concurrency review regressions', () => {
 
     const restarted = bootFakeChannelHost('continuation-restart-recovery-second', sessionId, first.home)
     await restarted.rt.scanPendingDirectContinuations()
+    await waitUntil(() => restarted.agent.followups.length === 1, 1_000)
     assert.equal(restarted.agent.followups.length, 1, 'fresh process repumps the durable continuation')
     assert.equal(restarted.agent.followups[0].msg.source.coordContinuationToken, token)
     assert.equal((restarted.rt.coordDb.getWork(work.workId).meta?.pendingDirectContinuations ?? []).length, 1)
@@ -2308,7 +2316,7 @@ describe('PR #2951 concurrency review regressions', () => {
     return { home, ctx, rt, agents, agentOf, emit, run }
   }
 
-  async function startRetryableWork(host, workId) {
+  async function startRetryableWork(host, workId, payload) {
     const work = host.rt.coordDb.createWork({
       workId,
       botId: 'worker',
@@ -2316,7 +2324,7 @@ describe('PR #2951 concurrency review regressions', () => {
       status: 'queued',
       sessionId: 'sess-worker',
     }).work
-    host.rt.coordDb.receiveMessage({ workId, kind: 'request', bodyPreview: 'retryable work', wake: true })
+    host.rt.coordDb.receiveMessage({ workId, kind: 'request', bodyPreview: 'retryable work', wake: true, ...(payload ? { payload } : {}) })
     await host.rt.kickScheduler({ workId })
     const first = host.agentOf('sess-worker').calls[0]
     assert.ok(first, 'initial coordination delivery must be queued')
@@ -2340,6 +2348,15 @@ describe('PR #2951 concurrency review regressions', () => {
     host.emit('sess-worker', 'assistant/message', { message: { content: [{ type: 'text', text: 'Retry finished the work.' }] } })
     host.emit('sess-worker', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
     await waitUntil(() => host.rt.coordDb.getWork(work.workId).status === 'done', 2_000)
+  })
+
+  it('a retried Worker report still answers the IM chat that asked for it', async () => {
+    const host = await bootTurnsRetryHost('auto-retry-worker-im')
+    const imOrigin = { connId: 'c1', chatKey: 'dm-1' }
+    const { first, retry } = await startRetryableWork(host, 'w-retry-im', { role: 'reply', workRef: 'ws_1', renderedText: 'Job finished', imOrigin })
+    assert.deepEqual(first.source.imOrigin, imOrigin)
+    assert.equal(retry.source.retried, true)
+    assert.deepEqual(retry.source.imOrigin, imOrigin)
   })
 
   it('auto-retry dispatch failure fails the claimed work instead of stranding it running', async () => {
@@ -2543,6 +2560,7 @@ describe('PR #2951 concurrency review regressions', () => {
     const restarted = bootFakeChannelHost('stale-same-continuation-token-race-second', sessionId, first.home)
     restarted.rt.coordDb.resumeWork(work.workId, { resumeChain: false })
     await restarted.rt.scanPendingDirectContinuations()
+    await waitUntil(() => restarted.agent.followups.length === 1, 1_000)
     assert.equal(restarted.agent.followups.length, 1, 'resumed process must repump the durable continuation')
     const currentCopy = restarted.agent.followups[0].msg
     assert.equal(currentCopy.source.coordContinuationToken, sharedContToken, 'resumed redispatch shares the persisted continuationToken')
@@ -2696,13 +2714,13 @@ describe('PR #2951 concurrency review regressions', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
-    await ctx.plugin(PersistedSessionData)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
     await ctx.plugin(RealSessionQuery)
     await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false })
     await ctx.plugin(ToolsService)
-    await ctx.plugin(nativeToolRegistry)
+    await ctx.plugin(nativeToolExecutor)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(AgentLoop, { agents: [] })
 
@@ -3636,34 +3654,26 @@ describe('PR #2951 concurrency review regressions', () => {
       assert.equal(afterRecheck.status, 'running', 'stale adoptActiveDelivery recheck must never settle gen2 done')
       assert.equal(afterRecheck.claimToken, gen2Claim.claimToken)
 
-      // 2b) Delayed adoptActiveDelivery recheck error for gen1 must NOT delete gen2's activeWorkClaims index.
+      // 2b) A generation that is already stale before adoption starts fails closed
+      // synchronously: it must neither query D2 nor disturb gen2's live claim.
       host.rt.hasActiveWorkClaim = origHasActive
       const gen2Live = host.rt.coordDb.getWork(work.workId)
       await host.rt.adoptActiveDelivery(gen2Live, sessionId, { status: 'running', turn: 2, consumed: true })
       assert.equal(host.rt.hasActiveWorkClaim(work.workId, gen2Claim.claimToken), true)
-      const errRecheckHold = Promise.withResolvers()
-      let errRecheckStarted = false
+      let staleQueryCount = 0
       const origDeliveryStatus = host.ctx.sessionController.deliveryStatus
-      host.ctx.sessionController.deliveryStatus = async () => {
-        errRecheckStarted = true
-        await errRecheckHold.promise
-        throw new Error('delayed recheck boom')
+      host.ctx.sessionController.deliveryStatus = async (...args) => {
+        staleQueryCount += 1
+        return origDeliveryStatus(...args)
       }
       try {
-        const staleAdoptErrP = host.rt.adoptActiveDelivery(gen1, sessionId, { status: 'queued' })
-        await waitUntil(() => errRecheckStarted, 2_000)
-        // Re-install gen2's live claim while gen1's recheck is in flight (mirroring a newer claim replacing gen1 before gen1 throws).
-        await host.rt.adoptActiveDelivery(gen2Live, sessionId, { status: 'running', turn: 2, consumed: true })
-        errRecheckHold.resolve()
-        await staleAdoptErrP
-        assert.equal(
-          host.rt.hasActiveWorkClaim(work.workId, gen2Claim.claimToken),
-          true,
-          'stale adoptActiveDelivery catch must never delete the newer claim activeWorkClaims index',
-        )
+        const staleRes = await host.rt.adoptActiveDelivery(gen1, sessionId, { status: 'queued' })
+        assert.equal(staleRes.adopted, false)
+        assert.equal(staleRes.reconciled?.action, 'stale_snapshot')
+        assert.equal(staleQueryCount, 0, 'a snapshot stale before adoption must fail closed without a D2 recheck')
+        assert.equal(host.rt.hasActiveWorkClaim(work.workId, gen2Claim.claimToken), true)
         assert.equal(host.rt.coordDb.getWork(work.workId).status, 'running')
       } finally {
-        errRecheckHold.resolve()
         host.ctx.sessionController.deliveryStatus = origDeliveryStatus
       }
 

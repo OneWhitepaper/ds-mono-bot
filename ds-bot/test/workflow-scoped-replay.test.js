@@ -13,7 +13,7 @@ import ApprovalService, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approv
 import SandboxedFileSystem from '@deepseek-ai/dsh-fs-sandbox'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import * as filesystemTools from '@deepseek-ai/dsh-tool-fs'
-import { CodeModeRegistry } from '../src/host/code-mode.js'
+import { apply as applyCodeMode } from '../src/host/code-mode.js'
 import { captureDelegation, createWorkflowExecutors, HARNESS_APP } from '../src/host/workflows/replay.js'
 import { parseWorkflow, relativeWorkflowPath } from '../src/host/workflows/data.js'
 
@@ -61,8 +61,7 @@ async function fixture(t, mode = 'native', { openTurn = true } = {}) {
   let owned
   if (mode === 'code-only') {
     await scope.ctx.plugin({ inject: ['tools', 'systemPrompt', 'ptcRuntime'], apply(ctx) {
-      owned = new CodeModeRegistry(ctx, { mode: 'code-only' })
-      owned.mountRoot()
+      owned = applyCodeMode(ctx, { mode: 'code-only' }, { logDir: workspace })
     } })
   }
   const context = { kind: 'agent', agent, sessionId: session.id, cwd: workspace }

@@ -7,17 +7,6 @@ const models = [
   { ref: 'cloud/qwen-max', name: 'Qwen Max', providerName: 'Cloud' },
 ]
 
-test('a hidden cloud model is kept as an explicit default but is never picked as a new fallback', () => {
-  const hidden = { ref: 'momo-cloud-openai/gpt-5.2', source: 'momo-cloud', pickerHidden: true }
-  const custom = { ref: 'personal/gpt-5.2', source: 'custom-api' }
-  assert.equal(startModel({ models: [hidden, custom] }), custom.ref)
-  assert.equal(startModel({ models: [hidden] }), '')
-  assert.equal(startModel({ models: [hidden], profileDefaultModel: null, defaultModel: hidden.ref }), '')
-  assert.equal(startModel({ models: [hidden], profileDefaultModel: hidden.ref, defaultModel: hidden.ref }), hidden.ref)
-  assert.equal(createPayload({ name: 'A', look: { shape: 'star', color: 'blue' }, pickModel: true }).pickModel, true)
-  assert.equal(startModel({ models: [hidden, custom], prefs: { defaultBotModel: hidden.ref } }), hidden.ref)
-})
-
 test('the form starts on the team default model, then the DSH default, else the first served one', () => {
   assert.equal(startModel({ models, defaultModel: 'cloud/qwen-max' }), 'cloud/qwen-max')
   assert.equal(startModel({ models, defaultModel: 'gone/model' }), 'ollama/ds-flash')
@@ -26,19 +15,6 @@ test('the form starts on the team default model, then the DSH default, else the 
   // The team's pick from settings comes first; one that is not served falls through.
   assert.equal(startModel({ models, defaultModel: 'cloud/qwen-max', prefs: { defaultBotModel: 'ollama/ds-flash' } }), 'ollama/ds-flash')
   assert.equal(startModel({ models, defaultModel: 'cloud/qwen-max', prefs: { defaultBotModel: 'gone/model' } }), 'cloud/qwen-max')
-})
-
-test('an automatic cloud default picks an adjustable route for the same model', () => {
-  const chat = { ref: 'momo-cloud/future/model', source: 'momo-cloud' }
-  const responses = { ...chat, ref: 'momo-cloud-responses/future/model', reasoningKey: 'advertised' }
-  const custom = { ...responses, ref: 'personal/future/model', source: 'custom-api' }
-  const different = { ...responses, ref: 'momo-cloud-responses/another-model' }
-  const catalog = [chat, custom, different, responses]
-  assert.equal(startModel({ models: catalog, profileDefaultModel: null, defaultModel: chat.ref }), responses.ref)
-  assert.equal(startModel({ models: catalog, profileDefaultModel: chat.ref }), chat.ref)
-  assert.equal(startModel({ models: catalog, prefs: { defaultBotModel: chat.ref } }), chat.ref)
-  assert.equal(startModel({ models: [chat, custom, different, { ...responses, needsKey: true }] }), chat.ref)
-  assert.equal(startModel({ models: [chat, { ...responses, pickerHidden: true }] }), chat.ref)
 })
 
 test('the form never starts on a model whose provider has no key, and starts on none when no model is usable', () => {
@@ -73,4 +49,31 @@ test('the payload carries a trimmed label and instructions, and leaves blank one
   const blank = createPayload({ name: 'A', look, model: 'cloud/qwen-max', role: '   ', instructions: '' })
   assert.equal('role' in blank, false)
   assert.equal('instructions' in blank, false)
+})
+
+test('the payload carries trimmed working folders and deduplicated extra folders, leaving blanks out', () => {
+  const look = { shape: 'star', color: 'blue' }
+  assert.deepEqual(
+    createPayload({
+      name: 'A',
+      look,
+      model: 'cloud/qwen-max',
+      workDir: '  /repo/main ',
+      extraDirs: [' /repo/shared ', '/repo/main', '', '  ', '/repo/shared', '/repo/docs'],
+    }),
+    {
+      name: 'A',
+      color: 'blue',
+      avatar: { shape: 'star' },
+      model: 'cloud/qwen-max',
+      workDir: '/repo/main',
+      extraDirs: ['/repo/shared', '/repo/docs'],
+    },
+  )
+  const teamOnly = createPayload({ name: 'A', look, model: 'cloud/qwen-max', workDir: '   ', extraDirs: [''] })
+  assert.equal('workDir' in teamOnly, false)
+  assert.equal('extraDirs' in teamOnly, false)
+  const extraOnly = createPayload({ name: 'A', look, model: 'cloud/qwen-max', workDir: '', extraDirs: ['/repo/docs'] })
+  assert.equal('workDir' in extraOnly, false)
+  assert.deepEqual(extraOnly.extraDirs, ['/repo/docs'])
 })

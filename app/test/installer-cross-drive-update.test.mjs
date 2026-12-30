@@ -15,8 +15,8 @@ const installerNsiTemplate = readFileSync(new URL('installer.nsi', templateDir),
 const multiUserTemplate = readFileSync(new URL('multiUser.nsh', templateDir), 'utf8')
 
 const DEFAULT_DEFINES = {
-  APP_EXECUTABLE_FILENAME: 'MoMo-Bot.exe',
-  UNINSTALL_FILENAME: 'Uninstall MoMo-Bot.exe',
+  APP_EXECUTABLE_FILENAME: 'MoMo bot.exe',
+  UNINSTALL_FILENAME: 'Uninstall MoMo bot.exe',
   INSTALL_REGISTRY_KEY: 'Software\\32c46dfc-ed78-5d41-85a4-a3c7f083f2e0',
   LANG_ENGLISH: '1033',
   LANG_SIMPCHINESE: '2052',
@@ -751,7 +751,7 @@ describe('app-builder-lib NSIS template alignment and makensis -WX hygiene', () 
     assert.doesNotMatch(installerNsh, /\$installationDir\b/)
     assert.doesNotMatch(installerNsh, /\$keepShortcuts\b/)
 
-    // multiUser.nsh's GetDParameter captures trailing quotes when /D= contains spaces (e.g. "MoMo-Bot").
+    // multiUser.nsh's GetDParameter captures trailing quotes when /D= contains spaces (e.g. "MoMo bot").
     assert.match(multiUserTemplate, /!macro GetDParameter\b/)
   })
 
@@ -812,13 +812,12 @@ describe('app-builder-lib NSIS template alignment and makensis -WX hygiene', () 
     try {
       const pass1Nsi = join(workDir, 'pass1.nsi')
       writeFileSync(pass1Nsi, [
-        'Unicode true',
-        'Name "MoMo-Bot Test"',
+        'Name "MoMo bot Test"',
         `OutFile "${join(workDir, 'uninst-gen.exe')}"`,
         '!include "LogicLib.nsh"',
-        '!define APP_EXECUTABLE_FILENAME "MoMo-Bot.exe"',
-        '!define UNINSTALL_FILENAME "Uninstall MoMo-Bot.exe"',
-        '!define INSTALL_REGISTRY_KEY "Software\\test-momobot"',
+        '!define APP_EXECUTABLE_FILENAME "MoMo bot.exe"',
+        '!define UNINSTALL_FILENAME "Uninstall MoMo bot.exe"',
+        '!define INSTALL_REGISTRY_KEY "Software\\test-dsbot"',
         '!define isUpdated `"" == ""`',
         '!define BUILD_UNINSTALLER',
         `!include "${includePath}"`,
@@ -844,13 +843,12 @@ describe('app-builder-lib NSIS template alignment and makensis -WX hygiene', () 
 
       const pass2Nsi = join(workDir, 'pass2.nsi')
       writeFileSync(pass2Nsi, [
-        'Unicode true',
-        'Name "MoMo-Bot Test"',
+        'Name "MoMo bot Test"',
         `OutFile "${join(workDir, 'inst-gen.exe')}"`,
         '!include "LogicLib.nsh"',
-        '!define APP_EXECUTABLE_FILENAME "MoMo-Bot.exe"',
-        '!define UNINSTALL_FILENAME "Uninstall MoMo-Bot.exe"',
-        '!define INSTALL_REGISTRY_KEY "Software\\test-momobot"',
+        '!define APP_EXECUTABLE_FILENAME "MoMo bot.exe"',
+        '!define UNINSTALL_FILENAME "Uninstall MoMo bot.exe"',
+        '!define INSTALL_REGISTRY_KEY "Software\\test-dsbot"',
         '!define isUpdated `"" == ""`',
         'LangString uninstallFailed 0 "Uninstall failed"',
         `!include "${includePath}"`,
@@ -881,19 +879,19 @@ describe('NSIS path-safety and drive helpers', () => {
     assert.equal(vm.callFunction('dsbStripTrailingSlash', '\\'), '')
     assert.equal(vm.callFunction('dsbStripTrailingSlash', 'D:\\'), 'D:')
     assert.equal(vm.callFunction('dsbStripTrailingSlash', 'D:\\\\\\'), 'D:')
-    assert.equal(vm.callFunction('dsbStripTrailingSlash', 'D:\\Apps\\MoMo-Bot\\'), 'D:\\Apps\\MoMo-Bot')
-    assert.equal(vm.callFunction('dsbStripTrailingSlash', 'D:/Apps/MoMo-Bot//'), 'D:/Apps/MoMo-Bot')
+    assert.equal(vm.callFunction('dsbStripTrailingSlash', 'D:\\Apps\\MoMo bot\\'), 'D:\\Apps\\MoMo bot')
+    assert.equal(vm.callFunction('dsbStripTrailingSlash', 'D:/Apps/MoMo bot//'), 'D:/Apps/MoMo bot')
     assert.equal(vm.callFunction('dsbStripTrailingSlash', '\\\\server\\share\\'), '\\\\server\\share')
   })
 
   test('dsbGetDriveLetter extracts canonical uppercase X: only for local drive paths', () => {
     const vm = createNsisVm()
-    assert.equal(vm.callFunction('dsbGetDriveLetter', 'D:\\Apps\\MoMo-Bot'), 'D:')
-    assert.equal(vm.callFunction('dsbGetDriveLetter', 'd:\\apps\\ds bot'), 'D:')
+    assert.equal(vm.callFunction('dsbGetDriveLetter', 'D:\\Apps\\MoMo bot'), 'D:')
+    assert.equal(vm.callFunction('dsbGetDriveLetter', 'd:\\apps\\momo bot'), 'D:')
     assert.equal(vm.callFunction('dsbGetDriveLetter', 'c:/Users/test'), 'C:')
     assert.equal(vm.callFunction('dsbGetDriveLetter', 'E:'), 'E:')
     assert.equal(vm.callFunction('dsbGetDriveLetter', ''), '')
-    assert.equal(vm.callFunction('dsbGetDriveLetter', '\\\\server\\share\\MoMo-Bot'), '')
+    assert.equal(vm.callFunction('dsbGetDriveLetter', '\\\\server\\share\\MoMo bot'), '')
     assert.equal(vm.callFunction('dsbGetDriveLetter', '1:\\bad'), '')
     assert.equal(vm.callFunction('dsbGetDriveLetter', 'D:relative'), '')
     assert.equal(vm.callFunction('dsbGetDriveLetter', ':\\weird'), '')
@@ -919,29 +917,29 @@ describe('NSIS path-safety and drive helpers', () => {
       'D:/a/..\\b',
       'D:\\a\\.\\b',
       'D:\\.\\.',
-      'D:MoMo-Bot',
-      'relative\\MoMo-Bot',
+      'D:MoMo bot',
+      'relative\\MoMo bot',
       '\\\\server',
       '\\\\server\\share',
       '\\\\server\\share\\',
       '\\\\server\\share\\a\\..\\..',
       '\\\\server\\.\\share',
-      '\\\\.\\C:\\MoMo-Bot',
+      '\\\\.\\C:\\MoMo bot',
       '\\\\?\\C:\\',
       '\\\\\\a\\b',
     ]) {
       assert.equal(vm.callFunction('dsbIsValidNonRootPath', unsafe), '0', `must reject ${JSON.stringify(unsafe)}`)
     }
     for (const safe of [
-      'D:\\MoMo-Bot',
-      'D:\\Apps\\MoMo-Bot',
-      'D:\\Apps\\MoMo-Bot\\',
+      'D:\\MoMo bot',
+      'D:\\Apps\\MoMo bot',
+      'D:\\Apps\\MoMo bot\\',
       'D:\\Apps\\.dsbot',
       'D:\\Apps\\..hidden',
-      'D:\\Apps\\v1..2\\MoMo-Bot',
-      'c:\\Users\\alice\\AppData\\Local\\Programs\\MoMo-Bot',
-      '\\\\fileserver\\apps\\MoMo-Bot',
-      '\\\\fileserver\\apps\\team\\MoMo-Bot\\',
+      'D:\\Apps\\v1..2\\MoMo bot',
+      'c:\\Users\\alice\\AppData\\Local\\Programs\\MoMo bot',
+      '\\\\fileserver\\apps\\MoMo bot',
+      '\\\\fileserver\\apps\\team\\MoMo bot\\',
     ]) {
       assert.equal(vm.callFunction('dsbIsValidNonRootPath', safe), '1', `must accept ${JSON.stringify(safe)}`)
     }
@@ -950,14 +948,14 @@ describe('NSIS path-safety and drive helpers', () => {
 
 describe('customRemoveFiles (future uninstallers)', () => {
   test('same-drive --updated uses un.atomicRMDir and removes $INSTDIR cleanly', () => {
-    const instDir = 'C:\\Users\\alice\\AppData\\Local\\Programs\\MoMo-Bot'
+    const instDir = 'C:\\Users\\alice\\AppData\\Local\\Programs\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir, R0: 'keep0', R1: 'keep1', R2: 'keep2', R3: 'keep3' },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
-        `${instDir}\\Uninstall MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
+        `${instDir}\\Uninstall MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
       ],
     })
@@ -965,7 +963,7 @@ describe('customRemoveFiles (future uninstallers)', () => {
     assert.equal(vm.state.aborted, null)
     assert.ok(vm.state.calls.includes('un.atomicRMDir'))
     assert.equal(vm.state.crossDeviceRenameAttempts.length, 0)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), false)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), false)
     assert.equal(vm.dirSet.has(instDir.toLowerCase()), false)
     assert.equal(vm.state.vars.R0, 'keep0')
     assert.equal(vm.state.vars.R1, 'keep1')
@@ -974,13 +972,13 @@ describe('customRemoveFiles (future uninstallers)', () => {
   })
 
   test('same-drive --updated restores files via un.restoreFiles and Aborts on a locked file', () => {
-    const instDir = 'C:\\Users\\alice\\AppData\\Local\\Programs\\MoMo-Bot'
+    const instDir = 'C:\\Users\\alice\\AppData\\Local\\Programs\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
       ],
       locked: [`${instDir}\\resources\\app.asar`],
@@ -988,19 +986,19 @@ describe('customRemoveFiles (future uninstallers)', () => {
     vm.runMacro('customRemoveFiles')
     assert.notEqual(vm.state.aborted, null)
     assert.ok(vm.state.calls.includes('un.restoreFiles'))
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), true)
   })
 
   test('cross-drive --updated stages on the same volume without cross-device Rename and removes $INSTDIR', () => {
-    const instDir = 'd:\\Apps\\MoMo-Bot'
+    const instDir = 'd:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir, PLUGINSDIR: 'C:\\Users\\alice\\AppData\\Local\\Temp\\ns1.tmp' },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
-        `${instDir}\\Uninstall MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
+        `${instDir}\\Uninstall MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
         `${instDir}\\resources\\extra\\tool.dll`,
         `${instDir}\\.dsb-old\\stale.tmp`,
@@ -1011,18 +1009,18 @@ describe('customRemoveFiles (future uninstallers)', () => {
     assert.equal(vm.state.calls.includes('un.atomicRMDir'), false)
     assert.equal(vm.state.crossDeviceRenameAttempts.length, 0)
     assert.equal(vm.dirSet.has(instDir.toLowerCase()), false)
-    assert.equal([...vm.fileSet.keys()].some(k => k.startsWith('d:\\apps\\ds bot\\')), false)
+    assert.equal([...vm.fileSet.keys()].some(k => k.startsWith('d:\\apps\\momo bot\\')), false)
   })
 
   test('cross-drive --updated restores all moved files and Aborts when a file on D: is locked', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
-        `${instDir}\\Uninstall MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
+        `${instDir}\\Uninstall MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
       ],
       locked: [`${instDir}\\resources\\app.asar`],
@@ -1030,38 +1028,38 @@ describe('customRemoveFiles (future uninstallers)', () => {
     vm.runMacro('customRemoveFiles')
     assert.notEqual(vm.state.aborted, null)
     assert.equal(vm.state.crossDeviceRenameAttempts.length, 0)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), true)
     assert.equal(vm.dirSet.has(`${instDir}\\.dsb-old`.toLowerCase()), false)
   })
 
-  test('cross-drive --updated tolerates an in-place locked Uninstall MoMo-Bot.exe', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+  test('cross-drive --updated tolerates an in-place locked Uninstall MoMo bot.exe', () => {
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
-        `${instDir}\\Uninstall MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
+        `${instDir}\\Uninstall MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
       ],
-      locked: [`${instDir}\\Uninstall MoMo-Bot.exe`],
+      locked: [`${instDir}\\Uninstall MoMo bot.exe`],
     })
     vm.runMacro('customRemoveFiles')
     assert.equal(vm.state.aborted, null)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), false)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), false)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), false)
   })
 
   test('UNC install directory --updated stages on the UNC volume without cross-device Rename', () => {
-    const instDir = '\\\\fileserver\\apps\\MoMo-Bot'
+    const instDir = '\\\\fileserver\\apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
       ],
     })
@@ -1071,7 +1069,7 @@ describe('customRemoveFiles (future uninstallers)', () => {
     assert.equal(vm.dirSet.has(instDir.toLowerCase()), false)
   })
 
-  test('refuses to RMDir /r on drive roots, empty paths, UNC roots, or non-MoMo-Bot directories', () => {
+  test('refuses to RMDir /r on drive roots, empty paths, UNC roots, or non-DS-Bot directories', () => {
     for (const badDir of ['', 'D:\\', 'C:\\', '\\\\server\\share', 'D:\\MyDocs']) {
       const vm = createNsisVm({
         buildUninstaller: true,
@@ -1090,7 +1088,7 @@ describe('customRemoveFiles (future uninstallers)', () => {
   test('allows clean no-op when a valid install directory was already removed', () => {
     const vm = createNsisVm({
       buildUninstaller: true,
-      vars: { INSTDIR: 'D:\\Apps\\MoMo-Bot' },
+      vars: { INSTDIR: 'D:\\Apps\\MoMo bot' },
       flags: { isUpdated: true },
     })
     vm.runMacro('customRemoveFiles')
@@ -1099,12 +1097,12 @@ describe('customRemoveFiles (future uninstallers)', () => {
   })
 
   test('manual user uninstall (non-updated) removes a validated cross-drive install directly', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: false },
-      files: [`${instDir}\\MoMo-Bot.exe`, `${instDir}\\Uninstall MoMo-Bot.exe`],
+      files: [`${instDir}\\MoMo bot.exe`, `${instDir}\\Uninstall MoMo bot.exe`],
     })
     vm.runMacro('customRemoveFiles')
     assert.equal(vm.state.aborted, null)
@@ -1112,7 +1110,7 @@ describe('customRemoveFiles (future uninstallers)', () => {
   })
 
   test('cross-drive --updated clears a pre-existing empty .dsb-old directory (even when wildcard match on empty dir is false)', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     for (const strictWildcard of [false, true]) {
       const vm = createNsisVm({
         buildUninstaller: true,
@@ -1121,7 +1119,7 @@ describe('customRemoveFiles (future uninstallers)', () => {
         flags: { isUpdated: true },
         dirs: [`${instDir}\\.dsb-old`],
         files: [
-          `${instDir}\\MoMo-Bot.exe`,
+          `${instDir}\\MoMo bot.exe`,
           `${instDir}\\resources\\app.asar`,
         ],
       })
@@ -1133,13 +1131,13 @@ describe('customRemoveFiles (future uninstallers)', () => {
   })
 
   test('cross-drive --updated clears a pre-existing regular file named .dsb-old', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
         `${instDir}\\.dsb-old`,
       ],
@@ -1150,20 +1148,20 @@ describe('customRemoveFiles (future uninstallers)', () => {
   })
 
   test('cross-drive --updated rescues non-empty .dsb-old leftovers without clobbering existing files before aborting on lock', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
         `${instDir}\\resources\\app.asar`,
-        `${instDir}\\.dsb-old\\MoMo-Bot.exe`,
+        `${instDir}\\.dsb-old\\MoMo bot.exe`,
         `${instDir}\\.dsb-old\\resources\\extra.dll`,
         `${instDir}\\.dsb-old\\resources\\app.asar`,
       ],
       contents: {
         [`${instDir}\\resources\\app.asar`]: 'live-asar',
-        [`${instDir}\\.dsb-old\\MoMo-Bot.exe`]: 'rescued-exe',
+        [`${instDir}\\.dsb-old\\MoMo bot.exe`]: 'rescued-exe',
         [`${instDir}\\.dsb-old\\resources\\extra.dll`]: 'rescued-dll',
         [`${instDir}\\.dsb-old\\resources\\app.asar`]: 'stale-duplicate',
       },
@@ -1171,23 +1169,23 @@ describe('customRemoveFiles (future uninstallers)', () => {
     })
     vm.runMacro('customRemoveFiles')
     assert.notEqual(vm.state.aborted, null)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\extra.dll`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), true)
     assert.equal(vm.contentMap.get(`${instDir}\\resources\\app.asar`.toLowerCase()), 'live-asar')
-    assert.equal(vm.contentMap.get(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), 'rescued-exe')
+    assert.equal(vm.contentMap.get(`${instDir}\\MoMo bot.exe`.toLowerCase()), 'rescued-exe')
     assert.equal(vm.contentMap.get(`${instDir}\\resources\\extra.dll`.toLowerCase()), 'rescued-dll')
     assert.equal(vm.dirSet.has(`${instDir}\\.dsb-old`.toLowerCase()), false)
   })
 
   test('cross-drive --updated aborts safely if a leftover file inside .dsb-old is locked', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       buildUninstaller: true,
       vars: { INSTDIR: instDir },
       flags: { isUpdated: true },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
         `${instDir}\\.dsb-old\\stuck.dll`,
       ],
@@ -1195,7 +1193,7 @@ describe('customRemoveFiles (future uninstallers)', () => {
     })
     vm.runMacro('customRemoveFiles')
     assert.notEqual(vm.state.aborted, null)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\.dsb-old\\stuck.dll`.toLowerCase()), true)
   })
@@ -1203,19 +1201,19 @@ describe('customRemoveFiles (future uninstallers)', () => {
 
 describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-0.4.7 uninstaller recovery)', () => {
   const rollbackAsar = 'C:\\Users\\alice\\AppData\\Local\\momobot-updater\\rollback\\resources\\app.asar'
-  const rollbackExe = 'C:\\Users\\alice\\AppData\\Local\\momobot-updater\\rollback\\MoMo-Bot.exe'
+  const rollbackExe = 'C:\\Users\\alice\\AppData\\Local\\momobot-updater\\rollback\\MoMo bot.exe'
   const rollbackLegacyExe = `C:\\Users\\alice\\AppData\\Local\\momobot-updater\\rollback\\${LEGACY_PRODUCT_NAME}.exe`
   const regKey = `HKCU\\${DEFAULT_DEFINES.INSTALL_REGISTRY_KEY}\\InstallLocation`
 
   test('recovers when old uninstaller exits 2 across drives during silent --updated with rollback backup', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       vars: { INSTDIR: instDir, R0: '2', R1: 'preserveR1' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: instDir },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
-        `${instDir}\\Uninstall MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
+        `${instDir}\\Uninstall MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
         rollbackAsar,
         rollbackExe,
@@ -1251,15 +1249,15 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
 
   test('does NOT swallow same-drive exit code 2 (including case-insensitive c: vs C:)', () => {
     for (const instDir of [
-      'C:\\Users\\alice\\AppData\\Local\\Programs\\MoMo-Bot',
-      'c:\\Apps\\MoMo-Bot',
+      'C:\\Users\\alice\\AppData\\Local\\Programs\\MoMo bot',
+      'c:\\Apps\\MoMo bot',
     ]) {
       const vm = createNsisVm({
         vars: { INSTDIR: instDir, R0: '2' },
         flags: { Silent: true, isUpdated: true },
         registry: { [regKey]: instDir },
         files: [
-          `${instDir}\\MoMo-Bot.exe`,
+          `${instDir}\\MoMo bot.exe`,
           `${instDir}\\resources\\app.asar`,
           rollbackAsar,
           rollbackExe,
@@ -1268,14 +1266,14 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
       vm.runMacro('customUnInstallCheck')
       assert.equal(vm.state.quit, true, `must Quit on same-drive failure for ${instDir}`)
       assert.equal(vm.state.errorLevel, 2)
-      assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+      assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     }
   })
 
   test('does NOT recover when non-silent, non-updated, exit code != 2, missing rollback, or mismatched registry', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const baseFiles = [
-      `${instDir}\\MoMo-Bot.exe`,
+      `${instDir}\\MoMo bot.exe`,
       `${instDir}\\resources\\app.asar`,
       rollbackAsar,
       rollbackExe,
@@ -1285,8 +1283,8 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
       { label: 'non-updated', flags: { Silent: true, isUpdated: false }, r0: '2', files: baseFiles, reg: instDir },
       { label: 'exit code 1', flags: { Silent: true, isUpdated: true }, r0: '1', files: baseFiles, reg: instDir },
       { label: 'missing rollback', flags: { Silent: true, isUpdated: true }, r0: '2', files: baseFiles.slice(0, 2), reg: instDir },
-      { label: 'mismatched InstallLocation', flags: { Silent: true, isUpdated: true }, r0: '2', files: baseFiles, reg: 'D:\\Other\\MoMo-Bot' },
-      { label: 'missing app.asar marker', flags: { Silent: true, isUpdated: true }, r0: '2', files: [`${instDir}\\MoMo-Bot.exe`, rollbackAsar, rollbackExe], reg: instDir },
+      { label: 'mismatched InstallLocation', flags: { Silent: true, isUpdated: true }, r0: '2', files: baseFiles, reg: 'D:\\Other\\MoMo bot' },
+      { label: 'missing app.asar marker', flags: { Silent: true, isUpdated: true }, r0: '2', files: [`${instDir}\\MoMo bot.exe`, rollbackAsar, rollbackExe], reg: instDir },
       { label: 'missing exe marker', flags: { Silent: true, isUpdated: true }, r0: '2', files: [`${instDir}\\resources\\app.asar`, rollbackAsar, rollbackExe], reg: instDir },
     ]
     for (const c of cases) {
@@ -1308,22 +1306,22 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
       vars: { INSTDIR: 'D:\\', R0: '2' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: 'D:\\' },
-      files: ['D:\\MoMo-Bot.exe', 'D:\\resources\\app.asar', rollbackAsar, rollbackExe],
+      files: ['D:\\MoMo bot.exe', 'D:\\resources\\app.asar', rollbackAsar, rollbackExe],
     })
     vm.runMacro('customUnInstallCheck')
     assert.equal(vm.state.quit, true)
     assert.equal(vm.state.rmDirTargets.length, 0)
-    assert.equal(vm.fileSet.has('d:\\momo-bot.exe'), true)
+    assert.equal(vm.fileSet.has('d:\\momo bot.exe'), true)
   })
 
   test('restores files and Quits if a file on D: is genuinely locked during cross-drive recovery', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       vars: { INSTDIR: instDir, R0: '2' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: instDir },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
         rollbackAsar,
         rollbackExe,
@@ -1333,14 +1331,14 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
     vm.runMacro('customUnInstallCheck')
     assert.equal(vm.state.quit, true)
     assert.equal(vm.state.errorLevel, 2)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), true)
     assert.equal(vm.dirSet.has(`${instDir}\\.dsb-old`.toLowerCase()), false)
   })
 
   test('preserves upstream launch-error and exit-0 semantics', () => {
     const vmErr = createNsisVm({
-      vars: { INSTDIR: 'D:\\Apps\\MoMo-Bot', R0: '2' },
+      vars: { INSTDIR: 'D:\\Apps\\MoMo bot', R0: '2' },
       flags: { Errors: true, Silent: true, isUpdated: true },
     })
     vmErr.runMacro('customUnInstallCheck')
@@ -1348,17 +1346,17 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
     assert.ok(vmErr.state.logs.some(l => l.includes('Not able to launch uninstaller!')))
 
     const vmOk = createNsisVm({
-      vars: { INSTDIR: 'D:\\Apps\\MoMo-Bot', R0: '0' },
+      vars: { INSTDIR: 'D:\\Apps\\MoMo bot', R0: '0' },
       flags: { Silent: true, isUpdated: true },
-      files: ['D:\\Apps\\MoMo-Bot\\MoMo-Bot.exe'],
+      files: ['D:\\Apps\\MoMo bot\\MoMo bot.exe'],
     })
     vmOk.runMacro('customUnInstallCheck')
     assert.equal(vmOk.state.quit, false)
-    assert.equal(vmOk.fileSet.has('d:\\apps\\momo-bot\\momo-bot.exe'), true)
+    assert.equal(vmOk.fileSet.has('d:\\apps\\momo bot\\momo bot.exe'), true)
   })
 
   test('recovers cleanly when an empty .dsb-old directory already exists in $INSTDIR', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     for (const strictWildcard of [false, true]) {
       const vm = createNsisVm({
         strictWildcard,
@@ -1367,7 +1365,7 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
         registry: { [regKey]: instDir },
         dirs: [`${instDir}\\.dsb-old`],
         files: [
-          `${instDir}\\MoMo-Bot.exe`,
+          `${instDir}\\MoMo bot.exe`,
           `${instDir}\\resources\\app.asar`,
           rollbackAsar,
           rollbackExe,
@@ -1381,13 +1379,13 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
   })
 
   test('rescues non-empty .dsb-old leftovers during cross-drive recovery when retry hits a locked file', () => {
-    const instDir = 'D:\\Apps\\MoMo-Bot'
+    const instDir = 'D:\\Apps\\MoMo bot'
     const vm = createNsisVm({
       vars: { INSTDIR: instDir, R0: '2' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: instDir },
       files: [
-        `${instDir}\\MoMo-Bot.exe`,
+        `${instDir}\\MoMo bot.exe`,
         `${instDir}\\resources\\app.asar`,
         `${instDir}\\.dsb-old\\resources\\extra.dll`,
         rollbackAsar,
@@ -1398,20 +1396,20 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
     vm.runMacro('customUnInstallCheck')
     assert.equal(vm.state.quit, true)
     assert.equal(vm.state.errorLevel, 2)
-    assert.equal(vm.fileSet.has(`${instDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vm.fileSet.has(`${instDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\app.asar`.toLowerCase()), true)
     assert.equal(vm.fileSet.has(`${instDir}\\resources\\extra.dll`.toLowerCase()), true)
     assert.equal(vm.dirSet.has(`${instDir}\\.dsb-old`.toLowerCase()), false)
   })
 
   test('recovers UNC $INSTDIR vs local $PLUGINSDIR (and local $INSTDIR vs UNC $PLUGINSDIR) while rejecting same-UNC or empty $PLUGINSDIR', () => {
-    const uncInstDir = '\\\\fileserver\\apps\\MoMo-Bot'
+    const uncInstDir = '\\\\fileserver\\apps\\MoMo bot'
     const vmUncInst = createNsisVm({
       vars: { INSTDIR: uncInstDir, R0: '2' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: uncInstDir },
       files: [
-        `${uncInstDir}\\MoMo-Bot.exe`,
+        `${uncInstDir}\\MoMo bot.exe`,
         `${uncInstDir}\\resources\\app.asar`,
         rollbackAsar,
         rollbackExe,
@@ -1429,7 +1427,7 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: uncInstDir },
       files: [
-        `${uncInstDir}\\MoMo-Bot.exe`,
+        `${uncInstDir}\\MoMo bot.exe`,
         `${uncInstDir}\\resources\\app.asar`,
         rollbackAsar,
         rollbackExe,
@@ -1439,17 +1437,17 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
     vmUncLocked.runMacro('customUnInstallCheck')
     assert.equal(vmUncLocked.state.quit, true)
     assert.equal(vmUncLocked.state.errorLevel, 2)
-    assert.equal(vmUncLocked.fileSet.has(`${uncInstDir}\\MoMo-Bot.exe`.toLowerCase()), true)
+    assert.equal(vmUncLocked.fileSet.has(`${uncInstDir}\\MoMo bot.exe`.toLowerCase()), true)
     assert.equal(vmUncLocked.fileSet.has(`${uncInstDir}\\resources\\app.asar`.toLowerCase()), true)
 
     // Local $INSTDIR vs UNC $PLUGINSDIR is also cross-volume.
-    const localInstDir = 'D:\\Apps\\MoMo-Bot'
+    const localInstDir = 'D:\\Apps\\MoMo bot'
     const vmUncPlugins = createNsisVm({
       vars: { INSTDIR: localInstDir, PLUGINSDIR: '\\\\nas\\temp\\ns1.tmp', R0: '2' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: localInstDir },
       files: [
-        `${localInstDir}\\MoMo-Bot.exe`,
+        `${localInstDir}\\MoMo bot.exe`,
         `${localInstDir}\\resources\\app.asar`,
         rollbackAsar,
         rollbackExe,
@@ -1470,7 +1468,7 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
         flags: { Silent: true, isUpdated: true },
         registry: { [regKey]: badCase.instDir },
         files: [
-          `${badCase.instDir}\\MoMo-Bot.exe`,
+          `${badCase.instDir}\\MoMo bot.exe`,
           `${badCase.instDir}\\resources\\app.asar`,
           rollbackAsar,
           rollbackExe,
@@ -1489,7 +1487,7 @@ describe('customUnInstallCheck / customUnInstallCheckCurrentUser (legacy v0.4.2-
       vars: { INSTDIR: badDir, R0: '2' },
       flags: { Silent: true, isUpdated: true },
       registry: { [regKey]: badDir },
-      files: [`${badDir}\\MoMo-Bot.exe`, `${badDir}\\resources\\app.asar`, rollbackAsar, rollbackExe],
+      files: [`${badDir}\\MoMo bot.exe`, `${badDir}\\resources\\app.asar`, rollbackAsar, rollbackExe],
     })
     vm.runMacro('customUnInstallCheck')
     assert.equal(vm.state.quit, true)

@@ -73,7 +73,10 @@ export function useTheme(prefs, chat, actions, registryVersion) {
       appearance: prefs?.appearance, theme, background: chat?.background, fonts: true, safe,
       pictureUrl: resolvePicture,
     })
-    if (css !== lastCssRef.current) {
+    const prev = lastBodyRef.current
+    const styleChanged = css !== lastCssRef.current
+    const appearanceChanged = styleChanged || appearance.css !== prev?.css || safe !== prev?.safe || registryVersion !== prev?.registryVersion
+    if (styleChanged) {
       style.textContent = css
       lastCssRef.current = css
     }
@@ -84,7 +87,6 @@ export function useTheme(prefs, chat, actions, registryVersion) {
     const nextLayout = layoutOf(prefs)
     const nextMsgW = String(widthOf(prefs) / 100)
     const nextFlatW = String(flatWidthOf(prefs) / 100)
-    const prev = lastBodyRef.current
     if (!prev || prev.through !== through) {
       if (through) document.body.dataset.btBg = ''
       else delete document.body.dataset.btBg
@@ -96,7 +98,13 @@ export function useTheme(prefs, chat, actions, registryVersion) {
     if (!prev || prev.layout !== nextLayout) document.body.dataset.btLayout = nextLayout
     if (!prev || prev.msgW !== nextMsgW) document.body.style.setProperty('--bt-msg-w', nextMsgW)
     if (!prev || prev.flatW !== nextFlatW) document.body.style.setProperty('--bt-flat-w', nextFlatW)
-    lastBodyRef.current = { through, theme: id, material: nextMaterial, motion: nextMotion, effects: nextEffects, layout: nextLayout, msgW: nextMsgW, flatW: nextFlatW }
+    lastBodyRef.current = {
+      through, theme: id, material: nextMaterial, motion: nextMotion, effects: nextEffects,
+      layout: nextLayout, msgW: nextMsgW, flatW: nextFlatW, css: appearance.css, safe, registryVersion,
+    }
+    // Constructed user stylesheets change without a DOM mutation for preload to observe.
+    if (!styleChanged && prev && appearance.css !== prev.css) document.dispatchEvent(new Event('ds-bot:user-stylesheet'))
+    if (appearanceChanged) window.dispatchEvent(new Event('ds-bot:appearance-changed'))
   }, [prefs, chat?.background, safe, loaded, registryVersion])
   useLayoutEffect(() => {
     const owner = pictureOwnerRef.current

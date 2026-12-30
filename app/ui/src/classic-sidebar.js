@@ -5,8 +5,8 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { MoMoMark } from '../../../ds-bot/src/client/brand.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
-import { SPRING_POP, useLinger } from '../../../ds-bot/src/client/motion.js'
+import { CheckIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
+import { SPRING_POP, useAutoHideScrollbar, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { visibleClassicSessions } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { clockLabel, relativeShort } from '../../../ds-bot/src/client/text.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
@@ -133,6 +133,7 @@ function ClassicSessionRow({ session, agent, actions, renaming, menuOpen, showCh
 }
 
 export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi, actions, wide, pluginRows, showChatSelection = true, allowInlineRename = true }) {
+  const onListScroll = useAutoHideScrollbar()
   const roster = useRoster(value => value)
   const agent = (roster.agents ?? [])[0] ?? null
   const readOnly = Boolean(roster.readOnly)
@@ -228,6 +229,10 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     },
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PencilIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
+    agent && actions.openConversationSearch ? h('button', {
+      type: 'button', className: 'dsb-agent-nav-row', 'aria-haspopup': 'dialog',
+      onClick: () => actions.openConversationSearch({ agentId: agent.id, searchSessions: true }),
+    }, h(SearchIcon), h('span', null, t('Search sessions'))) : null,
     !readOnly && actions.openAgentWorkspace ? h('button', {
         type: 'button', className: 'dsb-agent-nav-row dsb-classic-workspace-add', 'aria-haspopup': 'dialog',
         onClick: () => actions.openAgentWorkspace(result => {
@@ -235,7 +240,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
         }),
       }, h(PlusIcon), h('span', null, t('Add project workspace'))) : null,
     pluginRows,
-    h('div', { className: 'dsb-classic-list' },
+    h('div', { className: 'dsb-classic-list', onScroll: onListScroll },
       groups.length === 0 ? h('div', { className: 'dsb-classic-empty' },
         h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet'))) : groups.map(group => h('div', { key: group.id },
           h('div', { className: 'dsb-classic-workspace' },

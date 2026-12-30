@@ -15,7 +15,7 @@ from PIL import Image, ImageFilter
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'dev/assets/momo-cat-model-sheet.png'
 FRONT_VIEW = (35, 125, 350, 379)
-OUTPUT = ROOT / 'src/client/momo-cat-art.js'
+OUTPUT = ROOT / 'src/shared/momo-cat-art.js'
 SIZE = 384
 
 

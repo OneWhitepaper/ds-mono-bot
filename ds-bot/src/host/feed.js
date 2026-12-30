@@ -63,6 +63,7 @@ export function install(rt) {
   let feedSeq = 0
   let droppedBeforeSeq = 0
   let historyBytes = 0
+  let historyHead = 0
   /** @type {{ seq: number, chunk: Uint8Array, bytes: number }[]} */
   const history = []
   let lastLocalLeftAt = 0
@@ -76,6 +77,7 @@ export function install(rt) {
   const invalidateReplay = () => {
     feedSeq += 1
     history.length = 0
+    historyHead = 0
     historyBytes = 0
     droppedBeforeSeq = feedSeq
   }
@@ -126,15 +128,22 @@ export function install(rt) {
     const bytes = chunk.byteLength
     if (bytes > REPLAY_MAX_BYTES) {
       history.length = 0
+      historyHead = 0
       historyBytes = 0
       droppedBeforeSeq = seq
     } else {
       history.push({ seq, chunk, bytes })
       historyBytes += bytes
-      while (history.length > REPLAY_LIMIT || historyBytes > REPLAY_MAX_BYTES) {
-        const evicted = history.shift()
+      while (history.length - historyHead > REPLAY_LIMIT || historyBytes > REPLAY_MAX_BYTES) {
+        const evicted = history[historyHead]
+        history[historyHead] = undefined
+        historyHead += 1
         historyBytes -= evicted.bytes
         if (evicted.seq > droppedBeforeSeq) droppedBeforeSeq = evicted.seq
+      }
+      if (historyHead >= 256 || historyHead >= history.length) {
+        history.splice(0, historyHead)
+        historyHead = 0
       }
     }
     for (const client of clients) send(client, chunk)
@@ -149,17 +158,132 @@ export function install(rt) {
   // Attempts being streamed, by id. A turn that answers another Bot is hidden from the
   // chat (turns.js marks it before the model is called), so its text is not streamed.
   const writing = new Map()
+  // Recently ended attempts per session (bounded) so `session/event` `assistant/message`
+  // items still carry their originating `attemptId` even when `agent/assistant-stream`
+  // `end` fires before the settled message commits (e.g. during a mid-work steer race).
+  const recentEndedAttempts = new Map()
+  const recordEndedAttempt = (sessionId, attemptId, entry, outcome) => {
+    if (!sessionId || typeof attemptId !== 'string' || attemptId === '') return
+    if (outcome?.kind !== undefined && outcome.kind !== 'committed') return
+    if (outcome?.kind === 'committed' && outcome.eventType !== undefined && outcome.eventType !== 'assistant/message') return
+    const committedSeq = outcome?.kind === 'committed' && Number.isInteger(outcome.seq) ? outcome.seq : undefined
+    const list = recentEndedAttempts.get(sessionId) ?? []
+    const now = Date.now()
+    while (list.length > 0 && now - list[0].endedAt > WRITING_TTL_MS) list.shift()
+    list.push({
+      attemptId,
+      turn: entry.turn,
+      step: entry.step,
+      committedSeq,
+      matchedSeq: entry.matchedSeq,
+      afterUserMessage: Boolean(entry.afterUserMessage),
+      endedAt: now,
+    })
+    if (list.length > 8) list.shift()
+    recentEndedAttempts.set(sessionId, list)
+  }
+  const resolveBotAttemptId = (sessionId, event, raw) => {
+    const seq = Number.isInteger(event?.seq) ? event.seq : (Number.isInteger(raw?.seq) ? raw.seq : undefined)
+    const eventTurn = Number.isInteger(event?.data?.turn)
+      ? event.data.turn
+      : (Number.isInteger(raw?.turn) ? raw.turn : undefined)
+    const eventStep = Number.isInteger(event?.data?.step)
+      ? event.data.step
+      : (Number.isInteger(raw?.step) ? raw.step : undefined)
+    const compatible = entry => (
+      (eventTurn === undefined || entry.turn === undefined || entry.turn === eventTurn)
+      && (eventStep === undefined || entry.step === undefined || entry.step === eventStep)
+    )
+    const ended = recentEndedAttempts.get(sessionId)
+    // 1. Exact committedSeq match on a recently ended attempt is unambiguous.
+    if (ended && seq !== undefined) {
+      for (let i = ended.length - 1; i >= 0; i -= 1) {
+        if (ended[i].committedSeq === seq) {
+          ended[i].matchedSeq = seq
+          return ended[i].attemptId
+        }
+      }
+    }
+    // 2. Existing matchedSeq match (e.g. subsequent blocks of the same multi-block message).
+    if (seq !== undefined) {
+      for (const [id, entry] of writing) {
+        if (entry.sessionId === sessionId && entry.matchedSeq === seq) return id
+      }
+      if (ended) {
+        for (let i = ended.length - 1; i >= 0; i -= 1) {
+          if (ended[i].matchedSeq === seq) return ended[i].attemptId
+        }
+      }
+    }
+    // 3. Collect all unmatched compatible candidates across active `writing` and eligible
+    //    `recentEndedAttempts`. Fail closed (return undefined) if multiple overlapping
+    //    attempts are compatible rather than misattributing to the newest one.
+    const now = Date.now()
+    const candidates = []
+    const seenIds = new Set()
+    let hasAmbiguousPrior = false
+    for (const [id, entry] of writing) {
+      if (entry.sessionId !== sessionId) continue
+      if (entry.matchedSeq !== undefined) continue
+      if (entry.afterUserMessage) {
+        if (entry.turn !== undefined && eventTurn !== undefined && entry.turn === eventTurn) {
+          if (!compatible(entry)) continue
+          seenIds.add(id)
+          candidates.push({ attemptId: id, entry })
+        } else if (compatible(entry)) {
+          hasAmbiguousPrior = true
+        }
+        continue
+      }
+      if (!compatible(entry)) continue
+      seenIds.add(id)
+      candidates.push({ attemptId: id, entry })
+    }
+    if (ended) {
+      for (let i = ended.length - 1; i >= 0; i -= 1) {
+        const entry = ended[i]
+        if (seenIds.has(entry.attemptId)) continue
+        if (now - entry.endedAt > WRITING_TTL_MS) continue
+        if (entry.committedSeq !== undefined) continue
+        if (entry.matchedSeq !== undefined) continue
+        if (entry.afterUserMessage) {
+          if (compatible(entry)) hasAmbiguousPrior = true
+          continue
+        }
+        if (!compatible(entry)) continue
+        seenIds.add(entry.attemptId)
+        candidates.push({ attemptId: entry.attemptId, entry })
+      }
+    }
+    if (!hasAmbiguousPrior && candidates.length === 1) {
+      if (seq !== undefined) candidates[0].entry.matchedSeq = seq
+      return candidates[0].attemptId
+    }
+    return undefined
+  }
+  const streamMeta = (entry) => ({
+    ...(Number.isInteger(entry?.turn) ? { turn: entry.turn } : {}),
+    ...(Number.isInteger(entry?.step) ? { step: entry.step } : {}),
+  })
+  // An attempt that goes away without its own `end` frame still has to say so: a client
+  // that shows the text until `end` (the phone, the desktop) would keep it on screen.
+  const dropWriting = (id, entry, { recordEnded = true } = {}) => {
+    writing.delete(id)
+    if (recordEnded) recordEndedAttempt(entry.sessionId, id, entry)
+    publish('stream', { botId: entry.botId, sessionId: entry.sessionId, attemptId: id, phase: 'end', ...streamMeta(entry) })
+  }
   const pruneWriting = (now = Date.now()) => {
     for (const [id, entry] of writing) {
       if (rt.live?.get(entry.sessionId)?.turn !== undefined) continue
-      if (now - entry.updatedAt > WRITING_TTL_MS) writing.delete(id)
+      if (now - entry.updatedAt > WRITING_TTL_MS) dropWriting(id, entry, { recordEnded: false })
     }
   }
-  const clearWritingFor = (sessionId) => {
+  const clearWritingFor = (sessionId, { dropRecent = false } = {}) => {
     if (sessionId === undefined) return
     for (const [id, entry] of writing) {
-      if (entry.sessionId === sessionId) writing.delete(id)
+      if (entry.sessionId === sessionId) dropWriting(id, entry, { recordEnded: !dropRecent })
     }
+    if (dropRecent) recentEndedAttempts.delete(sessionId)
   }
 
   const feedHello = (extra = {}) => ({
@@ -167,11 +291,19 @@ export function install(rt) {
     ...(rt.noticeCursor ? { api: rt.apiVersion, ...rt.noticeCursor() } : { boot: fallbackBoot }),
     ...extra,
   })
-  const replay = (listener) => {
-    pruneWriting()
+  // What a subscriber is told when it opens: `hello`, then every attempt still being
+  // written. The attempts are read before the first callback runs, so a chunk that arrives
+  // while `hello` is delivered is not both part of this snapshot and a live event.
+  const snapshot = () => [...writing].map(([attemptId, { botId, sessionId, turn, step, text }]) => ({
+    attemptId,
+    target: { botId, sessionId },
+    meta: streamMeta({ turn, step }),
+    text,
+  }))
+  const replay = (listener, attempts = snapshot()) => {
     listener('hello', feedHello())
-    for (const [attemptId, { text, updatedAt: _updatedAt, ...target }] of writing) {
-      listener('stream', { ...target, attemptId, phase: 'start' })
+    for (const { attemptId, target, meta, text } of attempts) {
+      listener('stream', { ...target, attemptId, phase: 'start', ...meta })
       if (text !== '') listener('stream', { ...target, attemptId, text })
     }
   }
@@ -182,9 +314,35 @@ export function install(rt) {
   rt.feedTap = (listener) => { taps.add(listener); return () => taps.delete(listener) }
   // Remote subscribers (such as `dsBot/feed`) open at `hello` and then track every live event.
   rt.subscribeFeed = (listener) => {
-    const untap = rt.feedTap(listener)
-    try { replay(listener) } catch { /* isolate subscriber errors */ }
+    // Evict stalled attempts before this subscriber is attached: the `end` frames eviction
+    // publishes belong to the subscribers that already had the attempt, and `hello` stays
+    // this one's first frame.
+    pruneWriting()
+    // Nothing runs between the snapshot and the tap, so no event can fall between them; the
+    // events that arrive while the snapshot is replayed wait for `hello` and follow it.
+    const attempts = snapshot()
+    const held = []
+    let open = false
+    const untap = rt.feedTap((event, data) => {
+      if (open) listener(event, data)
+      else held.push([event, data])
+    })
+    try { replay(listener, attempts) } catch { /* isolate subscriber errors */ }
+    // Drain buffered events before flipping `open = true` so a synchronous publish inside a
+    // listener appends to `held` and preserves strict FIFO ordering.
+    while (held.length > 0) {
+      const [event, data] = held.shift()
+      try { listener(event, data) } catch { /* isolate subscriber errors */ }
+    }
+    open = true
     return untap
+  }
+  // A link that fans the feed out to its own clients (the phone link) asks for the same
+  // opening a subscribeFeed listener gets, so a client joining mid-turn receives the
+  // reply streamed so far instead of nothing until the turn lands.
+  rt.replayFeed = (listener) => {
+    pruneWriting()
+    try { replay(listener, snapshot()) } catch { /* isolate subscriber errors */ }
   }
   const listening = () => clients.size > 0 || taps.size > 0 || localReplayActive()
   const offSaved = rt.onSaved(() => {
@@ -194,6 +352,9 @@ export function install(rt) {
   const offAdopted = rt.onAdopted?.(() => {
     if (listening()) publish('revision', { revision: state.revision })
     else if (lastLocalLeftAt > 0) invalidateReplay()
+  })
+  const offLockTakeover = rt.onLockTakeover?.(({ locked }) => {
+    if (locked) publishLocal('team-lock-takeover', {})
   })
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
@@ -237,19 +398,36 @@ export function install(rt) {
       publish('live', {})
     }, LIVE_DELAY_MS)
   }
-  rt.notifyLive = live
+  rt.notifyLive = (...domains) => {
+    rt.bumpLive?.(...domains)
+    live()
+  }
   ctx.on('agent/status', ({ agent, status }) => {
     if (status === 'idle') clearWritingFor(agent?.id)
-    if (rt.selfOf(agent.id) !== undefined || rt.agentOf?.(agent.id) !== undefined) live()
+    if (rt.selfOf(agent.id) !== undefined || rt.agentOf?.(agent.id) !== undefined) {
+      rt.bumpLive?.('work', 'activity', 'botTails')
+      live()
+    }
   })
   ctx.on?.('agent/disposed', ({ agent }) => {
-    clearWritingFor(agent?.id)
+    clearWritingFor(agent?.id, { dropRecent: true })
   })
   rt.onSessionReleased?.((id) => {
-    clearWritingFor(id)
+    clearWritingFor(id, { dropRecent: true })
   })
 
-  ctx.on('session/event', function onFeedSessionEvent(session, event) {
+  ctx.on('session/event', (session, event) => {
+    if (event?.type === 'user/message' && event.data?.source?.kind === 'user' && session?.id) {
+      for (const entry of writing.values()) {
+        if (entry.sessionId === session.id) entry.afterUserMessage = true
+      }
+      const ended = recentEndedAttempts.get(session.id)
+      if (ended) for (const entry of ended) entry.afterUserMessage = true
+    }
+    if (!rt.taskOwners?.has(session.id) && rt.chatOwners.has(session.id)) {
+      if (event.type === 'tool/call') rt.bumpLive?.('work', 'activity', 'botTails')
+      else if (event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'deliverables/presented' || event.type === 'turn/end' || event.type === 'turn/start') rt.bumpLive?.('botTails')
+    }
     if (!listening()) {
       if (lastLocalLeftAt > 0) invalidateReplay()
       return
@@ -268,10 +446,19 @@ export function install(rt) {
       return
     }
     if (botId === undefined) return
-    const items = rt.displayItems(session.id, [event])
+    const items = rt.displayItems(session.id, [event], session)
+    const botItem = event?.type === 'assistant/message' ? items.find(entry => entry?.kind === 'bot') : undefined
+    const botAttemptId = botItem ? resolveBotAttemptId(session.id, event, botItem) : undefined
     for (let block = 0; block < items.length; block += 1) {
       const raw = items[block]
-      const item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
+      let item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
+      if (raw?.kind === 'bot') {
+        const extra = {}
+        if (botAttemptId !== undefined && item.attemptId === undefined) extra.attemptId = botAttemptId
+        if (item.turn === undefined && Number.isInteger(event?.data?.turn)) extra.turn = event.data.turn
+        if (item.step === undefined && Number.isInteger(event?.data?.step)) extra.step = event.data.step
+        if (Object.keys(extra).length > 0) item = { ...item, ...extra }
+      }
       publish('message', { botId, sessionId: session.id, item })
     }
     if (event.type === 'tool/call') live()
@@ -284,8 +471,18 @@ export function install(rt) {
       pruneWriting(now)
       const botId = rt.chatOwners.get(agent.id)
       if (botId === undefined || (state.exchangeTurns[agent.id] ?? []).includes(frame.turn)) return
-      writing.set(frame.attemptId, { botId, sessionId: agent.id, text: '', updatedAt: now })
-      publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start' })
+      const entry = {
+        botId,
+        sessionId: agent.id,
+        text: '',
+        turn: Number.isInteger(frame.turn) ? frame.turn : undefined,
+        step: Number.isInteger(frame.step) ? frame.step : undefined,
+        matchedSeq: undefined,
+        afterUserMessage: false,
+        updatedAt: now,
+      }
+      writing.set(frame.attemptId, entry)
+      publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start', ...streamMeta(entry) })
       return
     }
     const target = writing.get(frame.attemptId)
@@ -299,7 +496,8 @@ export function install(rt) {
     }
     else if (frame.type === 'end') {
       writing.delete(frame.attemptId)
-      publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, phase: 'end' })
+      recordEndedAttempt(target.sessionId, frame.attemptId, target, frame.outcome)
+      publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, phase: 'end', ...streamMeta(target) })
     }
   })
 
@@ -398,18 +596,21 @@ export function install(rt) {
               chunk: formatSse('hello', feedHello({ resumed: true, feedSeq: cursor.after }), formatFeedId(currentBoot, cursor.after)),
               live: false,
             })
-            for (const entry of history) {
+            for (let i = historyHead; i < history.length; i += 1) {
+              const entry = history[i]
               if (entry.seq > cursor.after) client.pending.push({ chunk: entry.chunk, live: false })
             }
           } else {
-            const baseSeq = feedSeq
             pruneWriting()
+            // The cursor is taken after the eviction, so a later resume does not replay the
+            // `end` frames this snapshot already accounts for.
+            const baseSeq = feedSeq
             client.pending.push({
               chunk: formatSse('hello', feedHello({ resumed: false, feedSeq: baseSeq }), formatFeedId(currentBoot, baseSeq)),
               live: false,
             })
-            for (const [attemptId, { text, updatedAt: _updatedAt, ...target }] of writing) {
-              client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, phase: 'start' }), live: false })
+            for (const { attemptId, target, meta, text } of snapshot()) {
+              client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, phase: 'start', ...meta }), live: false })
               if (text !== '') client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, text }), live: false })
             }
           }
@@ -453,16 +654,19 @@ export function install(rt) {
       rotateGraceUntil = 0
       lastLocalLeftAt = 0
       history.length = 0
+      historyHead = 0
       historyBytes = 0
       localConnected = false
       offSaved()
       offAdopted?.()
+      offLockTakeover?.()
       for (const client of clients) leave(client)
       localConnectListeners.clear()
       localDisconnectListeners.clear()
       localListeners.clear()
       taps.clear()
       writing.clear()
+      recentEndedAttempts.clear()
     }
   }, 'ds-bot: live feed')
 }

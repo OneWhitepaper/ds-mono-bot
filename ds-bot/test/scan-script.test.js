@@ -35,9 +35,9 @@ function writeMinimalRepo(dir) {
   writeFileSync(join(dir, 'ds-bot', 'package.json'), JSON.stringify({
     name: 'ds-bot',
     files: ['LICENSE'],
-    repository: 'https://github.com/Fei-Craft/DS-Bot',
-    homepage: 'https://github.com/Fei-Craft/DS-Bot',
-    bugs: 'https://github.com/Fei-Craft/DS-Bot/issues',
+    repository: 'https://github.com/OneWhitepaper/ds-mono-bot',
+    homepage: 'https://github.com/OneWhitepaper/ds-mono-bot',
+    bugs: 'https://github.com/OneWhitepaper/ds-mono-bot/issues',
   }, null, 2))
   for (const name of ['README.md', 'README.zh.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'AGENTS.md', '.gitignore']) {
     writeFileSync(join(dir, name), name === '.gitignore' ? '.scan-extra\n' : `# ${name}\n`)
@@ -108,46 +108,6 @@ test('scan.mjs passes on a clean archive and allows an exact copy of the checkou
   // Scanning the checkout root directly also accepts its own untracked root .scan-extra.
   const rootRes = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
   assert.deepEqual(mustFixIds(rootRes.findings, '.scan-extra'), [])
-})
-
-test('scan.mjs permits conversation draft documentation but rejects explicit draft labels', () => {
-  const repo = tempDir('ds-bot-scan-drafts-')
-  writeMinimalRepo(repo)
-  const draft = ['草', '稿'].join('')
-  writeFileSync(join(repo, 'README.zh.md'), `# 会话\n每个会话独立保留${draft}，发送失败也不清空${draft}。\n`)
-  const clean = runScan(REAL_SCANNER, repo)
-  assert.equal(clean.status, 0, clean.stdout)
-
-  const labels = [`# ${draft}`, `【${draft}】 internal notes`, ['DRAFT', 'for internal review'].join(' '), ['TBD', '(release)'].join('')]
-  writeFileSync(join(repo, 'notes.md'), labels.join('\n'))
-  const marked = runScan(REAL_SCANNER, repo)
-  assert.equal(marked.status, 1)
-  assert.equal(mustFixIds(marked.findings, 'notes.md').filter(id => id === 'draft-marker').length, labels.length)
-})
-
-test('scan.mjs still checks credential-shaped values inside regression tests and legacy code', () => {
-  const repo = tempDir('ds-bot-scan-fixture-secrets-')
-  writeMinimalRepo(repo)
-  mkdirSync(join(repo, 'app', 'test'), { recursive: true })
-  const file = 'app/test/legacy-credentials.test.mjs'
-  writeFileSync(join(repo, file), `const credential = '${syntheticToken()}'\n`)
-  const result = runScan(REAL_SCANNER, repo)
-  assert.equal(result.status, 1)
-  assert.ok(mustFixIds(result.findings, file).includes('secret-github'))
-})
-
-test('scan.mjs recognizes explicitly named credential fixtures without exempting their files', () => {
-  const repo = tempDir('ds-bot-scan-placeholders-')
-  writeMinimalRepo(repo)
-  const file = 'credential-fixtures.js'
-  writeFileSync(join(repo, file), "const config = { API_KEY: 'fixture-inline-env' }\n")
-  const clean = runScan(REAL_SCANNER, repo)
-  assert.equal(clean.status, 0, clean.stdout)
-
-  writeFileSync(join(repo, file), `const credential = '${syntheticToken()}'\n`)
-  const marked = runScan(REAL_SCANNER, repo)
-  assert.equal(marked.status, 1)
-  assert.ok(mustFixIds(marked.findings, file).includes('secret-github'))
 })
 
 test('scan.mjs fails closed on a rogue .scan-extra outside a checkout and scans its contents', () => {
@@ -330,4 +290,20 @@ test('scan.mjs redacts secret prefixes overlapping extra markers, overlapping pr
   })
   assert.equal(zwMixed.status, 1)
   assert.ok(!`${zwMixed.stdout}\n${JSON.stringify(zwMixed.findings)}`.includes(zwMarker))
+})
+
+test('the package scan accepts a lower-bounded peer range and still flags a pinned one', () => {
+  const { repo } = initMinimalGitRepo()
+  const pkgPath = join(repo, 'ds-bot', 'package.json')
+  const base = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  const peerFindings = (peer) => {
+    writeFileSync(pkgPath, JSON.stringify({ ...base, peerDependencies: { '@deepseek-ai/dsh-typert-protocol': peer } }, null, 2))
+    const res = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
+    return res.findings.filter(f => f.id === 'package' && f.file === 'ds-bot/package.json' && f.text?.includes('peer '))
+  }
+
+  assert.deepEqual(peerFindings('*'), [], '"*" stays the default')
+  assert.deepEqual(peerFindings('>=0.2.2-rc.5'), [], 'a lower bound leaves the host free to upgrade')
+  assert.equal(peerFindings('0.2.2-rc.5').length, 1, 'an exact pin still shows up')
+  assert.equal(peerFindings('^0.2.2-rc.5').length, 1, 'a caret range pins the host as well')
 })

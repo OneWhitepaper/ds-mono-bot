@@ -9,6 +9,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import ComputerUse from '@deepseek-ai/dsh-computer-use'
+import * as ToolCua from '@deepseek-ai/dsh-tool-cua'
 import { CuaConfig, installCua } from '@deepseek-ai/dsh-cua'
 import UserQuestions from '@deepseek-ai/dsh-user-questions'
 import { createMomoBackend } from '../src/host/computer/momo-provider.js'
@@ -95,6 +96,7 @@ test('public CUA keeps MoMo AX focus and maps returned Retina pixels to native w
     return { stdin, stdout, done, close, waitForClose: async () => done }
   }
   installCua(root, config, backend)
+  await root.plugin(ToolCua, { exposedTool: 'cua' })
   let seq = 0
   let lastCall
   const call = async (method, params) => {

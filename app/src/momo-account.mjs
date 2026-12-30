@@ -2,6 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createMoMoAccountStore } from './momo-account-store.mjs'
 
+export const MOMO_ACCOUNT_ISSUER = 'https://momo.agentera.com.cn'
+const RETIRED_ISSUER = 'https://39.107.37.149'
 const CLIENT = 'momo-desktop'
 const random = () => randomBytes(32).toString('base64url')
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b)
@@ -141,6 +143,11 @@ export function momoIssuer(value, { allowLoopbackHTTP = false } = {}) {
   return url.origin
 }
 
+function issuerRecord(issuer, previous) {
+  return { version: 1, issuer: issuer === RETIRED_ISSUER ? MOMO_ACCOUNT_ISSUER : issuer,
+    ...(previous?.migratedOfficialIssuer === true ? { migratedOfficialIssuer: true } : {}) }
+}
+
 function safeUser(user) {
   if (!user || !Number.isSafeInteger(user.id) || user.id <= 0) throw fail('invalid-response')
   return { id: user.id, username: text(user.username), displayName: text(user.display_name ?? user.displayName), group: text(user.group),
@@ -166,8 +173,13 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
         || !Number.isFinite(record.tokens.expiresAt))) throw fail('invalid-response')
     }
   } catch { record = undefined; storageError = true }
-  if (!record && !storageError && defaultIssuer !== undefined) record = { version: 1, issuer: issuerOf(defaultIssuer) }
-  let state = storageError ? 'unavailable' : record?.tokens ? (record.tokens.expiresAt > now() ? 'connected' : 'expired')
+  if (record?.issuer === RETIRED_ISSUER) {
+    // Grants are issuer-bound. Keep the saved user and local profile while asking for a new grant.
+    record = { ...issuerRecord(record.issuer), migratedOfficialIssuer: true, ...(record.identity ? { identity: record.identity } : {}) }
+    try { await store.write(record) } catch { storageError = true }
+  }
+  if (!record && !storageError && defaultIssuer !== undefined) record = issuerRecord(issuerOf(defaultIssuer))
+  let state = storageError && !record ? 'unavailable' : record?.tokens ? (record.tokens.expiresAt > now() ? 'connected' : 'expired')
     : record?.identity ? 'expired' : record?.issuer ? 'signed-out' : 'unconfigured'
   let generation = 0
   let pendingRefresh
@@ -180,8 +192,10 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
   let remoteRevocationConfirmed
   let closed = false
   const listeners = new Set()
+  const profile = () => record?.issuer === MOMO_ACCOUNT_ISSUER && record.migratedOfficialIssuer === true ? { profileIssuer: RETIRED_ISSUER } : {}
+  const identity = () => record?.identity ? { issuer: record.issuer, id: record.identity.id, ...profile() } : undefined
   const status = () => ({ state, configured: Boolean(record?.issuer), issuer: record?.issuer,
-    ...(record?.identity ? { account: { ...record.identity } } : {}), ...(accountInfo?.billing ? { billing: { ...accountInfo.billing } } : {}),
+    ...(record?.identity ? { account: { ...record.identity }, ...profile() } : {}), ...(accountInfo?.billing ? { billing: { ...accountInfo.billing } } : {}),
     ...(typeof remoteRevocationConfirmed === 'boolean' ? { remoteRevocationConfirmed } : {}),
     ...(storageError ? { code: 'secure-storage-unavailable' } : {}) })
   const publish = () => { const value = status(); onChange(value); for (const listener of listeners) listener(value) }
@@ -193,6 +207,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
       await store.write(next)
       if (mine !== generation || closed) throw fail('cancelled')
       record = next
+      storageError = false
     })
     writes = result.catch(() => {})
     return result
@@ -227,10 +242,11 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
     if (envelope.data === undefined) throw fail('invalid-response')
     return envelope.data
   }
-  const tokenRecord = (data, issuer) => {
+  const tokenRecord = (data, previous) => {
+    const { issuer } = previous
     if (data?.issuer !== issuer || !['access_token', 'refresh_token', 'relay_token'].every(k => typeof data[k] === 'string' && data[k].length >= 16)
       || !Number.isFinite(data.expires_in) || data.expires_in <= 0 || data.expires_in > 86400 || data.token_type?.toLowerCase() !== 'bearer') throw fail('invalid-response')
-    return { version: 1, issuer, identity: safeUser(data.user), tokens: { access: data.access_token, refresh: data.refresh_token, relay: data.relay_token,
+    return { ...issuerRecord(issuer, previous), identity: safeUser(data.user), tokens: { access: data.access_token, refresh: data.refresh_token, relay: data.relay_token,
       expiresAt: now() + data.expires_in * 1000, sessionId: text(data.session_id) } }
   }
   const expire = async () => {
@@ -252,7 +268,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
         try {
           const data = await request(previous.issuer, '/api/desktop/token', { method: 'POST', body: { client_id: CLIENT, grant_type: 'refresh_token', refresh_token: previous.tokens.refresh } })
           if (mine !== generation || signingOut || closed) throw fail('cancelled')
-          const next = tokenRecord(data, previous.issuer)
+          const next = tokenRecord(data, previous)
           if (next.identity.id !== previous.identity.id) throw fail('invalid-response')
           try { await save(next, mine) } catch (error) {
             await request(next.issuer, '/api/desktop/revoke', { method: 'POST', token: next.tokens.access,
@@ -289,26 +305,27 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
     if (read >= catalogApplied) { liveCatalog = catalog; catalogApplied = read }
     return liveCatalog
   }
-  const checkImageIdentity = () => {
-    if (closed || signingOut || !record?.identity || !canUseIdentity({ issuer: record.issuer, id: record.identity.id })) throw fail('needs-sign-in')
+  const checkProfileIdentity = () => {
+    const current = identity()
+    if (closed || signingOut || !current || !canUseIdentity(current)) throw fail('needs-sign-in')
   }
   return {
     status,
-    identity: () => record?.identity ? { issuer: record.issuer, id: record.identity.id } : undefined,
+    identity,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     async configure({ issuer }) {
       if (activeLogin || record?.identity || signingOut || closed) throw fail('sign-out-required')
       const canonical = issuerOf(issuer)
-      await save({ version: 1, issuer: canonical })
-      storageError = false; remoteRevocationConfirmed = undefined; state = 'signed-out'; accountInfo = undefined; publish()
+      await save(issuerRecord(canonical, record))
+      remoteRevocationConfirmed = undefined; state = 'signed-out'; accountInfo = undefined; publish()
       return status()
     },
     async signIn({ openExternal, signal, intent = 'login' }) {
       if (!record?.issuer) throw fail('unconfigured')
       if (activeLogin || record.tokens || signingOut || closed) throw fail('sign-out-required')
       if (!store.supported()) throw fail('secure-storage-unavailable')
-      const issuer = record.issuer
-      const previousIdentity = record.identity
+      const previous = record
+      const { issuer, identity: previousIdentity } = previous
       const mine = generation
       const controller = new AbortController()
       activeLogin = controller
@@ -364,7 +381,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
         const data = await request(issuer, '/api/desktop/token', { method: 'POST', signal: combined,
           body: { client_id: CLIENT, grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect } })
         if (generation !== mine || combined.aborted || closed) throw fail('cancelled')
-        const next = tokenRecord(data, issuer)
+        const next = tokenRecord(data, previous)
         if (previousIdentity && previousIdentity.id !== next.identity.id) {
           await request(issuer, '/api/desktop/revoke', { method: 'POST', token: next.tokens.access,
             body: { client_id: CLIENT, refresh_token: next.tokens.refresh } }).catch(() => {})
@@ -377,7 +394,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
         }
         remoteRevocationConfirmed = undefined
         invalidate(); state = 'connected'; publish()
-        if (!previousIdentity) await onIdentityChange({ issuer, id: next.identity.id })
+        if (!previousIdentity) await onIdentityChange(identity())
         return status()
       } catch (error) {
         if (!record?.tokens) { state = record?.identity ? 'expired' : 'signed-out'; publish() }
@@ -406,7 +423,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
           } catch { remoteRevocationConfirmed = false }
         }
         if (previous?.issuer) {
-          const next = { version: 1, issuer: previous.issuer }
+          const next = issuerRecord(previous.issuer, previous)
           try { await save(next) } catch (error) {
             // Never leave an in-memory grant usable when clearing disk credentials fails.
             record = next; storageError = true; state = 'unavailable'; publish(); throw error
@@ -438,7 +455,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
       return structuredClone(catalogVersion === 2 ? { catalogVersion, revision, defaultModelId, defaultImageModelId, models, imageModels } : models)
     },
     async listImageCatalog() {
-      checkImageIdentity()
+      checkProfileIdentity()
       const { imageModels, catalogVersion, defaultImageModelId } = await refreshCatalog()
       return structuredClone({ status: imageModels === undefined ? 'unsupported' : 'ready', models: imageModels ?? [],
         ...(catalogVersion === 2 ? { catalogVersion, ...(defaultImageModelId ? { defaultModelId: defaultImageModelId } : {}) } : {}) })
@@ -473,7 +490,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
       let response
       try {
         checkImageRequest()
-        checkImageIdentity()
+        checkProfileIdentity()
         const catalog = await refreshCatalog(combined)
         const rows = catalog.imageModels ?? []
         const selected = catalog.catalogVersion === 2
@@ -483,7 +500,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
         if (edit && selected.supportsEdits !== true) throw imageFailure('image-edit-unavailable')
         const auth = await credentials()
         checkImageRequest()
-        checkImageIdentity()
+        checkProfileIdentity()
         const fields = { model: selected.model ?? model, prompt, n: 1, response_format: 'b64_json' }
         let body
         let contentType
@@ -493,7 +510,7 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
           contentType = multipart.headers.get('content-type')
           body = await multipart.arrayBuffer()
           checkImageRequest()
-          checkImageIdentity()
+          checkProfileIdentity()
         } else {
           contentType = 'application/json'
           body = JSON.stringify(fields)
@@ -546,9 +563,9 @@ export async function createMoMoAccount({ userData, safeStorage, store: supplied
       return status()
     },
     async relayCredentials() {
-      if (!record?.identity || !canUseIdentity({ issuer: record.issuer, id: record.identity.id })) throw fail('needs-sign-in')
+      checkProfileIdentity()
       const auth = await credentials()
-      if (!canUseIdentity({ issuer: record.issuer, id: record.identity.id })) throw fail('needs-sign-in')
+      checkProfileIdentity()
       return { issuer: auth.issuer, token: auth.relay, generation: auth.generation }
     },
     async checkRelayDenial(mine) {

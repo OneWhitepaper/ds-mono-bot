@@ -102,7 +102,7 @@ export async function downloadArchive(url, timeout, options = {}) {
  * @param {string} cache - Download cache directory.
  * @returns {Promise<string>} verified local archive path
  */
-async function downloadPrimaryRuntimeAsset(url, sha256, cache) {
+export async function downloadPrimaryRuntimeAsset(url, sha256, cache) {
   mkdirSync(cache, { recursive: true })
   const destination = join(cache, sha256)
   let bytes

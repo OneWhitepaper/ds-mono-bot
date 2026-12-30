@@ -7,15 +7,43 @@ import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
+import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
+import { resolvePendingInboxUsers } from './session-transcript.js'
 
 const PAGE_SIZE = 40
-const MAX_SESSION_LOG_CACHE = 8
+export const EMPTY_AUTO_FILL_PAGE_SIZE = 200
+const MAX_SESSION_LOG_CACHE = 6
 const MAX_CACHED_SESSION_EVENTS = 250
+const MAX_SESSION_LOG_CACHE_BYTES = 16 * 1024 * 1024
+
+function estimateValueBytes(value, depth = 0) {
+  if (value === null || value === undefined) return 8
+  const type = typeof value
+  if (type === 'string') return value.length * 2 + 16
+  if (type === 'number' || type === 'boolean') return 8
+  if (depth >= 4 || type !== 'object') return 32
+  let total = 32
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) total += estimateValueBytes(value[i], depth + 1)
+    return total
+  }
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) total += key.length * 2 + estimateValueBytes(value[key], depth + 1)
+  }
+  return total
+}
+
+function estimateSessionLogBytes(log) {
+  const events = log?.events
+  if (!Array.isArray(events)) return 1024
+  let total = 1024
+  for (let i = 0; i < events.length; i += 1) total += estimateValueBytes(events[i], 0)
+  return total
+}
 
 // Scoped per `feed` instance so different sessions/tests never share cached logs,
 // while switching Bots or visiting Settings and returning paints instantaneously.
 const feedSessionLogCaches = new WeakMap()
-
 function getSessionLogCache(feed, fallbackRef) {
   if (feed && typeof feed === 'object') {
     let cache = feedSessionLogCaches.get(feed)
@@ -47,11 +75,20 @@ function writeCachedSessionLog(cache, key, entry) {
     cache.delete(key)
     return
   }
+  const bytes = estimateSessionLogBytes(entry.log)
+  if (bytes > MAX_SESSION_LOG_CACHE_BYTES) {
+    cache.delete(key)
+    return
+  }
   if (cache.has(key)) cache.delete(key)
-  cache.set(key, entry)
-  if (cache.size > MAX_SESSION_LOG_CACHE) {
+  cache.set(key, { ...entry, _bytes: bytes })
+  let totalBytes = 0
+  for (const item of cache.values()) totalBytes += item._bytes ?? 0
+  while (cache.size > MAX_SESSION_LOG_CACHE || (cache.size > 1 && totalBytes > MAX_SESSION_LOG_CACHE_BYTES)) {
     const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
+    if (oldest === undefined) break
+    totalBytes -= cache.get(oldest)?._bytes ?? 0
+    cache.delete(oldest)
   }
 }
 
@@ -86,9 +123,51 @@ export function sessionPromptIds(message) {
   return [message?.source?.rpcId, message?.id, message?.message?.id].filter(id => typeof id === 'string' && id !== '')
 }
 
-function userSummaryOf(event) {
-  const { text, attachments } = contentParts(event?.data?.content)
-  return { text, ...sessionAttachmentCounts(attachments), promptIds: sessionPromptIds(event?.data) }
+function userMessageSummary(data) {
+  const { text, attachments } = contentParts(data?.content)
+  let images = 0
+  let files = 0
+  const imageList = []
+  const fileList = []
+  for (const block of attachments) {
+    if (isUserPhoto(block)) {
+      images += 1
+      imageList.push({
+        name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+        mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+        bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+      })
+    } else if (block?.type === 'file') {
+      files += 1
+      fileList.push({
+        name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+        mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+        bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+      })
+    }
+  }
+  const requestId = typeof data?.source?.rpcId === 'string' && data.source.rpcId.trim() !== ''
+    ? data.source.rpcId.trim()
+    : undefined
+  return {
+    text,
+    images,
+    files,
+    imageList,
+    fileList,
+    promptIds: sessionPromptIds(data),
+    ...(data?.id !== undefined ? { id: data.id } : {}),
+    ...(requestId ? { requestId } : {}),
+  }
+}
+
+function userSummaryOf(event, sessionId) {
+  return {
+    ...userMessageSummary(event?.data),
+    ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
+    ...(Number.isSafeInteger(event?.seq) ? { seq: event.seq } : {}),
+    ...(event?.durable === true ? { durable: true } : {}),
+  }
 }
 
 function collectUserEvents(events) {
@@ -99,55 +178,120 @@ function collectUserEvents(events) {
   return out
 }
 
-// Recover reasoning start time from an activeAttempt's compact stream on reconnect,
-// falling back to `now` when live chunks arrive without a prior baseline timestamp.
-function reasoningStartFrom(log, existing, now) {
+function stepStartTimeOf(events, turn, step) {
+  if (!Array.isArray(events) || !Number.isInteger(turn)) return undefined
+  let hasEarlierAssistant = false
+  let turnStart
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]
+    if (
+      event?.type === 'step/start'
+      && event.data?.turn === turn
+      && event.data?.step === step
+      && Number.isFinite(event.time)
+      && event.time > 0
+    ) {
+      return event.time
+    }
+    if (event?.type === 'assistant/message' && event.data?.turn === turn && event.data?.step !== step) {
+      hasEarlierAssistant = true
+    }
+    if (event?.type === 'turn/start' && event.data?.turn === turn) {
+      if (Number.isFinite(event.time) && event.time > 0) turnStart = event.time
+      break
+    }
+  }
+  return !hasEarlierAssistant ? turnStart : undefined
+}
+
+// Recover reasoning start time from server timestamps (live chunks, activeAttempt's
+// compact stream on reconnect, or the step/turn start event), falling back to `now`
+// only when no server timestamp exists.
+export function reasoningStartFrom(log, existing, now) {
   const writing = log.writing
   if (!writing) return Object.keys(existing).length === 0 ? existing : {}
   const attemptId = writing.attemptId ?? 'live'
-  if (attemptId in existing) return existing
-  for (const record of Array.isArray(writing.base) ? writing.base : []) {
-    if (record?.type === 'reasoning-chunks' && Number.isFinite(record.time0)) {
-      return { ...existing, [attemptId]: record.time0 }
-    }
-    if (record?.type === 'chunk' && record.chunk?.type === 'block-start' && record.chunk?.blockType === 'reasoning' && Number.isFinite(record.time)) {
-      return { ...existing, [attemptId]: record.time }
+  let serverStart = Number.isFinite(writing.reasoningStartedAt) && writing.reasoningStartedAt > 0
+    ? writing.reasoningStartedAt
+    : undefined
+  if (serverStart === undefined) {
+    for (const record of Array.isArray(writing.base) ? writing.base : []) {
+      if (record?.type === 'reasoning-chunks' && Number.isFinite(record.time0) && record.time0 > 0) {
+        serverStart = record.time0
+        break
+      }
+      if (
+        record?.type === 'chunk'
+        && Number.isFinite(record.time)
+        && record.time > 0
+        && (
+          (record.chunk?.type === 'block-start' && record.chunk?.blockType === 'reasoning')
+          || record.chunk?.type === 'reasoning-delta'
+        )
+      ) {
+        serverStart = record.time
+        break
+      }
     }
   }
+  if (serverStart !== undefined) {
+    return existing[attemptId] === serverStart ? existing : { ...existing, [attemptId]: serverStart }
+  }
+  if (attemptId in existing) return existing
   const blocks = writingBlocks(log)
   if (blocks.some(block => block?.type === 'reasoning' && typeof block.text === 'string' && block.text.trim() !== '')) {
-    return { ...existing, [attemptId]: now }
+    const stepStart = stepStartTimeOf(log.events, writing.turn, writing.step)
+    return { ...existing, [attemptId]: stepStart ?? now }
   }
   return existing
-}
-
-function initialFollowState(cache, followKey, enabled) {
-  const cached = readCachedSessionLog(cache, followKey)
-  return {
-    cache,
-    followKey,
-    log: cached?.log ?? emptyLog(),
-    thinkingAt: cached?.thinkingAt ?? {},
-    loading: !cached && enabled,
-    paging: false,
-    failed: false,
-    pageFailed: false,
-    terminalError: null,
-    historyReloaded: false,
-    quietSeq: cached?.quietSeq ?? -1,
-    reloadEpoch: 0,
-  }
 }
 
 /**
  * Follows one Bot's current Session via `api/bot/session` and pages older records
  * via `session-page`, keeping `SessionLog` in sync across reconnects and read-only updates.
  */
-export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readOnly, readOnlyUpdatedAt, onUserMessage, onTitle, onClassicStats, keep, openFollow = openSessionFollow }) {
+const ROLLOVER_PRELOAD_TIMEOUT_MS = 1500
+const sameFollowState = (a, b) => a.log === b.log
+  && a.displaySessionId === b.displaySessionId
+  && a.thinkingAt === b.thinkingAt
+  && a.loading === b.loading
+  && a.paging === b.paging
+  && a.failed === b.failed
+  && a.pageFailed === b.pageFailed
+  && a.terminalError === b.terminalError
+  && a.historyReloaded === b.historyReloaded
+  && a.quietSeq === b.quietSeq
+  && a.reloadEpoch === b.reloadEpoch
+const makeFollowState = (sessionId, cached, enabled) => ({
+  log: cached ? cached.log : emptyLog(),
+  displaySessionId: sessionId,
+  thinkingAt: cached ? cached.thinkingAt : {},
+  loading: cached ? false : enabled,
+  paging: false,
+  failed: false,
+  pageFailed: false,
+  terminalError: null,
+  historyReloaded: false,
+  quietSeq: cached ? cached.quietSeq : -1,
+  reloadEpoch: 0,
+})
+
+export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readOnly, readOnlyUpdatedAt, onUserMessage, onTitle, onPendingInboxIdsChange, onClassicStats, keep, openFollow = openSessionFollow, ownerKey = null, preloadEarlier = null }) {
   const localCacheRef = useRef(null)
-  const cache = getSessionLogCache(feed, localCacheRef)
-  const followKey = enabled && sessionId ? JSON.stringify([sessionId, parent, mode]) : ''
-  const [state, setState] = useState(() => initialFollowState(cache, followKey, enabled))
+  const cacheKey = enabled && sessionId ? `${sessionId}\0${parent ?? ''}\0${mode ?? ''}` : ''
+  const [followState, setState] = useState(() => makeFollowState(
+    sessionId,
+    cacheKey ? readCachedSessionLog(getSessionLogCache(feed, localCacheRef), cacheKey) : null,
+    enabled,
+  ))
+  const prevTargetRef = useRef({ ownerKey, sessionId, parent, mode, enabled, feed })
+  const previous = prevTargetRef.current
+  const sameStream = previous.feed === feed && previous.parent === parent && previous.mode === mode && previous.enabled === enabled
+  const rollover = Boolean(sameStream && enabled && ownerKey && previous.ownerKey === ownerKey && previous.sessionId && previous.sessionId !== sessionId)
+  // Keep the preceding segment only for a rollover within the same conversation.
+  const state = (sameStream && previous.sessionId === sessionId) || rollover
+    ? followState
+    : makeFollowState(sessionId, cacheKey ? readCachedSessionLog(getSessionLogCache(feed, localCacheRef), cacheKey) : null, enabled)
   const logRef = useRef(state.log)
   const thinkingAtRef = useRef(state.thinkingAt)
   const quietSeqRef = useRef(state.quietSeq)
@@ -160,13 +304,23 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
   const openedRef = useRef(false)
   const resyncRef = useRef(false)
   const seenUserSeqsRef = useRef(new Set())
-  const readOnlyRevision = useRef({})
+  const seenDurableUserSeqsRef = useRef(new Set())
+  const seenInboxKeysRef = useRef(new Set())
+  const pendingIdsSigRef = useRef('')
+  const readOnlyUpdatedAtRef = useRef(readOnlyUpdatedAt)
+  const holdingRolloverRef = useRef(false)
   const onUserRef = useRef(onUserMessage)
   onUserRef.current = onUserMessage
   const onTitleRef = useRef(onTitle)
   onTitleRef.current = onTitle
+  const onPendingIdsRef = useRef(onPendingInboxIdsChange)
+  onPendingIdsRef.current = onPendingInboxIdsChange
   const openFollowRef = useRef(openFollow)
   openFollowRef.current = openFollow
+  const feedRef = useRef(feed)
+  feedRef.current = feed
+  const preloadEarlierRef = useRef(preloadEarlier)
+  preloadEarlierRef.current = preloadEarlier
 
   useEffect(() => {
     const myGen = ++genRef.current
@@ -174,15 +328,122 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     pagingRef.current = false
     openedRef.current = false
     resyncRef.current = false
-    const initial = initialFollowState(cache, followKey, enabled)
+    readOnlyUpdatedAtRef.current = readOnlyUpdatedAt
+    const cache = getSessionLogCache(feedRef.current, localCacheRef)
+    const key = enabled && sessionId ? `${sessionId}\0${parent ?? ''}\0${mode ?? ''}` : ''
+    const cached = key ? readCachedSessionLog(cache, key) : null
+    const sameOwnerRollover = rollover && !cached
+    prevTargetRef.current = { ownerKey, sessionId, parent, mode, enabled, feed }
+    holdingRolloverRef.current = sameOwnerRollover
+    const initialLog = cached ? cached.log : emptyLog()
+    const initialThinkingAt = cached ? cached.thinkingAt : {}
+    const initialQuietSeq = cached ? cached.quietSeq : -1
     seenUserSeqsRef.current = new Set()
-    logRef.current = initial.log
-    thinkingAtRef.current = initial.thinkingAt
-    quietSeqRef.current = initial.quietSeq
+    seenDurableUserSeqsRef.current = new Set()
+    seenInboxKeysRef.current = new Set()
+    logRef.current = initialLog
+    thinkingAtRef.current = initialThinkingAt
+    quietSeqRef.current = initialQuietSeq
     flushFramesRef.current = null
     reopenFollowRef.current = null
-    setState(initial)
-    if (!enabled || !sessionId) return undefined
+    let rolloverPreloadDone = !sameOwnerRollover
+    let rolloverPreloadPromise = null
+    let rolloverTimer = null
+    const clearRolloverTimer = () => {
+      if (rolloverTimer !== null) {
+        clearTimeout(rolloverTimer)
+        rolloverTimer = null
+      }
+    }
+    if (sameOwnerRollover && typeof preloadEarlierRef.current === 'function') {
+      const preload = preloadEarlierRef.current
+      const preloadPages = async () => {
+        const entries = []
+        let cursor
+        let itemCount = 0
+        for (let i = 0; i < 3; i += 1) {
+          if (genRef.current !== myGen) return
+          const page = await Promise.resolve(preload(sessionId, cursor, true))
+          if (genRef.current !== myGen || !page) break
+          entries.push({ page, cursorUsed: cursor })
+          itemCount += Array.isArray(page.items) ? page.items.length : 0
+          cursor = page.cursor
+          if (!cursor || itemCount >= 12) break
+        }
+        if (genRef.current === myGen && entries.length > 0) primeEarlierPages(sessionId, entries)
+      }
+      rolloverPreloadPromise = Promise.race([
+        preloadPages().catch(() => {}),
+        new Promise((resolve) => { rolloverTimer = setTimeout(resolve, ROLLOVER_PRELOAD_TIMEOUT_MS) }),
+      ]).finally(() => {
+        clearRolloverTimer()
+        rolloverPreloadDone = true
+      })
+    } else {
+      rolloverPreloadDone = true
+    }
+    if (!sameOwnerRollover) {
+      const nextState = makeFollowState(sessionId, cached, enabled)
+      nextState.log = initialLog
+      nextState.thinkingAt = initialThinkingAt
+      nextState.quietSeq = initialQuietSeq
+      setState(current => (sameFollowState(current, nextState) ? current : nextState))
+    }
+    const syncPendingIds = (entries) => {
+      let sig = ''
+      if (entries.length > 0) {
+        const ids = []
+        for (const { message } of entries) {
+          if (typeof message?.id === 'string' && message.id !== '') ids.push(message.id)
+          if (typeof message?.source?.rpcId === 'string' && message.source.rpcId !== '') ids.push(message.source.rpcId)
+        }
+        sig = ids.join('\0')
+      }
+      if (sig === pendingIdsSigRef.current) return
+      pendingIdsSigRef.current = sig
+      onPendingIdsRef.current?.(sig === '' ? null : new Set(sig.split('\0')))
+    }
+
+    if (!enabled || !sessionId) {
+      syncPendingIds([])
+      return undefined
+    }
+    syncPendingIds(cached ? resolvePendingInboxUsers(cached.log) : [])
+
+    const notifyUserEvents = (events, isInitial, eventSessionId) => {
+      const sid = eventSessionId ?? logRef.current?.header?.id ?? sessionId
+      for (const userEv of collectUserEvents(events)) {
+        const alreadySeen = seenUserSeqsRef.current.has(userEv.seq)
+        const newlyDurable = userEv.durable === true && !seenDurableUserSeqsRef.current.has(userEv.seq)
+        if (alreadySeen && !newlyDurable) continue
+        seenUserSeqsRef.current.add(userEv.seq)
+        if (userEv.durable === true) seenDurableUserSeqsRef.current.add(userEv.seq)
+        const summary = userSummaryOf(userEv, sid)
+        onUserRef.current?.(
+          summary.text,
+          userEv.time,
+          isInitial,
+          alreadySeen
+            ? { ...summary, committed: true, pendingAlreadyCleared: true }
+            : { ...summary, committed: true },
+        )
+      }
+    }
+
+    const notifyPendingInbox = (nextLog, isInitial) => {
+      const entries = resolvePendingInboxUsers(nextLog)
+      syncPendingIds(entries)
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]
+        const summary = userMessageSummary(entry.message)
+        const key = entry.message?.id ? `id:${entry.message.id}`
+          : (summary.requestId ? `rpc:${summary.requestId}` : `anon:${entry.origin}:${i}:${entry.time ?? ''}:${summary.text}`)
+        if (seenInboxKeysRef.current.has(key)) continue
+        seenInboxKeysRef.current.add(key)
+        const time = isInitial && !summary.requestId && !Number.isFinite(entry.time) ? 0 : entry.time
+        onUserRef.current?.(summary.text, time, isInitial, summary)
+      }
+    }
 
     const fillGap = async (myGapGen, prevLastSeq, openingFirstSeq, snapshotCursor, snapshotHasMore) => {
       const isCurrent = () => genRef.current === myGen && gapGenRef.current === myGapGen
@@ -193,6 +454,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         const kept = cur.events.filter(ev => ev.seq >= openingFirstSeq)
         const replaced = { ...cur, events: kept, hasMore: snapshotHasMore, revision: cur.revision + 1 }
         logRef.current = replaced
+        notifyPendingInbox(replaced, false)
         setState(current => ({
           ...current,
           log: replaced,
@@ -238,16 +500,12 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         flushFramesRef.current?.()
         const cur = logRef.current
         const gapEvents = pages.flat().filter(ev => ev.seq > prevLastSeq && ev.seq < openingFirstSeq)
-        for (const userEv of collectUserEvents(gapEvents)) {
-          if (seenUserSeqsRef.current.has(userEv.seq)) continue
-          seenUserSeqsRef.current.add(userEv.seq)
-          const summary = userSummaryOf(userEv)
-          onUserRef.current?.(summary.text, userEv.time, false, summary)
-        }
+        notifyUserEvents(gapEvents, false, cur.header?.id ?? sessionId)
         const head = cur.events.filter(ev => ev.seq <= prevLastSeq)
         const tail = cur.events.filter(ev => ev.seq >= openingFirstSeq)
         const spliced = { ...cur, events: [...head, ...gapEvents, ...tail], revision: cur.revision + 1 }
         logRef.current = spliced
+        notifyPendingInbox(spliced, false)
         setState(current => ({ ...current, log: spliced, pageFailed: false, quietSeq: Math.max(current.quietSeq, openingFirstSeq - 1) }))
       } else {
         // The durable log genuinely no longer reaches the earlier prefix; fall back cleanly.
@@ -304,7 +562,6 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       let anyReloaded = false
       let needReopen = false
       for (const data of batch) {
-        const before = logRef.current
         if (data?.type === 'snapshot') gapGenRef.current += 1
         const resyncing = data?.type === 'snapshot' && resyncRef.current
         let next
@@ -343,8 +600,9 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           next = applyFrame(logRef.current, data)
         }
         logRef.current = next.log
-        if (!next.reopen && next.log !== before) {
-          if (data?.type === 'snapshot') {
+        // Notify new user messages and host-authoritative pending inbox rows (steered / claimed)
+        // so optimistic "Sending…" bubbles hand off one-for-one without duplication or gaps.
+        if (data?.type === 'snapshot') {
             const projected = data.projections?.values?.title
             const titleEvent = data.records?.map(record => record.event).findLast(event => event?.type === 'session/title')
             const title = typeof projected === 'string' ? projected : projected?.title ?? titleEvent?.data?.title
@@ -352,29 +610,18 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
               // A projection covers titles whose event is outside the opening page.
               onTitleRef.current?.({ sessionId, title, seq: data.projections?.asOfSeq ?? data.cursor })
             }
-          } else if (data?.type === 'event' && data.event?.type === 'session/title') {
-            onTitleRef.current?.({ sessionId, title: data.event.data?.title, seq: data.event.seq })
-          }
-        }
-        // Notify new user messages so optimistic pending bubbles clear one-for-one without
-        // matching historical duplicates or dropping messages on a gap-reopen frame.
-        if (data?.type === 'snapshot') {
           anySnapshot = true
           const initial = !openedRef.current
           openedRef.current = true
-          const users = collectUserEvents(data.records?.map(record => record.event))
-          for (const userEv of users) {
-            if (seenUserSeqsRef.current.has(userEv.seq)) continue
-            seenUserSeqsRef.current.add(userEv.seq)
-            const summary = userSummaryOf(userEv)
-            onUserRef.current?.(summary.text, userEv.time, initial, summary)
+          notifyUserEvents(data.records?.map(record => record.event), initial, data.header?.id ?? logRef.current?.header?.id ?? sessionId)
+          notifyPendingInbox(next.log, initial)
+        } else if (!next.reopen && data?.type === 'event') {
+          const evType = data.event?.type
+          if (evType === 'session/title') {
+            onTitleRef.current?.({ sessionId, title: data.event.data?.title, seq: data.event.seq })
           }
-        } else if (!next.reopen && data?.type === 'event' && data.event?.type === 'user/message' && data.event.data?.source?.kind === 'user') {
-          if (!seenUserSeqsRef.current.has(data.event.seq)) {
-            seenUserSeqsRef.current.add(data.event.seq)
-            const summary = userSummaryOf(data.event)
-            onUserRef.current?.(summary.text, data.event.time, false, summary)
-          }
+          if (evType === 'user/message') notifyUserEvents([data.event], false, logRef.current?.header?.id ?? sessionId)
+          if (evType === 'agent/inbox/spliced' || pendingIdsSigRef.current !== '') notifyPendingInbox(next.log, false)
         }
         if (reloaded) anyReloaded = true
         if (next.reopen) {
@@ -382,40 +629,52 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           break
         }
       }
-      const committedLog = logRef.current
-      const now = Date.now()
-      const nextCursor = Number.isFinite(committedLog.cursor) ? committedLog.cursor : -1
-      setState((current) => {
-        const nextThinkingAt = reasoningStartFrom(committedLog, current.thinkingAt, now)
-        const nextHistoryReloaded = current.historyReloaded || anyReloaded
-        const nextReloadEpoch = anyReloaded ? current.reloadEpoch + 1 : current.reloadEpoch
-        const nextQuietSeq = anyReloaded
-          ? Math.max(0, nextCursor)
-          : (anySnapshot ? Math.max(current.quietSeq, nextCursor) : current.quietSeq)
-        thinkingAtRef.current = nextThinkingAt
-        quietSeqRef.current = nextQuietSeq
-        if (
-          current.log === committedLog
-          && current.thinkingAt === nextThinkingAt
-          && !current.loading
-          && !current.failed
-          && current.terminalError === null
-          && current.historyReloaded === nextHistoryReloaded
-          && current.reloadEpoch === nextReloadEpoch
-          && current.quietSeq === nextQuietSeq
-        ) return current
-        return {
-          ...current,
-          log: committedLog,
-          thinkingAt: nextThinkingAt,
-          loading: false,
-          failed: false,
-          terminalError: null,
-          historyReloaded: nextHistoryReloaded,
-          reloadEpoch: nextReloadEpoch,
-          quietSeq: nextQuietSeq,
+      const commitLogState = () => {
+        const committedLog = logRef.current
+        const now = Date.now()
+        const nextCursor = Number.isFinite(committedLog.cursor) ? committedLog.cursor : -1
+        setState((current) => {
+          const rolled = current.displaySessionId !== sessionId
+          const nextThinkingAt = reasoningStartFrom(committedLog, rolled ? {} : current.thinkingAt, now)
+          const nextQuietSeq = (rolled || anyReloaded)
+            ? Math.max(0, nextCursor)
+            : (anySnapshot ? Math.max(current.quietSeq, nextCursor) : current.quietSeq)
+          thinkingAtRef.current = nextThinkingAt
+          quietSeqRef.current = nextQuietSeq
+          const nextState = {
+            ...current,
+            log: committedLog,
+            displaySessionId: sessionId,
+            thinkingAt: nextThinkingAt,
+            loading: false,
+            paging: rolled ? false : current.paging,
+            failed: false,
+            pageFailed: rolled ? false : current.pageFailed,
+            terminalError: null,
+            historyReloaded: rolled ? anyReloaded : (current.historyReloaded || anyReloaded),
+            reloadEpoch: rolled ? (anyReloaded ? 1 : 0) : (anyReloaded ? current.reloadEpoch + 1 : current.reloadEpoch),
+            quietSeq: nextQuietSeq,
+          }
+          return sameFollowState(current, nextState) ? current : nextState
+        })
+      }
+      if (holdingRolloverRef.current) {
+        if (!openedRef.current) {
+          if (needReopen) reopenFollow()
+          return
         }
-      })
+        if (!rolloverPreloadDone && rolloverPreloadPromise) {
+          void rolloverPreloadPromise.then(() => {
+            if (genRef.current !== myGen || !holdingRolloverRef.current) return
+            holdingRolloverRef.current = false
+            commitLogState()
+          })
+          if (needReopen) reopenFollow()
+          return
+        }
+        holdingRolloverRef.current = false
+      }
+      commitLogState()
       if (needReopen) reopenFollow()
     }
     flushFramesRef.current = flushFrames
@@ -490,15 +749,18 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           || data?.code === 'bot/stale'
           || data?.code === 'bot/stream-overflow'
           || data?.code === CORRUPT_SESSION_CODE
+        holdingRolloverRef.current = false
         setState(current => ({
           ...current,
+          displaySessionId: sessionId,
           loading: false,
           failed: !terminal && !openedRef.current,
           terminalError: terminal ? data : current.terminalError,
         }))
       } else if (event === 'lost') {
         if (pendingFrames.length > 0) flushFrames()
-        setState(current => (openedRef.current ? current : { ...current, failed: true, loading: false }))
+        holdingRolloverRef.current = false
+        setState(current => (openedRef.current ? current : { ...current, displaySessionId: sessionId, failed: true, loading: false }))
       }
     }
     const prefetched = openFollowRef.current === openSessionFollow && !onClassicStats
@@ -519,8 +781,8 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       for (const [ev, data] of prefetched.queued) onFollowEvent(ev, data)
     }
     return () => {
-      if (followKey && logRef.current?.header && logRef.current.writing === null) {
-        writeCachedSessionLog(cache, followKey, {
+      if (key && logRef.current?.header && logRef.current.writing === null) {
+        writeCachedSessionLog(cache, key, {
           log: logRef.current,
           thinkingAt: thinkingAtRef.current,
           quietSeq: quietSeqRef.current,
@@ -528,6 +790,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       }
       if (genRef.current === myGen) genRef.current += 1
       gapGenRef.current += 1
+      clearRolloverTimer()
       clearPending()
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -538,7 +801,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       if (!parent) onClassicStats?.(null)
       if (followRef.current === handle) followRef.current = null
     }
-  }, [cache, followKey, sessionId, parent, mode, enabled, onClassicStats])
+  }, [sessionId, parent, mode, enabled, feed, onClassicStats, ownerKey])
 
   // Read-only windows only receive the opening snapshot from DSH (host/session-follow.js):
   // reopen when the team live feed reports a revision/unresumed reconnect, or when the
@@ -551,18 +814,21 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
   }, [enabled, sessionId, parent, mode, feed, readOnly])
 
   useEffect(() => {
-    const previous = readOnlyRevision.current
-    readOnlyRevision.current = { cache, followKey, updatedAt: readOnlyUpdatedAt }
-    if (!readOnly || !followKey || previous.cache !== cache || previous.followKey !== followKey) return
-    if (Number.isFinite(readOnlyUpdatedAt) && Number.isFinite(previous.updatedAt) && readOnlyUpdatedAt > previous.updatedAt) {
+    const prev = readOnlyUpdatedAtRef.current
+    readOnlyUpdatedAtRef.current = readOnlyUpdatedAt
+    if (!enabled || !readOnly || !sessionId) return
+    if (Number.isFinite(readOnlyUpdatedAt) && Number.isFinite(prev) && readOnlyUpdatedAt > prev) {
       reopenFollowRef.current?.()
     }
-  }, [cache, followKey, readOnly, readOnlyUpdatedAt])
+  }, [enabled, readOnly, sessionId, readOnlyUpdatedAt])
 
-  const loadEarlier = useCallback(async (scroller) => {
+  const loadEarlier = useCallback(async (scroller, options) => {
     if (!enabled || !sessionId || pagingRef.current) return
     const beforeSeq = pageBefore(logRef.current)
     if (beforeSeq === undefined) return
+    const requestedMax = Number.isInteger(options?.maxMessages) && options.maxMessages > 0
+      ? options.maxMessages
+      : PAGE_SIZE
     const myGen = genRef.current
     pagingRef.current = true
     setState(current => ({ ...current, paging: true, pageFailed: false }))
@@ -572,27 +838,27 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         ...(parent ? { parent } : {}),
         ...(mode ? { mode } : {}),
         beforeSeq,
-        maxMessages: PAGE_SIZE,
+        maxMessages: requestedMax,
       })
       if (genRef.current !== myGen) return
       flushFramesRef.current?.()
-      const prev = logRef.current
+      const currentFirst = pageBefore(logRef.current)
       const records = Array.isArray(page?.records) ? page.records : []
-      let next = addPage(prev, page)
-      if (next !== prev) {
+      let next = addPage(logRef.current, page)
+      if (next !== logRef.current) {
         for (const userEv of collectUserEvents(records.map(record => record.event))) {
           seenUserSeqsRef.current.add(userEv.seq)
         }
         // Only anchor scroll when the page actually prepended onto the active log.
         if (scroller && keep) keep.current = scroller.scrollHeight - scroller.scrollTop
         logRef.current = next
-      } else if (pageBefore(prev) === beforeSeq && records.length === 0 && page?.hasMore === false) {
+      } else if (currentFirst === beforeSeq && records.length === 0 && page?.hasMore === false) {
         // Exhausted current segment with zero older records: clear `hasMore` so `Load earlier`
         // does not stay stuck and `EarlierParts` can mount for previous parts.
-        next = { ...prev, hasMore: false, revision: prev.revision + 1 }
+        next = { ...logRef.current, hasMore: false, revision: logRef.current.revision + 1 }
         logRef.current = next
       }
-      setState(current => ({ ...current, log: next, paging: false, pageFailed: next === prev && pageBefore(next) === beforeSeq }))
+      setState(current => ({ ...current, log: next, paging: false, pageFailed: false }))
     } catch {
       if (genRef.current !== myGen) return
       setState(current => ({ ...current, paging: false, pageFailed: true }))
@@ -606,22 +872,19 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     reopenFollowRef.current?.()
   }, [])
 
-  // Effects reset the stream after render; old facts must never reach a new Session.
-  const view = state.cache === cache && state.followKey === followKey
-    ? state
-    : initialFollowState(cache, followKey, enabled)
   return {
-    log: view.log,
-    loading: view.loading,
-    paging: view.paging,
-    failed: view.failed,
-    pageFailed: view.pageFailed,
-    terminalError: view.terminalError,
-    historyReloaded: view.historyReloaded,
-    quietSeq: view.quietSeq,
-    reloadEpoch: view.reloadEpoch,
-    hasMore: pageBefore(view.log) !== undefined,
-    thinkingAt: view.thinkingAt,
+    log: state.log,
+    displaySessionId: state.displaySessionId,
+    loading: state.loading,
+    paging: state.paging,
+    failed: state.failed,
+    pageFailed: state.pageFailed,
+    terminalError: state.terminalError,
+    historyReloaded: state.historyReloaded,
+    quietSeq: state.quietSeq,
+    reloadEpoch: state.reloadEpoch,
+    hasMore: pageBefore(state.log) !== undefined,
+    thinkingAt: state.thinkingAt,
     loadEarlier,
     retry,
   }

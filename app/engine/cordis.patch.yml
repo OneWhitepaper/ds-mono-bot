@@ -14,16 +14,44 @@
     personaPrefix: >-
       You are a coding agent powered by the {{model}} model.
 
-# Keep automatic titles on the conversation route unless the profile opts in.
-- id: auxiliary-model-session-title
-  config:
-    model: primary
-
 # Full-text session search stays opt-in to keep startup quiet.
 - id: session-query-sqlite
   config:
     path: ':memory:'
     openAt: never
+
+- id: session-search-sqlite
+  config:
+    warmup: false
+
+# Lock all auxiliary model slots to each Session's own primary model so DSH
+# never silently routes background tasks or Private Bot prompts to another provider.
+- id: auxiliary-model
+  config:
+    model: automatic
+    candidates: []
+
+- id: auxiliary-model-session-title
+  config:
+    model: primary
+
+- id: auxiliary-model-timeline-report
+  config:
+    model: primary
+
+- id: auxiliary-model-translation
+  config:
+    model: primary
+
+- id: auxiliary-model-auto-review
+  config:
+    model: primary
+
+# MoMo bot manages per-Bot workDir and extraDirs via extra-folders.js; disable
+# session-environment so workspace-attached Bots with isolated folders never
+# inherit extra writable roots or prompt hints from the shared team workspace.
+- id: session-environment
+  disabled: true
 
 - insert:
     # Loopback HTTP transport for the desktop window and ds-bot's /api/bot
@@ -34,9 +62,9 @@
       config:
         host: 127.0.0.1
         port: !!js "Number(process.env.DS_BOT_PORT) || 0"
-        compression: gzip
-        compressionLevel: 1
-        compressionThresholdBytes: 1024
+        # Local loopback (127.0.0.1) has multi-GB/s kernel copy bandwidth; gzip
+        # only burns Host zlib + Chromium gunzip CPU on every local API response.
+        compression: none
 
     - id: connection
       name: '@deepseek-ai/dsh-client-connection'
@@ -46,8 +74,7 @@
     - id: authentication-token
       name: '@deepseek-ai/dsh-host-authentication-token'
 
-    # This package's own plugin (index.js): admitted HTML and static assets for
-    # MoMo bot's built frontend (app/ui/dist).
+    # Static asset server for MoMo bot's built frontend (app/ui/dist).
     - id: engine-index
       name: dsbot-engine
 
@@ -68,6 +95,9 @@
 
     - id: workspace-changes
       name: '@deepseek-ai/dsh-workspace-changes'
+      config:
+        # Tools wait for the baseline snapshot; use DSH's newer default on the pinned engine.
+        timeoutMs: 3000
 
     - id: session-controller
       name: '@deepseek-ai/dsh-api-session-controller'
@@ -75,6 +105,9 @@
     # Host reading records used by the desktop Agent session menu.
     - id: ui-session-status
       name: '@deepseek-ai/dsh-client-ui-session-status'
+
+    - id: ui-agent-preset
+      name: '@deepseek-ai/dsh-client-ui-agent-preset'
 
     # Host-only Cordis runtime & inspect providers for the cordis preset (Creator Mode).
     - id: cordis-host-runner
@@ -181,8 +214,7 @@
 - id: tool-web
   disabled: true
 
-- insert:
-    - id: agent-preset-registry
-      name: '@deepseek-ai/dsh-agent-preset-registry'
-      config:
-        default: standard
+- id: agent-preset-registry
+  disabled: false
+  config:
+    default: ptc

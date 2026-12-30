@@ -1,9 +1,8 @@
 // The inbox: everything across the team that waits on the user, in one list.
 // It is derived from the state that already holds each thing — approvals, cards,
-// requests, holds, blocked Bots, paused work, proposals. A bounded journal keeps
-// only their identities after they stop waiting. Every surface reads this list:
-// the sidebar's counts and marks, the inbox page, the phone's Needs you page and
-// its pushes, and the desktop notifications.
+// requests, holds, blocked Bots, proposals — and adds no record of its
+// own. Every surface reads this one list: the sidebar's counts and marks, the inbox
+// page, the phone's Needs you page and its pushes, and the desktop notifications.
 //
 // Groups, in the order they are worked:
 //   decide  — a Bot stopped on the user's answer;
@@ -11,6 +10,76 @@
 //   suggest — proposals that stop nothing.
 // Inside a group the item that has waited longest comes first.
 import { SOURCE_KIND } from './constants.js'
+
+import { groupBlockSession, pendingPartSwitchSession } from './store.js'
+
+function parseEventAlertTargets(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return null
+  if (Array.isArray(body.items)) {
+    const out = []
+    for (const entry of body.items.slice(0, 200)) {
+      if (typeof entry === 'string' && entry.trim() !== '') {
+        out.push({ ref: entry.trim() })
+      } else if (entry !== null && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.ref === 'string' && entry.ref.trim() !== '') {
+        out.push({
+          ref: entry.ref.trim(),
+          ...(typeof entry.at === 'number' && Number.isFinite(entry.at) ? { at: entry.at } : {}),
+        })
+      } else {
+        return null
+      }
+    }
+    return out
+  }
+  if (Array.isArray(body.refs)) {
+    const out = []
+    for (const ref of body.refs.slice(0, 200)) {
+      if (typeof ref === 'string' && ref.trim() !== '') out.push({ ref: ref.trim() })
+      else return null
+    }
+    return out
+  }
+  if (typeof body.ref === 'string' && body.ref.trim() !== '') {
+    return [{
+      ref: body.ref.trim(),
+      ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}),
+    }]
+  }
+  return null
+}
+
+// The channel endpoints that act on the inbox's dismissible items. Both routes are
+// registered here (channel.js keeps no inline cases for them): writes, so read-only
+// windows are refused by the registry's default.
+export function inboxRoutes(rt) {
+  return {
+    'dismiss-blocked': {
+      readOnly: false,
+      handler: async ({ body }) => {
+        await rt.load()
+        // Dismiss one or more blocked-Bot failure notices from Inbox without retrying.
+        const targets = Array.isArray(body.items)
+          ? body.items.slice(0, 200)
+          : typeof body.botId === 'string' && body.botId.trim() !== ''
+            ? [{ botId: body.botId.trim(), ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}) }]
+            : null
+        if (targets === null) throw Object.assign(new Error('Choose a Bot first'), { code: 'bot/invalid' })
+        return rt.dismissBlocked(targets)
+      },
+    },
+    'dismiss-event-alert': {
+      readOnly: false,
+      handler: async ({ body }) => {
+        await rt.load()
+        // Dismiss one or more event-alert notices (watch pause alerts or notify alerts).
+        const targets = parseEventAlertTargets(body)
+        if (targets === null) throw Object.assign(new Error('Choose an alert first'), { code: 'bot/invalid' })
+        if (typeof rt.dismissEventAlert !== 'function') return { dismissed: [] }
+        return rt.dismissEventAlert(targets)
+      },
+    },
+  }
+}
 
 export const INBOX_GROUPS = ['decide', 'fix', 'suggest']
 const GROUP_OF = {
@@ -84,7 +153,7 @@ export function install(rt) {
     ...(typeof sessionId === 'string' ? { sessionId } : {}),
   })
 
-  function collect() {
+  function collect(precomputed) {
     const items = []
     const add = (kind, ref, at, place, extra = {}) => {
       if (!known(place.botId, place.roomId)) return
@@ -93,7 +162,7 @@ export function install(rt) {
 
     // Tool approvals in a Bot's chat, a group, or a background task. One the model is
     // still reviewing is not the user's yet; one this window cannot answer is another's.
-    for (const approval of rt.approvalsView?.() ?? []) {
+    for (const approval of precomputed?.approvals ?? rt.approvalsView?.() ?? []) {
       if (approval.answerable === false || approval.review?.status === 'reviewing') continue
       const code = clip(approval.detail?.code)
       const note = clip(approval.detail?.text)
@@ -136,7 +205,7 @@ export function install(rt) {
     pending(state.secretRequests, (botId, request, sessionId) => {
       if (request.roomId !== undefined && sessionId === undefined) return
       const [place, extra] = request.roomId === undefined ? requestPlace(botId, request) : [{ botId }, {}]
-      add('secret', request.id, request.askedAt, place, { text: clip(request.name), need: request.kind === 'fill' ? 'fill' : 'allow', ...extra })
+      add('secret', request.id, request.askedAt, place, { text: clip(request.name), need: request.kind === 'replace' ? 'replace' : request.kind === 'fill' ? 'fill' : 'allow', ...extra })
     }, (botId, request) => request.roomId === undefined ? request.sessionId : rt.actionableGroupSecretSession(botId, request))
     pending(state.connectorRequests, (botId, request) => {
       const [place, extra] = requestPlace(botId, request)
@@ -149,7 +218,7 @@ export function install(rt) {
 
     // A Bot waiting for the user to let it use an app, or to finish a step in its
     // browser or on the computer that it handed over.
-    const computer = rt.computerLive?.() ?? {}
+    const computer = precomputed?.computerLive ?? rt.computerLive?.() ?? {}
     for (const ask of Object.values(computer.asks ?? {})) {
       add('computer', ask.id, ask.at, ask, { text: clip(ask.appName) })
     }
@@ -158,7 +227,7 @@ export function install(rt) {
       if (hold?.by !== 'bot' && hold?.fromBot !== true && hold?.callId === undefined && !legacyBotReason) continue
       add('handoff', hold.id ?? botId, hold.at, { botId, sessionId: rt.chatOf?.(botId) }, { surface: 'computer', text: clip(hold.note), reason: String(hold.reason ?? '') })
     }
-    for (const [botId, hold] of Object.entries(rt.browserChannel?.holdSnapshot?.() ?? {})) {
+    for (const [botId, hold] of Object.entries(precomputed?.browserHolds ?? rt.browserChannel?.holdSnapshot?.() ?? {})) {
       if (hold?.callId === undefined) continue
       add('handoff', hold.callId, hold.at, { botId, sessionId: hold.sessionId ?? rt.chatOf?.(botId) }, { surface: 'browser', text: clip(hold.note || hold.reason), reason: String(hold.reason ?? '') })
     }
@@ -181,7 +250,18 @@ export function install(rt) {
     const catalogKnown = (rt.cachedCatalog?.() ?? []).length > 0
     for (const bot of Object.values(state.bots ?? {})) {
       if (bot.blocked != null) {
-        add('blocked', bot.id, bot.blocked.at, { botId: bot.id, sessionId: rt.chatOf?.(bot.id) }, {
+        const { roomId } = bot.blocked
+        const liveSessionId = roomId === undefined
+          ? (rt.chatOf?.(bot.id) ?? bot.blocked.sessionId)
+          : groupBlockSession(state.rooms, bot.id, bot.blocked)
+        const pendingSwitchSid = roomId !== undefined && liveSessionId === undefined
+          ? pendingPartSwitchSession(state.switching, state.rooms, bot.id, bot.blocked)
+          : undefined
+        if (roomId !== undefined && liveSessionId === undefined && pendingSwitchSid === undefined) continue
+        const sessionId = liveSessionId ?? pendingSwitchSid
+        // The DM repair action has always followed its current part.
+        const target = roomId === undefined ? { sessionId } : { sessionId, roomId }
+        add('blocked', bot.id, bot.blocked.at, { botId: bot.id, ...target }, {
           text: String(bot.blocked.code ?? ''),
           ...(bot.blocked.status !== undefined ? { status: bot.blocked.status } : {}),
           ...(bot.blocked.provider ? { provider: String(bot.blocked.provider) } : {}),
@@ -211,7 +291,7 @@ export function install(rt) {
     }
 
     // Skills and AGENTS.md rules a Bot proposes to keep.
-    for (const [botId, proposals] of Object.entries(rt.learningView?.() ?? {})) {
+    for (const [botId, proposals] of Object.entries(precomputed?.learning ?? rt.learningView?.() ?? {})) {
       for (const proposal of proposals) {
         const label = proposal.kind === 'agents' ? `${proposal.folder}/AGENTS.md` : `skills/${proposal.name}/SKILL.md`
         add('learning', proposal.id, proposal.at, { botId, sessionId: rt.chatOf?.(botId) }, { text: clip(label), proposal: proposal.kind === 'agents' ? 'agents' : 'skill' })
@@ -262,7 +342,7 @@ export function install(rt) {
       journalTimer = undefined
       if (!journalDirty || stopped || rt.readOnly?.() !== undefined) return
       const snapshot = state.inboxJournal
-      void rt.save({ required: true }).then(() => {
+      void rt.save({ required: true, journalFlush: true }).then(() => {
         if (state.inboxJournal === snapshot) {
           journalDirty = false
           clearTimeout(journalTimer)
@@ -298,8 +378,9 @@ export function install(rt) {
       if (!next || next.at !== item.at) addHistory({ ...item, resolvedAt: now })
     }
     history.sort((a, b) => b.resolvedAt - a.resolvedAt || b.at - a.at || a.id.localeCompare(b.id))
-    const sessions = readableSessions()
-    const reads = Object.fromEntries(Object.entries(raw?.reads && typeof raw.reads === 'object' ? raw.reads : {})
+    const entries = Object.entries(raw?.reads && typeof raw.reads === 'object' ? raw.reads : {})
+    const sessions = entries.length ? readableSessions() : undefined
+    const reads = Object.fromEntries(entries
       .filter(([id, value]) => sessions.has(id) && Number.isSafeInteger(value?.turn) && value.turn >= -1 && Number.isFinite(value.at) && value.at >= 0)
       .sort(([, a], [, b]) => b.at - a.at).slice(0, JOURNAL_LIMIT)
       .map(([id, value]) => [id, { turn: value.turn, at: value.at, ...(value.unread === true ? { unread: true } : {}) }]))
@@ -343,8 +424,8 @@ export function install(rt) {
     }
     return Object.fromEntries(entries)
   }
-  const inboxView = () => {
-    const items = collect()
+  const inboxView = (precomputed) => {
+    const items = collect(precomputed)
     const counts = Object.fromEntries(INBOX_GROUPS.map(group => [group, items.filter(item => item.group === group).length]))
     const { history, reads } = journalOf(items)
     return { count: items.length, counts, items, history, reads, conversations: conversationFacts() }
@@ -355,29 +436,29 @@ export function install(rt) {
     const reason = rt.readOnly?.()
     if (reason !== undefined) throw Object.assign(new Error(reason), { code: 'bot/read-only' })
   }
-  const persistJournal = async (next) => {
-    next = { ...next, reads: Object.fromEntries(Object.entries(next.reads).sort(([, a], [, b]) => b.at - a.at).slice(0, JOURNAL_LIMIT)) }
-    const previous = state.inboxJournal
-    const wasDirty = journalDirty
-    state.inboxJournal = next
-    journalDirty = true
+  const persistReads = async (update) => {
+    journalOf(collect())
     clearTimeout(journalTimer)
     journalTimer = undefined
-    try {
-      await rt.save({ required: true })
-      if (state.inboxJournal === next) {
-        journalDirty = false
-        clearTimeout(journalTimer)
-        journalTimer = undefined
-      }
-    }
-    catch (error) {
-      if (state.inboxJournal === next) {
-        state.inboxJournal = previous
-        journalDirty = wasDirty
-      }
-      throw error
-    }
+    let previous
+    let reads
+    await rt.save({
+      required: true,
+      // The store serializes stages. Base each edit on the last committed markers.
+      stage() {
+        previous = state.inboxJournal
+        const next = { ...previous.reads }
+        update(next)
+        reads = Object.fromEntries(Object.entries(next).sort(([, a], [, b]) => b.at - a.at).slice(0, JOURNAL_LIMIT))
+        state.inboxJournal = { ...previous, reads }
+        return () => { state.inboxJournal = previous }
+      },
+      commit() {
+        // A new observation during I/O may still need to flush its pending items and history.
+        if (state.inboxJournal === previous) journalDirty = false
+        state.inboxJournal = { ...state.inboxJournal, reads }
+      },
+    })
     return inboxView()
   }
   const inboxRead = async (body = {}) => {
@@ -390,22 +471,20 @@ export function install(rt) {
         throw invalid('Read markers require an active team conversation and a valid turn')
       }
     }
-    const journal = journalOf(collect())
-    const reads = { ...journal.reads }
-    for (const entry of body.sessions) {
-      const old = Object.hasOwn(reads, entry.sessionId) ? reads[entry.sessionId] : undefined
-      Object.defineProperty(reads, entry.sessionId, { value: { turn: Math.max(old?.turn ?? -1, entry.turn), at: Date.now() }, enumerable: true, configurable: true, writable: true })
-    }
-    return persistJournal({ ...journal, reads })
+    return persistReads(reads => {
+      for (const entry of body.sessions) {
+        const old = Object.hasOwn(reads, entry.sessionId) ? reads[entry.sessionId] : undefined
+        Object.defineProperty(reads, entry.sessionId, { value: { turn: Math.max(old?.turn ?? -1, entry.turn), at: Date.now() }, enumerable: true, configurable: true, writable: true })
+      }
+    })
   }
   const inboxUnread = async (body = {}) => {
     await rt.load()
     requireWrite()
     if (!identifier(body.sessionId) || !readableSessions().has(body.sessionId)) throw invalid('Choose an active team conversation')
-    const journal = journalOf(collect())
-    const reads = { ...journal.reads }
-    Object.defineProperty(reads, body.sessionId, { value: { turn: -1, at: Date.now(), unread: true }, enumerable: true, configurable: true, writable: true })
-    return persistJournal({ ...journal, reads })
+    return persistReads(reads => {
+      Object.defineProperty(reads, body.sessionId, { value: { turn: -1, at: Date.now(), unread: true }, enumerable: true, configurable: true, writable: true })
+    })
   }
 
   // New items, for notifications: the ids already shown are remembered, and the first

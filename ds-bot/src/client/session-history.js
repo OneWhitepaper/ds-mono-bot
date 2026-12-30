@@ -84,6 +84,7 @@ export function isSessionNavigationBlocked({
     ui.shortcuts
     || ui.palette
     || ui.groupSearch
+    || ui.announcements
     || ui.releaseNotes
     || ui.memory
     || ui.settings
@@ -115,6 +116,7 @@ export function createNavigationHistory({ shown, roster, ui, mode, isAgentSessio
   const availability = createSource({ back: false, forward: false })
   let disposed = false
   let scheduled = false
+  let applyingTarget = false
   const canReachIn = snapshot => entry => entry.kind === 'page'
     ? snapshot.ready && canOpenPage(entry.id, entry.surface)
     : isNavigationTargetReachable(entry, { roster: snapshot, isAgentSession })
@@ -142,19 +144,23 @@ export function createNavigationHistory({ shown, roster, ui, mode, isAgentSessio
     })
     if (entry) history.sync(entry)
   }
+  const syncNow = () => {
+    if (disposed || applyingTarget || !active()) return
+    const snapshot = roster.getSnapshot()
+    sync(snapshot)
+    updateAvailability(canReachIn(snapshot))
+  }
   return {
     getSnapshot: availability.getSnapshot,
     subscribe: availability.subscribe,
+    syncNow,
     scheduleSync() {
       if (disposed || scheduled) return
       scheduled = true
       // Mode, shown chat, and overlays can change together in one navigation.
       void Promise.resolve().then(() => {
         scheduled = false
-        if (disposed || !active()) return
-        const snapshot = roster.getSnapshot()
-        sync(snapshot)
-        updateAvailability(canReachIn(snapshot))
+        syncNow()
       })
     },
     navigate(direction) {
@@ -165,7 +171,14 @@ export function createNavigationHistory({ shown, roster, ui, mode, isAgentSessio
       const target = history.step(direction, canReach)
       updateAvailability(canReach)
       if (!target) return false
-      applyTarget(target)
+      // A mode change can first reveal its last session, then open the requested
+      // page. Recording that intermediate session would discard forward history.
+      applyingTarget = true
+      try {
+        applyTarget(target)
+      } finally {
+        applyingTarget = false
+      }
       return true
     },
     dispose() { disposed = true },

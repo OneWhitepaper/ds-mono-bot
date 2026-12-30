@@ -127,7 +127,7 @@ test('settings shows a saved Agent workflow for the current conversation without
   t.after(() => browser.close())
   const home = await mkdtemp(join(tmpdir(), 'momo-settings-workflow-'))
   t.after(() => rm(home, { recursive: true, force: true }))
-  const source = { sessionId: 'agent-chat', label: 'ComfyUI conversation', kind: 'agent', agentId: 'project' }
+  const source = { sessionId: 'agent-chat', label: 'Design conversation', kind: 'agent', agentId: 'project' }
   const other = { sessionId: 'other-chat', label: 'Other Agent conversation', kind: 'agent', agentId: 'other' }
   const contexts = [source, other]
   const service = createWorkflowService({ home, readOnly: () => undefined }, {
@@ -144,7 +144,7 @@ test('settings shows a saved Agent workflow for the current conversation without
   t.after(() => service.dispose())
   const workflow = (action, payload) => service.endpoint(action, payload, undefined, { localUI: true })
   const { draftId } = await workflow('preview', { sessionId: source.sessionId, turn: 1, localOnly: true })
-  const title = 'Saved ComfyUI workflow'
+  const title = 'Saved Design workflow'
   const saved = await workflow('save', { sessionId: source.sessionId, draftId, title })
   assert.equal(saved.shared, false)
   const bundle = await build({
@@ -240,7 +240,7 @@ test('saved workflow cards preview steps and run or manage the selected item', a
   })
   const page = await browser.newPage({ viewport: { width: 360, height: 820 }, reducedMotion: 'reduce' })
   page.setDefaultTimeout(5000)
-  const title = 'Prepare and export the ComfyUI project ' + 'LongWorkflowName'.repeat(5)
+  const title = 'Prepare and export the Design project ' + 'LongWorkflowName'.repeat(5)
   const step = { id: 'write', kind: 'file', label: 'Write output', path: 'output.txt', content: 'done' }
   const replay = { id: 'replay', revision: 1, status: 'active', runnable: true, editable: true, title,
     workflow: { version: 1, summary: 'Export the current workspace project', args: {}, steps: [step] } }
@@ -308,9 +308,9 @@ test('saved workflow cards preview steps and run or manage the selected item', a
   for (const name of ['View details', 'Edit workflow', 'Rename', 'Delete workflow']) await menuAction(name).waitFor()
   await menuAction('Rename').click()
   const name = detail(replay.id).getByRole('textbox', { name: 'Workflow name', exact: true })
-  await name.fill('ComfyUI export')
+  await name.fill('Design export')
   await button(detail(replay.id), 'Save name').click()
-  await button(replayTile, 'ComfyUI export').waitFor()
+  await button(replayTile, 'Design export').waitFor()
   await openMore()
   await menuAction('Delete workflow').click()
   const confirm = page.getByRole('button', { name: 'Confirm delete', exact: true })

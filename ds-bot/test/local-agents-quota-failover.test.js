@@ -53,7 +53,7 @@ function fixture(t, response, { candidates = [backup], records = {} } = {}) {
     saveRecord: (id, record) => { records[id] = record },
     quotaRoutes: route => route === base ? candidates : [],
     quotaUntil: route => quota.until(route),
-    onQuotaExhausted: (route, error) => quota.record(route, error),
+    onQuotaExhausted: (route, { error }) => quota.record(route, error),
   })
   t.after(() => adapter.dispose())
   const stream = async (sessionId, messages, provider = base) => {

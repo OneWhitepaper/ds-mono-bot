@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import Anthropic from '@anthropic-ai/sdk'
-import { createMoMoAccount, momoIssuer } from '../src/momo-account.mjs'
+import { MOMO_ACCOUNT_ISSUER, createMoMoAccount, momoIssuer } from '../src/momo-account.mjs'
 import { createMoMoAccountStore } from '../src/momo-account-store.mjs'
 import { createMoMoAccountRelay } from '../src/momo-account-relay.mjs'
 import { createMoMoAccountBridge } from '../src/momo-account-bridge.mjs'
@@ -18,9 +18,10 @@ const access = 'synthetic-access-credential'
 const refresh = 'synthetic-refresh-credential'
 const relayToken = 'synthetic-relay-credential'
 const user = { id: 7, username: 'test-user', display_name: 'Test user', group: 'default', quota: 500000, used_quota: 12 }
+const legacyIssuer = 'https://39.107.37.149'
 
 async function fixture(t, options = {}) {
-  let saved
+  let saved = options.saved
   let clock = Date.now()
   let start
   let refreshCount = 0
@@ -105,10 +106,16 @@ async function fixture(t, options = {}) {
     return send({}, 404)
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const base = `http://127.0.0.1:${server.address().port}`
+  const local = `http://127.0.0.1:${server.address().port}`
+  const base = behavior.issuer ?? local
+  const fetchUpstream = behavior.issuer ? (input, init) => {
+    const url = new URL(input)
+    assert.equal(url.origin, base)
+    return fetch(`${local}${url.pathname}${url.search}`, init)
+  } : behavior.fetch
   const client = await createMoMoAccount({ store, allowLoopbackHTTP: true, now: () => clock, timeoutMs: behavior.timeoutMs ?? 2000,
     defaultIssuer: behavior.useDefaultIssuer ? base : behavior.defaultIssuer,
-    fetch: behavior.fetch, canUseIdentity: behavior.canUseIdentity, onChange: value => changes.push(value), onIdentityChange: identity => identities.push(identity), requestTimeoutMs: 2000 })
+    fetch: fetchUpstream, canUseIdentity: behavior.canUseIdentity, onChange: value => changes.push(value), onIdentityChange: identity => identities.push(identity), requestTimeoutMs: 2000 })
   const callback = async (changes = {}) => {
     const url = new URL(start.redirect_uri)
     url.search = new URLSearchParams({ code: 'synthetic-one-time-code', state: start.state, iss: base, ...changes }).toString()
@@ -128,7 +135,7 @@ async function fixture(t, options = {}) {
     } })
   }
   t.after(async () => { client.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
-  return { client, base, login, callback, rawCallback, store, changes, identities, requests, behavior,
+  return { client, base, login, callback, rawCallback, store, changes, identities, requests, behavior, fetchUpstream,
     advance: value => { clock += value }, read: () => saved, refreshed: () => refreshCount, revoked: () => revoked }
 }
 
@@ -150,10 +157,12 @@ test('a fresh native account can sign in using its trusted default without manua
 })
 
 test('a trusted default preserves a saved issuer and never masks unavailable or corrupt storage', async t => {
-  const defaultIssuer = 'https://models.example.test'
+  const defaultIssuer = MOMO_ACCOUNT_ISSUER
   const retained = { version: 1, issuer: 'https://retained.example.test' }
+  const customPort = { version: 1, issuer: `${legacyIssuer}:9443` }
   for (const [read, expected] of [
     [async () => retained, { state: 'signed-out', issuer: retained.issuer }],
+    [async () => customPort, { state: 'signed-out', issuer: customPort.issuer }],
     [async () => { throw new Error('Unavailable storage') }, { state: 'unavailable', issuer: undefined }],
     [async () => ({ version: 1, issuer: 'https://retained.example.test/invalid' }), { state: 'unavailable', issuer: undefined }],
   ]) {
@@ -165,6 +174,80 @@ test('a trusted default preserves a saved issuer and never masks unavailable or 
     assert.equal(writes, 0)
     if (expected.state === 'unavailable') assert.equal(client.status().code, 'secure-storage-unavailable')
   }
+})
+
+test('a saved legacy account uses the new site and requires fresh same-user authorization', async t => {
+  const oldIdentity = { issuer: legacyIssuer, id: user.id }
+  const saved = { version: 1, issuer: legacyIssuer, identity: user,
+    tokens: { access: 'legacy-synthetic-access', refresh: 'legacy-synthetic-refresh', relay: 'legacy-synthetic-relay', expiresAt: Date.now() + 600_000 } }
+  const f = await fixture(t, { saved, issuer: MOMO_ACCOUNT_ISSUER, user: { ...user, id: 8 },
+    canUseIdentity: identity => momoAccountKey(identity) === momoAccountKey(oldIdentity) })
+  assert.equal(f.client.status().state, 'expired')
+  assert.equal(f.client.status().issuer, MOMO_ACCOUNT_ISSUER)
+  assert.equal(f.read().issuer, MOMO_ACCOUNT_ISSUER)
+  assert.equal(f.read().tokens, undefined)
+  assert.equal(momoAccountKey(f.client.identity()), momoAccountKey(oldIdentity))
+  await assert.rejects(f.client.relayCredentials(), { code: 'needs-sign-in' })
+  await assert.rejects(f.client.listModels(), { code: 'needs-sign-in' })
+  assert.equal(f.requests.length, 0)
+
+  const authorize = () => f.client.signIn({ openExternal: async href => {
+    assert.equal(new URL(href).origin, MOMO_ACCOUNT_ISSUER)
+    assert.equal((await f.callback({ iss: legacyIssuer })).status, 400)
+    assert.equal((await f.callback()).status, 200)
+  } })
+  await assert.rejects(authorize(), { code: 'sign-out-required' })
+  assert.equal(f.revoked(), 1)
+  assert.equal(f.read().identity.id, user.id)
+  assert.equal(f.read().tokens, undefined)
+
+  f.behavior.user = user
+  assert.equal((await authorize()).state, 'connected')
+  assert.deepEqual(f.identities, [], 'reauthorization keeps the running account profile')
+  f.advance(880_000)
+  assert.equal((await f.client.relayCredentials()).issuer, MOMO_ACCOUNT_ISSUER)
+  assert.equal(f.refreshed(), 1)
+  const reopened = await createMoMoAccount({ store: f.store, fetch: f.fetchUpstream })
+  t.after(() => reopened.close())
+  assert.equal(momoAccountKey(reopened.identity()), momoAccountKey(oldIdentity))
+  assert.equal((await reopened.refresh()).account.id, user.id)
+  assert.equal((await reopened.listModels()).length, 3)
+  assert.equal((await reopened.usage()).total, 1)
+  await reopened.open({ page: 'topup' }, href => assert.equal(href, `${MOMO_ACCOUNT_ISSUER}/wallet`))
+  const relay = await createMoMoAccountRelay({ account: reopened, fetch: f.fetchUpstream })
+  t.after(() => relay.close())
+  const { baseURL, secret } = relay.route()
+  const reply = await fetch(`${baseURL}/chat/completions`, { method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'configured-chat', messages: [] }) })
+  assert.equal(reply.status, 200)
+  await reply.json()
+  assert.ok(f.requests.some(request => request.path === '/v1/chat/completions'))
+})
+
+test('a failed legacy issuer write still blocks stale grants and can be retried', async t => {
+  const saved = { version: 1, issuer: legacyIssuer, identity: user,
+    tokens: { access, refresh, relay: relayToken, expiresAt: Date.now() + 600_000 } }
+  const f = await fixture(t, { saved, issuer: MOMO_ACCOUNT_ISSUER, failWrite: true })
+  assert.equal(f.client.status().issuer, MOMO_ACCOUNT_ISSUER)
+  assert.equal(f.client.status().state, 'expired')
+  assert.equal(f.client.status().code, 'secure-storage-unavailable')
+  await assert.rejects(f.client.relayCredentials(), { code: 'needs-sign-in' })
+  assert.equal(f.read().issuer, legacyIssuer)
+  f.behavior.failWrite = false
+  await f.client.signIn({ openExternal: async () => { await f.callback() } })
+  assert.equal(f.client.status().state, 'connected')
+  assert.equal(f.client.status().code, undefined)
+  assert.equal(f.read().issuer, MOMO_ACCOUNT_ISSUER)
+})
+
+test('a signed-out legacy site is updated and retains its original local account scope', async t => {
+  const f = await fixture(t, { saved: { version: 1, issuer: legacyIssuer }, issuer: MOMO_ACCOUNT_ISSUER })
+  assert.equal(f.client.status().state, 'signed-out')
+  assert.equal(f.read().issuer, MOMO_ACCOUNT_ISSUER)
+  await f.client.signIn({ openExternal: async () => { await f.callback() } })
+  assert.equal(momoAccountKey(f.client.identity()), momoAccountKey({ issuer: legacyIssuer, id: user.id }))
+  await f.client.signOut()
+  assert.deepEqual(f.read(), { version: 1, issuer: MOMO_ACCOUNT_ISSUER, migratedOfficialIssuer: true })
 })
 
 test('browser PKCE sign-in yields safe account status, available model protocols and own wallet usage', async t => {

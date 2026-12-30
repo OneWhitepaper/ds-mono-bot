@@ -29,10 +29,10 @@ function shellCapability(rt, context, preferred, background, atDispatch = false)
   for (const name of candidates) {
     if (hidden?.has(name)) continue
     const direct = tools.get(name, agent)
+    const program = rt.codeModeRegistryFor?.(agent)
     const ptc = !direct && !hidden?.has('run_code') && tools.get('run_code', agent) &&
-      (agent.ctx?.get?.('ptcRuntime') ?? rt.ctx?.get?.('ptcRuntime'))?.language === 'typescript'
-    const program = ptc && rt.codeModeRegistryFor?.(agent)?.program
-    const definition = direct ?? (program ? program.bindings(agent).find(tool => tool.name === name) : undefined)
+      (program || (agent.ctx?.get?.('ptcRuntime') ?? rt.ctx?.get?.('ptcRuntime'))?.language === 'typescript')
+    const definition = direct ?? (ptc && program ? program.bindings(agent).get(name) : undefined)
     if (definition && (!background || hasBackground(definition))) return { available: true, shell: name }
     // For a DSH-owned PTC root only the actual nested execution exposes its binding schema.
     // The pre-execute hook and guard validate it before the command. Never promise it in preview.

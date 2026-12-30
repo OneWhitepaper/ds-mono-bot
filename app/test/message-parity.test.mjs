@@ -21,12 +21,17 @@ const entryCode = `
   } from './ui/src/primitives.js'
   export { ensureLanguage, isLanguageLoaded, highlightSync } from './ui/src/code-highlight.js'
   export { ensureKatex, normalizeMathDelimiters, escapeCurrencyDollars, serializeMathCopySelection } from './ui/src/math-render.js'
+  export { fromMarkdown as dshFromMarkdown } from 'mdast-util-from-markdown'
+  export { gfmFromMarkdown as dshGfmFromMarkdown } from 'mdast-util-gfm'
+  export { mathFromMarkdown as dshMathFromMarkdown } from 'mdast-util-math'
+  export { gfm as dshGfm } from 'micromark-extension-gfm'
+  export { math as dshMath } from 'micromark-extension-math'
+  export { cjkFriendlyStrong as dshCjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/client/markdown/cjkFriendlyStrong.ts'
   export { parseFileTarget, parseLocalFileHref, isInlineCodeFilePath, extractUserFileRefs, extractProseFileRefs, matchFileMention } from './ui/src/file-references.js'
   export { UserMessageText, tokenizeUserText, copyableUserText } from './ui/src/user-text.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export { adaptRoomItem } from './ui/src/chat-transcript.js'
   export { buildSessionRows } from './ui/src/session-transcript.js'
-  export { buildAgentTurnSections } from './ui/src/agent-turn-presentation.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback.js'
   export { FilePreview } from './ui/src/file-preview.js'
   export { resolveMarkdownImagePath } from './ui/src/markdown-image.js'
@@ -64,7 +69,7 @@ const { outputFiles } = await build({
         return { path: 'api.js', namespace: 'stub' }
       })
       bundler.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
-        if (args.path === 'api.js') return { contents: 'export const call = (...args) => globalThis.__testCall(...args)\n', loader: 'js' }
+        if (args.path === 'api.js') return { contents: 'export const call = (...args) => globalThis.__testCall(...args)\nexport const callKeepalive = () => {}\n', loader: 'js' }
         return { contents: 'export class Terminal {}\nexport class FitAddon {}\n', loader: 'js' }
       })
     },
@@ -135,6 +140,7 @@ runInNewContext(outputFiles[0].text, sandbox)
 
 const {
   MarkdownText,
+  markdownUrlTransform,
   projectUserText,
   FileTypeIcon,
   JsonBlock,
@@ -143,6 +149,12 @@ const {
   normalizeMathDelimiters,
   escapeCurrencyDollars,
   serializeMathCopySelection,
+  dshFromMarkdown,
+  dshGfmFromMarkdown,
+  dshMathFromMarkdown,
+  dshGfm,
+  dshMath,
+  dshCjkFriendlyStrong,
   parseFileTarget,
   parseLocalFileHref,
   isInlineCodeFilePath,
@@ -154,7 +166,6 @@ const {
   SessionTranscript,
   adaptRoomItem,
   buildSessionRows,
-  buildAgentTurnSections,
   feedbackErrorMessage,
   FilePreview,
   resolveMarkdownImagePath,
@@ -192,7 +203,7 @@ const reactProps = (el) => {
   const key = Object.keys(el).find(k => k.startsWith('__reactProps$'))
   return key ? el[key] : {}
 }
-const clickEl = el => reactProps(el).onClick?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el })
+const clickEl = (el, extra) => reactProps(el).onClick?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el, ...extra })
 const submitForm = el => reactProps(el).onSubmit?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el })
 
 test('expanding a desktop group post links an attachment-only mention under the Bot’s current name', async () => {
@@ -228,6 +239,46 @@ test('primitives exports projectUserText, FileTypeIcon, and real JsonBlock to pr
   assert.equal(projectUserText, undefined)
   assert.equal(FileTypeIcon, undefined)
   assert.equal(typeof JsonBlock, 'function')
+})
+
+test('copying a code block releases the copy button focus once the write completes', async () => {
+  copied.length = 0
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: ['```bash', 'first line', 'second line', '```'].join('\n'),
+    labels: { code: { copyLabel: 'Copy', copiedLabel: 'Copied' } },
+  }))
+  try {
+    await flush()
+    const button = view.host.querySelector('.md-copy')
+    assert.ok(button, 'copy button rendered')
+    button.focus()
+    assert.equal(document.activeElement, button, 'the press focuses the copy button')
+    await React.act(async () => { clickEl(button, { detail: 1 }); await Promise.resolve() })
+    assert.equal(copied.at(-1), 'first line\nsecond line', 'the copy writes the block text')
+    assert.equal(document.activeElement === button, false, 'the copy button releases focus after the write')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('copying a code block by keyboard keeps the copy button focus', async () => {
+  copied.length = 0
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: ['```bash', 'first line', 'second line', '```'].join('\n'),
+    labels: { code: { copyLabel: 'Copy', copiedLabel: 'Copied' } },
+  }))
+  try {
+    await flush()
+    const button = view.host.querySelector('.md-copy')
+    assert.ok(button, 'copy button rendered')
+    button.focus()
+    assert.equal(document.activeElement, button, 'keyboard navigation focuses the copy button')
+    await React.act(async () => { clickEl(button, { detail: 0 }); await Promise.resolve() })
+    assert.equal(copied.at(-1), 'first line\nsecond line', 'the keyboard copy writes the block text')
+    assert.equal(document.activeElement, button, 'the copy button keeps focus after a keyboard activation')
+  } finally {
+    view.unmount()
+  }
 })
 
 test('UserRow masks credentials in Bot chat and Classic session, supports per-secret reveal, and Copy keeps mask unless revealed', async () => {
@@ -484,6 +535,34 @@ test('folded user messages, URL credentials, group chats, and earlier parts neve
   }
 })
 
+test('desktop messages keep API routes literal alongside real and explicit file references', () => {
+  // A query token may contain CJK punctuation; separate the real file with whitespace.
+  const prose = 'GET /api/v1/users，/api/v1.0，/v1/models/gpt-4.1，/v1beta/models/list，/v1alpha/models，/apis/apps/v1/deployments，/login/callback?file=a.json， /tmp/users.md and /v2/teams/42?file=a.json'
+  for (const path of ['/api/users.js', '/api/tools/README', '/api/tools/build:7', '/usr/local/bin/node', './api/v1/users']) {
+    assert.equal(isInlineCodeFilePath(path)?.display, path)
+    assert.deepEqual(plain(extractProseFileRefs(path).map(ref => ref.target.display)), [path])
+  }
+  for (const path of ['/api/v1.0', '/v1/models/gpt-4.1', '/v1beta/models/list', '/v1alpha/models', '/apis/apps/v1/deployments', '/login/callback?file=a.json', '/v1.0/robot/oToMessages/batchSend']) {
+    assert.equal(isInlineCodeFilePath(path), null)
+    assert.deepEqual(plain(extractProseFileRefs(path)), [])
+  }
+  for (const [Component, suffix] of [
+    [MarkdownText, '`/api/posts/` [local](file:///api/tools/build)'],
+    [UserMessageText, '/api/posts/ @/api/tools/build'],
+  ]) {
+    const view = mountDom(React.createElement(Component, { text: prose + ' ' + suffix, onOpenFile() {} }))
+    try {
+      const chips = Array.from(view.host.querySelectorAll('.dsb-file-ref'))
+      const refs = chips.map(el => el.getAttribute('data-file-ref'))
+      assert.deepEqual(refs, ['/tmp/users.md', '/api/tools/build'])
+      assert.ok(view.host.textContent.includes('GET /api/v1/users，'))
+      assert.ok(view.host.textContent.includes('/api/posts/'))
+    } finally {
+      view.unmount()
+    }
+  }
+})
+
 test('file and folder references parse cleanly with no false positives and open files or reveal folders', async () => {
   assert.deepEqual(plain(parseFileTarget('src/app.js:42')), { path: 'src/app.js', line: 42, endLine: null, isDir: false, display: 'src/app.js:42' })
   assert.deepEqual(plain(parseFileTarget('app/ui/src/')), { path: 'app/ui/src', line: null, endLine: null, isDir: true, display: 'app/ui/src/' })
@@ -504,7 +583,7 @@ test('file and folder references parse cleanly with no false positives and open 
   assert.equal(isInlineCodeFilePath('color.r'), null)
   assert.equal(isInlineCodeFilePath('macOS/Linux/Windows'), null)
   assert.equal(isInlineCodeFilePath('yes/no/maybe'), null)
-  assert.equal(isInlineCodeFilePath('github.com/Fei-Craft/DS-Bot'), null)
+  assert.equal(isInlineCodeFilePath('github.com/OneWhitepaper/ds-mono-bot'), null)
   assert.equal(isInlineCodeFilePath('tel:123456'), null)
   assert.equal(isInlineCodeFilePath('application/json'), null)
   assert.equal(isInlineCodeFilePath('light/dark'), null)
@@ -775,11 +854,11 @@ test('desktop Bot replies in earlier parts resolve Markdown images in the origin
     return { mime: 'image/png', bytes: 'AAAA' }
   }
   const sessionId = 'current-part'
-  const partSessionId = 'earlier-part'
-  const bot = { id: 'b1', name: 'Chief', sessionId, parts: [partSessionId] }
-  const roster = { bots: [bot], byId: { b1: bot, [sessionId]: bot }, rooms: [], roomsById: {}, prefs: {} }
   const log = { header: { cwd: '/repo' }, events: [], writing: null }
   for (const classic of [false, true]) {
+    const partSessionId = classic ? 'earlier-part-classic' : 'earlier-part-bot'
+    const bot = { id: 'b1', name: 'Chief', sessionId, parts: [partSessionId] }
+    const roster = { bots: [bot], byId: { b1: bot, [sessionId]: bot }, rooms: [], roomsById: {}, prefs: {} }
     requests.length = 0
     const view = mountDom(React.createElement(SessionTranscript, {
       log, sessionId, bot, roster, classic,
@@ -939,142 +1018,6 @@ test('group chat posts, Markdown file previews, and unattached Markdown resolve 
     btwView.unmount()
     sideView.unmount()
     sandbox.__testCall = previousCall
-  }
-})
-
-function agentReceiptFixture() {
-  const chief = { id: 'chief', name: 'Chief' }
-  const writer = { id: 'writer', name: 'Writer' }
-  const requester = { kind: 'agent', agentId: 'agent-a', sessionId: 'chat-a', displayName: 'MoMo Agent', key: 'agent:agent-a:chat-a' }
-  const work = { id: 'agent-work:1', workRef: 'W8', requester, targetBotId: chief.id, targetName: chief.name, goal: 'Create a translator', result: 'Translator Bot created', status: 'done', revision: 1 }
-  const otherWork = { ...work, id: 'agent-work:2', workRef: 'W9', result: 'Unrelated report' }
-  const mismatches = [
-    { ...work, requester: { ...requester, sessionId: 'chat-b', key: 'agent:agent-a:chat-b' }, result: 'Other session result' },
-    { ...work, requester: { ...requester, agentId: 'agent-b', key: 'agent:agent-b:chat-a' }, result: 'Other agent result' },
-    { ...work, targetBotId: writer.id, targetName: writer.name, result: 'Other teammate result' },
-  ]
-  const roster = { bots: [chief, writer], byId: { chief, writer }, agentsById: { 'agent-a': { id: 'agent-a', sessions: ['chat-a'] } }, agentOf: { 'chat-a': 'agent-a' }, roomsById: {}, prefs: {} }
-  const exchanged = []
-  const actions = { openExchange: (...pair) => exchanged.push(pair) }
-  const source = { kind: 'bot', form: 'relay', role: 'reply', senderSessionId: 'chief', senderName: 'Chief' }
-  const receipt = { ...source, agentRequester: requester, replyTo: work.id, workRef: work.workRef }
-  function transcript({ message = receipt, works = [work], team = roster, classic = true, readOnly = false } = {}) {
-    return React.createElement(SessionTranscript, {
-      classic, sessionId: classic ? 'chat-a' : 'writer', bot: classic ? undefined : writer, roster: team, actions, readOnly,
-      useWork: select => select({ agentDelegations: works }),
-      log: { header: { cwd: '/repo' }, writing: null, events: [
-        { seq: 1, time: 1000, type: 'user/message', data: { turn: 1, source: message, content: [{ type: 'text', text: 'Receipt' }] } },
-      ] },
-    })
-  }
-  return { chief, writer, roster, requester, source, receipt, work, otherWork, mismatches, exchanged, transcript }
-}
-
-function receiptButton(host, label = 'Reply from') {
-  const button = findBtn(host, el => el.textContent.includes(label) && el.textContent.includes('Chief'))
-  assert.ok(button, `transcript shows “${label} Chief”`)
-  return button
-}
-
-const clickReceipt = button => React.act(async () => button.dispatchEvent(new Event('click')))
-
-test('Agent receipt clicks expand only their matching work, and a replacement receipt starts collapsed', async () => {
-  const { work, otherWork, mismatches, receipt, exchanged, transcript } = agentReceiptFixture()
-  const works = [...mismatches, otherWork, work]
-  const view = mountDom(transcript({ works }))
-  try {
-    const button = receiptButton(view.host)
-    assert.equal(view.host.querySelector('[data-agent-work]'), null)
-    await clickReceipt(button)
-    assert.deepEqual(exchanged, [])
-    assert.equal(button.getAttribute('aria-expanded'), 'true')
-    const card = view.host.querySelector('[data-agent-work]')
-    assert.equal(card?.getAttribute('data-agent-work'), work.id)
-    assert.ok(card.textContent.includes(work.goal) && card.textContent.includes(work.result))
-    for (const wrong of [...mismatches, otherWork]) assert.equal(view.host.textContent.includes(wrong.result), false)
-    await clickReceipt(button)
-    assert.equal(button.getAttribute('aria-expanded'), 'false')
-    assert.equal(view.host.querySelector('[data-agent-work]'), null)
-
-    await clickReceipt(button)
-    view.update(transcript({ message: { ...receipt, replyTo: otherWork.id, workRef: otherWork.workRef }, works }))
-    assert.equal(receiptButton(view.host).getAttribute('aria-expanded'), 'false')
-    assert.equal(view.host.querySelector('[data-agent-work]'), null)
-    await clickReceipt(receiptButton(view.host))
-    assert.equal(view.host.querySelector('[data-agent-work]')?.getAttribute('data-agent-work'), otherWork.id)
-    assert.ok(view.host.textContent.includes(otherWork.result))
-    assert.equal(view.host.textContent.includes(work.result), false)
-    assert.deepEqual(exchanged, [])
-  } finally { view.unmount() }
-})
-
-test('Agent receipt clicks hide work from another session and work whose teammate becomes private or disappears', async () => {
-  const { work, otherWork, mismatches, receipt, requester, roster, chief, writer, exchanged, transcript } = agentReceiptFixture()
-  const missing = mountDom(transcript({ works: [...mismatches, otherWork] }))
-  try {
-    await clickReceipt(receiptButton(missing.host))
-    assert.match(missing.host.textContent, /Agent work is no longer available\./)
-    assert.equal(missing.host.querySelector('[data-agent-work]'), null)
-  } finally { missing.unmount() }
-
-  const foreign = { ...receipt, agentRequester: { ...requester, sessionId: 'chat-b', key: 'agent:agent-a:chat-b' } }
-  const view = mountDom(transcript({ message: foreign, works: [mismatches[0], work] }))
-  try {
-    await clickReceipt(receiptButton(view.host))
-    assert.match(view.host.textContent, /Agent work is no longer available\./)
-    assert.equal(view.host.querySelector('[data-agent-work]'), null)
-  } finally { view.unmount() }
-
-  const live = mountDom(transcript())
-  try {
-    await clickReceipt(receiptButton(live.host))
-    assert.ok(live.host.textContent.includes(work.result))
-    for (const bots of [[{ ...chief, private: true }, writer], [writer]]) {
-      const team = { ...roster, bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])) }
-      live.update(transcript({ team }))
-      assert.equal(live.host.querySelector('[data-agent-work]'), null)
-      assert.equal(live.host.textContent.includes(work.result), false)
-      assert.match(live.host.textContent, /Agent work is no longer available\./)
-    }
-    assert.deepEqual(exchanged, [])
-  } finally { live.unmount() }
-})
-
-test('Agent ask-back clicks expand the correct question and respect read-only access', async () => {
-  const { work, receipt, otherWork, exchanged, transcript } = agentReceiptFixture()
-  const question = { ...work, status: 'waiting', canAnswer: true, pendingQuestion: 'Which language pair?', result: '' }
-  const message = { ...receipt, role: 'ask_back', askWork: work.id }
-  const works = [otherWork, question]
-  const view = mountDom(transcript({ message, works }))
-  try {
-    const button = receiptButton(view.host, 'Question from')
-    await clickReceipt(button)
-    const card = view.host.querySelector('[data-agent-work]')
-    assert.equal(card?.getAttribute('data-agent-work'), work.id)
-    assert.ok(card.textContent.includes(question.pendingQuestion))
-    assert.equal(card.querySelector('textarea').disabled, false)
-    view.update(transcript({ message, works, readOnly: true }))
-    const readOnlyCard = view.host.querySelector('[data-agent-work]')
-    assert.equal(readOnlyCard?.querySelector('textarea')?.disabled, true)
-    assert.deepEqual(exchanged, [])
-  } finally { view.unmount() }
-})
-
-test('ordinary Bot replies and inbound request or answer events keep their exchange action', async () => {
-  const { receipt, source, exchanged, transcript } = agentReceiptFixture()
-  for (const [message, label] of [
-    [source, 'Reply from'],
-    [{ ...receipt, role: 'request' }, 'Message from'],
-    [{ ...receipt, role: 'answer' }, 'Answer from'],
-  ]) {
-    const view = mountDom(transcript({ message, classic: false }))
-    try {
-      const button = receiptButton(view.host, label)
-      assert.equal(button.hasAttribute('aria-expanded'), false)
-      await clickReceipt(button)
-      assert.deepEqual(plain(exchanged.splice(0)), [['writer', 'chief']])
-      assert.equal(view.host.querySelector('[data-agent-work]'), null)
-    } finally { view.unmount() }
   }
 })
 
@@ -1365,160 +1308,6 @@ test('syntax highlighting highlights fenced code blocks and FilePreview, and mat
   }
 })
 
-test('Reader uses rendered headings and quotes only the selected workspace passage into the active draft', async () => {
-  const previous = [sandbox.__testCall, document.getSelection, window.innerWidth, window.innerHeight]
-  window.innerWidth = 1000
-  window.innerHeight = 800
-  const draft = []
-  const sends = []
-  let admitSend = true
-  const markdown = 'Overview\n========\n\n## Details\n\nFirst passage.\n\n```text\n# Inside code\n```\n\n## Details\n\nSecond passage.'
-  sandbox.__testCall = async endpoint => endpoint === 'workspace-read'
-    ? { kind: 'markdown', root: '/repo', path: 'docs/readme.md', name: 'readme.md', text: markdown }
-    : {}
-  let selection = null
-  document.getSelection = () => selection
-  const props = {
-    sessionId: 'bot',
-    team: { actions: {}, chat: { on: () => () => {} } },
-    workspaceDraft: {
-      chatSessionId: 'bot', sessionId: 'part', botId: 'bot',
-      addQuote: (sessionId, text, path) => { draft.push({ sessionId, text, path }); return true },
-      sendQuote: async (sessionId, text, path) => {
-        if (!admitSend) return false
-        sends.push({ sessionId, text, path })
-        return true
-      },
-    },
-  }
-  const panel = sessionId => ({ tabs: ['preview'], tab: 'preview', file: 'docs/readme.md', fileSessionId: sessionId })
-  const view = mountDom(React.createElement(WorkspacePaneBody, { ...props, panel: panel('part') }))
-  try {
-    await flush(30)
-    await React.act(async () => { clickEl(findBtn(view.host, button => button.textContent === 'Contents')) })
-    const headings = Array.from(document.body.querySelectorAll('.dsb-pv-reader-heading'))
-    assert.deepEqual(headings.map(button => button.textContent), ['Overview', 'Details', 'Details'])
-    const heading = view.host.querySelectorAll('h2')[1]
-    let scrolled = false
-    heading.scrollIntoView = () => { scrolled = true }
-    await React.act(async () => { clickEl(headings[2]) })
-    assert.equal(scrolled, true)
-
-    const paragraph = view.host.querySelector('.dsb-pv-md').querySelector('p').firstChild
-    const quoteButton = () => findBtn(view.host, button => button.textContent === 'Quote')
-    assert.equal(quoteButton().disabled, true)
-    const passage = {
-      isCollapsed: false, anchorNode: paragraph, focusNode: paragraph, rangeCount: 1,
-      getRangeAt: () => ({ startContainer: paragraph, endContainer: paragraph }),
-      toString: () => 'First passage.', removeAllRanges: () => { selection = null },
-    }
-    selection = passage
-    await React.act(async () => { document.dispatchEvent(new Event('selectionchange')) })
-    assert.equal(quoteButton().disabled, false)
-    await React.act(async () => { clickEl(quoteButton()) })
-    assert.deepEqual(draft, [{ sessionId: 'part', text: 'First passage.', path: 'docs/readme.md' }])
-    assert.equal(selection, null)
-    selection = passage
-    await React.act(async () => { document.dispatchEvent(new Event('selectionchange')) })
-    await React.act(async () => { clickEl(findBtn(view.host, button => button.textContent === 'Ask about passage')) })
-    const dialog = document.body.querySelector('[role=dialog]')
-    const send = () => findBtn(dialog, button => button.textContent === 'Send')
-    assert.equal(send().disabled, true)
-    assert.equal(sends.length, 0)
-    await React.act(async () => {
-      reactProps(dialog.querySelector('textarea')).onChange({ target: { value: 'What does this mean?' } })
-    })
-    admitSend = false
-    await React.act(async () => { clickEl(send()) })
-    assert.equal(sends.length, 0)
-    assert.match(dialog.textContent, /Message could not be sent/)
-    admitSend = true
-    await React.act(async () => { clickEl(send()) })
-    assert.deepEqual(sends, [{ sessionId: 'part', text: 'First passage.', path: 'docs/readme.md\n\nWhat does this mean?' }])
-    assert.equal(document.body.querySelector('[role=dialog]'), null)
-    view.update(React.createElement(WorkspacePaneBody, { ...props, panel: panel('other') }))
-    await flush(30)
-    assert.equal(quoteButton(), undefined)
-    assert.equal(findBtn(view.host, button => button.textContent === 'Ask about passage'), undefined)
-  } finally {
-    view.unmount()
-    ;[sandbox.__testCall, document.getSelection, window.innerWidth, window.innerHeight] = previous
-  }
-})
-
-test('Reader and Canvas show changes against the previous reviewed preview without comparing partial files', async () => {
-  for (const kind of ['markdown', 'html']) {
-    const file = (text, hasMore = false) => ({ kind, path: 'notes', name: 'notes', text, hasMore })
-    const element = (text, partial = false) => React.createElement(FilePreview, { file: file(text, partial) })
-    const view = mountDom(element('first\n'))
-    try {
-      const press = async label => React.act(async () => {
-        clickEl(findBtn(view.host, button => button.textContent === label))
-      })
-      view.update(element('partial', true))
-      await press('Changes')
-      assert.match(view.host.textContent, /File truncated for preview/)
-      view.update(element('second\n'))
-      assert.equal(view.host.querySelector('.is-del')?.textContent, '1−first')
-      assert.equal(view.host.querySelector('.is-add')?.textContent, '1+second')
-      await press('Mark reviewed')
-      assert.match(view.host.textContent, /No line differences/)
-      view.update(element('third\n'))
-      assert.equal(view.host.querySelector('.is-del')?.textContent, '1−second')
-      assert.equal(view.host.querySelector('.is-add')?.textContent, '1+third')
-    } finally {
-      view.unmount()
-    }
-  }
-})
-
-test('a workspace image preview can attach its bytes only to the current draft', async () => {
-  const original = [sandbox.__testCall, sandbox.File, window.innerWidth, window.innerHeight]
-  window.innerWidth = 1000
-  window.innerHeight = 800
-  const attached = []
-  const reads = []
-  const base64 = 'iVBORw=='
-  sandbox.File = File
-  sandbox.__testCall = async (endpoint, body) => {
-    if (endpoint !== 'workspace-read') return {}
-    reads.push(body.sessionId)
-    return { kind: 'image', path: 'saved.png', name: 'saved.png', size: 4, mime: 'image/png', base64 }
-  }
-  const props = {
-    sessionId: 'bot',
-    team: { actions: {}, chat: { on: () => () => {} } },
-    workspaceDraft: {
-      chatSessionId: 'bot', sessionId: 'part', botId: 'bot',
-      addImage: (source, file) => { attached.push({ source, file }) },
-    },
-  }
-  const panel = sessionId => ({ tabs: ['preview'], tab: 'preview', file: 'saved.png', fileSessionId: sessionId })
-  const view = mountDom(React.createElement(WorkspacePaneBody, { ...props, panel: panel('part') }))
-  const useImage = () => findBtn(document.body, button => button.textContent === 'Use as reference')
-  try {
-    await flush(30)
-    await React.act(async () => { clickEl(view.host.querySelector('.dsb-pv-more-btn')) })
-    assert.ok(useImage(), 'the current preview offers to attach the image')
-    await React.act(async () => { clickEl(useImage()) })
-    assert.equal(attached.length, 1)
-    assert.equal(attached[0].source, 'part')
-    assert.equal(attached[0].file.name, 'saved.png')
-    assert.equal(attached[0].file.type, 'image/png')
-    assert.equal(Buffer.from(await attached[0].file.arrayBuffer()).toString('base64'), base64)
-    assert.deepEqual(reads, ['part'], 'takes the exact previewed bytes without a second workspace read')
-
-    view.update(React.createElement(WorkspacePaneBody, { ...props, panel: panel('other') }))
-    await flush(30)
-    await React.act(async () => { clickEl(view.host.querySelector('.dsb-pv-more-btn')) })
-    assert.equal(useImage(), undefined, 'a cross-session preview cannot attach to this draft')
-    assert.equal(attached.length, 1)
-  } finally {
-    view.unmount()
-    ;[sandbox.__testCall, sandbox.File, window.innerWidth, window.innerHeight] = original
-  }
-})
-
 test('WorkspacePaneBody reveals folders in FileTree (including when workspace-read returns kind:dir)', async () => {
   const revealed = []
   const closed = []
@@ -1636,16 +1425,14 @@ test('WorkspacePaneBody reveals folders in FileTree (including when workspace-re
 test('every t() key in app/ui/src exists across all supported locales and previously hardcoded English translates', async () => {
   await loadAllLocales()
   const dir = new URL('../ui/src/', import.meta.url)
-  const { agentSummaryTranslation } = await import('../ui/src/agent-summary-copy.js')
   const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
   const missing = []
   for (const name of readdirSync(dir).filter(f => f.endsWith('.js'))) {
     const text = readFileSync(new URL(name, dir), 'utf8')
-    const usesSummaryCopy = text.includes("from './agent-summary-copy.js'")
     for (const m of text.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
       const key = m[2].replace(/\\(['"])/g, '$1')
       for (const loc of locales) {
-        if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key) && !(usesSummaryCopy && agentSummaryTranslation(loc, key))) missing.push(`${loc}:${name}: ${key}`)
+        if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${name}: ${key}`)
       }
     }
     for (const m of text.matchAll(/labelKey:\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
@@ -1688,14 +1475,26 @@ test('every t() key in app/ui/src exists across all supported locales and previo
 test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, single-tilde disabled, and math/table copy serialization', async () => {
   await ensureKatex()
 
-  // CJK punctuation and non-prose fixtures stay stable across runtime packaging changes.
+  // 1. Desktop CJK strong handles both closing-side (matching upstream DSH `cjkFriendlyStrong`)
+  //    and opening-side CJK punctuation (`预算先写**「待报价」**，`, `WWST**「认证」**API`),
+  //    while keeping pure ASCII CommonMark, single-tilde disabled, and non-prose contexts leak-free.
+  const collectStrongText = (mdast) => {
+    const out = []
+    const plain = n => (n.value ?? (Array.isArray(n.children) ? n.children.map(plain).join('') : ''))
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return
+      if (n.type === 'strong') { out.push(plain(n)); return }
+      if (Array.isArray(n.children)) n.children.forEach(walk)
+    }
+    walk(mdast)
+    return out
+  }
   const paritySamples = [
     '**“重要”**内容',
     '前缀 **“重要”**内容',
     '中文**重要！**后续',
     '中文**步骤（一）**说明',
     '前缀 **「含`code`标题」**后续',
-    '这是**“重要”**内容',
     '\\*\\*重要！\\*\\*后续',
     '[x](https://example.com "中文**重要！**后续")',
     '[x](<https://example.com/中文**重要！**后续>)',
@@ -1705,16 +1504,19 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
     '行内公式 $中文**+1$ 结束',
     '用户\u200A窄空格\uE000\uE001私用区⚠️表情与中文**重点！**后续',
   ]
-  const strongFixtures = [['“重要”'], ['“重要”'], ['重要！'], ['步骤（一）'], ['「含code标题」'], ['“重要”'], [], [], [], [], [], [], [], ['重点！']]
-  for (const [index, sample] of paritySamples.entries()) {
-    const expectedStrongs = strongFixtures[index]
+  for (const sample of paritySamples) {
+    const upstreamAst = dshFromMarkdown(sample, {
+      extensions: [dshGfm({ singleTilde: false }), dshCjkFriendlyStrong(), dshMath()],
+      mdastExtensions: [dshGfmFromMarkdown(), dshMathFromMarkdown()],
+    })
+    const expectedStrongs = collectStrongText(upstreamAst)
     const sampleView = mountDom(React.createElement(MarkdownText, {
       text: sample,
       labels: { code: { copyLabel: 'Copy', copiedLabel: 'Copied' } },
     }))
     try {
       const actualStrongs = Array.from(sampleView.host.querySelectorAll('strong')).map(el => el.textContent)
-      assert.deepEqual(actualStrongs, expectedStrongs, `desktop must preserve CJK strong parsing for: ${sample}`)
+      assert.deepEqual(actualStrongs, expectedStrongs, `desktop must match upstream DSH cjkFriendlyStrong for: ${sample}`)
     } finally {
       sampleView.unmount()
     }
@@ -1978,141 +1780,6 @@ test('W6 Markdown details: upstream CJK strong parity, zero non-prose leaks, sin
   }
 })
 
-test('MoMo image tool call settles as a durable generated-image row outside Agent trajectory', () => {
-  const image = { attachmentId: 'sha256:fixture', mediaType: 'image/png', name: 'generated-image.png', width: 1, height: 1, bytes: 70 }
-  const event = (seq, type, data) => ({ seq, time: 1000 + seq, type, data: { turn: 1, step: 1, ...data } })
-  const base = [
-    event(1, 'turn/start', {}),
-    event(2, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Generate an image of a flower' }] }),
-    event(3, 'tool/call', { callId: 'generation', name: 'generate_image', arguments: { prompt: 'a flower' } }),
-  ]
-  const success = event(4, 'tool/result', { message: { toolCallId: 'generation', content: [{ type: 'text', text: 'Image generated.' }] }, meta: { kind: 'momo-image-generation', image, model: 'fixture-image', source: 'cloud' } })
-  const end = event(5, 'turn/end', { reason: { kind: 'completed' } })
-  const failed = event(4, 'tool/result', { message: { toolCallId: 'generation', content: [{ type: 'text', text: 'Image generation failed.' }], isError: true } })
-  const completedRow = [...base, success, end]
-  const options = { roster: { prefs: { thinking: true } }, sessionId: 'agent-one', agentCommands: true }
-
-  for (const classic of [false, true]) {
-    const pending = buildSessionRows({ header: { cwd: '/fixture' }, events: base, writing: null }, { ...options, classic })
-      .filter(row => row.kind === 'generated-image')
-    assert.equal(pending.length, 1)
-    assert.equal(pending[0].status, 'running')
-    const result = buildSessionRows({ header: { cwd: '/fixture' }, events: completedRow, writing: null }, { ...options, classic })
-      .filter(row => row.kind === 'generated-image')
-    assert.equal(result.length, 1)
-    assert.equal(result[0].key, pending[0].key)
-    assert.equal(result[0].status, 'complete')
-    assert.deepEqual(result[0].image, image)
-    if (classic) {
-      const sections = buildAgentTurnSections({ committed: buildSessionRows({ header: { cwd: '/fixture' }, events: completedRow, writing: null }, { ...options, classic }), events: completedRow })
-      const output = sections.flatMap(section => section.items ?? [section]).find(item => item.row?.kind === 'generated-image')
-      assert.equal(output?.process, false, 'completed images remain outside the collapsible activity timeline')
-    }
-  }
-
-  const failedRows = buildSessionRows({ header: { cwd: '/fixture' }, events: [...base, failed, end], writing: null }, { ...options, classic: true })
-    .filter(row => row.kind === 'generated-image')
-  assert.equal(failedRows.length, 1)
-  assert.equal(failedRows[0].status, 'failed')
-  assert.equal(failedRows[0].message, 'Image generation failed.')
-  assert.equal(failedRows[0].image, undefined)
-
-  const unrelated = [...base.slice(0, -1), event(3, 'tool/call', { callId: 'generation', name: 'browser_screenshot', arguments: {} }), success, end]
-  assert.equal(buildSessionRows({ header: { cwd: '/fixture' }, events: unrelated, writing: null }, { ...options, classic: true })
-    .filter(row => row.kind === 'generated-image').length, 0)
-})
-
-for (const nested of [false, true]) {
-  test(`MoMo image cards keep their turn and key when a ${nested ? 'nested' : 'native'} call ID recurs`, () => {
-    const content = [{ type: 'text', text: 'Image generated.' }]
-    const imageFor = turn => ({ attachmentId: `sha256:image-${turn}`, mediaType: 'image/png', width: 1, height: 1, bytes: 70 })
-    const events = [1, 2].flatMap(turn => {
-      const step = { turn, step: 1 }
-      const start = { name: 'generate_image', arguments: { prompt: `flower ${turn}` } }
-      const meta = { kind: 'momo-image-generation', image: imageFor(turn), source: 'cloud' }
-      const parentCallId = `run-${turn}`
-      const dispatch = { parentCallId, rootCallId: parentCallId, subCallId: 'image-call' }
-      return [
-        ['turn/start', { turn }],
-        ['step/start', step],
-        ...(nested ? [
-          ['tool/call', { ...step, callId: parentCallId, name: 'run_code' }],
-          ['tool/ptc-dispatch-start', { ...dispatch, ...start }],
-          ['tool/ptc-dispatch', { ...dispatch, ...start, content, meta }],
-          ['tool/result', { ...step, message: { toolCallId: parentCallId, content } }],
-        ] : [
-          ['tool/call', { ...step, callId: 'image-call', ...start }],
-          ['tool/result', { ...step, message: { toolCallId: 'image-call', content }, meta }],
-        ]),
-        ['turn/end', { turn, reason: { kind: 'completed' } }],
-      ]
-    }).map(([type, data], index) => ({ seq: index + 1, time: 1000 + index, type, data }))
-    const lastResult = events.findLastIndex(event => event.data.meta !== undefined)
-
-    for (const classic of [false, true]) {
-      const project = events => buildSessionRows({ header: { cwd: '/fixture' }, events, writing: null }, { classic, sessionId: 'session-one' })
-        .filter(row => row.kind === 'generated-image')
-      const result = project(events)
-      const running = project(events.slice(0, lastResult))
-      assert.deepEqual(Array.from(result, row => [row.turn, row.status, row.image?.attachmentId]), [
-        [1, 'complete', 'sha256:image-1'],
-        [2, 'complete', 'sha256:image-2'],
-      ])
-      assert.deepEqual(Array.from(running, row => [row.turn, row.status]), [[1, 'complete'], [2, 'running']])
-      assert.notEqual(result[0].key, result[1].key)
-      assert.deepEqual(running.map(row => row.key), result.map(row => row.key))
-      const paged = project(events.slice(lastResult))
-      assert.deepEqual(Array.from(paged, row => row.image?.attachmentId), ['sha256:image-2'])
-      if (!nested) assert.equal(paged[0].key, result[1].key)
-    }
-  })
-}
-
-test('MoMo keeps native and nested image calls in one turn independent', () => {
-  const callId = 'image-call'
-  const name = 'generate_image'
-  const step = { turn: 1, step: 1 }
-  const dispatch = rootCallId => ({ rootCallId, parentCallId: rootCallId, subCallId: callId, name })
-  const image = attachmentId => ({ attachmentId, mediaType: 'image/png', width: 1, height: 1, bytes: 70 })
-  const meta = attachmentId => ({ kind: 'momo-image-generation', image: image(attachmentId), source: 'cloud' })
-  const failure = [{ type: 'text', text: 'Error: The image provider is rate limited.' }]
-  const events = [
-    ['turn/start', { turn: 1 }],
-    ['step/start', step],
-    ['tool/call', { ...step, callId, name, arguments: { prompt: 'flower' } }],
-    ['tool/result', { ...step, message: { toolCallId: callId }, meta: meta('flower') }],
-    ['tool/call', { ...step, callId: 'run-one', name: 'run_code' }],
-    ['tool/ptc-dispatch-start', { ...dispatch('run-one'), arguments: { prompt: 'cat' } }],
-    ['tool/ptc-dispatch', { ...dispatch('run-one'), meta: meta('cat') }],
-    ['tool/result', { ...step, message: { toolCallId: 'run-one' } }],
-    ['tool/call', { ...step, callId: 'run-two', name: 'run_code' }],
-    ['tool/ptc-dispatch-start', { ...dispatch('run-two'), arguments: { prompt: 'dog' } }],
-    ['tool/ptc-dispatch', { ...dispatch('run-two'), isError: true, content: failure }],
-    ['tool/result', { ...step, message: { toolCallId: 'run-two' } }],
-    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
-  ].map(([type, data], index) => ({ seq: index + 1, time: 1000 + index, type, data }))
-
-  for (const classic of [false, true]) {
-    const project = events => buildSessionRows({ header: { cwd: '/fixture' }, events, writing: null }, { classic, sessionId: 'session-one' })
-    const onlyImages = rows => rows.filter(row => row.kind === 'generated-image')
-    const pending = onlyImages(project(events.slice(0, 10)))
-    const committed = project(structuredClone(events))
-    const settled = onlyImages(committed)
-    assert.deepEqual(Array.from(pending, row => row.status), ['complete', 'complete', 'running'])
-    assert.deepEqual(Array.from(settled, row => [row.status, row.image?.attachmentId]), [
-      ['complete', 'flower'], ['complete', 'cat'], ['failed', undefined],
-    ])
-    assert.equal(settled[2].message, 'The image provider is rate limited.')
-    assert.equal(new Set(settled.map(row => row.key)).size, 3)
-    assert.deepEqual(Array.from(pending, row => row.key), Array.from(settled, row => row.key))
-    if (classic) {
-      const sections = buildAgentTurnSections({ committed, events })
-      const imageItems = sections.flatMap(section => section.items ?? [section]).filter(item => item.row?.kind === 'generated-image')
-      assert.deepEqual(Array.from(imageItems, item => item.process), [false, false, false])
-    }
-  }
-})
-
 test('W6 assistant image blocks and cumulative turn thinking duration work across multi-step and paginated turns', async () => {
   const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0s0AAAAASUVORK5CYII='
   const imageRpcCalls = []
@@ -2197,7 +1864,7 @@ test('W6 assistant image blocks and cumulative turn thinking duration work acros
     const thinkTimes = Array.from(view.host.querySelectorAll('.bt-think-time')).map(el => el.textContent)
     assert.ok(thinkTimes.some(txt => txt.includes('5s')), `expected cumulative 5s thinking time, got ${thinkTimes.join(', ')}`)
     const previews = Array.from(view.host.querySelectorAll('.bt-think-preview')).map(el => el.textContent)
-    assert.ok(previews.includes('Final check'), `collapsed thinking preview shows latest paragraph first line, got ${previews.join(', ')}`)
+    assert.deepEqual(previews, [], 'collapsed thinking row omits inline preview text')
   } finally {
     view.unmount()
   }
@@ -2274,9 +1941,9 @@ function renderAutolinkSample(text, props) {
 }
 
 test('desktop GFM bare links stop at CJK punctuation and restore inline code', () => {
-  const url = 'https://github.com/Fei-Craft/DS-Bot/pull/3143'
-  const source = '- **PR Link**：' + url + '（`fix(local-agents): isolate Kimi ACP sessions per process`，`RiomQAQ:fix/3119-kimi-session-per-process` → `Fei-Craft/DS-Bot:dev`，允许维护者编辑）'
-  const code = ['fix(local-agents): isolate Kimi ACP sessions per process', 'RiomQAQ:fix/3119-kimi-session-per-process', 'Fei-Craft/DS-Bot:dev']
+  const url = 'https://github.com/OneWhitepaper/ds-mono-bot/pull/3143'
+  const source = '- **PR Link**：' + url + '（`fix(local-agents): isolate Kimi ACP sessions per process`，`RiomQAQ:fix/3119-kimi-session-per-process` → `OneWhitepaper/ds-mono-bot:dev`，允许维护者编辑）'
+  const code = ['fix(local-agents): isolate Kimi ACP sessions per process', 'RiomQAQ:fix/3119-kimi-session-per-process', 'OneWhitepaper/ds-mono-bot:dev']
   for (const props of [{}, { onOpenFile() {} }]) {
     assert.deepEqual(renderAutolinkSample(source, props).links, [url])
     assert.deepEqual(renderAutolinkSample(source, props).code, code)

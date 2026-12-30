@@ -10,6 +10,8 @@ import { installMiniDom } from './mini-dom.mjs'
 
 const emptyViews = `
   export const NotificationWatcher = () => null
+  export const SideAppOpens = () => null
+  export const AnnouncementDialog = () => null
   export const NewChat = () => null
   export const InboxPane = () => null
   export const ExchangeDialog = () => null
@@ -32,7 +34,7 @@ const emptyViews = `
 `
 
 async function loadHost(entry) {
-  const views = /\/(notifications|notification-watcher|new-chat|inbox|exchange|voice|settings-entry|settings-entry-lazy|privacy-page|release-notes-dialog|context-menu|memory-panel|group-search|group-activity|palette|bot-conversations|conversation-search|conversation-memory-panel|opening|opening-model|session-recovery-card)\.js$/
+  const views = /\/(notifications|side-app-opens|announcement-dialog|notification-watcher|new-chat|inbox|exchange|voice|settings-entry|settings-entry-lazy|privacy-page|release-notes-dialog|context-menu|memory-panel|group-search|group-activity|palette|bot-conversations|conversation-search|conversation-memory-panel|opening|opening-model|session-recovery-card)\.js$/
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
     bundle: true, format: 'cjs', write: false, external: ['react', 'react-dom'],
@@ -51,6 +53,7 @@ async function loadHost(entry) {
               h('button', { onClick: () => setCount(value => value + 1) }, String(count)))
           }
         ` : path === 'motion.js' ? `
+          export const SPRING_SLIDE = {}
           export const reducedMotion = () => true
           export const useLinger = value => [value, false]
         ` : path === 'overlay-boundary.js' ? 'export const OverlayBoundary = ({ children }) => children'
@@ -103,28 +106,29 @@ for (const [name, entry] of hosts) {
     })
     try {
       await render(workspace)
-      assert.equal(panel().parentNode, slot, 'Agent panel mounts in the flow-capable workspace slot')
+      // A failed strictEqual on DOM nodes formats the full cyclic React fiber graph.
+      assert.ok(panel().parentNode === slot, 'Agent panel mounts in the flow-capable workspace slot')
       const original = panel()
       await act(async () => original.querySelector('button').dispatchEvent(new window.Event('click')))
       assert.equal(original.textContent, '1')
       for (const width of [800, 740, 700, 640]) {
         await resize(width)
-        assert.equal(panel(), original, `${width}px keeps the workspace mounted while it moves into flow`)
+        assert.ok(panel() === original, `${width}px keeps the workspace mounted while it moves into flow`)
         assert.equal(panel().hasAttribute('data-leaving'), false, `${width}px never starts a fold transition`)
         assert.equal(panel().textContent, '1')
       }
       await resize(1033)
-      assert.equal(panel(), original)
+      assert.ok(panel() === original)
       assert.equal(panel().textContent, '1')
 
       ui = { ...ui, details: null }
       await render(workspace)
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-      assert.equal(panel(), null)
+      assert.ok(panel() === null)
 
       ui = { ...ui, details: 'bot', panelYield: true }
       await render(undefined)
-      assert.equal(panel().parentNode, document.body, 'Bot panels keep their default body portal')
+      assert.ok(panel().parentNode === document.body, 'Bot panels keep their default body portal')
     } finally {
       await act(async () => root.unmount())
       mount.remove()
@@ -161,13 +165,13 @@ for (const [name, entry] of hosts) {
     })
     try {
       await act(async () => root.render(h(Overlays, props)))
-      assert.equal(panel(), null, '740px folds a non-yielded workspace')
+      assert.ok(panel() === null, '740px folds a non-yielded workspace')
       await resize(700)
       assert.ok(panel(), '700px restores the panel despite the same capped frame snapshot')
       assert.equal(frame.viewport, 680)
       await resize(740)
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-      assert.equal(panel(), null, 'leaving flow restores the normal fold behavior')
+      assert.ok(panel() === null, 'leaving flow restores the normal fold behavior')
       await resize(700)
       assert.ok(panel())
     } finally {

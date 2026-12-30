@@ -181,7 +181,7 @@ dialog::backdrop{background:#0005}
     <div class="pv-tabs" role="group" aria-label="资料库视图"><button class="pv-choice" type="button" data-library-tab="artifacts" aria-pressed="true">成果</button><button class="pv-choice" type="button" data-library-tab="shared" aria-pressed="false">共享目录</button></div>
     <div class="pv-artifacts" data-library-panel="artifacts">
       <button class="pv-artifact" type="button" data-demo="已选中电商主图.png"><span class="pv-preview"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="5" width="24" height="22" rx="3"/><circle cx="11" cy="12" r="2"/><path d="m5 23 7-6 4 4 5-7 6 6"/></svg></span><strong>电商主图.png</strong><small>电商批量生图项目组</small></button>
-      <button class="pv-artifact" type="button" data-demo="已选中工作流使用说明.md"><span class="pv-preview" aria-hidden="true"><span class="pv-document"><span></span><span></span><span></span><span></span><span></span></span></span><strong>工作流使用说明.md</strong><small>检查连接本地 ComfyUI</small></button>
+      <button class="pv-artifact" type="button" data-demo="已选中工作流使用说明.md"><span class="pv-preview" aria-hidden="true"><span class="pv-document"><span></span><span></span><span></span><span></span><span></span></span></span><strong>工作流使用说明.md</strong><small>查看工作流运行结果</small></button>
     </div>
     <div class="pv-panel" data-library-panel="shared" hidden>
       <div class="pv-row"><span class="pv-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 6h5l2 2h7v8H3z"/></svg></span><span class="pv-row-main"><strong>电商素材</strong><small>参考图片和商品资料</small></span><button class="pv-pill" type="button" data-demo="已选中电商素材共享目录">查看</button></div>
@@ -238,7 +238,7 @@ const state = {
   messages:new Map(), groups:{ ceshi:true, default:false, momo:false }, search:false,
 };
 const projects = [
-  { id:'ceshi', label:'ceshi', sessions:['检查连接本地 ComfyUI','简单问候','问候交流'] },
+  { id:'ceshi', label:'ceshi', sessions:['查看工作流运行结果','简单问候','问候交流'] },
   { id:'default', label:'MoMo默认工作区', sessions:['创建电商一键生图工作流'] },
   { id:'momo', label:'MoMo-bot', sessions:['桌面端开发'] },
 ];
@@ -312,7 +312,7 @@ function renderHome() {
   const draft = state.drafts.get(draftKey) ?? '';
   const showConversation = Boolean(session || messages.length);
   const body = showConversation ? '<div class="conversation"><time>今天</time>' +
-    (session?.preview || session?.title === '检查连接本地 ComfyUI' ? '<p class="bubble">' + escapeText(session.preview || '本地 ComfyUI 已连接，可以查看工作流和生成结果。') + '</p>' : '') +
+    (session?.preview || session?.title === '查看工作流运行结果' ? '<p class="bubble">' + escapeText(session.preview || '工作流已运行完成，可以查看生成结果。') + '</p>' : '') +
     messages.map(message => '<p class="bubble mine">' + escapeText(message) + '</p>').join('') + '</div>' :
     '<div class="agent-home"><div class="hero">' + cat + '<h1>' + modes.agent + '</h1><button type="button" class="workspace-picker" data-add-project><span><b>' + escapeText(workspace) + '</b><small>~/Projects/' + escapeText(workspace) + '</small></span>' + icon('chevron') + '</button></div></div>';
   return '<div class="home">' + body + '<div class="composer-wrap">' +

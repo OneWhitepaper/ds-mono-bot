@@ -18,7 +18,7 @@ export function requireClassicSession(rt, sessionId) {
     throw error('bot/invalid', 'A Session id is needed')
   }
   if (rt.agentOf?.(sessionId) === undefined) {
-    throw error('bot/refused', 'This read is available only for DS Bot Classic sessions')
+    throw error('bot/refused', 'This read is available only for MoMo bot Classic sessions')
   }
 }
 
@@ -81,7 +81,7 @@ function replayBatchBytes(events, start, end, signal) {
 function observationEvents(observation, beforeSeq, signal) {
   const { header, cursor } = observation
   if (header?.cwd === undefined) throw error('bot/not-found', 'This Classic session is no longer available')
-  if (header.origin === 'subagent') throw error('bot/refused', 'This read is available only for DS Bot Classic sessions')
+  if (header.origin === 'subagent') throw error('bot/refused', 'This read is available only for MoMo bot Classic sessions')
   const events = observation.events
   if (!Number.isSafeInteger(cursor) || events.length !== cursor + 1) throw traceUnavailable()
   const end = Math.min(beforeSeq ?? events.length, events.length)
@@ -170,10 +170,19 @@ async function traceFromEvents(rt, { sessionId, turn, step }, events) {
   }
   if (selected?.requestThroughSeq == null) return result
 
-  const [{ deriveEventMessage }, { canonicalHeader, foldSurface }] = await Promise.all([
-    import('@deepseek-ai/dsh-session'),
-    import('@deepseek-ai/dsh-session-store'),
-  ])
+  const sessionMod = await import('@deepseek-ai/dsh-session')
+  const { deriveEventMessage } = sessionMod
+  let foldSurface = sessionMod.foldSurface
+  let foldRequestHeader = sessionMod.foldRequestHeader
+  let canonicalHeader = sessionMod.canonicalHeader
+  if (typeof foldSurface !== 'function' || (typeof foldRequestHeader !== 'function' && typeof canonicalHeader !== 'function')) {
+    try {
+      const storeMod = await import('@deepseek-ai/dsh-session-store')
+      if (typeof foldSurface !== 'function') foldSurface = storeMod.foldSurface
+      if (typeof canonicalHeader !== 'function') canonicalHeader = storeMod.canonicalHeader
+    } catch {}
+  }
+  if (typeof foldSurface !== 'function') throw traceUnavailable()
   requireClassicSession(rt, sessionId)
   const prefix = events.slice(0, selected.requestThroughSeq + 1)
   let surface
@@ -181,18 +190,44 @@ async function traceFromEvents(rt, { sessionId, turn, step }, events) {
   try {
     const sessions = serviceOf(rt.ctx, 'sessions')
     surface = foldSurface(prefix, sessions?.messageProjections ?? [])
-    const recordedHeader = prefix.findLast(event => event.type === 'request/header')?.data.header
-    header = recordedHeader === undefined ? null : canonicalHeader(recordedHeader)
+    if (typeof foldRequestHeader === 'function') {
+      header = foldRequestHeader(prefix) ?? null
+    } else {
+      const request = prefix.findLast(event => event.type === 'request/header')
+      header = request === undefined ? null
+        : (typeof canonicalHeader === 'function' ? canonicalHeader(request.data.header) : (request.data?.header ?? null))
+    }
   } catch {
     throw traceUnavailable()
   }
   const messages = []
   let system = null
+  const activeSections = new Map()
   try {
     for (const seq of surface.nodes) {
       const event = prefix[seq]
       const message = deriveEventMessage(event, surface.projectedMessages)
-      if (event.type === 'system/message') system = message
+      if (event.type === 'system/message') {
+        const sections = message?.source?.sections
+        if (Array.isArray(sections) && Array.isArray(message?.content)) {
+          // DSH 0.3.0 emits incremental section updates and retirements (`contentIndex` omitted).
+          for (const sec of sections) {
+            if (typeof sec?.name !== 'string' || sec.name === '') continue
+            if (typeof sec.contentIndex === 'number') {
+              const block = message.content[sec.contentIndex]
+              if (block !== undefined) activeSections.set(sec.name, block)
+            } else {
+              activeSections.delete(sec.name)
+            }
+          }
+          system = activeSections.size > 0
+            ? { ...message, content: [...activeSections.values()] }
+            : null
+        } else {
+          activeSections.clear()
+          system = message
+        }
+      }
       if (message !== null) messages.push(message)
     }
   } catch {

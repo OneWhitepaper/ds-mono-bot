@@ -66,9 +66,10 @@ async function run(t, { code = 'TRANSPORT', failures = 2, source = 'schedule', s
     }
   }
   if (stop) {
-    ctx.on('agent/request-finish', ({ reason }, next) => {
-      if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
-      if (attempts === 2) setImmediate(() => agent.cancel({ kind: 'user' }))
+    ctx.on('agent/request-finish', (payload, next) => {
+      if ((payload?.reason?.kind === 'error' || payload?.reason?.kind === 'aborted') && attempts === 2) {
+        setImmediate(() => agent.cancel({ kind: 'user' }))
+      }
       return next()
     }, { prepend: true })
   }

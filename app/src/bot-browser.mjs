@@ -4,11 +4,13 @@
 // gets fixed preferences. Unlike DSH Desktop's, a key's storage is kept on disk: a Bot stays signed
 // in after a restart until ds-bot forgets the key.
 import { createHash, randomUUID } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
+import { isMetadataHost } from './proxy-prefs.mjs'
 
 const KEY_MAX = 4096
 const BLANK = 'about:blank#'
 const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
-const NETWORK_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:'])
 
 /** The persistent partition of a storage key: the same key keeps the same storage across restarts. */
 export const partitionOf = key => `persist:ds-bot-browser-${createHash('sha256').update(key).digest('hex').slice(0, 32)}`
@@ -24,18 +26,37 @@ export function isAppHost(url, origin) {
 
 const credentialFree = url => url.username === '' && url.password === ''
 
-/** Where a page may go, or open a new tab to: http(s) without credentials, never the app's Host. */
+async function resolveMetadataVerdict(hostname, resolveAddresses) {
+  const bare = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/u, '')
+  if (!bare) return 'blocked'
+  if (isMetadataHost(bare)) return 'blocked'
+  if (isIP(bare) !== 0 || bare === 'localhost' || bare.endsWith('.localhost')) return 'allowed'
+  try {
+    const addresses = await resolveAddresses(bare)
+    if (!Array.isArray(addresses) || addresses.length === 0) return 'unresolved'
+    return addresses.some(addr => typeof addr === 'string' && isMetadataHost(addr)) ? 'blocked' : 'allowed'
+  } catch {
+    return 'unresolved'
+  }
+}
+
+function isProxiedRoute(proxyString) {
+  const firstHop = String(proxyString ?? '').split(';')[0]?.trim().toUpperCase() ?? ''
+  return firstHop.length > 0 && firstHop !== 'DIRECT'
+}
+
+/** Where a page may go, or open a new tab to: http(s) without credentials, never the app's Host or cloud metadata. */
 export function allowedNavigation(value, origin) {
   if (!URL.canParse(value)) return false
   const url = new URL(value)
-  return (url.protocol === 'http:' || url.protocol === 'https:') && credentialFree(url) && !isAppHost(url, origin)
+  return (url.protocol === 'http:' || url.protocol === 'https:') && credentialFree(url) && !isAppHost(url, origin) && !isMetadataHost(url.hostname)
 }
 
 /** Every request of a guest: network ones as navigations allow, else only inert local schemes. */
 export function requestAllowed(value, origin) {
-  const url = value instanceof URL ? value : URL.parse(value)
-  if (url === null) return false
-  if (NETWORK_PROTOCOLS.has(url.protocol)) return credentialFree(url) && !isAppHost(url, origin)
+  if (!URL.canParse(value)) return false
+  const url = new URL(value)
+  if (['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return credentialFree(url) && !isAppHost(url, origin) && !isMetadataHost(url.hostname)
   return ['about:', 'data:', 'blob:'].includes(url.protocol)
 }
 
@@ -47,29 +68,27 @@ const keyOf = (key) => {
 export class BotBrowserGuests {
   /** @type {Map<string, {owner: any, partition: string, attached: boolean, guest?: any}>} */
   #leases = new Map()
-  #proxyByPartition = new Map()
+  #configured = new Set()
   #downloadHandlers = new Map()
 
   /**
-   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => Promise<void> | void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null }} options - Electron's
+   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null, lookup?: Function, dnsTimeoutMs?: number }} options - Electron's
    * `session` module, the Host's loopback origin, which guests cannot reach, and whether guests open DevTools.
    */
-  constructor({ session, origin, devTools, configureSession, onProxyLogin, accountScope = '' }) {
+  constructor({ session, origin, devTools, configureSession, onProxyLogin, accountScope = '', lookup, dnsTimeoutMs = 5000 }) {
+    this.accountScope = accountScope
     this.session = session
     this.origin = origin
     this.devTools = devTools
     this.configureSession = configureSession
     this.onProxyLogin = onProxyLogin
-    this.accountScope = accountScope
+    this.lookup = lookup ?? null
+    this.dnsTimeoutMs = dnsTimeoutMs
   }
 
   /** Re-apply proxy configuration to every already-configured Bot browser partition. */
   async applyProxy(apply) {
-    await Promise.allSettled([...this.#proxyByPartition.keys()].map(partition => this.#setProxy(partition, async () => {
-      const storage = this.session.fromPartition(partition)
-      await apply(storage)
-      await storage.closeAllConnections?.()
-    })))
+    await Promise.allSettled([...this.#configured].map(partition => Promise.resolve(apply(this.session.fromPartition(partition)))))
   }
 
   /** One guest in the key's partition: an opaque lease and the partition approved for it. */
@@ -83,12 +102,11 @@ export class BotBrowserGuests {
   /** Return the configured storage used by both the legacy guest and main-owned views. */
   storageFor(key) {
     const partition = partitionOf(this.accountScope ? `${this.accountScope}:${keyOf(key)}` : keyOf(key))
-    const storage = this.session.fromPartition(partition)
-    if (!this.#proxyByPartition.has(partition)) {
-      this.#setProxy(partition, () => this.configureSession?.(storage))
-      this.#configure(storage, partition)
+    if (!this.#configured.has(partition)) {
+      this.#configure(this.session.fromPartition(partition), partition)
+      this.#configured.add(partition)
     }
-    return { partition, storage }
+    return { partition, storage: this.session.fromPartition(partition) }
   }
 
   setDownloadHandler(key, handler) {
@@ -121,6 +139,7 @@ export class BotBrowserGuests {
     await storage.clearStorageData()
     await storage.clearCache()
     this.#downloadHandlers.delete(partition)
+    this.#configured.delete(partition)
   }
 
   /** Install the attachment checks before the window's page can create a webview. */
@@ -196,24 +215,6 @@ export class BotBrowserGuests {
     owner.once('destroyed', releaseAll)
   }
 
-  #setProxy(partition, apply) {
-    const previous = this.#proxyByPartition.get(partition)
-    const ready = Promise.resolve(previous).catch(() => {}).then(apply)
-    this.#proxyByPartition.set(partition, ready)
-    void ready.catch(() => {})
-    return ready
-  }
-
-  async #proxyReady(partition) {
-    let setting
-    let ready
-    do {
-      setting = this.#proxyByPartition.get(partition)
-      ready = await setting.then(() => true, () => false)
-    } while (this.#proxyByPartition.get(partition) !== setting)
-    return ready
-  }
-
   #configure(storage, partition) {
     storage.setPermissionRequestHandler((_contents, _permission, callback) => { callback(false) })
     storage.setPermissionCheckHandler(() => false)
@@ -224,11 +225,117 @@ export class BotBrowserGuests {
       if (handler) handler(event, item, source)
       else event.preventDefault()
     })
+    // Resolve via Electron's own Chromium DNS stack (`storage.resolveHost`) when available
+    // so the guard shares Chromium's resolver/DoH/TTL cache and never blocks Node's threadpool;
+    // fall back to Node `dns.lookup` (or an injected test `lookup`) otherwise.
+    const resolveAddresses = async (bare) => {
+      if (this.lookup) {
+        const records = await this.lookup(bare, { all: true, verbatim: true })
+        return Array.isArray(records) ? records.map(r => r?.address).filter(a => typeof a === 'string') : []
+      }
+      if (typeof storage.resolveHost === 'function') {
+        const resolved = await storage.resolveHost(bare)
+        return Array.isArray(resolved?.endpoints)
+          ? resolved.endpoints.map(e => e?.address).filter(a => typeof a === 'string')
+          : []
+      }
+      const records = await dnsLookup(bare, { all: true, verbatim: true })
+      return Array.isArray(records) ? records.map(r => r?.address).filter(a => typeof a === 'string') : []
+    }
+    const raceTimeout = (promise, ms, fallbackValue) => new Promise(resolve => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        resolve(fallbackValue)
+      }, Math.max(1, ms))
+      timer.unref?.()
+      promise.then(value => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      }, () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallbackValue)
+      })
+    })
+    // Deduplicate only concurrently in-flight DNS checks per hostname with a bounded lifetime
+    // so a hung lookup always evicts itself at `dnsTimeoutMs` and never poisons later requests.
+    const inflightDns = new Map()
+    const lookupVerdict = (hostname, isMain, timeoutMs) => {
+      const key = String(hostname ?? '').toLowerCase()
+      if (isMain) return raceTimeout(resolveMetadataVerdict(hostname, resolveAddresses), timeoutMs, 'unresolved')
+      let pending = inflightDns.get(key)
+      if (pending === undefined) {
+        const bounded = raceTimeout(resolveMetadataVerdict(hostname, resolveAddresses), this.dnsTimeoutMs, 'unresolved')
+        pending = bounded.finally(() => {
+          if (inflightDns.get(key) === pending) inflightDns.delete(key)
+        })
+        inflightDns.set(key, pending)
+      }
+      return timeoutMs < this.dnsTimeoutMs ? raceTimeout(pending, timeoutMs, 'unresolved') : pending
+    }
+    const checkDnsMetadata = async (hostname, url, isMain) => {
+      const proxyString = typeof storage.resolveProxy === 'function'
+        ? await raceTimeout(storage.resolveProxy(url), this.dnsTimeoutMs, null)
+        : 'DIRECT'
+      // Never forge `DIRECT` when proxy resolution itself fails or times out; fail closed.
+      if (proxyString === null) return true
+      // When routed through a proxy (including MoMo bot's IP-pinned proxyBridge or a remote-DNS
+      // corporate proxy), do not trigger redundant/leaking local DNS queries here: literal
+      // metadata targets are already blocked by `requestAllowed`, and proxyBridge enforces
+      // single-lookup IP pinning at TCP connect time.
+      if (isProxiedRoute(proxyString)) return false
+      // On truly DIRECT routes there is no downstream proxyBridge transport guard, so give
+      // DNS lookup its own full `dnsTimeoutMs` budget and fail closed if still unresolved.
+      const verdict = await lookupVerdict(hostname, isMain, this.dnsTimeoutMs)
+      return verdict !== 'allowed'
+    }
+    // Gate initial network requests on `configureSession` (which installs the IP-pinned
+    // guestSessionProxy) so the first navigation cannot race ahead on the unconfigured
+    // session proxy; reset on error so a transient setProxy failure fails closed and retries.
+    let sessionReadyPromise = null
+    const ensureSessionReady = () => {
+      if (!this.configureSession) return Promise.resolve(true)
+      if (sessionReadyPromise === null) {
+        const pending = Promise.resolve()
+          .then(() => this.configureSession(storage))
+          .then(() => true, () => {
+            if (sessionReadyPromise === pending) sessionReadyPromise = null
+            return false
+          })
+        sessionReadyPromise = pending
+      }
+      return sessionReadyPromise
+    }
+    void ensureSessionReady()
+
     storage.webRequest.onBeforeRequest((details, callback) => {
-      const url = URL.parse(details.url)
-      if (url === null || !requestAllowed(url, this.origin())) { callback({ cancel: true }); return }
-      if (!NETWORK_PROTOCOLS.has(url.protocol)) { callback({ cancel: false }); return }
-      void this.#proxyReady(partition).then(ready => callback({ cancel: !ready }))
+      if (!requestAllowed(details.url, this.origin())) {
+        callback({ cancel: true })
+        return
+      }
+      const parsed = new URL(details.url)
+      const isNetwork = ['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)
+      if (!isNetwork) {
+        callback({ cancel: false })
+        return
+      }
+      const bare = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/u, '')
+      const needsDnsGuard = isIP(bare) === 0 && bare !== 'localhost' && !bare.endsWith('.localhost')
+      if (!this.configureSession && !needsDnsGuard) {
+        callback({ cancel: false })
+        return
+      }
+      void (async () => {
+        const ready = await ensureSessionReady()
+        if (!ready) return true
+        if (!needsDnsGuard) return false
+        return checkDnsMetadata(parsed.hostname, details.url, details.resourceType === 'mainFrame')
+      })().then(blocked => callback({ cancel: blocked }), () => callback({ cancel: true }))
     })
   }
 }

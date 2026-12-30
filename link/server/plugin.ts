@@ -1,2 +1,2 @@
-export * from '../src/index.ts'
+export * from '../src/node.ts'
 export { startPrivateRelayServer } from './server.ts'

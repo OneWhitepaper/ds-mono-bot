@@ -6,12 +6,14 @@
 // `room-message.js` + `groups.js` + `room-reports.js`, and REAL read-only WAL snapshots.
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import * as fsObservationPolicy from '@deepseek-ai/dsh-fs-observation-policy'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
-import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -137,9 +139,9 @@ async function bootRealEnv(home, { bots = {}, llmHandler, registerTools, onTurnE
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
-  await ctx.plugin(PersistedSessionData)
   await ctx.plugin(RealSessionQuery)
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false })
   await ctx.plugin(ToolsService)
@@ -238,7 +240,7 @@ async function bootRealEnv(home, { bots = {}, llmHandler, registerTools, onTurnE
 }
 
 describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8)', () => {
-  it('Scenario 2: foreground fast-path bypasses background workspace lock, shared canonical writable dir (including symlinks) serializes write tasks while distinct dirs run concurrently, mid-flight revise does not kill running tool, stopping task 1 spares sibling task and unblocks queued same-dir task', async () => {
+  it('Scenario 2: shared canonical workspace (including symlinks) runs separate-session tasks concurrently without folder locks, foreground stays responsive, mid-flight revise does not kill running tool, and stopping task 1 spares sibling tasks', async () => {
     const home = makeHome('s2')
     const dirA = join(home, 'ws-alpha')
     const dirALink = join(home, 'ws-alpha-link')
@@ -253,7 +255,10 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
     const abortedTools = new Set()
 
     const { ctx, rt, llmCalls, ensureSession } = await bootRealEnv(home, {
-      bots: { botA: { id: 'botA', name: 'Alpha' } },
+      bots: {
+        botA: { id: 'botA', name: 'Alpha' },
+        botB: { id: 'botB', name: 'Beta' },
+      },
       registerTools: (c) => {
         c.tools.register({
           name: 'run_slow_cmd',
@@ -296,7 +301,8 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
           return textStream('bg2-completed-cleanly')
         }
         if (options.sessionId === 'sess-s2-bg-same') {
-          return textStream('bg-same-dir-completed-after-lock-released')
+          if (entry.callIndex === 1) return toolCallStream('call-bg-same-1', 'run_slow_cmd', { tag: 'bg-same-turn1' })
+          return textStream('bg-same-dir-completed-in-parallel')
         }
         return textStream('ok')
       },
@@ -323,11 +329,11 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         workspaceMode: 'write',
         priority: 'background',
       }).work
-      // Same canonical workspace via symlink -> MUST serialize behind bg1.
+      // Same canonical workspace via symlink -> MUST run concurrently on its own session without a folder lock.
       const bgSame = rt.coordDb.createWork({
         workId: 'task-s2-same',
         kind: 'task',
-        botId: 'botA',
+        botId: 'botB',
         logicalAddress: 'task:task-s2-same',
         sessionId: 'sess-s2-bg-same',
         workspaceDir: dirALink,
@@ -353,16 +359,11 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
       rt.coordDb.receiveMessage({ workId: bg2.workId, kind: 'request', bodyPreview: 'Run slow build 2 on distinct dir', wake: true })
       await rt.kickScheduler()
 
-      // 2a: Distinct-dir write tasks run concurrently; same-canonical-dir write task stays serialized.
-      await waitUntil(() => startedTools.has('bg1-turn1') && startedTools.has('bg2-turn1'))
-      assert.equal(
-        llmCalls.filter(c => c.sessionId === 'sess-s2-bg-same').length,
-        0,
-        'same canonical writable workspace (symlink) must serialize behind running write task',
-      )
-      assert.equal(rt.coordDb.getWork(bgSame.workId).status, 'queued')
+      // 2a: Separate-session tasks run concurrently even when targeting the same canonical dir (including via symlink).
+      await waitUntil(() => startedTools.has('bg1-turn1') && startedTools.has('bg-same-turn1') && startedTools.has('bg2-turn1'))
+      assert.equal(rt.coordDb.getWork(bgSame.workId).status, 'running')
 
-      // 2b: Foreground fast-path executes immediately without being blocked by bg1's write workspace lock.
+      // 2b: Foreground fast-path executes immediately alongside running tasks on the same folder.
       rt.coordDb.receiveMessage({ workId: fg.workId, kind: 'request', bodyPreview: 'What is 2+2?', wake: true })
       await rt.kickScheduler({ workId: fg.workId })
       await waitUntil(() =>
@@ -391,21 +392,24 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         llmCalls.filter(c => c.sessionId === 'sess-s2-bg2').every(c => !c.userTexts.some(t => t.includes('Include VAT breakdown'))),
         'revision for task-s2-1 must never leak to task-s2-2',
       )
-      assert.equal(llmCalls.filter(c => c.sessionId === 'sess-s2-bg-same').length, 0, 'same-dir task still serialized during bg1 turn 2')
 
-      // 2d: Stopping task-s2-1 cancels ONLY task-s2-1, spares sibling task-s2-2, AND unblocks queued bgSame!
+      // 2d: Stopping task-s2-1 cancels ONLY task-s2-1 and spares both same-dir sibling and distinct-dir sibling.
       await rt.abortWorkExecution(bg1.workId, { reason: 'User stopped task 1' })
       await waitUntil(() =>
         rt.coordDb.getWork(bg1.workId).status === 'stopped'
-        && abortedTools.has('bg1-turn2')
-        && rt.coordDb.getWork(bgSame.workId).status === 'done',
+        && abortedTools.has('bg1-turn2'),
       )
-      assert.equal(llmCalls.filter(c => c.sessionId === 'sess-s2-bg-same').length, 1)
-      assert.equal(abortedTools.has('bg2-turn1'), false, 'stopping task 1 must never abort sibling task 2')
+      assert.equal(abortedTools.has('bg-same-turn1'), false, 'stopping task 1 must never abort same-dir sibling task')
+      assert.equal(abortedTools.has('bg2-turn1'), false, 'stopping task 1 must never abort distinct-dir sibling task')
+      assert.equal(rt.coordDb.getWork(bgSame.workId).status, 'running')
       assert.equal(rt.coordDb.getWork(bg2.workId).status, 'running')
 
+      latches.get('bg-same-turn1').resolve()
       latches.get('bg2-turn1').resolve()
-      await waitUntil(() => rt.coordDb.getWork(bg2.workId).status === 'done')
+      await waitUntil(() =>
+        rt.coordDb.getWork(bgSame.workId).status === 'done'
+        && rt.coordDb.getWork(bg2.workId).status === 'done',
+      )
       assert.equal(rt.coordDb.getWork(bg1.workId).status, 'stopped')
     } finally {
       await ctx.fiber.dispose()
@@ -745,7 +749,6 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         after: () => [],
         append: (_book, rec) => { records.push(rec) },
         records: () => records,
-        lastSeq: () => records.at(-1)?.seq ?? 0,
         range: (_book, from, to) => records.filter(r => r.seq >= from && r.seq <= to),
       },
     })
@@ -1360,7 +1363,7 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
                 )
                 setImmediate(() => {
                   unreadAfterGen1Fail = rt.coordDb.listInbox(bobWork3Id, { unreadOnly: true }).filter(m => m.kind === 'result')
-                  apiMetaAfterGen1Fail = { ...rt.coordDb.getWork(bobWork3Id)?.apiMeta }
+                  apiMetaAfterGen1Fail = { ...(rt.coordDb.getWork(bobWork3Id)?.apiMeta ?? {}) }
                   waiter.resolve('Bob Gen 1 synthesis (Carol only)')
                 })
                 return
@@ -1459,7 +1462,6 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
                 after: () => [],
                 append: (_book, rec) => { outRecords.push(rec) },
                 records: () => outRecords,
-                lastSeq: () => outRecords.at(-1)?.seq ?? 0,
                 range: (_book, from, to) => outRecords.filter(r => r.seq >= from && r.seq <= to),
               },
             })
@@ -1605,7 +1607,6 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         after: () => [],
         append: (_book, rec) => { records.push(rec) },
         records: () => records,
-        lastSeq: () => records.at(-1)?.seq ?? 0,
         range: () => [],
       },
     }
@@ -1881,31 +1882,15 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
       }
     }
 
-    // Phase 1: Verify BOTH task mode and chat mode commit SQLite BEFORE side effects fire,
-    // then simulate an immediate crash right inside the side-effecting call (never running syncWorkMeta).
+    // Phase 1: Verify retired `mode: 'task'` is rejected upfront with 410 `bot/unsupported`
+    // WITHOUT persisting a work row, while `mode: 'chat'` commits SQLite BEFORE side effects
+    // fire and survives an immediate crash right inside `sendUser` (never running syncWorkMeta).
     const db1 = openCoordinationDb({ home })
-    const preSideEffectCheck = { task: false, chat: false }
-    let taskRunId
+    const preSideEffectCheck = { chat: false }
     let chatRunId
     const crashErr = Object.assign(new Error('SIMULATED_CRASH_BEFORE_POST_SYNC'), { code: 'test/crash' })
     const runs1 = createRunCoordinator(makeApiRt(db1, {
-      startTask: async () => {
-        const ro = openCoordinationDb({ home, readonly: true })
-        try {
-          const found = ro.getWorkByApiIdempotencyKey('key_v1_test\0bot\0botApi\0idem-task-1')
-          assert.ok(found, 'task API work + Idempotency-Key must already exist in SQLite BEFORE startTask runs')
-          const inbox = ro.listInbox(found.workId)
-          assert.equal(inbox.length, 1)
-          assert.equal(inbox[0].kind, 'request')
-          assert.equal(inbox[0].payload?.text, 'Deploy build #42')
-          taskRunId = found.apiRunId
-          preSideEffectCheck.task = true
-        } finally {
-          ro.close()
-        }
-        // Hang/abandon process without calling finishRun (simulates SIGKILL right after side effect).
-        return await new Promise(() => {})
-      },
+      startTask: async () => { throw new Error('startTask must never be invoked for retired mode=task') },
       sendUser: async () => {
         const ro = openCoordinationDb({ home, readonly: true })
         try {
@@ -1923,14 +1908,23 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
       },
     }), authStub)
 
-    // Fire both requests (their promises stay pending because we simulated SIGKILL inside dispatch).
-    void runs1.startBotRun({
-      principal,
-      bot,
-      mode: 'task',
-      text: 'Deploy build #42',
-      idempotencyKey: 'idem-task-1',
-    }).catch(() => crashErr)
+    await assert.rejects(
+      () => runs1.startBotRun({
+        principal,
+        bot,
+        mode: 'task',
+        text: 'Deploy build #42',
+        idempotencyKey: 'idem-task-1',
+      }),
+      err => err?.status === 410 && err?.code === 'bot/unsupported',
+    )
+    assert.equal(
+      db1.getWorkByApiIdempotencyKey('key_v1_test\0bot\0botApi\0idem-task-1'),
+      undefined,
+      'retired mode=task must not persist a work row or idempotency key in SQLite',
+    )
+
+    // Fire chat request (promise stays pending because we simulated SIGKILL inside dispatch).
     void runs1.startBotRun({
       principal,
       bot,
@@ -1939,43 +1933,26 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
       idempotencyKey: 'idem-chat-1',
     }).catch(() => crashErr)
 
-    await waitUntil(() => preSideEffectCheck.task && preSideEffectCheck.chat)
-    assert.ok(taskRunId && chatRunId)
+    await waitUntil(() => preSideEffectCheck.chat)
+    assert.ok(chatRunId)
     db1.close()
 
     // Phase 2: Fresh host instance opens the same SQLite DB after restart.
     const db2 = openCoordinationDb({ home })
-    let restartedTaskCalls = 0
     let restartedSendCalls = 0
     const runs2 = createRunCoordinator(makeApiRt(db2, {
-      startTask: async () => { restartedTaskCalls += 1; return { id: 't-dup', sessionId: 's-dup' } },
+      startTask: async () => { throw new Error('retired') },
       sendUser: async () => { restartedSendCalls += 1 },
     }), authStub)
 
     try {
-      // Both crashed Runs remain queryable (never 404) and reconcile cleanly to stopped(api/host-restarted).
-      const fetchedTask = runs2.getRunForPrincipal(taskRunId, principal)
-      assert.equal(fetchedTask.ok, true)
-      assert.equal(fetchedTask.run.status, 'stopped')
-      assert.equal(fetchedTask.run.error?.code, 'api/host-restarted')
-
+      // Crashed Run remains queryable (never 404) and reconciles cleanly to stopped(api/host-restarted).
       const fetchedChat = runs2.getRunForPrincipal(chatRunId, principal)
       assert.equal(fetchedChat.ok, true)
       assert.equal(fetchedChat.run.status, 'stopped')
       assert.equal(fetchedChat.run.error?.code, 'api/host-restarted')
 
       // Retrying with the same Idempotency-Key replays the persisted Run with ZERO duplicate side effects!
-      const replayTask = await runs2.startBotRun({
-        principal,
-        bot,
-        mode: 'task',
-        text: 'Deploy build #42',
-        idempotencyKey: 'idem-task-1',
-      })
-      assert.equal(replayTask.replayed, true)
-      assert.equal(replayTask.run.runId, taskRunId)
-      assert.equal(restartedTaskCalls, 0)
-
       const replayChat = await runs2.startBotRun({
         principal,
         bot,
@@ -1992,13 +1969,13 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
         () => runs2.startBotRun({
           principal,
           bot,
-          mode: 'task',
-          text: 'Deploy DIFFERENT build #99',
-          idempotencyKey: 'idem-task-1',
+          mode: 'chat',
+          text: 'Send DIFFERENT invoice #99',
+          idempotencyKey: 'idem-chat-1',
         }),
         err => err?.status === 409 && err?.code === 'api/idempotency-conflict',
       )
-      assert.equal(restartedTaskCalls, 0)
+      assert.equal(restartedSendCalls, 0)
     } finally {
       runs2.dispose()
       db2.close()
@@ -2219,6 +2196,66 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
       assert.equal(rt.coordDb.getWork(root.workId).stagnationCount, 0)
       assert.equal(rt.coordDb.getWork(root.workId).progressSignature, null)
       assert.equal(rt.coordDb.getWork(root.workId).stagnationKey, null)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('per-file lock + observation CAS replaces folder locks: concurrent Bots edit distinct files freely and serialize/reject stale same-file writes', async () => {
+    const dir = makeHome('per-file-lock')
+    writeFileSync(join(dir, 'shared.txt'), 'line-1\nline-2\n', 'utf8')
+    writeFileSync(join(dir, 'file-a.txt'), 'alpha-0\n', 'utf8')
+    writeFileSync(join(dir, 'file-b.txt'), 'beta-0\n', 'utf8')
+
+    const ctx = new Context()
+    await ctx.plugin(LocalFileSystem, { cwd: dir })
+    await ctx.plugin(fsObservationPolicy)
+    try {
+      const fsService = ctx.get('fs')
+      const actorA = { agent: { session: { id: 'bot-a' } } }
+      const actorB = { agent: { session: { id: 'bot-b' } } }
+
+      // 1. Distinct files in the same folder edit concurrently with zero contention.
+      const targetA = await fsService.resolve('file-a.txt', { cwd: dir })
+      const targetB = await fsService.resolve('file-b.txt', { cwd: dir })
+      const [statA, statB] = await Promise.all([fsService.stat(targetA), fsService.stat(targetB)])
+      ctx.emit('fs/observed', targetA, { kind: 'present', version: statA.version }, actorA)
+      ctx.emit('fs/observed', targetB, { kind: 'present', version: statB.version }, actorB)
+      const [intentA, intentB] = await Promise.all([
+        ctx.waterfall('fs/edit-intent', targetA, actorA, () => undefined),
+        ctx.waterfall('fs/edit-intent', targetB, actorB, () => undefined),
+      ])
+      await Promise.all([
+        fsService.editText(targetA, { oldString: 'alpha-0', newString: 'alpha-1', replaceAll: false }, intentA),
+        fsService.editText(targetB, { oldString: 'beta-0', newString: 'beta-1', replaceAll: false }, intentB),
+      ])
+      assert.equal(readFileSync(join(dir, 'file-a.txt'), 'utf8'), 'alpha-1\n')
+      assert.equal(readFileSync(join(dir, 'file-b.txt'), 'utf8'), 'beta-1\n')
+
+      // 2. Concurrent edits to the same file serialize under `withLock(targetKey)`:
+      //    one wins atomically and the other rejects with FS_STALE_VERSION instead of clobbering.
+      const shared = await fsService.resolve('shared.txt', { cwd: dir })
+      const sharedStat = await fsService.stat(shared)
+      ctx.emit('fs/observed', shared, { kind: 'present', version: sharedStat.version }, actorA)
+      ctx.emit('fs/observed', shared, { kind: 'present', version: sharedStat.version }, actorB)
+      const [sharedIntentA, sharedIntentB] = await Promise.all([
+        ctx.waterfall('fs/edit-intent', shared, actorA, () => undefined),
+        ctx.waterfall('fs/edit-intent', shared, actorB, () => undefined),
+      ])
+      const results = await Promise.allSettled([
+        fsService.editText(shared, { oldString: 'line-1', newString: 'line-1-from-A', replaceAll: false }, sharedIntentA),
+        fsService.editText(shared, { oldString: 'line-2', newString: 'line-2-from-B', replaceAll: false }, sharedIntentB),
+      ])
+      const fulfilled = results.filter(r => r.status === 'fulfilled')
+      const rejected = results.filter(r => r.status === 'rejected')
+      assert.equal(fulfilled.length, 1, 'exactly one concurrent edit commits')
+      assert.equal(rejected.length, 1, 'the racing edit rejects instead of silently clobbering')
+      assert.equal(rejected[0].reason?.code, 'FS_STALE_VERSION')
+      const finalText = readFileSync(join(dir, 'shared.txt'), 'utf8')
+      assert.ok(
+        finalText === 'line-1-from-A\nline-2\n' || finalText === 'line-1\nline-2-from-B\n',
+        `expected atomic single-winner content, got ${JSON.stringify(finalText)}`,
+      )
     } finally {
       await ctx.fiber.dispose()
     }

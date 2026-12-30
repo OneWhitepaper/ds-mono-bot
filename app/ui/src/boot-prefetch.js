@@ -1,8 +1,9 @@
-// Start the first roster request alongside locale loading. When it identifies an opening
-// conversation, warm the chat view and start the Bot's session stream in parallel.
+// Cold-start prefetch: overlaps the initial `POST api/bot` (`state`) AND the initial DM
+// `/api/bot/session` stream with locale chunk loading and initial React mount so cold start
+// renders Sidebar + Chat + messages in one pass instead of a 3-step serial waterfall.
 import { call } from '../../../ds-bot/src/client/api.js'
+import { SESSION_STORAGE, STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { conversationsOf } from '../../../ds-bot/src/client/sources.js'
-import { readMode } from '../../../ds-bot/src/client/surface.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 
 const PREFETCH_SESSION_TTL_MS = 5_000
@@ -12,11 +13,35 @@ const MAX_PREFETCH_FRAMES = 512
 let pendingState = null
 let prefetchedSession = null
 
-function predictInitialDmSession(state) {
-  const bots = Array.isArray(state?.bots) ? state.bots : []
-  const main = state?.mainBotId ? bots.find(bot => bot?.id === state.mainBotId) : bots[0]
-  if (!main) return null
-  return conversationsOf(main).find(row => row.id === main.id)?.sessionId ?? currentPart(main)
+function readStorageSafe(key, area = 'local') {
+  if (typeof key !== 'string' || !key) return null
+  try {
+    const store = area === 'session' ? globalThis.sessionStorage : globalThis.localStorage
+    return store ? store.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+
+export function predictInitialDmSession(state) {
+  if (!state || typeof state !== 'object') return null
+  if (readStorageSafe(STORAGE.surface, 'local') === 'agent') return null
+  const bots = Array.isArray(state.bots) ? state.bots : []
+  if (bots.length === 0) return null
+  const saved = readStorageSafe(SESSION_STORAGE.desktopSession, 'session')
+  if (saved) {
+    const savedBot = bots.find(b => b?.id === saved || b?.sessionId === saved || (Array.isArray(b?.parts) && b.parts.includes(saved)))
+    if (savedBot) return currentPart(savedBot)
+    for (const bot of bots) {
+      const conversation = conversationsOf(bot).find(row => row.id === saved || row.sessionId === saved)
+      if (conversation) return conversation.sessionId
+    }
+    // If the user last had a group room or agent open, skip DM session prefetch.
+    const rooms = Array.isArray(state.rooms) ? state.rooms : []
+    if (rooms.some(r => r?.id === saved || r?.sessionId === saved || (Array.isArray(r?.ownParts) && r.ownParts.includes(saved)))) return null
+  }
+  const main = (state.mainBotId ? bots.find(b => b?.id === state.mainBotId) : null) ?? bots[0]
+  return main ? conversationsOf(main).find(row => row.id === main.id)?.sessionId ?? currentPart(main) : null
 }
 
 function startSessionPrefetch(sessionId, openFollow) {
@@ -75,7 +100,7 @@ function startSessionPrefetch(sessionId, openFollow) {
   prefetchedSession = entry
 }
 
-export function startInitialStatePrefetch(locale, openFollow, preloadChat) {
+export function startInitialStatePrefetch(locale, openFollow) {
   if (pendingState !== null) return pendingState.promise
   const entry = { locale: locale || 'en', promise: null, discarded: false }
   const promise = call('state', {
@@ -88,14 +113,8 @@ export function startInitialStatePrefetch(locale, openFollow, preloadChat) {
   entry.promise = promise
   promise.then((value) => {
     if (entry.discarded) return
-    if (readMode() === 'agent') {
-      if (value?.agents?.[0]?.sessions?.length > 0) void preloadChat?.()
-    } else {
-      const sid = predictInitialDmSession(value)
-      if (!sid) return
-      void preloadChat?.()
-      startSessionPrefetch(sid, openFollow)
-    }
+    const sid = predictInitialDmSession(value)
+    if (sid) startSessionPrefetch(sid, openFollow)
   }, () => {})
   pendingState = entry
   return promise

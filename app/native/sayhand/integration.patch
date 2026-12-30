@@ -1,0 +1,1683 @@
+diff --git a/assets/settings.html b/assets/settings.html
+index 1d21b34..8305cb4 100644
+--- a/assets/settings.html
++++ b/assets/settings.html
+@@ -3,7 +3,7 @@
+ <head>
+ <meta charset="utf-8">
+ <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+-<title>SayHand</title>
++<title>MoMo Go</title>
+ <!-- The inside of the settings window. src/settings_window.rs puts the pictures in and shows it; nothing here is loaded from the network.
+      The page keeps no settings: it draws what the program tells it (state) and sends back what was pressed (tell). -->
+ <style>
+@@ -45,7 +45,9 @@ main.back>:not(header){--from:-18px}
+ .rows.many{overflow:hidden auto;flex:0 1 auto;min-height:56px;scrollbar-width:thin;scrollbar-color:#d5d7dc transparent}
+ .row{position:relative;display:flex;align-items:center;gap:14px;width:100%;min-height:58px;padding:6px 0;border-bottom:1px solid var(--line);font-size:16px}
+ .row>*{position:relative}
+-.rows.close .row{min-height:48px;padding:3px 0}
++.rows.close .row{min-height:44px;padding:1px 0}
++.wake-label{display:flex;flex-direction:column;line-height:20px}
++.wake-label small{font-size:13px;line-height:17px;color:var(--sub)}
+ .close .seg{height:40px}
+ .close .thumb{height:34px}
+ .close .seg:active .thumb{height:32px}
+@@ -146,6 +148,7 @@ button.row:active kbd,.keys.new kbd{transform:translateY(2px);box-shadow:0 0 0 1
+ @keyframes gone{to{opacity:0;transform:translateX(24px)}}
+ @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
+ @media (forced-colors:active){.thumb{border:2px solid Highlight}.go,.field,.tile{border:1px solid ButtonText}.tile[aria-pressed=true]{border-color:Highlight}}
++/* momo-relay-css */
+ </style>
+ </head>
+ <body>
+@@ -159,6 +162,7 @@ const WORDS = {
+     plan: "ChatGPT 订阅", next: "继续", skip: "跳过", start: "开始", back: "返回", done: "完成", cancel: "取消", later: "稍后",
+     connect: "连接", connecting: "正在连接…", connected: "已连接", connectTitle: "连接账号", getKey: "获取 API Key", paste: "粘贴", privacy: "隐私", browser: "在浏览器中继续", plango: "使用 ChatGPT 继续", planok: "已连接 ChatGPT 订阅", usage: "管理用量", swap: "更换 API Key", cut: "断开连接", out: "退出登录", balance: "余额",
+     model: "模型", speed: "速度", normal: "普通", quick: "快速", pointer: "鼠标速度", slow: "慢", fast: "快", language: "语言", prefs: "偏好", account: "账号", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
++    wake: "语音唤醒", wakeOn: "开启", wakeOff: "关闭", wakeHint: "嘿，MoMo · 本机识别", tryWake: "说「嘿，MoMo」再说指令", wakeReady: "已开启，每次唤醒可说一条指令",
+     mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "直接说话", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用", hears: "语音识别", off: "关闭",
+     tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "直接说话", add: "添加", drop: "删除", clearPrefs: "清空偏好", clearLog: "清空使用记录", sureP: "清空偏好？", sureL: "清空使用记录？", clear: "清空", cleared: "已清空",
+     // what can be added with one press: on the button, and as it is written down; … is for the user to fill in
+@@ -168,6 +172,7 @@ const WORDS = {
+     plan: "ChatGPT plan", next: "Continue", skip: "Skip", start: "Start", back: "Back", done: "Done", cancel: "Cancel", later: "Later",
+     connect: "Connect", connecting: "Connecting…", connected: "Connected", connectTitle: "Connect an account", getKey: "Get an API key", paste: "Paste", privacy: "Privacy", browser: "Continue in your browser", plango: "Continue with ChatGPT", planok: "ChatGPT plan connected", usage: "Manage usage", swap: "Change API key", cut: "Disconnect", out: "Sign out", balance: "Balance",
+     model: "Model", speed: "Speed", normal: "Normal", quick: "Fast", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Preferences", account: "Account", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
++    wake: "Voice wake-up", wakeOn: "On", wakeOff: "Off", wakeHint: "Hey, MoMo · On device", tryWake: "Say “Hey, MoMo” and a command", wakeReady: "On · one command per wake-up",
+     mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used", hears: "Speech recognition", off: "Off",
+     tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", clearPrefs: "Clear preferences", clearLog: "Clear history", sureP: "Clear preferences?", sureL: "Clear history?", clear: "Clear", cleared: "Cleared",
+     ideas: [["Take more initiative", "Take more initiative"], ["Talk less", "Talk less"], ["Ask me first", "Ask me before you do anything"], ["Teach me", "Teach me how, do not do it for me"], ["Browser: …", "Use … as my browser"]],
+@@ -197,7 +202,7 @@ let view = { page: "", from: "first", who: "deepseek", look: "", pick: false, se
+ let balance = "", heard = 0, fresh = "", hearing = false;
+ 
+ const w = (k) => WORDS[state.lang][k] ?? k;
+-const name = (who) => (who === "plan" ? w("plan") : NAMES[who]);
++const name = (who) => (who === "plan" || who === "custom" ? w(who) : NAMES[who]);
+ 
+ // --- building ---
+ 
+@@ -260,6 +265,11 @@ function micList() {
+     el("div", { class: "pop", id: "pop", role: "group", "aria-label": w("mic") }, ["", ...t.mics].map((m, i) => el("button", { class: chosen("mic" + i).trim(), id: "mic-" + i, "aria-pressed": String(m === t.mic), onclick: () => pick(m, i) }, el("span", { class: "fill", style: "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, m || w("mics")), m === t.mic && [bars(), icon("on")])))];
+ }
+ const choice = (r) => el("div", { class: "row" }, el("span", { class: "fill", style: "flex:1" }, w(r.name)), seg(r));
++function wakeRow() {
++  const row = { id: "wake", name: "wake", value: state.talk.wake ? "on" : "off", options: [["off", "wakeOff"], ["on", "wakeOn"]] };
++  return el("div", { class: "row" },
++    el("span", { class: "fill wake-label" }, w("wake"), el("small", {}, w("wakeHint"))), seg(row));
++}
+ const ways = () => ({ id: "mode", name: "way", value: state.talk.mode, options: [["key", "key"], ["open", "open"]] });
+ 
+ const next = (words, page, more) => go(words, () => (page ? move({ page }) : finish()), { id: "next", ...more });
+@@ -269,8 +279,8 @@ const space = (h) => el("div", { style: `height:${h}px;flex:none` });
+ // --- the pages ---
+ 
+ const gpt = () => state.use === "gpt";
+-const any = () => state.acc.deepseek || state.acc.plan || state.acc.api;
+-const ask = (who, from) => move({ page: who === "plan" ? "login" : "key", who, from });
++const any = () => state.acc.deepseek || state.acc.plan || state.acc.api || state.acc.custom;
++const ask = (who, from) => move({ page: who === "custom" ? "custom" : who === "plan" ? "login" : "key", who, from });
+ const langs = () => ({ id: "lang", name: "language", value: state.lang, options: [["zh", "中文"], ["en", "English"]] });
+ 
+ // Where the ball is on each page: how large, how far down its middle. 0: not there.
+@@ -279,7 +289,7 @@ const BALL = { hello: [264, 226], first: [128, 112], mic: [172, 142], talk: [104
+ const PAGES = {
+   hello: () => [
+     space(330),
+-    el("h1", { class: "center" }, "SayHand"),
++    el("h1", { class: "center" }, "MoMo Go"),
+     el("div", { style: "display:grid;place-items:center;margin-top:26px" }, seg(langs())),
+     el("div", { class: "end" }, next(w("next"), any() ? "mic" : "first")),
+   ],
+@@ -287,7 +297,7 @@ const PAGES = {
+   first: () => [
+     space(140),
+     el("h1", { class: "center" }, w("connectTitle")),
+-    el("div", { class: "rows", style: "margin-top:24px" }, ["deepseek", "plan", "api"].map((who) => el("button", { class: "row", id: "f-" + who, onclick: () => ask(who, "first") }, el("span", { class: "fill" }, name(who)), icon("more")))),
++    el("div", { class: "rows", style: "margin-top:24px" }, ["deepseek", "plan", "api", "custom"].map((who) => el("button", { class: "row", id: "f-" + who, onclick: () => ask(who, "first") }, el("span", { class: "fill" }, name(who)), icon("more")))),
+     el("div", { class: "end" }, dots(0)),
+   ],
+ 
+@@ -303,13 +313,13 @@ const PAGES = {
+     space(120),
+     el("h1", { class: "center", style: "margin-bottom:22px" }, w("way")),
+     tiles(),
+-    el("div", { class: "rows", style: "margin-top:14px;border-top-color:transparent" }, hotkey()),
++    el("div", { class: "rows", style: "margin-top:14px;border-top-color:transparent" }, wakeRow(), hotkey()),
+     el("div", { class: "end" }, next(w("next"), "ready"), dots(2)),
+   ],
+ 
+   ready: () => [
+     space(330),
+-    el("h1", { class: "center", style: "display:flex;justify-content:center;align-items:center;gap:10px;font-size:24px" }, state.talk.mode === "key" ? w("tryKey")(el("span", { class: "keys" }, kbd(state.talk.name))) : w("tryOpen")),
++    el("h1", { class: "center", style: "display:flex;justify-content:center;align-items:center;gap:10px;font-size:24px" }, state.talk.wake ? w("tryWake") : state.talk.mode === "key" ? w("tryKey")(el("span", { class: "keys" }, kbd(state.talk.name))) : w("tryOpen")),
+     el("div", { class: "end" }, next(w("start")), dots(3)),
+   ],
+ 
+@@ -317,7 +327,7 @@ const PAGES = {
+     space(90),
+     el("div", { class: "said", role: "status" }, view.said && el("span", {}, view.said)),
+     el("div", { class: "rows close", style: "margin-top:4px" },
+-      state.rows.filter((r) => r.id !== "pointer").map(choice), choice(ways()), hotkey(), micRow(), state.rows.filter((r) => r.id === "pointer").map(choice),
++      state.rows.filter((r) => r.id !== "pointer").map(choice), choice(ways()), wakeRow(), hotkey(), micRow(), state.rows.filter((r) => r.id === "pointer").map(choice),
+       state.prefs && el("button", { class: "row", id: "prefs", onclick: () => move({ page: "prefs" }) }, el("span", {}, w("prefs")), el("span", { class: "note" }, state.prefs.lines.length || ""), icon("more")),
+       el("button", { class: "row", id: "account", onclick: () => move({ page: "account", look: state.use }) }, el("span", {}, w("account")), el("span", { class: "note" }, gpt() ? (state.acc[state.gpt] ? name(state.gpt) : w("connect")) : state.acc.deepseek ? w("connected") : w("connect")), icon("more")),
+       el("div", { class: "row" }, el("span", { class: "fill", style: "flex:1" }, w("language")), seg(langs()))),
+@@ -374,12 +384,15 @@ const PAGES = {
+       el("h1", {}, mine ? "GPT" : "DeepSeek"),
+       el("div", { class: "rows", style: "margin-top:20px" },
+         mine
+-          ? ["plan", "api"].map((x) => accountRow(x, state.gpt === x && state.acc[x], state.acc[x], () => (state.acc[x] ? state.gpt !== x && choose("gpt", x, "", x) : ask(x, "account"))))
++          ? ["plan", "api", "custom"].map((x) => accountRow(x, state.gpt === x && state.acc[x], state.acc[x], () => {
++              if (!state.acc[x] || (x === "custom" && state.gpt === x)) return ask(x, "account");
++              if (state.gpt !== x) choose("gpt", x, "", x);
++            }))
+           : accountRow("deepseek", state.acc.deepseek, state.acc.deepseek, () => state.acc.deepseek || ask("deepseek", "account")),
+         plan && there && el("button", { class: "row", id: "voice", onclick: () => move({ page: "voice" }) }, el("span", {}, w("hears")), el("span", { class: "note" }, state.voice ? name(state.voice) : w("off")), icon("more")),
+         !mine && there && balance && el("div", { class: "row" }, el("span", { class: "fill" }, w("balance")), el("span", { class: "note" }, balance))),
+       there && el("div", { class: "low" },
+-        plan ? text(w("usage"), () => tell("open", { what: "usage" })) : text(w("swap"), () => ask(who, "account")),
++        plan ? text(w("usage"), () => tell("open", { what: "usage" })) : text(w(who === "custom" ? "editCustom" : "swap"), () => ask(who, "account")),
+         text(w(plan ? "out" : "cut"), () => tell("cut", { who }), { id: "cut" })),
+     ];
+   },
+@@ -433,6 +446,7 @@ const PAGES = {
+ };
+ 
+ const BACK = { first: () => "hello", mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => "talk", account: () => "home", prefs: () => "home", voice: () => (view.setup ? "" : "account"), key: () => view.from, login: () => view.from };
++/* momo-relay-js */
+ const SKIP = { first: "mic", mic: "talk", talk: "ready" };
+ 
+ // An account is there and everything about it has been asked.
+@@ -459,7 +473,7 @@ function say(words) {
+ function choose(id, value, words, mark) {
+   // an account that is missing is connected first; the program is told once it is there
+   if (id === "use") {
+-    const who = value === "deepseek" ? "deepseek" : state.acc[state.gpt] ? state.gpt : state.acc.plan ? "plan" : state.acc.api ? "api" : "";
++    const who = value === "deepseek" ? "deepseek" : [state.gpt, "plan", "api", "custom"].find((id) => state.acc[id]);
+     if (value === "deepseek" && !state.acc.deepseek) return ask("deepseek", "home");
+     if (value === "gpt" && !who) return move({ page: "account", look: "gpt" });
+     if (value === "gpt" && who !== state.gpt) tell("set", { id: "gpt", value: who });
+@@ -469,6 +483,11 @@ function choose(id, value, words, mark) {
+     state.talk.mode = "key";
+     return move({ page: "key", who: state.talk.needs, from: view.setup ? "talk" : "home", as: "open" });
+   }
++  if (id === "wake") {
++    if (value === "on" && state.talk.needs && !state.voice) return move({ page: "voice", look: "gpt" });
++    state.talk.wake = value === "on";
++    if (state.talk.wake) words = "wakeReady";
++  }
+   if (id === "lang") state.lang = value;
+   if (id === "gpt" || id === "voice") state[id] = value;
+   say(id === "lang" ? (value === "zh" ? "中文" : "English") : words ? w(words) : "");
+@@ -494,6 +513,7 @@ function move(to) {
+   if (to.page && to.page !== from) view.pick = false;
+   if (from === "login" && view.busy && to.page && to.page !== "login") tell("cancel");
+   const other = to.page && to.page !== from;
++  if (other && from === "custom") relayForm = null;
+   if (other) document.getElementById("page").classList.toggle("back", BACK[from]?.() === to.page);
+   view = { ...view, ...to };
+   if (other && view.page === "account" && view.look === "deepseek" && state.acc.deepseek) tell("balance");
+@@ -562,23 +582,29 @@ const SAYS = {
+   state(m) {
+     const start = !state;
+     state = m.state;
++    if (view.page === "custom") return;
+     if (start && state.page === "speak" && any()) return move({ page: "home", pick: true });
+     if (start && state.page === "account" && any()) return move({ page: "account", look: state.use });
+     if (start) return move(state.first ? { page: "hello", setup: true } : { page: any() ? "home" : "first", setup: !any() });
+     if (view.setup) return draw();
+     if (!any() && view.page !== "key" && view.page !== "login") return move({ page: "first", setup: true });
+-    if (view.page === "account" && !(view.look === "gpt" ? state.acc.plan || state.acc.api : state.acc.deepseek)) return move({ page: "home" });
++    if (view.page === "account" && !(view.look === "gpt" ? state.acc.plan || state.acc.api || state.acc.custom : state.acc.deepseek)) return move({ page: "home" });
+     if (view.page === "prefs" && document.activeElement?.tagName === "INPUT") return; // not while somebody types
+     draw();
+   },
+   connected(m) {
+     state = m.state;
+     if (m.who === "plan") return move({ page: "linked" });
++    if (m.who === "custom") return leave();
+     if (view.page !== "key") return draw();
+     if (view.setup && view.from !== "talk") return leave();
+     move({ page: view.from === "first" ? "home" : view.from });
+   },
++  relay_test(m) {
++    relayForm?.tested(m);
++  },
+   failed(m) {
++    if (view.page === "custom") return relayForm?.failed(m.why);
+     if (view.page === "key" || view.page === "login") move({ busy: false, wrong: m.why });
+   },
+   pasted(m) {
+diff --git a/build.rs b/build.rs
+index ac062a5..1e65f4f 100644
+--- a/build.rs
++++ b/build.rs
+@@ -6,8 +6,8 @@ fn main() {
+         return;
+     }
+     winresource::WindowsResource::new()
+-        .set("ProductName", "SayHand")
+-        .set("FileDescription", "SayHand")
++        .set("ProductName", "MoMo Go")
++        .set("FileDescription", "MoMo Go")
+         // the numbers are in src/tray.rs
+         .set_icon_with_id("assets/icon.ico", "1")
+         .set_icon_with_id("assets/icon-off.ico", "2")
+diff --git a/src/accounts.rs b/src/accounts.rs
+index cd8ec43..3640a25 100644
+--- a/src/accounts.rs
++++ b/src/accounts.rs
+@@ -10,6 +10,9 @@ use anyhow::{Context, Result, anyhow};
+ use reqwest::StatusCode;
+ use serde_json::{Value, json};
+ use std::time::Duration;
++use crate::config::RELAY;
++#[path = "relay.rs"]
++mod relay;
+ 
+ /// The accounts, as the page of the window calls them.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -141,6 +144,9 @@ fn hear_with(who: Who) -> Lines {
+ 
+ /// Whether the microphone is always open, for every provider there is: whoever changes the model goes on talking as before.
+ fn talk(always: bool, cfg: &Config) -> Lines {
++    if cfg.provider.name == RELAY {
++        return vec![(format!("provider.{RELAY}"), "live", text(if always { &cfg.momo_relay.live_model } else { "" }))];
++    }
+     let own = Some(cfg.provider.name.as_str()).filter(|n| Api::named(n).is_none());
+     let one = |name: &str| {
+         let p = cfg.named(name).ok()?;
+@@ -160,7 +166,8 @@ fn talk(always: bool, cfg: &Config) -> Lines {
+ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
+     let line = |section: &str, key: &'static str, value: &str| vec![(section.to_string(), key, text(value))];
+     Some(match (id, value) {
+-        ("use", "gpt") => line("model", "provider", OPENAI),
++        ("use", "gpt") => line("model", "provider", if relay::preferred(cfg) { RELAY } else { OPENAI }),
++        ("gpt", "custom") if relay::available(cfg) => relay::select(),
+         ("use", "deepseek") => line("model", "provider", DEEPSEEK),
+         ("voice", _) => hear_with(Who::named(value).filter(|w| *w != Who::Plan)?),
+         // only OpenAI has two speeds
+@@ -168,6 +175,7 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
+         ("pointer", "fast" | "slow") => line("mouse", "speed", value),
+         ("lang", "zh" | "en") => line("app", "language", value),
+         ("mic", _) => line("audio", "microphone", value),
++        ("wake", "on" | "off") => vec![("audio".into(), "wake_word", (value == "on").to_string())],
+         ("mode", "key" | "open") => talk(value == "open", cfg),
+         ("key", _) if keys::to_hold(value).is_some() => line("hotkeys", "talk", value),
+         _ => return None,
+@@ -214,6 +222,7 @@ impl Accounts {
+         let has = Has::of(&cfg);
+         let openai = cfg.named(OPENAI).unwrap_or_default();
+         let account = needs(&openai);
++        let custom = relay::available(&cfg);
+         let gives = |id: &str, name: &str, value: &str, options: [[&str; 2]; 2]| json!({"id": id, "name": name, "value": value, "options": options});
+         // what comes of it with the accounts there are
+         let mut now = cfg.provider.clone();
+@@ -228,9 +237,10 @@ impl Accounts {
+         rows.push(gives("pointer", "pointer", if cfg.mouse.speed == Speed::Slow { "slow" } else { "fast" }, [["slow", "slow"], ["fast", "fast"]]));
+         json!({
+             "use": if cfg.provider.api == Api::DeepSeek { "deepseek" } else { "gpt" },
+-            "gpt": account.name(),
++            "gpt": if relay::preferred(&cfg) { "custom" } else { account.name() },
++            "relay": relay::state(&cfg),
+             "voice": voice(&openai, has).map_or("", Who::name),
+-            "acc": {"deepseek": has.deepseek, "plan": has.plan, "api": has.api},
++            "acc": {"deepseek": has.deepseek, "plan": has.plan, "api": has.api, "custom": custom},
+             "lang": cfg.lang().name(),
+             "rows": rows,
+             "talk": {
+@@ -238,7 +248,7 @@ impl Accounts {
+                 // a ChatGPT plan does not pay for something that listens all the time
+                 "needs": if needs(&cfg.provider) == Who::Plan && !has.api { "api" } else { "" },
+                 "key": cfg.hotkeys.talk, "name": keys::pretty(&cfg.hotkeys.talk),
+-                "mic": mic, "mics": mics,
++                "mic": mic, "mics": mics, "wake": cfg.audio.wake_word,
+             },
+             "prefs": {"lines": memory::lines(&self.preferences()).collect::<Vec<_>>(), "most": memory::MOST, "log": Self::memory().is_ok_and(|m| m.any())},
+         })
+@@ -265,12 +275,25 @@ impl Accounts {
+     }
+ 
+     fn write(&self, lines: Lines) -> Result<()> {
++        // A sign-in can finish on a worker while the settings window is saving.
++        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
++        let _guard = WRITE.lock().unwrap();
+         let path = self.0.settings();
+         let mut all = read_text(&path)?;
+         for (section, key, value) in lines {
+             all = with_line(&all, &section, key, &value).map_err(anyhow::Error::msg)?;
+         }
+-        write_text(&path, &all)
++        let part = path.with_extension("toml.part");
++        let save = || -> Result<()> {
++            write_text(&part, &all)?;
++            Config::load(&part, None, None)?;
++            Ok(std::fs::rename(&part, &path)?)
++        };
++        let saved = save();
++        if saved.is_err() {
++            let _ = std::fs::remove_file(part);
++        }
++        saved
+     }
+ 
+     pub fn set(&self, id: &str, value: &str) -> Result<()> {
+@@ -283,7 +306,11 @@ impl Accounts {
+     /// Use this account. What was only right for the plan does not stay behind.
+     fn switch(&self, who: Who) -> Lines {
+         let mut l = use_it(who);
+-        if who == Who::Api && self.config().named(OPENAI).is_ok_and(|p| needs(&p) == Who::Plan) {
++        let cfg = self.config();
++        if who != Who::DeepSeek && cfg.momo_relay.preferred {
++            l.push((RELAY.into(), "preferred", "false".into()));
++        }
++        if who == Who::Api && cfg.named(OPENAI).is_ok_and(|p| needs(&p) == Who::Plan) {
+             l.extend(hear_with(who));
+         }
+         l
+@@ -294,6 +321,7 @@ impl Accounts {
+         let cfg = self.config();
+         self.0.restore()?;
+         let mut l = use_it(needs(&cfg.provider));
++        l.extend(relay::restore(&cfg));
+         l.push(("app".into(), "language", text(cfg.app.language.name())));
+         self.write(l)
+     }
+@@ -316,7 +344,7 @@ impl Accounts {
+ 
+     /// The user has signed in with ChatGPT.
+     pub fn signed_in(&self) -> Result<()> {
+-        self.write(use_it(Who::Plan))
++        self.write(self.switch(Who::Plan))
+     }
+ 
+     pub async fn cut(&self, who: Who) -> Result<()> {
+@@ -327,8 +355,12 @@ impl Accounts {
+             let p = cfg.named(who.api().name()).map_err(|e| anyhow!(e))?;
+             Safe::usual().context(NO_HOME)?.cut(&p.key_env, &cfg.env_file)?;
+         }
+-        if needs(&cfg.provider) == who && let Some(other) = instead(who, Has::of(&cfg)) {
+-            self.write(self.switch(other))?;
++        if cfg.provider.name != RELAY && needs(&cfg.provider) == who {
++            if let Some(other) = instead(who, Has::of(&cfg)) {
++                self.write(self.switch(other))?;
++            } else if relay::available(&cfg) {
++                self.write(relay::select())?;
++            }
+         }
+         Ok(())
+     }
+@@ -424,17 +456,26 @@ mod tests {
+         let rows = |s: &Value| s["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+         let s = a.state(&mics);
+         assert_eq!((rows(&s), &s["talk"]["mode"], &s["talk"]["name"]), (vec!["use".into(), "speed".into(), "pointer".into()], &json!("key"), &json!("F8")));
++        assert_eq!(s["talk"]["wake"], false);
++        a.set("wake", "on").unwrap();
++        assert!(a.config().audio.wake_word);
++        assert!(a.set("wake", "other").is_err());
+         a.set("mic", "realtek").unwrap();
+         a.set("use", "deepseek").unwrap();
+         a.set("mode", "open").unwrap();
+         let s = a.state(&mics);
+         assert_eq!((rows(&s).len(), &s["talk"]["mode"], &s["talk"]["mic"], &s["use"]), (2, &json!("open"), &json!(mics[0]), &json!("deepseek")), "DeepSeek has one speed");
++        assert_eq!(s["talk"]["wake"], true);
++        a.set("wake", "off").unwrap();
++        assert!(!a.config().audio.wake_word);
++        a.set("wake", "on").unwrap();
+         // as it was delivered, but for who is used and the language
+         a.set("lang", "en").unwrap();
+         a.set("pointer", "slow").unwrap();
+         a.reset().unwrap();
+         let s = a.state(&mics);
+         assert_eq!((&s["use"], &s["lang"], &s["talk"]["mode"], &s["talk"]["mic"], &s["rows"][1]["value"]), (&json!("deepseek"), &json!("en"), &json!("key"), &json!(""), &json!("fast")));
++        assert_eq!(s["talk"]["wake"], false);
+         assert!(a.set("nothing", "x").is_err());
+         std::fs::remove_dir_all(folder).unwrap();
+     }
+diff --git a/src/agent.rs b/src/agent.rs
+index 8a669d3..8318c8f 100644
+--- a/src/agent.rs
++++ b/src/agent.rs
+@@ -39,6 +39,8 @@ use kept::{Kept, Wishes};
+ #[path = "open_mic.rs"]
+ mod open_mic;
+ pub use open_mic::Meant;
++#[path = "wake.rs"]
++mod wake;
+ 
+ /// Looks after a pause: a half sentence, a dictation or a risky request may be complete now. The first comes after `live.pause_ms`,
+ /// the second so much later.
+@@ -152,6 +154,7 @@ const STOPPED: &str = "The user stopped this before it was finished.";
+ 
+ pub enum Ev {
+     Listen(u64, ListenEv),
++    Wake(u64, wake::Event),
+     Model(u64, (u32, u32), ModelEv),
+     Executed(Outcome),
+     Guard(GuardEv),
+@@ -776,6 +779,7 @@ pub struct Agent {
+     pub tx: mpsc::UnboundedSender<Ev>,
+     pub opts: Opts,
+     hearing: Hearing,
++    wake: wake::Wake,
+     /// Presses of the key to talk with whose words have not been passed on yet.
+     talks: VecDeque<Talk>,
+     /// The last recording that could not be written down.
+@@ -920,6 +924,7 @@ impl Agent {
+         let now = Instant::now();
+         let Parts { cfg, view, log, ledger, vision, store, pages, generation, next, tip, jobs, tx, ink, opts, hearing, memory } = p;
+         let practice = !opts.execute && opts.sim.is_none();
++        let whole = cfg.audio.wake_word || matches!(hearing, Hearing::Held(_));
+         let news = tx.clone();
+         let tracker = Tracker::start(store.clone(), ink.watch.clone(), move |n| news.send(Ev::Track(n)).is_ok());
+         Self {
+@@ -938,7 +943,8 @@ impl Agent {
+             tx,
+             opts,
+             session: None,
+-            task: Task::new(1, matches!(hearing, Hearing::Held(_))),
++            task: Task::new(1, whole),
++            wake: wake::Wake::default(),
+             hearing,
+             talks: VecDeque::new(),
+             unwritten: None,
+@@ -1099,6 +1105,7 @@ impl Agent {
+ 
+     fn on(&mut self, ev: Ev) {
+         match ev {
++            Ev::Wake(id, e) => self.on_wake(id, e),
+             Ev::Listen(id, e) => {
+                 if self.session.as_ref().is_some_and(|s| s.id == id) {
+                     self.on_listen(e)
+@@ -1139,7 +1146,7 @@ impl Agent {
+         let asked = self.whole() || self.flights.values().any(|f| !f.quick && f.ahead.is_none());
+         let working = (self.begun() || asked) && t.engaged && t.finished.is_none() && (at_work || named) && self.confirm.is_none();
+         let text = match &self.name {
+-            _ if self.recording() => return Some(self.at_the_top("聆听中", working, false)),
++            _ if self.recording() || self.wake.listening.is_some() => return Some(self.at_the_top("聆听中", working, false)),
+             _ if self.listening() && !self.key_is_down() => return Some(self.at_the_top("正在转写", working, true)),
+             _ if !working && !self.whole() && self.greeted.elapsed() < GREETING => return Some(self.at_the_top("聆听中", false, false)),
+             _ if !working => return None,
+@@ -1194,13 +1201,16 @@ impl Agent {
+     fn face(&self) -> ui::Face {
+         // a session without Live is none that listens
+         let s = self.session.as_ref().filter(|_| !self.quiet);
+-        let (up, live) = (s.is_some_and(|s| s.up), !matches!(self.hearing, Hearing::Held(_)));
++        let up = s.is_some_and(|s| s.up);
++        let wake = self.wake_enabled();
++        let live = wake || !matches!(self.hearing, Hearing::Held(_));
+         ui::Face {
+             bar: self.bar(),
+             open: s.is_some(),
+             up,
+             live,
+-            hears: self.recording() || self.coming || up && matches!(self.hearing, Hearing::Always { .. }) && self.monitor.voice(),
++            standby: wake && up && self.wake.listening.is_none() && !self.recording(),
++            hears: self.recording() || self.wake.listening.is_some() || self.coming || !wake && up && matches!(self.hearing, Hearing::Always { .. }) && self.monitor.voice(),
+             mic: if live { up } else { self.recording() },
+             typed_only: matches!(self.hearing, Hearing::Held(None)),
+             paused: self.paused.is_some(),
+@@ -1249,13 +1259,19 @@ impl Agent {
+         let id = self.next_id();
+         let ((stop, stop_rx), (audio_tx, audio_rx), (notes, notes_rx)) = (oneshot::channel(), mpsc::unbounded_channel(), mpsc::unbounded_channel());
+         let mut s = Session { id, stop: Some(stop), audio_tx, _audio: None, _screen: None, up: false, sees: false, notes };
+-        if !self.whole() && (matches!(self.opts.source, Source::Mic(_)) || self.opts.early_audio) && !self.open_audio(&mut s) {
++        let wake = self.wake_enabled() && !self.quiet;
++        let continuous = !self.whole() && (matches!(self.opts.source, Source::Mic(_)) || self.opts.early_audio);
++        if (wake || continuous) && !self.open_audio(&mut s) {
+             return;
+         }
+         if self.opts.sim.is_none() {
+             s._screen = Some(capture::start(self.store.clone(), self.cfg.screen.fps, self.view.clone()));
+         }
+-        if let Some((live, key, http)) = self.always() {
++        if wake {
++            s.stop = None;
++            self.fresh = self.opts.sim.is_none().then(Instant::now);
++            wake::start(id, audio_rx, self.tx.clone());
++        } else if let Some((live, key, http)) = self.always() {
+             let listener = Listener {
+                 key: key.clone(),
+                 line_url: at(&live.url, "live/sessions"),
+@@ -1276,6 +1292,12 @@ impl Agent {
+                 self.open_whole(&mut s);
+             }
+         }
++        self.session = Some(s);
++        self.last_voice = Instant::now();
++        self.log.ev("session_open", json!({}));
++        if wake {
++            return;
++        }
+         let vision = self.vision.clone();
+         let hold = self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, 0);
+         let (warm_up, whole) = (self.cfg.model.quick, self.whole());
+@@ -1289,9 +1311,6 @@ impl Agent {
+                 vision.ask(Ask::quick(Task::new(0, whole).quick_prompt(), (false, false)), h, |_, _| ()).await;
+             }
+         });
+-        self.session = Some(s);
+-        self.last_voice = Instant::now();
+-        self.log.ev("session_open", json!({}));
+         if whole {
+             return self.play();
+         }
+@@ -1303,7 +1322,7 @@ impl Agent {
+     /// What listens all the time, if there is anything and it is wanted now.
+     fn always(&self) -> Option<(&crate::config::Live, &crate::key::Key, &reqwest::Client)> {
+         match &self.hearing {
+-            Hearing::Always { live, key, http } if !self.quiet => Some((live, key, http)),
++            Hearing::Always { live, key, http } if !self.quiet && !self.wake_enabled() => Some((live, key, http)),
+             _ => None,
+         }
+     }
+@@ -1348,6 +1367,7 @@ impl Agent {
+             }
+             AudioEv::Glitch => self.mic_stats.1 += 1,
+             AudioEv::Lost(why) => {
++                self.wake.listening = None;
+                 self.log.ev("mic_lost", json!({"why": why}));
+                 if !std::mem::replace(&mut self.mic_lost, true) {
+                     say!("麦克风中断：{why}，正在重新打开");
+@@ -1357,7 +1377,7 @@ impl Agent {
+             AudioEv::Ended => {
+                 self.wav_ended = Some(Instant::now());
+                 self.log.ev("wav_end", json!({}));
+-                if self.opts.autostart {
++                if self.opts.autostart && !self.wake_enabled() {
+                     self.on_talk(false);
+                 }
+             }
+@@ -1420,6 +1440,7 @@ impl Agent {
+     }
+ 
+     fn close_session(&mut self, why: &str) {
++        self.wake.cancel();
+         self.quiet = false;
+         if let Some(s) = self.session.take() {
+             self.finish_session(s);
+@@ -3463,6 +3484,7 @@ impl Agent {
+             GuardEv::Front(_) => {}
+             GuardEv::Again => self.try_again(),
+             GuardEv::Stop => {
++                self.wake.cancel();
+                 self.talks.clear();
+                 self.stop_task(HOTKEY_STOP);
+                 self.ink.post(Cmd::Erase { which: annotate::Which::All });
+@@ -3470,6 +3492,7 @@ impl Agent {
+                 say!("■ 已停止");
+             }
+             GuardEv::Halt => {
++                self.wake.cancel();
+                 self.talks.clear();
+                 self.stop_task(PRESSED_STOP);
+                 // the end of a sentence that was still on its way does not start anything again
+@@ -3609,7 +3632,7 @@ impl Agent {
+         }
+         let since = now - self.task.last_heard;
+         // whoever is speaking has not paused, although the words are not here yet
+-        let quiet = if self.coming { Duration::ZERO } else { since };
++        let quiet = if self.coming || self.wake.listening.is_some() { Duration::ZERO } else { since };
+         // but nobody has to wait for more once the user has said "stop"
+         let stops = self.coming && self.confirm.is_none() && phrases::is_stop(&self.task.utterance);
+         if !self.task.phrase_checked && if stops { since } else { quiet } >= PHRASE_SETTLED {
+@@ -3776,7 +3799,7 @@ impl Agent {
+ 
+         if self.session.as_ref().is_some_and(|s| s.up) {
+             // a line that was lost or is too old is made anew before it is needed
+-            if let Some(l) = self.line().filter(|l| l.number().is_none()) {
++            if let Some(l) = self.line().filter(|l| (!self.wake_enabled() || self.under_way()) && l.number().is_none()) {
+                 l.open();
+             }
+             if let Some(why) = self.vision.auth.plan().and_then(|p| p.stopped()) {
+@@ -3788,7 +3811,7 @@ impl Agent {
+             } else if self.ledger.exhausted() {
+                 self.close_session("达到费用上限");
+                 self.trouble(Trouble::Budget);
+-            } else if calm && !waiting && self.cfg.session.away_s > 0 && !self.open_mic() && self.away() > Duration::from_secs(self.cfg.session.away_s) {
++            } else if calm && !waiting && self.cfg.session.away_s > 0 && !self.open_mic() && !self.wake_enabled() && self.away() > Duration::from_secs(self.cfg.session.away_s) {
+                 // silence alone says nothing: the user may be reading or working
+                 self.close_session("长时间无活动");
+             }
+diff --git a/src/agent_tests.rs b/src/agent_tests.rs
+index d4d8cab..5f3a621 100644
+--- a/src/agent_tests.rs
++++ b/src/agent_tests.rs
+@@ -2660,6 +2660,110 @@ async fn the_model_hears_what_became_of_each_step_of_its_list() {
+     assert!(last.starts_with("click -> ") && last.ends_with("the last 3: not carried out: something else came first"), "{last}");
+ }
+ 
++#[tokio::test]
++async fn wake_commands_only_reach_the_agent_once_after_detection() {
++    use crate::transcriber::{Transcriber, tests as service};
++    let mut r = rig("wake-asr");
++    let (url, mut requests) = service::stand_in(|_, _| (200, json!({"text":"打开计算器","duration_ms":800}).to_string())).await;
++    let by = Transcriber::new(service::to(crate::config::Api::DeepSeek, &url), Key::fake("wake")).unwrap();
++    r.a.hearing = Hearing::Held(Some(Arc::new(by)));
++    let command = || Ev::Wake(1, wake::Event::Command(service::speech(0.8)));
++    r.a.on(Ev::Wake(1, wake::Event::Detected));
++    assert!(r.a.wake.listening.is_none());
++    r.a.cfg.audio.wake_word = true;
++    r.a.task = Task::new(1, true);
++    r.a.on(Ev::Wake(0, wake::Event::Detected));
++    r.a.on(command());
++    assert!(r.a.face().standby && !r.a.listening());
++    r.a.on(Ev::Wake(1, wake::Event::Detected));
++    assert!(r.a.face().hears && !r.a.face().standby);
++    r.a.on(command());
++    r.a.on(command());
++    let result = tokio::time::timeout(Duration::from_secs(4), r._ev.recv()).await.unwrap().unwrap();
++    assert!(matches!(result, Ev::Written(_, Ok(_), _)));
++    r.a.on(result);
++    assert_eq!(requests.try_recv().unwrap().samples, service::speech(0.8));
++    assert!(requests.try_recv().is_err());
++    assert_eq!(r.a.task.heard, "打开计算器");
++    assert_eq!(r.a.flights.values().filter(|f| f.why == "speech").count(), 1);
++    let id = r.flight();
++    r.reply(id, Action::OpenApp { name: "计算器".into() });
++    assert_eq!(r.presses().len(), 1);
++}
++
++#[tokio::test]
++async fn wake_stop_and_pause_drop_pending_commands() {
++    let mut r = rig("wake-pause");
++    r.a.cfg.audio.wake_word = true;
++    r.a.on(Ev::Wake(1, wake::Event::Detected));
++    assert!(r.a.wake.listening.is_some());
++    r.a.on(Ev::Guard(GuardEv::Stop));
++    r.a.on(Ev::Wake(1, wake::Event::Command(vec![])));
++    assert!(!r.a.listening());
++    r.a.on(Ev::Guard(GuardEv::Session(false)));
++    r.a.on(Ev::Wake(1, wake::Event::Detected));
++    assert!(r.a.session.is_none() && !r.a.face().mic && r.a.wake.listening.is_none());
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn wake_live_transmits_audio_for_one_command_and_ignores_duplicate_delegation() {
++    use crate::live_rtc::tests::{Got, peer};
++    let mut r = rig("wake-live");
++    let (url, mut got, say) = peer(true, false).await;
++    let Hearing::Always { live, .. } = &mut r.a.hearing else { panic!() };
++    live.url = url.strip_suffix("/live/sessions").unwrap().to_string();
++    live.relay = true;
++    live.model = "gpt-live-1".into();
++    r.a.cfg.audio.wake_word = true;
++    r.a.task = Task::new(1, true);
++    r.a.on(Ev::Wake(1, wake::Event::Detected));
++    r.a.on(Ev::Wake(1, wake::Event::Command(crate::transcriber::tests::speech(0.8))));
++    let soon = Duration::from_secs(12);
++    assert!(matches!(tokio::time::timeout(soon, got.recv()).await.unwrap(), Some(Got::Session(_))));
++    assert!(matches!(tokio::time::timeout(soon, got.recv()).await.unwrap(), Some(Got::Sound(_))));
++    say.send(json!({"type":"input_transcript.added","item":{"text":"打开记事本"}})).unwrap();
++    say.send(json!({"type":"delegation.created","item":{"type":"delegation"}})).unwrap();
++    let result = tokio::time::timeout(soon, r._ev.recv()).await.unwrap().unwrap();
++    assert!(matches!(result, Ev::Written(_, Ok(_), _)));
++    r.a.on(result);
++    assert_eq!(r.a.task.heard, "打开记事本");
++    assert_eq!(r.a.flights.values().filter(|f| f.why == "speech").count(), 1);
++    assert!(std::iter::from_fn(|| got.try_recv().ok()).any(|event| matches!(event, Got::Event(e) if e["type"] == "session.close")));
++}
++
++#[tokio::test]
++async fn wake_live_discards_a_partial_transcript_on_disconnect() {
++    use futures_util::{SinkExt, StreamExt};
++    use tokio_tungstenite::tungstenite::Message;
++    let mut r = rig("wake-disconnect");
++    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let Hearing::Always { live, .. } = &mut r.a.hearing else { panic!() };
++    live.url = format!("http://{}/v1", server.local_addr().unwrap());
++    let peer = tokio::spawn(async move {
++        let (stream, _) = server.accept().await.unwrap();
++        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
++        let _start = ws.next().await.unwrap().unwrap();
++        ws.send(Message::text(json!({"type":"session.started"}).to_string())).await.unwrap();
++        let _audio = ws.next().await.unwrap().unwrap();
++        ws.send(Message::text(json!({"type":"session.input_transcript.delta","delta":"打开"}).to_string())).await.unwrap();
++        while let Some(Ok(message)) = ws.next().await {
++            if message.to_text().is_ok_and(|s| s.contains("session.close")) {
++                ws.close(None).await.unwrap();
++                return;
++            }
++        }
++        panic!("missing session.close");
++    });
++    r.a.cfg.audio.wake_word = true;
++    r.a.on(Ev::Wake(1, wake::Event::Detected));
++    r.a.on(Ev::Wake(1, wake::Event::Command(crate::transcriber::tests::speech(0.8))));
++    let result = tokio::time::timeout(Duration::from_secs(5), r._ev.recv()).await.unwrap().unwrap();
++    peer.await.unwrap();
++    assert!(matches!(result, Ev::Written(_, Err(_), _)));
++    r.a.on(result);
++    assert!(r.a.task.heard.is_empty() && r.a.flights.is_empty() && r.a.face().standby);
++}
++
+ #[path = "push_to_talk_tests.rs"]
+ mod push_to_talk_tests;
+ #[path = "open_mic_tests.rs"]
+diff --git a/src/app.rs b/src/app.rs
+index 6fc881a..7598fbd 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -39,6 +39,7 @@ enum Order {
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Heard {
+     Always,
++    Wake,
+     /// While this key is held.
+     Key(String),
+     Typing,
+@@ -187,6 +188,7 @@ impl App {
+         }
+         match &*self.heard.lock().unwrap() {
+             Heard::Always => {}
++            Heard::Wake => self.ball.hint(t("说「嘿，MoMo」唤醒", "Say “Hey, MoMo”")),
+             Heard::Key(k) => self.ball.hint(&t(format!("按住 {k} 说话"), format!("Hold {k} and talk"))),
+             Heard::Typing => self.ball.hint(t("点按输入", "Click to type")),
+         }
+@@ -387,16 +389,22 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
+ }
+ 
+ /// The whole program, until the user leaves it. `guide`: with the first steps, even if they have been done before.
+-pub fn start(guide: bool) -> Result<()> {
++pub fn start(guide: bool, standby: bool) -> Result<()> {
++    let home = Home::of_the_program()?;
++    if standby {
++        // The profile may have been edited or disconnected while MoMo was starting.
++        if !Config::load(&home.settings(), None, None).is_ok_and(|cfg| cfg.audio.wake_word) || !Accounts(Home(home.0.clone())).ready() {
++            return Ok(());
++        }
++    }
+     // the handle is never closed, so the name is taken as long as we are there
+     let only = unsafe { CreateMutexW(None, false, w!("Local\\SayHand")) }.context("CreateMutexW");
+     if only.is_ok() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+-        if let Some(h) = tray::other() {
++        if !standby && let Some(h) = tray::other() {
+             tray::wake(h);
+         }
+         return Ok(());
+     }
+-    let home = Home::of_the_program()?;
+     home.prepare()?;
+     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+     let (orders, orders_rx) = unbounded_channel();
+diff --git a/src/ball.rs b/src/ball.rs
+index 3ad27a9..7f3e69f 100644
+--- a/src/ball.rs
++++ b/src/ball.rs
+@@ -200,7 +200,7 @@ impl State {
+         if f.lost {
+             return Look::words(t("语音未连接", "Voice is offline"), Right::Mend(t("连接", "Connect").into()), Pose::Off);
+         }
+-        if let Some(b) = f.bar.as_ref().filter(|b| b.stop || !f.live) {
++        if let Some(b) = f.bar.as_ref().filter(|b| b.stop || !f.live || f.standby) {
+             let pose = if f.hears { Pose::Hear } else if f.paused { Pose::Off } else if b.moves { Pose::Think } else { Pose::Rest };
+             let look = Look::words(short(&b.text), if b.stop || f.mic { Right::Stop } else { Right::Nothing }, pose);
+             return Look { note: if f.paused && f.named { t("刚才被你打断了，先别动键盘鼠标。", "You interrupted this. Leave the mouse and keyboard for a moment.").into() } else { String::new() }, ..look };
+@@ -212,6 +212,7 @@ impl State {
+             return Look::words(text, Right::Nothing, Pose::Rest);
+         }
+         match (f.live, f.open, f.up) {
++            (true, true, true) if f.standby => Look::words(t("等待唤醒", "Say “Hey, MoMo”"), Right::Stop, Pose::Rest),
+             (true, true, true) => Look::words(t("聆听中", "Listening"), Right::Stop, if f.hears { Pose::Hear } else { Pose::Rest }),
+             (true, true, false) => Look::ball(Pose::Think),
+             (_, false, _) => Look::ball(Pose::Off),
+@@ -677,7 +678,7 @@ impl Glass {
+             // registering twice is harmless
+             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+             let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+-            let hwnd = CreateWindowExW(ex, class, w!("SayHand"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)?;
++            let hwnd = CreateWindowExW(ex, class, w!("MoMo Go"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)?;
+             // refused on old versions of Windows; then it would only be a small thing in our screenshots
+             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+             Ok(Self { hwnd, dib: None, shown: false, takes: false })
+diff --git a/src/config.rs b/src/config.rs
+index 47abe91..b0143f9 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -96,7 +96,7 @@ impl Lang {
+ section!(App { language: Language = Language::Auto });
+ section!(Memory { keep_days: u32 = 7 });
+ section!(Hotkeys { toggle: String = "ctrl+alt+shift+f9".into(), confirm: String = "ctrl+alt+shift+enter".into(), talk: String = "f8".into() });
+-section!(Audio { microphone: String = String::new() });
++section!(Audio { microphone: String = String::new(), wake_word: bool = false });
+ section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
+ section!(Model { provider: String = OPENAI.into(), session: bool = true, quick: bool = true, film: bool = true, max_parallel: usize = 3, hedge_ms: u64 = 2500 });
+ 
+@@ -107,6 +107,13 @@ section!(Price { input: f64 = 0.0, cached: f64 = 0.0, written: f64 = 0.0, output
+ pub const OPENAI: &str = "openai";
+ /// What listens all the time when OpenAI does it.
+ pub const GPT_LIVE: &str = "gpt-live-1.2";
++pub const RELAY: &str = "momo_relay";
++section!(Relay {
++    preferred: bool = false,
++    live_model: String = GPT_LIVE.into(),
++    live_url: String = String::new(),
++    live_key_env: String = String::new(),
++});
+ pub const DEEPSEEK: &str = "deepseek";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -259,6 +266,7 @@ section!(LiveLines { watch: bool = false, decide: String = "gpt-6-luna".into(),
+ #[derive(Clone, Debug, Default)]
+ pub struct Live {
+     pub model: String,
++    pub relay: bool,
+     pub watch: bool,
+     pub decide: String,
+     pub url: String,
+@@ -315,6 +323,7 @@ pub struct Config {
+     /// The one that is used.
+     #[serde(skip)]
+     pub provider: Provider,
++    pub momo_relay: Relay,
+     pub live: LiveLines,
+     transcribe: BTreeMap<String, TranscribeLines>,
+     pub budget: Budget,
+@@ -449,12 +458,19 @@ impl Config {
+         }
+         let l = &self.live;
+         let home = if self.provider.api == Api::OpenAi { self.provider.clone() } else { self.named(OPENAI).unwrap_or_default() };
++        let (url, key_env) = if home.name == RELAY {
++            let r = &self.momo_relay;
++            if r.live_url.is_empty() { (home.url, home.key_env) } else { (r.live_url.clone(), r.live_key_env.clone()) }
++        } else {
++            (l.url.clone().unwrap_or(home.url), l.key_env.clone().unwrap_or(home.key_env))
++        };
+         (!self.provider.live.is_empty()).then(|| Live {
+             model: self.provider.live.clone(),
++            relay: home.name == RELAY,
+             watch: l.watch,
+             decide: l.decide.clone(),
+-            url: l.url.clone().unwrap_or(home.url),
+-            key_env: l.key_env.clone().unwrap_or(home.key_env),
++            url,
++            key_env,
+             apps: Default::default(),
+         })
+     }
+@@ -470,8 +486,8 @@ impl Config {
+         Ok(Transcribe {
+             api,
+             model: l.model.unwrap_or(model.into()),
+-            url: l.url.unwrap_or(home.url),
+-            key_env: l.key_env.unwrap_or(home.key_env),
++            url: if home.name == RELAY { home.url } else { l.url.unwrap_or(home.url) },
++            key_env: if home.name == RELAY { home.key_env } else { l.key_env.unwrap_or(home.key_env) },
+             languages: l.languages.unwrap_or_default(),
+             keywords: l.keywords.unwrap_or_default(),
+             usd_per_hour: l.usd_per_hour.unwrap_or(usd),
+diff --git a/src/listener.rs b/src/listener.rs
+index 642d6ad..619a7bc 100644
+--- a/src/listener.rs
++++ b/src/listener.rs
+@@ -1,5 +1,5 @@
+ //! gpt-live-1.2: microphone and screen in (see live_rtc.rs); out come the live transcript, a few decisions on it, and the moments at which
+-//! Live itself wants something done. If the screen cannot be sent, it only listens, over a WebSocket. Its voice is never played.
++//! Live itself wants something done. Audio-only relay sessions can also use WebRTC. Its voice is never played.
+ use crate::audio::{CHUNK, RATE};
+ use crate::config::{Live, at};
+ use crate::frame::FrameStore;
+@@ -16,7 +16,7 @@ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ use tokio::net::TcpStream;
+ use tokio::sync::{mpsc, oneshot};
+-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
++use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClientRequest};
+ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+ 
+ /// The server answers pings; without any sign of life for this long the connection is dead.
+@@ -70,6 +70,12 @@ fn triggers(p: &Prompts, apps: &[String]) -> Value {
+     json!([{"type": "decisions", "event_type": "session.input_transcript.delta", "decisions": {"questions": questions}}])
+ }
+ 
++fn live_request(url: &str, key: &Key) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
++    let mut req = at(url, "live/sessions").replacen("http", "ws", 1).into_client_request()?;
++    req.headers_mut().insert("Authorization", key.bearer());
++    Ok(req)
++}
++
+ fn session(m: &Live, p: &Prompts) -> Value {
+     json!({
+         "model": m.model, "instructions": p.live(false), "speech_eagerness": "low", "store": false,
+@@ -88,14 +94,39 @@ fn watching(m: &Live, p: &Prompts) -> Value {
+ }
+ 
+ /// The way to Live and back.
+-enum Wire {
++pub(crate) enum Wire {
+     Socket(Box<WebSocketStream<MaybeTlsStream<TcpStream>>>),
+     Line(Box<Line>),
+ }
+ 
+ impl Wire {
+-    fn sees(&self) -> bool {
+-        matches!(self, Self::Line(_))
++    // The connection test and hands-free mode negotiate exactly the same session.
++    pub(crate) async fn audio(http: &reqwest::Client, key: &Key, model: &Live, prompts: &Prompts) -> Result<Self> {
++        let req = live_request(&model.url, key)?;
++        let connect = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(req));
++        match connect.await.context("连接 Live 超时")? {
++            Ok((mut ws, _)) => {
++                let spec = session(model, prompts);
++                ws.send(Message::text(json!({"type": "session.start", "session": spec}).to_string())).await?;
++                Ok(Self::Socket(Box::new(ws)))
++            }
++            Err(WsError::Http(response)) if model.relay && matches!(response.status().as_u16(), 404 | 405 | 426 | 501) => {
++                // The first Live protocol accepts client delegation but not the
++                // decision triggers added by later releases. SDP negotiates Opus.
++                let spec = if model.model == "gpt-live-1" {
++                    json!({"model": model.model, "instructions": prompts.live(false), "delegation": {"type": "client"}})
++                } else {
++                    let mut spec = session(model, prompts);
++                    spec.as_object_mut().unwrap().remove("audio");
++                    spec
++                };
++                let url = at(&model.url, "live/sessions");
++                let line = live_rtc::connect(http, key, &url, spec, None);
++                let connected = tokio::time::timeout(Duration::from_secs(18), line).await.context("WebRTC 连接超时")??;
++                Ok(Self::Line(Box::new(connected)))
++            }
++            Err(e) => Err(e).context("连接 Live 失败"),
++        }
+     }
+ 
+     async fn send(&mut self, v: Value) -> Result<()> {
+@@ -174,11 +205,44 @@ pub struct Listener {
+ }
+ 
+ impl Listener {
++    /// A wake command is one complete utterance. Its transcript goes to the usual
++    /// speech queue exactly once, even when Live also requests delegation.
++    pub async fn command(self, samples: Vec<i16>) -> Result<String, ()> {
++        let (audio, input) = mpsc::unbounded_channel();
++        for frame in samples.chunks_exact(CHUNK) {
++            audio.send(frame.to_vec()).map_err(|_| ())?;
++        }
++        drop(audio);
++        let (_stop, stopped) = oneshot::channel();
++        let (events, mut received) = mpsc::unbounded_channel();
++        self.run_stream(input, mpsc::unbounded_channel().1, stopped, true, move |e| drop(events.send(e))).await;
++        let mut transcript = String::new();
++        while let Ok(event) = received.try_recv() {
++            match event {
++                ListenEv::Heard { text, .. } => transcript.push_str(&text),
++                ListenEv::Down { error: None } => return Ok(transcript),
++                _ => {}
++            }
++        }
++        Err(())
++    }
++
+     /// Runs one session until `stop` fires or the connection ends, then reports `Down` exactly once.
+     /// `notes`: what Live should know about the work of the executor.
+     pub async fn run(self, audio: mpsc::UnboundedReceiver<Vec<i16>>, notes: mpsc::UnboundedReceiver<String>, stop: oneshot::Receiver<()>, on: impl Fn(ListenEv)) {
++        self.run_stream(audio, notes, stop, false, on).await;
++    }
++
++    async fn run_stream(
++        self,
++        audio: mpsc::UnboundedReceiver<Vec<i16>>,
++        notes: mpsc::UnboundedReceiver<String>,
++        stop: oneshot::Receiver<()>,
++        single: bool,
++        on: impl Fn(ListenEv),
++    ) {
+         let mut m = Meter { sent: 0, per_min: LIVE_PER_MIN, least_s: 0.0 };
+-        let r = self.serve(audio, notes, stop, &on, &mut m).await;
++        let r = self.serve(audio, notes, stop, single, &on, &mut m).await;
+         // seconds reported by the server win over our own count
+         let secs = match &r {
+             Ok(Some(s)) => *s,
+@@ -194,7 +258,7 @@ impl Listener {
+     async fn open(&self, on: &impl Fn(ListenEv), m: &mut Meter) -> Result<Wire> {
+         if let Some(store) = &self.screen {
+             (m.per_min, m.least_s) = (WATCH_PER_MIN, WATCH_LEAST_S);
+-            let line = live_rtc::connect(&self.http, &self.key, &self.line_url, watching(&self.model, &self.prompts), store.clone());
++            let line = live_rtc::connect(&self.http, &self.key, &self.line_url, watching(&self.model, &self.prompts), Some(store.clone()));
+             match tokio::time::timeout(Duration::from_secs(15), line).await.context("连接超时").flatten() {
+                 Ok(l) => return Ok(Wire::Line(Box::new(l))),
+                 Err(e) => {
+@@ -207,13 +271,7 @@ impl Listener {
+                 }
+             }
+         }
+-        let mut req = at(&self.model.url, "live/sessions").replacen("http", "ws", 1).into_client_request()?;
+-        req.headers_mut().insert("Authorization", self.key.bearer());
+-        let connect = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(req));
+-        let (ws, _) = connect.await.context("连接 Live 超时")?.context("连接 Live 失败")?;
+-        let mut w = Wire::Socket(Box::new(ws));
+-        w.send(json!({"type": "session.start", "session": session(&self.model, &self.prompts)})).await?;
+-        Ok(w)
++        Wire::audio(&self.http, &self.key, &self.model, &self.prompts).await
+     }
+ 
+     async fn serve(
+@@ -221,15 +279,20 @@ impl Listener {
+         mut audio: mpsc::UnboundedReceiver<Vec<i16>>,
+         mut notes: mpsc::UnboundedReceiver<String>,
+         mut stop: oneshot::Receiver<()>,
++        single: bool,
+         on: &impl Fn(ListenEv),
+         m: &mut Meter,
+     ) -> Result<Option<f64>> {
++        let mut draining = false;
+         let t0 = Instant::now();
+         let mut wire = tokio::select! {
+             w = self.open(on, m) => w?,
+             _ = &mut stop => return Ok(None),
+         };
+-        let (sees, mut started, mut closing) = (wire.sees(), wire.sees(), false);
++        // WebRTC has already received session.started, even on an audio-only call.
++        let rtc = matches!(wire, Wire::Line(_));
++        let sees = matches!(&wire, Wire::Line(l) if l.video);
++        let (mut started, mut closing) = (rtc, false);
+         if started {
+             on(ListenEv::Up { ms: t0.elapsed().as_millis() as u64, sees });
+         }
+@@ -239,12 +302,18 @@ impl Listener {
+         let mut kinds = std::collections::HashSet::new();
+         // handed over, but not yet known how to go about it
+         let mut handed: Option<(String, tokio::time::Instant)> = None;
+-        let mut late = Late::default();
++        let mut late = Late { chunks: if rtc && !single { audio.len() } else { 0 }, quiet: 0 };
+         loop {
+             tokio::select! {
+                 // chunks queue up in the channel until the session has started, so the first words are not lost
+-                c = audio.recv(), if started && !closing => {
+-                    let Some(c) = c else { bail!("音频结束") };
++                c = audio.recv(), if started && !closing && !draining => {
++                    let Some(c) = c else {
++                        if !single { bail!("音频结束") }
++                        // Leave time for the last audio packets and transcript to arrive.
++                        draining = true;
++                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(900));
++                        continue;
++                    };
+                     if m.sent == 0 {
+                         self.log.audio_started();
+                     }
+@@ -254,7 +323,7 @@ impl Listener {
+                         }
+                         continue;
+                     }
+-                    wire.hear(&c, audio.len()).await?;
++                    wire.hear(&c, if single { 0 } else { audio.len() }).await?;
+                     m.sent += 1;
+                     if m.sent.is_multiple_of(BOOK_EVERY) {
+                         self.ledger.charge("listener", m.per_min / 6.0, json!({"model": self.model.model, "seconds": 10}));
+@@ -273,7 +342,7 @@ impl Listener {
+                     deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
+                 }
+                 // the other way of connecting notices by itself when the line is dead
+-                _ = ping.tick(), if started && !sees && !closing => {
++                _ = ping.tick(), if started && !rtc && !closing => {
+                     if alive.elapsed() > NO_LIFE {
+                         bail!("Live {} 秒无响应", NO_LIFE.as_secs());
+                     }
+@@ -281,16 +350,20 @@ impl Listener {
+                         ws.send(Message::Ping(Default::default())).await?;
+                     }
+                 }
+-                _ = &mut deadline, if closing || !started => {
++                _ = &mut deadline, if closing || draining || !started => {
++                    if closing && single { bail!("Live 未确认指令结束") }
+                     if closing { return Ok(None) }
+-                    bail!("Live 会话 10 秒内没有就绪");
++                    if !started { bail!("Live 会话 10 秒内没有就绪") }
++                    closing = true;
++                    wire.send(json!({"type": "session.close"})).await?;
++                    deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
+                 }
+                 got = wire.next() => {
+                     alive = Instant::now();
+                     let raw = match got {
+                         Ok(Some(t)) => t,
+                         Ok(None) => continue,
+-                        Err(_) if closing => return Ok(None),
++                        Err(_) if closing && !single => return Ok(None),
+                         Err(e) => return Err(e),
+                     };
+                     let e: Value = serde_json::from_str(&raw)?;
+@@ -301,14 +374,17 @@ impl Listener {
+                     match kind {
+                         "session.started" => {
+                             started = true;
+-                            late.chunks = audio.len();
++                            if !single { late.chunks = audio.len(); }
+                             self.log.ev("behind", json!({"ms": audio.len() * 40}));
+                             on(ListenEv::Up { ms: t0.elapsed().as_millis() as u64, sees });
+                         }
+-                        "session.input_transcript.delta" => on(ListenEv::Heard {
+-                            text: e["delta"].as_str().unwrap_or("").into(),
+-                            end_ms: e["end_ms"].as_u64().unwrap_or(0),
+-                        }),
++                        "session.input_transcript.delta" | "input_transcript.added" => {
++                            // Live 1 also emits turn.delta and turn.done for the same words.
++                            let text = if kind == "input_transcript.added" { &e["item"]["text"] } else { &e["delta"] };
++                            if let Some(text) = text.as_str().filter(|s| !s.is_empty()) {
++                                on(ListenEv::Heard { text: text.into(), end_ms: e["end_ms"].as_u64().unwrap_or(0) });
++                            }
++                        }
+                         "session.output_transcript.delta" if sees => on(ListenEv::Said(e["delta"].as_str().unwrap_or("").into())),
+                         "decision.event" => {
+                             let answers = &e["event"]["decision"]["answers"];
+@@ -328,6 +404,11 @@ impl Listener {
+                                 on(ListenEv::Decision { addressed, actionable, think });
+                             }
+                         }
++                        "delegation.created" if self.model.relay && e["item"]["type"] == "delegation" => {
++                            // Live 1 explicitly delegates instead of sending decision.event.
++                            // Let the agent match this to the user's own transcript.
++                            on(ListenEv::Handed { think: false });
++                        }
+                         "session.delegation.created" => {
+                             let id = e["delegation"]["id"].as_str().unwrap_or("").to_string();
+                             if !sees {
+@@ -338,14 +419,16 @@ impl Listener {
+                             }
+                         }
+                         "session.closed" => {
+-                            if let Wire::Line(l) = &wire {
++                            if sees && let Wire::Line(l) = &wire {
+                                 self.log.ev("picture_line", l.report());
+                             }
+-                            return if closing { Ok(e["usage"]["seconds"].as_f64()) } else { Err(anyhow!("Live 会话被服务端关闭")) };
++                            let usage = &e["usage"];
++                            let seconds = usage["seconds"].as_f64().or_else(|| usage["audio_duration_ms"].as_f64().map(|ms| ms / 1000.0));
++                            return if closing { Ok(seconds) } else { Err(anyhow!("Live 会话被服务端关闭")) };
+                         }
+                         "error" => {
+                             let t = self.key.redact(&e["error"].to_string());
+-                            if !started { bail!("Live 拒绝会话：{t}") }
++                            if !started || single { bail!("Live 拒绝会话：{t}") }
+                             self.log.ev("ears_error", json!({"body": t}));
+                             on(ListenEv::Warn(t));
+                         }
+diff --git a/src/live_rtc.rs b/src/live_rtc.rs
+index c62b346..7dc4880 100644
+--- a/src/live_rtc.rs
++++ b/src/live_rtc.rs
+@@ -57,6 +57,9 @@ pub enum LineEv {
+ }
+ 
+ pub struct Line {
++    pub video: bool,
++    pub path: &'static str,
++    pub status: u16,
+     pc: Arc<RTCPeerConnection>,
+     events: Arc<RTCDataChannel>,
+     sound: Arc<TrackLocalStaticSample>,
+@@ -151,7 +154,7 @@ fn film(store: &FrameStore, stop: &AtomicBool, fresh: &AtomicBool, out: impl Fn(
+ }
+ 
+ /// Opens the session and returns once it is running.
+-pub async fn connect(http: &reqwest::Client, key: &Key, url: &str, session: Value, store: Arc<FrameStore>) -> Result<Line> {
++pub async fn connect(http: &reqwest::Client, key: &Key, url: &str, session: Value, store: Option<Arc<FrameStore>>) -> Result<Line> {
+     let mut m = codecs()?;
+     let registry = register_default_interceptors(Registry::new(), &mut m)?;
+     let mut s = SettingEngine::default();
+@@ -167,18 +170,20 @@ pub async fn connect(http: &reqwest::Client, key: &Key, url: &str, session: Valu
+     // reports of the other side have to be read, or nothing lost is ever sent again
+     let heard = pc.add_track(sound.clone() as Arc<dyn TrackLocal + Send + Sync>).await?;
+     tokio::spawn(async move { while heard.read_rtcp().await.is_ok() {} });
+-    let init = RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Sendonly, send_encodings: vec![] };
+-    let seen = pc.add_transceiver_from_track(screen.clone() as Arc<dyn TrackLocal + Send + Sync>, Some(init)).await?.sender().await;
+     let (again, asked) = (fresh.clone(), Arc::new(AtomicU32::new(0)));
+-    let a2 = asked.clone();
+-    tokio::spawn(async move {
+-        while let Ok((packets, _)) = seen.read_rtcp().await {
+-            if packets.iter().any(|p| p.as_any().is::<PictureLossIndication>() || p.as_any().is::<FullIntraRequest>()) {
+-                a2.fetch_add(1, Ordering::Relaxed);
+-                again.store(true, Ordering::Relaxed);
++    if store.is_some() {
++        let init = RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Sendonly, send_encodings: vec![] };
++        let seen = pc.add_transceiver_from_track(screen.clone() as Arc<dyn TrackLocal + Send + Sync>, Some(init)).await?.sender().await;
++        let a2 = asked.clone();
++        tokio::spawn(async move {
++            while let Ok((packets, _)) = seen.read_rtcp().await {
++                if packets.iter().any(|p| p.as_any().is::<PictureLossIndication>() || p.as_any().is::<FullIntraRequest>()) {
++                    a2.fetch_add(1, Ordering::Relaxed);
++                    again.store(true, Ordering::Relaxed);
++                }
+             }
+-        }
+-    });
++        });
++    }
+     pc.on_track(Box::new(|t, _, _| {
+         tokio::spawn(async move { while t.read_rtp().await.is_ok() {} });
+         Box::pin(async {})
+@@ -199,25 +204,45 @@ pub async fn connect(http: &reqwest::Client, key: &Key, url: &str, session: Valu
+     }));
+     // from here on everything is let go of when something fails
+     let opus = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)?;
+-    let mut line = Line { pc, events, sound, opus, next_chunk: tokio::time::Instant::now(), rx, stop, asked, takes: String::new() };
++    let mut line = Line {
++        video: store.is_some(), path: "/live/sessions", status: 0,
++        pc, events, sound, opus, next_chunk: tokio::time::Instant::now(), rx, stop, asked, takes: String::new(),
++    };
+ 
+     let offer = line.pc.create_offer(None).await?;
+     let mut gathered = line.pc.gathering_complete_promise().await;
+     line.pc.set_local_description(offer).await?;
+     let _ = tokio::time::timeout(Duration::from_secs(3), gathered.recv()).await;
+     let sdp = line.pc.local_description().await.context("缺少本地 SDP")?.sdp;
+-    let r = http.post(url).header("Authorization", key.bearer()).json(&json!({"session": session, "transport": {"type": "webrtc", "sdp": sdp}})).send().await.context("连接 Live 失败")?;
+-    let status = r.status();
+-    let text = r.text().await?;
+-    if !status.is_success() {
+-        bail!("Live 拒绝会话：HTTP {status} {}", text.chars().take(400).collect::<String>());
++    let post = |endpoint: &str, body: Value| http.post(endpoint).header("Authorization", key.bearer()).json(&body).send();
++    let mut r = post(url, json!({"session": session, "transport": {"type": "webrtc", "sdp": sdp}})).await.context("连接 Live 失败")?;
++    // Some relays expose only POST /live, with the SDP at the top level.
++    if !line.video && matches!(r.status().as_u16(), 404 | 405 | 501) && let Some(short) = url.strip_suffix("/sessions") {
++        line.path = "/live";
++        r = post(short, json!({"session": session, "sdp": sdp})).await.context("连接 Live 失败")?;
+     }
+-    let v: Value = serde_json::from_str(&text)?;
+-    let answer = v["transport"]["sdp"].as_str().ok_or_else(|| anyhow!("Live 响应缺少 SDP"))?;
++    line.status = r.status().as_u16();
++    r.error_for_status_ref().context("Live 拒绝会话")?;
++    if !r.status().is_success() {
++        bail!("Live 拒绝会话：HTTP {}", line.status);
++    }
++    let text = r.text().await?;
++    let v: Value = serde_json::from_str(&text).unwrap_or_default();
++    let answer = v["transport"]["sdp"].as_str().or_else(|| v["sdp"].as_str())
++        .or_else(|| text.starts_with("v=0").then_some(text.as_str())).ok_or_else(|| anyhow!("Live 响应缺少 SDP"))?;
+     let video = answer.split("m=").find(|m| m.starts_with("video")).unwrap_or("no video");
+     line.takes = video.lines().filter(|l| ["video", "a=rtpmap", "a=fmtp", "a=recvonly", "a=inactive", "a=rtcp-fb"].iter().any(|p| l.starts_with(p))).collect::<Vec<_>>().join(" | ");
+     line.pc.set_remote_description(RTCSessionDescription::answer(answer.into())?).await?;
+ 
++    if let Some(store) = store {
++        send_screen(&line, screen, store, fresh.clone())?;
++    }
++    line.wait_started().await?;
++    fresh.store(true, Ordering::Relaxed);
++    Ok(line)
++}
++
++fn send_screen(line: &Line, screen: Arc<TrackLocalStaticRTP>, store: Arc<FrameStore>, fresh: Arc<AtomicBool>) -> Result<()> {
+     // at most a few pictures wait: late ones are worth nothing
+     let (vtx, mut vrx) = mpsc::channel::<(Vec<u8>, Instant)>(3);
+     tokio::spawn(async move {
+@@ -246,9 +271,17 @@ pub async fn connect(http: &reqwest::Client, key: &Key, url: &str, session: Valu
+             crate::say!("传给 Live 的画面中断：{e:#}");
+         }
+     })?;
+-    let up = async {
++    Ok(())
++}
++
++impl Line {
++    async fn wait_started(&mut self) -> Result<()> {
++        tokio::time::timeout(Duration::from_secs(8), self.started()).await.context("媒体通道连接超时")?
++    }
++
++    async fn started(&mut self) -> Result<()> {
+         loop {
+-            match line.next().await {
++            match self.next().await {
+                 Some(LineEv::Text(t)) => {
+                     let e: Value = serde_json::from_str(&t)?;
+                     match e["type"].as_str() {
+@@ -261,14 +294,8 @@ pub async fn connect(http: &reqwest::Client, key: &Key, url: &str, session: Valu
+                 None => bail!("连接已断开"),
+             }
+         }
+-    };
+-    tokio::time::timeout(Duration::from_secs(8), up).await.context("媒体通道连接超时")??;
+-    // what was sent before the way was open is lost
+-    fresh.store(true, Ordering::Relaxed);
+-    Ok(line)
+-}
++    }
+ 
+-impl Line {
+     pub async fn send(&mut self, v: Value) -> Result<()> {
+         self.events.send_text(v.to_string()).await?;
+         Ok(())
+@@ -321,16 +348,37 @@ pub mod tests {
+ 
+     /// A peer on this PC in place of OpenAI. It takes one session, decodes picture and sound, and sends the events it is given.
+     pub async fn stand_in() -> (String, mpsc::UnboundedReceiver<Got>, mpsc::UnboundedSender<Value>) {
++        peer(false, false).await
++    }
++
++    pub async fn peer(audio_only: bool, short: bool) -> (String, mpsc::UnboundedReceiver<Got>, mpsc::UnboundedSender<Value>) {
+         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+         let url = format!("http://{}/v1/live/sessions", l.local_addr().unwrap());
+         let ((tx, rx), (say, mut says)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel::<Value>());
+         tokio::spawn(async move {
++            if audio_only {
++                let mut reject = vec!["GET /v1/live/sessions "];
++                if short {
++                    reject.push("POST /v1/live/sessions ");
++                }
++                for expected in reject {
++                    let (mut socket, _) = l.accept().await.unwrap();
++                    let mut request = vec![];
++                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
++                        assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
++                    }
++                    assert!(request.starts_with(expected.as_bytes()));
++                    socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
++                    socket.shutdown().await.unwrap();
++                }
++            }
+             let (mut c, _) = l.accept().await.unwrap();
+             let mut buf = vec![];
+             let body = loop {
+                 assert_ne!(c.read_buf(&mut buf).await.unwrap(), 0);
+                 let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                 let head = String::from_utf8_lossy(&buf[..p]).to_lowercase();
++                assert!(head.starts_with(if short { "post /v1/live " } else { "post /v1/live/sessions " }));
+                 assert!(head.contains("authorization: bearer "));
+                 let len: usize = head.split("content-length:").nth(1).unwrap().lines().next().unwrap().trim().parse().unwrap();
+                 if buf.len() >= p + 4 + len {
+@@ -381,12 +429,16 @@ pub mod tests {
+                 let _ = ctx.send(d);
+                 Box::pin(async {})
+             }));
+-            pc.set_remote_description(RTCSessionDescription::offer(body["transport"]["sdp"].as_str().unwrap().into()).unwrap()).await.unwrap();
++            let offer = if short { &body["sdp"] } else { &body["transport"]["sdp"] }.as_str().unwrap();
++            assert!(offer.contains("m=audio ") && offer.contains("m=application "));
++            assert_eq!(offer.contains("m=video "), !audio_only);
++            pc.set_remote_description(RTCSessionDescription::offer(offer.into()).unwrap()).await.unwrap();
+             let answer = pc.create_answer(None).await.unwrap();
+             let mut gathered = pc.gathering_complete_promise().await;
+             pc.set_local_description(answer).await.unwrap();
+             let _ = gathered.recv().await;
+-            let out = json!({"transport": {"type": "webrtc", "sdp": pc.local_description().await.unwrap().sdp}}).to_string();
++            let sdp = pc.local_description().await.unwrap().sdp;
++            let out = if short { json!({"sdp": sdp}) } else { json!({"transport": {"type": "webrtc", "sdp": sdp}}) }.to_string();
+             c.write_all(format!("HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len()).as_bytes()).await.unwrap();
+ 
+             let d: Arc<RTCDataChannel> = crx.recv().await.unwrap();
+@@ -469,7 +521,7 @@ pub mod tests {
+         let mut f = flat(1280, 720, 90);
+         paint(&mut f, Rect { x0: 300, y0: 200, x1: 700, y1: 500 }, 220);
+         store.push(f);
+-        let _line = connect(&reqwest::Client::new(), &Key::fake("k"), &url, json!({}), store).await.unwrap();
++        let _line = connect(&reqwest::Client::new(), &Key::fake("k"), &url, json!({}), Some(store)).await.unwrap();
+         let (t0, mut whole, mut seen) = (Instant::now(), vec![], vec![]);
+         while let Ok(Some(g)) = tokio::time::timeout(Duration::from_secs(5).saturating_sub(t0.elapsed()), got.recv()).await {
+             match g {
+diff --git a/src/main.rs b/src/main.rs
+index 7cb902d..61561f6 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -27,6 +27,7 @@ mod input;
+ mod input_hook;
+ mod key;
+ mod keys;
++mod keyword;
+ mod ledger;
+ mod level_meter;
+ mod listener;
+@@ -374,7 +375,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
+     let ledger = ledger::Ledger::open(&dir.join("costs.jsonl"), if testing { cfg.budget.for_tests() } else { cfg.budget.clone() }, cfg.provider.price.clone())?.on_plan(auth.plan().is_some());
+     let http = vision::client()?;
+     let mut hearing = hearing(&cfg, &http)?;
+-    if let Hearing::Always { live, .. } = &mut hearing && cfg.live.open_apps {
++    if let Hearing::Always { live, .. } = &mut hearing && cfg.live.open_apps && !cfg.audio.wake_word {
+         let names = if sim_file.is_some() { Ok(sim::PROGRAMS.map(String::from).to_vec()) } else { start_menu::programs() };
+         match names {
+             Ok(names) => live.apps = Arc::new(names),
+@@ -383,7 +384,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
+     }
+     // only a key that is good for something is taken away from the other programs
+     let talk = matches!(hearing, Hearing::Held(Some(_))).then_some(talk);
+-    let whole = matches!(hearing, Hearing::Held(_));
++    let whole = cfg.audio.wake_word || matches!(hearing, Hearing::Held(_));
+     let store = Arc::new(frame::FrameStore::default());
+     if cfg.model.film {
+         store.film();
+@@ -399,8 +400,8 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
+     }
+     let screens = view.displays().len() > 1;
+     let line = Some(match cfg.provider.api {
+-        config::Api::OpenAi => conversation::Line::new(&cfg.provider.at("responses"), auth.clone(), log.clone()),
+-        config::Api::DeepSeek => conversation::Line::telling_all(cfg.provider.clone(), auth.clone(), log.clone(), http.clone()),
++        config::Api::OpenAi if cfg.provider.name != config::RELAY => conversation::Line::new(&cfg.provider.at("responses"), auth.clone(), log.clone()),
++        _ => conversation::Line::telling_all(cfg.provider.clone(), auth.clone(), log.clone(), http.clone()),
+     });
+     let elevated = input::we_are_elevated() && sim.is_none();
+     let case = prompts::Case { screens, small: cfg.provider.small_height > 0, parts: cfg.provider.api == config::Api::DeepSeek, twice: cfg.provider.second_look, ahead: whole && talk.is_some(), ask_first: cfg.session.ask_first, elevated, whole, film: cfg.model.film, open_task: cfg.live.open_task, memory: memory.is_some(), records: memory.as_ref().is_some_and(|m| m.records()), english: cfg.lang() == config::Lang::En };
+@@ -528,6 +529,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
+     let _terminal = (whole && face.is_none()).then(|| console_input::start(move |t| drop(typing.send(Ev::Typed(t)))));
+     if let Some(a) = &face {
+         a.up(tx.clone(), match &hearing {
++            _ if cfg.audio.wake_word && !matches!(hearing, Hearing::Held(None)) => app::Heard::Wake,
+             Hearing::Always { .. } | Hearing::Open(_) => app::Heard::Always,
+             Hearing::Held(Some(_)) => app::Heard::Key(keys::pretty(&cfg.hotkeys.talk)),
+             Hearing::Held(None) => app::Heard::Typing,
+@@ -544,9 +546,10 @@ fn main() -> Result<()> {
+     let args = Args { rest: std::env::args().skip(1).collect() };
+     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+     let guide = args.rest == ["guide"];
+-    if guide || args.rest.is_empty() {
++    let standby = args.rest == ["--standby"];
++    if guide || standby || args.rest.is_empty() {
+         // nobody would see it anywhere else
+-        return app::start(guide).inspect_err(|e| settings_window::complain(&format!("{e:#}")));
++        return app::start(guide, standby).inspect_err(|e| settings_window::complain(&format!("{e:#}")));
+     }
+     use_terminal();
+     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(command(args))
+diff --git a/src/open_mic.rs b/src/open_mic.rs
+index 5f6fc4a..07dce79 100644
+--- a/src/open_mic.rs
++++ b/src/open_mic.rs
+@@ -166,7 +166,7 @@ pub struct Meant {
+ impl Agent {
+     /// The microphone is open, and no model listens to it.
+     pub(super) fn open_mic(&self) -> bool {
+-        !self.quiet && matches!(self.hearing, Hearing::Open(_))
++        !self.quiet && !self.wake_enabled() && matches!(self.hearing, Hearing::Open(_))
+     }
+ 
+     /// There is nobody to connect to, only something to get ready.
+diff --git a/src/push_to_talk.rs b/src/push_to_talk.rs
+index 004785c..8913350 100644
+--- a/src/push_to_talk.rs
++++ b/src/push_to_talk.rs
+@@ -7,6 +7,7 @@ use crate::console_input::Typed;
+ use std::sync::atomic::AtomicBool;
+ 
+ /// How the user's words get here.
++#[derive(Clone)]
+ pub enum Hearing {
+     /// A model listens all the time, also while the executor is at work. All that comes from it is `ListenEv`: one of another maker needs a
+     /// module like `listener` that sends these, and a place here.
+@@ -106,7 +107,7 @@ pub(super) fn rest<'a>(words: &'a str, known: &str) -> Option<&'a str> {
+ impl Agent {
+     /// Every sentence has an end that is told, and there is no doubt whom it was meant for.
+     pub(super) fn whole(&self) -> bool {
+-        self.quiet || matches!(self.hearing, Hearing::Held(_))
++        self.quiet || self.cfg.audio.wake_word || matches!(self.hearing, Hearing::Held(_))
+     }
+ 
+     /// The same, and no more words are to come before the user holds the key again.
+@@ -135,6 +136,9 @@ impl Agent {
+     /// How to say something, for the user.
+     pub(super) fn how_to_talk(&self) -> String {
+         let typing = if ui::has_front() { "输入" } else { "在终端输入" };
++        if self.wake_enabled() && !self.quiet {
++            return format!("说「嘿，MoMo」后说出指令或{typing}");
++        }
+         match &self.hearing {
+             Hearing::Held(Some(_)) => format!("按住 {} 说话或{typing}", keys::pretty(&self.cfg.hotkeys.talk)),
+             Hearing::Held(None) => typing.into(),
+@@ -144,6 +148,9 @@ impl Agent {
+ 
+     /// How to say yes or no, for the user; and what else would do.
+     pub(super) fn how_to_answer(&self) -> (String, &'static str) {
++        if self.wake_enabled() && !self.quiet {
++            return ("说「嘿，MoMo」后回答".into(), "（或输入）");
++        }
+         match &self.hearing {
+             Hearing::Held(Some(_)) => (format!("按住 {} 说", keys::pretty(&self.cfg.hotkeys.talk)), "（或输入）"),
+             Hearing::Held(None) => ("在终端输入".into(), ""),
+@@ -193,7 +200,9 @@ impl Agent {
+             return;
+         }
+         let Some(transcriber) = transcriber.clone() else { return };
++        self.wake.listening = None;
+         if self.session.is_none() {
++            self.quiet = self.cfg.audio.wake_word;
+             self.open_session();
+             if self.session.is_none() {
+                 return;
+@@ -281,8 +290,12 @@ impl Agent {
+     }
+ 
+     pub(super) fn talk_begins(&mut self, typed: bool, held: Option<oneshot::Sender<()>>, words: Option<Result<String, String>>) -> u64 {
++        self.talk_begins_at(Instant::now(), typed, held, words)
++    }
++
++    pub(super) fn talk_begins_at(&mut self, since: Instant, typed: bool, held: Option<oneshot::Sender<()>>, words: Option<Result<String, String>>) -> u64 {
+         let id = self.next_id();
+-        self.talks.push_back(Talk { id, since: Instant::now(), typed, held, open: false, words, so_far: String::new(), passed: String::new(), stop: None });
++        self.talks.push_back(Talk { id, since, typed, held, open: false, words, so_far: String::new(), passed: String::new(), stop: None });
+         id
+     }
+ 
+@@ -458,7 +471,7 @@ impl Agent {
+             Typed::Line(words) => {
+                 if self.session.is_none() {
+                     // whoever has switched the listening off does not want the microphone because of a typed line
+-                    self.quiet = !self.whole();
++                    self.quiet = self.cfg.audio.wake_word || !self.whole();
+                     self.reopen = None;
+                     self.task.whole = true;
+                     self.open_session();
+diff --git a/src/settings_window.rs b/src/settings_window.rs
+index 22c0a3b..4422b8b 100644
+--- a/src/settings_window.rs
++++ b/src/settings_window.rs
+@@ -93,7 +93,7 @@ pub fn close() {
+ }
+ 
+ pub fn complain(what: &str) {
+-    unsafe { MessageBoxW(None, &HSTRING::from(what), w!("SayHand"), MB_OK | MB_ICONERROR) };
++    unsafe { MessageBoxW(None, &HSTRING::from(what), w!("MoMo Go"), MB_OK | MB_ICONERROR) };
+ }
+ 
+ /// Opens in the browser of the user. The page only names what it wants, it cannot name an address.
+@@ -161,8 +161,8 @@ fn for_an_agent(folder: &std::path::Path) -> String {
+     let (guide, settings) = (folder.join(t(prompts::GUIDES[0].0, prompts::GUIDES[1].0)), folder.join(prompts::SETTINGS));
+     let (guide, settings) = (guide.display(), settings.display());
+     t(
+-        format!("请帮我调整 SayHand 的设置。\n先读设置说明：{guide}\n再改设置文件：{settings}\n先问我想要什么效果，只改需要改的行，改完告诉我改了什么。保存后 SayHand 会自己重新读取。"),
+-        format!("Please help me adjust the settings of SayHand.\nRead the guide first: {guide}\nThen edit the settings file: {settings}\nAsk me what I want to achieve, change only the lines that need it, and tell me what you changed. SayHand reads the file again by itself once it is saved."),
++        format!("请帮我调整 MoMo Go 的设置。\n先读设置说明：{guide}\n再改设置文件：{settings}\n先问我想要什么效果，只改需要改的行，改完告诉我改了什么。保存后 MoMo Go 会自己重新读取。"),
++        format!("Please help me adjust the settings of MoMo Go.\nRead the guide first: {guide}\nThen edit the settings file: {settings}\nAsk me what I want to achieve, change only the lines that need it, and tell me what you changed. MoMo Go reads the file again by itself once it is saved."),
+     )
+ }
+ 
+@@ -396,7 +396,7 @@ impl Window {
+                 match self.app.accounts().set(s("id"), s("value")) {
+                     Ok(()) => {
+                         self.app.speak();
+-                        self.app.changed(false);
++                        self.app.changed(s("id") == "wake");
+                     }
+                     Err(e) => complain(&format!("{e:#}")),
+                 }
+@@ -407,7 +407,26 @@ impl Window {
+             }
+             "reset" => {
+                 match self.app.accounts().reset() {
+-                    Ok(()) => self.app.changed(false),
++                    Ok(()) => self.app.changed(true),
++                    Err(e) => complain(&format!("{e:#}")),
++                }
++                self.state();
++            }
++            "relay" => {
++                let accounts = self.app.accounts();
++                let first = !accounts.ready();
++                match accounts.save_relay(m) {
++                    Ok(()) => self.say(&connected(&self.app, self.mics.as_deref().unwrap_or_default(), "custom", first)),
++                    Err(why) => self.say(&json!({"say": "failed", "why": why})),
++                }
++            }
++            "test_relay" => {
++                let (accounts, request) = (self.app.accounts(), m.clone());
++                self.later(async move { accounts.test_relay(&request).await });
++            }
++            "cut" if s("who") == "custom" => {
++                match self.app.accounts().cut_relay() {
++                    Ok(()) => self.app.changed(true),
+                     Err(e) => complain(&format!("{e:#}")),
+                 }
+                 self.state();
+@@ -680,7 +699,7 @@ fn frame() -> Result<HWND> {
+             ..Default::default()
+         });
+         let (r, _) = place(on, k, k)?;
+-        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("SayHand"), STYLE, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(module.into()), None)?;
++        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("MoMo Go"), STYLE, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(module.into()), None)?;
+         // as white as the page. Windows 10 does not know these, and keeps its own colors
+         for (what, color) in [(DWMWA_CAPTION_COLOR, PAGE), (DWMWA_TEXT_COLOR, TITLE), (DWMWA_BORDER_COLOR, 0xEAE7E6)] {
+             let _ = DwmSetWindowAttribute(hwnd, what, (&raw const color).cast(), size_of::<u32>() as u32);
+@@ -702,7 +721,7 @@ fn serve(app: Arc<App>) -> Result<()> {
+ 
+ fn inside(app: Arc<App>) -> Result<()> {
+     if available().is_none() {
+-        let sure = unsafe { MessageBoxW(None, t(w!("需要 Microsoft Edge WebView2"), w!("Microsoft Edge WebView2 is required")), w!("SayHand"), MB_OKCANCEL) };
++        let sure = unsafe { MessageBoxW(None, t(w!("需要 Microsoft Edge WebView2"), w!("Microsoft Edge WebView2 is required")), w!("MoMo Go"), MB_OKCANCEL) };
+         if sure == IDOK {
+             show("webview2");
+         }
+diff --git a/src/tray.rs b/src/tray.rs
+index f075223..29259f1 100644
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -83,7 +83,7 @@ pub fn leave(h: isize) {
+ fn data(h: HWND, pale: bool) -> NOTIFYICONDATAW {
+     let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, uCallbackMessage: ICON, ..Default::default() };
+     d.hIcon = icon(if pale { PALE } else { COLORED }, unsafe { GetSystemMetrics(SM_CXSMICON) }).unwrap_or_default();
+-    for (to, from) in d.szTip.iter_mut().zip("SayHand".encode_utf16()) {
++    for (to, from) in d.szTip.iter_mut().zip("MoMo Go".encode_utf16()) {
+         *to = from;
+     }
+     d
+@@ -184,7 +184,7 @@ pub fn serve(app: Arc<App>) -> Result<()> {
+         let module = GetModuleHandleW(None)?;
+         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() });
+         // no window only for messages: those do not hear that the taskbar is there again
+-        let h = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("SayHand"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None).context("无法创建托盘图标")?;
++        let h = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("MoMo Go"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None).context("无法创建托盘图标")?;
+         TRAY.set(Some(Tray { app: app.clone(), reborn: RegisterWindowMessageW(w!("TaskbarCreated")) }));
+         put(h, NIM_ADD, app.paused());
+         app.tray_is(h.0 as isize);
+diff --git a/src/type_box.rs b/src/type_box.rs
+index 78b8f76..a51d702 100644
+--- a/src/type_box.rs
++++ b/src/type_box.rs
+@@ -286,7 +286,7 @@ unsafe fn make((x, y): (i32, i32), sizes: Sizes, font: f32, hint: Vec<u16>, on:
+             m.tmHeight.max(1)
+         };
+         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+-        let hwnd = CreateWindowExW(ex, class, w!("SayHand"), WS_POPUP | WS_CLIPCHILDREN, x, y, sizes.short, row, None, None, Some(module.into()), None)?;
++        let hwnd = CreateWindowExW(ex, class, w!("MoMo Go"), WS_POPUP | WS_CLIPCHILDREN, x, y, sizes.short, row, None, None, Some(module.into()), None)?;
+         // the model never sees what is only for us
+         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+         SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA)?;
+diff --git a/src/ui.rs b/src/ui.rs
+index 6fd2494..30852e4 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -60,6 +60,8 @@ pub struct Face {
+     pub up: bool,
+     /// It listens all the time, not only while the key is held.
+     pub live: bool,
++    /// Waiting for the local wake phrase.
++    pub standby: bool,
+     /// The user is talking.
+     pub hears: bool,
+     /// At this moment the microphone is open and what it hears is listened to.
+diff --git a/src/vision.rs b/src/vision.rs
+index c419ddb..578275d 100644
+--- a/src/vision.rs
++++ b/src/vision.rs
+@@ -184,14 +184,14 @@ pub struct Vision {
+ }
+ 
+ /// Where the pieces of an answer come from.
+-enum Pieces {
++pub(crate) enum Pieces {
+     Http { buf: Vec<u8>, stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = reqwest::Result<bytes::Bytes>> + Send>> },
+     Line(Answer),
+ }
+ 
+ impl Pieces {
+     /// None: that was all.
+-    async fn next(&mut self) -> Result<Option<Value>> {
++    pub(crate) async fn next(&mut self) -> Result<Option<Value>> {
+         match self {
+             Self::Line(a) => Ok(Some(a.events.recv().await.context("连接已断开")?)),
+             Self::Http { buf, stream } => loop {
+@@ -468,7 +468,7 @@ impl Vision {
+                 set("previous_response_id", json!(p.response));
+             }
+             input.extend(l.results.iter().map(|(id, r)| json!({"type": "function_call_output", "call_id": id, "output": r})));
+-            if remembers && a.think != l.thinking {
++            if remembers && m.name != crate::config::RELAY && a.think != l.thinking {
+                 input.push(json!({"type": "configuration_update", "reasoning": {"effort": if a.think { &m.think } else { &m.effort }}}));
+             }
+         }
+diff --git a/src/voice.rs b/src/voice.rs
+index 408504f..1109f18 100644
+--- a/src/voice.rs
++++ b/src/voice.rs
+@@ -74,7 +74,7 @@ pub struct Gate {
+ }
+ 
+ /// A voice repeats itself 80 to 400 times a second. Neither keys nor a fan do, and hum and thumps are slower.
+-fn is_voice(chunk: &[i16]) -> bool {
++pub(crate) fn is_voice(chunk: &[i16]) -> bool {
+     // a quarter of the samples is plenty for that
+     const SPAN: usize = 160;
+     let x: Vec<f32> = chunk.chunks_exact(4).map(|c| c.iter().map(|&v| v as f32).sum()).collect();

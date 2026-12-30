@@ -91,7 +91,7 @@ test('the default uses dsBotDefault metadata and handles fallback, error, null e
     id: 'standard', name: 'Standard',
     effective: {
       id: 'research', name: 'Research', usable: false,
-      problem: 'The default agent preset "research" cannot be used for a Bot: DS Bot needs the Bot\'s own prompt, which this preset replaces. Choose a preset for the Bot in its settings.',
+      problem: 'The default agent preset "research" cannot be used for a Bot: MoMo bot needs the Bot\'s own prompt, which this preset replaces. Choose a preset for the Bot in its settings.',
     },
     fallbackReason: 'Standard is not available in this DeepSeek Harness',
   }
@@ -128,16 +128,16 @@ test('the default uses dsBotDefault metadata and handles fallback, error, null e
     name: 'MoMo bot default (Standard)', description: 'The standard agent preset', fallback: false, error: false,
   })
   assert.deepEqual(defaultPreset([{ id: 'ptc', name: 'PTC' }]), {
-    name: 'Default (DSH default)', description: 'The default for new tasks in DeepSeek Harness.', fallback: false, error: false,
+    name: 'DSH default', description: 'The default for new tasks in DeepSeek Harness.', fallback: false, error: false,
   })
   assert.deepEqual(defaultPreset([{ id: 'standard', name: 'Standard', broken: 'failed to start' }]), {
-    name: 'Default (DSH default)', description: 'The default for new tasks in DeepSeek Harness.', fallback: false, error: false,
+    name: 'DSH default', description: 'The default for new tasks in DeepSeek Harness.', fallback: false, error: false,
   })
 
   // A directory that has not loaded yet promises neither.
   assert.deepEqual(defaultPreset(null), { name: 'Default', description: undefined, fallback: false, error: false })
   assert.equal(presetState(undefined, null).name, 'Default')
-  assert.equal(presetState(undefined, []).name, 'Default (DSH default)')
+  assert.equal(presetState(undefined, []).name, 'DSH default')
   assert.equal(normalizeDefault(undefined), null)
 })
 
@@ -256,8 +256,6 @@ test('the copy for the Agent preset picker is translated', () => {
     'This preset is not in the profile anymore. Pick another one.',
     'The preset list could not be loaded.',
     'Applies from the next conversation segment.',
-    'The Bot runs on the default agent preset.',
-    'The Bot runs on the {name} agent preset.',
   ]) assert.ok(Object.hasOwn(DICTIONARY.zh, key), key)
 })
 
@@ -283,11 +281,11 @@ test('the host errors about a preset are translated where the interface shows th
       id: 'standard', name: 'Standard',
       effective: {
         id: 'research', name: 'Research', usable: false,
-        problem: 'The default agent preset "research" cannot be used for a Bot: DS Bot needs the Bot\'s own prompt, which this preset replaces. Choose a preset for the Bot in its settings.',
+        problem: 'The default agent preset "research" cannot be used for a Bot: MoMo bot needs the Bot\'s own prompt, which this preset replaces. Choose a preset for the Bot in its settings.',
       },
     })
     assert.equal(zhUnusable.description, '默认 Agent 预设（Research）不能用于 Bot（这个预设会覆盖 Bot 的身份和指令，无法用于 Bot）。请换一个。')
-    assert.doesNotMatch(zhUnusable.description, /DS Bot needs|settings|设置/)
+    assert.doesNotMatch(zhUnusable.description, /MoMo bot needs|settings|设置/)
     assert.equal(hostText('The agent preset "gone" is not available in this DeepSeek Harness. Pick another preset in the Bot\'s settings.'),
       '这个 Agent 预设「gone」在当前 DeepSeek Harness 中不可用。请在 Bot 设置里换一个预设。')
     assert.equal(hostText('The agent preset "ptc" cannot run: failed to start. Pick another preset in the Bot\'s settings.'),
@@ -320,9 +318,9 @@ test('built-in presets use the host locale at render time and keep custom names 
     const custom = [{ id: 'standard', name: 'My standard', description: 'My description' }]
     assert.equal(presetState('standard', custom).name, 'My standard')
     assert.equal(presetState('standard', custom).description, 'My description')
-    const broken = [{ id: 'minimal', broken: 'DS Bot needs the Bot\'s own prompt, which this preset replaces' }]
+    const broken = [{ id: 'minimal', broken: 'MoMo bot needs the Bot\'s own prompt, which this preset replaces' }]
     assert.equal(presetRows('minimal', broken)[1].description, '这个预设会覆盖 Bot 的身份和指令，无法用于 Bot。')
-    assert.doesNotMatch(presetHint({ agentPreset: 'minimal' }, broken, ''), /DS Bot needs/)
+    assert.doesNotMatch(presetHint({ agentPreset: 'minimal' }, broken, ''), /MoMo bot needs/)
     language = 'en'
     assert.equal(presetState('standard', presets).name, 'Standard mode')
     assert.equal(presetState('standard', presets).description, 'Host standard description')

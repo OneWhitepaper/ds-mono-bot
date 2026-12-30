@@ -1,24 +1,38 @@
-export const groupNewPart = 'Start a new part in a Bot chat.'
-export const commandOnly = 'Send /new-part on its own, without text or attachments.'
-export const browserNewPart = 'Not available from a browser. Use the phone app or the computer.'
+import { parseNewPartLine } from '../../../../ds-bot/src/shared/new-part-syntax.js'
 
-const repairableFailures = new Set(['CONTEXT_WINDOW_EXCEEDED', 'REQUEST_TOO_LARGE', 'INPUT_CONTENT_BLOCKED', 'TOOL_HISTORY_INVALID', 'INVALID_REPLAY_STATE'])
-export const newPartRepairs = (code: string) => repairableFailures.has(code)
+export type NewPartCommand =
+  | { kind: 'none' }
+  | { kind: 'refuse'; message: string }
+  | { kind: 'run' }
 
-export function newPartCommand(draft: string, kind: 'bot' | 'room' | 'agent', attachments: number, allowed: boolean) {
-  if (kind === 'agent') return 'none'
-  const command = /^\/(new-part|换段|新的一段|换到新的一段)(?=\s|$)/iu.exec(draft.trim())
-  if (command === null) return 'none'
-  if (kind === 'room') return groupNewPart
-  if (!allowed) return browserNewPart
-  if (attachments > 0 || draft.trim() !== command[0]) return commandOnly
-  return 'run'
+export const NEW_PART_ATTACHMENT_REFUSAL = '/new-part does not take attachments.'
+export const NEW_PART_ARGS_REFUSAL = 'Use /new-part with no arguments in a direct chat.'
+export const NEW_PART_BROWSER_REFUSAL = 'Not available from a browser. Use the phone app or the computer.'
+export const NEW_PART_GROUP_REFUSAL = 'Start a new part in a group chat from the computer.'
+
+// A command line never reaches a group as a message: groups are refused (draft kept)
+// until the phone can run `group-new-part`. DSH Agent chats pass it through to DSH.
+export function newPartCommand(text: string, { chat, attachments, allowed }: { chat: 'bot' | 'group' | 'agent'; attachments: number; allowed: boolean }): NewPartCommand {
+  if (chat === 'agent') return { kind: 'none' }
+  const parsed = parseNewPartLine(text)
+  if (parsed === null) return { kind: 'none' }
+  if (chat === 'group') return { kind: 'refuse', message: NEW_PART_GROUP_REFUSAL }
+  if (attachments > 0) return { kind: 'refuse', message: NEW_PART_ATTACHMENT_REFUSAL }
+  if (!parsed.bare) return { kind: 'refuse', message: NEW_PART_ARGS_REFUSAL }
+  if (!allowed) return { kind: 'refuse', message: NEW_PART_BROWSER_REFUSAL }
+  return { kind: 'run' }
 }
 
-export function isArchivedPart(shown: string | undefined, current: string | undefined, parts: string[] | undefined) {
-  return shown !== undefined && current !== undefined && shown !== current && parts?.includes(shown) === true
+// The page on screen is an earlier part once the Bot has moved on and archived it.
+export function pageArchived(shown: string | undefined, current: string | undefined, parts: readonly string[] | undefined): boolean {
+  return shown !== undefined && current !== undefined && shown !== current && (parts ?? []).includes(shown)
 }
 
-export function newPartBody(botId: string, sessionId?: string) {
-  return { botId, ...(sessionId ? { sessionId } : {}), manual: true, clean: true }
+// Where a new message goes: a part this chat just started wins until the page shows it
+// (unless the Bot has already archived it and moved further ahead), the Bot's current part
+// wins over an archived page, and otherwise the page on screen (team state may lag it).
+export function sendPart({ started, shown, current, parts, fallback }: { started?: string; shown?: string; current?: string; parts?: readonly string[]; fallback: string }): string {
+  if (started !== undefined && !pageArchived(started, current, parts)) return started
+  if (pageArchived(shown, current, parts)) return current!
+  return fallback
 }

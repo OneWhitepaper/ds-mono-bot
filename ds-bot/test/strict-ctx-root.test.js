@@ -314,7 +314,7 @@ test('session pool installs on a strict ctx, follows ownerAgents via ctx.get, an
   // pool's shared map: dispose runtime 1 before installing runtime 2 on a fresh
   // strict context over fresh traceable proxies for the same services.
   const sharedKey = harness.controllerTarget
-  const perHost = globalThis[Symbol.for('ds-bot:session-pool-owned')]?.get(sharedKey)
+  const perHost = globalThis[Symbol.for('ds-bot:session-pool-shared')]?.get(sharedKey)
   assert.ok(perHost instanceof Map, 'shared state keys on the unwrapped sessionController when ctx.root is absent')
 
   // Reload: dispose runtime 1 first, then mount runtime 2 on a fresh strict ctx.
@@ -322,7 +322,7 @@ test('session pool installs on a strict ctx, follows ownerAgents via ctx.get, an
   const host2 = harness.makeHost()
   assert.doesNotThrow(() => installSessionPool(host2.rt))
   t.after(async () => { await host2.dispose() })
-  const perHost2 = globalThis[Symbol.for('ds-bot:session-pool-owned')]?.get(sharedKey)
+  const perHost2 = globalThis[Symbol.for('ds-bot:session-pool-shared')]?.get(sharedKey)
   assert.equal(perHost2, perHost, 'replacement runtime adopts the same shared maps without ctx.root')
   assert.equal(host2.rt.liveAgent('sess-1'), agent, 'replacement runtime resolves ownerAgents the same way')
 })

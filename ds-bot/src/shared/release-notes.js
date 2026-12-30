@@ -5,20 +5,201 @@ import { cleanSemver, compareSemver, isNewerRelease, parseSemver } from './semve
 export { cleanSemver, compareSemver, isNewerRelease, parseSemver, RELEASE_NOTES }
 
 /**
- * @typedef {{ intro?: string, items: string[], outro?: string } | string[]} ReleaseLocaleNotes
+ * @typedef {{ title: string, body: string, provider?: string, url?: string, ctaLabel?: string, setupLabel?: string }} ReleaseSponsorNote
+ * @typedef {{ value: string, label: string, statusLabel?: string }} ReleaseFeatureOption
+ * @typedef {{ type: 'choice', key: string, options: ReleaseFeatureOption[], defaultValue?: string }
+ *   | { type: 'toggle', key: string, onLabel?: string, offLabel?: string, defaultValue?: boolean }
+ *   | { type: 'navigate', page: string, targetId?: string, label: string }} ReleaseFeatureAction
+ * @typedef {{ id: string, title: string, summary?: string, preview: string, platforms?: ('desktop' | 'plugin' | 'mobile')[], action?: ReleaseFeatureAction }} ReleaseFeatureCard
+ * @typedef {{ intro?: string, cards?: ReleaseFeatureCard[], items: string[], outro?: string, sponsor?: ReleaseSponsorNote } | string[]} ReleaseLocaleNotes
  * @typedef {{ version: string, date?: string, notes: Record<string, ReleaseLocaleNotes | undefined> }} ReleaseNotesEntry
  */
 
+export const SPONSOR_PROVIDER_ID = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u
+export const FEATURE_ID_RE = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u
+export const FEATURE_ACTION_KEY_RE = /^(?=.{1,64}$)[a-zA-Z][a-zA-Z0-9_-]*$/u
+export const FEATURE_PLATFORMS = Object.freeze(['desktop', 'plugin', 'mobile'])
+const FEATURE_PLATFORM_SET = new Set(FEATURE_PLATFORMS)
+
+function hasControlChar(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function isValidIpv4(host) {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/u.test(part)) return false
+    if (Number(part) > 255) return false
+  }
+  return true
+}
+
+function isValidIpv6(inner) {
+  if (!inner) return false
+  const halves = inner.split('::')
+  if (halves.length > 2) return false
+  const parseSide = (side, allowIpv4Tail) => {
+    if (side === '') return []
+    const segs = side.split(':')
+    const out = []
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i]
+      if (allowIpv4Tail && i === segs.length - 1 && seg.includes('.')) {
+        if (!isValidIpv4(seg)) return null
+        out.push('0', '0')
+      } else {
+        if (!/^[0-9A-Fa-f]{1,4}$/.test(seg)) return null
+        out.push(seg)
+      }
+    }
+    return out
+  }
+  const left = parseSide(halves[0], halves.length === 1)
+  if (left === null) return false
+  const right = halves.length === 2 ? parseSide(halves[1], true) : []
+  if (right === null) return false
+  const total = left.length + right.length
+  return halves.length === 2 ? total < 8 : total === 8
+}
+
+function isValidHostname(host) {
+  if (!host || host.startsWith('.') || host.includes('..')) return false
+  const raw = host.endsWith('.') ? host.slice(0, -1) : host
+  if (raw === '' || raw.length > 253) return false
+  const labels = raw.split('.')
+  const last = labels[labels.length - 1]
+  // Per WHATWG URL §3.5.3, a host ending in a numeric label is parsed strictly as IPv4.
+  if (/^(?:0[Xx][0-9A-Fa-f]+|[0-9]+)$/.test(last)) return isValidIpv4(raw)
+  // Restrict hostnames to explicit ASCII LDH labels (no `/iu` Unicode case folding, which
+  // would admit U+212A `K` / U+017F `ſ`) so Node, browsers, and React Native 0.88 agree identically.
+  for (const label of labels) {
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label)) return false
+  }
+  return true
+}
+
+function parseAuthority(authority) {
+  if (!authority || authority.includes('@')) return null
+  if (authority.startsWith('[')) {
+    const match = /^\[([^\]]+)\](?::(\d{1,5}))?$/u.exec(authority)
+    if (!match || !isValidIpv6(match[1])) return null
+    if (match[2] !== undefined) {
+      const port = Number(match[2])
+      if (port < 1 || port > 65535) return null
+    }
+    return authority
+  }
+  if (authority.includes('[') || authority.includes(']')) return null
+  const colonIdx = authority.indexOf(':')
+  const host = colonIdx < 0 ? authority : authority.slice(0, colonIdx)
+  if (!isValidHostname(host)) return null
+  if (colonIdx >= 0) {
+    const portStr = authority.slice(colonIdx + 1)
+    if (!/^\d{1,5}$/u.test(portStr)) return null
+    const port = Number(portStr)
+    if (port < 1 || port > 65535) return null
+  }
+  return authority
+}
+
+/**
+ * Validate an external https:// URL; rejects non-HTTPS schemes, authority-less forms
+ * like `https:example.com`, embedded credentials, invalid hosts/ports, backslashes,
+ * control chars, and malformed URLs, returning a canonical absolute URL consistently
+ * across Node, browsers, and React Native's URL implementation.
+ * @param {unknown} value
+ * @returns {string | undefined}
+ */
+export function safeHttpsUrl(value) {
+  if (typeof value !== 'string' || hasControlChar(value)) return undefined
+  const trimmed = value.trim()
+  if (trimmed.includes('\\') || /\s/u.test(trimmed)) return undefined
+  const match = /^[Hh][Tt][Tt][Pp][Ss]:\/\/([^/?#]+)([/?#].*)?$/.exec(trimmed)
+  if (!match) return undefined
+  const authority = parseAuthority(match[1])
+  if (authority === null) return undefined
+  const rest = match[2] ?? ''
+  const suffix = rest === '' ? '/' : rest.startsWith('/') ? rest : `/${rest}`
+  const hashIdx = suffix.indexOf('#')
+  const beforeHash = hashIdx >= 0 ? suffix.slice(0, hashIdx) : suffix
+  const expectedHash = hashIdx >= 0 ? suffix.slice(hashIdx) : ''
+  const queryIdx = beforeHash.indexOf('?')
+  const expectedSearch = queryIdx >= 0 ? beforeHash.slice(queryIdx) : ''
+  let originUrl
+  try {
+    // Validate the authority alone first so shims like React Native's URL cannot misparse
+    // an `@` in the path/query (e.g. `https://modelgo.ai/a@b`) as embedded credentials.
+    originUrl = new URL(`https://${authority}/`)
+  } catch {
+    return undefined
+  }
+  if (originUrl.protocol !== 'https:' || originUrl.hostname === '') return undefined
+  if ((originUrl.username ?? '') !== '' || (originUrl.password ?? '') !== '') return undefined
+  const base = originUrl.href.endsWith('/') ? originUrl.href.slice(0, -1) : originUrl.href
+  const canonical = `${base}${suffix}`
+  try {
+    const parsed = new URL(canonical)
+    if (
+      parsed.protocol === 'https:'
+      && parsed.hostname === originUrl.hostname
+      && (parsed.username ?? '') === ''
+      && (parsed.password ?? '') === ''
+      && (parsed.search ?? '') === expectedSearch
+      && (parsed.hash ?? '') === expectedHash
+      && !(queryIdx >= 0 && !beforeHash.endsWith('/') && parsed.href.includes('/#'))
+    ) {
+      return parsed.href
+    }
+  } catch {
+    // Fall through to authority-validated reconstruction for shims with path/query quirks.
+  }
+  return canonical
+}
+
+function normalizeSponsorValue(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const title = typeof raw.title === 'string' && raw.title.trim() !== '' ? raw.title.trim() : undefined
+  const body = typeof raw.body === 'string' && raw.body.trim() !== '' ? raw.body.trim() : undefined
+  if (!title || !body) return undefined
+  const provider = typeof raw.provider === 'string' && SPONSOR_PROVIDER_ID.test(raw.provider.trim())
+    ? raw.provider.trim()
+    : undefined
+  const url = safeHttpsUrl(raw.url)
+  const ctaLabel = typeof raw.ctaLabel === 'string' && raw.ctaLabel.trim() !== '' ? raw.ctaLabel.trim() : undefined
+  const setupLabel = typeof raw.setupLabel === 'string' && raw.setupLabel.trim() !== '' ? raw.setupLabel.trim() : undefined
+  return {
+    title,
+    body,
+    ...(provider ? { provider } : {}),
+    ...(url ? { url } : {}),
+    ...(ctaLabel ? { ctaLabel } : {}),
+    ...(setupLabel ? { setupLabel } : {}),
+  }
+}
+
 /**
  * Look up one release entry by normalized SemVer.
+ * Exact matches always win; prerelease builds (e.g. `0.4.10-alpha.4`) fall back to their
+ * base release entry (`0.4.10`) when no prerelease-specific entry is authored.
  * @param {string | null | undefined} version
  * @param {ReadonlyArray<ReleaseNotesEntry>} [releases]
  * @returns {ReleaseNotesEntry | null}
  */
 export function getReleaseEntry(version, releases = RELEASE_NOTES) {
-  const clean = cleanSemver(version)
-  if (clean === null || !Array.isArray(releases)) return null
-  return releases.find(entry => cleanSemver(entry?.version) === clean) ?? null
+  const parsed = parseSemver(version)
+  if (parsed === null || !Array.isArray(releases)) return null
+  const exact = releases.find(entry => cleanSemver(entry?.version) === parsed.clean)
+  if (exact) return exact
+  if (parsed.pre !== null) {
+    const base = `${parsed.major}.${parsed.minor}.${parsed.patch}`
+    return releases.find(entry => cleanSemver(entry?.version) === base) ?? null
+  }
+  return null
 }
 
 /**
@@ -27,13 +208,17 @@ export function getReleaseEntry(version, releases = RELEASE_NOTES) {
  * - Existing install upgrading from before lastSeenVersion existed (`lastSeenVersion == null`),
  *   or upgrading from any older version (`lastSeenVersion < current`):
  *   return `[current]` when the current release has bundled notes (never pile older versions).
+ * - Consecutive prereleases of the same release cycle that both fall back to the same base
+ *   entry (e.g. `0.4.10-alpha.4` -> `0.4.10-alpha.5` both reading `0.4.10`) do not re-pop the
+ *   identical dialog automatically; an exact prerelease entry or final stable promotion still shows.
  * - Same version, build-metadata-only change, or downgrade (`lastSeenVersion >= current`): [].
  * @param {{ current?: string | null, lastSeenVersion?: string | null, releases?: ReadonlyArray<ReleaseNotesEntry> }} [options]
  * @returns {string[]}
  */
 export function pendingReleaseVersions({ current, lastSeenVersion = null, releases = RELEASE_NOTES } = {}) {
-  const cur = cleanSemver(current)
-  if (cur === null || !Array.isArray(releases) || releases.length === 0) return []
+  const curParsed = parseSemver(current)
+  if (curParsed === null || !Array.isArray(releases) || releases.length === 0) return []
+  const cur = curParsed.clean
   const seen = lastSeenVersion === null || lastSeenVersion === undefined || lastSeenVersion === ''
     ? null
     : cleanSemver(lastSeenVersion)
@@ -41,7 +226,135 @@ export function pendingReleaseVersions({ current, lastSeenVersion = null, releas
   if (seen !== null && compareSemver(cur, seen) <= 0) return []
 
   const match = getReleaseEntry(cur, releases)
-  return match ? [match.version] : []
+  if (!match) return []
+
+  if (seen !== null && curParsed.pre !== null && cleanSemver(match.version) !== cur) {
+    const seenMatch = getReleaseEntry(seen, releases)
+    if (seenMatch !== null && cleanSemver(seenMatch.version) === cleanSemver(match.version)) {
+      return []
+    }
+  }
+
+  return [cur]
+}
+
+function normalizeFeatureActionValue(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  if (raw.type === 'choice') {
+    const key = typeof raw.key === 'string' && FEATURE_ACTION_KEY_RE.test(raw.key.trim())
+      ? raw.key.trim()
+      : undefined
+    if (!key || !Array.isArray(raw.options) || raw.options.length < 2) return undefined
+    const seen = new Set()
+    const options = []
+    for (const item of raw.options) {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) return undefined
+      const value = typeof item.value === 'string' && FEATURE_ACTION_KEY_RE.test(item.value.trim())
+        ? item.value.trim()
+        : undefined
+      const label = typeof item.label === 'string' && item.label.trim() !== '' ? item.label.trim() : undefined
+      if (!value || !label || seen.has(value)) return undefined
+      seen.add(value)
+      const statusLabel = typeof item.statusLabel === 'string' && item.statusLabel.trim() !== ''
+        ? item.statusLabel.trim()
+        : undefined
+      options.push({ value, label, ...(statusLabel ? { statusLabel } : {}) })
+    }
+    const defaultValue = typeof raw.defaultValue === 'string' && seen.has(raw.defaultValue.trim())
+      ? raw.defaultValue.trim()
+      : undefined
+    return {
+      type: 'choice',
+      key,
+      options,
+      ...(defaultValue !== undefined ? { defaultValue } : {}),
+    }
+  }
+  if (raw.type === 'toggle') {
+    const key = typeof raw.key === 'string' && FEATURE_ACTION_KEY_RE.test(raw.key.trim())
+      ? raw.key.trim()
+      : undefined
+    if (!key) return undefined
+    const onLabel = typeof raw.onLabel === 'string' && raw.onLabel.trim() !== '' ? raw.onLabel.trim() : undefined
+    const offLabel = typeof raw.offLabel === 'string' && raw.offLabel.trim() !== '' ? raw.offLabel.trim() : undefined
+    const defaultValue = typeof raw.defaultValue === 'boolean' ? raw.defaultValue : undefined
+    return {
+      type: 'toggle',
+      key,
+      ...(onLabel ? { onLabel } : {}),
+      ...(offLabel ? { offLabel } : {}),
+      ...(defaultValue !== undefined ? { defaultValue } : {}),
+    }
+  }
+  if (raw.type === 'navigate') {
+    const page = typeof raw.page === 'string' && FEATURE_ID_RE.test(raw.page.trim())
+      ? raw.page.trim()
+      : undefined
+    const label = typeof raw.label === 'string' && raw.label.trim() !== '' ? raw.label.trim() : undefined
+    if (!page || !label) return undefined
+    const targetId = typeof raw.targetId === 'string' && raw.targetId.trim() !== '' ? raw.targetId.trim() : undefined
+    return {
+      type: 'navigate',
+      page,
+      label,
+      ...(targetId ? { targetId } : {}),
+    }
+  }
+  return undefined
+}
+
+function normalizeCardValue(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const id = typeof raw.id === 'string' && FEATURE_ID_RE.test(raw.id.trim()) ? raw.id.trim() : undefined
+  const title = typeof raw.title === 'string' && raw.title.trim() !== '' ? raw.title.trim() : undefined
+  const preview = typeof raw.preview === 'string' && FEATURE_ID_RE.test(raw.preview.trim()) ? raw.preview.trim() : undefined
+  if (!id || !title || !preview) return undefined
+  const summary = typeof raw.summary === 'string' && raw.summary.trim() !== '' ? raw.summary.trim() : undefined
+  let platforms
+  if (Array.isArray(raw.platforms)) {
+    const picked = [...new Set(raw.platforms
+      .filter(p => typeof p === 'string' && FEATURE_PLATFORM_SET.has(p.trim()))
+      .map(p => p.trim()))]
+    // Fail closed: an explicit non-empty platform list with no known platforms must not widen to all platforms.
+    if (raw.platforms.length > 0 && picked.length === 0) return undefined
+    if (picked.length > 0) platforms = picked
+  }
+  const action = raw.action !== undefined ? normalizeFeatureActionValue(raw.action) : undefined
+  return {
+    id,
+    title,
+    preview,
+    ...(summary ? { summary } : {}),
+    ...(platforms ? { platforms } : {}),
+    ...(action ? { action } : {}),
+  }
+}
+
+function normalizeCardsValue(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    const card = normalizeCardValue(item)
+    if (card && !seen.has(card.id)) {
+      seen.add(card.id)
+      out.push(card)
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+/**
+ * Filter normalized release feature cards for a target platform (`desktop`, `plugin`, `mobile`).
+ * Cards without `platforms` are eligible on every platform.
+ * @param {ReadonlyArray<ReleaseFeatureCard> | null | undefined} cards
+ * @param {'desktop' | 'plugin' | 'mobile' | null | undefined} platform
+ * @returns {ReleaseFeatureCard[]}
+ */
+export function filterReleaseCards(cards, platform = null) {
+  if (!Array.isArray(cards) || cards.length === 0) return []
+  if (!platform) return [...cards]
+  return cards.filter(card => !Array.isArray(card.platforms) || card.platforms.length === 0 || card.platforms.includes(platform))
 }
 
 function normalizeNoteValue(value) {
@@ -53,8 +366,16 @@ function normalizeNoteValue(value) {
     const items = value.items.filter(item => typeof item === 'string' && item.trim() !== '')
     if (items.length === 0) return null
     const intro = typeof value.intro === 'string' && value.intro.trim() !== '' ? value.intro.trim() : undefined
+    const cards = normalizeCardsValue(value.cards)
     const outro = typeof value.outro === 'string' && value.outro.trim() !== '' ? value.outro.trim() : undefined
-    return { ...(intro ? { intro } : {}), items, ...(outro ? { outro } : {}) }
+    const sponsor = normalizeSponsorValue(value.sponsor)
+    return {
+      ...(intro ? { intro } : {}),
+      ...(cards ? { cards } : {}),
+      items,
+      ...(outro ? { outro } : {}),
+      ...(sponsor ? { sponsor } : {}),
+    }
   }
   return null
 }

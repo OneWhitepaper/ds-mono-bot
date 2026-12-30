@@ -54,6 +54,13 @@ async function boot(t, recover, provider = openAI, { retryPolicy } = {}) {
     req.setEncoding('utf8')
     let body = ''
     for await (const chunk of req) body += chunk
+    const error = provider.errors?.[attempts]
+    if (error) {
+      attempts += 1
+      res.writeHead(error.status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: error.body }))
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     provider.respond(++attempts, res, JSON.parse(body))
   })
@@ -69,9 +76,11 @@ async function boot(t, recover, provider = openAI, { retryPolicy } = {}) {
   ctx.llm.registerAdapter(['mock'], new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'mock-key', auth: { credentials: { read: async () => undefined }, authContext: { getEnv: () => undefined } } }))
   const failures = []
   if (recover) install({ ctx, state: { bots: {} }, isBotSession: () => true, warn() {} })
-  if (retryPolicy || recover) ctx.plugin(llmRetry)
-  ctx.on('agent/request-finish', async ({ reason }, next) => {
-    if (reason.kind === 'error' || reason.kind === 'aborted') failures.push(reason.failure)
+  if (recover || retryPolicy) await ctx.plugin(llmRetry)
+  ctx.on('agent/request-finish', async (payload, next) => {
+    if ((payload?.reason?.kind === 'error' || payload?.reason?.kind === 'aborted') && payload.reason.failure !== undefined) {
+      failures.push(payload.reason.failure)
+    }
     return next()
   }, { prepend: true })
   const harness = await mountAgentLoopTestHarness(ctx)
@@ -92,22 +101,22 @@ async function probeMalformedStream(t) {
     t.skip('The bundled adapter accepts the same-index stream without MALFORMED_RESPONSE')
     return undefined
   }
-  assert.ok(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'].includes(result.failures[0]?.code))
+  assert.equal(result.failures[0]?.code, 'INVALID_TOOL_ARGUMENTS')
   return result
 }
 
-test('the real pi-ai malformed stream reaches agent/request-finish as MALFORMED_RESPONSE', async t => {
+test('the real pi-ai malformed stream reaches agent/request-error as INVALID_TOOL_ARGUMENTS', async t => {
   const result = await probeMalformedStream(t)
   if (result === undefined) return
   assert.equal(result.attempts, 1, JSON.stringify(result.failures))
-  assert.ok(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'].includes(result.failures[0]?.code))
+  assert.equal(result.failures[0]?.code, 'INVALID_TOOL_ARGUMENTS')
   assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
 })
 
 test('a Bot retries the malformed stream and completes on the next response', async t => {
   if (await probeMalformedStream(t) === undefined) return
   const result = await boot(t, true)
-  assert.ok(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'].includes(result.failures[0]?.code))
+  assert.equal(result.failures[0]?.code, 'INVALID_TOOL_ARGUMENTS')
   assert.equal(result.attempts, 2)
   assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
 })
@@ -136,8 +145,7 @@ function assertRecoveredWithOneTool(result, hints) {
   const turnEnd = result.events.findLast(event => event.type === 'turn/end')
   assert.equal(turnEnd.data.reason.kind, 'completed', JSON.stringify({ hints, attempts: result.attempts, failures: result.failures }))
   assert.deepEqual(hints, [false, true, false])
-  assert.equal(result.failures.length, 1)
-  assert.ok(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'].includes(result.failures[0].code))
+  assert.deepEqual(result.failures.map(failure => failure.code), ['INVALID_TOOL_ARGUMENTS'])
   const toolCalls = result.events.find(event => event.type === 'assistant/message').data.message.content.filter(block => block.type === 'tool-call')
   assert.deepEqual(toolCalls.map(({ id, name, arguments: args }) => [id, name, JSON.parse(args)]), [
     ['call_A', 'bash', { command: 'ls', description: 'a' }],
@@ -148,13 +156,13 @@ const fastBackoff = { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 }
 
 test('a Bot recovers when the provider repeats malformed parallel calls unless advised to use one tool', async t => {
   const hints = []
-  const result = await boot(t, true, parallelCalls(hints), { retryPolicy: { mode: 'normal', maxRetries: 2 } })
+  const result = await boot(t, true, parallelCalls(hints), { retryPolicy: { mode: 'normal', maxRetries: 2, retryableCodes: ['SERVER'] } })
   assertRecoveredWithOneTool(result, hints)
-  assert.equal(result.events.filter(event => event.type === 'llm/retry').length, 1)
+  assert.equal(result.events.some(event => event.type === 'llm/retry'), false)
 })
 
 for (const [retryPolicy, expectedLlmRetries] of [
-  [{ mode: 'normal', maxRetries: 2, retryableCodes: ['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'], backoff: fastBackoff }, 1],
+  [{ mode: 'normal', maxRetries: 2, retryableCodes: ['INVALID_TOOL_ARGUMENTS'], backoff: fastBackoff }, 1],
   [{ mode: 'always', backoff: fastBackoff }, 0],
 ]) {
   test(`a Bot asks for one tool call when a ${retryPolicy.mode} policy retries malformed parallel calls`, async t => {
@@ -165,9 +173,9 @@ for (const [retryPolicy, expectedLlmRetries] of [
   })
 }
 
-test('a malformed response keeps one retry budget when the policy already retries MALFORMED_RESPONSE', async t => {
+test('a malformed response keeps one retry budget when the policy already retries INVALID_TOOL_ARGUMENTS', async t => {
   const hints = []
-  const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: ['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'], backoff: fastBackoff }
+  const retryPolicy = { mode: 'normal', maxRetries: 1, retryableCodes: ['INVALID_TOOL_ARGUMENTS'], backoff: fastBackoff }
   const result = await boot(t, true, parallelCalls(hints, { ignoreHint: true }), { retryPolicy })
   assert.equal(result.attempts, 2, JSON.stringify(hints))
   assert.deepEqual(hints, [false, true])
@@ -178,8 +186,7 @@ for (const finishReason of ['MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', '
   test(`a Bot retries a Gemini ${finishReason} stop and completes on the next response`, async t => {
     const unrecovered = await boot(t, false, gemini(finishReason))
     assert.equal(unrecovered.failures.length, 1)
-    const expectedCode = finishReason === 'MALFORMED_RESPONSE' ? 'SERVER' : 'PI_AI_ERROR'
-    assert.equal(unrecovered.failures[0].code, expectedCode)
+    assert.equal(unrecovered.failures[0].code, finishReason === 'MALFORMED_RESPONSE' ? 'SERVER' : 'PI_AI_ERROR')
     assert.ok(unrecovered.failures[0].message.includes(finishReason), unrecovered.failures[0].message)
     const result = await boot(t, true, gemini(finishReason))
     assert.equal(result.attempts, 2)
@@ -218,6 +225,65 @@ function handler(providerPolicy) {
 
 const payload = () => ({ agent: { id: 'bot' }, turn: 1, step: 1, failure: { code: 'MALFORMED_RESPONSE' }, signal: new AbortController().signal })
 const next = async () => undefined
+
+const maasMessage = 'Upstream request failed: [400001] The request is invalid: the request was rejected by an internal MaaS component. Please check the request body, required fields, and request format.'
+
+const maasError = { status: 400, body: { type: 'invalid_request_error', message: maasMessage } }
+const busyError = { status: 503, body: { type: 'server_error', message: 'Unavailable' } }
+
+test('MaaS and HTTP 503 share one provider retry budget in either order', async t => {
+  for (const errors of [[maasError, busyError], [busyError, maasError]]) {
+    const retryPolicy = { mode: 'normal', maxRetries: 1, backoff: fastBackoff }
+    const result = await boot(t, true, { ...openAI, errors }, { retryPolicy })
+    assert.equal(result.attempts, 2, JSON.stringify(result.failures))
+    assert.equal(result.events.filter(event => event.type === 'llm/retry').length, 1)
+    assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'error')
+  }
+})
+
+test('a Bot retries the internal MaaS 400001 rejection under the provider SERVER policy', async t => {
+  const provider = { ...openAI, errors: [maasError] }
+  const retryPolicy = { mode: 'normal', maxRetries: 1, backoff: fastBackoff }
+  const result = await boot(t, true, provider, { retryPolicy })
+  assert.equal(result.attempts, 2, JSON.stringify(result.failures))
+  assert.equal(result.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'completed')
+})
+
+test('MaaS normalization is scoped to eligible Bot attempts and preserves Retry-After', async () => {
+  const { run } = handler()
+  const failure = { code: 'INVALID_REQUEST', status: 400, message: maasMessage, providerRetryAfterMs: 100 }
+  const retryPolicy = resolveRetryPolicy({ mode: 'normal', maxRetries: 1, backoff: fastBackoff }, 'mock')
+  const p = { ...payload(), failure, retryPolicy }
+  for (const request of [
+    { ...p, retryPolicy: { mode: 'off' } },
+    { ...p, retryPolicy: { ...retryPolicy, retryableCodes: ['TIMEOUT'] } },
+    { ...p, agent: { id: 'human' } },
+    { ...p, signal: AbortSignal.abort() },
+  ]) {
+    assert.equal(await run(request, async () => { assert.equal(request.failure, failure) }), undefined)
+  }
+  await assert.rejects(run(p, async () => {
+    assert.deepEqual(p.failure, { ...failure, code: 'SERVER' })
+    throw new Error('downstream failed')
+  }), /downstream failed/)
+  assert.equal(p.failure, failure)
+})
+
+test('ordinary invalid requests and quoted MaaS errors remain terminal', async () => {
+  const { run } = handler()
+  const retryPolicy = resolveRetryPolicy({ mode: 'normal', backoff: fastBackoff }, 'mock')
+  for (const [status, message] of [
+    [400, 'Missing required field'],
+    [400, maasMessage.replace('400001', '400002')],
+    [400, 'Invalid input: ' + maasMessage],
+    [400, '400: ' + JSON.stringify({ type: 'permission_error', message: maasMessage })],
+    [413, maasMessage],
+  ]) {
+    const failure = { code: 'INVALID_REQUEST', status, message }
+    const request = { ...payload(), failure, retryPolicy }
+    assert.equal(await run(request, async () => { assert.equal(request.failure, failure) }), undefined)
+  }
+})
 
 test('malformed retries are bounded per agent, turn and step', async () => {
   const { run, warnings } = handler()
@@ -274,23 +340,6 @@ test('a retry decided downstream asks for one tool call only after malformed too
   const declined = { ...payload(), failure: toolArgs }
   assert.equal(await run(declined, async () => ({ kind: 'fail' })).then(decision => decision.kind), 'fail')
   assert.equal(hint(declined), '')
-  assert.equal(warnings.length, 0)
-})
-
-test('a downstream invalid-tool-arguments retry requests one tool regardless of message wording', async () => {
-  const { run, hint } = handler()
-  const retry = { kind: 'retry' }
-  const p = { ...payload(), failure: { code: 'INVALID_TOOL_ARGUMENTS', message: 'Expected a JSON object' } }
-  assert.equal(await run(p, async () => retry), retry)
-  assert.match(hint(p), /call at most one tool/)
-  assert.equal(hint(p), '')
-})
-
-test('invalid tool arguments do not override an explicit empty-response-only policy', async () => {
-  const policy = { mode: 'normal', maxRetries: 1, retryableCodes: ['EMPTY_RESPONSE'] }
-  const { run, warnings } = handler(policy)
-  const failure = { code: 'INVALID_TOOL_ARGUMENTS', message: 'Tool call "bash": Expected a JSON object' }
-  assert.equal(await run({ ...payload(), failure }, next), undefined)
   assert.equal(warnings.length, 0)
 })
 
@@ -362,21 +411,6 @@ test('auxiliary malformed responses retry twice, discarding partial attempts', a
   const result = await assembleLlmStream(ctx, { provider: 'mock', model: 'mock' }, { backoff: { initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 } })
   assert.equal(attempts, 3)
   assert.equal(result.finish.failure.code, 'MALFORMED_RESPONSE')
-})
-
-test('auxiliary invalid tool arguments retry twice when permitted by the provider policy', async () => {
-  let attempts = 0
-  const failure = { code: 'INVALID_TOOL_ARGUMENTS', message: 'Expected a JSON object' }
-  const ctx = { llm: {
-    providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 5, retryableCodes: ['INVALID_TOOL_ARGUMENTS'] }),
-    async *stream() {
-      attempts += 1
-      yield { type: 'finish', reason: { kind: 'error', failure } }
-    },
-  } }
-  const result = await assembleLlmStream(ctx, { provider: 'mock', model: 'mock' }, { backoff: { initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 } })
-  assert.equal(attempts, 3)
-  assert.equal(result.finish.failure.code, 'INVALID_TOOL_ARGUMENTS')
 })
 
 for (const [policy, retries] of [

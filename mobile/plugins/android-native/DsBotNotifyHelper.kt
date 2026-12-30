@@ -161,7 +161,7 @@ object DsBotNotifyHelper {
 
     val channelId = if (channel == "needs_you") CHANNEL_NEEDS_YOU else CHANNEL_REPLIES
     val uriBuilder = Uri.Builder()
-      .scheme("momobot")
+      .scheme("dsbot")
       .authority("open")
       .appendQueryParameter("kind", targetKind)
     if (targetId.isNotEmpty()) uriBuilder.appendQueryParameter("id", targetId)

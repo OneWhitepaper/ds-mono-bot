@@ -130,6 +130,7 @@ test('the page that shows a folder picker lists, makes a folder and chooses it',
   assert.deepEqual(await call(PICKER_IPC.choose, page, id, made.path), { path: made.path })
   assert.equal(await answer, made.path)
   assert.equal(await call(PICKER_IPC.list, page, id, at), undefined, 'a closed picker lists nothing')
+  assert.equal(page.listenerCount('render-process-gone'), 0)
 })
 
 test('another page gets nothing from a picker it does not show', async () => {
@@ -168,6 +169,34 @@ test('a page that does not show the picker in time gets no answer to wait for', 
   assert.equal(await pickers.ask(loading, { mode: 'folder', title: 'Pick', labels: {} }), undefined)
 })
 
+test('an acknowledged picker settles when the renderer exits without a reload', async () => {
+  const { pickers, page, call, request } = host()
+  const answer = pickers.ask(page, { mode: 'folder', title: 'Pick', start: top, labels: {} })
+  await opened(page)
+  const { id } = request()
+  call(PICKER_IPC.shown, page, id)
+  page.emit('render-process-gone', {}, { reason: 'crashed' })
+
+  const pending = Symbol('picker still pending')
+  assert.equal(await Promise.race([answer, tick().then(() => pending)]), undefined)
+  assert.equal(await call(PICKER_IPC.list, page, id, top), undefined)
+  for (const event of ['did-start-loading', 'destroyed', 'render-process-gone']) {
+    assert.equal(page.listenerCount(event), 0, event)
+  }
+})
+
+test('a picker is not sent if the renderer crashes while resolving its start folder', async () => {
+  const { pickers, page } = host()
+  let crashed = false
+  page.isCrashed = () => crashed
+  const answer = pickers.ask(page, { mode: 'folder', title: 'Pick', start: top, labels: {} })
+  crashed = true
+  page.emit('render-process-gone', {}, { reason: 'crashed' })
+
+  assert.equal(await answer, undefined)
+  assert.deepEqual(page.sent, [])
+})
+
 // A long drive or folder name in the side column ends in an ellipsis: the name is its own box,
 // for an ellipsis does not reach bare text beside the glyph in the button's flex row.
 test('a place or drive with a long name is cut with an ellipsis, and its title keeps the whole path', () => {
@@ -180,60 +209,4 @@ test('a place or drive with a long name is cut with an ellipsis, and its title k
   const css = readFileSync(new URL('page-card.css', src), 'utf8')
   const rule = css.match(/\.dsb-picker-root-name\{([^}]*)\}/u)?.[1].split(';') ?? []
   for (const declaration of ['min-width:0', 'overflow:hidden', 'text-overflow:ellipsis', 'white-space:nowrap']) assert.ok(rule.includes(declaration), declaration)
-})
-
-const styleRules = css => [...css.replace(/\/\*[\s\S]*?\*\//gu, '').matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map(([, selector, body]) => ({
-  selector: selector.trim(),
-  declarations: new Map(body.split(';').filter(Boolean).map(item => item.trim().split(/:(.*)/su).slice(0, 2))),
-}))
-
-test('picker cards inherit app theme colors and retain the startup palette only on unthemed pages', () => {
-  const css = readFileSync(new URL('../src/page-card.css', import.meta.url), 'utf8')
-  const palette = rule => [...rule.declarations].some(([name]) => name.startsWith('--bt-'))
-  const fallbacks = styleRules(css).filter(rule => palette(rule)
-    || (rule.declarations.has('color-scheme') && rule.declarations.get('color-scheme') !== 'inherit'))
-  assert.equal(fallbacks.length, 2, 'startup pages keep both light and dark fallback palettes')
-  for (const rule of fallbacks) {
-    assert.equal(rule.selector, 'body:not([data-bt-theme]) .dsb-card-layer', 'a themed app body must supply its own colors and color scheme')
-  }
-  const startup = styleRules(readFileSync(new URL('../src/start/start.css', import.meta.url), 'utf8')).filter(rule => rule.selector === ':root' && rule.declarations.has('--bt-main'))
-  assert.equal(startup.length, 2)
-  for (let mode = 0; mode < startup.length; mode += 1) {
-    for (const [name, value] of startup[mode].declarations) {
-      if (name.startsWith('--bt-')) assert.equal(fallbacks[mode].declarations.get(name), value, `${name}: the picker startup fallback follows the startup page`)
-    }
-  }
-})
-
-test('picker scrims follow manual app dark mode and use OS dark mode only on startup pages', () => {
-  const css = readFileSync(new URL('../src/page-card.css', import.meta.url), 'utf8')
-  const rules = styleRules(css)
-  const manual = rules.find(rule => rule.selector === 'body[data-bt-theme][data-ds-dark-theme] .dsb-card-layer')
-  assert.ok(manual?.declarations.has('background'), 'manual dark mode needs a dark scrim even when the OS is light')
-  const osDark = [...css.matchAll(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/gu)]
-    .flatMap(([, body]) => styleRules(body)).filter(rule => rule.declarations.has('background'))
-  assert.equal(osDark.length, 1)
-  assert.equal(osDark[0].selector, 'body:not([data-bt-theme]) .dsb-card-layer', 'OS dark mode must not override the app choosing light mode')
-  const fallback = value => value?.replace(/^var\(--bt-palette-scrim,\s*(.*)\)$/u, '$1')
-  assert.equal(fallback(osDark[0].declarations.get('background')), fallback(manual.declarations.get('background')))
-  const light = rules.find(rule => rule.selector === '.dsb-card-layer' && rule.declarations.has('background'))
-  assert.notEqual(fallback(manual.declarations.get('background')), fallback(light.declarations.get('background')), 'manual dark mode changes the light scrim')
-  assert.match(light.declarations.get('background'), /^var\(--bt-palette-scrim,/u, 'the app can supply the dialog scrim')
-})
-
-test('picker cards follow app font, text scale, corner scale, and dialog shadow settings', () => {
-  const rules = styleRules(readFileSync(new URL('../src/page-card.css', import.meta.url), 'utf8'))
-  const layer = rules.find(rule => rule.selector === '.dsb-card-layer' && rule.declarations.has('position'))
-  assert.match(layer.declarations.get('font') ?? layer.declarations.get('font-family'), /var\(--bt-font,/u)
-  assert.ok(!layer.declarations.has('color-scheme') || layer.declarations.get('color-scheme') === 'inherit')
-  for (const selector of ['.dsb-card-layer', '.dsb-card-title', '.dsb-picker-input']) {
-    const rule = rules.find(rule => rule.selector === selector && rule.declarations.has('font-size'))
-    for (const property of ['font-size', 'line-height']) assert.match(rule.declarations.get(property), /var\(--bt-fs(?:,|\))/u, `${selector}: ${property} follows the app text scale`)
-  }
-  for (const selector of ['.dsb-card', '.dsb-picker-input', '.dsb-picker-pane']) {
-    const rule = rules.find(rule => rule.selector === selector && rule.declarations.has('border-radius'))
-    assert.match(rule.declarations.get('border-radius'), /var\(--bt-r(?:,|\))/u, `${selector}: noncircular corners follow the app setting`)
-  }
-  const card = rules.find(rule => rule.selector === '.dsb-card' && rule.declarations.has('box-shadow'))
-  assert.match(card.declarations.get('box-shadow'), /^var\(--bt-dialog-shadow,/u)
 })

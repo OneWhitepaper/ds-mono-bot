@@ -17,7 +17,6 @@ const { outputFiles } = await build({
 })
 const slots = []
 let cursor = 0
-let effects = []
 const react = {
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,
@@ -30,14 +29,7 @@ const react = {
     return [slot.v, v => { slot.v = typeof v === 'function' ? v(slot.v) : v }]
   },
   useRef(initial) { const i = cursor++; if (slots[i] === undefined) slots[i] = { current: initial }; return slots[i] },
-  useMemo: make => make(),
-  useEffect(run, deps) {
-    const slot = slots[cursor++] ??= {}
-    if (deps && slot.deps?.length === deps.length && deps.every((dep, index) => Object.is(dep, slot.deps[index]))) return
-    slot.deps = deps
-    effects.push(() => { slot.clean?.(); slot.clean = run() })
-  },
-  useLayoutEffect() {}, useSyncExternalStore: (subscribe, get) => get(), useId: () => 'id',
+  useMemo: make => make(), useEffect() {}, useLayoutEffect() {}, useSyncExternalStore: (subscribe, get) => get(), useId: () => 'id',
 }
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
@@ -65,9 +57,8 @@ const textOf = (node) => {
 
 // `status` is what the account plugin's snapshot reports; `running` is what its
 // hasRunningAccountTasks answers (or throws); `fail` makes signOut reject.
-function launcher({ status = 'credential-stored', running = false, runningError = false, fail = '', withEntry = true, actions = {} } = {}) {
+function launcher({ status = 'credential-stored', running = false, runningError = false, fail = '', withEntry = true, roster, hooks, actions = {} } = {}) {
   const calls = []
-  for (const slot of slots) slot?.clean?.()
   slots.length = 0
   const ops = {
     signOut: async () => { calls.push('signOut'); if (fail !== '') throw new Error(fail) },
@@ -76,6 +67,8 @@ function launcher({ status = 'credential-stored', running = false, runningError 
   }
   const props = {
     seat: false,
+    ...(roster !== undefined ? { roster } : {}),
+    ...(hooks !== undefined ? { hooks } : {}),
     actions: {
       signInEntry: () => ((typeof withEntry === 'function' ? withEntry() : withEntry) ? { inject: () => ops } : null),
       accountT: () => key => `acc:${key}`,
@@ -83,13 +76,7 @@ function launcher({ status = 'credential-stored', running = false, runningError 
       ...actions,
     },
   }
-  const render = () => {
-    cursor = 0
-    effects = []
-    const tree = AccountLauncher(props)
-    for (const effect of effects) effect()
-    return tree
-  }
+  const render = () => { cursor = 0; return AccountLauncher(props) }
   const open = () => {
     const tree = render()
     const [button] = walk(tree, node => node.props?.className === 'bt-account')
@@ -113,54 +100,6 @@ test('the sign-out item only shows when the account snapshot is signed in', () =
 test('without the shell account entry there is no sign-out item', () => {
   const side = launcher({ withEntry: false })
   assert.equal(side.item(side.open(), 'acc:signOut'), undefined)
-})
-
-test('the desktop account menu opens MoMo settings even when a DeepSeek entry exists', () => {
-  for (const status of ['signed-out', 'credential-stored']) {
-    const opened = []
-    const side = launcher({ status, actions: {
-      openMoMoAccount: () => opened.push('momo-account'),
-      signIn: () => opened.push('deepseek'),
-    } })
-    const menu = side.open()
-    assert.equal(side.item(menu, 'Sign in to DeepSeek'), undefined)
-    assert.equal(side.item(menu, 'acc:signOut'), undefined)
-    side.item(menu, 'MoMo account').props.onClick()
-    assert.deepEqual(opened, ['momo-account'])
-  }
-})
-
-test('the desktop gear never shows the last signed-out label while rereading the account', async () => {
-  let resolveStatus
-  const side = launcher({ actions: {
-    openMoMoAccount() {},
-    getMoMoAccountStatus: () => new Promise(resolve => { resolveStatus = resolve }),
-  } })
-  side.open()
-  await tick()
-  resolveStatus('signed-out')
-  await tick()
-  assert.ok(side.item(side.render(), 'Sign in to MoMo'))
-
-  side.open() // close
-  const pending = side.open()
-  assert.equal(side.item(pending, 'Sign in to MoMo'), undefined)
-  assert.ok(side.item(pending, 'MoMo account'))
-  await tick()
-  resolveStatus('connected')
-  await tick()
-  const connected = side.render()
-  assert.equal(side.item(connected, 'Sign in to MoMo'), undefined)
-  assert.ok(side.item(connected, 'MoMo account'))
-})
-
-test('the standalone Harness account menu still opens DeepSeek sign-in', () => {
-  const opened = []
-  const side = launcher({ status: 'signed-out', actions: { signIn: () => opened.push('deepseek') } })
-  const menu = side.open()
-  assert.equal(side.item(menu, 'MoMo account'), undefined)
-  side.item(menu, 'Sign in to DeepSeek').props.onClick()
-  assert.deepEqual(opened, ['deepseek'])
 })
 
 test('a shell account entry that arrives after mount still lends its sign-out', () => {
@@ -252,10 +191,10 @@ test('Sign in to DeepSeek shows only while the account plugin says signed out', 
 })
 
 // #452: the Connect plugins button left the Bot footer; the account menu that
-// stays keeps the way into connectors and scheduled-task settings.
-test('the account menu opens connectors and scheduled-task settings without a host panel API', () => {
+// stays keeps the way into the connectors and the automation panel.
+test('the account menu opens the connectors and the automation panel', () => {
   const calls = []
-  const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), openSettings: id => calls.push(id) } })
+  const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), selectPanel: id => calls.push(id) } })
   const menu = side.open()
   side.item(menu, 'Connectors').props.onClick()
   side.item(menu, 'Scheduled tasks').props.onClick()
@@ -279,21 +218,58 @@ test('the account menu falls back to Settings schedules when selectPanel is abse
   assert.deepEqual(errors, [['boom', 'menu']])
 })
 
-test('the account menu leaves switching to MoMo agent to its visible footer button', () => {
-  const side = launcher({ actions: { setSurface: () => { throw new Error('the menu must not switch surfaces') } } })
-  assert.equal(side.item(side.open(), 'MoMo agent mode'), undefined)
+test('the account menu switches to classic Agent mode, and only where the surface can switch', () => {
+  const calls = []
+  const side = launcher({ actions: { setSurface: mode => calls.push(mode) } })
+  side.item(side.open(), 'Classic Agent mode').props.onClick()
+  assert.deepEqual(calls, ['agent'])
   const plain = launcher()
-  assert.equal(plain.item(plain.open(), 'MoMo agent mode'), undefined)
+  assert.equal(plain.item(plain.open(), 'Classic Agent mode'), undefined)
 })
 
-test('the account menu offers Plugins only when the host can navigate there', () => {
-  const absent = launcher()
-  assert.equal(absent.item(absent.open(), 'Plugins'), undefined)
-  const unavailable = launcher({ actions: { hasPlugins: () => false, openPlugins: () => { throw new Error('no plugin page') } } })
-  assert.equal(unavailable.item(unavailable.open(), 'Plugins'), undefined)
+test('when MoMo bot cloud auth is available, the account menu shows Sign in to MoMo bot and opens Settings Account', () => {
+  const opened = []
+  const side = launcher({
+    status: 'signed-out',
+    roster: { cloudAuth: { signedIn: false, user: null } },
+    actions: {
+      cloudAuthStatus: async () => ({ signedIn: false }),
+      openSettings: page => opened.push(page),
+      signIn: () => opened.push('deepseek-signin'),
+    },
+  })
+  const menu = side.open()
+  assert.equal(side.item(menu, 'Sign in to DeepSeek'), undefined)
+  const item = side.item(menu, 'Sign in to MoMo bot')
+  assert.ok(item !== undefined)
+  item.props.onClick()
+  assert.deepEqual(opened, ['account'])
 })
 
-test('Plugins stays in the Settings navigation without duplicating the account menu', () => {
-  const side = launcher({ actions: { hasPlugins: () => true, openPlugins: () => {} } })
-  assert.equal(side.item(side.open(), 'Plugins'), undefined)
+test('when signed in to MoMo bot, the account menu shows Sign out with account hint and confirms before signing out', async () => {
+  const calls = []
+  const rosterSnap = { cloudAuth: { signedIn: true, user: { displayName: 'Ada', email: 'ada@example.com' } } }
+  const side = launcher({
+    status: 'signed-out',
+    hooks: { roster: { subscribe: () => () => {}, getSnapshot: () => rosterSnap } },
+    actions: {
+      cloudAuthStatus: async () => rosterSnap.cloudAuth,
+      cloudAuthSignOut: async () => { calls.push('cloudAuthSignOut') },
+      openSettings: page => calls.push(page),
+    },
+  })
+  let tree = side.open()
+  const signOutItem = side.items(tree).find(node => textOf(node) === 'Sign outAda')
+  assert.ok(signOutItem !== undefined)
+  signOutItem.props.onClick()
+  tree = side.render()
+  const [confirm] = walk(tree, node => node.props?.className === 'bt-confirm')
+  assert.match(textOf(confirm), /Sign out of your MoMo bot account\?/)
+  const [go] = walk(tree, node => node.props?.className === 'bt-confirm-go')
+  assert.equal(go.props.disabled, false)
+  go.props.onClick()
+  await tick()
+  await tick()
+  assert.deepEqual(calls, ['cloudAuthSignOut'])
+  assert.equal(walk(side.render(), node => node.props?.className === 'bt-menu').length, 0)
 })

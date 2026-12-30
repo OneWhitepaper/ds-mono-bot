@@ -2,6 +2,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { excerpt } from './text.js'
 import { output } from './tools.js'
 import { agentHistoryIds, agentHistoryTitles, agentHistoryVersions } from './agent-history.js'
+import { serviceOf } from './services.js'
 
 const fail = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const keyOf = row => `${row.roomId ? `room:${row.roomId}` : row.sessionId}#${String(row.seq).padStart(16, '0')}`
@@ -14,6 +15,53 @@ function readCursor(raw) {
     if (Array.isArray(value) && value.length === 2 && Number.isFinite(value[0]) && typeof value[1] === 'string') return { time: value[0], key: value[1] }
   } catch { /* invalid cursors never widen a search */ }
   throw fail('The search cursor is invalid. Start a new search.')
+}
+
+// Session search ranks one excerpt per execution. Feed the remaining authorized
+// executions back into DSH on the next page, since ranks are not timestamps.
+async function searchAgentSessions(rt, agent, body, query, limit, signal) {
+  const service = serviceOf(rt.ctx, 'sessionSearch')
+  const capabilities = service?.capabilities?.()
+  if (!capabilities?.enabled || typeof service.search !== 'function') return null
+  const allowed = new Map()
+  for (const id of agentHistoryIds(rt, agent)) {
+    for (const version of agentHistoryVersions(rt, id)) allowed.set(version.executionId, id)
+  }
+  const seen = new Set()
+  if (body.before) {
+    if (typeof body.before !== 'string' || !body.before.startsWith('sessions:')) return null
+    try {
+      const ids = JSON.parse(Buffer.from(body.before.slice(9), 'base64url').toString())
+      if (!Array.isArray(ids)) throw new Error()
+      for (const id of ids) if (allowed.has(id)) seen.add(id)
+    } catch { throw fail('The search cursor is invalid. Start a new search.') }
+  }
+  const includeSessionIds = [...allowed.keys()].filter(id => !seen.has(id))
+  if (includeSessionIds.length === 0) return { hits: [], cursor: null, incomplete: false }
+  const eventTime = {}
+  if (Number.isSafeInteger(body.fromTime)) eventTime.from = Math.max(0, body.fromTime)
+  if (Number.isSafeInteger(body.toTime)) eventTime.to = Math.max(0, body.toTime)
+  const page = await service.search({
+    query, includeSessionIds, limit: Math.min(limit, capabilities.maxLimit),
+    ...(Object.keys(eventTime).length ? { eventTime } : {}),
+  }, { signal, preferContentExcerpt: true, continuation: seen.size > 0 })
+  const hits = []
+  const redact = text => rt.redactSecrets ? rt.redactSecrets(text) : text
+  for (const { sessionId, title, match } of page.items) {
+    const conversationId = allowed.get(sessionId)
+    if (!conversationId || seen.has(sessionId)) continue
+    seen.add(sessionId)
+    hits.push({
+      agentId: agent.id, agentName: redact(agent.name), sessionId, conversationId,
+      ...(!agent.sessions?.includes(conversationId) ? { archived: true } : {}),
+      title: redact(title ?? ''), field: match.field, seq: match.seq,
+      time: match.time, snippet: redact(match.snippet),
+    })
+  }
+  const cursor = page.hasMore && hits.length && seen.size < allowed.size
+    ? 'sessions:' + Buffer.from(JSON.stringify([...seen])).toString('base64url')
+    : null
+  return { hits, cursor, incomplete: page.complete === false }
 }
 
 export function install(rt) {
@@ -88,9 +136,13 @@ export function install(rt) {
     const rooms = body.agentId ? [] : roomsOf(body, caller)
     const query = String(body.query ?? '').trim().slice(0, 200)
     if (query === '') return { hits: [], cursor: null, incomplete: false }
+    const limit = Math.max(1, Math.min(50, Number.isInteger(body.limit) ? body.limit : 20))
+    if (body.searchSessions === true && body.agentId && agents.length && !body.conversationId) {
+      const page = await searchAgentSessions(rt, agents[0], body, query, limit, options.signal)
+      if (page) return page
+    }
     const before = readCursor(body.before)
     if (!body.roomId) discloseLookup(caller, options.callerSessionId, query)
-    const limit = Math.max(1, Math.min(50, Number.isInteger(body.limit) ? body.limit : 20))
     const hits = []
     let more = false
     let incomplete = false

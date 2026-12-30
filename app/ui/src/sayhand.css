@@ -1,0 +1,67 @@
+.dsb-sayhand-panel {
+  position: relative;
+  container-type: size;
+}
+.dsb-sayhand-scroll {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
+  color: var(--bt-ink-2);
+  font-size: 14px;
+}
+.dsb-sayhand-scroll:has(.dsb-sayhand-native) {
+  --dsb-sayhand-zoom: 1;
+  --dsb-sayhand-width: clamp(calc(440px / var(--dsb-sayhand-zoom)), 72%, calc(640px / var(--dsb-sayhand-zoom)));
+  --dsb-sayhand-height: calc(672px / var(--dsb-sayhand-zoom));
+  /* Match the opaque WebView2 background in SayHand v0.2.0 assets/settings.html. */
+  background: #fcfcfd;
+  color-scheme: light;
+  color: CanvasText;
+}
+.dsb-sayhand-scroll:has(.dsb-sayhand-native)::before {
+  /* Fade the sound waves out before they reach the native surface. */
+  --tint: color-mix(in srgb, var(--bt-accent) 72%, var(--bt-sidebar));
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-radial-gradient(circle at 50% 40%, transparent 0 86px, var(--tint) 87px, transparent 88px),
+    color-mix(in srgb, var(--tint) 43%, transparent);
+  opacity: .16;
+  mask-image:
+    radial-gradient(ellipse 100% 63% at left 40%, currentColor, transparent),
+    radial-gradient(ellipse 100% 63% at right 40%, currentColor, transparent);
+  mask-size: max(0px, (100% - var(--dsb-sayhand-width)) / 2) 100%;
+  mask-position: left, right;
+  mask-repeat: no-repeat;
+}
+.dsb-sayhand-scroll:has(.dsb-sayhand-native)::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, CanvasText 25%, transparent);
+}
+.dsb-sayhand-native {
+  flex: none;
+  width: var(--dsb-sayhand-width);
+  /* The guide uses fixed vertical offsets. Reserve room for all nine settings
+     rows and the footer, and scroll below that minimum. */
+  height: clamp(calc(656px / var(--dsb-sayhand-zoom)), 100%, var(--dsb-sayhand-height));
+  margin-block-end: clamp(0px, (100cqh - var(--dsb-sayhand-height)) / 3, 84px);
+  display: grid;
+  place-items: center;
+}
+.dsb-sayhand-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.dsb-sayhand-scroll p { margin: 0; padding-inline: 16px; text-align: center; }
+.dsb-sayhand-actions p { flex-basis: 100%; }
+.dsb-sayhand-actions [role=alert] { color: var(--bt-danger); }

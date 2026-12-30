@@ -6,7 +6,6 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 const stubs = {
   'cells.js': `
@@ -15,6 +14,7 @@ const stubs = {
     export const AgentActivityRow = ({ items }) => ({ type: 'agent-activity', props: { items, children: items ?? [] } })
     export const EarlierParts = () => null
     export const PartLine = () => null
+    export const ReadAloudButton = () => null
     export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
     export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
     export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })
@@ -24,8 +24,8 @@ const stubs = {
     export const ToolCell = () => null
     export const isBotTool = () => false
   `,
-  'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
-  'model-menu.js': 'export const useAgentModels = () => [false, async () => [], null]\nexport const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = props => globalThis.__testRenderModelMenu ? ({ type: "model-menu-test", props: { ...props, children: [] } }) : null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'widget-cell.js': 'export const WidgetCell = () => null\nexport const ViewTail = () => null\nexport const AnsweredReply = () => null\n',
+  'model-menu.js': 'export const ModelChoiceTail = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -39,14 +39,13 @@ const stubs = {
 
 const entryCode = `
   export { activeComposerTrigger, applyTriggerText, buildSlashCommands, buildComposerMenuItems, ComposerMenu } from './ui/src/composer-menus.js'
-  export { foregroundApprovalsOf, ApprovalDock } from './ui/src/approval-dock.js'
-  export { NativeAgentDock, planModeActive } from './ui/src/native-agent-controls.js'
-  export { matchGlobalShortcut, ShortcutsDialog } from './ui/src/shortcuts.js'
-  export { AgentWorkspaceDialog } from './ui/src/agent-workspace-dialog.js'
+  export { foregroundApprovalsOf, ApprovalTail } from './ui/src/approval-tail.js'
+  export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
+  export { matchGlobalShortcut } from './ui/src/shortcuts.js'
+  export { ShortcutsDialog } from './ui/src/shortcuts-dialog.js'
   export { extractTurnFacts, buildSessionRows } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
-  export { Chat } from './ui/src/chat.js'
-  export { latestRetryableFailure } from './ui/src/chat-transcript.js'
+  export { Chat, clearFailedSends } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
   export { forgetKeptFiles } from '../ds-bot/src/client/draft-keep.js'
@@ -55,12 +54,7 @@ const entryCode = `
   export { ensureLocale, installLocale } from '../ds-bot/src/client/i18n.js'
   export { createLocale } from './ui/src/locale.js'
   export { mentionSpans } from '../ds-bot/src/shared/mentions.js'
-  export { pluginMentionItems } from './ui/src/plugin-references.js'
-  export { tokenizeUserText } from './ui/src/user-text.js'
-  export { contextPresentation } from './ui/src/context-row.js'
-  export { SubagentComposer } from './ui/src/composer-area.js'
-  export { RuntimeOptionsSettings } from './ui/src/runtime-options.js'
-  export { PluginUpdates, checkPluginVersions } from './ui/src/plugin-updates.js'
+  export { ErrorToast } from '../ds-bot/src/client/feedback.js'
 `
 
 const { outputFiles } = await build({
@@ -72,6 +66,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
@@ -80,15 +75,13 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'chunk2-stub' }
       })
-      bundler.onResolve({ filter: /^(\.\/|\.\.\/)(cells|widget-cell|model-menu|api)\.js$/ }, (args) => {
-        const directory = args.resolveDir.replace(/\\/g, '/')
-        if (!directory.endsWith('/ds-bot/src/client') && !(directory.endsWith('/ds-bot/src/client/workflows') && args.path === '../api.js')) return null
-        return { path: args.path.split('/').pop(), namespace: 'chunk2-stub' }
+      bundler.onResolve({ filter: /^\.\/(cells|widget-cell|model-menu|api)\.js$/ }, (args) => {
+        if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+        return { path: args.path.slice(2), namespace: 'chunk2-stub' }
       })
       bundler.onLoad({ filter: /.*/, namespace: 'chunk2-stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
     },
@@ -108,13 +101,11 @@ const effect = (make, deps) => {
   }
 }
 const field = {
-  style: {}, dataset: {}, children: [], clientWidth: 0,
-  scrollHeight: 0, selectionStart: 0, selectionEnd: 0, focused: false,
+  style: {}, scrollHeight: 0, selectionStart: 0, selectionEnd: 0, focused: false,
   focus() { this.focused = true },
   setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
-  closest: () => null, contains: () => false, querySelector: () => null,
+  closest: () => null, contains: () => false,
   addEventListener() {}, removeEventListener() {}, abort() {},
-  get controller() { return this },
 }
 class TestComponent {
   constructor(props) { this.props = props; this.state = {} }
@@ -130,7 +121,7 @@ const react = {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
   },
-  useRef: initial => slot(() => ({ current: initial })),
+  useRef: initial => slot(() => ({ current: initial === null ? field : initial })),
   useEffect: effect, useLayoutEffect: effect,
   useMemo: make => make(),
   useCallback: fn => fn,
@@ -212,16 +203,15 @@ const {
   applyTriggerText,
   buildComposerMenuItems,
   foregroundApprovalsOf,
-  ApprovalDock,
-  NativeAgentDock,
-  planModeActive,
+  ApprovalTail,
+  makeTailContext,
   matchGlobalShortcut,
   ShortcutsDialog,
-  AgentWorkspaceDialog,
   extractTurnFacts,
   buildSessionRows,
   SessionTranscript,
   Chat,
+  clearFailedSends,
   createTeam,
   applyFrame,
   emptyLog,
@@ -232,13 +222,7 @@ const {
   installLocale,
   createLocale,
   mentionSpans,
-  pluginMentionItems,
-  tokenizeUserText,
-  contextPresentation,
-  SubagentComposer,
-  RuntimeOptionsSettings,
-  PluginUpdates,
-  checkPluginVersions,
+  ErrorToast,
 } = mod.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -265,8 +249,6 @@ const expand = (node, path = 'root') => {
       current.fiber = prev
     }
   }
-  const ref = node.props?.ref
-  if (ref && typeof ref === 'object' && ref.current === null) ref.current = field
   return { ...node, props: { ...node.props, children: expand(node.props?.children, `${path}.c`) } }
 }
 
@@ -354,7 +336,18 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
     composeGoal: id => ran.push(['goal', id]),
     showDetails: id => ran.push(['details', id]),
     openShortcuts: () => ran.push(['shortcuts']),
+    notice: (text, options) => ran.push(['notice', text, options]),
     newPart: async (botId, sid, options) => { ran.push(['newPart', botId, sid, options]); return { sessionId: 'b1-next' } },
+    groupNewPart: async (roomId, options) => {
+      ran.push(['groupNewPart', roomId, options])
+      return {
+        roomId,
+        explicit: options?.botIds !== undefined,
+        switched: [{ botId: 'b1', name: 'Chief', sessionId: 'g-b1-next' }, { botId: 'b2', name: 'Writer', sessionId: 'g-b2-next' }],
+        alreadyClean: [],
+        skipped: [],
+      }
+    },
   }
 
   // DM mentions exclude self.
@@ -394,7 +387,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   assert.match(refs[0].insertText, /^@\[Chat with Writer\]\(dsh-session:/)
   assert.match(refs[1].insertText, /^@\[External Chat\]\(dsh-session:/)
 
-  // Slash commands include /new-part in DM current part and exclude /new-part in group;
+  // Slash commands include /new-part in both DM current part and group current part;
   // /goal is included in group (with admin) and excluded in DM, and every command carries a 1-line subtitle.
   const dmCmds = buildComposerMenuItems({ mode: 'command', query: '', roster, sessionId: 'b1', actions })
   assert.deepEqual(plain(dmCmds.map(c => c.code)), ['/scheduled-task', '/new-part', '/details', '/shortcuts'])
@@ -408,8 +401,13 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   await dmCmds.find(c => c.code === '/new-part').run()
 
   const roomCmds = buildComposerMenuItems({ mode: 'command', query: '', roster, sessionId: 'r1', actions })
-  assert.deepEqual(plain(roomCmds.map(c => c.code)), ['/scheduled-task', '/goal', '/details', '/shortcuts'])
+  assert.deepEqual(plain(roomCmds.map(c => c.code)), ['/scheduled-task', '/new-part', '/goal', '/details', '/shortcuts'])
   assert.equal(roomCmds.every(c => typeof c.subtitle === 'string' && c.subtitle.trim().length > 0), true)
+  const roomNewPart = roomCmds.find(c => c.code === '/new-part')
+  assert.match(roomNewPart.subtitle, /@Bot/)
+  const roomByChinese = buildComposerMenuItems({ mode: 'command', query: '换段', roster, sessionId: 'r1', actions })
+  assert.deepEqual(plain(roomByChinese.map(c => c.code)), ['/new-part'])
+  await roomNewPart.run()
   const agentRoster = { ...roster, agentOf: { 'a-s1': 'a1' } }
   const agentCmds = buildComposerMenuItems({
     mode: 'command',
@@ -420,116 +418,20 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   })
   assert.deepEqual(plain(agentCmds.map(c => c.code)), ['/files', '/terminal', '/shortcuts'])
   assert.equal(agentCmds.every(c => typeof c.subtitle === 'string' && c.subtitle.trim().length > 0), true)
-  const capable = { mode: 'command', roster: agentRoster, actions, agentCommands: ['goal', 'plan'] }
-  const native = buildComposerMenuItems({ ...capable, sessionId: 'a-s1' }).filter(c => c.kind === 'insert')
-  assert.deepEqual(plain(native.map(c => c.insertText)), ['/goal ', '/plan '])
-  assert.equal(buildComposerMenuItems({ ...capable, sessionId: 'b1' }).some(c => c.kind === 'insert'), false)
-  assert.equal(buildComposerMenuItems({ ...capable, sessionId: 'r1' }).find(c => c.code === '/goal').kind, 'command')
   roomCmds.find(c => c.code === '/goal').run()
   roomCmds.find(c => c.code === '/scheduled-task').run()
   roomCmds.find(c => c.code === '/shortcuts').run()
   assert.deepEqual(plain(ran), [
     ['newPart', 'b1', 'b1', { manual: true, clean: true }],
+    ['groupNewPart', 'r1', null],
+    ['notice', 'Started a clean part for Chief, Writer', { tone: 'success' }],
     ['goal', 'r1'],
     ['settings', 'schedules', 'room:r1'],
     ['shortcuts'],
   ])
 })
 
-test('ordinary agent transcripts replay native command output and follow the committed plan projection', () => {
-  const log = {
-    ...emptyLog(), projections: { asOfSeq: 2, values: { plan: { active: true } } },
-    events: [
-      { seq: 1, type: 'command/run', data: { commandId: 'p', name: 'plan' } },
-      { seq: 2, type: 'command/done', data: { commandId: 'p', kind: 'success', text: 'Plan mode on.' } },
-    ],
-  }
-  assert.equal(planModeActive(log), true)
-  assert.equal(planModeActive({ ...log, events: [...log.events, { seq: 3, type: 'plan/mode', data: { active: false } }] }), false)
-  assert.equal(buildSessionRows(log).some(row => row.kind === 'native-command'), false)
-  assert.deepEqual(plain(buildSessionRows(log, { agentCommands: true }).map(row => [row.kind, row.name, row.text])), [
-    ['native-command', 'plan', 'Plan mode on.'],
-  ])
-})
-
-test('the desktop plan dock distinguishes dismissal, revision feedback, and approval', async () => {
-  const sent = []
-  const controls = {
-    commands: ['plan'], goal: null, review: { id: 'review', detail: '# Mock plan' },
-    answerReview: async (...args) => sent.push(args),
-  }
-  const dock = mount(NativeAgentDock, { controls, log: emptyLog() })
-  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0]
-  try {
-    let tree = dock.render()
-    assert.match(textOf(tree), /# Mock plan/)
-    all(tree, node => node.type === 'textarea')[0].props.onChange({ target: { value: 'Add a regression test' } })
-    tree = dock.render()
-    assert.equal(button(tree, 'Approve').props.disabled, true)
-    button(tree, 'Keep planning').props.onClick()
-    await tick()
-    tree = dock.render()
-    button(tree, 'Dismiss').props.onClick()
-    await tick()
-    tree = dock.render()
-    all(tree, node => node.type === 'textarea')[0].props.onChange({ target: { value: '' } })
-    button(dock.render(), 'Approve').props.onClick()
-    await tick()
-    assert.deepEqual(sent, [['review', 'revise', 'Add a regression test'], ['review', 'dismiss', undefined], ['review', 'approve', undefined]])
-  } finally { dock.unmount() }
-})
-
-test('the MoMo agent composer dispatches native commands without sending an optimistic chat message', async () => {
-  const sessionId = 'native-ui-agent'
-  const calls = []
-  const send = []
-  const ui = new Set()
-  const roster = { ready: true, speech: false, bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {},
-    agentOf: { [sessionId]: 'owner' }, agentsById: { owner: { name: 'MoMo agent' } } }
-  const team = {
-    actions: { speech: () => undefined, sessionCommands: async () => ({ commands: [{ name: 'goal', input: 'objective' }] }), runSessionCommand: async (id, line) => { calls.push(['session-command-run', { sessionId: id, line }]); return { matched: true, result: { kind: 'success' } } }, noteSent() {}, noteLive() {}, clearQuote() {}, send: async (...args) => send.push(args) },
-    hooks: { useRoster: select => select(roster), useUi: select => select({}),
-      useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()) },
-    chat: { on: fn => { ui.add(fn); return () => ui.delete(fn) } },
-  }
-  const savedCall = sandbox.__testCall
-  sandbox.__testCall = async (endpoint, payload) => {
-    if (endpoint === 'agent-controls-state') return { commands: ['goal', 'plan'], goal: null, review: null }
-    if (endpoint === 'agent-controls-command') calls.push([endpoint, payload])
-    return true
-  }
-  const chat = mount(Chat, { sessionId, team })
-  const input = tree => all(tree, node => node.props?.['data-bt-composer-input'] !== undefined)[0]
-  try {
-    chat.render()
-    await tick()
-    let tree = chat.render()
-    input(tree).props.onChange({ target: { value: '/go', selectionStart: 3 } })
-    tree = chat.render()
-    await tick()
-    tree = chat.render()
-    all(tree, node => node.props?.className === 'dsb-cmenu-row')[0].props.onClick()
-    assert.equal(input(chat.render()).props.value, '/goal ')
-    input(chat.render()).props.onChange({ target: { value: '/goal Walk through the fixtures', selectionStart: 31 } })
-    all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
-    await tick()
-    tree = chat.render()
-    assert.deepEqual(plain(calls), [['session-command-run', { sessionId, line: '/goal Walk through the fixtures' }]])
-    assert.deepEqual(send, [])
-    assert.equal(all(tree, node => node.props?.className === 'dsb-pending').length, 0)
-    input(tree).props.onChange({ target: { value: '/planner is a tool name', selectionStart: 23 } })
-    all(chat.render(), node => node.props?.className === 'dsb-send')[0].props.onClick()
-    await tick()
-    assert.deepEqual(send, [[sessionId, '/planner is a tool name']])
-  } finally {
-    chat.unmount()
-    sandbox.__testCall = savedCall
-    storageMap.clear()
-    forgetKeptFiles()
-  }
-})
-
-test('ApprovalDock shows only foreground DM approvals and dispatches allow/reject with error handling', async () => {
+test('ApprovalTail shows only foreground DM approvals and dispatches allow/reject with error handling', async () => {
   const decisions = []
   let failOnce = false
   const work = {
@@ -549,33 +451,41 @@ test('ApprovalDock shows only foreground DM approvals and dispatches allow/rejec
       decisions.push([id, choice])
     },
   }
-  const inst = mount(ApprovalDock, { botId: 'b1', useWork: s => s(work), actions, readOnly: false })
+  const makeCtx = (readOnly = false) => makeTailContext({
+    botId: 'b1',
+    sessionId: 'b1',
+    hooks: { useWork: s => s(work) },
+    actions,
+    readOnly,
+  })
+  const inst = mount(ApprovalTail, { ctx: makeCtx(false) })
   try {
     let tree = inst.render()
-    assert.match(textOf(tree), /Waiting for approval/)
+    assert.match(textOf(tree), /Allow running this command\?/)
     assert.match(textOf(tree), /npm run deploy/)
     assert.match(textOf(tree), /Run deploy/)
 
     // Failed answer surfaces inline alert and unlocks buttons.
     failOnce = true
     const btns = all(tree, n => n.type === 'button')
-    assert.equal(btns[0].props.className, 'bt-q-btn')
-    assert.equal(btns[1].props.className, 'bt-q-submit')
+    assert.deepEqual(btns.map(b => b.props.className), ['bt-q-btn', 'bt-q-submit'])
+    assert.match(textOf(btns[0]), /Reject/)
+    assert.match(textOf(btns[1]), /Allow once/)
     btns[1].props.onClick() // Allow once
     await tick()
     tree = inst.render()
     assert.match(textOf(tree), /Stale approval/)
-    assert.equal(all(tree, n => n.type === 'button')[1].props.disabled, false)
+    assert.equal(Boolean(all(tree, n => n.type === 'button')[1].props.disabled), false)
 
     // Synchronous double-click fires answerApproval exactly once.
     const liveBtns = all(tree, n => n.type === 'button')
-    liveBtns[0].props.onClick()
+    liveBtns[0].props.onClick() // Reject
     liveBtns[1].props.onClick()
     await tick()
     assert.deepEqual(decisions, [['a-fg', 'reject']])
 
     // Read-only disables buttons.
-    const roTree = inst.render({ botId: 'b1', useWork: s => s(work), actions, readOnly: true })
+    const roTree = inst.render({ ctx: makeCtx(true) })
     assert.equal(all(roTree, n => n.type === 'button').every(b => b.props.disabled === true), true)
   } finally {
     inst.unmount()
@@ -630,414 +540,6 @@ test('matchGlobalShortcut and ShortcutsDialog respect platform, IME, settings Cm
   } finally {
     sandbox.document.activeElement = null
     inst.unmount()
-  }
-})
-
-test('the workspace dialog stages native folder selections and cancellation without adding a workspace', async () => {
-  const added = []
-  const saved = []
-  let picked = 0
-  let resolvePick
-  const actions = {
-    folders: async () => ({ picker: 'native', folders: [] }),
-    folderPick: () => { picked += 1; return new Promise(resolve => { resolvePick = resolve }) },
-    addAgentWorkspace: async path => { added.push(path); return { id: 'new-workspace' } },
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
-  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
-  const picker = tree => all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0]
-  try {
-    inst.render()
-    await tick()
-    let tree = inst.render()
-    input(tree).props.onChange({ target: { value: '/typed/path' } })
-    tree = inst.render()
-    picker(tree).props.onClick()
-    picker(tree).props.onClick()
-    assert.equal(picked, 1, 'opening the native picker twice before a render must open it once')
-    assert.equal(picker(inst.render()).props.disabled, true)
-    resolvePick('/picked/project')
-    await tick()
-    tree = inst.render()
-    assert.equal(input(tree).props.value, '/picked/project')
-    assert.deepEqual(added, [], 'choosing a folder fills the field and waits for explicit submission')
-    assert.deepEqual(saved, [])
-
-    picker(tree).props.onClick()
-    resolvePick(null)
-    await tick()
-    tree = inst.render()
-    assert.equal(input(tree).props.value, '/picked/project', 'cancelling preserves the current draft')
-    assert.equal(picker(tree).props.disabled, false)
-    assert.deepEqual(added, [])
-  } finally { inst.unmount() }
-})
-
-test('the workspace dialog stages a known folder until the user submits it', async () => {
-  const added = []
-  const saved = []
-  const actions = {
-    folders: async () => ({ picker: null, folders: [{ title: 'MoMo project', path: '/known/momo' }] }),
-    addAgentWorkspace: async path => { added.push(path); return { id: 'known-workspace' } },
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
-  try {
-    inst.render()
-    await tick()
-    const folder = all(inst.render(), node => node.type === 'button' && node.props.title === '/known/momo')[0]
-    assert.match(textOf(folder), /MoMo project/)
-    folder.props.onClick()
-    const tree = inst.render()
-    assert.equal(all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0].props.value, '/known/momo')
-    assert.deepEqual(added, [])
-    assert.deepEqual(saved, [])
-    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
-    await tick()
-    assert.deepEqual(added, ['/known/momo'])
-    assert.deepEqual(saved, [{ id: 'known-workspace' }])
-  } finally { inst.unmount() }
-})
-
-test('the workspace dialog stages folder additions and primary folder changes for an existing project', async () => {
-  const updates = []
-  const saved = []
-  const workspace = { id: 'project', directories: ['/project/old', '/project/next'] }
-  const actions = {
-    folders: async () => ({ picker: null, folders: [] }),
-    updateAgentWorkspace: async (id, directories, expected) => {
-      updates.push([id, Array.from(directories), expected])
-      return { id: workspace.id }
-    },
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, workspace, onClose() {}, onAdded: result => saved.push(result) })
-  const buttons = (tree, label) => all(tree, node => node.type === 'button' && node.props['aria-label'] === label)
-  try {
-    inst.render()
-    await tick()
-    let tree = inst.render()
-    buttons(tree, 'Move folder up')[1].props.onClick()
-    tree = inst.render()
-    const input = all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
-    input.props.onChange({ target: { value: '/project/added' } })
-    assert.deepEqual(updates, [])
-    const surface = all(inst.render(), node => node.props?.onSubmit)[0]
-    await surface.props.onSubmit({ preventDefault() {} })
-    assert.deepEqual(updates, [['project', ['/project/next', '/project/old', '/project/added'], workspace.directories]])
-    assert.deepEqual(saved, [{ id: 'project' }])
-  } finally { inst.unmount() }
-})
-
-test('only a crash or disposal offers explicit continuation of an interrupted Agent turn', () => {
-  const retry = (reason, isAgent = true, following = []) => sandbox.module.exports.latestRetryableFailure([
-    { type: 'turn/start', data: { turn: 3 } },
-    { type: 'turn/end', data: { turn: 3, reason } },
-    ...following,
-  ], { isAgent })
-  assert.equal(retry({ kind: 'interrupted' }).interrupted, true)
-  assert.equal(retry({ kind: 'aborted', reason: { kind: 'disposed' } }).paused, true)
-  assert.equal(retry({ kind: 'aborted', reason: { kind: 'user' } }), null)
-  assert.equal(retry({ kind: 'interrupted' }, false), null)
-  assert.equal(retry({ kind: 'interrupted' }, true, [{ type: 'turn/start', data: { turn: 4 } }]), null)
-})
-
-test('a native folder picker finishing after the workspace dialog unmounts cannot add a workspace', async () => {
-  const added = []
-  const saved = []
-  let resolvePick
-  const actions = {
-    folders: async () => ({ picker: 'native', folders: [] }),
-    folderPick: () => new Promise(resolve => { resolvePick = resolve }),
-    addAgentWorkspace: async path => added.push(path),
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded: result => saved.push(result) })
-  inst.render()
-  await tick()
-  all(inst.render(), node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0].props.onClick()
-  inst.unmount()
-  resolvePick('/late/project')
-  await tick()
-  assert.deepEqual(added, [])
-  assert.deepEqual(saved, [])
-})
-
-test('the workspace dialog trims explicit submissions and guards pending additions before a render', async () => {
-  const added = []
-  const saved = []
-  let closed = 0
-  let resolveAdd
-  const result = { id: 'new-workspace', path: '/projects/momo' }
-  const actions = {
-    folders: async () => ({ picker: null, folders: [] }),
-    addAgentWorkspace: path => { added.push(path); return new Promise(resolve => { resolveAdd = resolve }) },
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded: value => saved.push(value) })
-  try {
-    let tree = inst.render()
-    let prevented = 0
-    const submit = () => ({ preventDefault() { prevented += 1 } })
-    all(tree, node => node.type === 'form')[0].props.onSubmit(submit())
-    assert.deepEqual(added, [], 'an empty path cannot create a workspace')
-    all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0].props.onChange({ target: { value: '  /projects/momo \t' } })
-    tree = inst.render()
-    const form = all(tree, node => node.type === 'form')[0]
-    form.props.onSubmit(submit())
-    form.props.onSubmit(submit())
-    assert.deepEqual(added, ['/projects/momo'])
-    assert.equal(prevented, 3)
-    assert.deepEqual(saved, [], 'onAdded waits for the server to finish')
-    const pending = inst.render()
-    assert.equal(all(pending, node => node.type === 'button' && node.props.type === 'submit')[0].props.disabled, true)
-    resolveAdd(result)
-    await tick()
-    assert.deepEqual(saved, [result])
-    assert.equal(closed, 0, 'the parent handles closing after receiving the added workspace')
-  } finally { inst.unmount() }
-})
-
-test('the workspace dialog keeps a failed path editable and retries after an inline error', async () => {
-  const attempted = []
-  const saved = []
-  let closed = 0
-  const result = { id: 'retried-workspace' }
-  const actions = {
-    folders: async () => ({ picker: null, folders: [] }),
-    addAgentWorkspace: async path => {
-      attempted.push(path)
-      if (attempted.length === 1) throw new Error('The folder does not exist')
-      return result
-    },
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded: value => saved.push(value) })
-  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
-  try {
-    let tree = inst.render()
-    input(tree).props.onChange({ target: { value: ' /missing/project ' } })
-    all(inst.render(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
-    await tick()
-    tree = inst.render()
-    assert.match(textOf(all(tree, node => node.props.role === 'alert')), /The folder does not exist/)
-    assert.equal(input(tree).props.value, ' /missing/project ')
-    assert.equal(input(tree).props.disabled, false)
-    assert.equal(closed, 0)
-    assert.deepEqual(saved, [])
-    input(tree).props.onChange({ target: { value: '/existing/project' } })
-    all(inst.render(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
-    await tick()
-    assert.deepEqual(attempted, ['/missing/project', '/existing/project'])
-    assert.deepEqual(saved, [result])
-  } finally { inst.unmount() }
-})
-
-test('the workspace dialog blocks IME confirmation and read-only submissions and folder picking', async () => {
-  const calls = []
-  const actions = {
-    folders: async () => ({ picker: 'native', folders: [] }),
-    folderPick: async () => { calls.push('pick'); return '/picked' },
-    addAgentWorkspace: async path => { calls.push(['add', path]); return { id: 'unexpected' } },
-  }
-  const props = { actions, onClose() {}, onAdded() {} }
-  const inst = mount(AgentWorkspaceDialog, props)
-  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
-  try {
-    inst.render()
-    await tick()
-    let tree = inst.render()
-    input(tree).props.onChange({ target: { value: '/projects/momo' } })
-    tree = inst.render()
-    let prevented = 0
-    for (const nativeEvent of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
-      all(tree, node => node.type === 'form')[0].props.onKeyDown({ key: 'Enter', nativeEvent, preventDefault() { prevented += 1 } })
-    }
-    assert.equal(prevented, 2, 'IME confirmation must prevent the form default submission')
-    assert.deepEqual(calls, [])
-
-    tree = inst.render({ ...props, readOnly: true })
-    const picker = all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0]
-    assert.equal(input(tree).props.disabled, true)
-    assert.equal(picker.props.disabled, true)
-    assert.equal(all(tree, node => node.type === 'button' && node.props.type === 'submit')[0].props.disabled, true)
-    picker.props.onClick()
-    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
-    await tick()
-    assert.deepEqual(calls, [], 'handlers also enforce read-only while a path is already staged')
-  } finally { inst.unmount() }
-})
-
-test('the workspace dialog browses folders inline and stages the chosen path before adding', async () => {
-  const listed = []
-  const added = []
-  let resolveList
-  const actions = {
-    folders: async () => ({ picker: 'browse', folders: [] }),
-    folderList: path => { listed.push(path); return new Promise(resolve => { resolveList = resolve }) },
-    addAgentWorkspace: async path => { added.push(path); return { id: 'browsed-workspace' } },
-  }
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose() {}, onAdded() {} })
-  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node).trim() === label)[0]
-  const input = tree => all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
-  try {
-    inst.render()
-    await tick()
-    let tree = inst.render()
-    input(tree).props.onChange({ target: { value: '/projects' } })
-    tree = inst.render()
-    const browse = button(tree, 'Browse folders…')
-    browse.props.onClick()
-    browse.props.onClick()
-    assert.deepEqual(listed, ['/projects'], 'a pending listing ignores a second browse request before render')
-    resolveList({ path: '/projects', crumbs: [{ path: '/', name: '/' }, { path: '/projects', name: 'projects' }], entries: [{ path: '/projects/momo', name: 'momo', hidden: false }] })
-    await tick()
-    tree = inst.render()
-    assert.match(textOf(tree), /momo/)
-    button(tree, 'momo').props.onClick()
-    assert.deepEqual(listed, ['/projects', '/projects/momo'])
-    resolveList({ path: '/projects/momo', crumbs: [{ path: '/', name: '/' }, { path: '/projects', name: 'projects' }, { path: '/projects/momo', name: 'momo' }], entries: [] })
-    await tick()
-    tree = inst.render()
-    button(tree, 'Use this folder').props.onClick()
-    tree = inst.render()
-    assert.equal(input(tree).props.value, '/projects/momo')
-    assert.deepEqual(added, [], 'browsing only stages the folder until the user submits the dialog')
-    all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
-    await tick()
-    assert.deepEqual(added, ['/projects/momo'])
-  } finally { inst.unmount() }
-})
-
-test('the workspace dialog portals to the body and supports Escape and Cancel without adding', async () => {
-  const added = []
-  let closed = 0
-  const actions = {
-    folders: async () => ({ picker: null, folders: [] }),
-    addAgentWorkspace: async path => added.push(path),
-  }
-  const oldActive = sandbox.document.activeElement
-  const inst = mount(AgentWorkspaceDialog, { actions, onClose: () => { closed += 1 }, onAdded() {} })
-  portalTargets.length = 0
-  field.focused = false
-  try {
-    const tree = inst.render()
-    assert.equal(portalTargets.includes(sandbox.document.body), true)
-    assert.equal(all(tree, node => node.props.role === 'dialog' && node.props['aria-modal'] === true).length, 1)
-    const input = all(tree, node => node.type === 'input' && node.props['aria-label'] === 'Folder path')[0]
-    assert.equal(field.focused || input.props.autoFocus === true, true, 'the folder field receives initial focus')
-    for (const fn of winListeners.get('keydown') ?? []) fn({ key: 'Escape', defaultPrevented: false })
-    assert.equal(closed, 1)
-    all(tree, node => node.type === 'button' && textOf(node).trim() === 'Cancel')[0].props.onClick()
-    assert.equal(closed, 2)
-    assert.deepEqual(added, [])
-  } finally {
-    inst.unmount()
-    sandbox.document.activeElement = oldActive
-  }
-})
-
-test('the workspace dialog restores escaped focus after picking while respecting pending and desktop cards', async () => {
-  const listeners = new Set()
-  const document = sandbox.document
-  const original = {
-    addEventListener: document.addEventListener, removeEventListener: document.removeEventListener,
-    querySelector: document.querySelector, activeElement: document.activeElement,
-  }
-  let cardOpen = false
-  let resolvePick
-  let unmounted = false
-  document.addEventListener = (type, fn) => { if (type === 'focusin') listeners.add(fn) }
-  document.removeEventListener = (type, fn) => { if (type === 'focusin') listeners.delete(fn) }
-  document.querySelector = selector => cardOpen && selector === '.dsb-card-layer:not([data-leaving])' ? {} : null
-  document.activeElement = { outside: true }
-  const inst = mount(AgentWorkspaceDialog, {
-    actions: {
-      folders: async () => ({ picker: 'native', folders: [] }),
-      folderPick: () => new Promise(resolve => { resolvePick = resolve }),
-    }, onClose() {}, onAdded() {},
-  })
-  const focusOutside = () => {
-    field.focused = false
-    for (const fn of listeners) fn({ target: document.activeElement })
-    return field.focused
-  }
-  try {
-    inst.render()
-    await tick()
-    const tree = inst.render()
-    assert.equal(listeners.size, 1)
-    all(tree, node => node.type === 'button' && node.props['aria-label'] === 'Choose a folder…')[0].props.onClick()
-    assert.equal(focusOutside(), false, 'the pending native picker can take focus')
-    resolvePick('/picked/project')
-    await tick()
-    inst.render()
-    assert.equal(focusOutside(), true, 'focus escaping after the picker closes returns to the folder field')
-    cardOpen = true
-    assert.equal(focusOutside(), false, 'an active desktop card can keep focus')
-    cardOpen = false
-    assert.equal(focusOutside(), true, 'the dialog keeps focus again after the desktop card closes')
-    inst.unmount()
-    unmounted = true
-    assert.equal(listeners.size, 0, 'unmount removes the focus keeper')
-  } finally {
-    if (!unmounted) inst.unmount()
-    Object.assign(document, original)
-  }
-})
-
-test('desktop folder actions prefer the native bridge and preserve known API folders', async () => {
-  const calls = []
-  let picked = 0
-  const originalCall = sandbox.__testCall
-  const originalApp = sandbox.dsBotApp
-  const info = { team: '/team', picker: 'browse', folders: [{ title: 'Known project', path: '/known/project' }] }
-  sandbox.__testCall = async endpoint => { calls.push(endpoint); return info }
-  sandbox.dsBotApp = { pickWorkspaceFolder: async () => { picked += 1; return '/native/project' } }
-  try {
-    const { actions } = createTeam()
-    assert.deepEqual(plain(await actions.folders()), { ...info, picker: 'native' })
-    assert.equal(info.picker, 'browse', 'advertising the native picker must preserve the API response')
-    assert.equal(await actions.folderPick(), '/native/project')
-    assert.equal(picked, 1)
-    assert.deepEqual(calls, ['folders'], 'the native bridge replaces the API folder-pick request')
-  } finally {
-    sandbox.__testCall = originalCall
-    sandbox.dsBotApp = originalApp
-  }
-})
-
-test('cancelling the native workspace picker does not fall back to the API picker', async () => {
-  const calls = []
-  let selected
-  let picked = 0
-  const originalCall = sandbox.__testCall
-  const originalApp = sandbox.dsBotApp
-  sandbox.__testCall = async endpoint => { calls.push(endpoint); return '/unexpected/fallback' }
-  sandbox.dsBotApp = { pickWorkspaceFolder: async () => { picked += 1; return selected } }
-  try {
-    const { actions } = createTeam()
-    for (selected of [undefined, null]) assert.equal(await actions.folderPick(), selected)
-    assert.equal(picked, 2)
-    assert.deepEqual(calls, [], 'undefined and null are cancellation results, not missing bridge capability')
-  } finally {
-    sandbox.__testCall = originalCall
-    sandbox.dsBotApp = originalApp
-  }
-})
-
-test('folder actions use the existing API when the desktop picker bridge is absent', async () => {
-  const calls = []
-  const originalCall = sandbox.__testCall
-  const originalApp = sandbox.dsBotApp
-  const info = { team: '/team', picker: 'browse', folders: [{ title: 'API project', path: '/api/project' }] }
-  sandbox.__testCall = async endpoint => { calls.push(endpoint); return endpoint === 'folders' ? info : '/api/selected' }
-  try {
-    for (const app of [undefined, {}]) {
-      sandbox.dsBotApp = app
-      const { actions } = createTeam()
-      assert.deepEqual(plain(await actions.folders()), info)
-      assert.equal(await actions.folderPick(), '/api/selected')
-    }
-    assert.deepEqual(calls, ['folders', 'folder-pick', 'folders', 'folder-pick'])
-  } finally {
-    sandbox.__testCall = originalCall
-    sandbox.dsBotApp = originalApp
   }
 })
 
@@ -1166,63 +668,6 @@ test('extractTurnFacts, turn-tail BtwTurnTail/LearningTurnTail, deliverables Sav
   }
 })
 
-test('desktop Agent delegation records stay at their original transcript turn when a new greeting arrives', async () => {
-  const sessionId = 'agent-delegation-chat'
-  const siblingId = 'agent-delegation-sibling'
-  const requester = id => ({ kind: 'agent', agentId: 'project', sessionId: id, displayName: 'Project Agent' })
-  const delegated = (id, status, extra = {}) => ({ id, workRef: id.toUpperCase(), requester: requester(sessionId), targetBotId: 'writer',
-    targetName: 'Writer', revision: 8, status, canAnswer: false, canResume: false, canCancel: false,
-    result: `Saved result ${id}`, receiptDelivery: { status: 'delivered' }, ...extra })
-  const work = { agentDelegations: [
-    delegated('w11', 'done', { anchorTurn: 1 }),
-    delegated('w8', 'stopped', { anchorTurn: 1 }),
-    delegated('legacy', 'done', { requestCallId: 'delegate-at-turn-1' }),
-    delegated('unplaced', 'done'),
-    delegated('waiting', 'waiting', { anchorTurn: 1, canAnswer: true, canCancel: true, pendingQuestion: 'Which format?' }),
-    delegated('sibling', 'done', { anchorTurn: 1, requester: requester(siblingId) }),
-  ] }
-  const roster = { ready: true, readOnly: false, bots: [{ id: 'writer', name: 'Writer', sessionId: 'writer', parts: [] }],
-    byId: { writer: { id: 'writer', name: 'Writer', sessionId: 'writer', parts: [] } }, rooms: [], roomsById: {},
-    agents: [{ id: 'project', name: 'Project Agent', sessions: [sessionId, siblingId] }],
-    agentOf: { [sessionId]: 'project', [siblingId]: 'project' }, prefs: { workflows: false }, exchangeTurns: {} }
-  const records = [
-    { seq: 1, time: 1000, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'ORIGINAL-DELEGATION-REQUEST' }] } },
-    { seq: 2, time: 1010, type: 'turn/start', data: { turn: 1 } },
-    { seq: 3, time: 1020, type: 'tool/call', data: { turn: 1, callId: 'delegate-at-turn-1', name: 'delegate_work', arguments: { to: 'Writer', goal: 'Make a report.' } } },
-    { seq: 4, time: 1030, type: 'tool/result', data: { turn: 1, message: { toolCallId: 'delegate-at-turn-1', content: [{ type: 'text', text: 'Delegated work #W11 to Writer.' }] } } },
-    { seq: 5, time: 1040, type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'ORIGINAL-ACKNOWLEDGEMENT' }] } } },
-    { seq: 6, time: 1050, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ]
-  const logOf = events => applyFrame(emptyLog(), { type: 'snapshot', header: { id: sessionId, cwd: '/isolated/project' }, cursor: events.at(-1).seq,
-    hasMore: false, records: events.map(event => ({ type: 'event', event })) }).log
-  const team = createTeam()
-  const props = { log: logOf(records), sessionId, bot: undefined, classic: true, roster,
-    useRoster: pick => pick(roster), useWork: pick => pick(work), actions: team.actions }
-  const view = mount(SessionTranscript, props)
-  const ids = tree => all(tree, node => node.props?.['data-agent-work'] !== undefined).map(node => node.props['data-agent-work'])
-  try {
-    view.render()
-    let tree = view.render()
-    assert.deepEqual(new Set(ids(tree)), new Set(['w11', 'w8', 'legacy']), 'real transcript mounts settled cards only at proven original delegation turn')
-    const nextRecords = [...records,
-      { seq: 7, time: 2000, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'NEW-ORDINARY-GREETING' }] } },
-      { seq: 8, time: 2010, type: 'turn/start', data: { turn: 2 } },
-      { seq: 9, time: 2020, type: 'assistant/message', data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'NEW-ORDINARY-ANSWER' }] } } },
-      { seq: 10, time: 2030, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
-    ]
-    tree = view.render({ ...props, log: logOf(nextRecords) })
-    assert.deepEqual(new Set(ids(tree)), new Set(['w11', 'w8', 'legacy']))
-    assert.equal(ids(tree).length, 3, 'newest greeting cannot duplicate old delegation cards')
-    const text = textOf(tree)
-    assert.ok(text.indexOf('#W11') < text.indexOf('NEW-ORDINARY-GREETING'), 'old completed card stays before the new message')
-    assert.ok(text.indexOf('#W8') < text.indexOf('NEW-ORDINARY-GREETING'), 'cancelled card also stays in history')
-    assert.doesNotMatch(text, /Saved result unplaced|Which format\?|Saved result sibling/)
-    tree = view.render({ ...props, sessionId: siblingId, log: logOf(nextRecords) })
-    assert.deepEqual(plain(ids(tree)), ['sibling'], 'the original conversation cannot leak its work into a sibling session')
-    await tick()
-  } finally { view.unmount() }
-})
-
 test('Bot deliverables show Save in the image viewer and keep file cards for failed previews', async () => {
   const calls = []
   const formerCall = sandbox.__testCall
@@ -1265,7 +710,7 @@ test('Bot deliverables show Save in the image viewer and keep file cards for fai
     src = preview.props.src
     assert.equal(await (await fetch(src)).text(), 'abcdef')
     assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save').length, 3)
-    preview.props.onLoad({ currentTarget: { naturalWidth: 640, naturalHeight: 480 } })
+    preview.props.onLoad()
     tree = inst.render()
     assert.equal(all(tree, node => node.type === 'button' && textOf(node) === 'Save').length, 2)
     assert.doesNotMatch(textOf(tree), /shot\.PNG/)
@@ -1459,548 +904,384 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
   }
 })
 
-function subagentFixture({ continuable = true, readOnly = false, running = false } = {}) {
-  const calls = []
-  const context = { rootSessionId: 'root', parentSessionId: 'parent', sessionId: 'child' }
-  let current = { provider: 'sample', model: 'base', reasoningEffort: 'low' }
-  const actions = {
-    subagentControls: async own => { calls.push(['controls', plain(own)]); return { available: true, continuable, current, running } },
-    sendSubagent: async (...args) => { calls.push(['send', ...plain(args)]) },
-    stopSubagent: async own => { calls.push(['stop', plain(own)]) },
-    selectSubagentModel: async (own, ref, effort) => {
-      calls.push(['model', plain(own), ref, effort])
-      current = { provider: ref.split('/')[0], model: ref.slice(ref.indexOf('/') + 1), reasoningEffort: effort }
-    },
-    stageImage: async (...args) => { calls.push(['image', args[0], args[1], args[2]]); return { id: 'staged-child-image' } },
-    stageFile: async () => { calls.push(['unexpected-file-stage']); return { id: 'file' } },
-    speech: () => undefined, clearQuote() {}, noteLive() {}, noteSent() {},
-  }
-  const roster = { ready: true, prefs: { enterToSend: true }, bots: [], byId: {}, roomsById: {}, agentOf: { root: 'agent' }, models: [] }
-  const hooks = { useRoster: select => select(roster), useUi: select => select({}), useSessions: select => select({ ids: [], byId: {} }) }
-  const props = { rootSessionId: context.rootSessionId, entry: { sessionId: context.sessionId, parentSessionId: context.parentSessionId }, actions, hooks, readOnly, running }
-  return { calls, context, props }
-}
-
-test('a continuable child composer uses dedicated text, image, model and interrupt actions with exact lineage', async () => {
+async function checkRemountedAcknowledgment({ followUp = false, switchAway = false } = {}) {
   storageMap.clear()
   forgetKeptFiles()
-  sandbox.__testRenderModelMenu = true
-  const previousUrl = sandbox.URL
-  sandbox.URL = { createObjectURL: () => 'blob:child-image', revokeObjectURL() {} }
-  const fixture = subagentFixture({ running: true })
-  const inst = mount(SubagentComposer, fixture.props)
-  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  let acknowledge
+  let sends = 0
+  const roster = { ready: true, prefs: {}, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }
+  const team = {
+    actions: {
+      noteSent() {},
+      canReferenceChat: () => false,
+      speech: () => undefined,
+      openVoice() {},
+      clearQuote() {},
+      stageFile: async () => ({ id: 'staged-file' }),
+      send: () => {
+        sends += 1
+        return new Promise(resolve => { acknowledge = resolve })
+      },
+    },
+    hooks: {
+      useRoster: select => select(roster),
+      useUi: select => select({}),
+      useSessionStatus: select => select(new Map()),
+    },
+    chat: { on: () => () => {} },
+  }
+  const original = mount(Chat, { sessionId: 'b1', team })
+  const input = tree => all(tree, n => n.type === 'textarea')[0]
+  const button = tree => all(tree, n => n.props?.className === 'dsb-send')[0]
+  const addFile = (view, name) => {
+    const picker = all(view.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
+    const file = { name, size: 1, type: 'text/plain', arrayBuffer: async () => new Uint8Array([1]).buffer }
+    picker.props.onChange({ target: { files: [file], value: '' } })
+  }
+  input(original.render()).props.onChange({ target: { value: 'send only once', selectionStart: 14 } })
+  if (followUp) {
+    addFile(original, 'sent.txt')
+    await tick()
+  }
+  button(original.render()).props.onClick()
+  await tick()
+  original.unmount()
+
+  const returned = mount(Chat, { sessionId: 'b1', team })
   try {
-    assert.equal(input(inst.render()), undefined, 'the child stays locked while its authorization loads')
+    assert.equal(input(returned.render()).props.value, '')
+    assert.equal(button(returned.render()).props.disabled, true)
+    if (followUp) {
+      addFile(returned, 'follow-up.txt')
+      await tick()
+      assert.equal(all(returned.render(), n => n.props?.className === 'dsb-attach-chip').length, 1)
+    }
+    if (switchAway) returned.unmount()
+    acknowledge(true)
     await tick()
-    inst.render()
-    await tick()
-    let tree = inst.render()
-    assert.ok(input(tree))
-    const model = all(tree, node => node.type === 'model-menu-test')[0]
-    assert.equal(model.props.bot.model, 'sample/base')
-    model.props.onPick('other/family/model')
-    await tick()
-    await all(inst.render(), node => node.type === 'model-menu-test')[0].props.onPickEffort('high')
-    assert.deepEqual(fixture.calls.filter(call => call[0] === 'model'), [
-      ['model', fixture.context, 'other/family/model', undefined],
-      ['model', fixture.context, 'other/family/model', 'high'],
-    ])
-    tree = inst.render()
-    input(tree).props.onChange({ target: { value: 'Child follow-up', selectionStart: 15 } })
-    const file = new FakeFile(['image-bytes'], 'cat.png', { type: 'image/png' })
-    all(inst.render(), node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ target: { files: [file], value: '' } })
-    await tick()
-    all(inst.render(), node => node.props?.['aria-label'] === 'Queue for next turn')[0].props.onClick()
-    await tick()
-    assert.deepEqual(fixture.calls.find(call => call[0] === 'send'), ['send', fixture.context, 'Child follow-up', { images: ['staged-child-image'] }])
-    assert.deepEqual(fixture.calls.find(call => call[0] === 'image').slice(1), ['image/png', Buffer.from('image-bytes').toString('base64'), 'cat.png'])
-    all(inst.render(), node => node.props?.['aria-label'] === 'Stop generating')[0].props.onClick()
-    await tick()
-    assert.deepEqual(fixture.calls.find(call => call[0] === 'stop'), ['stop', fixture.context])
+    const afterAck = switchAway ? mount(Chat, { sessionId: 'b1', team }) : returned
+    try {
+      assert.equal(input(afterAck.render()).props.value, '')
+      assert.equal(JSON.parse(storageMap.get(STORAGE.drafts) ?? '{}').b1, undefined)
+      assert.equal(sends, 1)
+      const remaining = all(afterAck.render(), n => n.props?.className === 'dsb-attach-chip')
+      assert.equal(remaining.length, followUp ? 1 : 0)
+      if (followUp) assert.match(JSON.stringify(remaining[0]), /follow-up\.txt/)
+    } finally {
+      if (switchAway) afterAck.unmount()
+    }
   } finally {
-    inst.unmount()
-    sandbox.URL = previousUrl
-    sandbox.__testRenderModelMenu = false
+    if (!switchAway) returned.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+}
+
+test('an acknowledgment clears the same saved draft after the composer remounts', () => checkRemountedAcknowledgment())
+test('an acknowledgment clears remounted text but retains a follow-up file', () => checkRemountedAcknowledgment({ followUp: true }))
+test('an acknowledgment while away clears the saved text but retains a follow-up file', () => checkRemountedAcknowledgment({ followUp: true, switchAway: true }))
+
+function delayedSendTeam() {
+  const ids = []
+  const replies = []
+  const roster = { ready: true, prefs: { enterToSend: true }, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }
+  const team = {
+    actions: {
+      noteSent() {},
+      canReferenceChat: () => false,
+      speech: () => undefined,
+      openVoice() {},
+      clearQuote() {},
+      stageFile: async () => ({ id: `staged-${ids.length}` }),
+      send: (_sid, _text, options) => {
+        ids.push(options?.requestId)
+        return new Promise((resolve, reject) => { replies.push({ resolve, reject }) })
+      },
+    },
+    hooks: {
+      useRoster: select => select(roster),
+      useUi: select => select({}),
+      useSessionStatus: select => select(new Map()),
+    },
+    chat: { on: () => () => {} },
+  }
+  return { ids, replies, team }
+}
+
+const composerInput = tree => all(tree, n => n.type === 'textarea')[0]
+const composerSend = tree => all(tree, n => n.props?.className === 'dsb-send')[0]
+const attachChips = tree => all(tree, n => n.props?.className === 'dsb-attach-chip')
+const attachRemove = tree => all(tree, n => n.props?.className === 'dsb-attach-x')
+const addComposerFile = (view, name) => {
+  const picker = all(view.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
+  const file = { name, size: 1, type: 'text/plain', arrayBuffer: async () => new Uint8Array([1]).buffer }
+  picker.props.onChange({ target: { files: [file], value: '' } })
+}
+
+test('a net-zero attachment edit during an in-flight send keeps the retry request ID', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  clearFailedSends()
+  const { ids, replies, team } = delayedSendTeam()
+  const view = mount(Chat, { sessionId: 'b1', team })
+  try {
+    composerInput(view.render()).props.onChange({ target: { value: 'retry me', selectionStart: 8 } })
+    composerSend(view.render()).props.onClick()
+    await tick()
+    addComposerFile(view, 'extra.txt')
+    await tick()
+    attachRemove(view.render())[0].props.onClick()
+    view.render()
+    replies[0].reject(Object.assign(new Error('Not confirmed'), { code: 'bot/unavailable' }))
+    await tick()
+    await tick()
+    composerSend(view.render()).props.onClick()
+    await tick()
+    assert.equal(ids.length, 2)
+    assert.equal(ids[1], ids[0])
+    replies[1].resolve(true)
+    await tick()
+  } finally {
+    view.unmount()
     storageMap.clear()
     forgetKeptFiles()
   }
 })
 
-test('child drafts stay separate from the parent, generic files never stage, and readonly or one-shot children cannot send', async () => {
+test('a remounted net-zero attachment edit keeps the retry request ID after send failure', async () => {
   storageMap.clear()
   forgetKeptFiles()
-  const fixture = subagentFixture()
-  const inst = mount(SubagentComposer, fixture.props)
-  const input = tree => all(tree, node => node.type === 'textarea')[0]
+  clearFailedSends()
+  const { ids, replies, team } = delayedSendTeam()
+  const original = mount(Chat, { sessionId: 'b1', team })
+  composerInput(original.render()).props.onChange({ target: { value: 'retry me', selectionStart: 8 } })
+  composerSend(original.render()).props.onClick()
+  await tick()
+  original.unmount()
+
+  const returned = mount(Chat, { sessionId: 'b1', team })
   try {
-    inst.render()
+    assert.equal(composerInput(returned.render()).props.value, '')
+    addComposerFile(returned, 'extra.txt')
     await tick()
-    let tree = inst.render()
-    input(tree).props.onChange({ target: { value: 'Child draft', selectionStart: 11 } })
-    tree = inst.render()
-    const file = new FakeFile(['text'], 'notes.txt', { type: 'text/plain' })
-    all(tree, node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ target: { files: [file], value: '' } })
+    attachRemove(returned.render())[0].props.onClick()
+    returned.render()
+    replies[0].reject(Object.assign(new Error('Not confirmed'), { code: 'bot/unavailable' }))
     await tick()
-    assert.equal(fixture.calls.some(call => call[0] === 'unexpected-file-stage'), false)
-    const send = all(inst.render(), node => node.type === 'button' && node.props?.className === 'dsb-send')[0]
-    assert.equal(send.props.disabled, true)
-    assert.equal(send.props['aria-label'], 'Remove or retry failed attachments')
-    assert.equal(fixture.calls.some(call => call[0] === 'send'), false)
-    assert.match(textOf(inst.render()), /Subagent messages currently support images and text/)
-  } finally { inst.unmount() }
-  const draft = JSON.parse(storageMap.get(STORAGE.drafts))
-  assert.equal(draft['agent:child'].text, 'Child draft')
-  assert.equal(draft['agent:root'], undefined)
-  for (const options of [{ continuable: false, running: true }, { readOnly: true, running: true }]) {
-    const locked = subagentFixture(options)
-    const child = mount(SubagentComposer, locked.props)
-    try {
-      child.render()
-      await tick()
-      const tree = child.render()
-      assert.equal(input(tree), undefined)
-      const stop = all(tree, node => node.type === 'button' && textOf(node) === 'Stop generating')[0]
-      assert.equal(Boolean(stop), options.readOnly !== true)
-      if (stop) { stop.props.onClick(); await tick(); assert.ok(locked.calls.some(call => call[0] === 'stop')) }
-    } finally { child.unmount() }
-  }
-  storageMap.clear()
-  forgetKeptFiles()
-})
-
-test('switching child viewers cannot reuse the previous child authorization or accept its late controls response', async () => {
-  const fixture = subagentFixture()
-  let resolveOldRefresh
-  const original = fixture.props.actions.subagentControls
-  let firstControls = 0
-  fixture.props.actions.subagentControls = async context => {
-    if (context.sessionId === 'child') {
-      firstControls += 1
-      if (firstControls > 1) return new Promise(resolve => { resolveOldRefresh = resolve })
-      return original(context)
-    }
-    return { available: true, continuable: false, running: false, current: null }
-  }
-  const inst = mount(SubagentComposer, fixture.props)
-  const input = tree => all(tree, node => node.type === 'textarea')[0]
-  try {
-    inst.render()
     await tick()
-    assert.ok(input(inst.render()))
+    assert.equal(composerInput(returned.render()).props.value, 'retry me')
+    composerSend(returned.render()).props.onClick()
     await tick()
-    assert.equal(typeof resolveOldRefresh, 'function')
-    const next = { ...fixture.props, entry: { ...fixture.props.entry, sessionId: 'one-shot-child' } }
-    assert.equal(input(inst.render(next)), undefined, 'the old child capability never enables the next composer')
+    assert.equal(ids.length, 2)
+    assert.equal(ids[1], ids[0], 'failure after a net-zero remount edit must keep the original request ID')
+    replies[1].resolve(true)
     await tick()
-    assert.equal(input(inst.render(next)), undefined)
-    resolveOldRefresh({ available: true, continuable: true, running: false, current: null })
-    await tick()
-    assert.equal(input(inst.render(next)), undefined, 'a late previous-child refresh cannot change the selected child capability')
-  } finally { inst.unmount() }
-})
-
-test('installed plugin mentions use the public canonical grammar and preserve labels, package identity and secret masking', () => {
-  const bundles = [
-    { name: '@sample/helper', installed: true, enabled: false, version: '1.2.3', sourcePath: '/plugins/helper', meta: { title: { en: 'Helper [one]', zh: '助手' }, description: 'Useful actions' } },
-    { name: '@sample/uninstalled', installed: false },
-    { name: 'invalid package', installed: true },
-  ]
-  const rows = pluginMentionItems(bundles, 'helper', 'en')
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].packageName, '@sample/helper')
-  assert.equal(rows[0].version, '1.2.3')
-  const segments = tokenizeUserText(rows[0].insertText)
-  assert.equal(segments[0].kind, 'plugin')
-  assert.equal(segments[0].label, 'Helper [one]')
-  assert.equal(segments[0].packageName, '@sample/helper')
-  assert.equal(pluginMentionItems(bundles, '', 'zh')[0].title, '助手')
-  assert.equal(tokenizeUserText('@[bad](dsh-plugin:invalid package)').some(segment => segment.kind === 'plugin'), false)
-  const secret = 'sk-' + 'test1234'.repeat(5)
-  const hidden = tokenizeUserText(`@[${secret}](dsh-plugin:@sample/helper)`)
-  assert.equal(hidden.some(segment => segment.kind === 'secret'), true)
-  assert.equal(hidden.some(segment => segment.kind === 'plugin'), false)
-  const menu = buildComposerMenuItems({ mode: 'mention', roster: { ready: true, byId: {}, roomsById: {}, agentOf: { a: 'agent' } }, sessionId: 'a', classicCatalog: { plugins: bundles } })
-  assert.match(menu[0].subtitle, /1\.2\.3.*Disabled.*\/plugins\/helper/)
-})
-
-test('Agent context rows retain all public forms and unknown producers without exposing source credentials', () => {
-  for (const form of ['instructions', 'catalog', 'snapshot', 'notice', 'relay', 'recall']) {
-    const source = { kind: 'test-producer', form, apiKey: 'private-value', token: 'also-private', summary: 'A notice', sections: [{ name: 'cwd', text: '/workspace' }] }
-    const view = contextPresentation(source, [{ type: 'text', text: 'Context body' }])
-    assert.equal(view.form, form)
-    assert.equal(JSON.stringify(view).includes('private-value'), false)
-    assert.equal(view.text, 'Context body')
-  }
-  assert.equal(contextPresentation({ kind: 'future', form: 'future' }, [{ type: 'text', text: 'Opaque body' }]).form, 'opaque')
-  assert.equal(contextPresentation({ form: 'snapshot', sections: [null, {}] }, []).sections.length, 0)
-  const records = [
-    { type: 'event', event: { seq: 1, time: 1, type: 'system/message', data: { message: { source: { kind: 'system-prompt', sections: [] }, content: [{ type: 'text', text: 'System text' }] } } } },
-    { type: 'event', event: { seq: 2, time: 2, type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot', sections: [] }, content: [{ type: 'text', text: 'Runtime state' }] } } },
-  ]
-  const log = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'agent' }, cursor: 2, hasMore: false, records }).log
-  assert.equal(buildSessionRows(log, { sessionId: 'agent' }).some(row => row.kind === 'context'), false)
-  const agentRows = buildSessionRows(log, { sessionId: 'agent', agentCommands: true })
-  assert.equal(agentRows.filter(row => row.kind === 'context').length, 2)
-  assert.equal(agentRows.some(row => row.kind === 'user'), false)
-})
-
-test('Agent side conversations create once, keep the main selection and reopen without creating another fork', async () => {
-  const savedCall = sandbox.__testCall
-  const requests = []
-  const side = { id: 'side-one', title: 'Side question', parentSessionId: 'agent-main', rootSessionId: 'agent-main' }
-  sandbox.__testCall = async (endpoint, body) => {
-    requests.push([endpoint, body])
-    if (endpoint === 'state') return { bots: [], rooms: [], agents: [{ id: 'a1', name: 'MoMo agent', sessions: ['agent-main'] }], prefs: {} }
-    if (endpoint === 'engine-classic-sessions') return { sessions: [{ id: 'agent-main', title: 'Main', blank: false }] }
-    if (endpoint === 'session-side-create') return { ...side, sessionId: side.id }
-    if (endpoint === 'session-side-list') return { rootSessionId: 'agent-main', sessions: [side] }
-    return {}
-  }
-  try {
-    const team = createTeam()
-    await team.actions.setPrefs({})
-    team.actions.openAgentSession('agent-main')
-    const first = team.actions.newAgentSideChat('agent-main')
-    const repeated = team.actions.newAgentSideChat('agent-main')
-    assert.equal(first, repeated)
-    await first
-    await tick()
-    assert.equal(team.snapshots.shown(), 'agent-main')
-    assert.equal(team.snapshots.ui().rightPanel.tab, 'agent-side:side-one')
-    assert.equal(team.actions.agentSideOwner('side-one').agentId, 'a1')
-    team.actions.closeWorkspaceTab('agent-side:side-one')
-    assert.equal(team.actions.openAgentSideChat('side-one'), true)
-    assert.equal(requests.filter(([endpoint]) => endpoint === 'session-side-create').length, 1)
-    assert.equal(requests.some(([endpoint]) => /archive|remove/.test(endpoint)), false)
-    assert.deepEqual(Array.from(team.snapshots.roster().agentsById.a1.sessions), ['agent-main'])
-  } finally { sandbox.__testCall = savedCall }
-})
-
-const runtimeReminder = (scope, id = `${scope}-todo`) => ({
-  id, scope, moduleName: '@deepseek-ai/dsh-tool-todo', revision: 'r1',
-  values: { reminder: { enabled: false, intervalSteps: 64, maxReminderChars: 16384 } },
-})
-const runtimeControl = scope => ({
-  id: `${scope}-control`, scope, moduleName: '@deepseek-ai/dsh-tool-subagent-control',
-  revision: 'r1', values: { interrupt: true },
-})
-const runtimeButton = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0]
-const runtimeSwitch = (tree, name) => all(tree, node => node.props?.role === 'switch' && node.props['aria-label'] === name)[0]
-const runtimeInterval = tree => all(tree, node => node.type === 'input' && node.props?.min === 1)[0]
-const submitRuntime = tree => all(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
-
-test('preset runtime options keep independent drafts and save only the selected preset with its revision', async () => {
-  const savedCall = sandbox.__testCall
-  const calls = []
-  let data = { available: true, writable: true, items: [
-    runtimeReminder('custom'), runtimeReminder('standard'), runtimeControl('standard'), runtimeReminder('host'),
-  ] }
-  sandbox.__testCall = async (endpoint, body) => {
-    if (endpoint === 'engine-runtime-options') return data
-    assert.equal(endpoint, 'engine-runtime-options-set')
-    calls.push(body)
-    data = { ...data, items: data.items.map(item => item.id === body.id ? { ...item, values: body.values, revision: 'r2' } : item) }
-    return data
-  }
-  const inst = mount(RuntimeOptionsSettings, { agent: true })
-  try {
-    inst.render(); await tick()
-    let tree = inst.render()
-    const presets = all(tree, node => node.type === 'button' && node.props?.['aria-pressed'] !== undefined)
-    assert.deepEqual(Array.from(presets, textOf), ['host', 'standard', 'custom'])
-    assert.equal(presets[0].props['aria-pressed'], true)
-    assert.equal(runtimeInterval(tree).props.disabled, true)
-    runtimeSwitch(tree, 'Task progress reminders').props.onClick()
-    assert.equal(calls.length, 0)
-    tree = inst.render()
-    runtimeInterval(tree).props.onChange({ target: { value: '0' } })
-    tree = inst.render()
-    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
-    runtimeInterval(tree).props.onChange({ target: { value: '32' } })
-    tree = inst.render()
-    runtimeButton(tree, 'standard').props.onClick()
-    tree = inst.render()
-    assert.equal(runtimeInterval(tree).props.value, '64')
-    runtimeSwitch(tree, 'Subagent interruption').props.onClick()
-    tree = inst.render()
-    runtimeButton(tree, 'host').props.onClick()
-    tree = inst.render()
-    assert.equal(runtimeInterval(tree).props.value, '32')
-    assert.equal(runtimeButton(tree, 'Save').props.disabled, false)
-    await submitRuntime(tree)
-    await tick()
-    assert.deepEqual(plain(calls), [{ id: 'host-todo', expectedRevision: 'r1', values: { reminder: { enabled: true, intervalSteps: 32, maxReminderChars: 16384 } } }])
-    tree = inst.render()
-    assert.match(textOf(tree), /Settings saved/)
-    runtimeButton(tree, 'standard').props.onClick()
-    tree = inst.render({ agent: true })
-    assert.equal(runtimeSwitch(tree, 'Subagent interruption').props['aria-checked'], false)
-    assert.equal(runtimeButton(tree, 'Save').props.disabled, false)
-    tree = inst.render({ agent: true, readOnly: true })
-    assert.equal(all(tree, node => node.props?.role === 'switch').every(node => node.props.disabled), true)
-    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
-  } finally { inst.unmount(); sandbox.__testCall = savedCall }
-})
-
-test('preset runtime options preserve a conflicted draft and do not retry a successful write', async () => {
-  const savedCall = sandbox.__testCall
-  const writes = []
-  let data = { available: true, writable: true, items: [
-    runtimeControl('standard'), runtimeReminder('standard'), runtimeReminder('standard', 'another-todo'),
-  ] }
-  const update = (id, patch) => { data = { ...data, items: data.items.map(item => item.id === id ? { ...item, ...patch } : item) } }
-  sandbox.__testCall = async (endpoint, body) => {
-    if (endpoint === 'engine-runtime-options') return data
-    assert.equal(endpoint, 'engine-runtime-options-set')
-    writes.push(body)
-    assert.equal(body.expectedRevision, 'r1')
-    if (body.id === 'standard-todo') {
-      update(body.id, { revision: 'r2', values: { reminder: { enabled: true, intervalSteps: 128, maxReminderChars: 16384 } } })
-      throw Object.assign(new Error('Changed elsewhere'), { code: 'bot/stale' })
-    }
-    update(body.id, { values: body.values, revision: 'r2' })
-    return data
-  }
-  const inst = mount(RuntimeOptionsSettings, { agent: true })
-  try {
-    inst.render(); await tick()
-    let tree = inst.render()
-    const reminders = all(tree, node => node.props?.role === 'switch' && node.props['aria-label'] === 'Task progress reminders')
-    assert.equal(reminders.length, 2)
-    runtimeSwitch(tree, 'Subagent interruption').props.onClick()
-    reminders[0].props.onClick()
-    tree = inst.render()
-    runtimeInterval(tree).props.onChange({ target: { value: '32' } })
-    tree = inst.render()
-    const saving = submitRuntime(tree)
-    await submitRuntime(tree)
-    await saving
-    inst.render(); await tick()
-    tree = inst.render()
-    assert.deepEqual(writes.map(({ id }) => id), ['standard-control', 'standard-todo'])
-    assert.match(textOf(tree), /Runtime options changed elsewhere/)
-    assert.equal(runtimeInterval(tree).props.value, '32')
-    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
-    runtimeButton(tree, 'Discard').props.onClick()
-    tree = inst.render()
-    assert.equal(runtimeInterval(tree).props.value, '128')
-    assert.equal(runtimeSwitch(tree, 'Subagent interruption').props['aria-checked'], false)
-    assert.equal(runtimeButton(tree, 'Save').props.disabled, true)
-  } finally { inst.unmount(); sandbox.__testCall = savedCall }
-})
-
-test('plugin refresh counts real version checks including failures and never updates packages automatically', async () => {
-  const seen = []
-  const progress = []
-  const bundles = [{ name: 'one', installed: true, update: 'registry' }, { name: 'two', installed: true, update: 'registry' }, { name: 'git', installed: true, update: 'git' }, { name: 'absent', installed: false, update: 'registry' }]
-  const result = await checkPluginVersions(bundles, async (endpoint, body) => {
-    seen.push([endpoint, body.name])
-    if (body.name === 'two') throw new Error('Network unavailable')
-    return { status: 'listed', versions: [] }
-  }, value => progress.push(plain(value)))
-  assert.deepEqual(seen, [['engine-plugins-check-version', 'one'], ['engine-plugins-check-version', 'two']])
-  assert.deepEqual(progress, [{ checked: 0, total: 2 }, { checked: 1, total: 2 }, { checked: 2, total: 2 }])
-  assert.equal(result[1].error, 'Network unavailable')
-})
-
-test('plugin update requires review and a server-issued build approval before retrying scripts', async () => {
-  const savedCall = sandbox.__testCall
-  const requests = []
-  sandbox.__testCall = async (endpoint, body) => {
-    requests.push([endpoint, body])
-    if (endpoint === 'engine-plugins-check-version') return { status: 'listed', versions: [{ version: '2.0.0', bundle: true, tags: [], prerelease: false }] }
-    assert.equal(endpoint, 'engine-plugins-update')
-    if (!body.buildApproval) return { result: { application: 'failed', pendingBuilds: ['native-addon'] }, buildApproval: 'receipt' }
-    return { result: { application: 'applied' } }
-  }
-  let updated = 0
-  const inst = mount(PluginUpdates, { bundles: [{ name: 'one', installed: true, update: 'registry' }], onUpdated: () => { updated += 1 } })
-  try {
-    let tree = inst.render()
-    all(tree, node => node.type === 'button' && textOf(node) === 'Check plugin updates')[0].props.onClick()
-    await tick(); tree = inst.render()
-    assert.equal(requests.some(([endpoint]) => endpoint === 'engine-plugins-update'), false)
-    all(tree, node => node.type === 'button' && textOf(node) === 'Review update')[0].props.onClick()
-    tree = inst.render()
-    all(tree, node => node.type === 'button' && textOf(node) === 'Confirm update')[0].props.onClick()
-    await tick(); tree = inst.render()
-    assert.match(textOf(tree), /native-addon/)
-    all(tree, node => node.type === 'button' && textOf(node) === 'Allow scripts and update')[0].props.onClick()
-    await tick()
-    assert.equal(updated, 1)
-    assert.equal(requests.filter(([endpoint]) => endpoint === 'engine-plugins-update').length, 2)
-    assert.deepEqual(plain(requests.at(-1)[1]), { name: 'one', version: '2.0.0', buildApproval: 'receipt' })
-  } finally { inst.unmount(); sandbox.__testCall = savedCall }
-})
-
-test('an update that finishes after leaving the plugin list refreshes the parent and releases its lock', async () => {
-  const savedCall = sandbox.__testCall
-  let finishUpdate
-  sandbox.__testCall = async (endpoint) => {
-    if (endpoint === 'engine-plugins-check-version') return { status: 'listed', versions: [{ version: '2.0.0', bundle: true }] }
-    assert.equal(endpoint, 'engine-plugins-update')
-    return new Promise(resolve => { finishUpdate = resolve })
-  }
-  const events = []
-  const inst = mount(PluginUpdates, {
-    bundles: [{ name: 'one', installed: true, update: 'registry' }],
-    onUpdated: () => events.push('refreshed'),
-    onBusyChange: busy => events.push(busy),
-  })
-  const click = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0].props.onClick()
-  try {
-    click(inst.render(), 'Check plugin updates')
-    await tick()
-    click(inst.render(), 'Review update')
-    click(inst.render(), 'Confirm update')
-    assert.deepEqual(events, [true])
-    inst.unmount()
-    finishUpdate({ result: { application: 'applied' } })
-    await tick()
-    assert.deepEqual(events, [true, 'refreshed', false])
   } finally {
-    inst.unmount()
-    sandbox.__testCall = savedCall
+    returned.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
   }
 })
 
+test('editing text after remount strips in-flight attachments by content and failure does not dual-retain them', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  clearFailedSends()
+  const { replies, team } = delayedSendTeam()
+  const original = mount(Chat, { sessionId: 'b1', team })
+  composerInput(original.render()).props.onChange({ target: { value: 'send with file', selectionStart: 14 } })
+  addComposerFile(original, 'sent.txt')
+  await tick()
+  composerSend(original.render()).props.onClick()
+  await tick()
+  original.unmount()
 
-test('production desktop Bot and Agent composers expose idle paused workflow tasks', async () => {
-  const savedCall = sandbox.__testCall
+  const returned = mount(Chat, { sessionId: 'b1', team })
   try {
-    for (const kind of ['bot', 'agent']) {
-      const sessionId = `workflow-dock-${kind}`
-      const bot = { id: 'writer', name: 'Writer', sessionId }
-      const roster = { ready: true, speech: false, bots: kind === 'bot' ? [bot] : [], byId: kind === 'bot' ? { [sessionId]: bot } : {}, rooms: [], roomsById: {}, prefs: {}, agentOf: kind === 'agent' ? { [sessionId]: 'owner' } : {}, agentsById: { owner: { name: 'MoMo agent' } } }
-      const calls = []
-      const team = {
-        actions: { speech: () => undefined, noteSent() {}, noteLive() {}, clearQuote() {}, canReferenceChat: () => false, turnFacts: () => ({ turns: new Map([[1, { turn: 1, status: 'closed' }]]), openTurn: undefined }), watchTurns: () => () => {} },
-        hooks: { useRoster: select => select(roster), useUi: select => select({}), useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()) },
-        chat: { on: () => () => {} },
-      }
-      sandbox.__testCall = async (endpoint, payload) => {
-        calls.push([endpoint, payload])
-        return endpoint === 'workflow-runs' ? { runs: [{ id: 'paused-run', title: 'Review before continuing', sessionId, anchorTurn: 1, turn: 1, status: 'needs_verification', steps: [] }], changes: [] } : {}
-      }
-      const chat = mount(Chat, { sessionId, team })
-      try {
-        chat.render(); await tick()
-        const tree = chat.render()
-        assert.match(textOf(tree), /Review before continuing/, kind)
-        assert.equal(calls.filter(([endpoint]) => endpoint === 'workflow-runs').length, 1, kind)
-      } finally { chat.unmount() }
-    }
-  } finally { sandbox.__testCall = savedCall }
+    returned.render()
+    await tick()
+    assert.equal(attachChips(returned.render()).length, 0, 'submitted attachment cleared immediately on send')
+    composerInput(returned.render()).props.onChange({ target: { value: 'follow-up', selectionStart: 9 } })
+    let tree = returned.render()
+    assert.equal(attachChips(tree).length, 0)
+    replies[0].reject(new Error('network down'))
+    await tick()
+    await tick()
+    tree = returned.render()
+    assert.equal(composerInput(tree).props.value, 'follow-up')
+    assert.equal(attachChips(tree).length, 0)
+    const failed = all(tree, n => n.props?.['data-failed-sends'] === '')[0]
+    assert.ok(failed, 'FailedSendBar should hold the original send')
+    assert.match(textOf(failed), /send with file/)
+    assert.match(textOf(failed), /1 attachment/)
+    assert.equal(all(tree, n => n.props?.className === 'dsb-attach-chip').length, 0, 'composer must not keep the submitted attachment beside the failed bar')
+  } finally {
+    returned.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
 })
 
-test('desktop Agent composer offers capture only for the active conversation’s latest replayable reply', () => {
-  const sessionId = 'workflow-capture-origin'
-  const otherId = 'workflow-capture-other'
+test('group chat composer intercepts /new-part @Bot and preserves draft on validation or busy refusal', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  clearFailedSends()
+  const sent = []
+  const groupCalls = []
+  const notices = []
+  let nextOutcome = {
+    roomId: 'r1',
+    explicit: true,
+    switched: [{ botId: 'b2', name: 'Writer', sessionId: 'g-b2-next' }],
+    alreadyClean: [],
+    skipped: [],
+  }
   const roster = {
-    ready: true, prefs: {}, bots: [], byId: {}, rooms: [], roomsById: {},
-    agents: [{ id: 'owner', name: 'MoMo Agent', sessions: [sessionId, otherId] }],
-    agentOf: { [sessionId]: 'owner', [otherId]: 'owner' },
-    agentsById: { owner: { name: 'MoMo Agent' } },
-  }
-  const { actions } = createTeam()
-  const useRoster = select => select(roster)
-  const team = {
-    actions: { ...actions, speech: () => undefined },
-    hooks: {
-      useRoster, useUi: select => select({}),
-      useSessions: select => select({ ids: [], byId: {} }), useSessionStatus: select => select(new Map()),
+    ready: true,
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 'b1' },
+      { id: 'b2', name: 'Writer', sessionId: 'b2' },
+    ],
+    byId: {
+      b1: { id: 'b1', name: 'Chief', sessionId: 'b1' },
+      b2: { id: 'b2', name: 'Writer', sessionId: 'b2' },
     },
-    chat: { on: () => () => {} },
+    rooms: [{ id: 'r1', name: 'Launch', admin: 'b1', members: ['b1', 'b2'], sessionId: 'r1' }],
+    roomsById: { r1: { id: 'r1', name: 'Launch', admin: 'b1', members: ['b1', 'b2'], sessionId: 'r1' } },
   }
-  const event = (seq, type, data) => ({ seq, type, data, time: 1000 + seq })
-  const message = (seq, turn, text) => event(seq, 'assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text }] } })
-  const complete = (seq, turn) => event(seq, 'turn/end', { turn, reason: { kind: 'completed' } })
-  const task = [event(1, 'turn/start', { turn: 1 })]
-  for (const [name, args] of [
-    ['read', { file_path: 'project.json' }],
-    ['write', { file_path: 'report.md', content: 'Report' }],
-    ['write', { file_path: 'notes.md', content: 'Notes' }],
-  ]) {
-    const seq = task.length + 1
-    const callId = 'task-' + seq
-    task.push(
-      event(seq, 'tool/call', { turn: 1, step: 1, callId, name, arguments: args }),
-      event(seq + 1, 'tool/result', { turn: 1, step: 1, message: { toolCallId: callId, content: [{ type: 'text', text: 'Done' }] } }),
-    )
+  const feed = { on: () => () => {} }
+  const team = {
+    roster: { getSnapshot: () => roster, subscribe: () => () => {} },
+    actions: {
+      roomChat: async () => ({ items: [], cursor: null }),
+      roomProgress: async () => [],
+      canReferenceChat: () => false,
+      speech: () => null,
+      openVoice: () => {},
+      send: async (...args) => { sent.push(args); return true },
+      notice: (text, options) => notices.push([text, options]),
+      groupNewPart: async (roomId, options) => {
+        groupCalls.push([roomId, options])
+        return nextOutcome
+      },
+      sessionSkills: async () => ({ skills: [] }),
+      sessionFiles: async () => ({ files: [] }),
+    },
+    hooks: {
+      useRoster: s => s(roster),
+      useActivity: s => s({}),
+      useWork: s => s({ approvals: [], delegations: {} }),
+      useComputer: s => s({}),
+      useUi: s => s({}),
+      useSessions: s => s({ ids: [], byId: {} }),
+      useSessionStatus: s => s(new Map()),
+    },
+    chat: feed,
   }
-  task.push(message(8, 1, 'I wrote the report and notes.'))
-  const completed = [...task, complete(9, 1)]
-  const greeting = [event(10, 'turn/start', { turn: 2 }), message(11, 2, 'Hello!'), complete(12, 2)]
-  const logOf = (id, events) => applyFrame(emptyLog(), {
-    type: 'snapshot', header: { id, cwd: '/isolated/project' }, cursor: events.at(-1).seq,
-    hasMore: false, records: events.map(value => ({ type: 'event', event: value })),
-  }).log
-  const transcriptProps = { sessionId, log: logOf(sessionId, task), classic: true, roster, useRoster, actions }
-  const transcript = mount(SessionTranscript, transcriptProps)
-  const otherTranscript = mount(SessionTranscript, { ...transcriptProps, sessionId: otherId, log: logOf(otherId, greeting) })
-  const chat = mount(Chat, { sessionId, team })
-  const review = tree => all(tree, node => node.type === 'button' && node.props?.className?.includes('bt-workflow-capture-pill'))
-  const originalCall = sandbox.__testCall
-  const calls = []
-  sandbox.__testCall = async (endpoint, payload) => {
-    calls.push([endpoint, payload])
-    return endpoint === 'workflow-runs' ? { runs: [], changes: [] } : {}
-  }
-  try {
-    transcript.render()
-    assert.equal(actions.turnFacts(sessionId).openTurn, 1)
-    assert.equal(review(chat.render()).length, 0)
-    transcript.render({ ...transcriptProps, log: logOf(sessionId, completed) })
-    assert.equal(actions.turnFacts(sessionId).workflowCaptureTurn, 1)
-    assert.deepEqual(review(chat.render()).map(pill => textOf(pill).trim()), ['Review steps'])
 
-    otherTranscript.render()
-    assert.equal(actions.turnFacts(otherId).workflowCaptureTurn, undefined)
-    assert.equal(review(chat.render({ sessionId: otherId, team })).length, 0)
-    chat.render({ sessionId, team })
-    transcript.render({ ...transcriptProps, log: logOf(sessionId, [...completed, ...greeting]) })
-    assert.equal(actions.turnFacts(sessionId).turns.get(2).status, 'closed')
-    assert.equal(actions.turnFacts(sessionId).workflowCaptureTurn, undefined)
-    assert.equal(review(chat.render()).length, 0)
+  const inst = mount(Chat, { sessionId: 'r1', team })
+  try {
+    // 1. Valid `/new-part @Writer` calls groupNewPart with only b2, clears draft, and notices success.
+    composerInput(inst.render()).props.onChange({ target: { value: '/new-part @Writer', selectionStart: 17 } })
+    composerSend(inst.render()).props.onClick()
+    await tick()
+    await tick()
+    assert.deepEqual(plain(groupCalls), [['r1', { botIds: ['b2'] }]])
+    assert.deepEqual(plain(notices), [['Started a clean part for Writer', { tone: 'success' }]])
+    assert.deepEqual(sent, [])
+    assert.equal(composerInput(inst.render()).props.value, '')
+
+    // 2. Unknown member `/new-part @Ghost` refuses, surfaces error, and preserves draft.
+    composerInput(inst.render()).props.onChange({ target: { value: '/new-part @Ghost', selectionStart: 16 } })
+    composerSend(inst.render()).props.onClick()
+    await tick()
+    let tree = inst.render()
+    assert.equal(composerInput(tree).props.value, '/new-part @Ghost', 'draft must stay on unknown member error')
+    assert.match(textOf(tree), /Unknown group member: Ghost/)
+    assert.equal(groupCalls.length, 1)
+    assert.deepEqual(sent, [])
+
+    // 3. Busy target `/new-part @Chief` refuses, surfaces busy message, and preserves draft for easy retry.
+    nextOutcome = { roomId: 'r1', explicit: true, switched: [], alreadyClean: [], skipped: [{ botId: 'b1', name: 'Chief', reason: 'busy' }] }
+    composerInput(inst.render()).props.onChange({ target: { value: '/new-part @Chief', selectionStart: 16 } })
+    composerSend(inst.render()).props.onClick()
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(composerInput(tree).props.value, '/new-part @Chief', 'draft must stay when all targets are busy')
+    assert.match(textOf(tree), /Wait for Chief to finish before starting a new part/)
+    assert.deepEqual(sent, [])
+
+    // 4. Selecting `/new-part` from the `/` menu with trailing `@Writer` after caret preserves args and targets only b2.
+    nextOutcome = { roomId: 'r1', explicit: true, switched: [{ botId: 'b2', name: 'Writer', sessionId: 'g-b2-next-2' }], alreadyClean: [], skipped: [] }
+    composerInput(inst.render()).props.onChange({ target: { value: '/new @Writer', selectionStart: 4 } })
+    tree = inst.render()
+    const newPartOption = all(tree, n => n.props?.role === 'option' && /\/new-part/.test(textOf(n)))[0]
+    assert.ok(newPartOption, 'slash menu must offer /new-part when caret is on /new before @Writer')
+    newPartOption.props.onClick()
+    await tick()
+    await tick()
+    assert.deepEqual(plain(groupCalls.at(-1)), ['r1', { botIds: ['b2'] }])
+    assert.equal(composerInput(inst.render()).props.value, '')
+
+    // 5. Selecting `/new-part` from the `/` menu when all targets are busy preserves the draft and shows error.
+    nextOutcome = { roomId: 'r1', explicit: false, switched: [], alreadyClean: [], skipped: [{ botId: 'b1', name: 'Chief', reason: 'busy' }] }
+    composerInput(inst.render()).props.onChange({ target: { value: '/new', selectionStart: 4 } })
+    tree = inst.render()
+    const menuOptionBusy = all(tree, n => n.props?.role === 'option' && /\/new-part/.test(textOf(n)))[0]
+    assert.ok(menuOptionBusy)
+    menuOptionBusy.props.onClick()
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(composerInput(tree).props.value, '/new', 'menu selection must preserve draft when all Bots are busy')
+    assert.match(textOf(tree), /Wait for Chief to finish before starting a new part/)
+
+    // 6. Selecting `/new-part` from the `/` menu while a file is attached refuses without calling host or clearing draft.
+    const callsBeforeAttach = groupCalls.length
+    const fileInput = all(inst.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
+    assert.ok(fileInput)
+    fileInput.props.onChange({ target: { files: [{ name: 'note.txt', size: 12, type: 'text/plain' }], value: '' } })
+    composerInput(inst.render()).props.onChange({ target: { value: '/new-part', selectionStart: 9 } })
+    tree = inst.render()
+    const menuOptionAttach = all(tree, n => n.props?.role === 'option' && /\/new-part/.test(textOf(n)))[0]
+    assert.ok(menuOptionAttach)
+    menuOptionAttach.props.onClick()
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(groupCalls.length, callsBeforeAttach, 'menu /new-part with attachment must not call groupNewPart')
+    assert.equal(composerInput(tree).props.value, '/new-part', 'draft must stay on attachment refusal from menu')
+    assert.match(textOf(tree), /attachments/)
   } finally {
-    chat.unmount()
-    otherTranscript.unmount()
-    transcript.unmount()
-    sandbox.__testCall = originalCall
+    inst.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
   }
 })
 
-test('desktop workflow evidence tracks native and PTC writes without refreshing on discovery or greetings', () => {
-  const start = { seq: 1, type: 'turn/start', data: { turn: 1 } }
-  const native = { seq: 2, type: 'tool/call', data: { callId: 'native', name: 'run_workflow' } }
-  const result = { seq: 3, type: 'tool/result', data: { message: { toolCallId: 'native', content: [] } } }
-  const events = [start, native]
-  const initial = extractTurnFacts(events).workflowActivity
-  assert.deepEqual(plain(initial), { turn: 1, key: '2:tool/call:native' })
-  events.push(result)
-  const completed = extractTurnFacts(events).workflowActivity
-  assert.deepEqual(plain(completed), { turn: 1, key: '3:tool/result:native' })
-  events.push({ seq: 4, type: 'turn/end', data: { turn: 1 } }, { seq: 5, type: 'turn/start', data: { turn: 2 } }, { seq: 6, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Hello!' }] } } })
-  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), plain(completed))
-  events.push({ seq: 7, type: 'tool/call', data: { callId: 'search', name: 'tool_search' } }, { seq: 8, type: 'tool/call', data: { callId: 'read', name: 'read_workflow' } })
-  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), plain(completed))
-  events.push({ seq: 9, type: 'tool/ptc-dispatch-start', data: { subCallId: 'nested', name: 'workflow_edit' } })
-  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), { turn: 2, key: '9:tool/ptc-dispatch-start:nested' })
-  events.push({ seq: 10, type: 'tool/ptc-dispatch', data: { subCallId: 'nested', name: 'workflow_edit' } })
-  assert.deepEqual(plain(extractTurnFacts(events).workflowActivity), { turn: 2, key: '10:tool/ptc-dispatch:nested' })
-  events.push({ seq: 11, type: 'turn/start', data: { turn: 3 } }, { seq: 12, type: 'tool/ptc-dispatch-start', data: { subCallId: 'hidden', name: 'run_workflow' } })
-  const options = { roster: { exchangeTurns: { 'chat': [3] } }, sessionId: 'chat' }
-  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 2, key: '10:tool/ptc-dispatch:nested' })
-  events.push({ seq: 13, type: 'tool/ptc-dispatch', data: { subCallId: 'hidden', name: 'run_workflow' } })
-  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 2, key: '10:tool/ptc-dispatch:nested' })
-  events.push({ seq: 14, type: 'turn/start', data: { turn: 4 } }, { seq: 15, type: 'tool/ptc-dispatch', data: { subCallId: 'nested', name: 'workflow_edit' } })
-  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 2, key: '15:tool/ptc-dispatch:nested' }, 'late results retain the original tool turn')
-  events.push({ seq: 16, type: 'tool/ptc-dispatch-start', data: { subCallId: 'nested', name: 'workflow_edit' } })
-  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 4, key: '16:tool/ptc-dispatch-start:nested' }, 'a new invocation may reuse an earlier call id')
-  events.push({ seq: 17, type: 'tool/ptc-dispatch-start', data: { subCallId: 'nested', name: 'read_workflow' } }, { seq: 18, type: 'tool/ptc-dispatch', data: { subCallId: 'nested', name: 'read_workflow' } })
-  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 4, key: '16:tool/ptc-dispatch-start:nested' }, 'a reused discovery id cannot refresh workflow activity')
-  events.push({ seq: 19, type: 'tool/call', data: { callId: 'native', name: 'run_workflow', turn: 4 } })
-  assert.deepEqual(plain(extractTurnFacts(events, options).workflowActivity), { turn: 4, key: '19:tool/call:native' })
-  assert.equal(extractTurnFacts([{ seq: 1, type: 'tool/call', data: { callId: 'unknown', name: 'run_workflow' } }]).workflowActivity, undefined)
+test('ErrorToast renders semantic tones as status without Feedback Details button and keeps alert for errors', () => {
+  const actions = { dismissToast: () => {}, openSettings: () => {} }
+  const successToast = mount(ErrorToast, {
+    useUi: s => s({ toast: { text: 'Started a clean part for Chief', tone: 'success', token: 1 } }),
+    actions,
+  })
+  const errorToast = mount(ErrorToast, {
+    useUi: s => s({ toast: { text: 'Something failed', token: 2 } }),
+    actions,
+  })
+  try {
+    const okTree = successToast.render()
+    assert.equal(okTree.props.role, 'status')
+    assert.equal(okTree.props['data-tone'], 'success')
+    assert.equal(all(okTree, n => n.props?.className === 'bt-toast-link').length, 0)
+
+    const errTree = errorToast.render()
+    assert.equal(errTree.props.role, 'alert')
+    assert.equal(errTree.props['data-tone'], undefined)
+    assert.equal(all(errTree, n => n.props?.className === 'bt-toast-link').length, 1)
+  } finally {
+    successToast.unmount()
+    errorToast.unmount()
+  }
 })

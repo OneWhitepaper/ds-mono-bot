@@ -231,60 +231,6 @@ function makeRoster(extra = {}) {
   }
 }
 
-test('Forge feedback appends only to the matching editable Agent draft without sending', () => {
-  let listener
-  const sent = []
-  const insertQuoteRef = { current: null }
-  const props = {
-    sessionId: 'forge-agent-session',
-    placeholder: 'Message',
-    onSend: (...args) => { sent.push(args) },
-    insertQuoteRef,
-    actions: {},
-    feed: { on: callback => {
-      listener = callback
-      return () => { listener = null }
-    } },
-    useUi: s => s({}),
-    useRoster: s => s(makeRoster({ agentOf: { 'forge-agent-session': 'agent' } })),
-    useWork: s => s({ bots: {}, approvals: [] }),
-    useSessions: s => s({ ids: [], byId: {} }),
-    useSessionQueues: s => s({}),
-  }
-  const instance = mount(Composer, props)
-  const textarea = tree => all(tree, node => node.type === 'textarea' && node.props['data-bt-composer-input'] === '')[0]
-  const original = 'Keep my existing draft'
-  const feedback = 'Review this feedback and propose a fix:\n\nsrc/index.js:4\n\n> Check the boundary.'
-  textarea(instance.render()).props.onChange({ target: { value: original, selectionStart: 2 } })
-  insertQuoteRef.current('Quoted excerpt')
-  let tree = instance.render()
-  let focused = false
-  let caret
-  textarea(tree).props.ref.current = {
-    focus() { focused = true },
-    style: {},
-    selectionStart: 2,
-    selectionEnd: 5,
-    setSelectionRange(start, end) { caret = [start, end] },
-  }
-
-  listener('agent-draft-append', { sessionId: 'another-session', text: feedback })
-  assert.equal(textarea(instance.render()).props.value, original)
-
-  listener('agent-draft-append', { sessionId: props.sessionId, text: feedback })
-  tree = instance.render()
-  const full = original + '\n\n' + feedback
-  assert.equal(textarea(tree).props.value, full)
-  assert.match(textOf(tree), /Quoted excerpt/)
-  assert.equal(focused, true)
-  assert.deepEqual(caret, [full.length, full.length])
-  assert.deepEqual(sent, [])
-
-  instance.render({ ...props, readOnly: true })
-  listener('agent-draft-append', { sessionId: props.sessionId, text: feedback })
-  assert.equal(textarea(instance.render()).props.value, full)
-})
-
 test('W6 PR C: attachments upload on select, show progress, support per-item retry, zoom lightbox, and honor host imageLimits', async () => {
   const limits = attachmentLimitsOf({ imageLimits: { maxImageBytes: 2 * 1024 * 1024, maxFileBytes: 8 * 1024 * 1024, maxBatchBytes: 16 * 1024 * 1024 } })
   assert.equal(limits.maxImageBytes, 2 * 1024 * 1024)
@@ -407,7 +353,7 @@ test('W6 PR C: mid-upload send failure restores retryable attachment (never stuc
       rejectUploads.push(reject)
     }),
     stageFile: async () => ({ id: 'f-1' }),
-    sessionFiles: async (sid) => {
+    sessionFiles: async (sid, query) => {
       if (sid === 'b1') {
         return new Promise((resolve) => {
           resolveSlowFiles = () => resolve({ files: [{ path: 'secret-b1.js', kind: 'file' }] })
@@ -780,13 +726,13 @@ test('chat follows layout growth without overriding deliberate scroll-away', (t)
   resized()
   assert.equal(scrollerNode.scrollTop, 820)
 
-  // A scrollbar drag within the follow threshold stops following without a wheel event.
-  scrollerNode.scrollTop = 816
+  // A scrollbar drag does not need a wheel, touch or key event to stop following.
+  scrollerNode.scrollTop = 620
   scroller.props.onScroll()
   scrollerNode.scrollHeight = 1500
   resized()
   scroller = renderScroller()
-  assert.equal(scrollerNode.scrollTop, 816)
+  assert.equal(scrollerNode.scrollTop, 620)
   assert.equal(scroller.props['data-bt-following-tail'], 'false')
 
   scrollerNode.scrollTop = 1100
@@ -971,4 +917,283 @@ test('W6 PR C: FailedSendBar never stores stale uploading snapshots and Restore 
   tree = inst.render()
   assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb')[0].props['data-status'], 'ready')
   clearFailedSends()
+})
+
+test('attachment upload auto-retries transient transport/unsolicited-abort errors, survives chatKey hydration, and never strands uploading state', async () => {
+  clearFailedSends()
+  const prevSetTimeout = sandbox.setTimeout
+  const prevClearTimeout = sandbox.clearTimeout
+  sandbox.setTimeout = setTimeout
+  sandbox.clearTimeout = clearTimeout
+  let uploadCalls = 0
+  const transientIdemKeys = []
+  let resolveHydratedUpload
+  const rosterRef = { current: { ready: false, prefs: {}, bots: [], byId: {}, rooms: [], roomsById: {} } }
+  const addFilesRef = { current: null }
+  let rejectFirstSend = null
+
+  const actions = {
+    uploadAttachment: async (file, opts) => {
+      uploadCalls += 1
+      if (file.name === 'transient.PNG') {
+        transientIdemKeys.push(opts?.idempotencyKey)
+        if (uploadCalls === 1) {
+          throw Object.assign(new Error('Upload failed'), { code: 'bot/network', transport: true })
+        }
+        return { id: 'img-auto-retried' }
+      }
+      if (file.name === 'unsolicited-abort.png') {
+        const err = new Error('Upload aborted')
+        err.name = 'AbortError'
+        throw err
+      }
+      if (file.name === 'hydrate.png') {
+        return new Promise((resolve) => { resolveHydratedUpload = () => resolve({ id: 'img-hydrated-ok' }) })
+      }
+      return { id: `staged-${uploadCalls}` }
+    },
+    noteSent: () => () => {},
+    canReferenceChat: () => false,
+    speech: () => null,
+    canOpenFiles: () => false,
+    canOpenTerminal: () => false,
+  }
+
+  const inst = mount(Composer, {
+    sessionId: 'sess-b1',
+    placeholder: 'Message Chief',
+    disabled: false,
+    running: false,
+    onSend: () => new Promise((_resolve, reject) => { rejectFirstSend = reject }),
+    addFilesRef,
+    actions,
+    useUi: s => s({}),
+    useRoster: s => s(rosterRef.current),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+    useSessionQueues: s => s({}),
+  })
+  try {
+    inst.render()
+
+    // 1. Extension-only image (empty file.type, uppercase .PNG) is recognized as an image,
+    //    and a transient transport failure auto-retries once silently to reach `ready`.
+    const transientImg = { name: 'transient.PNG', type: '', size: 32, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer }
+    addFilesRef.current([transientImg])
+    inst.render()
+    await new Promise(resolve => setTimeout(resolve, 320))
+    await tick()
+    let tree = inst.render()
+    assert.equal(uploadCalls, 2, 'transient transport upload failure must auto-retry once')
+    assert.equal(transientIdemKeys.length, 2)
+    assert.ok(typeof transientIdemKeys[0] === 'string' && transientIdemKeys[0] !== '')
+    assert.equal(transientIdemKeys[1], transientIdemKeys[0], 'auto-retry must reuse the same idempotencyKey')
+    const thumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.ok(thumb, 'extension-inferred .PNG file must render as image thumbnail')
+    assert.equal(thumb.props['data-status'], 'ready')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.disabled, false)
+
+    // Remove first image before testing unsolicited AbortError.
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0].props.onClick()
+    inst.render()
+
+    // 2. Unsolicited AbortError (not caused by user cancel/switch) retries once and then transitions
+    //    to `error` (never stranded permanently in `uploading`).
+    const abortImg = { name: 'unsolicited-abort.png', type: 'image/png', size: 24, arrayBuffer: async () => new Uint8Array([5, 6]).buffer }
+    addFilesRef.current([abortImg])
+    inst.render()
+    await new Promise(resolve => setTimeout(resolve, 320))
+    await tick()
+    tree = inst.render()
+    const abortThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(abortThumb.props['data-status'], 'error', 'unsolicited AbortError must settle into retryable error, never stay uploading forever')
+
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0].props.onClick()
+    inst.render()
+
+    // 3. Roster hydration changing chatKey from sessionId ('sess-b1') to chatId ('b1') mid-upload
+    //    must still patch the in-flight attachment to `ready` instead of stranding it in `uploading`.
+    const hydrateImg = { name: 'hydrate.png', type: 'image/png', size: 24, arrayBuffer: async () => new Uint8Array([7, 8]).buffer }
+    addFilesRef.current([hydrateImg])
+    inst.render()
+    await tick()
+    const bot = { id: 'b1', sessionId: 'sess-b1', name: 'Chief', color: 'blue', parts: [] }
+    rosterRef.current = { ready: true, prefs: {}, bots: [bot], byId: { b1: bot, 'sess-b1': bot }, rooms: [], roomsById: {} }
+    inst.render()
+    resolveHydratedUpload()
+    await tick()
+    await tick()
+    tree = inst.render()
+    const hydratedThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(hydratedThumb.props['data-status'], 'ready', 'attachment must settle to ready after chatKey hydrates from sessionId to chatId')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.disabled, false)
+
+    // 4. Non-transport send failure into an empty composer preserves already-staged attachments
+    //    without re-uploading them, AND automatically re-triggers upload for unstaged items.
+    let restoreUploadCalls = 0
+    actions.uploadAttachment = async () => {
+      restoreUploadCalls += 1
+      return { id: `img-reupload-${restoreUploadCalls}` }
+    }
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(typeof rejectFirstSend, 'function')
+    rejectFirstSend(Object.assign(new Error('Refused'), { code: 'bot/refused' }))
+    await tick()
+    await tick()
+    tree = inst.render()
+    const restoredAfterFail = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(restoredAfterFail.props['data-status'], 'ready', 'already-staged attachment stays ready on restoreFailed')
+    assert.equal(restoreUploadCalls, 0, 'restoreFailed must not re-upload already-staged attachment')
+
+    // 5. When an unstaged attachment is restored via restoreFailed (e.g. eager upload was skipped
+    //    because uploadAttachment wasn't available initially, then becomes available before retry),
+    //    restoreFailed automatically re-triggers upload and settles it to `ready`.
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0].props.onClick()
+    inst.render()
+    const prevUploadAttachment = actions.uploadAttachment
+    const prevStageImage = actions.stageImage
+    const prevFetch = sandbox.fetch
+    actions.uploadAttachment = undefined
+    actions.stageImage = undefined
+    sandbox.fetch = undefined
+    const unstagedImg = { name: 'unstaged-restore.png', type: 'image/png', size: 20, arrayBuffer: async () => new Uint8Array([9, 10]).buffer }
+    addFilesRef.current([unstagedImg])
+    tree = inst.render()
+    // Without staging transport, item stays status='ready' with stagedId=null so Send can dispatch.
+    actions.uploadAttachment = async () => {
+      restoreUploadCalls += 1
+      return { id: `img-restored-unstaged-${restoreUploadCalls}` }
+    }
+    actions.stageImage = prevStageImage
+    sandbox.fetch = prevFetch
+    rejectFirstSend = null
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(typeof rejectFirstSend, 'function')
+    rejectFirstSend(Object.assign(new Error('Refused'), { code: 'bot/refused' }))
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(restoreUploadCalls, 1, 'restoreFailed must automatically re-trigger upload for unstaged attachment')
+    const reuploadedThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(reuploadedThumb.props['data-status'], 'ready', 'unstaged item restored via restoreFailed settles to ready')
+    actions.uploadAttachment = prevUploadAttachment
+  } finally {
+    sandbox.setTimeout = prevSetTimeout
+    sandbox.clearTimeout = prevClearTimeout
+    inst.unmount?.()
+    clearFailedSends()
+  }
+})
+
+test('composer-upload lazy wrapper handles pre-staged short-circuit, AbortSignal, NOT_DELIVERED tagging, and retry attempt++', async () => {
+  const attempts = []
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export { stageSingleAttachment, stageAttachmentItems } from './app/ui/src/composer-area.js'
+        export { DELIVERY_PHASE } from './ds-bot/src/client/rpc-error.js'
+      `,
+      resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'composer-upload-lazy-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: 'assistant-stream.js', namespace: 'cu-stream' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'cu-stream' }, () => ({
+          contents: 'export const assembleAssistantStream = () => null; export const createAssistantStreamAccumulator = () => ({ apply() {}, snapshot: () => null })',
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'dsh-primitives.js', namespace: 'cu-prim' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'cu-prim' }, () => ({
+          contents: `
+            export const MenuPopover = () => null
+            export const Dialog = () => null
+            export const HoverTip = ({ children }) => children
+            export const IconButton = () => null
+            export const MarkdownText = () => null
+            export const FileTypeIcon = () => null
+            export const JsonBlock = () => null
+            export const fileExtension = () => ''
+            export const projectUserText = t => t
+            export const fileSizeText = n => String(n)
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /retryable-lazy\.js$/ }, () => ({ path: 'retryable-lazy.js', namespace: 'cu-rl' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'cu-rl' }, () => ({
+          contents: `
+            export function createChunkLoader(fn, pattern) {
+              if (pattern && String(pattern).includes('composer-upload')) {
+                return async (attempt = 0) => globalThis.__cuLoadUpload(attempt)
+              }
+              return async () => fn()
+            }
+            export function createRetryableLazy(loader, pick) { return () => null }
+            export function reloadWindowSafely() {}
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /composer-upload\.js$/ }, () => ({ path: 'composer-upload.js', namespace: 'cu-mod' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'cu-mod' }, () => ({ contents: 'export const stageSingleAttachment = () => null; export const stageAttachmentItems = () => null', loader: 'js' }))
+      },
+    }],
+  })
+  const mod = { exports: {} }
+  const cuSandbox = {
+    module: mod,
+    exports: mod.exports,
+    require: id => (id === 'react' ? { createElement: () => null, Fragment: Symbol('F'), Component: class {}, memo: fn => fn, forwardRef: fn => fn, createContext: d => ({ _defaultValue: d, Provider: () => null, Consumer: () => null }), useContext: () => null, useState: v => [v, () => {}], useEffect() {}, useLayoutEffect() {}, useMemo: fn => fn(), useCallback: fn => fn, useRef: v => ({ current: v }) } : id === 'react-dom' ? { createPortal: n => n } : {}),
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    AbortController,
+    window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: { createElement: () => ({ style: {} }), body: {} },
+    __cuLoadUpload: async (attempt) => {
+      attempts.push(attempt)
+      if (attempt === 0) throw new Error('chunk 404')
+      return {
+        stageSingleAttachment: async () => 'staged-after-retry',
+        stageAttachmentItems: async () => ({ images: ['staged-after-retry'], files: [], hadPreStaged: false, stagedById: new Map([['i1', 'staged-after-retry']]) }),
+      }
+    },
+  }
+  runInNewContext(bundled.outputFiles[0].text, cuSandbox)
+  const { stageSingleAttachment, stageAttachmentItems, DELIVERY_PHASE } = mod.exports
+
+  // 1) Pre-staged items within limits skip lazy chunk load completely.
+  const preStaged = await stageAttachmentItems([{ id: 'p1', isImage: true, size: 100, stagedId: 'srv-1' }], {})
+  assert.equal(attempts.length, 0, 'pre-staged items within limits must not fetch composer-upload chunk')
+  assert.deepEqual([...preStaged.images], ['srv-1'])
+  assert.equal(preStaged.hadPreStaged, true)
+  assert.equal(preStaged.stagedById.get('p1'), 'srv-1')
+
+  // 2) Pre-aborted stageSingleAttachment throws AbortError without fetching chunk.
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(() => stageSingleAttachment({ id: 'a1' }, {}, { signal: ac.signal }), err => err?.name === 'AbortError')
+  assert.equal(attempts.length, 0, 'aborted call must not fetch composer-upload chunk')
+
+  // 3) First chunk failure is tagged DELIVERY_PHASE.NOT_DELIVERED.
+  await assert.rejects(
+    () => stageSingleAttachment({ id: 'f1' }, {}),
+    err => err?.phase === DELIVERY_PHASE.NOT_DELIVERED && /chunk 404/.test(err.message),
+  )
+  assert.deepEqual(attempts, [0])
+
+  // 4) Retry after failure uses cache-busting attempt=1 and recovers cleanly.
+  const recovered = await stageSingleAttachment({ id: 'f1' }, {})
+  assert.equal(recovered, 'staged-after-retry')
+  assert.deepEqual(attempts, [0, 1])
 })

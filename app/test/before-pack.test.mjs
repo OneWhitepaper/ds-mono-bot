@@ -1,14 +1,48 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Arch } from 'electron-builder'
 import { archProblem, beforePack as runBeforePack, officeRuntimeRequest } from '../scripts/before-pack.mjs'
 import { runtimeTarget } from '../scripts/prepare-runtime.mjs'
+import { prepareSayHand } from '../scripts/prepare-sayhand.mjs'
 
 function beforePack(context, prepare, exists, options) {
-  return runBeforePack(context, prepare, exists, { checkPlugin: async () => {}, ...options })
+  return runBeforePack(context, prepare, exists, {
+    checkPlugin: async () => {}, prepareFlow: async () => {}, prepareSayHand: async () => {}, ...options,
+  })
 }
+
+test('only Windows x64 builds prepare SayHand', async () => {
+  const platforms = []
+  const packager = { projectDir: 'app-dir', appInfo: { version: '1.0.0' } }
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    await beforePack({ arch: Arch[process.arch], electronPlatformName: platform, packager }, async () => {}, () => true, {
+      prepareSayHand: async () => { platforms.push(platform) },
+      buildHelper: async () => ({ bundle: 'MoMo Computer Use.app' }),
+      notarizeHelper: async () => {},
+      env: { MOMO_NOTARY_PROFILE: 'momo-test' },
+    })
+  }
+  assert.deepEqual(platforms, process.arch === 'x64' ? ['win32'] : [])
+})
+
+test('a bad SayHand cache and replacement leave the prepared runtime intact', async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'momo-sayhand-'))
+  t.after(() => rmSync(cache, { recursive: true, force: true }))
+  const output = join(cache, 'sayhand-x64')
+  mkdirSync(output)
+  writeFileSync(join(output, 'sayhand.exe'), 'previous')
+  writeFileSync(join(cache, 'sayhand-0.2.0-windows-x64.zip'), 'incomplete')
+  let downloads = 0
+  await assert.rejects(prepareSayHand({
+    cache, output,
+    fetchImpl: async () => { downloads++; return new Response('invalid') },
+  }), /SayHand release checksum mismatch/u)
+  assert.equal(downloads, 1)
+  assert.equal(readFileSync(join(output, 'sayhand.exe'), 'utf8'), 'previous')
+})
 
 test('a build for the architecture of this Node goes on', async () => {
   assert.equal(archProblem({ target: 'arm64', platform: 'darwin', host: 'arm64' }), undefined)
@@ -16,12 +50,15 @@ test('a build for the architecture of this Node goes on', async () => {
   const asked = []
   const packager = { projectDir: 'app-dir', appInfo: { version: '0.0.0' } }
   const helpers = []
+  let flowBuilt = false
   await beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async (request) => { asked.push(request) }, () => true, {
+    prepareFlow: async () => { flowBuilt = true },
     buildHelper: async request => { helpers.push(request); return { bundle: 'MoMo Computer Use.app' } },
     notarizeHelper: async () => {},
     env: { MOMO_SKIP_NOTARIZATION: '1' },
   })
   assert.equal(asked.length, 1)
+  assert.equal(flowBuilt, true)
   assert.equal(asked[0].target, runtimeTarget(process.platform, process.arch))
   assert.equal(asked[0].output, join('app-dir', 'build', 'runtime'))
   assert.deepEqual(helpers, process.platform === 'darwin' ? [{ platform: 'darwin', arch: process.arch, version: '0.0.0' }] : [])

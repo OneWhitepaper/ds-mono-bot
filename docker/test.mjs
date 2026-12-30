@@ -151,21 +151,18 @@ JS
   `
   const deadline = Date.now() + 45_000
   let ready = false
+  let loginUrl
   while (Date.now() < deadline) {
-    if (docker(['exec', server, 'node', '--input-type=module', '-e', probe], { allowFailure: true }).status === 0) {
-      ready = true
-      break
+    if (!ready) ready = docker(['exec', server, 'node', '--input-type=module', '-e', probe], { allowFailure: true }).status === 0
+    if (ready) {
+      // DSH announces the login URL after its startup audit, which can outlast HTTP readiness.
+      const logs = docker(['logs', server])
+      loginUrl = (logs.stdout + logs.stderr).match(/http:\/\/127\.0\.0\.1:3080\/\?token=[^\s]+/)?.[0]
+      if (loginUrl) break
     }
     await setTimeout(300)
   }
   assert.ok(ready, 'web server must answer HTTP after ownership migration')
-  const loginDeadline = Date.now() + 15_000
-  let loginUrl
-  while (loginUrl === undefined && Date.now() < loginDeadline) {
-    const logs = docker(['logs', server])
-    loginUrl = (logs.stdout + logs.stderr).match(/^dsh web: (http:\/\/\S+)$/m)?.[1]
-    if (loginUrl === undefined) await setTimeout(300)
-  }
   assert.ok(loginUrl, 'web server must provide a login URL')
   const loginTarget = new URL(loginUrl)
   assert.equal(loginTarget.origin, `http://${address}:3080`, 'login URL must target the container listener')

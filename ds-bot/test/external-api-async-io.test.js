@@ -9,18 +9,6 @@ import { test } from 'node:test'
 import { createApiAuth } from '../src/host/api/auth.js'
 import { createApiRoutes, UPLOAD_BODY_LIMIT } from '../src/host/api/routes.js'
 
-function cleanUpRoutes(t, home, routes, auth) {
-  // Upload cleanup and the last usage write can still be touching the directory.
-  t.after(async () => {
-    try {
-      await routes.dispose()
-      await auth?.dispose()
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  })
-}
-
 function authHarness(t) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-async-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -119,8 +107,15 @@ test('the audit writer recovers after the audit file is removed externally', asy
 
 function uploadHarness(t) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-async-up-'))
-  const routes = createApiRoutes({ home, ctx: {}, state: {} }, { auth: {}, runs: {}, sseClients: new Set() })
-  cleanUpRoutes(t, home, routes)
+  let routes
+  t.after(async () => {
+    try {
+      await routes?.dispose()
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
+  routes = createApiRoutes({ home, ctx: {}, state: {} }, { auth: {}, runs: {}, sseClients: new Set() })
   const upload = (keyId, bytes, { headers = {} } = {}) => {
     const req = Readable.from([bytes])
     req.method = 'POST'
@@ -189,6 +184,14 @@ test('upload mime sniffing and byte integrity survive the async write path', asy
 
 test('resolving an attachment whose staged file vanished reports invalid-attachment', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-async-resolve-'))
+  let routes
+  t.after(async () => {
+    try {
+      await routes?.dispose()
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
   const rt = { home, ctx: {}, state: {}, botOf: id => ({ id, name: id }) }
   const runs = {
     async startBotRun({ attachments }) {
@@ -197,8 +200,7 @@ test('resolving an attachment whose staged file vanished reports invalid-attachm
       assert.fail('The missing file should be rejected on load')
     },
   }
-  const routes = createApiRoutes(rt, { auth: {}, runs, sseClients: new Set() })
-  cleanUpRoutes(t, home, routes)
+  routes = createApiRoutes(rt, { auth: {}, runs, sseClients: new Set() })
   const req = Readable.from([Buffer.from('vanishing')])
   req.method = 'POST'
   req.headers = { 'content-type': 'application/octet-stream' }
@@ -406,6 +408,20 @@ test('queued usage and audit writes abort before touching disk if host becomes r
 
 test('revoking token or restricting target during async resolveAttachments blocks dispatch', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-att-toctou-'))
+  let auth
+  let routes
+  // Node's t.after hooks run FIFO: await routes/auth disposal before removing `home`.
+  t.after(async () => {
+    try {
+      try {
+        await routes?.dispose()
+      } finally {
+        await auth?.dispose()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
   const bots = { b1: { id: 'b1', name: 'Chief', private: false } }
   const rooms = { r1: { id: 'r1', name: 'Ops', members: ['b1'] } }
   const rt = {
@@ -415,15 +431,14 @@ test('revoking token or restricting target during async resolveAttachments block
     botOf: id => bots[id],
     roomOf: id => rooms[id],
   }
-  const auth = createApiAuth(rt)
+  auth = createApiAuth(rt)
   let botDispatches = 0
   let groupDispatches = 0
   const runs = {
     startBotRun: async () => { botDispatches += 1; return { run: { runId: 'r_bot', target: { kind: 'bot', id: 'b1' }, status: 'running' }, replayed: false } },
     startGroupRun: async () => { groupDispatches += 1; return { run: { runId: 'r_grp', target: { kind: 'group', id: 'r1' }, status: 'running' }, replayed: false } },
   }
-  const routes = createApiRoutes(rt, { auth, runs, sseClients: new Set() })
-  cleanUpRoutes(t, home, routes, auth)
+  routes = createApiRoutes(rt, { auth, runs, sseClients: new Set() })
 
   const stageUpload = async (principal) => {
     const req = Readable.from([Buffer.from('attachment payload')])
@@ -479,6 +494,20 @@ test('revoking token or restricting target during async resolveAttachments block
 
 test('cross-process api-tokens.json revocation/scope shrink is enforced during resolveAttachments, uploads, and downloads without any watcher', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-xproc-'))
+  let auth
+  let routes
+  // Node's t.after hooks run FIFO: await routes/auth disposal before removing `home`.
+  t.after(async () => {
+    try {
+      try {
+        await routes?.dispose()
+      } finally {
+        await auth?.dispose()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
   const bots = { b1: { id: 'b1', name: 'Chief', private: false } }
   let downloadGate = null
   const rt = {
@@ -492,14 +521,13 @@ test('cross-process api-tokens.json revocation/scope shrink is enforced during r
       return { data: Buffer.from('SECRET_IMAGE_BYTES').toString('base64'), mime: 'image/png' }
     },
   }
-  const auth = createApiAuth(rt)
+  auth = createApiAuth(rt)
   let dispatches = 0
   const runs = {
     startBotRun: async () => { dispatches += 1; return { run: { runId: 'r1', target: { kind: 'bot', id: 'b1' }, status: 'running' }, replayed: false } },
     getFileDescriptor: (ref) => ref === 'f1' ? { kind: 'image', sessionId: 'b1', botId: 'b1', attachmentId: 'a1', name: 'pic.png', mime: 'image/png' } : undefined,
   }
-  const routes = createApiRoutes(rt, { auth, runs, sseClients: new Set() })
-  cleanUpRoutes(t, home, routes, auth)
+  routes = createApiRoutes(rt, { auth, runs, sseClients: new Set() })
 
   const tokensPath = join(home, 'api-tokens.json')
   const editTokensOnDisk = (mutate) => {
@@ -624,12 +652,19 @@ test('read-only tail-write guards abort audit rotation, ENOENT retry, and upload
 
   // 3. handleUpload aborts without writing to api-uploads if host turns read-only mid-request.
   const upHome = mkdtempSync(join(tmpdir(), 'dsb-api-ro-up-'))
+  let upRoutes
+  t.after(async () => {
+    try {
+      await upRoutes?.dispose()
+    } finally {
+      rmSync(upHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
   let upReadOnly
-  const upRoutes = createApiRoutes(
+  upRoutes = createApiRoutes(
     { home: upHome, ctx: {}, state: {}, readOnly: () => upReadOnly },
     { auth: {}, runs: {}, sseClients: new Set() },
   )
-  cleanUpRoutes(t, upHome, upRoutes)
   const slowReq = new Readable({ read() {} })
   slowReq.method = 'POST'
   slowReq.headers = { 'content-type': 'application/octet-stream' }

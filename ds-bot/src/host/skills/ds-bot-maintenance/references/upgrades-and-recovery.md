@@ -29,7 +29,7 @@ Use this reference before upgrading any deployment, repairing a broken install w
 ### 2. Desktop App (`DS_BOT_APP=1`)
 
 1. Use `Settings > About MoMo bot` to check for updates (`latest.yml` / `latest-linux.yml`) or install the signed release package for your OS.
-2. Inspect `Settings > General > Locations` to verify active `DSH_HOME` (saved data directory, `$DS_BOT_HOME`, or new-install default `~/.momo-bot`), workspace (saved directory or new-install default `~/MoMo bot`), and shell data root in `DS_BOT_SHELL_DATA` (`%APPDATA%\MoMo bot` on Windows). Existing teams continue using their saved data and workspace directories.
+2. Inspect `Settings > General > Locations` to verify active `DSH_HOME` (`~/.ds-bot` or `$DS_BOT_HOME`), workspace (`~/MoMo bot`), and shell data root in `DS_BOT_SHELL_DATA` (`%APPDATA%\MoMo bot` on Windows).
 3. If an update leaves broken profile dependencies or stale lock state, quit the Desktop App completely first, check `logs/main.log` (`main.1.log`, `main.2.log`), then run `npx ds-bot doctor --home <DSH_HOME>`.
 
 ### 3. Source Checkout
@@ -38,7 +38,7 @@ Use this reference before upgrading any deployment, repairing a broken install w
 2. Pull the intended branch/tag and rebuild in `ds-bot/`:
    - `npm ci && npm run harness && npm run build`
    - Refresh profile/workspace links if using `install-links` (never hand-edit `ds-bot/client.js` or `ds-bot/link.js`).
-3. Run unit checks (`npm test`, `node scripts/build-client.mjs --check`, `npm run lint`) before restarting `.ds-bot-local` or `start.ps1`.
+3. Run unit checks (`npm test`, `node scripts/build-client.mjs --check`, `npm run lint`) before restarting `.ds-bot-local` or the source launcher (`start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`).
 
 ### 4. Docker Compose
 
@@ -62,6 +62,7 @@ npx ds-bot doctor [--fix] [--home <DSH_HOME>] [--dsh-version <version>]
 
 | Symptom / Error | Root Cause | Verified Remediation |
 |---|---|---|
+| Missing `createSystemMessage`, `ToolBatchExecutionError` or `RemoteError` during host activation, then `state` returns 404 | An incompatible peer can override the host in the plugin, pnpm store or profile | Run doctor, check the reported path and required version, update DSH if needed and reinstall through the DSH plugin manager. Do not delete a shared dependency directory. |
 | `disabling profile plugin row "bot"` | Profile `cordis.patch.yml` or dependency mismatch prevented `ds-bot` from loading or finding matching `@deepseek-ai/*` peers | Inspect `pnpm why @deepseek-ai/`, verify DSH vs `verifiedDsh`/`minBot`, run `npx ds-bot doctor --fix --home <DSH_HOME>` offline |
 | `WEB_PROVIDER_CONFIGURED_MISSING` | `auto` is selected but not registered, typically after `web-search-auto` was disabled | Re-enable `web-search-auto` or have the user configure another registered search provider while preserving the fetch provider; see `docs/known-issues.md` for the profile patch procedure |
 | Pending services / plugin won't finish applying | Unresolved Cordis `inject` dependency or duplicate `@deepseek-ai/*` package instance in profile `node_modules` | Check `diagnostics.jsonl` + `pnpm why @deepseek-ai/`, deduplicate peer installs with `ds-bot doctor --fix` |

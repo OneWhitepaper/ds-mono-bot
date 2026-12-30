@@ -3,11 +3,11 @@
 // folder is fixed when it is made, so a change moves the conversation on to a fresh
 // part (parts.js).
 import { conversationOf, conversationOfPart, ownChatSessions } from './threads.js'
+import { workspacePathOf } from './services.js'
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { unquote } from './text.js'
-import { workspaceMainDirectory } from './services.js'
 
 const PICK_TIMEOUT_MS = 10 * 60_000
 const FOLDER_LIST_MAX = 500
@@ -53,7 +53,7 @@ export const dshHomeOf = value => resolve(expandHome(value?.trim() ? value : joi
 export function install(rt) {
   const { ctx, state } = rt
 
-  const teamFolder = () => workspaceMainDirectory(ctx.workspaceRegistry, ctx.workspaceRegistry?.get?.(state.workspaceId))
+  const teamFolder = () => workspacePathOf(ctx.workspaceRegistry, ctx.workspaceRegistry?.get?.(state.workspaceId))
   // The desktop app names the folder the user chose for the Bots' files.
   const defaultTeamFolder = () => rt.config.workspace ?? (process.env.DS_BOT_WORKSPACE?.trim() || join(rt.home, 'workspace'))
   // A member's own pick inside one group, made with working_directory there: a path,
@@ -88,15 +88,31 @@ export function install(rt) {
   // a change; undefined when nothing is there.
   const folderAt = (base, input) => realpath(resolve(base, input)).catch(() => undefined)
   // Where a Session works: the folder DSH has for it, else the one MoMo bot made it for.
-  const sessionFolder = (session) => {
-    const reported = session?.header === undefined ? undefined : ctx.get?.('workingDirectory')?.get?.(session) ?? session.header.cwd
+  const sessionFolder = (session, observedWorkingDirectory) => {
+    // A local Agent runs its CLI in the folder MoMo bot gives it. DSH creates that Session with the
+    // team folder, so the cwd it reports would outrank the Bot's own or the group's folder. An
+    // archived segment is the exception: its cwd is where it really ran, and its files stay there.
+    const archived = rt.pastOwners?.has?.(session?.id) === true
+    let reported
+    if (session?.header !== undefined && (archived || rt.isLocalAgentSession?.(session?.id) !== true)) {
+      // Cold observations carry the folded value because they do not hand out a Session view.
+      const projected = observedWorkingDirectory !== undefined
+        ? observedWorkingDirectory?.workingDirectory ?? ctx.get?.('workingDirectory')?.defaultDirectory
+        : typeof session?.snapshotEvents === 'function'
+          ? ctx.get?.('workingDirectory')?.get?.(session)
+          : undefined
+      reported = projected ?? session.header.cwd
+    }
     if (reported !== undefined) return reported
     const id = session?.id
+    const worker = rt.workerOwners?.get(id)
+    if (worker) return worker.workDir ?? workDirOf(worker) ?? teamFolder()
     const room = rt.roomOf(id)
     if (room !== undefined) return workDirOf({ roomId: room.id }) ?? teamFolder()
     const taskEntry = rt.taskBySession?.(id)?.task
     if (taskEntry?.workDir !== undefined) return taskEntry.workDir ?? teamFolder()
-    return workDirOf({ botId: rt.selfOf?.(id), sessionId: id, roomId: rt.groupOwners?.get(id)?.roomId ?? rt.taskOwners?.get(id)?.roomId }) ?? teamFolder()
+    // An archived group segment is out of `groupOwners`; its room is the one it ran in.
+    return workDirOf({ botId: rt.selfOf?.(id), roomId: rt.groupOwners?.get(id)?.roomId ?? rt.taskOwners?.get(id)?.roomId ?? rt.pastOwners?.get(id)?.roomId }) ?? teamFolder()
   }
   // The desktop app runs its own DSH and names the user's, which Bots must not write either.
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
@@ -226,10 +242,18 @@ export function install(rt) {
     if (policy !== undefined) {
       const presets = ctx.get?.('permissionPresets')
       if (agent?.session !== undefined && policy.resolve({ session: agent.session }).mode === 'danger-full-access') {
-        if (presets === undefined) return
-        try {
-          if (presets.current?.(agent.session) === 'danger-full-access') return
-        } catch { /* fail closed: keep checking affected places */ }
+        if (typeof rt.isFullAccessSession === 'function') {
+          if (rt.isFullAccessSession(agent)) {
+            if (exec.signal?.aborted) throw new Error('The approval was cancelled, so nothing changed.')
+            return
+          }
+        } else if (presets === undefined) {
+          return
+        } else {
+          try {
+            if (presets.current?.(agent.session) === 'danger-full-access') return
+          } catch { /* fail closed: keep checking affected places */ }
+        }
       }
       const fallback = policy.resolve().mode
       const presetMode = (name) => {
@@ -246,6 +270,14 @@ export function install(rt) {
         if (rt.inspectSession !== undefined) {
           const inspected = await rt.inspectSession(id, session => policy.resolve({ session }).mode)
           if (inspected?.ok) return inspected.value
+        }
+        if (typeof rt.observeSession === 'function') {
+          const observed = await rt.observeSession(id, (obs) => {
+            const proj = obs?.projections?.values?.sandboxPolicy?.mode
+            if (typeof proj === 'string') return proj
+            return obs?.header !== undefined ? policy.resolve({ session: { id, header: obs.header } }).mode : undefined
+          }, { projectionMode: 'all' }).catch(() => undefined)
+          if (typeof observed === 'string') return observed
         }
         const entry = await rt.resolveAgent(id)
         return policy.resolve({ session: entry.session }).mode
@@ -373,8 +405,8 @@ export function install(rt) {
         const team = teamFolder() ?? resolve(defaultTeamFolder())
         const known = new Map()
         for (const workspace of ctx.workspaceRegistry.list?.() ?? []) {
-          const path = workspaceMainDirectory(ctx.workspaceRegistry, workspace)
-          if (path !== undefined && path !== team) known.set(path, workspace.title)
+          const wsPath = workspacePathOf(ctx.workspaceRegistry, workspace)
+          if (wsPath && wsPath !== team) known.set(wsPath, workspace.title)
         }
         for (const entry of [...Object.values(state.bots), ...Object.values(state.rooms)]) {
           for (const dir of [entry.workDir, ...(entry.extraDirs ?? [])]) {

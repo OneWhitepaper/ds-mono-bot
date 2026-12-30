@@ -1,12 +1,13 @@
 import { t } from './i18n.js'
 import { inboxConversations } from './inbox-model.js'
+import { STORAGE } from './storage.js'
 
 // Notifications for a window the user is not looking at (#1504): which events deserve
 // one, what it may say, and the switches that keep it quiet. The shell decides whether
 // the window is in front; this decides whether the event is the user's to see.
 
 /** The stored switches: notifications on, and the conversations kept quiet. */
-export const NOTIFY_KEY = 'ds-bot:notify'
+export const NOTIFY_KEY = STORAGE.notify
 
 /**
  * Whether a session status change deserves a notification.

@@ -1,5 +1,6 @@
-// MoMo retains per-Bot tasks and foreground handoff. Saved work must keep
-// its task session, and old task sessions must stay private after deletion.
+// Tests for retiring per-Bot background task sub-sessions (L3) and live
+// foreground-to-background handoff (L4) while keeping multi-Bot delegation,
+// slow shell native background jobs, and safe legacy upgrade migration (#2808).
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,14 +8,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '../index.js'
 import { TEAM_TOOLS, BACKGROUND_WAIT_MS } from '../src/host/constants.js'
-import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { fakeContext } from './fake-ctx.js'
 
 const tempDirs = []
 const disposers = []
 
 function makeHome(tag) {
-  const dir = mkdtempSync(join(tmpdir(), `dsb-task-compat-${tag}-`))
+  const dir = mkdtempSync(join(tmpdir(), `dsb-retire-${tag}-`))
   tempDirs.push(dir)
   return dir
 }
@@ -28,11 +28,11 @@ afterEach(async () => {
   }
 })
 
-describe('MoMo background task compatibility', () => {
-  it('keeps task tools beside team delegation and native shell jobs', () => {
-    const taskTools = ['task_start', 'task_send', 'task_stop', 'task_list', 'task_read']
-    for (const name of taskTools) {
-      assert.equal(TEAM_TOOLS.includes(name), true, `${name} must remain in TEAM_TOOLS`)
+describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', () => {
+  it('registers zero task_* tools while keeping delegate_work, cancel_work, note_bot, and slow shell background config', () => {
+    const retired = ['task_start', 'task_send', 'task_stop', 'task_list', 'task_read']
+    for (const name of retired) {
+      assert.equal(TEAM_TOOLS.includes(name), false, `${name} must not remain in TEAM_TOOLS`)
     }
     assert.ok(TEAM_TOOLS.includes('delegate_work'))
     assert.ok(TEAM_TOOLS.includes('cancel_work'))
@@ -44,12 +44,34 @@ describe('MoMo background task compatibility', () => {
     const rt = createRuntime(ctx, { home })
     disposers.push(() => ctx.dispose?.())
     const names = rt.teamTools.map(tool => tool.name)
-    for (const name of taskTools) {
-      assert.equal(names.includes(name), true, `${name} must remain registered in rt.teamTools`)
+    for (const name of retired) {
+      assert.equal(names.includes(name), false, `${name} must not be registered in rt.teamTools`)
     }
   })
 
-  it('settles a stranded saved task without moving its chat or retiring unrelated delegation', async () => {
+  it('refuses fg-handoff and per-Bot task creation with bot/unsupported and exposes empty task views', async () => {
+    const home = makeHome('unsupported')
+    const ctx = fakeContext()
+    const rt = createRuntime(ctx, { home })
+    disposers.push(() => ctx.dispose?.())
+
+    assert.equal(rt.canMoveForeground(), false)
+    assert.deepEqual(rt.canBackgroundView(), {})
+    assert.equal(rt.shouldSpawnPeerTask(), false)
+    assert.equal(rt.mustIsolateHiddenWork(), false)
+    assert.deepEqual(rt.taskViewOf({ id: 'b1', tasks: [{ id: 't1', status: 'running' }] }), [])
+
+    await assert.rejects(
+      () => rt.moveForegroundToBackground({ botId: 'b1' }),
+      err => err?.code === 'bot/unsupported',
+    )
+    await assert.rejects(
+      () => rt.startTask('s1', { title: 'x', brief: 'y' }),
+      err => err?.code === 'bot/unsupported',
+    )
+  })
+
+  it('cleanly retires legacy active bot.tasks[] in state.json and task:* works in SQLite on startup without losing archived session ids', async () => {
     const home = makeHome('legacy-upgrade')
     writeFileSync(join(home, 'state.json'), JSON.stringify({
       version: 1,
@@ -68,6 +90,7 @@ describe('MoMo background task compatibility', () => {
         },
       },
       rooms: {},
+      pendingHandoffInputs: [{ id: 'stale-1', botId: 'main' }],
     }), 'utf8')
 
     const ctx = fakeContext()
@@ -101,19 +124,19 @@ describe('MoMo background task compatibility', () => {
       bodyPreview: 'Please review PR',
     })
 
-    const reports = []
-    rt.deliver = async (input) => { reports.push(input) }
-    await rt.reconcileTasksAfterRestart()
+    const res = await rt.reconcileTasksAfterRestart()
+    assert.ok(res.retiredStateTasks >= 1)
+    assert.equal(res.retiredCoordWorks, 1)
 
     const bot = rt.botOf('main')
-    const interrupted = bot.tasks.find(t => t.id === 't-active')
-    assert.equal(interrupted.status, 'interrupted')
-    assert.equal(interrupted.sessionId, 'sess-t-active')
-    assert.equal(rt.taskViewOf(bot).find(t => t.id === 't-active').status, 'interrupted')
+    const retired = bot.tasks.find(t => t.id === 't-active')
+    assert.equal(retired.status, 'stopped')
+    assert.equal(retired.retired, true)
+    assert.equal(retired.sessionId, 'sess-t-active', 'historical sessionId must stay intact for archive recall')
     assert.equal(bot.tasks.find(t => t.id === 't-done').status, 'done')
-    assert.equal(rt.chatOf(bot.id), 'sess-main')
-    assert.ok(reports.some(report => report.taskId === 't-active' && report.role === 'task-report'))
+    assert.equal(rt.state.pendingHandoffInputs, undefined)
 
+    // Legacy `task:*` work is settled stopped; live Bot-to-Bot delegation (even with `task:*` logicalAddress) is untouched.
     assert.equal(db.getWork('task:t-active').status, 'stopped')
     assert.notEqual(db.getWork('ex-live-delegation').status, 'stopped')
   })
@@ -163,65 +186,234 @@ describe('MoMo background task compatibility', () => {
     assert.ok(archive.sessionIds.includes('sess-priv-task-seg0'), 'legacy task segment sessionId must remain protected in privateArchives')
   })
 
-  it('restores queued and paused peer work in its original background sessions', async () => {
-    const home = makeHome('saved-handoffs')
-    const cases = [
-      { id: 'queued', sessionId: 'sess-queued', status: 'queued', hasMetadata: true },
-      { id: 'paused', sessionId: 'sess-paused', status: 'needs_verification', hasMetadata: false },
-    ]
+  it('migrates legacy bot-handoff works (apiMeta.taskId), cascades task:* children, handles >1000 settled rows, and moves task_start schedules (P1 regression)', async () => {
+    const home = makeHome('legacy-deep-upgrade')
     writeFileSync(join(home, 'state.json'), JSON.stringify({
       version: 1,
       mainBotId: 'caller',
       bots: {
-        caller: { id: 'caller', name: 'Caller', sessionId: 'sess-caller', createdAt: 1 },
+        caller: { id: 'caller', name: 'Caller', sessionId: 'sess-caller', createdAt: 1, segments: [] },
         worker: {
-          id: 'worker', name: 'Worker', sessionId: 'sess-worker', createdAt: 2,
-          tasks: cases.map(({ id, sessionId }) => ({
-            id, sessionId, title: id, status: 'running', origin: 'bot-handoff',
-            exchangeId: `ex-${id}`, from: 'sess-worker', startedAt: 10, updatedAt: 10,
-          })),
+          id: 'worker',
+          name: 'Worker',
+          sessionId: 'sess-worker',
+          createdAt: 2,
+          segments: [],
+          tasks: [
+            { id: 't-root', title: 'Legacy root task', origin: 'task-start', from: 'sess-worker', sessionId: 'sess-t-root', status: 'running', startedAt: 10, updatedAt: 10 },
+            { id: 't-handoff-q', title: 'Queued handoff', origin: 'bot-handoff', from: 'sess-worker', sessionId: 'sess-t-handoff-q', status: 'running', startedAt: 11, updatedAt: 11 },
+            { id: 't-handoff-run', title: 'In-flight handoff', origin: 'bot-handoff', from: 'sess-worker', sessionId: 'sess-t-handoff-run', status: 'running', startedAt: 12, updatedAt: 12 },
+            { id: 't-sched', title: 'Old task_start with reminder', origin: 'task-start', from: 'sess-worker', sessionId: 'sess-t-sched', status: 'completed', startedAt: 5, updatedAt: 8, endedAt: 8 },
+          ],
         },
       },
       rooms: {},
     }), 'utf8')
 
-    const savedDb = openCoordinationDb({ home })
-    try {
-      for (const { id, sessionId, status, hasMetadata } of cases) {
-        const workId = `ex-${id}`
-        savedDb.createWork({ workId, botId: 'worker', kind: 'task', logicalAddress: `task:${workId}`, sessionId, status })
-        if (status === 'queued') {
-          savedDb.receiveMessage({ workId, kind: 'request', dedupKey: `req-${id}`, senderBotId: 'caller', bodyPreview: `Goal ${id}`, wake: false })
-        }
-        if (hasMetadata) savedDb.updateApiMeta(workId, { taskId: id, origin: 'bot-handoff' })
-      }
-    } finally {
-      savedDb.close()
-    }
-
+    const archived = []
+    const movedSchedules = []
     const ctx = fakeContext()
+    ctx.workspaceRegistry = {
+      archivedSessionIds: new Set(),
+      archiveSession: async (id) => {
+        archived.push(id)
+        ctx.workspaceRegistry.archivedSessionIds.add(id)
+      },
+    }
     const rt = createRuntime(ctx, { home })
     disposers.push(() => ctx.dispose?.())
-    // Inspect persisted recovery before dispatch claims the queued request.
-    rt.kickScheduler = async () => {}
-    await rt.adoptLiveWork()
-    await rt.reconcileTasksAfterRestart()
+    await rt.load()
+    rt.moveSchedules = async (fromId, toId) => { movedSchedules.push([fromId, toId]) }
 
     const db = rt.coordDb
+    db.ensureForegroundWork({ botId: 'caller', sessionId: 'sess-caller' })
+    db.ensureForegroundWork({ botId: 'worker', sessionId: 'sess-worker' })
 
-    for (const { id, sessionId, status, hasMetadata } of cases) {
-      const workId = `ex-${id}`
-      const work = db.getWork(workId)
-      assert.equal(work.sessionId, sessionId, 'a recovered delegation must never be rebound to the foreground')
-      assert.equal(work.status, status)
-      assert.equal(work.apiMeta?.taskId, hasMetadata ? id : undefined)
-      assert.equal(db.listInbox(workId, { unreadOnly: true }).length, status === 'queued' ? 1 : 0)
-      assert.equal(rt.taskOwners.get(sessionId)?.taskId, id)
-      const task = rt.taskViewOf(rt.botOf('worker')).find(item => item.id === id)
-      assert.equal(task.sessionId, sessionId)
-      assert.equal(task.status, status === 'queued' ? 'running' : 'waiting_work')
-    }
-    assert.equal(rt.chatOf('worker'), 'sess-worker')
+    // Seed >1,050 settled history rows inside one SQLite transaction so Windows NTFS
+    // does not pay 1,050 separate fsync commits while still testing >1000-row scans.
+    db.transaction(() => {
+      for (let i = 0; i < 1050; i += 1) {
+        const id = `settled-hist-${i}`
+        db.createWork({ workId: id, botId: 'worker', kind: 'task', logicalAddress: `hist:${id}`, sessionId: 'sess-worker', status: 'done' })
+      }
+    })
+
+    // 1) Legacy `task:t-root` with an active child delegation (`ex-child-of-task`).
+    db.createWork({ workId: 'task:t-root', botId: 'worker', kind: 'task', logicalAddress: 'task:t-root', sessionId: 'sess-t-root', status: 'running' })
+    rt.openCall({
+      workId: 'ex-child-of-task',
+      parentWorkId: 'task:t-root',
+      callerBotId: 'worker',
+      calleeBotId: 'caller',
+      returnAddr: 'task:t-root',
+      title: 'Child call spawned by retired task',
+      sessionId: 'sess-caller',
+      initialMessage: { dedupKey: 'req-child-1', senderAddress: 'task:t-root', senderBotId: 'worker', bodyPreview: 'Help' },
+    })
+
+    // 2) Queued unconsumed legacy `bot-handoff` delegation (`apiMeta.taskId = 't-handoff-q'`) -> rebound to `sess-worker`.
+    rt.openCall({
+      workId: 'ex-handoff-queued',
+      parentWorkId: 'fg:caller',
+      callerBotId: 'caller',
+      calleeBotId: 'worker',
+      returnAddr: 'fg:caller',
+      title: 'Queued handoff work',
+      sessionId: 'sess-t-handoff-q',
+      initialMessage: { dedupKey: 'req-hq-1', senderAddress: 'fg:caller', senderBotId: 'caller', bodyPreview: 'Queued work' },
+    })
+    db.updateApiMeta('ex-handoff-queued', { taskId: 't-handoff-q', origin: 'bot-handoff' })
+
+    // 3) In-flight legacy `bot-handoff` delegation (`apiMeta.taskId = 't-handoff-run'`) -> stopped & wakes caller parent.
+    rt.openCall({
+      workId: 'ex-handoff-running',
+      parentWorkId: 'fg:caller',
+      callerBotId: 'caller',
+      calleeBotId: 'worker',
+      returnAddr: 'fg:caller',
+      title: 'In-flight handoff work',
+      sessionId: 'sess-t-handoff-run',
+      initialMessage: { dedupKey: 'req-hr-1', senderAddress: 'fg:caller', senderBotId: 'caller', bodyPreview: 'Running work' },
+    })
+    db.updateApiMeta('ex-handoff-running', { taskId: 't-handoff-run', origin: 'bot-handoff' })
+    db.markDelivered('ex-handoff-running', 1)
+
+    // The rebind is durable before any scheduler pass; keep that fire-and-forget
+    // pass from racing the assertion of the intermediate queued state.
+    const kickScheduler = rt.kickScheduler
+    rt.kickScheduler = () => Promise.resolve()
+    const res = await rt.reconcileTasksAfterRestart()
+    rt.kickScheduler = kickScheduler
+    assert.ok(res.retiredCoordWorks >= 3)
+
+    // `task:t-root` AND its child `ex-child-of-task` are both cascaded to stopped.
+    assert.equal(db.getWork('task:t-root').status, 'stopped')
+    assert.equal(db.getWork('ex-child-of-task').status, 'stopped')
+
+    // Unconsumed queued legacy `bot-handoff` is seamlessly rebound to `sess-worker` and stays idempotent across re-runs!
+    const rebound = db.getWork('ex-handoff-queued')
+    assert.equal(rebound.status, 'queued')
+    assert.equal(rebound.sessionId, 'sess-worker')
+    assert.equal(rebound.apiMeta?.taskId, undefined)
+    await rt.reconcileTasksAfterRestart()
+    assert.ok(['queued', 'running'].includes(db.getWork('ex-handoff-queued').status), 'second startup reconciliation must not stop already-rebound delegation')
+    assert.equal(db.getWork('ex-handoff-queued').sessionId, 'sess-worker')
+
+    // In-flight legacy `bot-handoff` is stopped AND notified parent `fg:caller`.
+    assert.equal(db.getWork('ex-handoff-running').status, 'stopped')
+    const callerInbox = db.listInbox('fg:caller')
+    assert.ok(callerInbox.some(m => m.payload?.replyTo === 'ex-handoff-running'), 'caller parent must be notified when in-flight legacy bot-handoff is retired')
+
+    // Ordinary legacy `task_start` session (<= 50) migrated its schedules to `sess-worker` and archived!
+    assert.ok(movedSchedules.some(([from, to]) => from === 'sess-t-sched' && to === 'sess-worker'), 'ordinary task_start schedules must migrate to foreground chat')
+    assert.ok(archived.includes('sess-t-sched'), 'ordinary task_start session must be archived on upgrade')
+  })
+
+  it('matches active legacy bot-handoff works strictly by sessionId fallback even when apiMeta/meta lack taskId (Round 2 P1 regression)', async () => {
+    const home = makeHome('legacy-session-fallback')
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotId: 'caller',
+      bots: {
+        caller: { id: 'caller', name: 'Caller', sessionId: 'sess-caller', createdAt: 1, segments: [] },
+        worker: {
+          id: 'worker',
+          name: 'Worker',
+          sessionId: 'sess-worker',
+          createdAt: 2,
+          segments: [],
+          tasks: [
+            { id: 't-nometa-q', title: 'Queued no-meta handoff', origin: 'bot-handoff', from: 'sess-worker', sessionId: 'sess-nometa-q', status: 'running', startedAt: 10, updatedAt: 10 },
+            { id: 't-nometa-run', title: 'In-flight no-meta handoff', origin: 'bot-handoff', from: 'sess-worker', sessionId: 'sess-nometa-run', status: 'running', startedAt: 11, updatedAt: 11 },
+            // Legacy fg-handoff where the Bot's original session (`worker`, equal to `bot.id`)
+            // was handed off to the task after `bot.sessionId` moved to `sess-worker`.
+            { id: 't-nometa-botid', title: 'Handed-off bot.id session', origin: 'fg-handoff', from: 'sess-worker', sessionId: 'worker', status: 'running', startedAt: 12, updatedAt: 12 },
+          ],
+        },
+      },
+      rooms: {},
+    }), 'utf8')
+
+    const ctx = fakeContext()
+    ctx.workspaceRegistry = { archivedSessionIds: new Set(), archiveSession: async () => {} }
+    const rt = createRuntime(ctx, { home })
+    disposers.push(() => ctx.dispose?.())
+    await rt.load()
+
+    // Confirm startup `store.js:indexSessions()` actually pre-indexed these active legacy task
+    // sessions into `chatOwners`/`taskOwners` (the exact condition that broke the earlier check).
+    assert.equal(rt.chatOwners.get('sess-nometa-q'), 'worker')
+    assert.equal(rt.taskOwners.get('sess-nometa-q')?.taskId, 't-nometa-q')
+    assert.equal(rt.chatOwners.get('sess-nometa-run'), 'worker')
+    assert.equal(rt.taskOwners.get('sess-nometa-run')?.taskId, 't-nometa-run')
+
+    const db = rt.coordDb
+    db.ensureForegroundWork({ botId: 'caller', sessionId: 'sess-caller' })
+    db.ensureForegroundWork({ botId: 'worker', sessionId: 'sess-worker' })
+
+    // Seed BOTH handoff works with ZERO `apiMeta.taskId` and ZERO `meta.taskId` (matched ONLY via `sessionId`).
+    rt.openCall({
+      workId: 'ex-nometa-queued',
+      parentWorkId: 'fg:caller',
+      callerBotId: 'caller',
+      calleeBotId: 'worker',
+      returnAddr: 'fg:caller',
+      title: 'Metadata-less queued handoff',
+      sessionId: 'sess-nometa-q',
+      initialMessage: { dedupKey: 'req-nmq-1', senderAddress: 'fg:caller', senderBotId: 'caller', bodyPreview: 'Queued no-meta' },
+    })
+    rt.openCall({
+      workId: 'ex-nometa-running',
+      parentWorkId: 'fg:caller',
+      callerBotId: 'caller',
+      calleeBotId: 'worker',
+      returnAddr: 'fg:caller',
+      title: 'Metadata-less in-flight handoff',
+      sessionId: 'sess-nometa-run',
+      initialMessage: { dedupKey: 'req-nmr-1', senderAddress: 'fg:caller', senderBotId: 'caller', bodyPreview: 'Running no-meta' },
+    })
+    db.markDelivered('ex-nometa-running', 1)
+
+    // Metadata-less work bound to `worker` (= `bot.id`, now a retired fg-handoff task session, NOT `sess-worker`).
+    rt.openCall({
+      workId: 'ex-nometa-botid',
+      parentWorkId: 'fg:caller',
+      callerBotId: 'caller',
+      calleeBotId: 'worker',
+      returnAddr: 'fg:caller',
+      title: 'Metadata-less work on retired bot.id session',
+      sessionId: 'worker',
+      initialMessage: { dedupKey: 'req-nmb-1', senderAddress: 'fg:caller', senderBotId: 'caller', bodyPreview: 'Running on bot.id' },
+    })
+    db.markDelivered('ex-nometa-botid', 1)
+
+    assert.equal(db.getWork('ex-nometa-queued').apiMeta?.taskId, undefined)
+    assert.equal(db.getWork('ex-nometa-queued').meta?.taskId, undefined)
+    assert.equal(db.getWork('ex-nometa-running').apiMeta?.taskId, undefined)
+    assert.equal(db.getWork('ex-nometa-running').meta?.taskId, undefined)
+    assert.equal(db.getWork('ex-nometa-botid').apiMeta?.taskId, undefined)
+    assert.equal(db.getWork('ex-nometa-botid').meta?.taskId, undefined)
+
+    await rt.reconcileTasksAfterRestart()
+
+    // Queued work was rebound to `sess-worker` strictly via `sessionId` fallback.
+    const rebound = db.getWork('ex-nometa-queued')
+    assert.equal(rebound.sessionId, 'sess-worker')
+    assert.ok(['queued', 'running'].includes(rebound.status))
+
+    // In-flight works (including one on retired `bot.id` session `'worker'`) were stopped and notified `fg:caller`.
+    assert.equal(db.getWork('ex-nometa-running').status, 'stopped')
+    assert.equal(db.getWork('ex-nometa-botid').status, 'stopped')
+    assert.ok(db.listInbox('fg:caller').some(m => m.payload?.replyTo === 'ex-nometa-running'))
+    assert.ok(db.listInbox('fg:caller').some(m => m.payload?.replyTo === 'ex-nometa-botid'))
+
+    // Active legacy task sessions (including retired `bot.id`) were removed from live `chatOwners`/`taskOwners`.
+    assert.equal(rt.chatOwners.has('sess-nometa-q'), false)
+    assert.equal(rt.taskOwners.has('sess-nometa-q'), false)
+    assert.equal(rt.pastOwners.get('sess-nometa-q')?.botId, 'worker')
+    assert.equal(rt.chatOwners.has('worker'), false)
+    assert.equal(rt.taskOwners.has('worker'), false)
+    assert.equal(rt.pastOwners.get('worker')?.botId, 'worker')
   })
 
   it('degrades user steer to queue during a hidden peer delegation turn and prevents steerWaiters wake (P1 regression)', async () => {
@@ -236,7 +428,13 @@ describe('MoMo background task compatibility', () => {
     }), 'utf8')
 
     const prompts = []
-    const ctx = fakeContext()
+    const agents = new Map()
+    const ctx = fakeContext({ services: { agents } })
+    agents.set('sess-chief', {
+      ...ctx.scopeAgent('sess-chief'),
+      status: 'running',
+      inbox: { nextStep: [], nextTurn: [] },
+    })
     ctx.sessionController = {
       prompt: async (args) => { prompts.push(args) },
     }

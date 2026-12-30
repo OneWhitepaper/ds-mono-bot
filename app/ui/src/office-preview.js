@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom'
 import { CloseIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
-import { ESCAPE_PRIORITY, useEscape, useModalFocusTrap } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { useModalFocusTrap } from '../../../ds-bot/src/client/focus-trap.js'
 
 const FrameIcon = ({ fullscreen = false }) => h('svg', {
   width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6,

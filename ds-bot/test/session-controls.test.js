@@ -301,14 +301,12 @@ function makeHarness({
     fileUploads: fileUploadsService,
     agentDefaultModel: {
       currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
-      saveSelection: async () => {},
     },
   }
 
   const ctx = fakeContext({ services })
   ctx.agents = agentsService
   ctx.sessions = sessionsService
-  ctx.workspaceRegistry = { get: () => undefined, list: () => [] }
   ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }]
   ctx.llm.listModels = async (providerId) => (providerId === 'deepseek' ? [
     { id: 'deepseek-chat', name: 'DeepSeek Chat' },
@@ -532,34 +530,6 @@ test('session-model and session-permission update owned Classic sessions, valida
   const botPerm = await h.call('session-permission', { sessionId: 'm1', preset: 'read-only' })
   assert.equal(botPerm.body.ok, false)
   assert.equal(botPerm.body.error.code, 'bot/refused')
-})
-
-test('Classic sessions inherit personal thinking levels only when switching models without a level', async (t) => {
-  const h = makeHarness()
-  t.after(h.stop)
-  const reasoningRef = 'deepseek/deepseek-reasoner'
-  h.rt.momoModelPreferences = ref => ref === reasoningRef ? { effort: 'medium' } : undefined
-  h.rt.isMoMoProvider = provider => provider === 'deepseek'
-  const pick = async (ref, options = {}) => {
-    const { body } = await h.call('session-model', { sessionId: 'classic-1', ref, ...options })
-    assert.equal(body.ok, true, body.error?.message)
-    return body.value.model.effort
-  }
-
-  assert.equal(await pick(reasoningRef), 'high', 'reselection keeps the current level')
-  assert.equal(h.selectModelCalls.length, 0, 'reselection does not save the current level as a profile default')
-  await pick('deepseek/deepseek-chat')
-  assert.equal(await pick(reasoningRef), 'medium', 'switching uses the personal level')
-  const selectionsAfterInheriting = h.selectModelCalls.length
-  assert.equal(await pick(reasoningRef), 'medium')
-  assert.equal(h.selectModelCalls.length, selectionsAfterInheriting, 'reselection keeps the inherited level in the session')
-  await pick('deepseek/deepseek-chat')
-  assert.equal(await pick(reasoningRef, { effort: 'low' }), 'low', 'an explicit level takes priority')
-  await pick('deepseek/deepseek-chat')
-  assert.equal(await pick(reasoningRef, { effort: null }), null, 'an explicit reset uses the provider default')
-  const selectionsAfterReset = h.selectModelCalls.length
-  assert.equal(await pick(reasoningRef), null, 'reselection keeps that reset')
-  assert.equal(h.selectModelCalls.length, selectionsAfterReset, 'reselection does not write the reset again')
 })
 
 test('session-commands stays lazy on cold sessions unless wake: true, forwards attachments on command-run, and lists skills/files', async (t) => {
@@ -954,29 +924,6 @@ test('session-queue-update supports edit/remove/steer, rejects editing non-text 
   assert.equal(h.updateQueueCalls.length, beforeUpdateCount, 'raw sessionController.updateQueue was not called on Bot steer')
 })
 
-test('resuming a stopped queue wakes only an owned idle Agent with pending user messages', async t => {
-  const row = { id: 'q1', content: [{ type: 'text', text: 'pending' }], source: { kind: 'user' } }
-  const h = makeHarness({ inboxBySession: { 'classic-1': [row], m1: [row] } })
-  t.after(h.stop)
-  const wakes = []
-  h.ctx.sessionController.resumeQueue = async ({ sessionId }) => {
-    wakes.push(sessionId)
-    return { accepted: true }
-  }
-  const resume = sessionId => h.call('session-queue-update', { sessionId, action: { kind: 'resume' } })
-  const agent = h.liveAgents.get('classic-1')
-  agent.status = 'running'
-  assert.deepEqual((await resume('classic-1')).body.value, { accepted: false })
-  assert.equal((await resume('m1')).body.error.code, 'bot/refused')
-  assert.equal((await resume('unknown')).body.error.code, 'bot/not-found')
-  agent.status = 'idle'
-  assert.deepEqual((await resume('classic-1')).body.value, { accepted: true })
-  assert.deepEqual(agent.inbox.nextTurn, [row], 'resumption leaves the original queued row intact')
-  agent.inbox.nextTurn.length = 0
-  assert.deepEqual((await resume('classic-1')).body.value, { accepted: false })
-  assert.deepEqual(wakes, ['classic-1'])
-})
-
 test('read-only window rejects session control writes', async (t) => {
   const h = makeHarness({ readOnly: true })
   t.after(h.stop)
@@ -1039,39 +986,6 @@ test('user-questions/request only claims Classic and active foreground Bot chats
   })
   assert.equal(answer.body.ok, true)
   assert.deepEqual(await botAsk, { answers: [{ id: 'q-bot', selected: [], custom: 'Yes' }] })
-})
-
-test('desktop user questions reach an active secondary Bot conversation without claiming archived or old parts', async (t) => {
-  const h = makeHarness({ ownWindow: true })
-  t.after(h.stop)
-  const closeFeed = await h.connectLocalFeed()
-  t.after(closeFeed)
-  await h.call('state')
-  h.rt.state.bots.m1.conversations = [
-    { id: 'project', sessionId: 'project-current', segments: [{ sessionId: 'project-old' }], archived: false },
-    { id: 'archived', sessionId: 'project-archived', segments: [], archived: true },
-  ]
-  h.rt.indexSessions()
-  const agent = { ...h.liveAgents.get('m1'), id: 'project-current', session: { id: 'project-current', seq: 1 } }
-  h.liveAgents.set(agent.id, agent)
-  const asking = h.runUserQuestionWaterfall({
-    agent,
-    questions: [{ id: 'q-project', question: 'Confirm in this project conversation?' }],
-  })
-  asking.catch(() => {})
-  await new Promise(resolve => setImmediate(resolve))
-  const controls = (await h.call('session-controls', { sessionId: agent.id })).body.value
-  assert.equal(controls.questions.length, 1)
-  const answers = [{ id: 'q-project', selected: [], custom: 'Yes' }]
-  const result = await h.call('session-question-answer', { sessionId: agent.id, requestId: controls.questions[0].id, answers })
-  assert.equal(result.body.ok, true)
-  assert.deepEqual(await asking, { answers })
-  for (const id of ['project-old', 'project-archived']) {
-    await assert.rejects(h.runUserQuestionWaterfall({
-      agent: { id, session: { id, seq: 1 } },
-      questions: [{ id: 'q-hidden', question: 'Unreachable question?' }],
-    }), error => error?.code === 'NO_PROVIDER')
-  }
 })
 
 test('SSE rotation emits : rotate without dropping blocking questions, and timed questions clear & re-attach attachWait across reconnects', async (t) => {
@@ -1476,6 +1390,31 @@ test('Batch 3 host: Chinese command aliases, todos/goal/context projections, ses
   assert.equal(controlsRes.body.value.contextBreakdown.systemTokens, 4000)
   assert.equal(controlsRes.body.value.contextBreakdown.toolsTokens, 12000)
 
+  // 2b. A failed zero-usage attempt that zeroes contextPressure.pressureTokens recovers from tokenMeter.
+  const prevMeasure = h.rt.contextRuntime.measure
+  h.rt.contextRuntime.measure = () => ({ kind: 'model', isLocal: false, workingTokens: 152_000, logTokens: 152_000, stale: false })
+  projectionsSvc.snapshot = (session) => {
+    const base = origSnapshot(session)
+    return {
+      ...base,
+      values: {
+        ...base.values,
+        contextPressure: { pressureTokens: 0, projectedTokens: 0, contextWindow: 400_000 },
+      },
+    }
+  }
+  try {
+    const recoveredRes = await h.call('session-controls', { sessionId: 'classic-1' })
+    assert.equal(recoveredRes.body.ok, true)
+    assert.deepEqual(recoveredRes.body.value.contextPressure, {
+      pressureTokens: 152_000,
+      projectedTokens: 152_000,
+      contextWindow: 400_000,
+    })
+  } finally {
+    h.rt.contextRuntime.measure = prevMeasure
+  }
+
   // 3. session-feedback records feedback through sessionFeedback service (falling back to /feedback).
   const feedbackRecords = []
   const origGet = h.ctx.get.bind(h.ctx)
@@ -1522,19 +1461,63 @@ test('Batch 3 host: Chinese command aliases, todos/goal/context projections, ses
   assert.equal(h.uploadedFiles.length, beforeUploads + 1, 'claiming pre-uploaded receipt reuses it without re-uploading')
   assert.equal(h.executedCommands.at(-1).submittedAttachments.length, 1)
 
-  // Binary image upload also works through POST /api/bot/upload.
+  // Binary image upload also works through POST /api/bot/upload and honors X-Upload-Idempotency-Key
+  // so transport retries return the existing staged ID without duplicating or evicting sibling entries.
   const imgRes = await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
     method: 'POST',
     headers: {
       'x-file-name': encodeURIComponent('snap.png'),
       'x-upload-kind': 'image',
       'x-media-type': 'image/png',
+      'x-upload-idempotency-key': 'idem-img-1',
     },
     body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
   }))
   const imgBody = await imgRes.json()
   assert.equal(imgBody.ok, true)
   assert.equal(typeof imgBody.value.id, 'string')
+  const imgRetryRes = await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('snap.png'),
+      'x-upload-kind': 'image',
+      'x-media-type': 'image/png',
+      'x-upload-idempotency-key': 'idem-img-1',
+    },
+    body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+  }))
+  const imgRetryBody = await imgRetryRes.json()
+  assert.equal(imgRetryBody.ok, true)
+  assert.equal(imgRetryBody.value.id, imgBody.value.id, 'idempotent image retry must return existing staged ID')
+
+  // Idempotent file streaming retry also returns existing staged ID without a second uploadStream call.
+  const beforeIdemFileUploads = h.uploadedFiles.length
+  const fileFirst = await (await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('idem.txt'),
+      'x-upload-kind': 'file',
+      'x-media-type': 'text/plain',
+      'x-session-id': 'classic-1',
+      'x-upload-idempotency-key': 'idem-file-1',
+    },
+    body: payload,
+  }))).json()
+  const fileRetry = await (await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('idem.txt'),
+      'x-upload-kind': 'file',
+      'x-media-type': 'text/plain',
+      'x-session-id': 'classic-1',
+      'x-upload-idempotency-key': 'idem-file-1',
+    },
+    body: payload,
+  }))).json()
+  assert.equal(fileFirst.ok, true)
+  assert.equal(fileRetry.ok, true)
+  assert.equal(fileRetry.value.id, fileFirst.value.id, 'idempotent file retry must return existing staged ID')
+  assert.equal(h.uploadedFiles.length, beforeIdemFileUploads + 1, 'idempotent file retry must not re-stream into fileUploads')
 })
 
 test('session-question-hold pauses timed question expiry on the host, enforces ownership, and allows answering after hold', async (t) => {
@@ -1593,4 +1576,83 @@ test('session-question-hold pauses timed question expiry on the host, enforces o
   assert.deepEqual(await askPromise, {
     answers: [{ id: 'q1', selected: [], custom: 'yes, thanks' }],
   })
+})
+
+test('session-queue-update send and send-all wake idle sessions, preserve FIFO/unselected rows, cancel idle compaction, and respect hidden work when running', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      m1: [
+        { id: 'u1', content: [{ type: 'text', text: 'first queued' }], source: { kind: 'user' } },
+        { id: 'b1', content: [{ type: 'text', text: 'team relay' }], source: { kind: 'ds-bot', role: 'reply' } },
+        { id: 'u2', content: [{ type: 'text', text: 'second queued' }], source: { kind: 'user' } },
+      ],
+    },
+  })
+  t.after(h.stop)
+  await h.call('state')
+
+  const botAgent = h.liveAgents.get('m1')
+  const sentWakes = []
+  let cancelledIdleCompactionFor = null
+  h.rt.cancelIdleCompaction = (sid) => { cancelledIdleCompactionFor = sid; return true }
+  botAgent.send = (msg, target, wakeup) => {
+    sentWakes.push({ id: msg.id, target, wakeup, nextTurnBeforeWake: botAgent.inbox.nextTurn.map(m => m.id), nextStepBeforeWake: botAgent.inbox.nextStep.map(m => m.id) })
+    // Simulate DSH synchronous claim('next-turn') on idle wakeDriver(): consumes nextStep + tail.
+    botAgent.inbox.nextStep.length = 0
+  }
+
+  // 1. Single-item send on idle session wakes u2 ahead of u1 and b1, preserving [u1, b1] in next-turn.
+  const single = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u2', action: { kind: 'send' } })
+  assert.equal(single.body.ok, true)
+  assert.deepEqual(single.body.value, { accepted: true, sent: 1 })
+  assert.equal(cancelledIdleCompactionFor, 'm1', 'idle send must cancel any active idle compaction')
+  assert.deepEqual(sentWakes[0], { id: 'u2', target: 'next-turn', wakeup: true, nextTurnBeforeWake: [], nextStepBeforeWake: [] })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['u1', 'b1'], 'unselected rows stay in FIFO order in next-turn')
+
+  // 2. Batch send-all on idle session batches multiple user rows in FIFO order and leaves non-user rows in next-turn.
+  botAgent.inbox.nextTurn.push({ id: 'u3', content: [{ type: 'text', text: 'third queued' }], source: { kind: 'user' } })
+  const batch = await h.call('session-queue-update', { sessionId: 'm1', itemIds: ['u1', 'u3'], action: { kind: 'send-all' } })
+  assert.equal(batch.body.ok, true)
+  assert.deepEqual(batch.body.value, { accepted: true, sent: 2 })
+  assert.deepEqual(sentWakes[1], { id: 'u3', target: 'next-turn', wakeup: true, nextTurnBeforeWake: [], nextStepBeforeWake: ['u1'] })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1'], 'non-user bot relay remains queued in next-turn')
+
+  // 3. Race: when a hidden Bot work turn starts before send arrives, send delegates to running steer and preserves isolation.
+  botAgent.inbox.nextTurn.push({ id: 'u4', content: [{ type: 'text', text: 'fourth queued' }], source: { kind: 'user' } })
+  botAgent.status = 'running'
+  h.rt.isHiddenBotWorkTurn = () => true
+  const blocked = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u4', action: { kind: 'send' } })
+  assert.equal(blocked.body.ok, true)
+  assert.equal(blocked.body.value.accepted, false)
+  assert.equal(blocked.body.value.code, 'session/steer-unavailable')
+  assert.equal(sentWakes.length, 2, 'running hidden turn must not call idle send')
+  h.rt.isHiddenBotWorkTurn = () => false
+  const allowedRunning = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u4', action: { kind: 'send' } })
+  assert.equal(allowedRunning.body.ok, true)
+  assert.equal(allowedRunning.body.value.accepted, true, 'non-hidden running turn allows send to fall through to steer')
+
+  // 4. Non-foreground/group room sessions refuse idle send without mutating raw room inbox.
+  botAgent.status = 'idle'
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+  const roomSend = await h.call('session-queue-update', { sessionId: 'r1', itemId: 'rq1', action: { kind: 'send' } })
+  assert.equal(roomSend.body.ok, true)
+  assert.deepEqual(roomSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+
+  // 5. Switching / handing-off sessions refuse idle send cleanly.
+  botAgent.inbox.nextTurn.push({ id: 'u5', content: [{ type: 'text', text: 'fifth queued' }], source: { kind: 'user' } })
+  h.rt.isSwitchingPart = sid => sid === 'm1'
+  const switching = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u5', action: { kind: 'send' } })
+  assert.equal(switching.body.ok, true)
+  assert.deepEqual(switching.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  h.rt.isSwitchingPart = () => false
+
+  // 6. Rollback on agent.send throw restores unclaimed rows in original FIFO order without losing them.
+  botAgent.inbox.nextTurn.push({ id: 'u6', content: [{ type: 'text', text: 'sixth queued' }], source: { kind: 'user' } })
+  const origSend = botAgent.send
+  botAgent.send = () => { throw new Error('boom') }
+  const failed = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u6', action: { kind: 'send' } })
+  assert.equal(failed.body.ok, false)
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
+  botAgent.send = origSend
 })

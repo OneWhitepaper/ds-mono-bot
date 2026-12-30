@@ -5,7 +5,7 @@ import { installMediaPermissions } from '../src/media-permissions.mjs'
 const HOST = 'http://127.0.0.1:34821'
 const page = url => ({ url, mainFrame: { url }, isDestroyed: () => false })
 
-function fixture({ platform = 'darwin', geolocationDisabled = false } = {}) {
+function fixture({ platform = 'darwin', geolocationDisabled = false, requestCamera } = {}) {
   let origin = HOST
   const contents = page(`${HOST}/chat`)
   let currentWindow = contents
@@ -21,8 +21,9 @@ function fixture({ platform = 'darwin', geolocationDisabled = false } = {}) {
     windowContents: () => currentWindow,
     platform,
     geolocationDisabled,
+    requestCamera,
     systemPreferences: {
-      getMediaAccessStatus: kind => { assert.equal(kind, 'microphone'); return status },
+      getMediaAccessStatus: kind => { assert.equal(kind, requestCamera ? 'camera' : 'microphone'); return status },
       askForMediaAccess: kind => { asks.push(kind); return new Promise((resolve, reject) => { answer = { resolve, reject } }) },
     },
   })
@@ -91,6 +92,35 @@ test('camera, screen capture and untrusted pages never obtain permissions or pro
   assert.equal(f.check(), false)
   assert.equal(await f.request(), false)
   assert.deepEqual(f.asks, [])
+})
+
+test('Toonflow requests one camera grant for a visible local frame and rechecks it after the prompt', async t => {
+  const details = { mediaTypes: ['video'] }
+  const consent = Promise.withResolvers()
+  let prompts = 0
+  const f = fixture({ requestCamera: () => { prompts++; return consent.promise } })
+  assert.equal(f.check({ details: { mediaType: 'video' } }), false)
+  assert.equal(await f.request({ details: { ...details, isMainFrame: false } }), false)
+  assert.equal(await f.request({ details: { ...details, securityOrigin: 'https://example.org/' } }), false)
+  assert.equal(await f.request({ details: { mediaTypes: ['audio', 'video'] } }), false)
+  assert.equal(prompts, 0)
+  const pending = f.request({ details })
+  assert.equal(await f.request({ details }), false)
+  assert.equal(prompts, 1)
+  assert.deepEqual(f.asks, [])
+  consent.resolve(true)
+  await t.waitFor(() => assert.deepEqual(f.asks, ['camera']))
+  f.setWindow(undefined)
+  f.allow(true)
+  assert.equal(await pending, false)
+  f.setWindow(f.contents)
+  assert.equal(await f.request({ details }), true)
+  assert.equal(prompts, 2)
+  for (const granted of [false, true]) {
+    const windows = fixture({ platform: 'win32', requestCamera: async () => granted })
+    assert.equal(await windows.request({ details }), granted)
+    assert.deepEqual(windows.asks, [])
+  }
 })
 
 test('native denials and errors do not grant access, even after navigation or replacement', async () => {

@@ -87,17 +87,10 @@ export function install(rt) {
   }
   const releaseAgent = agent => release(agent?.session?.id, agent)
   rt.releaseCapabilityInstallTools = releaseAgent
-  const resolve = rt.resolveAgent
-  rt.resolveAgent = async (...args) => {
-    const agent = await resolve(...args)
-    scope(agent)
-    return agent
-  }
-  const sync = rt.syncScopedTools
-  rt.syncScopedTools = (...args) => mutateScopes(undefined, () => {
+  rt.scopeCapabilityInstallTools = scope
+  rt.syncCapabilityInstallTools = () => mutateScopes(undefined, () => {
     for (const [id, { agent }] of held) if (!eligible(agent)) release(id)
     for (const agent of ctx.get?.('agents')?.list?.() ?? []) scope(agent, false)
-    return sync?.(...args)
   })
   ctx.on('agent/created', async ({ agent }) => { await rt.load(); scope(agent) })
   ctx.on('agent/disposed', ({ agent }) => releaseAgent(agent))

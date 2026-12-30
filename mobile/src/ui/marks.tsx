@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Image, StyleSheet, Text, View } from 'react-native'
 import { SvgXml } from 'react-native-svg'
-import { characterMarkup, fnv1a, lookOf, MASK_ID, shapeId, shapeOf } from '../../../ds-bot/src/client/characters.js'
-import { INKS } from '../../../ds-bot/src/client/inks.js'
-import { MARK_STATES } from '../../../ds-bot/src/client/mark-states.js'
+import { characterMarkup, fnv1a, lookOf, MASK_ID, shapeId, shapeOf } from '../../../ds-bot/src/shared/characters.js'
+import { INKS } from '../../../ds-bot/src/shared/inks.js'
+import { MARK_STATES } from '../../../ds-bot/src/shared/mark-states.js'
 import type { Bot, Room } from '../connection.ts'
 import { LiveMark } from './avatar/LiveMark.tsx'
 import { badgeOf } from './badge.ts'
 import { MainStarIcon } from './icons.tsx'
+import { GREEN } from './tokens-core.ts'
 import { isAfterWorkState, shouldCelebrateSettle } from '../team/mark-state.ts'
 
 // The Bot's own mascot, drawn by the same generator as the desktop mark
@@ -124,7 +125,7 @@ export function Avatar({ bot, dark, size = 44, ring, working = false, waiting = 
           </View>
         : badgeKind === 'working'
           ? <View style={[styles.badge, { width: dot + 4, height: dot + 4, borderRadius: (dot + 4) / 2, backgroundColor: ring, bottom: 0, right: 0 }]}>
-              <View style={{ width: dot * 0.67, height: dot * 0.67, borderRadius: dot, backgroundColor: '#00c972', alignSelf: 'center', marginTop: dot * 0.165 }} />
+              <View style={{ width: dot * 0.67, height: dot * 0.67, borderRadius: dot, backgroundColor: GREEN[dark ? 1 : 0], alignSelf: 'center', marginTop: dot * 0.165 }} />
             </View>
           : badgeKind === 'main'
             ? <View style={[styles.badge, { width: star + 3, height: star + 3, bottom: -2, right: -2, justifyContent: 'center', alignItems: 'center' }]}><MainStarIcon size={star} outline={ring} /></View>

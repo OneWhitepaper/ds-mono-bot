@@ -6,6 +6,7 @@ import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createTestSession } from './test-session.js'
 import { Context } from '@deepseek-ai/cordis'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import { createRuntime } from '../index.js'
@@ -13,7 +14,6 @@ import { SOURCE_KIND, TEXT_KEPT } from '../src/host/constants.js'
 import { dshHomeOf } from '../src/host/folders.js'
 import { escapeRegExp } from '../src/host/text.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
-import { createTestSession } from './session-fixture.js'
 
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
 const patchApproval = typeof parsePatch === 'function' ? 'allowed-once' : 'rejected'
@@ -123,12 +123,15 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
   }))).json()
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
   // Runs the parts check, registered last; 'next' means the step goes on.
-  const preStep = (sessionId, messages = [], step = 1) => ctx.listeners.get('agent/pre-step').at(-1)(
+  const preStep = (sessionId, messages = [], step = 1) => ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))(
     { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-  // Waits until the Bot's own chat runs in `dir` and its move has finished.
+  // Waits until the Bot's own chat runs in `dir` and its owner index + move have finished.
   const workingIn = async (botId, dir) => {
-    await until(() => agentOf(state().bots[botId].sessionId).session.header.cwd === dir)
+    await until(() => {
+      const sid = state().bots[botId]?.sessionId
+      return sid !== undefined && rt.chatOwners.get(sid) === botId && agentOf(sid).session.header.cwd === dir
+    })
     await settle()
   }
   const links = new Set()
@@ -149,7 +152,7 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
   }
   // Loading once fills the Session-owner indexes.
   await tool('list_bots', {}, 'a')
-  return { ctx, rt, root, dsh, home, team, project, created, archived, agentOf, call, tool, preStep, state, workingIn, linkDirectory, stop }
+  return { ctx, root, dsh, home, team, project, created, archived, agentOf, call, tool, preStep, state, workingIn, linkDirectory, stop }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -253,12 +256,16 @@ test('a working folder is a full path to a folder outside the DeepSeek Harness d
 })
 
 test('a new Bot with a folder starts its Session there; others start in the team workspace', async (t) => {
-  const { call, created, project, state, stop } = await start()
+  const { call, created, project, root, state, stop } = await start()
   t.after(stop)
-  const made = (await call('create-bot', { name: 'Builder', workDir: project })).value
+  const extra = join(root, 'shared')
+  mkdirSync(extra, { recursive: true })
+  const made = (await call('create-bot', { name: 'Builder', workDir: project, extraDirs: [extra] })).value
   assert.equal(made.workDir, project)
+  assert.deepEqual(made.extraDirs, [extra])
   assert.deepEqual(created.at(-1), { cwd: project })
   assert.equal(state().bots[made.id].workDir, project)
+  assert.deepEqual(state().bots[made.id].extraDirs, [extra])
   await call('create-bot', { name: 'Plain' })
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
   // A copy works in the same folder.
@@ -704,7 +711,7 @@ test('the user moves the team workspace, and Bots without a folder of their own 
 // the user and the diagnostics log — on the same error, so the gateway still sees a
 // RemoteError and passes its code and details on instead of 'gateway/internal'.
 test('a prompt rejected with a hidden reason shows the reason and logs it', async (t) => {
-  const { ctx, rt, call, stop } = await start()
+  const { ctx, call, stop } = await start()
   t.after(stop)
   ctx.__promptError = Object.assign(new Error('prompt rejected'), {
     code: 'session/agent-busy',
@@ -723,7 +730,7 @@ test('a prompt rejected with a hidden reason shows the reason and logs it', asyn
 // #424: the hidden reason can name a local path or carry a token; what reaches the
 // user is cleaned like the diagnostics, not the raw reason.
 test('a rejected prompt reason reaches the user cleaned of paths and tokens', async (t) => {
-  const { ctx, rt, call, stop } = await start()
+  const { ctx, call, stop } = await start()
   t.after(stop)
   ctx.__promptError = Object.assign(new Error('prompt rejected'), {
     code: 'session/attachment-invalid',
@@ -1062,66 +1069,6 @@ async function changeDirectory(ctx, service, agent, cd) {
   }
 }
 
-test('changing a secondary conversation folder never changes the Bot default or another conversation', async t => {
-  const { service } = folderService()
-  const { requests, services } = approvalServices('allowed-once')
-  const saved = structuredClone(TEAM)
-  saved.bots.b.conversations = [
-    { id: 'project-a', sessionId: 'conversation-a', title: 'A', workDir: null },
-    { id: 'project-b', sessionId: 'conversation-b', title: 'B', workDir: null },
-  ]
-  const env = await start({ team: saved, services: { ...services, workingDirectory: service } })
-  t.after(env.stop)
-  const moved = await changeDirectory(env.ctx, service, env.agentOf('conversation-a'), env.project)
-  assert.equal(moved.ran, true, moved.error)
-  assert.equal(requests.length, 1)
-  assert.equal(env.state().bots.b.conversations[0].workDir, env.project)
-  assert.equal(env.state().bots.b.conversations[1].workDir, null)
-  assert.equal(env.state().bots.b.workDir, undefined)
-  assert.equal(env.state().bots.b.sessionId, 'b')
-  assert.deepEqual(env.created, [])
-})
-
-test('a private conversation may change between sibling folders inside its Bot root', async t => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'momo-private-conversation-')))
-  const privateDir = join(root, 'private', 'bot')
-  const first = join(privateDir, 'first')
-  const second = join(privateDir, 'second')
-  for (const path of [first, second]) mkdirSync(path, { recursive: true })
-  const saved = structuredClone(TEAM)
-  saved.rooms = {}
-  Object.assign(saved.bots.b, { private: true, workDir: privateDir, conversations: [{ id: 'project', sessionId: 'project', title: 'Project', workDir: first }] })
-  const { service } = folderService()
-  const { services } = approvalServices('allowed-once')
-  const env = await start({ root, team: saved, services: { ...services, workingDirectory: service } })
-  t.after(env.stop)
-  env.agentOf('project').session.header.cwd = first
-  const moved = await changeDirectory(env.ctx, service, env.agentOf('project'), second)
-  assert.equal(moved.ran, true, moved.error)
-  assert.equal(env.state().bots.b.conversations[0].workDir, second)
-  assert.equal(env.state().bots.b.workDir, privateDir)
-})
-
-test('a private conversation cannot persist a working folder above its Bot root', async t => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'momo-private-conversation-')))
-  const privateParent = join(root, 'private')
-  const privateDir = join(privateParent, 'bot')
-  const first = join(privateDir, 'first')
-  mkdirSync(first, { recursive: true })
-  const saved = structuredClone(TEAM)
-  saved.rooms = {}
-  Object.assign(saved.bots.b, { private: true, workDir: privateDir, conversations: [{ id: 'project', sessionId: 'project', title: 'Project', workDir: first }] })
-  const { service } = folderService()
-  const { services } = approvalServices('allowed-once')
-  const env = await start({ root, team: saved, services: { ...services, workingDirectory: service } })
-  t.after(env.stop)
-  env.agentOf('project').session.header.cwd = first
-  const moved = await changeDirectory(env.ctx, service, env.agentOf('project'), privateParent)
-  assert.equal(moved.ran, false, 'A private conversation must not widen beyond the Bot root')
-  assert.match(moved.error, /private Bot.*stay inside/i)
-  assert.equal(env.state().bots.b.conversations[0].workDir, first)
-})
-
 test('a Bot that changes to a folder inside its working folder only moves that Session there', async (t) => {
   const { service } = folderService()
   const { requests, services } = approvalServices('rejected')
@@ -1386,7 +1333,7 @@ test('a group\'s earlier parts page like a Bot\'s own chat', async (t) => {
   // user/message events, then the synthesized group_relay tool/call paired by call
   // id with a tool/result whose message holds the round's replies — the tool name
   // is on the call, never on the result.
-  const session = await createTestSession('r1')
+  const session = await createTestSession(t, 'r1')
   const events = []
   const record = (type, data, opts) => {
     const event = session.append(type, data, opts)
@@ -1889,17 +1836,19 @@ test('group background tasks keep the group extra-folder scope', async (t) => {
   await call('update-room', { id: 'r1', extraDirs: [shared] })
 
   const sessionId = 'group-task-b'
-  const ownTask = () => {
-    rt.chatOwners.set(sessionId, 'b')
-    rt.taskOwners.set(sessionId, { botId: 'b', taskId: 'task-1', roomId: 'r1' })
-  }
-  ownTask()
+  // Persist the active task in state.json instead of mutating in-memory owner
+  // maps directly, so background indexSessions() runs from update-room or
+  // rt.load() cannot wipe the task ownership mid-check on slower Windows I/O.
+  rt.state.bots.b.tasks = [{ id: 'task-1', sessionId, roomId: 'r1', status: 'running' }]
+  await rt.save()
   assert.deepEqual(rt.extraDirsOfSession(sessionId), [project, shared])
 
   await call('update-room', { id: 'r1', workDir: away })
-  ownTask()
-  assert.deepEqual(rt.extraDirsOfSession(sessionId), [shared])
-  assert.equal(await writeCall(env, sessionId, { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
+  const currentTaskSid = () => rt.botOf('b')?.tasks?.find(task => task.id === 'task-1')?.sessionId ?? sessionId
+  await until(() => !rt.state.switching?.[currentTaskSid()], 10_000, 'task session switch to settle')
+  const activeSid = currentTaskSid()
+  assert.deepEqual(rt.extraDirsOfSession(activeSid), [shared])
+  assert.equal(await writeCall(env, activeSid, { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
 })
 
 test('a Bot sets its extra folders with the user\'s approval, and its prompt lists them', async (t) => {

@@ -1,4 +1,4 @@
-import { MOMO_CAT } from './momo-cat.js'
+import { MOMO_CAT } from '../shared/momo-cat.js'
 import { INKS, GRADIENTS, inkName, isHex, inkFill } from './inks.js'
 import { lruGet, lruSet } from './lru.js'
 

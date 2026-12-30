@@ -477,7 +477,7 @@ export function installCheckSchedules(rt, { enabled, timingOf, targetOf, roomRun
   }
 
   rt.teamTools.push(defineTool({
-    name: 'schedule_script',
+    name: 'momo_schedule_script',
     description: 'Manage a check script for your own chat. It runs without a model and wakes this chat only when it returns a prompt. Scripts can call read-only tools.read/glob/grep and state.get/set/delete/keys. Always obtain user approval before creating, editing, or running checks.',
     parameters: {
       action: { type: 'string', enum: ['create', 'list', 'edit', 'delete', 'run'], required: true },
@@ -506,7 +506,7 @@ export function installCheckSchedules(rt, { enabled, timingOf, targetOf, roomRun
         const timing = JSON.stringify(values.when)
         const reason = 'Allow this scheduled check (' + args.action + ')?\n' + values.title
         const approval = await rt.requestActionApproval?.({
-          agent: exec.agent, toolName: 'schedule_script', callId: exec.callId, reason, signal: exec.signal,
+          agent: exec.agent, toolName: 'momo_schedule_script', callId: exec.callId, reason, signal: exec.signal,
         }, { kind: 'schedule-check', code: values.script, text: timing + '\n' + values.prompt })
         exec.signal?.throwIfAborted()
         rt.assertTeamWriteLease(ticket)
@@ -538,6 +538,8 @@ export function installCheckSchedules(rt, { enabled, timingOf, targetOf, roomRun
   }, 'ds-bot: scheduled checks')
   return {
     arm, endpoint,
+    // Older MoMo checks and upstream script tasks both use the sc_ prefix.
+    hasTask: id => isCheckSchedule(id) && get(id) !== undefined,
     roomsMatching: mask => tasks().filter(task => task.target.roomId && redactDeep(task, mask) !== task).map(task => task.target.roomId),
     list: remote => tasks().map(task => publicTask(task, remote)).filter(Boolean),
     blocksArchive: target => tasks().some(task => sameTarget(task.target, target) && (task.status !== 'ended' || task.pending)),

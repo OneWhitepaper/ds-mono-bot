@@ -1,5 +1,5 @@
 import { createElement as h } from 'react'
-import { summaryText as t } from './agent-summary-copy.js'
+import { summaryText } from './agent-summary-copy.js'
 
 export function SummaryIcon() {
   return h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.45, strokeLinecap: 'round', 'aria-hidden': true },
@@ -11,7 +11,7 @@ export function SummaryIcon() {
 export function AgentSummaryButton({ id, open, buttonRef, onToggle, onWarm }) {
   return h('button', {
     type: 'button', ref: buttonRef, className: 'bt-icon-btn dsb-agent-summary-button',
-    'aria-label': t('Session summary'), 'aria-controls': open ? id : undefined, 'aria-expanded': open,
-    title: t('Session summary'), onClick: onToggle, onPointerEnter: onWarm, onFocus: onWarm,
+    'aria-label': summaryText('Session summary'), 'aria-controls': open ? id : undefined, 'aria-expanded': open,
+    title: summaryText('Session summary'), onClick: onToggle, onPointerEnter: onWarm, onFocus: onWarm,
   }, h(SummaryIcon))
 }

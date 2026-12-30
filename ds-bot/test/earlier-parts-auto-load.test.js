@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 
 const bundle = await build({
   stdin: {
-    contents: `export { EarlierParts } from './src/client/cells.js'`,
+    contents: `export { EarlierParts, MAX_EARLIER_EMPTY_AUTO_PAGES } from './src/client/cells.js'`,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
   },
@@ -107,8 +107,7 @@ const sandbox = {
   Intl,
 }
 runInNewContext(bundle.outputFiles[0].text, sandbox)
-const { EarlierParts } = moduleObj.exports
-const PAGE_LIMIT = 8
+const { EarlierParts, MAX_EARLIER_EMPTY_AUTO_PAGES } = moduleObj.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
 const expand = (node, fibers, path = 'root') => {
@@ -169,7 +168,7 @@ const makeRoster = (sessionId = 'b1-p2') => ({
   prefs: {},
 })
 
-test('EarlierParts bounds consecutive empty pages and keeps manual paging available', async () => {
+test('EarlierParts pauses after MAX_EARLIER_EMPTY_AUTO_PAGES consecutive empty pages, keeps Load earlier clickable, and resets on manual click', async () => {
   observers.length = 0
   const cursors = []
   let seq = 200
@@ -177,7 +176,7 @@ test('EarlierParts bounds consecutive empty pages and keeps manual paging availa
     earlier: async (_sid, cursor) => {
       cursors.push(cursor ?? null)
       seq -= 10
-      if (cursors.length <= PAGE_LIMIT + 1) {
+      if (cursors.length <= MAX_EARLIER_EMPTY_AUTO_PAGES + 1) {
         return { items: [], btw: [], partIndex: 0, cursor: { part: 0, beforeSeq: seq }, startedAt: 100 }
       }
       return {
@@ -197,7 +196,7 @@ test('EarlierParts bounds consecutive empty pages and keeps manual paging availa
     let tree = inst.render()
     assert.equal(cursors.length, 1, 'initial mount loads first earlier page')
 
-    for (let i = 0; i < PAGE_LIMIT + 3; i += 1) {
+    for (let i = 0; i < MAX_EARLIER_EMPTY_AUTO_PAGES + 3; i += 1) {
       const obs = observers.at(-1)
       if (!obs || obs.disconnected) break
       obs.cb([{ isIntersecting: true }])
@@ -205,7 +204,7 @@ test('EarlierParts bounds consecutive empty pages and keeps manual paging availa
       tree = inst.render()
     }
 
-    assert.equal(cursors.length, 1 + PAGE_LIMIT, 'auto-scan pauses after bounded consecutive empty pages')
+    assert.equal(cursors.length, 1 + MAX_EARLIER_EMPTY_AUTO_PAGES, 'auto-scan pauses after bounded consecutive empty pages')
     const btn = all(tree, n => n.type === 'button' && n.props?.className === 'bt-soft')[0]
     assert.ok(btn, 'Load earlier button remains visible after pausing at cap')
     assert.equal(observers.at(-1).disconnected, true, 'observer is not re-attached while paused at empty-page cap')
@@ -213,7 +212,7 @@ test('EarlierParts bounds consecutive empty pages and keeps manual paging availa
     btn.props.onClick()
     await tick()
     tree = inst.render()
-    assert.equal(cursors.length, 2 + PAGE_LIMIT, 'manual click resumes past the empty-page cap')
+    assert.equal(cursors.length, 2 + MAX_EARLIER_EMPTY_AUTO_PAGES, 'manual click resumes past the empty-page cap')
     const btnAfter = all(tree, n => n.type === 'button' && n.props?.className === 'bt-soft')
     assert.equal(btnAfter.length, 0, 'cursor cleared after finding earlier content')
   } finally {
@@ -257,12 +256,12 @@ test('EarlierParts stops auto-loading on a non-advancing cursor without looping 
     inst.render()
 
     // Non-empty pages are never blocked by the empty-page cap.
-    for (let i = 0; i < PAGE_LIMIT + 2; i += 1) {
+    for (let i = 0; i < MAX_EARLIER_EMPTY_AUTO_PAGES + 2; i += 1) {
       observers.at(-1).cb([{ isIntersecting: true }])
       await tick()
       inst.render()
     }
-    assert.equal(seen.length, 1 + PAGE_LIMIT + 2)
+    assert.equal(seen.length, 1 + MAX_EARLIER_EMPTY_AUTO_PAGES + 2)
 
     // Switch to a repeating cursor: auto-load tries it once and then stops attaching.
     mode = 'stuck'

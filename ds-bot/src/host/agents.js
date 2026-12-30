@@ -113,14 +113,19 @@ export function install(rt) {
 
   /** @type {Map<string, string>} Session id -> MoMo agent record id. */
   const sessionIndex = new Map()
+  let agentNames = new Map()
   const retiredIndex = new Map()
   const executionOwners = new Map()
   // store.js calls this from indexSessions after every adopt and save.
   rt.indexAgents = () => {
+    const previousSessions = new Map(sessionIndex)
+    const nextNames = new Map()
     sessionIndex.clear()
     retiredIndex.clear()
     executionOwners.clear()
     for (const agent of Object.values(state.agents)) {
+      if (!agent || typeof agent.id !== 'string' || !agent.id) continue
+      nextNames.set(agent.id, agent.name ?? '')
       for (const sessionId of agent.sessions ?? []) {
         sessionIndex.set(sessionId, agent.id)
         executionOwners.set(sessionId, sessionId)
@@ -154,7 +159,12 @@ export function install(rt) {
         if (!added) break
       }
     }
+    if (sessionIndex.size !== previousSessions.size || agentNames.size !== nextNames.size
+      || [...sessionIndex].some(([id, owner]) => previousSessions.get(id) !== owner)
+      || [...nextNames].some(([id, name]) => agentNames.get(id) !== name)) rt.bumpOwnershipRevision?.()
+    agentNames = nextNames
   }
+  rt.onSessionsIndexed?.(() => rt.indexAgents())
   // The MoMo agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
   // A task can outlive the Session that created it. Retired Sessions are not

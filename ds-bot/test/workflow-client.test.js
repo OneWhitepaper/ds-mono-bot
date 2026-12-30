@@ -38,7 +38,10 @@ async function mount(name, props, rpc, timers = {}) {
     fetch: async (_url, init) => {
       const { endpoint, payload } = JSON.parse(init.body)
       calls.push({ endpoint, payload, signal: init.signal })
-      try { return { ok: true, json: async () => ({ ok: true, value: await rpc(endpoint, payload, init.signal) }) } }
+      try {
+        const value = await rpc(endpoint, payload, init.signal)
+        return { ok: true, json: async () => ({ ok: true, value }) }
+      }
       catch (error) { return { ok: true, json: async () => ({ ok: false, error: { code: 'bot/refused', message: error.message } }) } }
     },
   })

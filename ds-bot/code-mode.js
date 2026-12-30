@@ -1,8 +1,8 @@
 import semver from 'semver'
 import host from '@deepseek-ai/dsh-tools/package.json' with { type: 'json' }
 
-const minimum = '0.2.3-alpha.3'
-const required = ['@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-tool-registry-ptc', '@deepseek-ai/dsh-ptc-runtime', '@deepseek-ai/schemastery']
+const minimum = '0.4.0-rc.1'
+const required = ['@deepseek-ai/schemastery']
 const missing = required.filter(name => {
   try {
     import.meta.resolve(name)
@@ -12,7 +12,7 @@ const missing = required.filter(name => {
     return true
   }
 })
-const requirement = `MoMo code-mode requires DSH >= ${minimum}; host @deepseek-ai/dsh-tools is ${host.version}`
+const requirement = `MoMo bot code-mode requires DSH >= ${minimum}; host @deepseek-ai/dsh-tools is ${host.version}`
 if (missing.length > 0 || semver.lt(host.version, minimum)) {
   throw new Error(`${requirement}${missing.length > 0 ? `; missing packages: ${missing.join(', ')}` : ''}`)
 }
@@ -22,4 +22,12 @@ const implementation = await import('./src/host/code-mode.js').catch(error => {
   throw new Error(`${requirement}; ${error.message}`, { cause: error })
 })
 
-export const { name, inject, Config, apply, createFallbackExecutor, createFallbackRegistry } = implementation
+export const {
+  name,
+  inject,
+  Config,
+  VALID_CODE_MODES,
+  apply,
+  createFallbackRegistry,
+  renderDeltaBindings,
+} = implementation

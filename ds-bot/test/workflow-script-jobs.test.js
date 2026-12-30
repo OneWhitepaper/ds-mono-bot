@@ -47,7 +47,7 @@ function fixture({ program = false, shell = 'bash', background = true } = {}) {
       return { results: [{ callId: outer.id, result: { isError: false, value: program ? { logs: ['MOMO_WORKFLOW_RESULT ' + JSON.stringify(value)] } : value } }] }
     },
   }
-  const rt = { ctx, real: async path => path, codeModeRegistryFor: () => program ? { program: { bindings: () => [definition] } } : undefined }
+  const rt = { ctx, real: async path => path, codeModeRegistryFor: () => program ? { bindings: () => new Map([[definition.name, definition]]) } : undefined }
   const adapter = createScriptJobs(rt)
   const invoke = (kind = 'local.job', input = {}) => adapter.start({ kind, slot: 'slot-a' }, { command: 'echo hello', ...input }, deps)
   return { adapter, target, invoke, record, deps, entries, calls, job, reads, events, kills, services, servicesTools }

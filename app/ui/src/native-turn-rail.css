@@ -76,7 +76,7 @@
   content: '';
   transform: translateY(-50%) scaleX(.6);
   transform-origin: right center;
-  transition: transform 140ms ease, background-color 140ms ease;
+  transition: transform var(--bt-spring-tap, 140ms ease), background-color 140ms ease;
 }
 
 .dsb-turn-nav [data-unloaded]::before {

@@ -876,7 +876,6 @@ test('empty inflight: an orphan leaf notifies the foreground caller while a sibl
     bots: {
       a: {
         id: 'a', name: 'Chief', role: 'Boss', sessionId: 'dm-a', createdAt: 1,
-        tasks: [{ id: 'task-1', title: 'Audit', sessionId: 'a-task-1', status: 'waiting_work', createdAt: 100, updatedAt: 100 }],
       },
       b: { id: 'b', name: 'Writer', role: 'Dev', sessionId: 'dm-b', createdAt: 2 },
       c: { id: 'c', name: 'Reviewer', role: 'QA', sessionId: 'dm-c', createdAt: 3 },
@@ -886,9 +885,14 @@ test('empty inflight: an orphan leaf notifies the foreground caller while a sibl
   seedCoord(home, (db) => {
     db.ensureForegroundWork({ botId: 'a', workId: 'fg:a', logicalAddress: 'foreground:a', sessionId: 'dm-a' })
     db.createWork({
-      workId: 'task:task-1', botId: 'a', kind: 'task', logicalAddress: 'task:task-1',
-      status: 'waiting', parentWorkId: 'fg:a', sessionId: 'a-task-1',
+      workId: 'audit', botId: 'c', kind: 'task', logicalAddress: 'task:audit',
+      status: 'waiting', parentWorkId: 'fg:a', sessionId: 'dm-c',
     })
+    db.createCall({
+      callId: 'c-audit', parentWorkId: 'fg:a', childWorkId: 'audit',
+      callerBotId: 'a', calleeBotId: 'c', returnAddress: 'foreground:a',
+    })
+    db.addWait({ waitId: 'audit-question', workId: 'audit', kind: 'ask', targetId: 'ask:audit', targetWorkId: 'fg:a' })
     // Top-level orphan work owned by b with missing session.
     db.createWork({
       workId: 'w-top', workRef: 'W9', botId: 'b', kind: 'task', logicalAddress: 'task:w-top',
@@ -908,11 +912,11 @@ test('empty inflight: an orphan leaf notifies the foreground caller while a sibl
   await settle(() => host.agentOf('dm-a').calls.length > 0)
 
   assert.equal(host.rt.coordDb.getWork('w-top').status, 'failed')
-  const taskWork = host.rt.coordDb.getWork('task:task-1')
-  assert.equal(taskWork.sessionId, 'a-task-1')
-  assert.ok(['waiting', 'running'].includes(taskWork.status))
+  const taskWork = host.rt.coordDb.getWork('audit')
+  assert.equal(taskWork.sessionId, 'dm-c')
+  assert.equal(taskWork.status, 'waiting')
   assert.equal(host.rt.chatOf('a'), 'dm-a')
-  assert.equal(host.rt.taskBySession('a-task-1')?.task?.id, 'task-1')
+  assert.equal(host.agentOf('dm-c').calls.length, 0, 'the sibling delegation was not woken')
 
   const fgMsg = host.agentOf('dm-a').calls.find(([kind]) => kind === 'followup')?.[1]
   assert.ok(fgMsg, 'foreground caller notified of orphaned top-level work')

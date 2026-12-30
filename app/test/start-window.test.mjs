@@ -570,7 +570,7 @@ test('teamViewFailed enters viewFailed immediately without waiting TEAM_VIEW_MS'
   s.start.teamLoading()
   s.start.teamViewFailed(new Error('ERR_CONNECTION_REFUSED'))
   assert.equal(s.state().view, 'viewFailed')
-  assert.deepEqual(s.state().failure, { reason: 'other', log: ['a log line'] })
+  assert.deepEqual(s.state().failure, { reason: 'other', cause: 'load', log: ['a log line'] })
 })
 
 test('teamViewFailed waits while a card is open and shows once the card clears', (t) => {

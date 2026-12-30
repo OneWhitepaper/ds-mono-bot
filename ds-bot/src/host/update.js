@@ -28,6 +28,19 @@ const VERSION = /^v?(\d+\.\d+\.\d+(?:-[\w.]+)?)(?:\+[\w.]+)?$/
 /** A release version without its `v` and build metadata, or null. */
 export const cleanVersion = value => VERSION.exec(String(value ?? '').trim())?.[1] ?? null
 
+/** Normalize an update channel preference (`'stable' | 'alpha'`), or return `null`. */
+export function normalizeUpdateChannel(value) {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'stable' || normalized === 'alpha' ? normalized : null
+}
+
+/** Derive the default update channel from a package version (`-alpha.` -> `'alpha'`, else `'stable'`). */
+export function defaultUpdateChannel(version) {
+  const cleaned = cleanVersion(version)
+  return cleaned !== null && cleaned.includes('-') ? 'alpha' : 'stable'
+}
+
 /** Whether version `a` is newer than `b` (semver order, prereleases before their release). */
 export function newer(a, b) {
   const parse = (value) => {
@@ -41,6 +54,40 @@ export function newer(a, b) {
   if (x.pre === null) return true
   if (y.pre === null) return false
   return x.pre.localeCompare(y.pre, 'en', { numeric: true }) > 0
+}
+
+/**
+ * Whether `candidate` is an eligible monotonic update from `current` on `channel`.
+ * Follows standard SemVer ordering (`0.4.10-alpha.5 < 0.4.10`): the stable channel
+ * never installs prereleases, and both channels reject downgrades/same-version
+ * reinstalls while allowing the same-core stable promotion from an Alpha build.
+ */
+export function isEligiblePluginUpdate(candidate, current, channel) {
+  const cleanCand = cleanVersion(candidate)
+  const cleanCur = cleanVersion(current)
+  if (cleanCand === null || cleanCur === null) return false
+  const candPre = cleanCand.split(/-(.*)/s)[1] ?? null
+  const resolved = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
+  if (resolved === 'stable' && candPre !== null) return false
+  return newer(cleanCand, cleanCur)
+}
+
+/**
+ * Lowest historical release eligible for automatic in-place plugin rollback:
+ * MoMo 0.4.7 uses coordination schema 6. Earlier builds can refuse to open it.
+ */
+export const MIN_COMPATIBLE_ROLLBACK_VERSION = '0.4.7'
+
+/**
+ * Whether `candidate` is a valid explicit rollback target from `current`:
+ * strictly older in SemVer order and at or above the persisted-data compatibility floor.
+ */
+export function isEligiblePluginRollback(candidate, current, { minVersion = MIN_COMPATIBLE_ROLLBACK_VERSION } = {}) {
+  const cleanCand = cleanVersion(candidate)
+  const cleanCur = cleanVersion(current)
+  if (cleanCand === null || cleanCur === null) return false
+  if (minVersion !== null && cleanVersion(minVersion) !== null && newer(minVersion, cleanCand)) return false
+  return newer(cleanCur, cleanCand)
 }
 
 /**
@@ -322,22 +369,38 @@ function rollbackRepairArgs(snapshot, chosen) {
   ]
 }
 
-export function install(rt) {
+export function install(rt, currentVersion = PKG.version) {
   const { ctx, config } = rt
   const enabled = config.updateCheck !== false
+  const channel = normalizeUpdateChannel(config.updateChannel) ?? defaultUpdateChannel(PKG.version)
   const manager = () => ctx.get?.('pluginManager')
   const lifetime = new AbortController()
 
   const status = {
-    name: PKG.name, current: PKG.version, latest: null, source: 'unknown', notesUrl: releasesUrl(),
-    checkedAt: 0, phase: 'idle', installed: null, error: null,
+    name: PKG.name, current: currentVersion, latest: null, source: 'unknown', notesUrl: releasesUrl(),
+    checkedAt: 0, phase: 'idle', installed: null, error: null, action: null, targetVersion: null,
+    rollbackSupported: false,
   }
   // Where the newest version was found, and the spec that installs it.
   let target = null
   let checking = null
+  const emptyVersionsCache = () => ({ at: 0, sourceKey: '', supported: false, canInstall: false, versions: [], targets: new Map() })
+  const sourceKeyOf = (source) => (source.kind === 'git' ? `git:${source.owner}/${source.repo}#${source.rest ?? ''}` : source.kind)
+  let versionsCache = emptyVersionsCache()
+  let versionsLoading = null
+  let versionsGen = 0
+  let sourceResolved = false
+  async function resolveSource() {
+    const source = process.env.DS_BOT_APP === '1' ? { kind: 'app' } : sourceOf(await installSpecOf(ctx))
+    status.source = source.kind
+    status.rollbackSupported = source.kind === 'registry' || (source.kind === 'git' && Boolean(source.ref))
+    sourceResolved = true
+    return source
+  }
   // The in-flight update/rollback promise: stopping DSH aborts the running pnpm, but
   // the rollback repair that follows must finish rather than die with the host.
   let inFlight = null
+  let installSeq = 0
 
   // A remove-and-install update under hot reload drops this host with its bundle;
   // a note in the data folder carries the result to the start that follows it.
@@ -352,7 +415,11 @@ export function install(rt) {
     if (marker === null) {
       try { unlinkSync(markerPath) } catch { /* gone is what we want */ }
     } else if (marker.to === PKG.version) {
-      Object.assign(status, { phase: 'updated', installed: PKG.version })
+      Object.assign(status, {
+        phase: 'updated',
+        installed: PKG.version,
+        action: marker.action === 'rollback' ? 'rollback' : null,
+      })
       try { unlinkSync(markerPath) } catch { /* gone is what we want */ }
     } else if (typeof marker.error === 'string' || marker.from !== PKG.version) {
       rt.warn('ds-bot: the update to %s did not finish: %s', marker.to ?? 'a newer version', typeof marker.error === 'string' ? marker.error.slice(0, 600) : 'the install did not complete')
@@ -365,9 +432,12 @@ export function install(rt) {
 
   const view = () => ({
     name: status.name, current: status.current, latest: status.latest, source: status.source, notesUrl: status.notesUrl,
-    repoUrl: repoUrl(), enabled,
+    repoUrl: repoUrl(), enabled, channel,
     checkedAt: status.checkedAt, phase: status.phase, installed: status.installed, error: status.error,
-    available: status.phase !== 'installed' && status.phase !== 'updated' && target !== null && status.latest !== null && newer(status.latest, status.current),
+    action: status.action === 'rollback' ? 'rollback' : null,
+    targetVersion: status.action === 'rollback' && status.targetVersion ? status.targetVersion : null,
+    rollbackSupported: status.rollbackSupported,
+    available: status.phase !== 'installed' && status.phase !== 'updated' && target !== null && status.latest !== null && isEligiblePluginUpdate(status.latest, status.current, channel),
   })
 
   // Asked only while the About page is open, so a closed page never calls GitHub.
@@ -386,15 +456,73 @@ export function install(rt) {
     return stars.count
   }
 
+  async function newestFromRegistry() {
+    const tags = channel === 'alpha' ? ['alpha', 'latest'] : ['latest']
+    for (const registry of await registryPlan(config, manager())) {
+      let bestEligible = null
+      let bestAny = null
+      for (const distTag of tags) {
+        try {
+          const version = cleanVersion((await fetchJson(`${registry}${encodeName(PKG.name)}/${distTag}`)).version)
+          if (!version) continue
+          const candidate = { version, spec: `${PKG.name}@${version}`, registry }
+          if (bestAny === null || newer(version, bestAny.version)) bestAny = candidate
+          if (isEligiblePluginUpdate(version, status.current, channel)
+            && (bestEligible === null || newer(version, bestEligible.version))) {
+            bestEligible = candidate
+          }
+        } catch { /* tag absent or registry unreachable */ }
+      }
+      if (bestEligible !== null) return bestEligible
+      if (bestAny !== null) return bestAny
+    }
+    return null
+  }
+
   async function newestFromGitHub(source) {
     if (!source.ref) return null
+    if (channel === 'alpha') {
+      const releases = await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases?per_page=100`, { 'user-agent': `${PKG.name}/${PKG.version}` })
+      if (!Array.isArray(releases)) return null
+      let best = null
+      let sawCurrentOrNewerStable = false
+      const acceptRelease = (release) => {
+        if (!release || typeof release !== 'object' || release.draft === true) return
+        const version = cleanVersion(release.tag_name)
+        if (!version) return
+        const htmlUrl = release.html_url
+        if (htmlUrl !== undefined && htmlUrl !== null
+          && (typeof htmlUrl !== 'string' || !/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.test(htmlUrl))) {
+          return
+        }
+        if (release.prerelease !== true && !version.includes('-')
+          && cleanVersion(status.current) !== null && !newer(status.current, version)) {
+          sawCurrentOrNewerStable = true
+        }
+        if (!isEligiblePluginUpdate(version, status.current, 'alpha')) return
+        if (best === null || newer(version, best.version)) {
+          const current = typeof htmlUrl === 'string'
+            ? /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.exec(htmlUrl)
+            : null
+          const [owner, repo] = current ? [current[1], current[2]] : [source.owner, source.repo]
+          const fragment = [release.tag_name, ...source.rest].join('&')
+          best = { version, spec: `github:${owner}/${repo}#${fragment}` }
+        }
+      }
+      for (const release of releases) acceptRelease(release)
+      if (!sawCurrentOrNewerStable && releases.length >= 100) {
+        try {
+          acceptRelease(await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases/latest`, { 'user-agent': `${PKG.name}/${PKG.version}` }))
+        } catch { /* non-fatal fallback */ }
+      }
+      return best
+    }
     const release = await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases/latest`, { 'user-agent': `${PKG.name}/${PKG.version}` })
     const version = cleanVersion(release?.tag_name)
     if (!version) return null
     // The API answers through redirects, so the release's html_url names the
     // repository's current address; the install moves to it.
     const current = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.exec(release.html_url ?? '')
-    if (current && `${current[1]}/${current[2]}`.toLowerCase() !== repoSlug()?.toLowerCase()) return null
     const [owner, repo] = current ? [current[1], current[2]] : [source.owner, source.repo]
     const fragment = [release.tag_name, ...source.rest].join('&')
     return { version, spec: `github:${owner}/${repo}#${fragment}` }
@@ -402,15 +530,11 @@ export function install(rt) {
 
   async function runCheck() {
     // The desktop app updates as a whole, with this package inside it.
-    const source = process.env.DS_BOT_APP === '1' ? { kind: 'app' } : sourceOf(await installSpecOf(ctx))
-    status.source = source.kind
+    const source = await resolveSource()
     let found = null
     try {
-      // The inherited npm name is a runtime contract, not this distribution's
-      // release channel. Never replace MoMo with an upstream npm/GitHub build.
-      if (source.kind === 'git' && `${source.owner}/${source.repo}`.toLowerCase() === repoSlug()?.toLowerCase()) {
-        found = await newestFromGitHub(source)
-      }
+      if (source.kind === 'registry') found = await newestFromRegistry()
+      else if (source.kind === 'git') found = await newestFromGitHub(source)
     } catch (error) {
       rt.warn('ds-bot: update check failed: %s', error?.message ?? error)
     }
@@ -424,37 +548,186 @@ export function install(rt) {
       return
     }
     status.latest = found.version
-    target = newer(found.version, status.current) ? found : null
-    // The note that reported the last update is a one-time message; a newer
-    // release found later in the same run still offers itself.
-    if (target !== null && status.phase === 'updated') status.phase = 'idle'
+    target = isEligiblePluginUpdate(found.version, status.current, channel) ? found : null
+    // The note that reported the last update/rollback is a one-time message; a newer
+    // release found later in the same run clears stale install/rollback metadata and offers itself.
+    if (target !== null && status.phase === 'updated') {
+      Object.assign(status, { phase: 'idle', installed: null, action: null, targetVersion: null, error: null })
+    }
   }
 
   /** Ask where the package came from for its newest version; a fresh check ignores the last answer. */
   async function check({ fresh = false } = {}) {
-    if (!enabled) return view()
-    if (checking) return checking
+    if (!enabled) {
+      if (!sourceResolved) await resolveSource().catch(() => {})
+      return view()
+    }
+    if (checking) {
+      await checking
+      return view()
+    }
     if (!fresh && Date.now() - status.checkedAt < CHECK_TTL_MS) return view()
-    checking = runCheck().finally(() => { checking = null })
+    const clearFailed = fresh && status.phase === 'failed'
+    const capturedInstallSeq = installSeq
+    checking = runCheck().then(() => {
+      if (clearFailed && status.phase === 'failed' && installSeq === capturedInstallSeq) {
+        Object.assign(status, { phase: 'idle', installed: null, action: null, targetVersion: null, error: null })
+      }
+    }).finally(() => { checking = null })
     await checking
     return view()
   }
 
-  /** Start reinstalling the newest version; the answer comes back through `check`. */
-  function start() {
+  async function versionsFromRegistry() {
+    const repo = repoUrl()
+    for (const registry of await registryPlan(config, manager())) {
+      try {
+        const doc = await fetchJson(`${registry}${encodeName(PKG.name)}`)
+        if (!doc || typeof doc !== 'object' || !doc.versions || typeof doc.versions !== 'object') continue
+        const times = doc.time && typeof doc.time === 'object' ? doc.time : {}
+        const byVersion = new Map()
+        const targets = new Map()
+        for (const rawVer of Object.keys(doc.versions)) {
+          const version = cleanVersion(rawVer)
+          if (!version || !isEligiblePluginRollback(version, status.current)) continue
+          if (byVersion.has(version)) continue
+          const publishedAt = typeof times[rawVer] === 'string'
+            ? times[rawVer]
+            : (typeof times[version] === 'string' ? times[version] : null)
+          targets.set(version, { version, spec: `${PKG.name}@${version}`, registry })
+          byVersion.set(version, {
+            version,
+            tag: `v${version}`,
+            prerelease: version.includes('-'),
+            publishedAt,
+            page: repo ? `${repo}/releases/tag/v${version}` : releasesUrl(),
+            canInstall: true,
+          })
+        }
+        const versions = [...byVersion.values()].sort((a, b) => (newer(a.version, b.version) ? -1 : newer(b.version, a.version) ? 1 : 0))
+        return { versions, targets }
+      } catch { /* try next fallback registry */ }
+    }
+    throw new Error('Could not load published versions from registry')
+  }
+
+  async function versionsFromGitHub(source) {
+    if (!source.ref) return null
+    const headers = { 'user-agent': `${PKG.name}/${PKG.version}` }
+    const baseUrl = `https://api.github.com/repos/${source.owner}/${source.repo}/releases`
+    const page1 = await fetchJson(`${baseUrl}?per_page=100`, headers)
+    if (!Array.isArray(page1)) throw new Error('Could not load releases from GitHub')
+    const combined = [...page1]
+    if (page1.length >= 100) {
+      let stableOlder = 0
+      for (const release of page1) {
+        if (!release || typeof release !== 'object' || release.draft === true) continue
+        const ver = cleanVersion(release.tag_name)
+        if (!ver || release.prerelease === true || ver.includes('-')) continue
+        if (isEligiblePluginRollback(ver, status.current)) stableOlder += 1
+      }
+      if (stableOlder < 3) {
+        const extras = await Promise.allSettled([
+          fetchJson(`${baseUrl}/latest`, headers),
+          fetchJson(`${baseUrl}?per_page=100&page=2`, headers),
+        ])
+        const latestRel = extras[0].status === 'fulfilled' ? extras[0].value : null
+        if (latestRel && typeof latestRel === 'object' && !Array.isArray(latestRel)) combined.push(latestRel)
+        const page2 = extras[1].status === 'fulfilled' ? extras[1].value : null
+        if (Array.isArray(page2)) combined.push(...page2)
+      }
+    }
+    const byVersion = new Map()
+    const targets = new Map()
+    for (const release of combined) {
+      if (!release || typeof release !== 'object' || release.draft === true) continue
+      const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : ''
+      const version = cleanVersion(tag)
+      if (!version || !isEligiblePluginRollback(version, status.current)) continue
+      const htmlUrl = release.html_url
+      if (htmlUrl !== undefined && htmlUrl !== null
+        && (typeof htmlUrl !== 'string' || !/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.test(htmlUrl))) {
+        continue
+      }
+      if (byVersion.has(version)) continue
+      const match = typeof htmlUrl === 'string'
+        ? /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.exec(htmlUrl)
+        : null
+      const [owner, repo] = match ? [match[1], match[2]] : [source.owner, source.repo]
+      const fragment = [tag, ...source.rest].join('&')
+      targets.set(version, { version, spec: `github:${owner}/${repo}#${fragment}` })
+      byVersion.set(version, {
+        version,
+        tag,
+        prerelease: release.prerelease === true || version.includes('-'),
+        publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+        page: typeof htmlUrl === 'string' ? htmlUrl : null,
+        canInstall: true,
+      })
+    }
+    const versions = [...byVersion.values()].sort((a, b) => (newer(a.version, b.version) ? -1 : newer(b.version, a.version) ? 1 : 0))
+    return { versions, targets }
+  }
+
+  /** List older versions available for rollback from the package's install source. */
+  async function listVersions({ fresh = false } = {}) {
+    const source = await resolveSource()
+    if (source.kind !== 'registry' && (source.kind !== 'git' || !source.ref)) {
+      versionsGen += 1
+      versionsCache = emptyVersionsCache()
+      return { supported: false, canInstall: false, versions: [] }
+    }
+    const sourceKey = sourceKeyOf(source)
+    if (versionsCache.sourceKey !== '' && versionsCache.sourceKey !== sourceKey) {
+      versionsGen += 1
+      versionsCache = emptyVersionsCache()
+    }
+    if (!fresh && versionsCache.at > 0 && versionsCache.sourceKey === sourceKey
+      && Date.now() - versionsCache.at < CHECK_TTL_MS) {
+      return { supported: versionsCache.supported, canInstall: versionsCache.canInstall, versions: versionsCache.versions }
+    }
+    if (!fresh && versionsLoading !== null && versionsLoading.sourceKey === sourceKey) {
+      return versionsLoading.promise
+    }
+    const gen = ++versionsGen
+    const entry = { sourceKey, promise: null }
+    const task = (async () => {
+      const result = source.kind === 'registry'
+        ? await versionsFromRegistry()
+        : await versionsFromGitHub(source)
+      if (!result) return { supported: false, canInstall: false, versions: [] }
+      if (gen === versionsGen) {
+        versionsCache = {
+          at: Date.now(),
+          sourceKey,
+          supported: true,
+          canInstall: true,
+          versions: result.versions,
+          targets: result.targets,
+        }
+      }
+      return { supported: true, canInstall: true, versions: result.versions }
+    })().finally(() => {
+      if (versionsLoading === entry) versionsLoading = null
+    })
+    entry.promise = task
+    versionsLoading = entry
+    return task
+  }
+
+  function installCandidate(chosen, { action = 'update' } = {}) {
     if (status.phase === 'installing') return view()
-    if (target === null) throw new Error('No MoMo bot update is available')
     const service = manager()
     if (typeof service?.installBundle !== 'function') throw new Error('The DSH plugin manager is not available in this profile')
-    const chosen = target
-    Object.assign(status, { phase: 'installing', error: null })
+    installSeq += 1
+    Object.assign(status, { phase: 'installing', installed: null, error: null, action, targetVersion: chosen.version })
     const options = chosen.registry ? { registry: chosen.registry } : {}
     const note = (template, ...args) => { try { rt.warn(template, ...args) } catch { /* our context is disposed */ } }
     const mark = async (error) => {
       if (markerPath === null) return
       try {
         await writeFileAtomically(markerPath, JSON.stringify({
-          from: PKG.version, to: chosen.version, spec: chosen.spec, startedAt: new Date().toISOString(),
+          from: status.current, to: chosen.version, spec: chosen.spec, action, startedAt: new Date().toISOString(),
           ...(error === undefined ? {} : { error: String(error).slice(0, 600) }),
         }), null)
       } catch { /* a note that cannot be written just is not there */ }
@@ -652,7 +925,7 @@ export function install(rt) {
         if (lifetime.signal.aborted) {
           return { application: 'cancelled', error: { code: 'cancelled', diagnostic: 'update cancelled' } }
         }
-        // Track and drain ONLY the DS Bot-owned in-place transaction (never the initial
+        // Track and drain ONLY the MoMo bot-owned in-place transaction (never the initial
         // `service.installBundle` call, which may itself await fiber disposal during DSH
         // HMR reconciliation and would otherwise deadlock shutdown until timeout).
         const run = upgradeInPlace()
@@ -674,6 +947,42 @@ export function install(rt) {
         Object.assign(status, { phase: 'failed', error: String(error?.message ?? error).slice(0, 600) })
       })
     return view()
+  }
+
+  /** Start reinstalling the newest version; the answer comes back through `check`. */
+  function start() {
+    if (status.phase === 'installing') return view()
+    if (target === null) throw new Error('No MoMo bot update is available')
+    return installCandidate(target, { action: 'update' })
+  }
+
+  /** Roll back to an explicit older version from the package's install source. */
+  async function rollback(version) {
+    if (status.phase === 'installing') return view()
+    const clean = cleanVersion(version)
+    if (!clean || !isEligiblePluginRollback(clean, status.current)) {
+      throw new Error(`Rollback target must be an older compatible version (at least ${MIN_COMPATIBLE_ROLLBACK_VERSION} and older than ${status.current})`)
+    }
+    const source = await resolveSource()
+    if (source.kind !== 'registry' && (source.kind !== 'git' || !source.ref)) {
+      versionsGen += 1
+      versionsCache = emptyVersionsCache()
+      throw new Error('Version rollback is not available for this update source')
+    }
+    const service = manager()
+    if (typeof service?.installBundle !== 'function') {
+      throw new Error('The DSH plugin manager is not available in this profile')
+    }
+    const sourceKey = sourceKeyOf(source)
+    if (versionsCache.at === 0 || versionsCache.sourceKey !== sourceKey
+      || Date.now() - versionsCache.at >= CHECK_TTL_MS || !versionsCache.targets.has(clean)) {
+      await listVersions({ fresh: true })
+    }
+    const chosen = versionsCache.targets.get(clean)
+    if (!chosen) {
+      throw new Error(`Version ${clean} is not available for rollback`)
+    }
+    return installCandidate(chosen, { action: 'rollback' })
   }
 
   ctx.effect(() => {
@@ -704,5 +1013,12 @@ export function install(rt) {
     }
   }, 'ds-bot: update check')
 
-  Object.assign(rt, { updateCheck: check, updateStart: start, updateView: view, repoStars })
+  Object.assign(rt, {
+    updateCheck: check,
+    updateStart: start,
+    updateView: view,
+    updateVersions: listVersions,
+    updateRollback: rollback,
+    repoStars,
+  })
 }

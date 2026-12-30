@@ -12,8 +12,9 @@ import {
   Button, ConnectionIndicator, Modal, Tooltip,
   IconDownloadOutlineRegular, IconLoadingOutlineRegular,
 } from './dsh-primitives.js'
-import { SettingsDialog } from './settings.js'
+import { SettingsDialog } from './settings-home.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
+import { AnnouncementDialog } from './announcement-dialog.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { Switch } from './bot-settings.js'
 import { NotificationsRow } from './notifications.js'
@@ -22,9 +23,23 @@ import { useLinger } from './motion.js'
 import { t } from './i18n.js'
 import { createConnectionFeedback } from './connection-feedback.js'
 import { settingsPreferences } from './settings-preferences.js'
-import { callServiceMethod, readServiceMember } from './host-service.js'
+import { callServiceMethod, readServiceMember, resolveServiceInjectKeys } from './host-service.js'
 
 // The child slots of the seat, as ui-settings declares their types.
+// The row that holds the settings trigger. `bt-host-triggerRow` is an external anchor,
+// not styling: third-party sidebar entries find DSH's settings trigger row by
+// `[class*="settingsArea"] [class*="triggerRow"]` (the class DSH's ui-settings-general
+// used). This shell replaces that row, so without the marker those entries silently
+// fall back (#1238). MoMo bot's own CSS keys off `bt-settings-row` only.
+export const SETTINGS_ROW_CLASS = 'bt-settings-row bt-host-triggerRow'
+export const GENERAL_ITEM_SLOTS = [
+  'settings.general.item',
+  'settings.general.group.display.item',
+  'settings.general.group.interaction.item',
+  'settings.general.group.notifications.item',
+  'settings.general.group.data.item',
+  'settings.general.group.updates.item',
+]
 export const SETTINGS_CHILDREN = {
   'settings.launcher': { kind: 'single', scope: 'root' },
   'settings.notice': { kind: 'single', scope: 'root' },
@@ -32,23 +47,11 @@ export const SETTINGS_CHILDREN = {
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
   'settings.close': { kind: 'single', scope: 'root' },
+  'settings.section': { kind: 'list', scope: 'root' },
   'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
   'settings.onboarding': { kind: 'list', scope: 'root' },
-  'settings.general.item': { kind: 'list', scope: 'root' },
   'settings.general.group': { kind: 'list', scope: 'root' },
-  'settings.general.group.display.item': { kind: 'list', scope: 'root' },
-  'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
-  'settings.general.group.notifications.item': { kind: 'list', scope: 'root' },
-  'settings.general.group.data.item': { kind: 'list', scope: 'root' },
-  'settings.general.group.updates.item': { kind: 'list', scope: 'root' },
-}
-
-export const SETTINGS_SECTION_CHILDREN = {
-  'settings.section': { kind: 'list', scope: 'root' },
-}
-
-export function SettingsSectionView({ id, close, subTarget, renderSlot }) {
-  return renderSlot('settings.section', { close, subTarget }, { only: id })
+  ...Object.fromEntries(GENERAL_ITEM_SLOTS.map(name => [name, { kind: 'list', scope: 'root' }])),
 }
 
 // DSH's preview notice keeps its acknowledgement in ui-settings-general's own settings,
@@ -66,7 +69,7 @@ export function snapshotStore(initial) {
     subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     set: (next) => {
       value = typeof next === 'function' ? next(value) : next
-      for (const listener of Array.from(listeners)) listener()
+      for (const listener of [...listeners]) listener()
     },
   }
 }
@@ -102,29 +105,6 @@ export function ledgerSource(slots, localeOf, name, project) {
 const byOrder = (a, b) => a.order - b.order
 export const sectionRows = entries => entries.map(entry => ({ id: entry.options.id ?? '', order: entry.options.order ?? 0, label: labelOf(entry.options.label) })).sort(byOrder)
 export const itemRows = entries => entries.map(entry => ({ id: entry.options.id ?? '', order: entry.options.order ?? 0 })).sort(byOrder)
-export const GENERAL_ITEM_SLOTS = ['settings.general.item', ...['display', 'interaction', 'notifications', 'data', 'updates'].map(group => `settings.general.group.${group}.item`), 'settings.general.group']
-
-export function generalItemsSource(slots, localeOf) {
-  let signature = ''
-  let rows = []
-  return {
-    getSnapshot: () => {
-      const next = [...GENERAL_ITEM_SLOTS.map(name => slots.getVersion(name)), localeOf()?.getSnapshot?.()?.revision ?? 0].join(':')
-      if (next !== signature) {
-        signature = next
-        const seen = new Set()
-        rows = GENERAL_ITEM_SLOTS.flatMap(slot => itemRows(slots.entries(slot)).map(row => ({ ...row, slot })))
-          .filter(row => { if (!row.id || seen.has(row.id)) return false; seen.add(row.id); return true })
-      }
-      return rows
-    },
-    subscribe: listener => {
-      const offs = GENERAL_ITEM_SLOTS.map(name => slots.subscribe(name, listener))
-      if (typeof localeOf()?.subscribe === 'function') offs.push(localeOf().subscribe(listener))
-      return () => { for (const off of offs) off() }
-    },
-  }
-}
 export const stepRows = entries => itemRows(entries).filter(step => !SKIPPED_STEPS.has(step.id))
 
 // DSH Desktop's update carrier: status in, one user action out. Other windows have none.
@@ -239,7 +219,7 @@ export function TriggerContent({ wide }) {
 
 export function SettingsShell(props) {
   const {
-    wide, renderSlot, renderFactorySlot, actions, useUi, useRoster, useUpdate, useSessions,
+    wide, renderSlot, actions, useUi, useRoster, useUpdate, useSessions,
     useSections, useGeneralItems, useOnboardingSteps, useOnboardingRequest,
     useConnectionState, useDesktopUpdate, useSettingsShortcut,
     reconnect, openDesktopUpdate, openOnboarding, finishOnboarding, holdSeat,
@@ -247,8 +227,14 @@ export function SettingsShell(props) {
   } = props
   const settings = useUi(state => state.settings)
   const releaseNotes = useUi(state => state.releaseNotes)
+  const announcements = useUi(state => state.announcements)
   const roster = useRoster(value => value)
   const updateNotesUrl = useUpdate(value => value?.notesUrl ?? null)
+  const updateChannel = useUpdate(value => (
+    value?.source === 'app' && typeof value?.ownApp?.channel === 'string'
+      ? (value.ownApp.channel === 'alpha' ? 'alpha' : 'stable')
+      : null
+  ))
   const sections = useSections(rows => rows)
   const items = useGeneralItems(rows => rows)
   const steps = useOnboardingSteps(rows => rows)
@@ -257,7 +243,6 @@ export function SettingsShell(props) {
   const update = useDesktopUpdate(value => value)
   const shortcut = useSettingsShortcut(value => value)
   const active = useSessions(onboardingActive)
-  const currentSessionId = useSessions(list => Object.values(list?.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
   const [completed, setCompleted] = useState(() => new Set())
   useEffect(() => { if (!active) setCompleted(new Set()) }, [active])
   const step = pickStep({ steps, requested, active, completed })
@@ -276,16 +261,16 @@ export function SettingsShell(props) {
   const installing = update.presentation?.phase === 'installing'
   const [kept, leaving] = useLinger(settings, DIALOG_EXIT_MS)
   const [rnKept, rnLeaving] = useLinger(releaseNotes, DIALOG_EXIT_MS)
-  const showing = Boolean(kept || rnKept)
+  const [anKept, anLeaving] = useLinger(announcements, DIALOG_EXIT_MS)
+  const showing = Boolean(kept || rnKept || anKept)
   useEffect(() => (showing ? actions.holdSettingsLook?.() : undefined), [showing])
   // A layout effect, so the Settings dialog changes hands before the next paint.
   useLayoutEffect(() => holdSeat?.(), [])
   const open = settings !== null && settings !== undefined
-  const openSettings = sectionId => actions.openSettings(...(sectionId === undefined ? ['overview'] : settingsPlace(sectionId)))
+  const openSettings = sectionId => actions?.openSettings?.(typeof sectionId === 'string' && sectionId !== '' ? sectionId : 'overview')
   return h(Fragment, null,
-    h('div', { className: 'bt-settings-notice-row', hidden: !wide },
-      h('div', { className: 'bt-settings-notice' }, renderSlot('settings.notice', { openSettings }))),
-    h('div', { className: 'bt-settings-row', 'data-rail': wide ? undefined : '' },
+    h('div', { className: SETTINGS_ROW_CLASS, 'data-rail': wide ? undefined : '' },
+      wide ? renderSlot('settings.notice', { openSettings }) : null,
       renderSlot('settings.launcher', {
         wide, settingsOpen: open, openSettings, openOnboarding,
         ...(shortcut?.keys?.length ? { settingsShortcut: { keys: shortcut.keys, aria: shortcut.aria } } : {}),
@@ -311,8 +296,8 @@ export function SettingsShell(props) {
       reset: `${kept.page}:${kept.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
     }, createPortal(h(SettingsDialog, {
-      page: kept.page, id: kept.id, roster, actions, useUpdate, leaving, currentSessionId,
-      dsh: { sections, items, renderSlot, renderFactorySlot, preferences },
+      key: kept.session, page: kept.page, id: kept.id, roster, actions, useUpdate, leaving,
+      dsh: { sections, items, renderSlot, preferences },
     }), document.body)) : null,
     rnKept ? h(OverlayBoundary, {
       name: 'release-notes', active: !rnLeaving, notify: !rnLeaving,
@@ -323,7 +308,27 @@ export function SettingsShell(props) {
       current: rnKept.current ?? roster.releaseNotes?.current ?? null,
       notesUrl: rnKept.notesUrl ?? updateNotesUrl,
       leaving: rnLeaving,
+      readOnly: Boolean(roster.readOnly),
+      prefs: roster.prefs ?? null,
+      updateChannel,
+      platform: 'plugin',
+      actions,
       onClose: () => actions.closeReleaseNotes?.(),
+    }), document.body)) : null,
+    anKept ? h(OverlayBoundary, {
+      name: 'announcements', active: !anLeaving, notify: !anLeaving,
+      reset: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
+      onDismiss: () => actions.closeAnnouncements?.(), actions,
+    }, createPortal(h(AnnouncementDialog, {
+      key: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
+      mode: 'manual',
+      announcements: Array.isArray(roster.announcements?.active) ? roster.announcements.active : [],
+      enabled: roster.announcements?.enabled !== false,
+      disabledByEnv: roster.announcements?.disabledByEnv ?? null,
+      leaving: anLeaving,
+      onDismiss: id => actions.dismissAnnouncement?.(id),
+      onRefresh: () => actions.refreshAnnouncements?.(true),
+      onClose: () => actions.closeAnnouncements?.(),
     }), document.body)) : null,
     step !== undefined ? renderSlot('settings.onboarding', {
       stepId: step.id, explicit: requested !== undefined, complete: () => complete(step.id),
@@ -343,7 +348,7 @@ export function settingsPlace(id) {
   return ['dsh', id]
 }
 
-// Section ids whose content DS Bot's own pages carry (MERGED_SECTIONS in settings.js).
+// Section ids whose content MoMo bot's own pages carry (MERGED_SECTIONS in settings.js).
 const MERGED_SETTINGS_SECTIONS = new Set(['general', 'models', 'plugins', 'web-search', 'engine-diagnostics', 'account'])
 // One level into engine diagnostics (DIAGNOSTIC_TARGETS in settings.js).
 const DIAGNOSTIC_SUBTARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inventory'])
@@ -351,7 +356,7 @@ const DIAGNOSTIC_SUBTARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inven
 // The settings.section id an open dialog route shows, mirroring how SettingsDialog
 // resolves its route (settings.js): legacy deep links first (only when their target
 // section is registered), then the merged pages that stand in for a section, then a
-// registered dsh page's own section. Every other page is a place of DS Bot's own
+// registered dsh page's own section. Every other page is a place of MoMo bot's own
 // settings (or a fallback to Overview), so it reads as no section at all.
 export function sectionOfRoute(page, id, registered) {
   const has = name => registered === undefined || registered === null || registered.has(name)
@@ -380,10 +385,10 @@ export function sectionOfRoute(page, id, registered) {
 // The live store the seat publishes, mirroring the shell store DSH's own shell publishes
 // (createSettingsShellStore in dsh-client-ui-settings-general): a singleton instance whose
 // actions a plugin outside the seat uses to open Settings on its own section. Where that
-// store is the dialog's state, this one mirrors it instead — DS Bot's Settings opens from
+// store is the dialog's state, this one mirrors it instead — MoMo bot's Settings opens from
 // many places, so `open` and `activeId` follow the `ui` and `sections` sources and the
 // actions write through `actions`. `activeId` is the registered settings.section id of
-// what the dialog shows, or undefined on a page of DS Bot's own; a `select` while the
+// what the dialog shows, or undefined on a page of MoMo bot's own; a `select` while the
 // dialog is closed stages the id for the next `open` without drawing anything.
 export function settingsShellMirror({ actions, ui, sections }) {
   const listeners = new Set()
@@ -594,7 +599,26 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
     subscribe: listener => readServiceMember(ctx, 'shortcuts', 'catalog')?.subscribe(listener) ?? (() => {}),
   }
   const sections = ledgerSource(slots, locale, 'settings.section', sectionRows)
-  const items = generalItemsSource(slots, locale)
+  const itemSources = GENERAL_ITEM_SLOTS.map(name => ledgerSource(slots, locale, name, entries =>
+    itemRows(entries).map(row => ({ ...row, slot: name }))))
+  let itemSnapshots = []
+  let itemList = []
+  const items = {
+    getSnapshot() {
+      const snapshots = itemSources.map(source => source.getSnapshot())
+      if (snapshots.some((rows, i) => rows !== itemSnapshots[i])) {
+        itemSnapshots = snapshots
+        const named = new Map()
+        for (const row of snapshots.flat()) if (row.id !== '') named.set(row.id, row)
+        itemList = [...named.values()].sort(byOrder)
+      }
+      return itemList
+    },
+    subscribe(listener) {
+      const offs = itemSources.map(source => source.subscribe(listener))
+      return () => { for (const off of offs) off() }
+    },
+  }
   const steps = ledgerSource(slots, locale, 'settings.onboarding', stepRows)
   const seat = seatHold(held)
   const resolveActions = (incoming) => {
@@ -621,11 +645,33 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
       },
     }
   }
-  // Pin DS Bot's action bag on the seat wrapper: `sidebar.settings` also publishes
+  // Pin MoMo bot's action bag on the seat wrapper: `sidebar.settings` also publishes
   // DSH's mirror `store` whose `actions` ({ open, close, select, openSection }) uses
   // the same prop name, and outer slot wrappers can pass an `actions` prop too (#2278).
   const BoundSettingsShell = props => h(SettingsShell, { ...props, actions: resolveActions(props.actions) })
   BoundSettingsShell.displayName = 'DsBot(SettingsShell)'
+  let dshOwnsShell = false
+  const companionCleanups = new Set()
+  const trackCompanion = (off) => {
+    if (typeof off !== 'function') return () => {}
+    let done = false
+    const cleanup = () => {
+      if (done) return
+      done = true
+      companionCleanups.delete(cleanup)
+      off()
+    }
+    companionCleanups.add(cleanup)
+    return cleanup
+  }
+  const registerSlotIfFree = (options, component, label) => {
+    try {
+      return slots.register(options, component)
+    } catch (error) {
+      console.warn(`[ds-bot] ${label} is already registered; keeping existing entry`, error)
+      return () => {}
+    }
+  }
   const disposers = [
     () => update.dispose(),
     // A profile that turned DSH's shell back on keeps it: the seat's child slots are then
@@ -644,69 +690,113 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         }, BoundSettingsShell)
       } catch (error) {
         mirror.dispose()
+        dshOwnsShell = true
+        for (const cleanup of [...companionCleanups]) cleanup()
         console.warn('[ds-bot] DSH settings shell is on; MoMo bot settings show its own pages only', error)
         return () => {}
       }
-      let section
+      dshOwnsShell = false
       let trigger
       try {
-        section = slots.registerFactory({ name: 'settings.section.view', scope: 'root', children: SETTINGS_SECTION_CHILDREN }, SettingsSectionView)
         trigger = slots.inject('settings.trigger', () => slots.register({ name: 'settings.trigger' }, TriggerContent))
       } catch (error) {
-        section?.()
         off()
         mirror.dispose()
         throw error
       }
-      return () => { trigger(); section(); off(); mirror.dispose() }
+      return () => { trigger(); off(); mirror.dispose() }
     }),
   ]
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject('sidebar.toggle.badge', () => slots.register({
-      name: 'sidebar.toggle.badge', inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } }),
-    }, DesktopUpdateBadge)))
+    disposers.push(slots.inject('sidebar.toggle.badge', () => {
+      // Single slot (`lowest renders`, throws on duplicate priority): register at a free
+      // positive fallback priority so DSH Desktop's built-in badge (priority 0) keeps
+      // precedence regardless of plugin load order, while MoMo bot still supplies the badge
+      // when DSH's settings shell is disabled (#4537).
+      try {
+        const rawEntries = typeof slots.entries === 'function' ? slots.entries('sidebar.toggle.badge') : []
+        const existing = Array.isArray(rawEntries) ? rawEntries : []
+        const priority = Math.max(
+          100,
+          ...existing.map(entry => (Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)),
+        )
+        return slots.register({
+          name: 'sidebar.toggle.badge',
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } }),
+        }, DesktopUpdateBadge)
+      } catch (error) {
+        console.warn('[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge', error)
+        return () => {}
+      }
+    }))
   }
   const fibers = [
     ctx.inject(['shortcuts'], (scope) => {
-      scope.effect(() => scope.shortcuts.register({
-        id: 'settings.open',
-        label: () => t('Open settings'),
-        aliases: ['settings', 'preferences'],
-        defaults: {
-          'desktop:macos': { code: 'Comma', modifiers: ['primary'] },
-          'desktop:windows': { code: 'Comma', modifiers: ['primary'] },
-          'desktop:linux': { code: 'Comma', modifiers: ['primary'] },
-          'web:macos': { code: 'Comma', modifiers: ['primary', 'alt'] },
-          'web:windows': { code: 'Comma', modifiers: ['primary', 'alt'] },
-        },
-        regions: ['page', 'editable', 'terminal'],
-        modals: ['settings'],
-        resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: 'blocked', reason: 'modal' }
-          if (ui.getSnapshot().settings) return { status: 'handled', run: () => actions.closeSettings() }
-          if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
-          return { status: 'handled', run: () => actions.openSettings('overview') }
-        },
-      }), 'ds-bot: settings command')
+      scope.effect(() => {
+        if (dshOwnsShell) return () => {}
+        try {
+          return trackCompanion(scope.shortcuts.register({
+            id: 'settings.open',
+            label: () => t('Open settings'),
+            aliases: ['settings', 'preferences'],
+            defaults: {
+              'desktop:macos': { code: 'Comma', modifiers: ['primary'] },
+              'desktop:windows': { code: 'Comma', modifiers: ['primary'] },
+              'desktop:linux': { code: 'Comma', modifiers: ['primary'] },
+              'web:macos': { code: 'Comma', modifiers: ['primary', 'alt'] },
+              'web:windows': { code: 'Comma', modifiers: ['primary', 'alt'] },
+            },
+            regions: ['page', 'editable', 'terminal'],
+            modals: ['settings'],
+            resolve: ({ modal }) => {
+              if (ui.getSnapshot().releaseNotes || ui.getSnapshot().announcements) return { status: 'blocked', reason: 'modal' }
+              if (ui.getSnapshot().settings) return { status: 'handled', run: () => actions.closeSettings() }
+              if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
+              return { status: 'handled', run: () => actions.openSettings('overview') }
+            },
+          }))
+        } catch (error) {
+          console.warn('[ds-bot] settings.open shortcut is already registered; keeping existing command', error)
+          return () => {}
+        }
+      }, 'ds-bot: settings command')
     }),
     ctx.inject(['modules'], (scope) => {
-      scope.effect(() => slots.inject('shell.overlay', () => slots.register({
-        name: 'shell.overlay', id: 'host-release-change',
-        inject: () => ({
-          dismissRelease: () => scope.modules.entries.dismissRelease(),
-          reloadPage: () => globalThis.location.reload(),
-          hooks: { releaseChange: scope.modules.entries.releaseChange },
-        }),
-      }, HostReleasePrompt)), 'ds-bot: host release prompt')
+      scope.effect(() => slots.inject('shell.overlay', () => {
+        if (dshOwnsShell) return () => {}
+        return trackCompanion(registerSlotIfFree({
+          name: 'shell.overlay', id: 'host-release-change',
+          inject: () => ({
+            dismissRelease: () => scope.modules.entries.dismissRelease(),
+            reloadPage: () => globalThis.location.reload(),
+            hooks: { releaseChange: scope.modules.entries.releaseChange },
+          }),
+        }, HostReleasePrompt, 'shell.overlay/host-release-change'))
+      }), 'ds-bot: host release prompt')
     }),
     // Notifications are this window's own switches, so the row registers without a form.
-    ctx.effect(() => slots.inject('settings.general.item', () => slots.register({
-      name: 'settings.general.item', id: 'notifications', order: 5,
-    }, NotificationsRow)), 'ds-bot: notifications row'),
+    // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
+    // group slot instead of snapshotting `slots.spec(...)` once: native 0.2.2 / 0.3.0 shells
+    // each declare only their own generation's slot, while MoMo bot's shell (`items`) and
+    // desktop bridge (`useDshSettingsBridge`) deduplicate by `id` in `GENERAL_ITEM_SLOTS` order.
+    ctx.effect(() => {
+      const offs = []
+      try {
+        for (const name of ['settings.general.item', 'settings.general.group.notifications.item']) {
+          offs.push(slots.inject(name, () => registerSlotIfFree({
+            name, id: 'notifications', order: 5,
+          }, NotificationsRow, `${name}/notifications`)))
+        }
+      } catch (error) {
+        for (const off of offs.reverse()) off()
+        throw error
+      }
+      return () => { for (const off of offs.reverse()) off() }
+    }, 'ds-bot: notifications row'),
     ctx.inject(['configForms'], (scope) => {
-      scope.effect(() => slots.inject('settings.general.item', () => slots.register({
-        name: 'settings.general.item', id: 'developer-tools', order: 15,
-        inject: () => ({
+      scope.effect(() => {
+        const injectDev = () => ({
           hooks: { developerTools: scope.configForms.developerTools.enabled },
           setEnabled: async (enabled) => {
             const form = scope.configForms.get('ui-settings')
@@ -717,20 +807,74 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
               callServiceMethod(ctx, 'productAnalytics', 'track', 'code_work_view_toggle', { is_enabled: enabled }, timestamp)
             }
           },
-        }),
-      }, DeveloperToolsRow)), 'ds-bot: code work view row')
+        })
+        const offs = []
+        try {
+          for (const name of ['settings.general.item', 'settings.general.group.display.item']) {
+            offs.push(slots.inject(name, () => {
+              if (dshOwnsShell) return () => {}
+              return trackCompanion(registerSlotIfFree({
+                name, id: 'developer-tools', order: 15, inject: injectDev,
+              }, DeveloperToolsRow, `${name}/developer-tools`))
+            }))
+          }
+        } catch (error) {
+          for (const off of offs.reverse()) off()
+          throw error
+        }
+        return () => { for (const off of offs.reverse()) off() }
+      }, 'ds-bot: code work view row')
     }),
-    ctx.inject(['remote', 'remote.settings', 'configForms'], (scope) => {
-      if (!scope.remote.$host?.isLoopback) return
-      scope.effect(() => {
-        const doc = documentSource(scope.configForms.describe(), () => scope.remote.settings.openSettingsDocument())
-        const off = slots.inject('settings.action', () => slots.register({
-          name: 'settings.action', id: 'open-document', order: 0,
-          inject: () => ({ hooks: { document: doc.store }, openDocument: () => { void doc.open() }, loadDocument: () => { void doc.load() } }),
-        }, OpenDocumentAction))
-        return () => { off(); doc.dispose() }
-      }, 'ds-bot: settings file action')
-    }),
+    (() => {
+      const bindings = new Map()
+      let activeBinding = null
+      let cleanupAction = null
+      let disposed = false
+      const releaseAction = () => {
+        const off = cleanupAction
+        cleanupAction = null
+        activeBinding = null
+        off?.()
+      }
+      const rebind = () => {
+        if (disposed || dshOwnsShell) return
+        const nextBinding = bindings.get('remote:settings') ?? bindings.get('remote.settings') ?? null
+        if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return
+        releaseAction()
+        if (!nextBinding) return
+        activeBinding = nextBinding
+        const { configForms, settings } = nextBinding
+        const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument())
+        const off = slots.inject('settings.action', () => {
+          if (dshOwnsShell) return () => {}
+          return trackCompanion(registerSlotIfFree({
+            name: 'settings.action', id: 'open-document', order: 0,
+            inject: () => ({ hooks: { document: doc.store }, openDocument: () => { void doc.open() }, loadDocument: () => { void doc.load() } }),
+          }, OpenDocumentAction, 'settings.action/open-document'))
+        })
+        cleanupAction = () => { off(); doc.dispose() }
+      }
+      const subFibers = resolveServiceInjectKeys(ctx, 'remote', 'settings').map(key => ctx.inject(['remote', key, 'configForms'], (scope) => {
+        if (!scope.remote.$host?.isLoopback) return
+        scope.effect(() => {
+          if (disposed) return () => {}
+          const settings = scope[key] ?? readServiceMember(scope, 'remote', 'settings')
+          if (!settings || typeof settings.openSettingsDocument !== 'function') return () => {}
+          bindings.set(key, { configForms: scope.configForms, settings })
+          rebind()
+          return () => {
+            bindings.delete(key)
+            rebind()
+          }
+        }, `ds-bot: settings file action (${key})`)
+      }))
+      return () => {
+        disposed = true
+        bindings.clear()
+        releaseAction()
+        for (const fiber of subFibers) fiber?.dispose?.()
+      }
+    })(),
   ]
   return {
     openOnboarding,
@@ -747,8 +891,6 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
 export const SETTINGS_SHELL_CSS = `
 .bt-settings-row{display:flex;align-items:center;gap:6px;min-width:0}
 .bt-settings-row[data-rail]{flex-direction:column}
-.bt-settings-notice-row{position:relative;height:0}
-.bt-settings-notice{position:absolute;inset-inline:0;bottom:0;z-index:1}
 .bt-settings-trigger{display:inline-flex;align-items:center;gap:8px;height:32px;min-width:32px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer}
 .bt-settings-trigger:hover{background:var(--bt-hover)}
 .bt-settings-trigger svg{width:16px;height:16px;flex:none}

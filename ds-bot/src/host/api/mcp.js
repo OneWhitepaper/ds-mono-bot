@@ -50,10 +50,10 @@ const TOOL_SPECS = [
         text: { type: 'string', description: 'Message instructions (optional when attachments are provided)' },
         attachments: {
           type: 'array',
-          description: 'Chat only. Optional image or file attachments via uploadId (from POST /v1/uploads) or inline base64 data (32 MiB total limit)',
+          description: 'Optional image or file attachments via uploadId (from POST /v1/uploads) or inline base64 data (32 MiB total limit)',
           items: ATTACHMENT_ITEMS_SCHEMA,
         },
-        mode: { type: 'string', enum: ['chat', 'task'], description: 'chat (default) or a text-only background task' },
+        mode: { type: 'string', enum: ['chat', 'task'], description: 'chat (default) or a text-only background task in its own conversation' },
         title: { type: 'string', description: 'Optional title for a background task' },
         waitSeconds: { type: 'number', description: 'Seconds to wait before returning (default 0, max 300)' },
         idempotencyKey: { type: 'string', description: 'Optional idempotency key to prevent duplicate execution on retries' },
@@ -272,7 +272,8 @@ function toolErr(error) {
   }
 }
 
-export function createMcpHandler({ auth, service }) {
+export function createMcpHandler({ auth, service, bodyBudget }) {
+  const resolvedBodyBudget = bodyBudget ?? service?.bodyBudget
   const legacySends = new Map()
   let legacyAfter = 0
   function allowedTools(principal) {
@@ -582,7 +583,7 @@ export function createMcpHandler({ auth, service }) {
       throw httpError(405, 'api/method-not-allowed', 'Use POST for MCP Streamable HTTP')
     }
     const maxBody = principal.hasScope('message') ? MULTIMODAL_JSON_BODY_LIMIT : JSON_BODY_LIMIT
-    const raw = await readJsonBody(req, maxBody)
+    const raw = await readJsonBody(req, maxBody, resolvedBodyBudget !== undefined ? { budget: resolvedBodyBudget } : undefined)
     await auth?.reloadTokensAsync?.()
     assertPrincipalCurrent(principal)
     const abort = createRequestAbortSignal(req, res)

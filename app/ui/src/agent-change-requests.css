@@ -49,7 +49,7 @@
 .dsb-forge-file-head{display:flex;align-items:center;gap:6px;padding-inline-end:6px;background:var(--bt-sidebar)}
 .dsb-forge-file-toggle{display:flex;align-items:center;gap:6px;flex:1;min-width:0;min-height:38px;border:0;background:none;color:var(--bt-ink);padding:5px 8px;font:inherit;text-align:start;cursor:pointer}
 .dsb-forge-file-toggle svg{flex:none;width:13px;height:13px;color:var(--bt-ink-2)}
-.dsb-forge-file-toggle svg:first-child{transition:transform .14s ease}
+.dsb-forge-file-toggle svg:first-child{transition:transform var(--bt-spring-tap, .14s ease)}
 .dsb-forge-file-toggle[aria-expanded=true] svg:first-child{transform:rotate(90deg)}
 .dsb-forge-file-toggle code{flex:1;min-width:0;font:12px/16px var(--bt-mono);overflow-wrap:anywhere}
 .dsb-forge-file-toggle code span{color:var(--bt-ink-2)}

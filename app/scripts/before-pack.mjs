@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { buildComputerHelper } from './build-computer-helper.mjs'
 import { checkLocalPlugin } from './check-local-plugin.mjs'
 import { notarizeMacApp } from './notarize-macos.mjs'
+import { prepareMoMoFlow } from './prepare-momo-flow.mjs'
 import { preparePrimaryRuntime, runtimeTarget } from './prepare-runtime.mjs'
+import { prepareSayHand as buildSayHand } from './prepare-sayhand.mjs'
 
 const WHERE = {
   darwin: { x64: 'on an Intel Mac, or under Rosetta with an x64 Node', arm64: 'on a Mac with Apple silicon' },
@@ -48,6 +50,8 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   buildHelper = buildComputerHelper,
   notarizeHelper = notarizeMacApp,
   checkPlugin = checkLocalPlugin,
+  prepareFlow = prepareMoMoFlow,
+  prepareSayHand = buildSayHand,
   env = process.env,
 } = {}) {
   const targets = []
@@ -72,5 +76,7 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
       await notarizeHelper(bundle, { profile: env.MOMO_NOTARY_PROFILE })
     }
   }
+  if (runtime.target === 'win-x64') await prepareSayHand()
+  await prepareFlow()
   await prepare(runtime)
 }

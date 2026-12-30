@@ -35,19 +35,34 @@ export interface UnifiedPushEvent {
   error?: string
 }
 
+export type IosNotificationPermission = 'granted' | 'denied' | 'undetermined'
+
 export const isAndroidNotificationsAvailable = () => false
+export const isIosNotificationsAvailable = () => false
 export const ensureNotificationChannels = async () => {}
+export const refreshNotificationChannels = async (_locale: 'zh' | 'en') => {}
 export const areSystemNotificationsEnabled = async () => false
-export const setNativeUiState: (mounted: boolean, foreground: boolean) => Promise<void> = async () => {}
-export const postNativeNotification: (payload: NativeNoticePayload) => Promise<boolean> = async () => false
-export const cancelNotificationTag: (tag: string) => Promise<void> = async () => {}
-export const openNotificationChannelSettings = async () => {}
+export const setNativeUiState = async (_mounted: boolean, _foreground: boolean) => {}
+export const postNativeNotification = async (_payload: NativeNoticePayload) => false
+export const cancelNotificationTag = async (_tag: string) => {}
+export const openNotificationChannelSettings = async (_channel?: 'needs_you' | 'replies' | 'background' | 'live' | null) => {}
 export const requestIgnoreBatteryOptimizations = async () => {}
 export const setBackgroundDeliveryConfig = async () => ({ serviceStarted: false, jobScheduled: false })
 export const updateBackgroundStatusText = async () => {}
 export const registerUnifiedPush = async () => {}
 export const unregisterUnifiedPush = async () => {}
 export const getBackgroundStatus = async (): Promise<BackgroundStatus | null> => null
-export const onUnifiedPushEvent: (listener: (event: UnifiedPushEvent) => void) => () => void = () => () => {}
-export const onStopKeepalive: (listener: () => void) => () => void = () => () => {}
-export const refreshNotificationChannels: (locale: 'zh' | 'en') => Promise<void> = async () => {}
+export const onUnifiedPushEvent = (_listener: (event: UnifiedPushEvent) => void) => () => {}
+export const onStopKeepalive = (_listener: () => void) => () => {}
+export const getIosNotificationPermission = async (): Promise<IosNotificationPermission | null> => null
+export const requestIosNotificationPermission = async () => false
+export const postIosLocalNotification = async (_params: {
+  id: string
+  title: string
+  body: string
+  publicBody: string
+  deepLink: string
+  urgent: boolean
+}) => false
+export const cancelIosLocalNotifications = async (_prefix: string) => {}
+export const clearIosBadge = async () => {}

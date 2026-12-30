@@ -150,10 +150,10 @@ function start({ presets = ROSTER, team = TEAM, home: reuse } = {}) {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-  // DS Bot's own pre-step listener (parts.js registers it last): a turn starting in a
+  // MoMo bot's own pre-step listener (parts.js registers it last): a turn starting in a
   // Session checks the preset that Session runs.
   const step = async (sessionId, number = 1) => {
-    const listener = (ctx.listeners.get('agent/pre-step') ?? []).at(-1)
+    const listener = (ctx.listeners.get('agent/pre-step') ?? []).find(fn => /guardTaskInputPreStep/.test(String(fn)))
     assert.ok(listener !== undefined, 'no pre-step listener')
     return listener({ agent: agentOf(sessionId), messages: [], step: number, signal: AbortSignal.timeout(10_000) }, async () => 'next')
   }
@@ -316,7 +316,7 @@ test('the presets endpoint lists what the profile serves, broken ones included',
   ])
 })
 
-test('the picker gets the DS Bot default and its real fallback without changing saved picks', async (t) => {
+test('the picker gets the MoMo bot default and its real fallback without changing saved picks', async (t) => {
   const presets = [...ROSTER.map(row => ({ ...row })), { id: 'ops-ptc', name: 'OPS (PTC)' }]
   const host = start({ presets })
   t.after(host.stop)
@@ -463,7 +463,7 @@ test('the composition inventory marks PTC even when its id does not say so', asy
   t.after(host.stop)
   host.presetService.defaultId = 'standard'
   host.presetService.compositionInventory = async () => [
-    { id: 'composer', rows: [{ moduleName: '@deepseek-ai/dsh-tool-executor-ptc', enabled: true }] },
+    { id: 'composer', rows: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc', enabled: true }] },
     { id: 'programming', rows: [] },
   ]
   await host.call('state')
@@ -1332,7 +1332,7 @@ for (const mode of ['missing', 'broken']) test(`a fork whose source recorded a $
   assert.equal(owned.presetOf(owned.records.get(forked.sessionId)), 'programming')
 })
 
-for (const mode of ['missing', 'broken']) test(`a fork inheriting a ${mode} preset selection reopens on the fallback from persisted events`, async (t) => {
+for (const mode of ['missing', 'broken']) test(`a fork inheriting a ${mode} preset selection reopens on the fallback after idle unload`, async (t) => {
   const presets = mode === 'missing'
     ? [{ id: 'programming', name: 'Programming' }]
     : [{ id: 'standard', name: 'Standard', broken: 'missing mcp' }, { id: 'programming', name: 'Programming' }]
@@ -1363,8 +1363,10 @@ for (const mode of ['missing', 'broken']) test(`a fork inheriting a ${mode} pres
   assert.deepEqual(child.events.at(-1).data, { agentPreset: 'programming' })
   assert.equal(owned.presetOf(child), 'programming')
 
-  // Drop only the fake live agent. Its events remain in the persisted records.
-  owned.live.delete(forked.sessionId)
+  // Idle unload, then reopen: nothing owns this standalone fork any more, so only the
+  // recorded selection keeps it off the dead preset — before it, the reopen threw.
+  const evicted = await host.rt.evictIdleSessions({ forceIds: [forked.sessionId] })
+  assert.deepEqual(evicted.evicted, [forked.sessionId])
   const mountsBefore = owned.mounts.length
   const reopened = await host.rt.resolveAgent(forked.sessionId)
   assert.equal(reopened.id, forked.sessionId)

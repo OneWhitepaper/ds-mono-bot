@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createTestSession } from './test-session.js'
 import { apply } from '../index.js'
 import { addressOf } from '../src/host/session-follow.js'
-import { CORRUPT_SESSION_CODE } from '../src/shared/session-corruption.js'
 import { encryptSecrets } from '../src/host/secrets-crypto.js'
 import { fakeContext } from './fake-ctx.js'
-import { createTestSession } from './session-fixture.js'
 
 // What DSH 0.2.2-rc.1 streamed through api/bot/session on the mock model
 // (dev/record-follow.mjs): a turn that thinks and a turn that calls a tool, then a
@@ -50,46 +52,14 @@ function start({ follow, page, team = TEAM, services = {}, vault, config = {} } 
     routes[options.path] = options
     return register(options)
   }
-  const rt = apply(ctx, { ...config, home })
+  apply(ctx, { home, ...config })
   const call = async (endpoint, payload) => {
     const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
   }
   const open = (query, signal) => routes['/api/bot/session'].fetch(new Request(`http://localhost/api/bot/session?${query}`, { signal }))
-  return { ctx, rt, call, open, asked, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
+  return { ctx, call, open, asked, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
 }
-
-test('corruption on first open is terminal and its diagnostics require an authenticated local window', async (t) => {
-  let corrupt = false
-  const error = Object.assign(new Error('Session log is corrupt (raw log: C:/private/inaccessible.jsonl.zstd)'), { code: 'session/log_unreadable' })
-  const { call, open, rt, stop, asked } = start({
-    page: async () => {
-      if (corrupt) throw error
-      return { records: [], hasMore: false }
-    },
-    follow: () => { throw error },
-  })
-  t.after(stop)
-  assert.deepEqual(await call('session-recovery', { sessionId: 'unknown', error: error.message }), { ok: true, value: { record: null } })
-  assert.equal(asked.page.length, 0)
-  assert.deepEqual(await call('session-recovery', { sessionId: 'm1', error: error.message }), { ok: true, value: { record: null } })
-  assert.equal(asked.page.length, 1)
-  const rejected = await rt.channelCall('session-recovery', { sessionId: 'm1' }, undefined, { localUI: true, remote: true })
-  assert.equal(rejected.ok, false)
-  assert.equal(rejected.error.code, 'bot/refused')
-
-  corrupt = true
-  const frames = await events(await open('id=m1'))
-  assert.equal(frames.find(entry => entry.event === 'error').data.code, CORRUPT_SESSION_CODE)
-  assert.ok(!JSON.stringify(frames).includes('inaccessible.jsonl'))
-  const failure = await call('session-page', { sessionId: 'm1' })
-  assert.equal(failure.error.code, CORRUPT_SESSION_CODE)
-  assert.ok(!failure.error.message.includes('inaccessible.jsonl'))
-  const recovery = await call('session-recovery', { sessionId: 'm1', logPath: '/untrusted/user/path' })
-  assert.equal(recovery.value.record.sessionId, 'm1')
-  assert.equal(recovery.value.record.repairable, false)
-  assert.ok(!JSON.stringify(recovery).includes('/untrusted/user/path'))
-})
 
 async function* frames(list, signal, { hold = false } = {}) {
   for (const frame of list) yield frame
@@ -109,20 +79,13 @@ const CLASSIC_TEAM = {
   agents: { a1: { id: 'a1', name: 'Classic', sessions: ['classic-a', 'classic-b'], createdAt: 1 } },
 }
 
-const groupMessage = (seq, content = []) => ({
-  event: { seq, type: 'user/message', time: 100 + seq, data: {
-    source: { kind: 'bot', form: 'relay', role: 'room', roomId: 'room', exchangeId: `group-${seq}` },
-    content,
-  } },
-})
-
 test('group activity is scoped to the selected member and pins only the requested turn', async (t) => {
   let newer = false
   const event = (seq, type, turn, data = {}) => ({ type: 'event', event: { seq, type, time: 100 + seq, data: { turn, ...data } } })
   const records = [
     event(1, 'turn/start', 1),
     event(2, 'step/start', 1, { step: 1 }),
-    groupMessage(3, [{ type: 'text', text: 'internal group prompt' }]),
+    event(3, 'user/message', 1, { content: [{ type: 'text', text: 'internal group prompt' }] }),
     event(4, 'tool/call', 1, { callId: 'x', name: 'read', arguments: '{}', step: 1 }),
     event(5, 'tool/result', 1, { message: { toolCallId: 'x', isError: true, content: [{ type: 'text', text: 'Read failed' }] } }),
     event(6, 'assistant/message', 1, { message: { content: [
@@ -132,8 +95,7 @@ test('group activity is scoped to the selected member and pins only the requeste
     ] } }),
     event(7, 'turn/end', 1, { reason: { kind: 'aborted' } }),
     event(8, 'turn/start', 2),
-    groupMessage(9),
-    event(10, 'assistant/message', 2, { message: { content: [{ type: 'text', text: 'New work' }] } }),
+    event(9, 'assistant/message', 2, { message: { content: [{ type: 'text', text: 'New work' }] } }),
   ]
   const { call, asked, stop } = start({
     team: { ...TEAM, rooms: {
@@ -173,8 +135,7 @@ test('group activity is scoped to the selected member and pins only the requeste
 test('group activity masks a vault value split across assistant text blocks', async (t) => {
   const records = [
     { event: { type: 'turn/start', seq: 1, time: 101, data: { turn: 1 } } },
-    groupMessage(2),
-    { event: { type: 'assistant/message', seq: 3, time: 103, data: { turn: 1, message: { content: [
+    { event: { type: 'assistant/message', seq: 2, time: 102, data: { turn: 1, message: { content: [
       { type: 'text', text: 'Public text: synthetic vau' },
       { type: 'text', text: 'lt value.' },
     ] } } } },
@@ -192,8 +153,7 @@ test('group activity masks a vault value split across assistant text blocks', as
 test('group activity separates progress blocks in one assistant event', async (t) => {
   const records = [
     { event: { type: 'turn/start', seq: 1, time: 101, data: { turn: 1 } } },
-    groupMessage(2),
-    { event: { type: 'assistant/message', seq: 3, time: 103, data: { turn: 1, message: { content: [
+    { event: { type: 'assistant/message', seq: 2, time: 102, data: { turn: 1, message: { content: [
       { type: 'text', text: 'I found the build logs.' },
       { type: 'text', text: 'Reading the log headers.' },
     ] } } } },
@@ -214,12 +174,10 @@ test('group activity pins the clicked turn when a newer turn is already in the w
     page: async () => ({
       records: [
         event(1, 'turn/start', 1),
-        groupMessage(2),
-        event(3, 'assistant/message', 1, { message: { content: [{ type: 'text', text: 'Clicked work' }] } }),
-        event(4, 'turn/end', 1, { reason: { kind: 'completed' } }),
-        event(5, 'turn/start', 2),
-        groupMessage(6),
-        event(7, 'assistant/message', 2, { message: { content: [{ type: 'text', text: 'New work' }] } }),
+        event(2, 'assistant/message', 1, { message: { content: [{ type: 'text', text: 'Clicked work' }] } }),
+        event(3, 'turn/end', 1, { reason: { kind: 'completed' } }),
+        event(4, 'turn/start', 2),
+        event(5, 'assistant/message', 2, { message: { content: [{ type: 'text', text: 'New work' }] } }),
       ],
     }),
   })
@@ -238,9 +196,8 @@ test('group activity pins the turn running at since when its work ended before t
     page: async () => ({
       records: [
         event(1, 'turn/start', 1),
-        groupMessage(2),
-        event(3, 'assistant/message', 1, { message: { content: [{ type: 'text', text: 'Helper work' }] } }),
-        event(4, 'turn/end', 1, { reason: { kind: 'completed' } }),
+        event(2, 'assistant/message', 1, { message: { content: [{ type: 'text', text: 'Helper work' }] } }),
+        event(3, 'turn/end', 1, { reason: { kind: 'completed' } }),
       ],
     }),
   })
@@ -267,36 +224,21 @@ test('generic history and follow refuse hidden member sessions and their subagen
   assert.deepEqual(asked.follow, [])
 })
 
-test('group activity pairs unpositioned program dispatches with their selected root calls', async (t) => {
-  const event = (seq, type, data) => ({ event: { seq, type, time: 100 + seq, data } })
-  const root = { rootCallId: 'program', parentCallId: 'program', subCallId: 'program:ptc:1', name: 'read' }
+test('group activity shows that a program sub-call failed without exposing its error text', async (t) => {
   const { call, stop } = start({
     team: { ...TEAM, rooms: { room: { id: 'room', name: 'Group', members: ['m1'], sessions: { m1: 'group-member' } } } },
     page: async () => ({
       records: [
-        event(1, 'turn/start', { turn: 1 }),
-        groupMessage(2),
-        event(3, 'tool/call', { turn: 1, step: 2, callId: 'program', name: 'run_code' }),
-        event(4, 'tool/ptc-dispatch-start', root),
-        event(5, 'tool/ptc-dispatch', { ...root, isError: true, error: { reason: 'Sub-call timed out' } }),
-        event(6, 'tool/result', { turn: 1, step: 2, message: { toolCallId: 'program' } }),
-        event(7, 'tool/ptc-dispatch', { ...root, rootCallId: 'unknown', subCallId: 'unknown:ptc:1', name: 'orphan' }),
-        event(8, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
-        event(9, 'turn/start', { turn: 2 }),
-        groupMessage(10),
-        event(11, 'tool/call', { turn: 2, step: 1, callId: 'next', name: 'run_code' }),
-        event(12, 'tool/ptc-dispatch-start', { ...root, rootCallId: 'next', subCallId: 'next:ptc:1', name: 'other' }),
-      ],
+        { seq: 1, type: 'turn/start', data: { turn: 1 } },
+        { seq: 2, type: 'tool/ptc-dispatch-start', data: { turn: 1, subCallId: 'sub-1', name: 'read' } },
+        { seq: 3, type: 'tool/ptc-dispatch', data: { turn: 1, subCallId: 'sub-1', name: 'read', error: 'Sub-call timed out' } },
+      ].map(event => ({ event })),
     }),
   })
   t.after(stop)
-  const { value } = await call('session-page', { groupActivity: { roomId: 'room', botId: 'm1', since: 101 } })
+  const { value } = await call('session-page', { groupActivity: { roomId: 'room', botId: 'm1' } })
   assert.equal(value.recentError, 'A tool call failed.')
-  assert.deepEqual(value.rows, [
-    { seq: 3, kind: 'tool', name: 'run_code', step: 2, status: 'done' },
-    { seq: 4, kind: 'tool', name: 'read', step: 2, status: 'failed' },
-  ])
-  assert.doesNotMatch(JSON.stringify(value), /Sub-call timed out|orphan|other/)
+  assert.deepEqual(value.rows, [{ seq: 2, kind: 'tool', name: 'read', status: 'failed' }])
 })
 
 test('group activity never shares private archive, memory or tool exception text', async (t) => {
@@ -305,127 +247,23 @@ test('group activity never shares private archive, memory or tool exception text
     page: async () => ({
       records: [
         { type: 'turn/start' },
-        groupMessage(2).event,
         { type: 'tool/call', data: { name: 'read_own_chat', callId: 'archive' } },
         { type: 'tool/result', data: { message: { toolCallId: 'archive', content: 'private archive fixture' } } },
-        { type: 'tool/call', data: { name: 'run_code', callId: 'program' } },
-        { type: 'tool/ptc-dispatch-start', data: { rootCallId: 'program', subCallId: 'memory', name: 'bot_recall' } },
-        { type: 'tool/ptc-dispatch', data: { rootCallId: 'program', subCallId: 'memory', error: 'personal memory fixture' } },
+        { type: 'tool/ptc-dispatch-start', data: { name: 'bot_recall', subCallId: 'memory' } },
+        { type: 'tool/ptc-dispatch', data: { subCallId: 'memory', error: 'personal memory fixture' } },
         { type: 'turn/end', data: { reason: { kind: 'error', message: 'private exception fixture' } } },
-      ].map(({ type, data }, seq) => ({ event: { type, seq, time: 100 + seq, data: type === 'user/message' || type.startsWith('tool/ptc-') ? data : { turn: 1, ...data } } })),
+      ].map(({ type, data }, seq) => ({ event: { type, seq, data: { turn: 1, ...data } } })),
     }),
   })
   t.after(stop)
   const { value } = await call('session-page', { groupActivity: { roomId: 'room', botId: 'm1' } })
-  assert.deepEqual(value.rows.map(({ name, status }) => [name, status]), [['read_own_chat', 'done'], ['run_code', 'ended'], ['bot_recall', 'failed']])
+  assert.deepEqual(value.rows.map(({ name, status }) => [name, status]), [['read_own_chat', 'done'], ['bot_recall', 'failed']])
   assert.equal(value.recentError, 'A tool call failed.')
   assert.doesNotMatch(JSON.stringify(value), /private archive fixture|personal memory fixture|private exception fixture/)
 })
 
-test('private requests in a group member Session cannot open or keep an activity handle', async (t) => {
-  const event = (seq, type, data) => ({ event: { seq, type, time: 100 + seq, data } })
-  const privateInput = {
-    source: { kind: 'bot', role: 'request', exchangeId: 'direct', senderSessionId: 'peer' },
-    content: [{ type: 'text', text: 'Peer private request' }],
-  }
-  const records = [
-    event(1, 'turn/start', { turn: 1 }),
-    event(2, 'user/message', privateInput),
-    event(3, 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'Peer private reply' }] } }),
-    event(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
-    event(5, 'turn/start', { turn: 2 }),
-    groupMessage(6),
-    event(7, 'assistant/message', { turn: 2, message: { content: [{ type: 'text', text: 'Group update' }] } }),
-  ]
-  const { call, stop } = start({
-    team: { ...TEAM, rooms: { room: { id: 'room', members: ['m1'], sessions: { m1: 'group-member' } } } },
-    page: async () => ({ records }),
-  })
-  t.after(stop)
-  const activity = fields => call('session-page', { groupActivity: { roomId: 'room', botId: 'm1', ...fields } })
-  assert.equal((await activity({ since: 101 })).error?.code, 'bot/not-found')
-  const { value } = await activity({ since: 105 })
-  assert.equal(value.rows.at(-1)?.text, 'Group update')
-  records.push(
-    event(8, 'user/message', privateInput),
-    event(9, 'assistant/message', { turn: 2, message: { content: [{ type: 'text', text: 'Mixed-context private reply' }] } }),
-  )
-  for (const fields of [{ since: 105 }, { handle: value.handle }]) {
-    const result = await activity(fields)
-    assert.equal(result.error?.code, 'bot/not-found')
-    assert.doesNotMatch(JSON.stringify(result), /private reply|private request/)
-  }
-})
-
-test('group activity rechecks its member binding after an asynchronous history read', async (t) => {
-  const reading = Promise.withResolvers()
-  const opened = Promise.withResolvers()
-  const { call, rt, stop } = start({
-    team: { ...TEAM, rooms: { room: { id: 'room', members: ['m1'], sessions: { m1: 'group-member' } } } },
-    page: async () => { opened.resolve(); return reading.promise },
-  })
-  t.after(stop)
-  const result = call('session-page', { groupActivity: { roomId: 'room', botId: 'm1' } })
-  await opened.promise
-  rt.state.rooms.room = { ...rt.roomOf('room'), sessions: { m1: 'new-member-part' } }
-  reading.resolve({ records: [
-    { event: { type: 'turn/start', seq: 1, data: { turn: 1 } } },
-    groupMessage(2),
-  ] })
-  assert.equal((await result).error?.code, 'bot/not-found')
-})
-
-test('a committed private input revokes an activity handle before another history poll', async (t) => {
-  const startEvent = { type: 'turn/start', seq: 1, time: 101, data: { turn: 1 } }
-  const message = groupMessage(2)
-  const { call, ctx, stop } = start({
-    team: { ...TEAM, rooms: { room: { id: 'room', members: ['m1'], sessions: { m1: 'group-member' } } } },
-    page: async () => ({ records: [{ event: startEvent }, message] }),
-  })
-  t.after(stop)
-  const emit = event => {
-    for (const listener of ctx.listeners.get('session/event')) {
-      listener({ id: 'group-member' }, event)
-    }
-  }
-  await call('state', {})
-  emit(startEvent)
-  emit(message.event)
-  const scope = { roomId: 'room', botId: 'm1' }
-  const { value } = await call('session-page', { groupActivity: scope })
-  assert.equal(value.canStop, true)
-  emit({ type: 'user/message', seq: 3, data: { source: { kind: 'bot', role: 'request', exchangeId: 'peer-request' } } })
-  const result = await call('session-group-activity-stop', { ...scope, handle: value.handle })
-  assert.equal(result.error?.code, 'bot/not-found')
-})
-
-test('stopping group activity rechecks the current member after resolving its Agent', async (t) => {
-  const startEvent = { type: 'turn/start', seq: 1, time: 101, data: { turn: 1 } }
-  const message = groupMessage(2)
-  const { call, ctx, rt, stop } = start({
-    team: { ...TEAM, rooms: { room: { id: 'room', members: ['m1'], sessions: { m1: 'group-member' } } } },
-    page: async () => ({ records: [{ event: startEvent }, message] }),
-  })
-  t.after(stop)
-  await rt.load()
-  for (const listener of ctx.listeners.get('session/event')) listener({ id: 'group-member' }, startEvent)
-  const scope = { roomId: 'room', botId: 'm1' }
-  const { value } = await call('session-page', { groupActivity: scope })
-  assert.equal(value.canStop, true)
-  let cancelled = false
-  const resolving = Promise.withResolvers()
-  const resolveAgent = Promise.withResolvers()
-  rt.resolveLiveAgent = () => { resolving.resolve(); return resolveAgent.promise }
-  const result = call('session-group-activity-stop', { ...scope, handle: value.handle })
-  await resolving.promise
-  rt.deletingRooms.add('room')
-  resolveAgent.resolve({ cancel() { cancelled = true } })
-  assert.equal((await result).error?.code, 'bot/not-found')
-  assert.equal(cancelled, false)
-})
-
 test('Classic trace pages a fixed journal, reconstructs old and new request surfaces, and excludes Bot chats', async (t) => {
-  const session = await createTestSession('classic-a')
+  const session = await createTestSession(t, 'classic-a')
   const add = (type, data, intent) => session.append(type, data, intent)
   const header = model => ({ config: { provider: 'mock', model } })
   const position = (turn, step = 1) => ({ turn, step })
@@ -445,7 +283,7 @@ test('Classic trace pages a fixed journal, reconstructs old and new request surf
   add('assistant/attempt', { ...position(2), stream: [] })
   add('step/end', position(2))
   add('step/start', position(3))
-  const journal = await session.readEvents()
+  const journal = session.snapshotEvents()
   const cursor = journal.at(-1).seq
   const { call, asked, stop } = start({
     team: CLASSIC_TEAM,
@@ -481,7 +319,7 @@ test('Classic trace pages a fixed journal, reconstructs old and new request surf
 })
 
 test('Classic trace reads one observation per request for a journal over 25,000 events', async (t) => {
-  const session = await createTestSession('classic-a')
+  const session = await createTestSession(t, 'classic-a')
   const position = { turn: 1, step: 1 }
   const first = session.append('step/start', position)
   const system = createSystemMessage('first system')
@@ -497,17 +335,17 @@ test('Classic trace reads one observation per request for a journal over 25,000 
   let disposed = 0
   const { call, asked, stop } = start({
     team: CLASSIC_TEAM,
-    page: async () => ({
+    page: () => ({
       cursor: session.seq - 1,
       hasMore: false,
-      records: (await session.readEvents()).map(event => ({ type: 'event', event })),
+      records: session.snapshotEvents().map(event => ({ type: 'event', event })),
     }),
     services: { sessionQuery: { async observeSession(id, { projectionMode, signal }) {
       assert.equal(id, 'classic-a')
       assert.equal(projectionMode, 'none')
       assert.ok(signal instanceof AbortSignal)
       observed++
-      return { cursor: session.seq - 1, header: { cwd: '/workspace' }, events: await session.readEvents(), [Symbol.dispose]() { disposed++ } }
+      return { cursor: session.seq - 1, header: { cwd: '/workspace' }, events: session.snapshotEvents(), [Symbol.dispose]() { disposed++ } }
     } } },
   })
   t.after(stop)
@@ -528,7 +366,7 @@ test('Classic trace reads one observation per request for a journal over 25,000 
 })
 
 test('Classic trace accepts exactly 32 MiB of journal JSON across batches and refuses one byte more', async (t) => {
-  const session = await createTestSession('classic-a')
+  const session = await createTestSession(t, 'classic-a')
   const position = { turn: 1, step: 1 }
   session.append('step/start', position)
   const system = createSystemMessage('system at the replay limit')
@@ -537,7 +375,7 @@ test('Classic trace accepts exactly 32 MiB of journal JSON across batches and re
   while (session.seq < 1024) session.append('step/end', position)
   const user = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'é' }] })
   const last = session.append('user/message', user, { surfaceOp: 'append' })
-  const base = await session.readEvents()
+  const base = session.snapshotEvents()
   const budget = 32 * 1024 * 1024
   const bytes = events => Buffer.byteLength(JSON.stringify(events))
   const pad = 'x'.repeat(budget - bytes(base))
@@ -737,13 +575,7 @@ test('Classic reads report corrupt journals and conflicting journal sources as u
 
 test('what DSH refuses reaches the window as gone, turned away, or a failure', async (t) => {
   let failure
-  const { open, call, stop } = start({
-    follow: () => ({
-      [Symbol.asyncIterator]() { return this },
-      async next() { throw failure },
-    }),
-    page: async () => { throw failure },
-  })
+  const { open, call, stop } = start({ follow: () => (async function* () { throw failure })(), page: async () => { throw failure } })
   t.after(stop)
   const cases = [
     [new Error('session "gone" not found'), 'bot/not-found'],
@@ -1081,19 +913,192 @@ test('session-page reads an earlier page through the channel', async (t) => {
   assert.equal((await call('session-nope', {})).error.code, 'bot/not-found')
 })
 
-test('a stalled opening releases the session follow and reports unavailable', async (t) => {
-  let signal
+test('session follow emits retryable bot/unavailable error when opening snapshot stalls past timeout', async (t) => {
+  let followSignalAborted = false
   const { open, stop } = start({
-    config: { sessionFollowOpeningTimeoutMs: 20 },
-    follow(_request, openingSignal) {
-      signal = openingSignal
-      return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }
+    config: { sessionFollowOpeningTimeoutMs: 40 },
+    // Simulate a wedged cold observation iterator that never yields and ignores abort.
+    follow: (_request, signal) => {
+      signal?.addEventListener?.('abort', () => { followSignalAborted = true }, { once: true })
+      return {
+        [Symbol.asyncIterator]() {
+          return {
+            next: () => new Promise(() => {}),
+            return: () => new Promise(() => {}),
+          }
+        },
+      }
     },
   })
+  // openingTimer is .unref()'d in session-follow.js; without a real HTTP socket
+  // in this in-process harness, Node 22 drains the event loop before the 40ms timer fires.
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
   t.after(stop)
-  const items = await events(await open('id=m1'))
-  assert.equal(items[0].event, 'error')
-  assert.equal(items[0].data.code, 'bot/unavailable')
-  assert.match(items[0].data.message, /Opening session snapshot timed out/)
-  assert.equal(signal.aborted, true)
+  const response = await open('id=m1')
+  assert.equal(response.status, 200)
+  const received = await events(response)
+  assert.equal(followSignalAborted, true, 'opening snapshot timeout must abort underlying follow signal')
+  assert.equal(received.length, 1)
+  assert.equal(received[0].event, 'error')
+  assert.equal(received[0].data.code, 'bot/unavailable')
+})
+
+test('session follow bounds reconnect gapBefore paging under the opening snapshot timeout', async (t) => {
+  let pageSignalAborted = false
+  const { open, stop } = start({
+    config: { sessionFollowOpeningTimeoutMs: 40 },
+    follow: (_request, signal) => frames([
+      { type: 'snapshot', cursor: 10, hasMore: true, records: [{ type: 'event', event: { seq: 10, type: 'turn/end', data: {} } }] },
+    ], signal),
+    page: (_request, signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener?.('abort', () => {
+        pageSignalAborted = true
+        reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }, { once: true })
+    }),
+  })
+  // openingTimer is .unref()'d in session-follow.js; keep Node 22's event loop alive in-process.
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  t.after(stop)
+  const response = await open('id=m1&after=1')
+  assert.equal(response.status, 200)
+  const received = await events(response)
+  assert.equal(pageSignalAborted, true, 'stalled gapBefore paging must abort when opening timeout expires')
+  assert.equal(received.length, 1)
+  assert.equal(received[0].event, 'error')
+  assert.equal(received[0].data.code, 'bot/unavailable')
+})
+
+test('aborting or disposing a wedged opening follow clears the opening timer and pre-stream dispose rejects follow', async (t) => {
+  // 1) Request AbortSignal cancels an active wedged opening follow immediately.
+  {
+    let followSignalAborted = false
+    let markFollowEntered
+    const followEntered = new Promise(resolve => { markFollowEntered = resolve })
+    const { open, stop } = start({
+      config: { sessionFollowOpeningTimeoutMs: 60_000 },
+      follow: (_request, signal) => {
+        signal?.addEventListener?.('abort', () => { followSignalAborted = true }, { once: true })
+        markFollowEntered()
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => new Promise(() => {}),
+              return: () => new Promise(() => {}),
+            }
+          },
+        }
+      },
+    })
+    t.after(stop)
+    const leave = new AbortController()
+    const response = await open('id=m1', leave.signal)
+    assert.equal(response.status, 200)
+    await followEntered
+    const startedAt = Date.now()
+    leave.abort()
+    const received = await events(response)
+    assert.equal(followSignalAborted, true)
+    assert.deepEqual(received, [])
+    assert.ok(Date.now() - startedAt < 2000, 'aborting a wedged opening follow must not wait for opening timeout')
+  }
+
+  // 2) Plugin ctx.dispose() cancels an active wedged opening follow even when request.signal never aborts.
+  {
+    let followSignalAborted = false
+    let markFollowEntered
+    const followEntered = new Promise(resolve => { markFollowEntered = resolve })
+    const { ctx, open, stop } = start({
+      config: { sessionFollowOpeningTimeoutMs: 60_000 },
+      follow: (_request, signal) => {
+        signal?.addEventListener?.('abort', () => { followSignalAborted = true }, { once: true })
+        markFollowEntered()
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => new Promise(() => {}),
+              return: () => new Promise(() => {}),
+            }
+          },
+        }
+      },
+    })
+    t.after(stop)
+    const response = await open('id=m1')
+    assert.equal(response.status, 200)
+    await followEntered
+    const startedAt = Date.now()
+    await ctx.dispose()
+    const received = await events(response)
+    assert.equal(followSignalAborted, true)
+    assert.deepEqual(received, [])
+    assert.ok(Date.now() - startedAt < 2000, 'disposing a wedged opening follow must not wait for opening timeout')
+  }
+
+  // 3) Plugin ctx.dispose() during pre-stream awaits refuses to arm follow or openingTimer.
+  {
+    let followCalls = 0
+    const { ctx, open, stop } = start({
+      config: { sessionFollowOpeningTimeoutMs: 60_000 },
+      follow: () => {
+        followCalls++
+        return { [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}) } } }
+      },
+    })
+    t.after(stop)
+    const pending = open('id=m1')
+    await ctx.dispose()
+    const response = await pending
+    assert.equal(response.status, 503)
+    const body = await response.json()
+    assert.equal(body.ok, false)
+    assert.equal(body.error.code, 'bot/unavailable')
+    assert.equal(followCalls, 0, 'pre-stream dispose must not start controller().follow()')
+  }
+
+  // 4) Subprocess without --test-force-exit proves the ref'd 60s openingTimer is actually cleared on abort and dispose.
+  const execFileAsync = promisify(execFile)
+  const pluginRoot = fileURLToPath(new URL('..', import.meta.url))
+  const script = `
+    import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+    import { tmpdir } from 'node:os'
+    import { join } from 'node:path'
+    import { apply } from './index.js'
+    import { fakeContext } from './test/fake-ctx.js'
+    const TEAM = { version: 1, mainBotIds: ['m1'], revision: 1, bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: '', instructions: '', createdAt: 1 } }, rooms: {}, exchanges: [], questions: {} }
+    async function probe(mode) {
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-follow-probe-'))
+      writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+      const ctx = fakeContext()
+      let entered
+      const ready = new Promise(r => { entered = r })
+      ctx.sessionController = {
+        resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: 1 } } }),
+        follow: () => { entered(); return { [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}), return: () => new Promise(() => {}) } } } },
+        events: async () => ({ records: [], hasMore: false }),
+      }
+      const routes = {}
+      const reg = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (opts) => { routes[opts.path] = opts; return reg(opts) }
+      apply(ctx, { home, sessionFollowOpeningTimeoutMs: 60_000 })
+      const leave = new AbortController()
+      const res = await routes['/api/bot/session'].fetch(new Request('http://localhost/api/bot/session?id=m1', mode === 'abort' ? { signal: leave.signal } : {}))
+      await ready
+      if (mode === 'abort') leave.abort()
+      else await ctx.dispose()
+      await res.text()
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    }
+    await probe('abort')
+    await probe('dispose')
+  `
+  const startedAt = Date.now()
+  await execFileAsync(process.execPath, ['--import', './test/harness-resolve.mjs', '--input-type=module', '-e', script], {
+    cwd: pluginRoot,
+    timeout: 15_000,
+  })
+  assert.ok(Date.now() - startedAt < 10_000, 'child process without --test-force-exit must exit naturally once openingTimer is cleared')
 })

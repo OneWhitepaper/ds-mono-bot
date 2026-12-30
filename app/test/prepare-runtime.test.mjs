@@ -121,10 +121,7 @@ describe('primaryRuntimeManifest', () => {
     assert.deepEqual(parsePrimaryRuntime(manifest).payloadDigest, manifest.payloadDigest)
   })
 
-  test('maps native targets to the manifest platform and architecture names', () => {
-    const windowsArm = primaryRuntimeManifest('win-arm64', '1')
-    assert.deepEqual([windowsArm.platform, windowsArm.arch], ['win32', 'arm64'])
-    assert.notEqual(windowsArm.payloadDigest, primaryRuntimeManifest('win-x64', '1').payloadDigest)
+  test('maps mac and linux targets to the manifest platform names', () => {
     assert.deepEqual([primaryRuntimeManifest('mac-arm64', '1').platform, primaryRuntimeManifest('mac-arm64', '1').arch], ['darwin', 'arm64'])
     assert.deepEqual([primaryRuntimeManifest('linux-x64', '1').platform, primaryRuntimeManifest('linux-x64', '1').arch], ['linux', 'x64'])
   })

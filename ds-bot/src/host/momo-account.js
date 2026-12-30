@@ -62,6 +62,7 @@ const STATES = new Set(['unsupported', 'unconfigured', 'signed-out', 'authorizin
 export function accountStatus(raw) {
   const status = { state: STATES.has(raw?.state) ? raw.state : 'unavailable', configured: raw?.configured === true }
   if (typeof raw?.issuer === 'string') status.issuer = clean(raw.issuer, 2048)
+  if (typeof raw?.profileIssuer === 'string') status.profileIssuer = clean(raw.profileIssuer, 2048)
   if (raw?.account && typeof raw.account === 'object') status.account = {
     id: typeof raw.account.id === 'string' ? clean(raw.account.id) : number(raw.account.id),
     username: clean(raw.account.username), displayName: clean(raw.account.displayName), group: clean(raw.account.group),
@@ -178,7 +179,7 @@ function legacyModels(models) {
 
 const identityOf = status => {
   const id = status.account?.id
-  if (status.state === 'connected' && status.issuer && id !== undefined && id !== '') return JSON.stringify([status.issuer, String(id)])
+  if (status.state === 'connected' && status.issuer && id !== undefined && id !== '') return JSON.stringify([status.profileIssuer || status.issuer, String(id)])
 }
 
 function sameModels(previous, next) {

@@ -61,6 +61,7 @@ async function start({ platform = 'feishu' } = {}) {
     if (!agents.has(id)) {
       agents.set(id, {
         id,
+        ctx: ctx.scopeAgent(id).ctx,
         session: { id, requestHeader: () => undefined },
         followup() {},
         steer() {},
@@ -75,12 +76,25 @@ async function start({ platform = 'feishu' } = {}) {
     llm: { listProviders: () => [] },
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
     sessionController: {
-      prompt: async (request) => { prompts.push(request); return { ok: true } },
+      prompt: async (request) => {
+        prompts.push(request)
+        // Record the admission on the receiving session the way a live DSH Session
+        // exposes it, so the real confirmSessionFlushed can verify durability.
+        const session = agentOf(request.sessionId).session
+        if (session !== undefined && !Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session?.promptEvents.push({ type: 'user/message', data: { content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+        return { ok: true }
+      },
       resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
       selectModel: async () => {},
     },
-    sessions: { flush: async () => {} },
+    sessions: { flush: async () => true },
   })
+  const imDurabilityGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : imDurabilityGet(name))
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => {

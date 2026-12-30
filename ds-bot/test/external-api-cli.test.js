@@ -111,6 +111,26 @@ test('ds-bot CLI subcommands (health, bots, send, event, mcp stdio bridge) work 
   assert.equal(run.status, 'completed')
   assert.equal(run.output.text, 'CLI Reply: ping cli')
 
+  let created = 0
+  h.ctx.sessionTitle = { rename: async () => {} }
+  h.rt.createSession = async () => `cli-background-${++created}`
+  const taskArgs = ['send', '--bot', 'Chief', '--task', '--text', 'isolated', '--title', 'Report',
+    '--idempotency-key', 'cli-report', '--wait', '5', '--json']
+  const taskSent = await runCli(taskArgs)
+  assert.equal(taskSent.code, 0, taskSent.stderr)
+  const task = JSON.parse(taskSent.stdout)
+  assert.equal(task.mode, 'task')
+  assert.equal(task.status, 'completed')
+  assert.equal(task.taskId, 'cli-background-1')
+  assert.equal(task.sessionId, task.taskId)
+  assert.equal(task.output.text, 'CLI Reply: isolated')
+  assert.equal(h.rt.botOf('b1').conversations[0].title, 'Report')
+  assert.equal(h.rt.chatOf('b1'), run.sessionId)
+  const retry = await runCli(taskArgs)
+  assert.equal(retry.code, 0, retry.stderr)
+  assert.equal(JSON.parse(retry.stdout).runId, task.runId)
+  assert.equal(created, 1)
+
   // 4. event
   const ev = await runCli(['event', '--source', 'ci', '--type', 'deploy', '--summary', 'v1 deployed', '--dry-run', '--json'])
   assert.equal(ev.code, 0, ev.stderr)
@@ -136,7 +156,8 @@ test('ds-bot CLI subcommands (health, bots, send, event, mcp stdio bridge) work 
 
   const byId = Object.fromEntries(mcpResponses.map(msg => [msg.id, msg]))
   assert.equal(byId[1].result.serverInfo.name, 'ds-bot')
-  assert.ok(byId[2].result.tools.some(tool => tool.name === 'dsbot_send_to_bot'))
+  const botTool = byId[2].result.tools.find(tool => tool.name === 'dsbot_send_to_bot')
+  assert.deepEqual(botTool.inputSchema.properties.mode.enum, ['chat', 'task'])
   assert.equal(byId[2].result.tools.some(tool => tool.name === 'dsbot_write_memory'), false, 'scope without memory:write hides dsbot_write_memory')
   assert.equal(byId[3].result.structuredContent.bots[0].name, 'Chief')
 

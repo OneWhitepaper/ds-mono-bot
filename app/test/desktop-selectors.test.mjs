@@ -162,14 +162,14 @@ test('#2416 toggleDetails sets panelYield when opening on a narrow viewport wher
 
 test('#2412 SPRING_SLIDE has zero overshoot and app.css clips root overflow', () => {
   const samples = SPRING_SLIDE.easing.match(/linear\(([^)]+)\)/)?.[1]?.split(',').map(Number) ?? []
-  assert.ok(samples.length === 25, 'SPRING_SLIDE should have 25 samples')
+  assert.ok(samples.length === 33, 'SPRING_SLIDE should have 33 samples')
   for (let i = 0; i < samples.length; i += 1) {
     assert.ok(samples[i] <= 1.0001, `sample ${i} (${samples[i]}) must not overshoot 1`)
     if (i > 0) assert.ok(samples[i] >= samples[i - 1] - 0.0001, `sample ${i} must be monotonic`)
   }
   assert.match(SHELL_CSS, new RegExp(`\\[data-bt-center\\]\\{transition:margin-right ${SPRING_SLIDE.duration}ms`))
   const appCss = readFileSync(join(APP_ROOT, 'ui', 'src', 'app.css'), 'utf8')
-  assert.match(appCss, /html,body,#root\{height:100%;margin:0;overflow:hidden\}/)
+  assert.match(appCss, /html,body,#root\{height:100%;margin:0;overflow:hidden;overflow:clip\}/)
 })
 
 test('the portaled reply guide is hidden only while the Classic conversation is inert', () => {

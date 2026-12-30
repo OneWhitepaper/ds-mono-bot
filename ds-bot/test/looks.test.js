@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { CHARACTERS, DEFAULT_COLORS, DEFAULT_SHAPES, MAIN_LOOK, PICKER_SHAPES, SHAPE_ALIASES, SHAPES, characterMarkup, defaultColor, defaultShape, hasShape, lookOf, maskOf, resolveShape, shapeId } from '../src/client/characters.js'
+import { CHARACTERS, DEFAULT_COLORS, DEFAULT_SHAPES, MAIN_LOOK, PICKER_SHAPES, SHAPE_ALIASES, SHAPES, characterMarkup, defaultColor, defaultShape, hasShape, lookOf, maskOf, resolveShape, shapeId } from '../src/shared/characters.js'
 import { indexRoster } from '../src/client/sources.js'
 import { registerShape } from '../src/client/themes.js'
 
@@ -21,9 +21,9 @@ test('a Bot with no look of its own never gets the whale, gray, brown, or black'
   assert.deepEqual([...colors].sort(), [...DEFAULT_COLORS].sort())
 })
 
-test('redesigned characters render flat 3/4 silhouettes, keep the MoMo cat and 20 upstream picker shapes, and alias replaced keys', () => {
+test('redesigned characters render flat 3/4 silhouettes, include the MoMo cat alongside the 20 animated shapes, and alias replaced keys', () => {
   assert.equal(PICKER_SHAPES.length, 21)
-  assert.equal(PICKER_SHAPES[0], 'momo-cat')
+  assert.ok(PICKER_SHAPES.includes('momo-cat'))
   for (const retired of ['zed', 'wave', 'hex', 'cushion', 'ring', 'gem', 'magnet', 'dolphin', 'turtle', 'crab', 'puffer', 'jelly', 'starfish', 'seahorse']) {
     assert.ok(!PICKER_SHAPES.includes(retired), `${retired} should stay out of PICKER_SHAPES`)
   }
@@ -102,10 +102,11 @@ test('custom registered shapes override alias names and refresh alias masks', ()
 
 const roster = (bots, mainBotIds) => indexRoster({ bots, rooms: [], mainBotIds, mainBotId: mainBotIds[0] ?? null })
 
-test('the MoMo cat is only a stored look: the browser gives no Bot a look by its place in the team', () => {
-  const chief = { id: 'chief', name: 'Chief', createdAt: 1, color: 'violet', avatar: { shape: 'momo-cat' } }
+test('a stored whale survives the MoMo default and the browser gives no Bot a look by its place in the team', () => {
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1, color: 'deepseek', avatar: { shape: 'whale' } }
   const writer = { id: 'writer', name: 'Writer', createdAt: 2 }
-  assert.deepEqual(lookOf(roster([writer, chief], ['chief']).byId.chief), { ...MAIN_LOOK, image: undefined })
+  assert.deepEqual(lookOf(roster([writer, chief], ['chief']).byId.chief), { shape: 'whale', color: 'deepseek', image: undefined })
+  assert.equal(MAIN_LOOK.shape, 'momo-cat')
   // The first Main Bot left, with no stored look, keeps the look its id gives it.
   const left = roster([writer], ['writer']).byId.writer
   assert.deepEqual(lookOf(left), { shape: defaultShape('writer'), color: defaultColor('writer'), image: undefined })

@@ -2,24 +2,26 @@ import type { Bot, Room, TeamState } from '../connection.ts'
 import {
   agentAvatar,
   badgeOf,
+  botEngineOf,
+  engineOfRef,
+  isEngineSwitch,
   isLocalRoute,
   logoOf,
   modelsFor,
   routeOf,
-} from '../../../ds-bot/src/client/agent-routes.js'
+} from '../../../ds-bot/src/shared/agent-routes.js'
 
 export {
   agentAvatar,
   badgeOf,
+  botEngineOf,
+  engineOfRef,
+  isEngineSwitch,
   isLocalRoute,
   logoOf,
   modelsFor,
   routeOf,
 }
-
-export const engineOfRef = (ref?: string) => isLocalRoute(ref) ? routeOf(ref) : undefined
-export const botEngineOf = (bot: Pick<Bot, 'engine' | 'model' | 'appliedModel'>) => bot.engine ?? engineOfRef(bot.model ?? bot.appliedModel)
-export const isEngineSwitch = (bot: Pick<Bot, 'engine' | 'model' | 'appliedModel'>, target: string) => botEngineOf(bot) !== engineOfRef(target)
 
 export interface Reasoning {
   efforts?: { id: string; name: string }[]

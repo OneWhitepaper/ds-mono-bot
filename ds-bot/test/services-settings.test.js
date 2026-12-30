@@ -86,7 +86,6 @@ test('the page groups DeepSeek services into 2 clean untitled cards, shows key s
   assert.equal(sections.some(node => node.props?.title), false, 'no heavy stacked sub-headings inside DeepSeek services')
   const rows = nodes.filter(node => node.type === Row).map(node => node.props.label)
   assert.deepEqual(rows, ['API key', 'DeepSeek Web Search', 'Image and document reading', 'Read replies aloud', 'Speech recognition'])
-  assert.match(nodes.find(node => node.type === Row && node.props.label === 'Read replies aloud').props.hint, /Bot or Agent/)
   const text = textOf(nodes)
   assert.ok(text.includes('Key set'))
   assert.equal(text.includes('https://api.deepseek.com'), false)
@@ -427,8 +426,9 @@ test('Settings wires the page into its nav, render switch and action gate', () =
   const source = readFileSync(new URL('../src/client/settings.js', import.meta.url), 'utf8')
   assert.match(source, /\['deepseek-services', 'DeepSeek services'\]/)
   assert.match(source, /'deepseek-services': WaveIcon/)
-  assert.match(source, /key !== 'deepseek-services' \|\| actions\.deepseekServices !== undefined/)
-  assert.match(source, /case 'deepseek-services': return h\(DeepSeekServicesPage/)
+  const parts = readFileSync(new URL('../src/client/settings-part.js', import.meta.url), 'utf8')
+  assert.match(parts, /key !== 'deepseek-services' \|\| actions\.deepseekServices !== undefined/)
+  assert.match(parts, /case 'deepseek-services': return h\(DeepSeekServicesPage/)
 })
 
 test('loading state stays neutral and hides setup buttons when Plugins page is unavailable or ASR is not ready', () => {

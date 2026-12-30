@@ -7,7 +7,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { answerSender } from '../src/host/turns.js'
@@ -113,7 +113,7 @@ async function createLoopRig(t, seed = baseSeed()) {
     const bot = seed.bots[id]
     const sessions = [bot.sessionId, ...(bot.openParts ?? []).map(part => part.sessionId)]
     for (const sessionId of sessions) {
-      agents.set(sessionId, await root.agentLoop.create(SessionId(sessionId), { provider: 'dedup-test', model: 'test' }))
+      agents.set(sessionId, await createTestAgent(root, SessionId(sessionId), { provider: 'dedup-test', model: 'test' }))
     }
   }
 
@@ -247,7 +247,7 @@ test('a failed turn with steered follow-ups pushes only one failure notice per r
   const { rt, agents, tool, stepGate, modes, deliveries } = await createLoopRig(t)
 
   // Chief sends an initial task to Writer; Writer starts working and pauses in wait_step.
-  await tool('delegate_work', { to: 'Writer', goal: 'Run task 1' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Run task 1', deliver_to: 'me' }, 'a')
   await settle(() => modes.callCount >= 1 && rt.live.get('b')?.tool === 'wait_step')
 
   // A pre-upgrade inbox may still contain a second request steered into this turn.
@@ -273,7 +273,7 @@ test('a failed turn with steered follow-ups pushes only one failure notice per r
   // A subsequent turn that fails with a new request_id still notifies Chief.
   modes.b = 'fail-once'
   modes.requestId = 'req-new-456'
-  await tool('delegate_work', { to: 'Writer', goal: 'Retry with clean args' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Retry with clean args', deliver_to: 'me' }, 'a')
   await agents.get('b').whenIdle()
   await settle(() => deliveries.some(entry => entry.sessionId === 'a' && entry.source.role === 'reply' && entry.text.includes('req-new-456')))
   await agents.get('a').whenIdle()
@@ -532,7 +532,7 @@ test('restart settles a handoff task even when DSH page reads this.ctx', async (
   await host.stop()
 })
 
-test('restart reports an interrupted isolated task once without replaying task input in foreground', async (t) => {
+test('restart retires legacy active background tasks without leaking them into foreground', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-dedup-retired-task-'))
   const seed = baseSeed()
   seed.bots.b.tasks = [{ id: 'task-1', sessionId: 'b-task-new', segments: [{ sessionId: 'b-task-old' }], title: 'Background task', status: 'running' }]
@@ -547,14 +547,9 @@ test('restart reports an interrupted isolated task once without replaying task i
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   await host.rt.adoptLiveWork()
-  const [report] = host.agentOf('b').calls
-  assert.equal(report?.source?.role, 'task-report')
-  assert.match(textOf(report), /interrupted by restart/)
-  assert.equal(host.rt.state.bots.b.tasks[0].status, 'interrupted')
-  assert.equal(host.rt.chatOf('b'), 'b')
-  await host.rt.reconcileTasksAfterRestart()
-  assert.equal(host.agentOf('b').calls.length, 1)
-  assert.deepEqual(host.agentOf('b-task-new').calls, [])
+  assert.deepEqual(host.agentOf('b').calls, [], 'the foreground must not receive retired task traffic')
+  assert.equal(host.rt.state.bots.b.tasks[0].status, 'stopped')
+  assert.equal(host.rt.state.bots.b.tasks[0].retired, true)
 })
 
 test('restart never leaks a failed task session into foreground during legacy inflight migration', async (t) => {

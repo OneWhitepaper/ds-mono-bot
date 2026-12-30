@@ -313,7 +313,7 @@ test('unified shortcut table filters by host and avoids DSH Desktop browser-pane
   assert.equal(pluginDefs.length, 13)
   assert.equal(pluginDefs.every(def => desktopDefs.includes(def)), true)
 
-  // Standalone DS Bot desktop keeps Mod+Shift+B; plugin mode uses Mod+Alt+Shift+B so
+  // Standalone MoMo bot desktop keeps Mod+Shift+B; plugin mode uses Mod+Alt+Shift+B so
   // `ds-bot.open-browser` does not collide with DSH Desktop's `botharness.panel.<browser>`.
   const browserDef = desktopDefs.find(def => def.id === 'browser')
   assert.deepEqual(browserDef.defaultBinding, { code: 'KeyB', mod: true, ctrl: false, alt: false, shift: true })
@@ -361,7 +361,7 @@ test('saved user overrides win over changed defaults on upgrade without leaking 
   // Editing an unrelated shortcut must NOT persist derived `browser: null` to storage.
   assert.deepEqual(store.setBinding('inbox', { code: 'KeyI', mod: true, shift: true }), { ok: true })
   const savedAfterInbox = JSON.parse(storage.getItem('ds-bot.shortcuts.v1'))
-  assert.equal(Object.prototype.hasOwnProperty.call(savedAfterInbox.mac, 'browser'), false)
+  assert.equal(Object.hasOwn(savedAfterInbox.mac, 'browser'), false)
   assert.equal(store.bindingOf('browser'), null)
 
   // Resetting the conflicting shortcut (`details`) automatically restores `browser` to Mod+Shift+B
@@ -370,7 +370,7 @@ test('saved user overrides win over changed defaults on upgrade without leaking 
   assert.deepEqual(store.bindingOf('details'), { code: 'KeyD', mod: true, ctrl: false, alt: false, shift: true })
   assert.deepEqual(store.bindingOf('browser'), { code: 'KeyB', mod: true, ctrl: false, alt: false, shift: true })
   const savedAfterReset = JSON.parse(storage.getItem('ds-bot.shortcuts.v1'))
-  assert.equal(Object.prototype.hasOwnProperty.call(savedAfterReset.mac, 'browser'), false)
+  assert.equal(Object.hasOwn(savedAfterReset.mac, 'browser'), false)
 
   const reloaded = createShortcutStore({ storage, mac: true })
   assert.deepEqual(reloaded.bindingOf('browser'), { code: 'KeyB', mod: true, ctrl: false, alt: false, shift: true })

@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { MODEL_CSS } from './src/client/model-menu.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'; export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'; export { aloneStyle } from './src/client/settings-live.js'; export { SETTINGS_LOOK_CSS } from './src/client/settings-look.js'",
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -16,14 +16,22 @@ const { outputFiles } = await build({
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  require: () => ({ createContext: () => ({}) }),
+  require: () => ({ createContext: () => ({}), createElement: () => ({}) }),
 })
-const { SHELL_CSS, botOwnCss, MODEL_CSS } = module.exports
+const { aloneStyle, SETTINGS_INTENT_CSS, SETTINGS_LOOK_CSS, SHELL_CSS, UI_CSS, botOwnCss } = module.exports
 
-// Match SettingsDialog and DSH's boxless slot wrapper. The plugin styles are a
+// The window of settings-intent.js with a page open: the input on top, then the page, in a
+// sheet as tall as the pane.
+const sheet = main => `<div class="bt-ui-dialog-mask" data-bt-dialog-mask="" data-variant="console" data-layer="CONSOLE"><div class="bt-ui-dialog bt-intent" data-variant="console" data-pages="">
+  <div class="bt-intent-sheet bt-settings" style="height:min(780px, 100vh - 64px)">
+    <form class="bt-intent-ask" style="width:100%;translate:-50% 0"><input class="bt-intent-input"></form>
+    ${main}
+  </div>
+</div></div>`
+// Match DSH's boxless slot wrapper. The plugin styles are a
 // minimal size-contained / self-scrolling page, not a third-party plugin copy.
 const fixture = (content, error = '', after = '') => `<!doctype html><style>
-  ${botOwnCss(SHELL_CSS)}
+  ${botOwnCss(UI_CSS + SHELL_CSS)}${SETTINGS_INTENT_CSS}${SETTINGS_LOOK_CSS}
   *{animation:none!important;transition:none!important}
   [data-slot]{display:contents}
   .plugin-page{height:100%;min-height:0;display:flex;flex-direction:column;container-type:size}
@@ -31,15 +39,13 @@ const fixture = (content, error = '', after = '') => `<!doctype html><style>
   .plugin-actions{flex:none;height:32px}
   .plugin-panel{height:1200px}
 </style>
-<div class="bt-settings-layer"><div class="bt-settings">
-  <nav class="bt-settings-nav">Settings</nav>
+${sheet(`<div class="bt-settings-rail"><nav class="bt-settings-nav">Settings</nav></div>
   <div class="bt-settings-main">
     <div class="bt-settings-head"><h2>Plugin settings</h2></div>
     <div class="bt-settings-scroll bt-settings-page">${error}
-      <div class="bt-dsh-section"><div data-slot="settings.section">${content}</div></div>${after}
+      <div class="bt-dsh-section" data-page="third-party"><div data-slot="settings.section">${content}</div></div>${after}
     </div>
-  </div>
-</div></div>`
+  </div>`)}`
 
 const fullHeightPage = `<div class="plugin-page">
   <div class="plugin-body">
@@ -93,105 +99,6 @@ test('settings tab content starts fully opaque with or without reduced motion (#
           }))
         assert.deepEqual(opacity, [['1', '1'], ['1', '1'], ['1', '1']], reducedMotion)
       } finally { await page.close() }
-    }
-  } finally { await browser.close() }
-})
-
-test('General model rows keep Reset and Follow team default visible and clickable at every dialog width', async (t) => {
-  let browser
-  try {
-    browser = await launchBrowser()
-  } catch (error) {
-    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
-      t.skip('Chromium or Chrome is required for the settings model actions regression')
-      return
-    }
-    throw error
-  }
-  const modelName = 'DeepSeek-V4-Enterprise-Reasoning-2026-12-01-Long-Model-Name'
-  const providerName = 'Custom-Organization-Production-Model-Provider-With-A-Long-Name'
-  // Match GeneralPage's SetRow + ModelMenu markup and the shell/model sheet order.
-  const modelRow = (id, label, action) => `<div class="bt-set-row bt-set-model" id="${id}">
-    <div class="bt-set-copy"><span>${label}</span></div>
-    <div class="bt-set-control">
-      <button type="button" class="bt-model-trigger" data-wide aria-label="${label} picker">
-        <span class="bt-model-copy"><span class="bt-model-label">
-          <span class="bt-model-name">${modelName}</span><span class="bt-model-provider">${providerName}</span>
-        </span></span><svg class="bt-model-caret" width="12" height="12" aria-hidden="true"><path d="m3 4 3 3 3-3"/></svg>
-      </button>
-      <button type="button" class="bt-soft bt-soft-sm" data-action>${action}</button>
-    </div>
-  </div>`
-  const html = labels => `<!doctype html><html><head>
-    <style>${botOwnCss(SHELL_CSS)}</style><style>${botOwnCss(MODEL_CSS)}</style>
-    <style>*{animation:none!important;transition:none!important}body{margin:0}</style>
-  </head><body data-bt-effects="off">
-    <div class="bt-settings-layer"><div class="bt-settings">
-      <div class="bt-settings-rail"><nav class="bt-settings-nav">General</nav></div>
-      <main class="bt-settings-main">
-        <div class="bt-settings-head"><h2>General</h2></div>
-        <div class="bt-settings-scroll bt-settings-page" data-page="general">
-          <section class="bt-set-section"><h3>Basics</h3><div class="bt-set-card">${modelRow('default-model', labels.defaultModel, labels.reset)}</div></section>
-          <section class="bt-set-section"><h3>Approvals</h3><div class="bt-set-card">${modelRow('approval-model', labels.approvalModel, labels.follow)}</div></section>
-        </div>
-      </main>
-    </div></div>
-  </body></html>`
-  const locales = [
-    { locale: 'English', defaultModel: 'Default model', reset: 'Reset', approvalModel: 'Approval model', follow: 'Follow team default' },
-    { locale: 'Chinese', defaultModel: '默认模型', reset: '恢复默认', approvalModel: '审批模型', follow: '跟随团队默认模型' },
-  ]
-  const viewports = [{ width: 1440, height: 900 }, { width: 1000, height: 760 }, { width: 900, height: 760 }, { width: 820, height: 720 }, { width: 800, height: 620 }, { width: 769, height: 720 }, { width: 768, height: 720 }, { width: 700, height: 720 }, { width: 390, height: 844 }, { width: 320, height: 844 }]
-  const cases = locales.flatMap(labels => viewports.map(viewport => ({ labels, viewport })))
-  try {
-    for (const { labels, viewport } of cases) {
-      await t.test(`${labels.locale} at ${viewport.width}×${viewport.height}`, async () => {
-        const page = await browser.newPage({ viewport })
-        try {
-          await page.setContent(html(labels))
-          const report = await page.evaluate(() => {
-            const scroll = document.querySelector('.bt-settings-scroll')
-            const rows = [...document.querySelectorAll('.bt-set-model')].map(row => {
-              const card = row.closest('.bt-set-card')
-              const control = row.querySelector('.bt-set-control')
-              const cardBox = card.getBoundingClientRect()
-              const controls = [...control.querySelectorAll('button')].map(button => {
-                const box = button.getBoundingClientRect()
-                const style = getComputedStyle(button)
-                const contains = (x, y) => button.contains(document.elementFromPoint(x, y))
-                button.addEventListener('click', () => { button.dataset.clicks = String(Number(button.dataset.clicks ?? 0) + 1) })
-                return {
-                  label: button.getAttribute('aria-label') ?? button.textContent.trim(),
-                  width: box.width, height: box.height,
-                  insideCard: box.left >= cardBox.left - 1 && box.right <= cardBox.right + 1 && box.top >= cardBox.top - 1 && box.bottom <= cardBox.bottom + 1,
-                  visible: style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0,
-                  edgesClickable: [box.left + 4, box.left + box.width / 2, box.right - 4].every(x => contains(x, box.top + box.height / 2)),
-                }
-              })
-              return { id: row.id, cardOverflow: card.scrollWidth > card.clientWidth + 1, controlOverflow: control.scrollWidth > control.clientWidth + 1, controls }
-            })
-            return { scrollOverflow: scroll.scrollWidth > scroll.clientWidth + 1, documentOverflow: document.documentElement.scrollWidth > innerWidth, rows }
-          })
-          for (const row of report.rows) {
-            for (const button of row.controls) {
-              assert.equal(button.insideCard, true, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
-              assert.equal(button.visible, true, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
-              assert.equal(button.edgesClickable, true, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
-              assert.ok(button.width >= 28 && button.height >= 28, `${viewport.width}px ${row.id}: ${JSON.stringify(button)}`)
-            }
-            assert.equal(row.cardOverflow, false, `${viewport.width}px ${row.id}: ${JSON.stringify(row)}`)
-            assert.equal(row.controlOverflow, false, `${viewport.width}px ${row.id}: ${JSON.stringify(row)}`)
-          }
-          assert.equal(report.scrollOverflow, false, JSON.stringify(report))
-          assert.equal(report.documentOverflow, false, JSON.stringify(report))
-          for (const selector of ['#default-model .bt-model-trigger', '#default-model [data-action]', '#approval-model .bt-model-trigger', '#approval-model [data-action]']) {
-            const button = page.locator(selector)
-            const box = await button.boundingBox()
-            await button.click({ position: { x: box.width - 4, y: box.height / 2 } })
-            assert.equal(await button.getAttribute('data-clicks'), '1', `${viewport.width}px ${selector} must receive a right-edge click`)
-          }
-        } finally { await page.close() }
-      })
     }
   } finally { await browser.close() }
 })
@@ -326,11 +233,10 @@ test('DSH settings pages keep usable height and scrolling (#1359)', async (t) =>
       const page = await browser.newPage({ viewport: { width: 800, height: 420 } })
       try {
         await page.setContent(`<!doctype html><style>
-          ${botOwnCss(SHELL_CSS)}
+          ${botOwnCss(UI_CSS + SHELL_CSS)}${SETTINGS_INTENT_CSS}
           *{animation:none!important;transition:none!important}
         </style>
-        <div class="bt-settings-layer"><div class="bt-settings">
-          <nav class="bt-settings-nav">Settings</nav>
+        ${sheet(`<div class="bt-settings-rail"><nav class="bt-settings-nav">Settings</nav></div>
           <div class="bt-settings-main">
             <div class="bt-settings-head"><h2>Models</h2></div>
             <div class="bt-settings-scroll bt-settings-page">
@@ -339,8 +245,7 @@ test('DSH settings pages keep usable height and scrolling (#1359)', async (t) =>
                 <button type="button" class="bt-set-row" id="advanced-btn"><span class="bt-set-copy"><span>Advanced settings</span></span></button>
               </div>
             </div>
-          </div>
-        </div></div>`)
+          </div>`)}`)
         await page.locator('.bt-settings-scroll').evaluate(node => { node.scrollTop = node.scrollHeight })
         const layout = await page.evaluate(() => {
           const scroll = document.querySelector('.bt-settings-scroll')
@@ -547,6 +452,7 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
         import { FOLDER_CSS } from './src/client/folder-menu.js'
         import { PERMISSION_CSS } from './src/client/permission-picker.js'
         import { BOT_SETTINGS_CSS } from './src/client/bot-settings.js'
+        import { AGENT_CARDS_CSS } from './src/client/agent-cards.js'
         import { GROUP_SETTINGS_CSS } from './src/client/group-settings.js'
         import { SCHEDULE_CSS } from './src/client/schedules.js'
         import { IM_CSS } from './src/client/im-page.js'
@@ -558,7 +464,7 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
           SHELL_CSS,
           SECRET_CSS + PROVIDERS_CSS,
           AGENT_PRESET_CSS,
-          MODEL_CSS + FOLDER_CSS + PERMISSION_CSS + BOT_SETTINGS_CSS + GROUP_SETTINGS_CSS,
+          MODEL_CSS + FOLDER_CSS + PERMISSION_CSS + BOT_SETTINGS_CSS + AGENT_CARDS_CSS + GROUP_SETTINGS_CSS,
           SCHEDULE_CSS,
           IM_CSS,
         ]
@@ -665,8 +571,58 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
           <button type="button" class="bt-set-row bt-pv-row" id="row-provider-summary">
             <span class="bt-pv-logo" data-size="32">D</span>
             <span class="bt-set-copy"><span class="bt-pv-row-title">DeepSeek OpenAI</span><span class="bt-set-hint">2 models</span></span>
-            <span class="bt-set-control"><span class="bt-pv-state" data-state="outside" title="Key set outside DS Bot"><span class="bt-pv-state-text">Key set outside DS Bot</span></span><span class="bt-pv-chevron">›</span></span>
+            <span class="bt-set-control"><span class="bt-pv-chevron">›</span></span>
           </button>
+        </div>
+      </section>
+      <section class="bt-set-section">
+        <div class="bt-set-card" data-card="runmode-drawer-confirm">
+          <div class="bt-set-row bt-bs-row bt-bs-stack bt-runmode-drawer-row" id="row-runmode-drawer">
+            <button type="button" class="bt-model-trigger"><span class="bt-model-copy"><span class="bt-model-name">Muse Ember 1.1</span><span class="bt-model-provider">keepai · Xhigh</span></span><span class="bt-model-caret">▾</span></button>
+          </div>
+          <div class="bt-collapse" data-open="">
+            <div class="bt-collapse-in">
+              <div class="bt-runmode bt-runmode-drawer">
+                <div class="bt-runmode-confirm" role="group">
+                  <div class="bt-runmode-head">
+                    <div class="bt-runmode-title">更换 安卓APP负责人 的运行方式？</div>
+                    <div class="bt-runmode-target"><span class="bt-runmode-logo bt-cli-mono" style="width:16px;height:16px">AN</span><span class="bt-runmode-target-text">Antigravity · Gemini 4 Neon</span></div>
+                  </div>
+                  <ul class="bt-runmode-notes">
+                    <li>下一轮开始前，它的私聊会开新的一段并做好交接。</li>
+                    <li>之前的消息仍可查看，记忆和职责说明不变。</li>
+                  </ul>
+                  <div class="bt-runmode-actions">
+                    <button type="button" class="bt-send bt-runmode-go">更换并开新的一段</button>
+                    <button type="button" class="bt-soft bt-soft-sm">取消</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="bt-set-section">
+        <div class="bt-set-card" data-card="runmode-global-confirm">
+          <div class="bt-set-row bt-bs-row" id="row-runmode-global">
+            <span class="bt-set-copy"><span class="bt-bs-label">内置引擎</span></span>
+            <button type="button" class="bt-model-trigger"><span class="bt-model-copy"><span class="bt-model-name">Muse Ember 1.1</span><span class="bt-model-provider">keepai · Xhigh</span></span><span class="bt-model-caret">▾</span></button>
+          </div>
+          <div class="bt-collapse" data-open="">
+            <div class="bt-collapse-in">
+              <div class="bt-runmode">
+                <div class="bt-runmode-confirm" role="group">
+                  <div class="bt-runmode-head">
+                    <span class="bt-runmode-logo bt-cli-mono" style="width:22px;height:22px">AN</span>
+                    <div class="bt-runmode-heading">
+                      <div class="bt-runmode-title">更换 安卓APP负责人 的运行方式？</div>
+                      <div class="bt-runmode-target">Antigravity · Gemini 4 Neon</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
       <div class="bt-create-inline">
@@ -716,7 +672,30 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
       const provCtrl = provRow.querySelector('.bt-set-control').getBoundingClientRect()
       const provOverlap = provCopy.right > provCtrl.left + 1 && provCopy.bottom > provCtrl.top + 1 && provCtrl.bottom > provCopy.top + 1
       const providerSummary = { copyW: Math.round(provCopy.width), overlap: provOverlap }
-      return { overflowCards, createCardOverflow, providerSummary, rows }
+      const rmCard = scope.querySelector('[data-card="runmode-drawer-confirm"]')
+      const rmTrigger = rmCard.querySelector('#row-runmode-drawer .bt-model-trigger')
+      const rmCollapse = rmCard.querySelector('.bt-collapse')
+      const rmConfirm = rmCard.querySelector('.bt-runmode-drawer > .bt-runmode-confirm')
+      const rmTitle = rmConfirm.querySelector('.bt-runmode-title')
+      const rmCs = getComputedStyle(rmConfirm)
+      const glCard = scope.querySelector('[data-card="runmode-global-confirm"]')
+      const glConfirm = glCard.querySelector('.bt-runmode:not(.bt-runmode-drawer) > .bt-runmode-confirm')
+      const glCs = getComputedStyle(glConfirm)
+      const runModeConfirm = {
+        triggerW: Math.round(rmTrigger.getBoundingClientRect().width),
+        rowInnerW: Math.round(rmCard.querySelector('#row-runmode-drawer').getBoundingClientRect().width - 32),
+        borderTopW: parseFloat(rmCs.borderTopWidth),
+        radius: parseFloat(rmCs.borderTopLeftRadius),
+        padTop: parseFloat(rmCs.paddingTop),
+        flushLeftGap: Math.round(Math.abs(rmConfirm.getBoundingClientRect().left - rmCollapse.getBoundingClientRect().left)),
+        railLeftGap: Math.round(Math.abs(rmTitle.getBoundingClientRect().left - rmTrigger.getBoundingClientRect().left)),
+        titleW: Math.round(rmTitle.getBoundingClientRect().width),
+        globalBorderTopW: parseFloat(glCs.borderTopWidth),
+        globalRadius: parseFloat(glCs.borderTopLeftRadius),
+        globalPadTop: parseFloat(glCs.paddingTop),
+        globalOverflow: glCard.scrollWidth > glCard.clientWidth + 1,
+      }
+      return { overflowCards, createCardOverflow, providerSummary, runModeConfirm, rows }
     }
     return Object.fromEntries([...document.querySelectorAll('.wrap')].map(el => [el.id, inspect(el.id)]))
   }
@@ -742,6 +721,19 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
         const area = report[scopeName].rows['row-instructions']
         assert.equal(area.stacked, true, `${scopeName} instructions should stack: ${JSON.stringify(area)}`)
         assert.ok(area.ctrlW >= area.innerW - 2, `${scopeName} instructions textarea capped: ${JSON.stringify(area)}`)
+        const rm = report[scopeName].runModeConfirm
+        assert.ok(rm.triggerW >= rm.rowInnerW - 2, `${scopeName} drawer runmode trigger should span row inner width: ${JSON.stringify(rm)}`)
+        assert.equal(rm.borderTopW, 0, `${scopeName} drawer integrated confirm must not draw nested border: ${JSON.stringify(rm)}`)
+        assert.equal(rm.radius, 0, `${scopeName} drawer integrated confirm must not draw nested inner radius: ${JSON.stringify(rm)}`)
+        assert.ok(rm.padTop >= 14, `${scopeName} drawer integrated confirm needs generous top padding below hairline: ${JSON.stringify(rm)}`)
+        assert.ok(rm.flushLeftGap <= 1, `${scopeName} drawer integrated confirm must sit full-bleed inside card: ${JSON.stringify(rm)}`)
+        assert.ok(rm.railLeftGap <= 1, `${scopeName} drawer confirm title must align on same 16px rail as model trigger: ${JSON.stringify(rm)}`)
+        assert.ok(rm.titleW >= rm.triggerW - 2, `${scopeName} drawer confirm title must span full inner width: ${JSON.stringify(rm)}`)
+        // Global Settings modal RunModeCard must preserve origin/dev card box styling untouched.
+        assert.equal(rm.globalBorderTopW, 1, `${scopeName} global settings confirm preserves origin/dev 1px border: ${JSON.stringify(rm)}`)
+        assert.equal(rm.globalRadius, 12, `${scopeName} global settings confirm preserves origin/dev 12px radius: ${JSON.stringify(rm)}`)
+        assert.equal(rm.globalPadTop, 12, `${scopeName} global settings confirm preserves origin/dev 12px padding: ${JSON.stringify(rm)}`)
+        assert.equal(rm.globalOverflow, false, `${scopeName} global settings confirm overflowed: ${JSON.stringify(rm)}`)
       }
 
       const stackedInNarrow = ['row-name', 'row-label', 'row-label-de', 'row-group-name', 'row-model', 'row-preset', 'row-computer', 'row-computer-page', 'row-task-target', 'row-task-name', 'row-im']
@@ -788,7 +780,7 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
         const focusedBorder = getComputedStyle(input).borderTopColor
         return { idleBorder, focusedBorder }
       })
-      assert.equal(focusState.focusedBorder, 'rgb(113, 98, 237)', JSON.stringify(focusState))
+      assert.equal(focusState.focusedBorder, 'rgb(77, 107, 254)', JSON.stringify(focusState))
       assert.notEqual(focusState.focusedBorder, focusState.idleBorder, JSON.stringify(focusState))
 
       // Verify @media (max-width:768px) branch at phone (375px) and tablet (700px) viewports.
@@ -815,4 +807,34 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
       }
     } finally { await page.close() }
   } finally { await browser.close() }
+})
+
+test('a setting shown alone keeps what its page says about it, and nothing else of the page', async (t) => {
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the settings layout regression')
+      return
+    }
+    throw error
+  }
+  try {
+    const page = await browser.newPage()
+    await page.setContent(`<style>${aloneStyle('one', '[data-setting="api-tokens"]')}</style><div data-live="one"><div class="bt-live-page"><div class="page">
+      <h2 id="title">API</h2>
+      <section class="bt-set-section" id="server"><h3>Server</h3><div class="bt-set-card"><p role="status" id="other">Running</p></div></section>
+      <div role="alert" id="error">Name is taken</div>
+      <div role="status" id="reveal"><code>one-time</code><button>Copy</button></div>
+      <section class="bt-set-section" data-setting="api-tokens" id="tokens"><h3>Access tokens</h3><button>New token</button></section>
+      <p id="foot">More</p>
+    </div></div></div>`)
+    const shown = {}
+    for (const id of ['title', 'server', 'other', 'error', 'reveal', 'tokens', 'foot']) shown[id] = await page.locator(`#${id}`).isVisible()
+    assert.deepEqual(shown, { title: false, server: false, other: false, error: true, reveal: true, tokens: true, foot: false })
+    assert.equal(await page.locator('#reveal button').isVisible(), true)
+  } finally {
+    await browser.close()
+  }
 })

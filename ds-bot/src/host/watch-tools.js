@@ -44,7 +44,7 @@ export function installWatchTools(rt, { access, endpoint, view }) {
     return owner
   }
   const tool = (name, description, parameters, execute) => defineTool({
-    name, description, parameters, output,
+    name: 'momo_' + name, description, parameters, output,
     async execute(args, exec) {
       await rt.load()
       const owner = () => botOwner(exec)

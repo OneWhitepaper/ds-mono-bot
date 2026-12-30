@@ -4,8 +4,6 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: chat
-        name: Chat mode
-        description: Conversation, web search, and page reading.
         order: 2
         plugins:
           - id: persona

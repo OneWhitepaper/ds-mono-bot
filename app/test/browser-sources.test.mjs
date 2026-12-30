@@ -420,6 +420,9 @@ test('appBoundRows lists v20 rows by name and domain, and counts the rest readab
     assert.equal(census.locked[0].domain, '.example.com')
     assert.equal(census.locked[0].code, 'app-bound')
     assert.equal(appBoundRows(join(root.dir, 'nowhere')), null)
+    const bogusPath = join(root.dir, 'not-a-sqlite-db')
+    await writeFile(bogusPath, 'not a sqlite database header'.repeat(8))
+    assert.equal(appBoundRows(bogusPath), null)
   } finally { await root.remove() }
 })
 
@@ -1550,9 +1553,8 @@ const CDP_CLONE_SOURCE = (root) => ({
 })
 
 async function writeCloneFixture(root) {
-  const network = join(root, 'Default', 'Network')
-  await mkdir(network, { recursive: true })
-  await cookieDb(network, [])
+  await mkdir(join(root, 'Default', 'Network'), { recursive: true })
+  await writeFile(join(root, 'Default', 'Network', 'Cookies'), 'x')
   await writeFile(join(root, 'Local State'), '{}')
 }
 

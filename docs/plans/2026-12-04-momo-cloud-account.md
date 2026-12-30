@@ -41,7 +41,7 @@ The account page can refresh the model catalog on demand. The desktop also reche
 
 For native Anthropic Messages, the managed model applies `compat.forceAdaptiveThinking` only when the catalog declares it. This sends adaptive thinking and `output_config.effort` for the selected level. OpenAI Chat and Responses use their respective effort fields. The pinned DSH exposes one highest level slot: after intersecting the provider capabilities across fallback routes, the catalog prefers Ultra if it is common to all routes, otherwise it may still offer Max. MoMo uses the `max` slot to show and send whichever top level was advertised.
 
-The Bot and Agent desktop account menus both open the existing MoMo account page for login, registration, balance, billing, and sign-out. Desktop model setup opens the same page. Settings has one account entry, and old desktop account links redirect there. The standalone Harness plugin keeps the upstream account slot and sign-in. Desktop users can still configure their existing providers and DeepSeek services. The model website address remains configurable; the confirmed production issuer is `https://39.107.37.149`.
+The Bot and Agent desktop account menus both open the existing MoMo account page for login, registration, balance, billing, and sign-out. Desktop model setup opens the same page. Settings has one account entry, and old desktop account links redirect there. The standalone Harness plugin keeps the upstream account slot and sign-in. Desktop users can still configure their existing providers and DeepSeek services. The model website address remains configurable. The production issuer is `https://momo.agentera.com.cn`.
 
 The Bot welcome card distinguishes the desktop login from the model catalog: it offers sign-in only after signed-out or expired status is confirmed. A connected account can refresh an empty or failed catalog from the card, and the first Chief still waits for the user's model choice. The existing desktop state check retries failed or empty cloud catalogs with backoff. The account menus read the current local status without requesting it from the website.
 
@@ -50,6 +50,8 @@ Three managed connections expose the authorized OpenAI chat, OpenAI Responses an
 Managed routes have persisted provenance that binds their connection fields and local credential hash. Same-name existing providers or keys cause an explicit conflict before writes. A route or key replaced outside the account manager loses managed ownership and is preserved, including during sign-out. Website API Key management excludes device grants; Login sessions remains their revocation entry point.
 
 First sign-in and sign-out restart the desktop into separate local account and guest spaces. Data, browser partitions and local ChatGPT credentials are isolated by canonical issuer and stable user ID. Existing guest data is retained without migration. Account workspaces are under the data root, outside the restored guest workspace.
+
+After the production site moved to `https://momo.agentera.com.cn`, the desktop updates records saved with the retired official IP and discards the old issuer's grants. The existing account can authorize the desktop again on the new domain. It keeps its local account space, browser partition and cloud model preferences under the original local identity. Custom model websites keep their configured issuers.
 
 ## Desktop model visibility
 

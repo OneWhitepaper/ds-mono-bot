@@ -98,7 +98,7 @@ function setup(t, { privateBot = false, existingExtraDirs = [], readOnly = false
     home,
     dshHome,
     config: {},
-    readOnly: () => (readOnly ? 'This window is read-only. Close the other DS Bot window to make changes here.' : undefined),
+    readOnly: () => (readOnly ? 'This window is read-only. Close the other MoMo bot window to make changes here.' : undefined),
     phoneServe: () => {},
     state: { version: 1, revision: 1, workspaceId: 'ws-1', bots, rooms, prefs: {} },
     chatOwners: new Map([['b1', 'b1'], ...(withRoom ? [['g-b1', 'b1']] : [])]),
@@ -109,7 +109,7 @@ function setup(t, { privateBot = false, existingExtraDirs = [], readOnly = false
     selfOf: id => (id === 'b1' ? 'b1' : undefined),
     chatOf: id => (id === 'b1' ? 'b1' : undefined),
     bootstrap: async () => {},
-    catalog: async () => [],
+    prepareStateCatalog: async () => {},
     cachedCatalog: () => [],
     cachedDefault: () => null,
     loadSecrets: async () => {},
@@ -326,6 +326,37 @@ test('extra-folder Always allow never walks up missing ancestors, refuses root/h
   assert.equal(await groupPromise, 'allowed-once')
   assert.deepEqual(env.rooms.r1.extraDirs, [env.extraDir])
   assert.equal(env.bots.b1.extraDirs, undefined)
+})
+
+test('a Worker folder grant stays with the running model and the room that requested it', async t => {
+  const env = setup(t, { withRoom: true, existingExtraDirs: ['dm-only'] })
+  const { rt, extraDir, ws } = env
+  const agent = { id: 'ws', session: { id: 'ws', header: { id: 'ws', cwd: ws } } }
+  const worker = { botId: 'b1', roomId: 'r1', id: 'worker', runId: 'first', status: 'running', model: 'test/worker' }
+  rt.workerOwners = new Map([[agent.id, worker]])
+  rt.selfOf = id => rt.workerOwners.get(id)?.botId
+  rt.resolveAgent = async () => agent
+  assert.deepEqual(rt.extraDirsOfSession(agent.id), [])
+  const args = { file_path: join(extraDir, 'design.md'), content: 'group', sandbox_permissions: 'danger-full-access' }
+  const grant = { botId: 'b1', roomId: 'r1', sessionId: agent.id, workerId: worker.id, workerRun: worker.runId, dirs: [extraDir] }
+  const pending = await rt.prepareGrantExtraDirs(grant)
+  rt.workerOwners.set(agent.id, { ...worker, runId: 'second' })
+  assert.equal(pending.verifySync(), false)
+  await assert.rejects(rt.prepareGrantExtraDirs(grant), { code: 'bot/refused' })
+  rt.isLocalAgentSession = id => id === agent.id
+  assert.deepEqual(await rt.resolvableExtraDirs({ ...grant, session: agent.session, name: 'write', args }), [])
+  rt.isLocalAgentSession = () => false
+  await env.firePreExecute({ agent, callId: 'write', name: 'write', arguments: args })
+  const answer = env.requestApproval({ agent, callId: 'write', toolName: 'write', reason: `${ESCALATION} write design` })
+  const offer = await waitFor(() => rt.approvalsView()[0]?.alwaysAllow)
+  assert.equal(offer.scope, 'group')
+  rt.engineOfBot = () => 'local-codex-cli'
+  await rt.answerApproval(rt.approvalsView()[0].id, 'always')
+  assert.equal(await answer, 'allowed-once')
+  assert.deepEqual(rt.extraDirsOfSession(agent.id), [extraDir])
+  assert.deepEqual(env.bots.b1.extraDirs, ['dm-only'])
+  env.rooms.r1.members = []
+  assert.deepEqual(rt.extraDirsOfSession(agent.id), [])
 })
 
 test('Always allow never persists extraDirs if the approval is aborted, already settled, or cancelled before settlement', async (t) => {

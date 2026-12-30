@@ -8,14 +8,19 @@
 // The gateway takes a WebSocket on its root path only (/wss answers 403) and
 // matches Connection / Upgrade case-sensitively, so the socket comes from `ws`:
 // Node's built-in WebSocket sends those header names in lowercase.
-import { createDecipheriv } from 'node:crypto'
+import { createDecipheriv, randomBytes } from 'node:crypto'
 import { chunkMarkdown } from '../format.js'
-import { createChatQueue, discardBody, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
+import {
+  createChatQueue, detectImageMediaType, discardBody, fetchTrustedMedia,
+  FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, isTrustedUrl, mediaSignal, readCappedBytes,
+} from './media.js'
 import { retryDelay } from './retry.js'
-
-// Loaded on first WeCom check or connect so plugin startup skips `ws` when unused.
-let wsModule
-const loadWs = () => (wsModule ??= import('ws').then(mod => mod.default))
+// `ws` is unconditional here even in tests: the gateway matches Connection /
+// Upgrade case-sensitively and Node's built-in WebSocket lowercases them, so
+// there is no injected-socket path to preserve. `ws` also carries terminate(),
+// without which a blackholed gateway's close frame never finishes and every
+// reconnect would leave one more TCP socket open forever.
+import { boundPeerClose, loadWs, terminateSocket } from './socket.js'
 
 const WSS = 'wss://openws.work.weixin.qq.com'
 const TEXT_LIMIT = 4000
@@ -28,6 +33,19 @@ const PASSIVE_REPLY_TTL_MS = 5 * 60_000
 const PASSIVE_REPLY_MARGIN_MS = 30_000
 const SUBSCRIBE_TIMEOUT_MS = 15_000
 const SEND_TIMEOUT_MS = 15_000
+// The liveness check the gateway expects, as @wecom/aibot-node-sdk runs it: once
+// the subscription lands, a { cmd: 'ping' } frame every 30s, answered by a
+// receipt { headers: { req_id }, errcode: 0 } that carries no cmd. A half-open
+// TCP path (a NAT or proxy that dropped the flow, a sleeping laptop) raises no
+// error and no close, so without the receipt check the socket stays `ready`
+// while every reply times out into an unknown-delivery drop.
+const HEARTBEAT_INTERVAL_MS = 30_000
+const MIN_HEARTBEAT_INTERVAL_MS = 50
+const MAX_TIMER_MS = 2_147_483_647
+// The SDK forgives one ping without a receipt and drops the socket when a
+// second one in a row also goes unanswered; the next tick after that does it
+// here too. A late receipt for either ping still proves the path alive.
+const HEARTBEAT_MISS_LIMIT = 2
 // Known permanent WeCom credential/config errcodes (invalid secret/corpid/token/agentid/bot or disabled API).
 // Transient errors (-1, 45009/45011 rate limits, session conflicts, unknown codes) retry with backoff.
 const FATAL_SUBSCRIBE_ERRCODES = new Set([40001, 40013, 40014, 40056, 41002, 41004, 48002, 60111])
@@ -42,6 +60,12 @@ const TRANSIENT_SEND_ERRCODES = new Set([-1, 45009, 45011])
 const delivered = new WeakMap()
 
 const socketUrl = env => String(env.config?.gateway ?? env.config?.api ?? WSS).replace(/\/+$/, '')
+const TRUSTED_MEDIA_HOSTS = /(^|\.)(qpic\.cn|qq\.com|wecom\.work|myqcloud\.com)$/i
+
+const isTrustedWecomMediaUrl = (raw, env) => isTrustedUrl(raw, {
+  hosts: TRUSTED_MEDIA_HOSTS,
+  customBases: [env?.config?.cdn, env?.config?.api, env?.config?.gateway],
+})
 // Keep the cause on screen: a refused handshake reports its HTTP status here.
 const socketError = (error) => {
   const code = error?.code ?? error?.cause?.code
@@ -86,7 +110,10 @@ export default {
         else finish(new Error(String(packet.errmsg ?? `WeCom answered ${packet.errcode}`)))
       })
       socket.on('error', error => finish(new Error(`WeCom could not connect: ${socketError(error)}`)))
-      socket.on('close', () => {})
+      socket.on('close', (code, reason) => {
+        const detail = Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason ?? '')
+        finish(new Error(`WeCom closed before answering the subscription (${code}${detail ? `: ${detail}` : ''})`))
+      })
     })
   },
 
@@ -102,8 +129,27 @@ export default {
     let fatalAuth = false
     let pingTimer
     let subscribeTimer
-    const subscribeTimeoutMs = Number(env.config?.subscribeTimeoutMs) > 0 ? Number(env.config.subscribeTimeoutMs) : SUBSCRIBE_TIMEOUT_MS
-    const sendTimeoutMs = Number(env.config?.sendTimeoutMs) > 0 ? Number(env.config.sendTimeoutMs) : SEND_TIMEOUT_MS
+    const parseBoundedTimeout = (raw, fallback) => {
+      const value = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN
+      return Number.isFinite(value) && value > 0 && value <= MAX_TIMER_MS ? value : fallback
+    }
+    const subscribeTimeoutMs = parseBoundedTimeout(env.config?.subscribeTimeoutMs, SUBSCRIBE_TIMEOUT_MS)
+    const sendTimeoutMs = parseBoundedTimeout(env.config?.sendTimeoutMs, SEND_TIMEOUT_MS)
+    const rawHeartbeatInterval = env.config?.heartbeatIntervalMs
+    const parsedHeartbeatInterval = typeof rawHeartbeatInterval === 'number' || (typeof rawHeartbeatInterval === 'string' && rawHeartbeatInterval.trim() !== '')
+      ? Number(rawHeartbeatInterval)
+      : NaN
+    const heartbeatIntervalMs = Number.isFinite(parsedHeartbeatInterval)
+      && parsedHeartbeatInterval >= MIN_HEARTBEAT_INTERVAL_MS
+      && parsedHeartbeatInterval <= MAX_TIMER_MS
+      ? parsedHeartbeatInterval
+      : HEARTBEAT_INTERVAL_MS
+    // Pings carry a per-connection random namespace (`ping-<nonce>-<n>`) so
+    // their receipts never collide with outbound `r<n>` sends or server-issued
+    // passive callback req_ids, and late/out-of-order ping receipts stay inside
+    // heartbeat bookkeeping instead of re-emitting `ready`.
+    const pingPrefix = `ping-${randomBytes(6).toString('hex')}-`
+    const unansweredPings = new Set()
     let reqCounter = 0
     // True only between the current socket's aibot_subscribe receipt and its
     // replacement: the open frame alone does not mean the gateway routes sends.
@@ -122,6 +168,16 @@ export default {
     const retiredReqIds = new Set()
     let passiveDisabled = false
     const serializePassive = createChatQueue()
+    // Two callbacks of one chat run in arrival order: a slow encrypted download
+    // on the first must not let the second overtake it into onMessage — that
+    // would invert the conversation and clobber the passive reply req_id with
+    // one from a message the chat has not even read yet. Unrelated chats still
+    // run freely. `serializePassive` keys on req_ids instead, so they cannot share.
+    const inboundOrder = createChatQueue()
+    // The key every inbound branch hands to the core: the user id of a direct
+    // chat, the chat id of a group, falling back to where the template card sits.
+    // The socket listener reads it before queueing so only one chat serializes.
+    const chatKeyOf = (body, card = {}) => String(body.chattype === 'single' ? body.from?.userid ?? '' : body.chatid ?? card.chatid ?? '')
     const retireReqId = (reqId) => {
       if (typeof reqId !== 'string' || reqId === '') return
       if (!passiveDisabled) {
@@ -145,11 +201,15 @@ export default {
       retiredReqIds.clear()
       passiveDisabled = false
     }
-    const rememberReqId = (key, reqId) => {
+    const rememberReqId = (key, reqId, receivedAt) => {
       if (passiveDisabled || typeof reqId !== 'string' || reqId.trim() === '' || retiredReqIds.has(reqId)) return
       lastReqId.delete(key)
-      const at = Date.now()
-      lastReqId.set(key, { reqId, at, expiresAt: at + PASSIVE_REPLY_TTL_MS - PASSIVE_REPLY_MARGIN_MS })
+      // The window runs from when the frame arrived, not from when the queue got
+      // around to it: time spent behind a slow download eats the reply window.
+      const at = receivedAt ?? Date.now()
+      const expiresAt = at + PASSIVE_REPLY_TTL_MS - PASSIVE_REPLY_MARGIN_MS
+      if (expiresAt <= Date.now()) return
+      lastReqId.set(key, { reqId, at, expiresAt })
       while (lastReqId.size > LAST_REQ_ID_MAX) lastReqId.delete(lastReqId.keys().next().value)
     }
     const passiveReqId = (key) => {
@@ -198,15 +258,10 @@ export default {
       }
       pending.clear()
     }
-    const terminateSocket = (target, code, reason) => {
-      try {
-        if (typeof target?.terminate === 'function') target.terminate()
-        else target?.close?.(code, reason)
-      } catch { /* already gone */ }
-    }
     const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
 
     const nextReqId = () => `r${++reqCounter}`
+    const nextPingId = () => `${pingPrefix}${++reqCounter}`
     // Fire-and-forget frames (ping, aibot_subscribe): sent only on an open socket,
     // a closed or failing one is simply skipped. Returns whether it went out.
     const sendFrame = (packet) => {
@@ -217,6 +272,52 @@ export default {
       } catch {
         return false
       }
+    }
+    const stopHeartbeat = () => {
+      clearInterval(pingTimer)
+      pingTimer = undefined
+      unansweredPings.clear()
+    }
+    // Every tick first judges the pings already out, then sends the next one.
+    // A dead path is terminated rather than closed: a close frame cannot cross
+    // it, and terminate() fires 'close' without waiting on the peer, so the
+    // socket's own close handler rejects the waiting sends as retryable and
+    // reconnects with backoff. A send that already timed out stays an unknown
+    // delivery: one slow receipt says nothing about the path, the heartbeat does.
+    const startHeartbeat = (gen, target) => {
+      stopHeartbeat()
+      const timer = setInterval(() => {
+        // A timer of a replaced or stopped socket must never judge the live one.
+        if (stopped || generation !== gen || socket !== target || !subscribed) {
+          clearInterval(timer)
+          return
+        }
+        let lost
+        // A socket that is no longer open (the peer's close frame came but its
+        // FIN did not) is waiting out ws's own close timer: drop it now.
+        if (target.readyState !== 1) lost = 'socket closing'
+        else if (unansweredPings.size >= HEARTBEAT_MISS_LIMIT) lost = `heartbeat lost (${unansweredPings.size} pings unanswered)`
+        else {
+          const req_id = nextPingId()
+          unansweredPings.add(req_id)
+          if (!sendFrame({ cmd: 'ping', headers: { req_id } })) lost = 'heartbeat could not be sent'
+        }
+        if (lost === undefined) return
+        stopHeartbeat()
+        // Sends from here on reject as not connected — retryable — instead of
+        // going into the dead socket. Any frame ALREADY written to the socket
+        // before heartbeat loss may have reached the gateway on an asymmetric
+        // drop (only receipts/pongs lost), so reject pending sends with
+        // unknown: true (consistent with timeout, peer close, disconnected_event
+        // and stop) rather than risking duplicate replies or approval cards.
+        subscribed = false
+        clearSessionReqIds()
+        rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
+        env.log?.warn?.('ds-bot im: wecom %s, reconnecting', lost)
+        terminateSocket(target, 4000, 'heartbeat lost')
+      }, heartbeatIntervalMs)
+      timer.unref?.()
+      pingTimer = timer
     }
     // Outbound user traffic is the opposite: a message that cannot leave must
     // reject, so the core retries it instead of silently losing the reply. The
@@ -261,11 +362,27 @@ export default {
       })
     }
 
-    const onCallback = async (headers, body) => {
-      const key = String(body.chattype === 'single' ? body.from?.userid ?? '' : body.chatid ?? '')
-      rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id))
+    const onCallback = async (headers, body, session = {}) => {
+      if (stopped) return
+      // Only the two documented chat types are dispatched. A callback with a
+      // missing or unknown chattype would otherwise fall through as a "group"
+      // with mentioned=true — a channel/ai-assistant compat frame or a future
+      // chat type would ring the group binding flow for a message nobody
+      // @-ed. Undispatched frames must not be remembered either: nothing of
+      // theirs is ever answered through the passive req_id.
+      if (body.chattype !== 'single' && body.chattype !== 'group') return
+      const key = chatKeyOf(body)
+      // Inside the serialized item, so the id replaces the previous chat's one
+      // only once the message it came with is the one being handled. Only a
+      // frame of the live socket session counts: a callback that waited out a
+      // reconnect behind a slow download would otherwise resurrect the dead
+      // socket's req_id on the new one, and aibot_respond_msg would go nowhere.
+      // The message itself is still delivered — replies to it take the active
+      // aibot_send_msg instead.
+      if (session.isCurrentSession?.() !== false) {
+        rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id), session.receivedAt)
+      }
       const direct = body.chattype === 'single'
-      // Groups only count when the bot was @-ed: the text keeps the mention.
       // A voice message carries its own transcription, which is all of the text
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
@@ -273,14 +390,21 @@ export default {
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
-        const got = await downloadMedium(body.image, env, IMAGE_LIMIT, stopping.signal).catch(() => undefined)
-        if (got !== undefined) images.push({ mediaType: imageTypeOf(got.bytes, got.name), data: got.bytes.toString('base64') })
+        const got = await downloadMedium(body.image, env, IMAGE_LIMIT, stopping.signal).catch(error => error)
+        if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom image is over the %d byte cap, skipped', IMAGE_LIMIT)
+        else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom image download failed: %s', got.message) }
+        else if (got?.bytes !== undefined) {
+          const mediaType = detectImageMediaType(got.bytes)
+          if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
+          else files.push({ name: got.name || `wecom-${body.msgid ?? 'image'}`, data: got.bytes })
+        }
       }
       if (body.msgtype === 'file' || body.msgtype === 'video') {
         const media = body[body.msgtype]
         if (media?.url !== undefined) {
           const got = await downloadMedium(media, env, FILE_LIMIT, stopping.signal).catch(error => error)
           if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom %s is over the %d byte cap, skipped', body.msgtype, FILE_LIMIT)
+          else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom %s download failed: %s', body.msgtype, got.message) }
           else if (got?.bytes !== undefined) files.push({ name: got.name || `wecom-${body.msgid ?? 'file'}`, data: got.bytes })
         }
       }
@@ -298,7 +422,12 @@ export default {
           if (item?.msgtype !== 'image' || item.image?.url === undefined) continue
           const got = await downloadMedium(item.image, env, IMAGE_LIMIT, stopping.signal).catch(error => error)
           if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom mixed image is over the %d byte cap, skipped', IMAGE_LIMIT)
-          else if (got?.bytes !== undefined) images.push({ mediaType: imageTypeOf(got.bytes, got.name), data: got.bytes.toString('base64') })
+          else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom mixed image download failed: %s', got.message) }
+          else if (got?.bytes !== undefined) {
+            const mediaType = detectImageMediaType(got.bytes)
+            if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
+            else files.push({ name: got.name || `wecom-${body.msgid ?? 'image'}`, data: got.bytes })
+          }
         }
       }
       // The core places one text part before every image, so splitting a mixed
@@ -307,19 +436,30 @@ export default {
       const words = mixedText.length === 0 ? text : [text, ...mixedText].filter(part => part !== '').join('\n')
       // Reply frames go out with the callback's req_id; a failed reply is
       // logged but the message itself still lands in the core.
+      if (stopped) return
       await handlers.onMessage({
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
-        mentioned: body.chattype !== 'single' && body.mention_robot === true,
+        // WeCom pushes ONLY the group messages that @-ed the bot (the official
+        // contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调), and the
+        // wire carries no mention flag at all — mention_robot was a guessed field
+        // that never exists, so requiring it dropped every group mention in the
+        // core before pairing, registration or routing ever ran. The leading
+        // "@BotName" is NOT stripped here: nothing on the wire or in the config
+        // names the bot's display name (botId is the id, not the mention text),
+        // so guessing a cut would eat what the user wrote.
+        mentioned: body.chattype === 'group',
         messageId: String(body.msgid ?? ''),
+        quote: quotedOf(body.quote),
       })
     }
 
     const onEvent = async (headers, body) => {
+      if (stopped) return
       if (body.event?.event_type !== 'template_card_event' && body.event_type !== 'template_card_event') return
       const card = body.event?.template_card_event ?? body.template_card_event ?? {}
-      const key = String(body.chattype === 'single' ? body.from?.userid ?? '' : body.chatid ?? card.chatid ?? '')
+      const key = chatKeyOf(body, card)
       await handlers.onAction({
         chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
@@ -331,8 +471,7 @@ export default {
     const open = async () => {
       if (stopped || fatalAuth) return
       const gen = ++generation
-      clearInterval(pingTimer)
-      pingTimer = undefined
+      stopHeartbeat()
       clearTimeout(subscribeTimer)
       subscribeTimer = undefined
       const previous = socket
@@ -341,7 +480,9 @@ export default {
       // The session behind the old socket is gone: its callback req_ids no longer
       // answer, and a send waiting on it is retried rather than stalled 15s.
       clearSessionReqIds()
-      rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+      // Any frame already transmitted on the replaced socket may have reached
+      // the gateway before teardown; mark unknown rather than risking duplicates.
+      rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
       terminateSocket(previous, 4001, 'reconnect')
       let next
       try {
@@ -349,6 +490,7 @@ export default {
         if (stopped || generation !== gen) return
         next = new WebSocket(socketUrl(env))
         socket = next
+        boundPeerClose(next)
       } catch (error) {
         if (stopped || generation !== gen) return
         fail(`WeCom could not open a socket: ${socketError(error)}`)
@@ -375,14 +517,39 @@ export default {
         let packet
         try { packet = JSON.parse(String(data)) } catch { return }
         if (packet.errcode !== undefined) {
+          // A ping receipt is heartbeat bookkeeping only: it settles no send and
+          // changes no status. Match only our per-connection ping namespace and
+          // cumulatively ack up to the answered ping so newer in-flight pings
+          // stay tracked, while late out-of-order ping receipts still return
+          // here instead of falling through to emit a redundant `ready`.
+          const receiptId = packet.headers?.req_id
+          const id = receiptId !== undefined && receiptId !== null ? String(receiptId) : ''
+          if ((packet.cmd === undefined || packet.cmd === 'ping') && id.startsWith(pingPrefix) && !pending.has(id)) {
+            if (unansweredPings.has(id)) {
+              if (packet.errcode === 0) {
+                for (const pendingPingId of unansweredPings) {
+                  unansweredPings.delete(pendingPingId)
+                  if (pendingPingId === id) break
+                }
+              } else {
+                env.log?.warn?.('ds-bot im: wecom heartbeat refused: %s', String(packet.errmsg ?? packet.errcode))
+              }
+            } else if (packet.errcode !== 0) {
+              env.log?.warn?.('ds-bot im: wecom heartbeat refused: %s', String(packet.errmsg ?? packet.errcode))
+            }
+            return
+          }
           if (packet.errcode !== 0) {
             const held = shiftPending(packet.headers?.req_id)
             if (held !== undefined) {
-              const refusal = new Error(String(packet.errmsg ?? 'WeCom refused'))
+              const code = Number(packet.errcode)
+              const baseMsg = String(packet.errmsg ?? `WeCom refused (${packet.errcode})`)
+              const refusal = new Error(baseMsg.includes(String(packet.errcode)) ? baseMsg : `${baseMsg} (errcode ${packet.errcode})`)
+              refusal.errcode = code
               // A busy gateway or a rate limit heals on its own, so only those
               // receipts stay retryable; anything else names a message or a
               // configuration the gateway cannot ever accept.
-              if (!TRANSIENT_SEND_ERRCODES.has(Number(packet.errcode))) refusal.permanent = true
+              if (!TRANSIENT_SEND_ERRCODES.has(code)) refusal.permanent = true
               held.reject(refusal)
             }
             // A refused send is a failed job, not a broken connection: only a
@@ -393,8 +560,7 @@ export default {
               subscribeTimer = undefined
               fail(String(packet.errmsg ?? `WeCom answered ${packet.errcode}`))
               if (FATAL_SUBSCRIBE_ERRCODES.has(Number(packet.errcode))) fatalAuth = true
-              clearInterval(pingTimer)
-              pingTimer = undefined
+              stopHeartbeat()
               terminateSocket(next, 1000, fatalAuth ? 'auth refused' : 'subscribe failed')
             }
             return
@@ -406,33 +572,74 @@ export default {
             clearTimeout(subscribeTimer)
             subscribeTimer = undefined
             subscribed = true
-          }
-          // Never report ready before the current socket's aibot_subscribe receipt
-          // succeeds — otherwise heartbeats/unrelated errcode:0 frames mask a dead
-          // subscription while transmit() rejects every outbound reply.
-          if (subscribed) {
             reconnectAttempt = 0
             lastError = undefined
+            // The heartbeat belongs to the subscribed session: it starts here,
+            // not at socket creation, so every ping has a full interval to come
+            // back and none is judged before the session exists.
+            startHeartbeat(gen, next)
             handlers.onStatus({ state: 'ready', account: { id: botId, name: botId } })
           }
           return
         }
         if (packet.cmd === 'aibot_msg_callback') {
-          void onCallback(packet.headers, packet.body ?? {}).catch(error => env.log?.warn?.('ds-bot im: wecom message failed: %s', error?.message ?? error))
+          const body = packet.body ?? {}
+          // The session and the arrival time are pinned now: the queue can run
+          // this callback long after a reconnect replaced the socket, and only
+          // the pinned checks can tell whether its req_id is still usable and
+          // how much of the passive reply window is already gone.
+          const session = {
+            isCurrentSession: () => !stopped && generation === gen && socket === next,
+            receivedAt: Date.now(),
+          }
+          const key = chatKeyOf(body)
+          // A frame with no chat at all orders nothing, so keyless events do
+          // not wait on each other in a shared empty-key queue.
+          const task = () => onCallback(packet.headers, body, session)
+          void (key === '' ? task() : inboundOrder(key, task))
+            .catch(error => env.log?.warn?.('ds-bot im: wecom message failed: %s', error?.message ?? error))
         } else if (packet.cmd === 'aibot_event_callback') {
-          void onEvent(packet.headers, packet.body ?? {}).catch(error => env.log?.warn?.('ds-bot im: wecom event failed: %s', error?.message ?? error))
+          const body = packet.body ?? {}
+          const eventType = body.event?.event_type ?? body.event_type
+          if (eventType === 'disconnected_event') {
+            const reason = String(
+              body.event?.disconnected_event?.reason
+              ?? body.disconnected_event?.reason
+              ?? 'WeCom disconnected this session (another client may have connected)',
+            )
+            env.log?.warn?.('ds-bot im: wecom disconnected_event: %s', reason)
+            subscribed = false
+            stopHeartbeat()
+            clearSessionReqIds()
+            // The gateway actively sent disconnected_event over a live socket,
+            // so any in-flight send may already have been processed before the
+            // disconnect kicked in — mark unknown rather than risking duplicates.
+            rejectPending(Object.assign(new Error('WeCom disconnected before send was acknowledged'), { unknown: true }))
+            reconnectAttempt = Math.max(reconnectAttempt, 3)
+            fail(reason)
+            terminateSocket(next, 4000, 'disconnected_event')
+            return
+          }
+          const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? {})
+          const task = () => onEvent(packet.headers, body)
+          void (key === '' ? task() : inboundOrder(key, task))
+            .catch(error => env.log?.warn?.('ds-bot im: wecom event failed: %s', error?.message ?? error))
         }
       })
       next.on('close', () => {
         if (socket === next) {
           socket = undefined
           subscribed = false
-          clearInterval(pingTimer)
-          pingTimer = undefined
+          stopHeartbeat()
           clearTimeout(subscribeTimer)
           subscribeTimer = undefined
           clearSessionReqIds()
-          rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+          // Heartbeat-proven dead/half-open links already rejected their
+          // pending sends synchronously as retryable in startHeartbeat(). Any
+          // send still pending on an ordinary peer/server close was transmitted
+          // over a live socket and may already have been processed, so mark it
+          // unknown (consistent with disconnected_event and send timeouts).
+          rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
         }
         if (stopped || generation !== gen || fatalAuth) return
         // A refusal stays on screen until a socket subscribes again.
@@ -452,19 +659,18 @@ export default {
         terminateSocket(next, 1000, 'subscribe timeout')
       }, subscribeTimeoutMs)
       subscribeTimer.unref?.()
-      pingTimer = setInterval(() => { if (!stopped && generation === gen && socket === next && subscribed && next.readyState === 1) sendFrame({ cmd: 'ping', headers: { req_id: nextReqId() } }) }, 30_000)
-      pingTimer.unref?.()
     }
 
     handlers.onStatus({ state: 'connecting' })
     void open()
 
     const sendChunk = async (chatKey, body, previousMessageId) => {
+      let fellBackFromPassive = false
       for (;;) {
         if (stopped || stopping.signal.aborted) {
           throw new Error('WeCom connection stopped before the send was acknowledged')
         }
-        const reqId = passiveReqId(chatKey)
+        const reqId = fellBackFromPassive ? undefined : passiveReqId(chatKey)
         if (reqId === undefined) {
           // aibot_send_msg takes the conversation id in `chatid` for group and
           // direct chats alike: a direct chat is addressed by the user's id
@@ -474,20 +680,31 @@ export default {
         }
         // Serialize passive sends per req_id so at most one aibot_respond_msg
         // awaits a receipt on a given callback req_id at a time. If an earlier
-        // send on that req_id times out or disconnects before ack, the req_id
-        // is retired and later sends fall back cleanly to aibot_send_msg with a
-        // fresh unique req_id instead of sharing the poisoned id with a late ack.
+        // send on that req_id times out or disconnects before ack, or receives a
+        // non-transient refusal, the req_id is retired and the send falls back
+        // once to aibot_send_msg with a fresh unique req_id instead of poisoning
+        // lastReqId for the rest of the passive window.
         const outcome = await serializePassive(reqId, async () => {
           if (stopped || stopping.signal.aborted) {
             throw new Error('WeCom connection stopped before the send was acknowledged')
           }
           if (retiredReqIds.has(reqId) || passiveReqId(chatKey) !== reqId) {
-            return { retry: true }
+            return { retry: true, fallback: false }
           }
-          const result = await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
-          return { retry: false, messageId: result?.msgid !== undefined ? String(result.msgid) : undefined }
+          try {
+            const result = await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+            return { retry: false, messageId: result?.msgid !== undefined ? String(result.msgid) : previousMessageId }
+          } catch (error) {
+            if (error?.permanent === true) {
+              retireReqId(reqId)
+              env.log?.warn?.('ds-bot im: wecom passive reply refused (%s), falling back to aibot_send_msg', error.message)
+              return { retry: true, fallback: true }
+            }
+            throw error
+          }
         })
         if (!outcome.retry) return outcome.messageId
+        if (outcome.fallback) fellBackFromPassive = true
       }
     }
 
@@ -498,7 +715,8 @@ export default {
         const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
-        const done = delivered.get(message)?.text === String(text ?? '') ? delivered.get(message) : undefined
+        const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
+        const done = prev?.text === String(text ?? '') && prev?.chatKey === chat.key ? prev : undefined
         let count = done?.count ?? 0
         let messageId = done?.messageId
         for (const [index, chunk] of chunks.entries()) {
@@ -509,9 +727,15 @@ export default {
             body.msgtype = 'template_card'
             body.template_card = {
               card_type: 'text_notice',
-              main_title: { title: chunk.slice(0, 100) },
+              main_title: { title: Array.from(chunk).slice(0, 100).join('') },
               card_action: { type: 2, url: 'https://work.weixin.qq.com' },
-              button_selection: { question_key: 'choice', option_list: buttons.slice(0, 10).map(b => ({ id: b.data, text: b.label.slice(0, 30) })) },
+              button_selection: {
+                question_key: 'choice',
+                option_list: buttons.slice(0, 10).map(b => ({
+                  id: b.data,
+                  text: Array.from(String(b.label ?? '')).slice(0, 30).join(''),
+                })),
+              },
             }
           }
           // One callback req_id answers the whole turn: the protocol streams a
@@ -520,9 +744,11 @@ export default {
           // inside the socket session that issued it, and never after a timeout.
           messageId = await sendChunk(chat.key, body, messageId)
           count += 1
-          delivered.set(message, { text: String(text ?? ''), count, messageId })
+          if (typeof message === 'object' && message !== null) {
+            delivered.set(message, { chatKey: chat.key, text: String(text ?? ''), count, messageId })
+          }
         }
-        delivered.delete(message)
+        if (typeof message === 'object' && message !== null) delivered.delete(message)
         return { messageId }
       },
       stop: () => {
@@ -530,8 +756,7 @@ export default {
         stopping.abort()
         generation += 1
         clearTimeout(reconnectTimer)
-        clearInterval(pingTimer)
-        pingTimer = undefined
+        stopHeartbeat()
         clearTimeout(subscribeTimer)
         subscribeTimer = undefined
         clearSessionReqIds()
@@ -539,8 +764,10 @@ export default {
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a
         // settings save or keeps it for Try again — and the delivered-chunk
-        // ledger means only the one unacknowledged chunk can ever repeat.
-        rejectPending(new Error('WeCom connection stopped before the send was acknowledged'))
+        // Any frame already written to the live socket before stop() may have
+        // been processed by the gateway before the close arrived; mark unknown
+        // rather than replaying a duplicate message or card.
+        rejectPending(Object.assign(new Error('WeCom connection stopped before the send was acknowledged'), { unknown: true }))
         subscribed = false
         const previous = socket
         socket = undefined
@@ -558,17 +785,45 @@ export default {
 // oversized attachment costs neither the buffer nor the decrypt. Checking the size
 // after buffering would have guarded nothing: the memory is already spent by then.
 async function downloadMedium(medium, env, limit, signal) {
-  const response = await env.fetch(String(medium.url), { signal: mediaSignal(signal) })
-  if (!response.ok) {
-    await discardBody(response)
+  const url = String(medium?.url ?? '').trim()
+  if (!isHttpUrl(url)) {
+    env.log?.warn?.('ds-bot im: wecom media has invalid URL, skipped')
     return undefined
   }
-  const got = await readCappedBytes(response, limit)
+  const sig = mediaSignal(signal)
+  const fetched = await fetchTrustedMedia(url, {
+    fetch: env.fetch,
+    signal: sig,
+    isTrusted: candidate => isTrustedWecomMediaUrl(candidate, env),
+  })
+  if (fetched.rejected !== undefined) {
+    env.log?.warn?.('ds-bot im: wecom media from untrusted URL (%s), skipped', fetched.rejected)
+    return undefined
+  }
+  const { response } = fetched
+  if (!response.ok) {
+    await discardBody(response)
+    env.log?.warn?.('ds-bot im: wecom media download answered %s', response.status)
+    return undefined
+  }
+  const got = await readCappedBytes(response, limit, sig)
   if (got.overLimit) throw Object.assign(new Error('over the media cap'), { overLimit: true })
-  if (got.bytes === undefined) return undefined
+  if (got.bytes === undefined || got.bytes.length === 0) return undefined
   const key = Buffer.from(String(medium.aeskey ?? ''), 'base64')
-  if (key.length !== 32) return undefined
-  return { bytes: decryptMedia(got.bytes, key), name: filenameOf(response.headers?.get?.('content-disposition')) }
+  if (key.length !== 32) {
+    env.log?.warn?.('ds-bot im: wecom media missing valid AES-256 key, skipped')
+    return undefined
+  }
+  if (got.bytes.length % 16 !== 0) {
+    env.log?.warn?.('ds-bot im: wecom media ciphertext length %d is not a multiple of 16, skipped', got.bytes.length)
+    return undefined
+  }
+  try {
+    return { bytes: decryptMedia(got.bytes, key), name: filenameOf(response.headers?.get?.('content-disposition')) }
+  } catch (error) {
+    env.log?.warn?.('ds-bot im: wecom media decrypt failed: %s', error?.message ?? error)
+    return undefined
+  }
 }
 
 // WeCom pads to a 32-byte block, not the 16 that `setAutoPadding` assumes, so the
@@ -598,20 +853,20 @@ function filenameOf(contentDisposition) {
   try { return decodeURIComponent(name) } catch { return name }
 }
 
-// WeCom does not say what an image is: declare what the bytes actually are, since a
-// decrypted PNG labelled image/jpeg fails admission later on. The name is only a
-// fallback for a format the signatures do not cover.
-function imageTypeOf(bytes, name) {
-  const at = (offset, ...signature) => signature.every((byte, index) => bytes[offset + index] === byte)
-  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png'
-  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg'
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'image/gif'
-  if (at(0, 0x42, 0x4d)) return 'image/bmp'
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp'
-  const ext = String(name ?? '').toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
-  if (ext === 'png') return 'image/png'
-  if (ext === 'gif') return 'image/gif'
-  if (ext === 'webp') return 'image/webp'
-  if (ext === 'bmp') return 'image/bmp'
-  return 'image/jpeg'
+function quotedOf(quote) {
+  if (quote === null || typeof quote !== 'object') return undefined
+  const parts = []
+  if (quote.msgtype === 'mixed' || Array.isArray(quote.mixed?.msg_item)) {
+    for (const item of Array.isArray(quote.mixed?.msg_item) ? quote.mixed.msg_item : []) {
+      if (item?.msgtype === 'text' || item?.text?.content !== undefined) {
+        const text = String(item?.text?.content ?? '').trim()
+        if (text !== '') parts.push(text)
+      }
+    }
+  }
+  const directText = String(quote.text?.content ?? quote.voice?.content ?? '').trim()
+  if (directText !== '' && !parts.includes(directText)) parts.unshift(directText)
+  const text = parts.join('\n').trim()
+  if (text === '') return undefined
+  return { ids: [], text }
 }

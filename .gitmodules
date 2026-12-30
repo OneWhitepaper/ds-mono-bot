@@ -1,0 +1,6 @@
+[submodule "plugins/Toonflow-app"]
+	path = plugins/Toonflow-app
+	url = https://github.com/HBAI-Ltd/Toonflow-app.git
+[submodule "plugins/SayHand"]
+	path = plugins/SayHand
+	url = https://github.com/Lenfaa/SayHand.git

@@ -2,29 +2,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { install as installComputer } from '../src/host/computer/index.js'
 import { output } from '../src/host/tools.js'
-import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 
 const tick = (ms = 10) => new Promise(resolve => setTimeout(resolve, ms))
 
-async function bootHarness({ enabled = true, externalProvider = false, delayedTool = false, ptc = false } = {}) {
+async function bootHarness({ enabled = true, externalProvider = false, delayedTool = false } = {}) {
   const root = new Context()
-  if (ptc) {
-    class ComputerPtcRuntime extends PtcRuntime {
-      language = 'typescript'
-      isolation = 'test'
-      programFormat = 'function-body'
-      resolve(request) { return { ...request, cwd: process.cwd(), timeoutMs: 120_000 } }
-      async run() { throw new Error('This prompt-only test must not execute programs') }
-    }
-    await root.plugin(ComputerPtcRuntime)
-  }
-  await mountAgentLoopTestDependencies(root, { tools: { mode: ptc ? 'ptc' : 'native' } })
+  await mountAgentLoopTestDependencies(root)
 
   const seen = []
   class MockAdapter extends LlmAdapter {
@@ -119,8 +108,19 @@ async function bootHarness({ enabled = true, externalProvider = false, delayedTo
     ctx: root,
     state,
     load: async () => {},
-    save: async () => {
-      for (const listener of Array.from(savedListeners)) await listener()
+    save: async (options = {}) => {
+      if (typeof options.stage === 'function' || typeof options.commit === 'function' || typeof options.beforeCommit === 'function') {
+        const undo = options.stage?.()
+        undo?.()
+        try {
+          options.beforeCommit?.()
+          options.commit?.()
+        } catch (error) {
+          undo?.()
+          throw error
+        }
+      }
+      for (const listener of [...savedListeners]) await listener()
     },
     onSaved: (listener) => {
       savedListeners.add(listener)
@@ -169,14 +169,14 @@ test('bot created while provider mounts receives cua tools once ready, even if s
   assert.equal(rt.computerStatus().state, 'loading')
 
   // Bot A completes save before mount finishes and runs Turn 1 while still loading.
-  const agentA = await root.agentLoop.create(SessionId('bot-a'), { provider: 'mock', model: 'm' })
+  const agentA = await createTestAgent(root, SessionId('bot-a'), { provider: 'mock', model: 'm' })
   state.bots['bot-a'] = { id: 'bot-a', name: 'BotA' }
   await rt.save()
   const turnA1 = await runTurn(agentA, 'before ready')
   assert.deepEqual(turnA1.tools, [])
 
   // Bot B starts createSession during mount, then mount finishes BEFORE state.bots['bot-b'] is saved.
-  const agentB = await root.agentLoop.create(SessionId('bot-b'), { provider: 'mock', model: 'm' })
+  const agentB = await createTestAgent(root, SessionId('bot-b'), { provider: 'mock', model: 'm' })
   await tick(15)
   mountGate.resolve()
   await tick(30)
@@ -205,7 +205,7 @@ test('bot created after provider is ready lifts initial deny when buildBot saves
   assert.equal(rt.computerStatus().state, 'ready')
 
   // Mimic roster.buildBot: createSession emits agent/created + resolves before state.bots[id] + rt.save().
-  const agent = await root.agentLoop.create(SessionId('bot-late'), { provider: 'mock', model: 'm' })
+  const agent = await createTestAgent(root, SessionId('bot-late'), { provider: 'mock', model: 'm' })
   await tick(15)
   state.bots['bot-late'] = { id: 'bot-late', name: 'BotLate' }
   await rt.save()
@@ -227,8 +227,8 @@ test('off bots and plain sessions on our provider stay masked when computer tool
   // Both agents enter 'deny' mode before `cua` finishes registering.
   state.bots['bot-off'] = { id: 'bot-off', name: 'BotOff', computer: { level: 'off' } }
   await rt.save()
-  const offAgent = await root.agentLoop.create(SessionId('bot-off'), { provider: 'mock', model: 'm' })
-  const plainAgent = await root.agentLoop.create(SessionId('plain-1'), { provider: 'mock', model: 'm' })
+  const offAgent = await createTestAgent(root, SessionId('bot-off'), { provider: 'mock', model: 'm' })
+  const plainAgent = await createTestAgent(root, SessionId('plain-1'), { provider: 'mock', model: 'm' })
   await tick(15)
 
   // Now `cua` registers asynchronously and emits tools/change.
@@ -246,28 +246,6 @@ test('off bots and plain sessions on our provider stay masked when computer tool
   assert.doesNotMatch(plainTurn.sessionSystem, /## Using the computer/)
 })
 
-test('a program-only root hides late computer bindings for an off Bot and restores them when enabled', async (t) => {
-  const { root, rt, state, mountGate, toolGate, runTurn } = await bootHarness({ enabled: true, delayedTool: true, ptc: true })
-  t.after(async () => root.fiber.dispose())
-  mountGate.resolve()
-  await tick(30)
-  state.bots['bot-ptc'] = { id: 'bot-ptc', name: 'BotPtc', computer: { level: 'off' } }
-  await rt.save()
-  const agent = await root.agentLoop.create(SessionId('bot-ptc'), { provider: 'mock', model: 'm' })
-  toolGate.resolve()
-  await tick(30)
-  assert.deepEqual(root.tools.getAll().map(tool => tool.name), ['run_code'])
-  const denied = await runTurn(agent)
-  assert.deepEqual(denied.tools, ['run_code'])
-  assert.doesNotMatch(denied.system, /\bcua:/)
-  assert.doesNotMatch(denied.sessionSystem, /USE MACOS CUA/)
-  await rt.computerEndpoint('set-level', { botId: 'bot-ptc', level: 'background' })
-  const allowed = await runTurn(agent)
-  assert.deepEqual(allowed.tools, ['run_code'])
-  assert.match(allowed.system, /\bcua:/)
-  assert.match(allowed.sessionSystem, /USE MACOS CUA/)
-})
-
 test('disposing a superseded agent does not strip computer tools from its replacement', async (t) => {
   const { root, rt, state, mountGate, runTurn } = await bootHarness({ enabled: true })
   t.after(async () => root.fiber.dispose())
@@ -278,7 +256,7 @@ test('disposing a superseded agent does not strip computer tools from its replac
   await rt.save()
 
   const oldAgent = { session: { id: 'bot-swap' }, id: 'bot-swap', ctx: root.extend() }
-  const newAgent = await root.agentLoop.create(SessionId('bot-swap'), { provider: 'mock', model: 'm' })
+  const newAgent = await createTestAgent(root, SessionId('bot-swap'), { provider: 'mock', model: 'm' })
   await tick(15)
 
   // Old agent disposes after newAgent already took over the session id in `applied`.
@@ -303,7 +281,7 @@ test('refreshComputer prefers live registry agent when an undisposed old agent s
   root.emit('agent/created', { agent: oldAgent })
   await tick(15)
 
-  const newAgent = await root.agentLoop.create(SessionId('bot-replace-off'), { provider: 'mock', model: 'm' })
+  const newAgent = await createTestAgent(root, SessionId('bot-replace-off'), { provider: 'mock', model: 'm' })
   // Refresh synchronously before `newAgent`'s async `agent/created` overwrites `applied`,
   // while `oldAgent` is still undisposed in `applied` and `agents.list()` holds `newAgent`.
   await rt.save()
@@ -321,7 +299,7 @@ test('plain DSH session keeps external computer provider tools when MoMo bot swi
 
   await tick(20)
   assert.equal(rt.computerStatus().state, 'off')
-  const plainAgent = await root.agentLoop.create(SessionId('plain-ext'), { provider: 'mock', model: 'm' })
+  const plainAgent = await createTestAgent(root, SessionId('plain-ext'), { provider: 'mock', model: 'm' })
   await tick(15)
 
   const turn = await runTurn(plainAgent, 'external check')

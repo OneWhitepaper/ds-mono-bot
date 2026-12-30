@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import { describe, test } from 'node:test'
 import { createTray, supportsTraySublabel } from '../src/tray.mjs'
 
-function harness({ platform = 'win32', osRelease, withBots = false, withSettings = false } = {}) {
+function harness({ platform = 'win32', osRelease, withBots = false, withSettings = false, withReload = false } = {}) {
   const trays = []
   const menus = []
   const titles = []
@@ -17,10 +17,11 @@ function harness({ platform = 'win32', osRelease, withBots = false, withSettings
     setContextMenu(menu) { this.menu = menu; menus.push(menu) }
     destroy() { this.destroyed = true }
   }
-  const calls = { open: 0, settings: 0, quit: 0, openedBots: [] }
+  const calls = { open: 0, reload: 0, settings: 0, quit: 0, openedBots: [] }
   const tray = createTray({
     Tray, Menu, platform, osRelease, image: { empty: false }, tooltip: 'MoMo bot',
     open: { label: 'Open', run: () => { calls.open += 1 } },
+    reload: withReload ? { label: 'Reload team view', run: () => { calls.reload += 1 } } : undefined,
     settings: withSettings ? { label: 'Settings…', accelerator: 'CommandOrControl+,', run: () => { calls.settings += 1 } } : undefined,
     quit: { label: 'Quit', run: () => { calls.quit += 1 } },
     bots: withBots
@@ -100,9 +101,9 @@ describe('the tray', () => {
         waiting: '等你处理',
         working: '进行中',
         unread: '有未读',
-        open: '打开 DS Bot',
+        open: '打开 MoMo bot',
         settings: '设置…',
-        quit: '退出 DS Bot',
+        quit: '退出 MoMo bot',
       },
     })
     const menu = app.menus.at(-1)
@@ -113,10 +114,10 @@ describe('the tray', () => {
       'Helm · Design',
       'Cicada · Business',
       'separator',
-      '打开 DS Bot',
+      '打开 MoMo bot',
       '设置…',
       'separator',
-      '退出 DS Bot',
+      '退出 MoMo bot',
     ])
     assert.deepEqual(menu.slice(1, 5).map(item => item.sublabel), ['等你处理', '进行中', '有未读', undefined])
     assert.equal(menu[0].enabled, false)
@@ -145,9 +146,9 @@ describe('the tray', () => {
         waiting: '等你处理',
         working: '进行中',
         unread: '有未读',
-        open: '打开 DS Bot',
+        open: '打开 MoMo bot',
         settings: '设置…',
-        quit: '退出 DS Bot',
+        quit: '退出 MoMo bot',
       },
     })
     assert.equal(app.menus.length, countBefore, 'identical setBots payload skips menu rebuild')
@@ -210,4 +211,19 @@ describe('the tray', () => {
     assert.ok(menu[2].label.endsWith('…'))
     assert.equal(/\p{Cs}/u.test(menu[2].label), false, 'must not leave broken lone surrogates')
   })
+})
+
+test('the tray offers to reload the team view right after Open', () => {
+  const { menus, calls } = harness({ withReload: true, withSettings: true })
+  const menu = menus.at(-1)
+  assert.deepEqual(menu.map(item => item.label ?? 'separator'), ['Open', 'Reload team view', 'Settings…', 'separator', 'Quit'])
+  menu[1].click()
+  assert.equal(calls.reload, 1)
+  assert.equal(calls.open, 0)
+})
+
+test('the reload entry follows the team view\'s language, not only the system\'s', () => {
+  const app = harness({ withReload: true, withBots: true })
+  app.tray.setBots({ bots: [], labels: { reloadTeam: '重新载入团队界面' } })
+  assert.ok(app.menus.at(-1).some(item => item.label === '重新载入团队界面'))
 })

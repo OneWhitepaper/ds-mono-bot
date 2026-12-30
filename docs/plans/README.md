@@ -21,6 +21,14 @@
 | [每个 Bot 的 Agent 预设](2026-11-06-bot-presets.md) | `bot.agentPreset`：默认跟着目录走（可用的 standard，否则 DSH 的默认），用户可给 Bot 显式换兼容的预设；失效即报错不静默回落；换预设后空闲换段生效，没成就在下一轮补；预设不解除 Bot 的 guard 和角色限制 |
 | [额外工作文件夹](2026-11-10-extra-folders.md) | Bot 和群聊在工作文件夹之外再列几个文件夹；文件工具写那里由 DS Bot 自动批准，shell 命令仍问用户；群文件夹优先；隐私 Bot 只用自己的文件夹 |
 | [功能包](2026-11-21-feature-packs.md) | 团队库三档状态（常驻 / 清单 / 关）、按会话 `use_pack` / `drop_pack` 装卸与 `team-admin` 内置包 |
+| [风险驱动的独立自动审批 V2](2026-11-10-approval-review.md) | 2026-11-10 |
+| [Telemetry and Privacy Controls](2026-11-25-telemetry-and-privacy.md) | 2026-11-25 |
+| [MoMo bot brand and private distribution](2026-11-26-momo-brand.md) | 2026-11-26 |
+| [MoMo upstream compatibility upgrade](2026-11-30-upstream-compatibility.md) | 2026-11-30 |
+| [MoMo upstream compatibility upgrade, 2026-12-01](2026-12-01-upstream-compatibility.md) | 2026-12-01 |
+| [MoMo upstream compatibility, 2026-12-06](2026-12-06-upstream-compatibility.md) | 2026-12-06 |
+| [DS-Bot compatibility update, 2026-12-11](2026-12-11-upstream-compatibility.md) | 2026-12-11 |
+| [Upstream compatibility, December 23–24, 2026](2026-12-23-upstream-compatibility.md) | 2026-12-23 |
 
 ### 2. Bot 对话、异步工作与协作
 
@@ -35,6 +43,14 @@
 | [长消息](2026-10-16-long-messages.md) | 超过 2 万字的 Bot 消息转存为附件与全文按需读取 |
 | [读长回复](2026-11-13-long-reply-reading.md) | 长回复滚动后顶部阅读胶囊：回到开头、当前小节与目录跳转 |
 | [批量换 Bot 的模型](2026-11-13-bot-models.md) | 设置页多选 Bot 一次切换模型与逐个结果报告（英文） |
+| [Bot 多会话与跨会话检索](2026-11-27-bot-conversations.md) | 2026-11-27 |
+| [MoMo 收件箱阅读与历史](2026-12-01-inbox-reading.md) | 2026-12-01 |
+| [SessionPool for MoMo](2026-12-01-session-pool.md) | 2026-12-01 |
+| [MoMo Agent team delegation](2026-12-03-agent-team-delegation.md) | 2026-12-03 |
+| [MoMo Agent session summary](2026-12-07-agent-session-summary.md) | 2026-12-07 |
+| [MoMo Watch rules](2026-12-24-momo-watch.md) | 2026-12-24 |
+| [定时巡检](2026-12-24-scheduled-checks.md) | 2026-12-24 |
+| [Classic session data contract](classic-session-trace-contract.md) | Classic Agent |
 
 ### 3. 群聊协作
 
@@ -71,6 +87,25 @@
 | [DeepSeek 文档识别](2026-11-14-read-document.md) | 独立 DeepSeek API Key 驱动的只读 `read_document` OCR 与凭据隔离 |
 | [DeepSeek 语音](2026-11-14-deepseek-services.md) | 独立 DeepSeek API Key 驱动的 ASR 听写与分段串行 TTS 朗读 |
 | [Office 文档](2026-10-27-office-documents.md) | 离线读写 `.docx` / `.pptx` / `.xlsx` 与页面渲染核对 |
+| [可选代码模式](2026-11-18-code-mode.md) | 2026-11-18 |
+| [Skills and MCP center implementation plan](2026-11-28-skills-mcp-center.md) | 2026-11-28 |
+| [Unified capability installer implementation plan](2026-11-29-capability-installer.md) | 2026-11-29 |
+| [Ultra reasoning compatibility](2026-12-02-ultra-reasoning.md) | 2026-12-02 |
+| [MoMo 工作流移植方案](2026-12-02-workflow-port.md) | 2026-12-02 |
+| [Skill Burger 完整关系审查与 MoMo 兼容边界](2026-12-03-workflow-boundary-review.md) | 2026-12-03 |
+| [Skill Burger 闭环验收](2026-12-03-workflow-closed-loop-validation.md) | 2026-12-03 |
+| [MoMo 工作流完整闭环](2026-12-03-workflow-closed-loop.md) | 2026-12-03 |
+| [Agent 团队委派卡的历史归属](2026-12-04-agent-delegation-placement.md) | 2026-12-04 |
+| [Agent reply presentation aligned with DeepSeek Harness](2026-12-04-agent-native-reply.md) | 2026-12-04 |
+| [Agent 回复等待反馈与流式输出排查](2026-12-04-agent-response-feedback.md) | 2026-12-04 |
+| [工作流活动卡归属与目录读取优化](2026-12-04-workflow-activity-placement.md) | 2026-12-04 |
+| [Image generation in MoMo desktop](2026-12-06-image-generation.md) | 2026-12-06 |
+| [Empty model responses after successful image tools](2026-12-07-empty-model-response.md) | 2026-12-07 |
+| [Image compatibility repair — December 7, 2026](2026-12-07-image-compat-repair.md) | 2026-12-07 |
+| [OpenMausBot image flow audit](2026-12-07-openmaus-image-flow-audit.md) | 2026-12-07 |
+| [MoMo 本地工作流完善方案](2026-12-09-local-workflow-plan.md) | 2026-12-09 |
+| [Playwright worker lifecycle](2026-12-24-browser-worker.md) | 2026-12-24 |
+| [MCP 工具按需发现](2026-12-24-mcp-discovery.md) | 2026-12-24 |
 
 ### 6. 桌面应用、移动端、IM 与外部访问
 
@@ -88,6 +123,13 @@
 | [IM](2026-11-04-im.md) | 微信、飞书、钉钉、企业微信、QQ、Telegram、Discord、Slack 双向桥接与配对边界 |
 | [MCP 访问](2026-11-20-mcp-access.md) | （已收口至 [对外统一 API](2026-11-21-external-api.md)）初版独立 MCP 访问设计记录；现统一由设置 → API 同端口 `/mcp` 与自动迁移承接 |
 | [对外统一 API](2026-11-21-external-api.md) | 持锁宿主自建本机网关（默认关闭、`127.0.0.1:17830`）：独立可撤销 Bearer Token、Scope × 目标白名单与隐私隔离、统一 `Run` 状态机、`/v1/*` REST+SSE、`/mcp` Streamable HTTP、薄层 `ds-bot` CLI 与可选 OpenAI 兼容层 |
+| [Desktop ChatGPT sign-in](2026-11-22-chatgpt-sign-in.md) | 2026-11-22 |
+| [MoMo agent desktop capabilities](2026-11-26-momo-agent-capabilities.md) | 2026-11-26 |
+| [MoMo cloud account](2026-12-04-momo-cloud-account.md) | 2026-12-04 |
+| [DeepSeek native endpoint compatibility](2026-12-07-deepseek-endpoint-compat.md) | 2026-12-07 |
+| [DeepSeek 对话导入](2026-12-24-deepseek-chat-import.md) | 2026-12-24 |
+| [MoMo Flow desktop plugin](2026-12-25-momo-flow-plugin.md) | 2026-12-25 |
+| [MoMo Go in MoMo Desktop](2026-12-28-sayhand.md) | 2026-12-28 |
 
 ### 7. 界面与交互
 
@@ -101,6 +143,12 @@
 | [消息布局和宽度](2026-10-22-message-layout.md) | 气泡 / 平铺两种消息布局与百分比宽度滑块 |
 | [头像库](2026-10-23-avatar-library.md) | 按内容哈希去重的可复用自定义头像库与批量导入 |
 | [头像动效](2026-11-24-avatar-motion.md) | 同一 3D 模型运行时转身、14 种表情、多轨片段与状态动作袋、三档与省电时钟 |
+| [外观](2026-11-21-appearance.md) | 2026-11-21 |
+| [桌面应用自己的界面](2026-11-21-own-frontend.md) | 2026-11-21 |
+| [Unified Frontend UI Carrier Architecture](2026-11-28-unified-ui-carriers.md) | 2026-11-28 |
+| [MoMo 桌面端成果库与共享资料实施方案](2026-12-10-shared-library.md) | 2026-12-10 |
+| [MoMo Agent 已发送消息编辑](2026-12-11-agent-message-edits.md) | 2026-12-11 |
+| [Workspace document review](2026-12-24-workspace-document-review.md) | 2026-12-24 |
 
 ## 已废除的设计
 

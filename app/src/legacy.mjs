@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 
 export const PRODUCT_NAME = 'MoMo bot'
 export const APP_ID = 'io.github.onewhitepaper.momobot'
+export const SOURCE_APP_ID = `${APP_ID}.source`
 export const APPLE_TEAM_ID = '7H3BA9HTRK'
 export const COMPUTER_USE_BUNDLE_ID = 'io.github.onewhitepaper.momocomputeruse'
 export const ARTIFACT_PREFIX = 'MoMo-Bot'
@@ -38,7 +39,7 @@ export function configureIdentity(app, { env = process.env, platform = process.p
   if (platform === 'darwin' && !app.isPackaged && Boolean(explicit) && env.DS_BOT_NATIVE_KEYCHAIN !== '1') {
     if (!app.commandLine?.hasSwitch?.('use-mock-keychain')) app.commandLine?.appendSwitch('use-mock-keychain')
   }
-  if (platform === 'win32') app.setAppUserModelId(APP_ID)
+  if (platform === 'win32') app.setAppUserModelId(app.isPackaged ? APP_ID : SOURCE_APP_ID)
   app.setName(PRODUCT_NAME)
   return { userData, legacy: false }
 }

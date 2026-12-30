@@ -5,12 +5,11 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../image-lightbox.js'),
-  /\/image-lightbox(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'image-lightbox',
 )
 
 const LazyImageLightbox = createRetryableLazy(loadMod, m => m.ImageLightbox)
 const LazyImageContextMenu = createRetryableLazy(loadMod, m => m.ImageContextMenu)
-const LazyToolImageThumb = createRetryableLazy(loadMod, m => m.ToolImageThumb)
 
 const MIME_TO_EXT = {
   'image/png': 'png',
@@ -51,8 +50,4 @@ export function ImageLightbox(props) {
 export function ImageContextMenu(props) {
   if (!props?.menu || !props?.src) return null
   return h(Suspense, { fallback: null }, h(LazyImageContextMenu, props))
-}
-
-export function ToolImageThumb(props) {
-  return h(Suspense, { fallback: null }, h(LazyToolImageThumb, props))
 }

@@ -1,24 +1,60 @@
-// Manage Bot-owned DSH agents and read persisted session metadata without activation.
+// Session pool: owns MoMo bot-created and resumed DSH AgentHandles so dormant
+// Bot, group, background-task, and DSH Agent Sessions unload cleanly from V8
+// memory after an idle grace window (and immediately when archived), then
+// resume transparently from disk on next use. Also provides zero-wakeup
+// cold-read and live-only lookup helpers so metadata/history reads never
+// hydrate dormant Sessions into RAM.
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { rootOf, serviceOf, unwrapService, workspaceMainDirectory } from './services.js'
+import { errorSessionId } from '../shared/session-corruption.js'
+import { SESSION_IDLE_SWEEP_MS, SESSION_IDLE_UNLOAD_MS } from './constants.js'
+import { rootOf, serviceOf, unwrapService, workspacePathOf } from './services.js'
 
 const DSH_AGENT_PKG = '@deepseek-ai/dsh-agent'
-const DSH_FORK_PKG = '@deepseek-ai/dsh-session'
+const DSH_FORK_PKGS = ['@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session/fork']
 const ARCHIVED_IDLE_WAIT_MS = 10_000
-const SHARED_POOL = Symbol.for('ds-bot:session-pool-owned')
+const OWNED_HANDLES = Symbol.for('ds-bot:session-pool-handles')
+const ACTIVE_FOLLOWERS = Symbol.for('ds-bot:session-pool-followers')
+const CANCELLING_ACTIVATIONS = Symbol.for('ds-bot:session-pool-cancelling')
+const RESUMING_ACTIVATIONS = Symbol.for('ds-bot:session-pool-resuming')
+// Owned live AgentHandles and active follow counts persist across in-place plugin
+// hot reloads in process-global WeakMaps keyed by a host object that outlives the
+// plugin fiber, so neither the DSH root context nor any service is ever mutated
+// (a strict Cordis proxy would refuse — or silently swallow — such writes).
+const SHARED_POOL_MAPS = Symbol.for('ds-bot:session-pool-shared')
+const sharedPoolMaps = () => (globalThis[SHARED_POOL_MAPS] ??= new WeakMap())
 
-function sharedHandles(ctx) {
-  const root = rootOf(ctx) ?? unwrapService(serviceOf(ctx, 'sessionController')) ?? ctx
-  const hosts = (globalThis[SHARED_POOL] ??= new WeakMap())
-  let handles = hosts.get(root)
-  if (handles === undefined) {
-    handles = new Map()
-    hosts.set(root, handles)
+// The stable host object that keys cross-reload shared state: the application root
+// context when DSH exposes it (0.2.2), else the unwrapped DSH `sessionController`
+// or `agents` service — both survive in-place plugin reloads — else the context
+// itself (synthetic test stubs, where state simply does not cross fibers).
+// Reading `ctx.root` goes through `rootOf` because Cordis strict inject (DSH
+// 0.2.3+) throws `cannot get property "root" without inject` on that read alone.
+function sharedHostOf(ctx) {
+  const root = rootOf(ctx)
+  if (root !== undefined) return root
+  return unwrapService(serviceOf(ctx, 'sessionController'))
+    ?? unwrapService(serviceOf(ctx, 'agents'))
+    ?? ctx
+}
+
+function sharedRootMap(ctx, key) {
+  const host = sharedHostOf(ctx)
+  if (host === undefined || host === null) return new Map()
+  const perHost = sharedPoolMaps()
+  let keyed = perHost.get(host)
+  if (keyed === undefined) {
+    keyed = new Map()
+    perHost.set(host, keyed)
   }
-  return handles
+  let map = keyed.get(key)
+  if (!(map instanceof Map)) {
+    map = new Map()
+    keyed.set(key, map)
+  }
+  return map
 }
 
 function routeLabel(route, other) {
@@ -102,7 +138,7 @@ function latestCompletedPrefixBoundary(events) {
   if (lastTurnEnd === undefined) return undefined
   let boundary = lastTurnEnd.seq
   for (const next of events.slice(boundary + 1)) {
-    if (next.type === 'turn/start' || next.type === 'step/start'
+    if (next.type === 'turn/start'
       || (next.type === 'user/message' && next.surfaceOp === 'append')
       || next.type === 'agent/inbox/spliced') break
     boundary = next.seq
@@ -124,18 +160,81 @@ function agentEditPrefixBoundary(events, beforeUserSeq) {
   return boundary
 }
 
+// A prompt or upload can wake a cold session through DSH. Join MoMo's
+// activation first so the same session cannot be opened twice during recovery.
+export function withActiveTeamSession(rt, id, signal, run) {
+  if (!rt.withSessionLease || !rt.isTeamSession?.(id)) return run()
+  return rt.withSessionLease(id, async () => {
+    signal?.throwIfAborted()
+    if (!rt.liveAgent?.(id)) await rt.resolveAgent(id)
+    signal?.throwIfAborted()
+    return run()
+  })
+}
+
 export function install(rt) {
-  const { ctx } = rt
-  const owned = sharedHandles(ctx)
-  const resuming = new Map()
+  const { ctx, state, config = {} } = rt
+
+  // Owned live AgentHandles persisted in shared host-keyed maps so a hot-reloaded
+  // MoMo bot runtime adopts every surviving handle and continues managing idle unloads.
+  const owned = sharedRootMap(ctx, OWNED_HANDLES)
+  // Last observed activity timestamp (`ms`) for each live Session.
+  const lastActiveAt = new Map()
+  // Single-flight in-progress resumes (`sessionId -> { promise, controller }`).
+  // This map is host-shared for the same reason as `cancelling`: DSH publishes a
+  // temporary registry entry before `agent/created` finishes, and a hot-reloaded
+  // replacement runtime must still treat that entry as unready instead of handing
+  // it out from the shared registry fast path.
+  const resuming = sharedRootMap(ctx, RESUMING_ACTIVATIONS)
+  // Cancelled activations whose temporary registry entry may still be rolling back.
+  // This map is host-shared because the old runtime's in-flight activation is the
+  // owner that must finish rollback even across an in-place plugin reload.
+  const cancelling = sharedRootMap(ctx, CANCELLING_ACTIVATIONS)
+  // In-progress disposals (`sessionId -> Promise<boolean>`); `resolveAgent` awaits
+  // these before checking live/resuming so disposal never races with activation.
   const disposing = new Map()
+  // Short-lived refcounted leases preventing idle eviction across multi-await
+  // caller sequences (e.g. `ensureCapabilities` -> `resolveAgent` -> `prompt`).
   const leases = new Map()
-  const scheduledArchives = new Set()
+  // Refcounted active UI `sessionController.follow` streams per team Session,
+  // persisted in shared host-keyed maps so streams surviving an in-place hot reload
+  // keep protecting the viewed chat until they actually close.
+  const activeFollowers = sharedRootMap(ctx, ACTIVE_FOLLOWERS)
+  function holdSessionFollow(sessionId) {
+    activeFollowers.set(sessionId, (activeFollowers.get(sessionId) ?? 0) + 1)
+    return () => {
+      const count = activeFollowers.get(sessionId) ?? 0
+      if (count > 1) activeFollowers.set(sessionId, count - 1)
+      else activeFollowers.delete(sessionId)
+    }
+  }
+  // Sessions currently undergoing non-archived idle unloading (so capabilities,
+  // learning, and computer-use preserve per-session state while clearing on real dispose).
+  const idleUnloading = new Set()
+  // Sessions currently in teardown (both idle unload and archived disposal), set
+  // synchronously before `releaseSession` so `syncScopedTools` never re-scopes them.
+  const tearingDown = new Set()
+  // Deduplicates async disposal tasks queued for archived Sessions.
+  const archivedDisposing = new Set()
+  // Marks Sessions currently queried by `hasBlockingHostActivity` so `parts.js`'s
+  // archive-undo guard ignores SessionPool's own idle activity checks.
+  const checkingIdleActivity = new Set()
+
   let stopped = false
+  let sweeping = false
   let unloadedCount = 0
   let resumedCount = 0
   let installModelSelectionPromise
   let buildForkSeedPromise
+
+  const idleUnloadMs = config.idleUnloadMs === false
+    ? 0
+    : (typeof config.idleUnloadMs === 'number' && Number.isFinite(config.idleUnloadMs) && config.idleUnloadMs >= 0
+        ? config.idleUnloadMs
+        : SESSION_IDLE_UNLOAD_MS)
+  const sweepIntervalMs = typeof config.sessionIdleSweepMs === 'number' && Number.isFinite(config.sessionIdleSweepMs) && config.sessionIdleSweepMs >= 10
+    ? config.sessionIdleSweepMs
+    : SESSION_IDLE_SWEEP_MS
 
   const service = name => serviceOf(ctx, name)
   // Bind Agent ownership through the application root so in-place plugin hot reloads
@@ -148,11 +247,23 @@ export function install(rt) {
     return serviceOf(root, 'agents')
   }
 
+  const hasFactory = (agents) => {
+    if (agents === undefined || typeof agents.create !== 'function' || typeof agents.resume !== 'function') return false
+    if (typeof agents.requireFactory === 'function') {
+      try {
+        agents.requireFactory()
+        return true
+      } catch {
+        return false
+      }
+    }
+    return true
+  }
+
   const canOwnAgents = () => {
     const agents = ownerAgents()
-    return typeof agents?.create === 'function'
-      && typeof agents?.resume === 'function'
-      && typeof agents?.get === 'function'
+    return hasFactory(agents)
+      && typeof agents.get === 'function'
       && typeof service('sessionQuery')?.observeSession === 'function'
       && typeof service('agentDefaultModel')?.currentSelection === 'function'
   }
@@ -187,9 +298,13 @@ export function install(rt) {
 
   function loadBuildForkSeed() {
     if (buildForkSeedPromise === undefined) {
-      buildForkSeedPromise = importOptional(DSH_FORK_PKG).then(mod => (
-        typeof mod?.buildForkSeed === 'function' ? mod.buildForkSeed : undefined
-      ))
+      buildForkSeedPromise = (async () => {
+        for (const pkg of DSH_FORK_PKGS) {
+          const mod = await importOptional(pkg)
+          if (typeof mod?.buildForkSeed === 'function') return mod.buildForkSeed
+        }
+        return undefined
+      })()
     }
     return buildForkSeedPromise
   }
@@ -250,23 +365,48 @@ export function install(rt) {
     }
   }
 
+  const touchSession = (sessionId, at = Date.now()) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    lastActiveAt.set(sessionId, at)
+  }
+
+  // Adopt any surviving live AgentHandles carried across an in-place plugin reload,
+  // pruning entries whose Agent already left the registry.
   const initialAgents = ownerAgents()
   if (typeof initialAgents?.get === 'function') {
-    for (const [id, handle] of owned) {
+    const now = Date.now()
+    for (const [id, handle] of Array.from(owned.entries())) {
       if (initialAgents.get(id) !== handle.agent) owned.delete(id)
+      else touchSession(id, now)
+    }
+  }
+
+  const isRegistryArchivedSession = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    try {
+      const archivedIds = ctx.workspaceRegistry?.archivedSessionIds
+      if (typeof archivedIds?.has === 'function') return archivedIds.has(sessionId)
+      if (Array.isArray(archivedIds)) return archivedIds.includes(sessionId)
+      if (typeof archivedIds?.[Symbol.iterator] === 'function') {
+        for (const item of archivedIds) if (item === sessionId) return true
+      }
+      return false
+    } catch {
+      return false
     }
   }
 
   const isArchivedSession = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
-    const archivedIds = ctx.workspaceRegistry?.archivedSessionIds
-    return Array.isArray(archivedIds) && archivedIds.includes(sessionId)
+    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
+    return isRegistryArchivedSession(sessionId)
   }
 
   const releaseLease = (sessionId) => {
     const next = (leases.get(sessionId) ?? 1) - 1
     if (next <= 0) leases.delete(sessionId)
     else leases.set(sessionId, next)
+    touchSession(sessionId)
     if (next <= 0 && !stopped && owned.has(sessionId) && isArchivedSession(sessionId)) {
       scheduleArchivedDispose(sessionId)
     }
@@ -274,6 +414,7 @@ export function install(rt) {
 
   function withSessionLease(sessionId, fn) {
     if (typeof sessionId !== 'string' || sessionId === '') return fn()
+    touchSession(sessionId)
     leases.set(sessionId, (leases.get(sessionId) ?? 0) + 1)
     let result
     try {
@@ -378,10 +519,38 @@ export function install(rt) {
   // without waking a dormant Agent.
   async function readSessionFolder(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    const live = service('sessions')?.get?.(sessionId) ?? liveAgent(sessionId)?.session
+    if (live !== undefined) return rt.sessionFolder?.(live)
+    const observed = await observeSession(sessionId, observation => ({
+      header: observation.header,
+      hasWorkingDirectory: Object.hasOwn(observation.projections?.values ?? {}, 'workingDirectory'),
+      workingDirectory: observation.projections?.values?.workingDirectory,
+    }), { projectionMode: 'all' })
+    const liveAfter = service('sessions')?.get?.(sessionId) ?? liveAgent(sessionId)?.session
+    if (liveAfter !== undefined) return rt.sessionFolder?.(liveAfter)
+    if (observed?.header !== undefined) {
+      return rt.sessionFolder?.(
+        { id: sessionId, header: observed.header },
+        observed.hasWorkingDirectory ? { workingDirectory: observed.workingDirectory } : undefined,
+      )
+    }
+    // Cold-observation failures fall back; sessionFolder failures must stay visible.
+    let inspected
+    let failed = false
+    let failure
     try {
-      const inspected = await inspectSession(sessionId, session => rt.sessionFolder?.(session))
-      if (inspected?.ok) return inspected.value
+      inspected = await inspectSession(sessionId, (session) => {
+        try {
+          return rt.sessionFolder?.(session)
+        } catch (error) {
+          failed = true
+          failure = error
+          return undefined
+        }
+      })
     } catch {}
+    if (failed) throw failure
+    if (inspected?.ok) return inspected.value
     const header = await readSessionHeader(sessionId)
     return rt.sessionFolder?.(header !== undefined ? { id: sessionId, header } : { id: sessionId })
   }
@@ -399,7 +568,7 @@ export function install(rt) {
   // Cold-safe inbox read: live Agent inbox fast-path, else durable `inbox`
   // projection via `sessionQuery.observeSession` (with post-await live re-check),
   // else synthetic test fallback.
-  async function readSessionInbox(sessionId, { includeEvents = false } = {}) {
+  async function readSessionInbox(sessionId, { includeEvents = false, allowHydration = true } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
     const live = liveAgent(sessionId)
     if (live !== undefined) return liveInboxSnapshot(live)
@@ -421,7 +590,7 @@ export function install(rt) {
     const liveAfter = liveAgent(sessionId)
     if (liveAfter !== undefined) return liveInboxSnapshot(liveAfter)
     if (observed !== undefined) return observed
-    if (!hasRealAgentRegistry()) {
+    if (allowHydration && !hasRealAgentRegistry()) {
       const fallback = await rt.resolveAgent(sessionId).catch(() => undefined)
       if (fallback !== undefined) return liveInboxSnapshot(fallback)
     }
@@ -434,7 +603,118 @@ export function install(rt) {
     }
   }
 
-  async function resumeOwnedAgent(sessionId) {
+  const throwIfActivationCancelled = (signal, sessionId) => {
+    if (!signal?.aborted) return
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : Object.assign(new Error(`Session activation for ${sessionId} was cancelled`), { code: 'session/activation-cancelled', sessionId })
+  }
+
+  const REGISTRY_EXIT_WAIT_TIMEOUT_MS = 5_000
+  const REGISTRY_EXIT_POLL_MS = 50
+  const sleepUnref = ms => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+  const sleepBounded = ms => new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+  const activationStuckError = sessionId => Object.assign(
+    new Error(`Session activation for ${sessionId} is stuck inside session initialization; restart the host before using this Session again`),
+    { code: 'session/activation-stuck', sessionId, restartRequired: true },
+  )
+  const settleActivationWaiters = (entry, outcome) => {
+    if (entry.waiterSettled === true) return
+    entry.waiterSettled = true
+    if (outcome?.error !== undefined) entry.rejectWaiters?.(outcome.error)
+    else entry.resolveWaiters?.(outcome?.agent)
+  }
+  const ensureActivationWaiterPromise = (entry) => {
+    if (entry.waiterPromise === undefined) {
+      entry.waiterSettled = false
+      entry.waiterPromise = new Promise((resolve, reject) => {
+        entry.resolveWaiters = resolve
+        entry.rejectWaiters = reject
+      })
+      void entry.promise.then(
+        agent => settleActivationWaiters(entry, { agent }),
+        error => settleActivationWaiters(entry, { error }),
+      )
+    }
+    return entry.waiterPromise
+  }
+  const registryExitWait = async (sessionId, stale, deadline) => {
+    for (;;) {
+      const agents = ownerAgents()
+      if (agents?.get?.(sessionId) !== stale) return true
+      if (Date.now() >= deadline) {
+        rt.warn?.('ds-bot: timed out waiting for cancelled session activation %s to leave the agent registry', sessionId)
+        return false
+      }
+      await sleepBounded(REGISTRY_EXIT_POLL_MS)
+    }
+  }
+
+  const trackCancelledActivation = (sessionId, entry) => {
+    const existing = cancelling.get(sessionId)
+    if (existing !== undefined) return existing
+    const cancellation = {
+      staleAgent: ownerAgents()?.get?.(sessionId),
+      promise: undefined,
+      stuck: false,
+    }
+    const clearIfCurrent = () => {
+      if (cancelling.get(sessionId) === cancellation) cancelling.delete(sessionId)
+    }
+    const watchUntilCleanup = () => {
+      void (async () => {
+        const settled = await entry.promise.then(
+          agent => ({ agent }),
+          error => ({ error }),
+        )
+        if (settled.agent !== undefined) return
+        const stale = cancellation.staleAgent ?? ownerAgents()?.get?.(sessionId)
+        if (stale === undefined) return
+        while (ownerAgents()?.get?.(sessionId) === stale) await sleepUnref(250)
+      })().finally(clearIfCurrent)
+    }
+    cancellation.promise = (async () => {
+      const deadline = Date.now() + REGISTRY_EXIT_WAIT_TIMEOUT_MS
+      let rollbackTimer
+      const settled = await Promise.race([
+        entry.promise.then(
+          agent => ({ agent }),
+          error => ({ error }),
+        ),
+        new Promise((resolve) => {
+          rollbackTimer = setTimeout(() => resolve({ timeout: true }), Math.max(1, deadline - Date.now()))
+        }),
+      ]).finally(() => clearTimeout(rollbackTimer))
+      if (settled.timeout === true) {
+        cancellation.stuck = true
+        rt.warn?.('ds-bot: cancelled session activation %s did not finish rolling back within %dms', sessionId, REGISTRY_EXIT_WAIT_TIMEOUT_MS)
+        watchUntilCleanup()
+        return { stuck: true }
+      }
+      // A resume that won the race with cancellation is ready and may be reused;
+      // a failed/cancelled one must first leave the exact temporary registry entry.
+      if (settled.agent !== undefined) return { stuck: false }
+      const stale = cancellation.staleAgent ?? ownerAgents()?.get?.(sessionId)
+      if (stale === undefined) return { stuck: false }
+      const removed = await registryExitWait(sessionId, stale, deadline)
+      if (removed) return { stuck: false }
+      cancellation.stuck = true
+      watchUntilCleanup()
+      return { stuck: true }
+    })()
+    cancellation.promise.then((outcome) => {
+      if (outcome?.stuck !== true) clearIfCurrent()
+    }, clearIfCurrent)
+    cancelling.set(sessionId, cancellation)
+    return cancellation
+  }
+
+  async function resumeOwnedAgent(sessionId, { signal, markResumeStarted } = {}) {
     const agents = ownerAgents()
     const query = service('sessionQuery')
     const attached = service('sessions')?.get?.(sessionId)
@@ -458,37 +738,57 @@ export function install(rt) {
       if (observation.header?.origin === 'subagent') {
         throw Object.assign(new Error(`session "${sessionId}" is a subagent session; use subagent delivery`), { code: 'session/subagent-owned' })
       }
+      throwIfActivationCancelled(signal, sessionId)
       const presetId = observation.projections?.values?.agentPreset ?? undefined
       const recordedSelection = recordedModelSelection(observation.projections?.values?.modelSelection, observation.events)
       const composition = await composeAgent(presetId, { fallbackSessionId: sessionId })
+      throwIfActivationCancelled(signal, sessionId)
       assertActiveContext()
+      if (isArchivedSession(sessionId)) {
+        throw Object.assign(new Error(`session "${sessionId}" is no longer resumable`), { code: 'session/not-found', archived: true })
+      }
+      if (disposing.has(sessionId)) {
+        throw Object.assign(new Error(`session "${sessionId}" is currently disposing`), { code: 'session/disposing' })
+      }
       const published = service('sessions')?.get?.(sessionId)
       if (published?.header?.origin === 'subagent') {
         throw Object.assign(new Error(`session "${sessionId}" is a subagent session; use subagent delivery`), { code: 'session/subagent-owned' })
       }
+      throwIfActivationCancelled(signal, sessionId)
+      markResumeStarted?.()
       const handle = await runWithoutInitiator(agents, () => agents.resume({
         resumeSessionId: sessionId,
         agentOptions: agentOptions(recordedSelection),
         setup: composition.setup,
+        ...(signal !== undefined ? { signal } : {}),
       }))
       // Always record the live handle in the shared host-keyed map even if this
       // runtime stopped mid-resume, so the replacement runtime never loses it.
       owned.set(sessionId, handle)
       resumedCount += 1
-      assertActiveContext()
-      return handle.agent
-    } catch (error) {
-      if (error?.code === 'plugin/disposed' || error?.code === 'session/not-found' || error?.code === 'session/subagent-owned') {
+      if (!stopped) touchSession(sessionId)
+      try {
+        assertActiveContext()
+      } catch (error) {
+        if (error?.code === 'plugin/disposed') return handle.agent
         throw error
       }
+      return handle.agent
+    } catch (error) {
+      if (error?.code === 'plugin/disposed' || error?.code === 'session/not-found' || error?.code === 'session/disposing' || error?.code === 'session/subagent-owned') {
+        throw error
+      }
+      throwIfActivationCancelled(signal, sessionId)
       // Match DSH's `ApiSessionAgentController`: any concurrent activation that
       // already published the Agent wins over a race error (`SessionAlreadyOwnedError`
-      // or registry entry conflict).
+      // or registry entry conflict). A cancelled activation is never adopted from
+      // this fast path: it may still be DSH's temporary pre-rollback entry.
       const raced = agents.get(sessionId)
       if (raced !== undefined) {
         if (raced.session?.header?.origin === 'subagent') {
           throw Object.assign(new Error(`session "${sessionId}" is a subagent session; use subagent delivery`), { code: 'session/subagent-owned' })
         }
+        if (!stopped) touchSession(sessionId)
         return raced
       }
       const racedSession = service('sessions')?.get?.(sessionId)
@@ -504,49 +804,146 @@ export function install(rt) {
     }
   }
 
-  async function resolveAgentInner(sessionId) {
+  async function resolveAgentInner(sessionId, options = {}) {
     assertActiveContext()
-    while (disposing.has(sessionId)) {
-      await disposing.get(sessionId)
+    const activationTimeoutMs = Number(options.activationTimeoutMs)
+    const bounded = Number.isFinite(activationTimeoutMs) && activationTimeoutMs > 0
+    const activationDeadline = bounded ? Date.now() + activationTimeoutMs : undefined
+    const waitBounded = async (promise) => {
+      if (!bounded) return promise
+      const remainingMs = Math.max(1, activationDeadline - Date.now())
+      let timer
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(
+              new Error(`Session activation for ${sessionId} did not finish within ${activationTimeoutMs}ms`),
+              { code: 'session/activation-timeout', sessionId, timeoutMs: activationTimeoutMs },
+            ))
+          }, remainingMs)
+        }),
+      ]).finally(() => clearTimeout(timer))
     }
-    assertActiveContext()
-    if (!canOwnAgents()) {
-      const resolved = await ctx.sessionController.resolveAgent(sessionId)
-      if ('error' in resolved) {
-        throw Object.assign(new Error(resolved.error?.message ?? 'Session unavailable'), { code: resolved.error?.code })
+
+    for (;;) {
+      while (disposing.has(sessionId)) {
+        await disposing.get(sessionId)
       }
-      rt.hideBotUnusedTools?.(resolved.agent)
-      return resolved.agent
-    }
-    const agents = ownerAgents()
-    const live = agents.get(sessionId)
-    if (live !== undefined) {
-      if (live.session?.header?.origin === 'subagent') {
-        throw Object.assign(new Error(`session "${sessionId}" is a subagent session; use subagent delivery`), { code: 'session/subagent-owned' })
+      assertActiveContext()
+      if (!canOwnAgents()) {
+        const resolved = await ctx.sessionController.resolveAgent(sessionId)
+        if ('error' in resolved) {
+          const errorSid = errorSessionId(resolved.error)
+          throw Object.assign(
+            new Error(resolved.error?.message ?? 'Session unavailable', { cause: resolved.error }),
+            {
+              code: resolved.error?.code,
+              ...(errorSid !== undefined ? { sessionId: errorSid } : {}),
+            },
+          )
+        }
+        touchSession(sessionId)
+        rt.hideBotUnusedTools?.(resolved.agent)
+        return resolved.agent
       }
-      rt.hideBotUnusedTools?.(live)
-      return live
+
+      const rollback = cancelling.get(sessionId)
+      if (rollback !== undefined) {
+        if (rollback.stuck === true) throw activationStuckError(sessionId)
+        // `rollback.promise` is itself bounded: after the cancellation grace a stuck
+        // Session stays isolated instead of re-entering the registry fast path or
+        // making every caller wait for the full activation timeout again.
+        const outcome = await rollback.promise
+        if (rollback.stuck === true || outcome?.stuck === true) throw activationStuckError(sessionId)
+        continue
+      }
+
+      const agents = ownerAgents()
+      const pendingBeforeLookup = resuming.get(sessionId)
+      const live = agents.get(sessionId)
+      // DSH publishes a temporary registry entry before `agent/created` finishes.
+      // While our single-flight is in progress or rolling back, that entry is not
+      // known-ready and must never be handed to a delivery path.
+      if (live !== undefined && pendingBeforeLookup === undefined) {
+        if (live.session?.header?.origin === 'subagent') {
+          throw Object.assign(new Error(`session "${sessionId}" is a subagent session; use subagent delivery`), { code: 'session/subagent-owned' })
+        }
+        touchSession(sessionId)
+        rt.hideBotUnusedTools?.(live)
+        return live
+      }
+
+      let pending = pendingBeforeLookup
+      if (pending === undefined) {
+        const controller = new AbortController()
+        const entry = { controller, startedAt: Date.now(), resumeStarted: false }
+        entry.promise = resumeOwnedAgent(sessionId, {
+          signal: controller.signal,
+          markResumeStarted: () => { entry.resumeStarted = true },
+        }).finally(() => {
+          clearTimeout(entry.cancelTimer)
+          if (resuming.get(sessionId) === entry) resuming.delete(sessionId)
+        })
+        pending = entry
+        ensureActivationWaiterPromise(entry)
+        resuming.set(sessionId, entry)
+      }
+      const activationCancelTimeoutMs = Number(options.activationCancelTimeoutMs)
+      if (Number.isFinite(activationCancelTimeoutMs) && activationCancelTimeoutMs > 0) {
+        const deadline = pending.startedAt + activationCancelTimeoutMs
+        if (pending.cancelTimer === undefined || pending.cancelDeadline === undefined || deadline < pending.cancelDeadline) {
+          clearTimeout(pending.cancelTimer)
+          pending.cancelDeadline = deadline
+          pending.cancelTimer = setTimeout(() => {
+            const error = Object.assign(
+              new Error(`Session activation for ${sessionId} did not finish within ${activationCancelTimeoutMs}ms`),
+              { code: 'session/activation-timeout', sessionId, timeoutMs: activationCancelTimeoutMs },
+            )
+            pending.controller.abort(error)
+            // Before DSH's write-open phase cancellation cannot leave a temporary
+            // registry entry behind: the stale attempt is abandoned and a retry may
+            // start immediately. Once `agents.resume` has started, the temporary
+            // entry stays isolated until initialization either becomes ready or rolls back.
+            if (pending.resumeStarted === true) {
+              const cancellation = trackCancelledActivation(sessionId, pending)
+              void cancellation.promise.then((outcome) => {
+                if (outcome?.stuck === true) settleActivationWaiters(pending, { error: activationStuckError(sessionId) })
+              }, () => settleActivationWaiters(pending, { error: activationStuckError(sessionId) }))
+            } else {
+              settleActivationWaiters(pending, { error })
+            }
+            if (resuming.get(sessionId) === pending) resuming.delete(sessionId)
+          }, Math.max(1, deadline - Date.now()))
+        }
+      }
+      let agent
+      try {
+        agent = await waitBounded(ensureActivationWaiterPromise(pending))
+      } catch (error) {
+        if (error?.code === 'session/disposing' && !stopped) {
+          if (bounded && Date.now() >= activationDeadline) {
+            throw Object.assign(
+              new Error(`Session activation for ${sessionId} did not finish within ${activationTimeoutMs}ms`),
+              { code: 'session/activation-timeout', sessionId, timeoutMs: activationTimeoutMs },
+            )
+          }
+          continue
+        }
+        throw error
+      }
+      assertActiveContext()
+      touchSession(sessionId)
+      rt.hideBotUnusedTools?.(agent)
+      return agent
     }
-    let pending = resuming.get(sessionId)
-    if (pending === undefined) {
-      pending = resumeOwnedAgent(sessionId).finally(() => {
-        if (resuming.get(sessionId) === pending) resuming.delete(sessionId)
-      })
-      resuming.set(sessionId, pending)
-    }
-    const agent = await pending
-    assertActiveContext()
-    rt.hideBotUnusedTools?.(agent)
-    return agent
   }
 
   async function createManagedSession(request = {}) {
     assertActiveContext()
-    const { initialModel, ...sessionRequest } = request
-    const { workspaceId, cwd, agentPreset } = sessionRequest
-    const initial = selectionOf(initialModel)
+    const { workspaceId, cwd, agentPreset } = request
     if (!canOwnAgents()) {
-      return ctx.sessionController.create(sessionRequest)
+      return ctx.sessionController.create(request)
     }
     let workspace
     if (workspaceId !== undefined) {
@@ -555,9 +952,9 @@ export function install(rt) {
         throw Object.assign(new Error(`workspace "${workspaceId}" not found`), { code: 'workspace/not-found' })
       }
     }
-    const targetCwd = workspaceMainDirectory(ctx.workspaceRegistry, workspace) ?? cwd
+    const targetCwd = workspacePathOf(ctx.workspaceRegistry, workspace) ?? cwd
     if (typeof targetCwd !== 'string' || targetCwd === '') {
-      return ctx.sessionController.create(sessionRequest)
+      return ctx.sessionController.create(request)
     }
     await mkdir(targetCwd, { recursive: true })
     assertActiveContext()
@@ -567,7 +964,7 @@ export function install(rt) {
     const sessionId = `session-${randomUUID()}`
     const handle = await runWithoutInitiator(agents, () => agents.create({
       sessionId,
-      agentOptions: agentOptions(initial),
+      agentOptions: agentOptions(),
       meta: {
         cwd: targetCwd,
         ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
@@ -577,17 +974,16 @@ export function install(rt) {
     // Materialize the JSONL header on disk before allowing idle eviction so
     // an empty Session that unloads before its first message remains resumable.
     try {
-      if (initial && typeof handle.agent.model?.select === 'function') handle.agent.model.select(initial)
       await service('sessions')?.flush?.(handle.agent.session)
     } catch (error) {
-      await handle.dispose().catch(() => {})
+      await Promise.resolve(handle.dispose()).catch(() => {})
       throw error
     }
     if (workspace !== undefined) {
       try {
         await workspace.attachSession(sessionId)
       } catch (error) {
-        await handle.dispose().catch(() => {})
+        await Promise.resolve(handle.dispose()).catch(() => {})
         throw new RemoteError(
           'session/workspace-attach-failed',
           `session "${sessionId}" was created but could not attach to workspace "${workspace.id}": ${String(error)}`,
@@ -596,6 +992,7 @@ export function install(rt) {
       }
     }
     owned.set(sessionId, handle)
+    if (!stopped) touchSession(sessionId)
     assertActiveContext()
     return {
       sessionId,
@@ -617,168 +1014,17 @@ export function install(rt) {
     return undefined
   }
 
-  async function resolveAgent(sessionId) {
+  async function resolveAgent(sessionId, options = {}) {
     try {
-      const agent = await resolveAgentInner(sessionId)
+      const agent = await resolveAgentInner(sessionId, options)
       rt.clearCorruptSession?.(sessionId)
+      rt.scopeCapabilityInstallTools?.(agent)
       return agent
     } catch (error) {
       if (rt.isCorruptSessionError?.(error)) {
         throw await rt.decorateCorruptSessionError(sessionId, error)
       }
       throw error
-    }
-  }
-
-  async function forkManagedSession(request = {}, edit) {
-    assertActiveContext()
-    const { sessionId: fromSessionId, atSeq, allowMigration, settledAtReply = false } = request
-    const dataService = service('sessionData')
-    const modernFork = typeof ctx.sessionController.forkSession === 'function'
-      && typeof dataService?.open === 'function' && typeof ownerAgents()?.createFromData === 'function'
-    const buildForkSeed = modernFork ? undefined : await loadBuildForkSeed()
-    if (request.origin !== undefined || !canOwnAgents() || (!modernFork && buildForkSeed === undefined)) {
-      if (edit) throw new RemoteError('session/edit-unavailable', 'Message editing is not available on this host')
-      if (settledAtReply) throw new RemoteError('session/fork-unavailable', 'Message branching is not available on this host')
-      return ctx.sessionController.fork(request)
-    }
-    if (allowMigration === false && service('sessions')?.get?.(fromSessionId) === undefined) {
-      const stored = await service('sessionPersistence')?.stat?.(fromSessionId)
-      if (stored?.formatStatus === 'migration-required' && service('sessions')?.get?.(fromSessionId) === undefined) {
-        throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
-          sessionId: fromSessionId,
-        })
-      }
-    }
-    assertActiveContext()
-    const query = service('sessionQuery')
-    let source
-    try {
-      source = await query.observeSession(fromSessionId)
-    } catch (error) {
-      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-        throw new RemoteError('session/not-found', `session "${fromSessionId}" not found`, { sessionId: fromSessionId })
-      }
-      throw error
-    }
-    try {
-      assertActiveContext()
-      if (edit) {
-        const message = source.events[edit.beforeUserSeq]
-        if (message?.seq !== edit.beforeUserSeq || message.type !== 'user/message' || message.surfaceOp !== 'append'
-          || message.data?.source?.kind !== 'user' || message.data.source.principal !== undefined) {
-          throw new RemoteError('session/edit-unavailable', 'This message is no longer available to edit')
-        }
-      }
-      if (settledAtReply && source.events[atSeq]?.type !== 'turn/end') {
-        throw new RemoteError('session/fork-unavailable', 'This reply is no longer available to branch from')
-      }
-      const sourceData = modernFork ? (source.data ?? await dataService.open(fromSessionId, { mode: 'read' })) : undefined
-      const storedEventCount = sourceData?.persistedEventCount ?? source.events.length
-      const storedEvents = source.events.slice(0, storedEventCount)
-      const boundary = edit ? agentEditPrefixBoundary(storedEvents, edit.beforeUserSeq)
-        : atSeq ?? latestCompletedPrefixBoundary(storedEvents)
-      if (boundary === undefined || (!(edit && boundary === -1) && storedEvents[boundary]?.seq !== boundary)) {
-        throw new RemoteError(
-          'session/fork-unavailable',
-          atSeq === undefined
-            ? `session "${fromSessionId}" has no completed turn to fork from`
-            : `event ${String(atSeq)} does not exist in session "${fromSessionId}"`,
-          { sessionId: fromSessionId },
-        )
-      }
-      const inheritedEvents = boundary < 0 ? [] : storedEvents.slice(0, boundary + 1)
-      const workspace = await forkWorkspace(source.header)
-      assertActiveContext()
-      // A separate branch preserves its historical route. An edit keeps the model
-      // already selected in the conversation before the user pressed Send.
-      const liveSource = edit ? liveAgent(fromSessionId) : undefined
-      const recordedSelection = edit
-        ? selectionOf(liveSource?.model?.current?.()) ?? recordedModelSelection(source.projections?.values?.modelSelection, source.events)
-        : recordedModelSelection(undefined, inheritedEvents)
-      const permissionPresets = edit ? service('permissionPresets') : undefined
-      const permission = (liveSource && permissionPresets?.current?.(liveSource.session)) ?? source.projections?.values?.permissions?.currentValue
-      if (edit && permission === 'custom') {
-        throw new RemoteError('session/edit-unavailable', 'Choose a permission preset before editing this message')
-      }
-      const workingDirectory = edit ? service('workingDirectory') : undefined
-      const cwd = (liveSource && workingDirectory?.get?.(liveSource.session))
-        ?? (edit ? source.projections?.values?.workingDirectory : undefined)
-        ?? source.header?.cwd
-      const composition = await composeAgent(source.projections?.values?.agentPreset ?? undefined, { fallbackSessionId: fromSessionId })
-      assertActiveContext()
-      const agents = ownerAgents()
-      const childId = edit?.executionId ?? `session-${randomUUID()}`
-      const meta = {
-        ...(cwd !== undefined ? { cwd } : {}),
-        ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
-      }
-      const startOptions = {
-        agentOptions: agentOptions(recordedSelection),
-        setup: settledAtReply || edit ? async (agentCtx, agent) => {
-          const commit = await composition.setup(agentCtx, agent)
-          // DSH releases a seeded inbox after setup. Only messages already in the
-          // conversation belong in a message branch.
-          agent.inbox.clear()
-          if (edit) {
-            if (recordedSelection !== undefined) agent.model.select(recordedSelection)
-            if (permission !== undefined && permissionPresets !== undefined) permissionPresets.set(agent.session, permission)
-            if (cwd !== undefined && workingDirectory?.get?.(agent.session) !== cwd) {
-              await workingDirectory?.set?.(agent, cwd)
-            }
-          }
-          return commit
-        } : composition.setup,
-      }
-      const handle = await runWithoutInitiator(agents, async () => {
-        if (boundary < 0) return agents.create({ sessionId: childId, meta, ...startOptions })
-        if (modernFork) {
-          const child = await sourceData.fork(childId, { at: boundary, meta })
-          return agents.createFromData(child, startOptions)
-        }
-        return agents.create({
-          sessionId: childId,
-          meta: { ...meta, isSeeded: true },
-          seed: buildForkSeed(storedEvents, boundary),
-          inheritedEventCount: boundary + 1,
-          ...startOptions,
-        })
-      })
-      try {
-        // The inherited prefix replays every `agent-preset/selected` the source logged
-        // over the child header, so a composition that fell back past the source's dead
-        // pick would project right back onto it: after a restart the fork could no
-        // longer reopen (only owning team Sessions resolve past a dead preset). Record
-        // the mounted composition as the child's own selection event — DSH's existing
-        // preset-selection mechanism — whenever the replayed projection disagrees.
-        if (composition.agentPreset !== undefined
-          && service('agentPresets')?.presetForSession?.(handle.agent.session) !== composition.agentPreset) {
-          handle.agent.session.append?.('agent-preset/selected', { agentPreset: composition.agentPreset })
-        }
-        if (await service('sessions')?.flush?.(handle.agent.session) === false && edit) {
-          throw new RemoteError('session/edit-pending', 'The edited execution could not be saved')
-        }
-      } catch (error) {
-        await handle.dispose().catch(() => {})
-        throw error
-      }
-      if (workspace !== undefined) {
-        try {
-          await workspace.attachSession(childId)
-        } catch (error) {
-          await handle.dispose().catch(() => {})
-          throw new RemoteError(
-            'session/workspace-attach-failed',
-            `session "${childId}" was forked but could not attach to workspace "${workspace.id}": ${String(error)}`,
-            { sessionId: childId, workspaceId: workspace.id },
-          )
-        }
-      }
-      owned.set(childId, handle)
-      assertActiveContext()
-      return { sessionId: childId }
-    } finally {
-      try { source?.[Symbol.dispose]?.() } catch {}
     }
   }
 
@@ -803,83 +1049,572 @@ export function install(rt) {
     rt.releaseSession?.(sessionId, { reason: 'edit-failed' })
   }
 
-  const canDisposeArchived = (sessionId, handle) => (
-    !stopped && isArchivedSession(sessionId) && owned.get(sessionId) === handle
-    && ownerAgents()?.get?.(sessionId) === handle.agent && handle.agent?.status === 'idle'
-    && !disposing.has(sessionId) && !resuming.has(sessionId) && (leases.get(sessionId) ?? 0) === 0
-  )
-
-  async function disposeArchived(sessionId, handle) {
-    if (!canDisposeArchived(sessionId, handle)) return
-    const sessions = service('sessions')
-    if (typeof sessions?.flush === 'function' && await sessions.flush(handle.agent.session) === false) return
-    if (!canDisposeArchived(sessionId, handle)) return
-    const dispose = Promise.resolve().then(async () => {
-      rt.releaseSession?.(sessionId, { reason: 'archived', force: true })
-      await rt.awaitSessionRelease?.(sessionId)
-      if (isArchivedSession(sessionId)) {
-        await handle.dispose()
-        unloadedCount += 1
+  async function forkManagedSession(request = {}, edit) {
+    assertActiveContext()
+    const { sessionId: fromSessionId, atSeq, allowMigration, settledAtReply } = request
+    const agents = ownerAgents()
+    const supportsDataFork = typeof agents?.createFromData === 'function'
+    const buildForkSeed = supportsDataFork ? undefined : await loadBuildForkSeed()
+    if (!canOwnAgents() || (!supportsDataFork && buildForkSeed === undefined)) {
+      const controller = service('sessionController')
+      if (edit || settledAtReply || typeof controller?.fork !== 'function') {
+        throw new RemoteError('session/fork-unavailable', 'Session fork is not available on this host')
       }
-    })
-    disposing.set(sessionId, dispose)
+      return controller.fork(request)
+    }
+    if (allowMigration === false && service('sessions')?.get?.(fromSessionId) === undefined) {
+      const stored = await service('sessionPersistence')?.stat?.(fromSessionId)
+      if (stored?.formatStatus === 'migration-required' && service('sessions')?.get?.(fromSessionId) === undefined) {
+        throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
+          sessionId: fromSessionId,
+        })
+      }
+    }
+    assertActiveContext()
+    const query = service('sessionQuery')
+    let source
     try {
-      await dispose
+      source = await query.observeSession(fromSessionId)
+    } catch (error) {
+      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        throw new RemoteError('session/not-found', `session "${fromSessionId}" not found`, { sessionId: fromSessionId })
+      }
+      throw error
+    }
+    try {
+      assertActiveContext()
+      // DSH 0.4.0 cold observations append in-memory interrupted-turn closers past
+      // `persistedEventCount`; only stored events are valid fork boundaries.
+      const storedEvents = typeof source?.data?.readEvents === 'function'
+        ? await source.data.readEvents(0, source.persistedEventCount ?? ((source.cursor ?? -1) + 1))
+        : source.events
+      if (edit) {
+        const message = storedEvents[edit.beforeUserSeq]
+        if (message?.seq !== edit.beforeUserSeq || message.type !== 'user/message' || message.surfaceOp !== 'append'
+          || message.data?.source?.kind !== 'user' || message.data.source.principal !== undefined) {
+          throw new RemoteError('session/edit-unavailable', 'This message is no longer available to edit')
+        }
+      }
+      if (settledAtReply && storedEvents[atSeq]?.type !== 'turn/end') {
+        throw new RemoteError('session/fork-unavailable', 'This reply is no longer available to branch from')
+      }
+      const boundary = edit ? agentEditPrefixBoundary(storedEvents, edit.beforeUserSeq)
+        : atSeq ?? latestCompletedPrefixBoundary(storedEvents)
+      if (boundary === undefined || (!(edit && boundary === -1) && storedEvents[boundary]?.seq !== boundary)) {
+        throw new RemoteError(
+          'session/fork-unavailable',
+          atSeq === undefined
+            ? `session "${fromSessionId}" has no completed turn to fork from`
+            : `event ${String(atSeq)} does not exist in session "${fromSessionId}"`,
+          { sessionId: fromSessionId },
+        )
+      }
+      const inheritedEvents = boundary < 0 ? [] : storedEvents.slice(0, boundary + 1)
+      const workspace = await forkWorkspace(source.header)
+      assertActiveContext()
+      // A separate branch preserves its historical route. An edit keeps the model
+      // already selected in the conversation before the user pressed Send.
+      const liveSource = edit ? liveAgent(fromSessionId) : undefined
+      const recordedSelection = edit
+        ? selectionOf(liveSource?.model?.current?.()) ?? recordedModelSelection(source.projections?.values?.modelSelection, storedEvents)
+        : recordedModelSelection(undefined, inheritedEvents)
+      const permissionPresets = edit ? service('permissionPresets') : undefined
+      const permission = (liveSource && permissionPresets?.current?.(liveSource.session)) ?? source.projections?.values?.permissions?.currentValue
+      if (edit && permission === 'custom') {
+        throw new RemoteError('session/edit-unavailable', 'Choose a permission preset before editing this message')
+      }
+      const workingDirectory = edit ? service('workingDirectory') : undefined
+      const cwd = (liveSource && workingDirectory?.get?.(liveSource.session))
+        ?? (edit ? source.projections?.values?.workingDirectory : undefined)
+        ?? source.header?.cwd
+      const composition = await composeAgent(source.projections?.values?.agentPreset ?? undefined, { fallbackSessionId: fromSessionId })
+      assertActiveContext()
+      const childId = edit?.executionId ?? `session-${randomUUID()}`
+      const meta = {
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
+      }
+      const startOptions = {
+        agentOptions: agentOptions(recordedSelection),
+        setup: settledAtReply || edit ? async (agentCtx, agent) => {
+          const commit = await composition.setup(agentCtx, agent)
+          // DSH releases a seeded inbox after setup. Only messages already in the
+          // conversation belong in a message branch.
+          agent.inbox.clear()
+          if (edit) {
+            if (recordedSelection !== undefined) agent.model.select(recordedSelection)
+            if (permission !== undefined && permissionPresets !== undefined) permissionPresets.set(agent.session, permission)
+            if (cwd !== undefined && workingDirectory?.get?.(agent.session) !== cwd) {
+              await workingDirectory?.set?.(agent, cwd)
+            }
+          }
+          return commit
+        } : composition.setup,
+      }
+      let handle
+      if (boundary < 0) {
+        handle = await runWithoutInitiator(agents, () => agents.create({ sessionId: childId, meta, ...startOptions }))
+      } else if (supportsDataFork && typeof source?.data?.fork === 'function') {
+        // Derive the forked child's initial route solely from the stored event prefix
+        // up to `boundary` so historical forks never inherit a provider chosen after `atSeq`.
+        const childData = await source.data.fork(childId, {
+          at: boundary,
+          meta: {
+            ...(cwd !== undefined ? { cwd } : {}),
+            ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
+          },
+        })
+        handle = await runWithoutInitiator(agents, () => agents.createFromData(childData, {
+          ...startOptions,
+        }))
+      } else {
+        const seedFn = buildForkSeed ?? await loadBuildForkSeed()
+        if (seedFn === undefined) {
+          throw new RemoteError('session/fork-unavailable', 'Session fork is not available on this host')
+        }
+        const seed = seedFn(storedEvents, boundary)
+        const sessionData = service('sessionData')
+        if (supportsDataFork && typeof sessionData?.create === 'function') {
+          const childData = await sessionData.create(
+            childId,
+            {
+              ...(cwd !== undefined ? { cwd } : {}),
+              isSeeded: true,
+              ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
+            },
+            { seed, inheritedEventCount: boundary + 1 },
+          )
+          handle = await runWithoutInitiator(agents, () => agents.createFromData(childData, {
+            ...startOptions,
+          }))
+        } else {
+          handle = await runWithoutInitiator(agents, () => agents.create({
+            sessionId: childId,
+            seed,
+            inheritedEventCount: boundary + 1,
+            meta: {
+              ...(cwd !== undefined ? { cwd } : {}),
+              isSeeded: true,
+              ...(composition.agentPreset !== undefined ? { agentPreset: composition.agentPreset } : {}),
+            },
+            ...startOptions,
+          }))
+        }
+      }
+      try {
+        // The inherited prefix replays every `agent-preset/selected` the source logged
+        // over the child header, so a composition that fell back past the source's dead
+        // pick would project right back onto it: after an idle unload the fork could no
+        // longer reopen (only owning team Sessions resolve past a dead preset). Record
+        // the mounted composition as the child's own selection event — DSH's existing
+        // preset-selection mechanism — whenever the replayed projection disagrees.
+        if (composition.agentPreset !== undefined
+          && service('agentPresets')?.presetForSession?.(handle.agent.session) !== composition.agentPreset) {
+          handle.agent.session.append?.('agent-preset/selected', { agentPreset: composition.agentPreset })
+        }
+        await service('sessions')?.flush?.(handle.agent.session)
+      } catch (error) {
+        await Promise.resolve(handle.dispose()).catch(() => {})
+        throw error
+      }
+      if (workspace !== undefined) {
+        try {
+          await workspace.attachSession(childId)
+        } catch (error) {
+          await Promise.resolve(handle.dispose()).catch(() => {})
+          throw new RemoteError(
+            'session/workspace-attach-failed',
+            `session "${childId}" was forked but could not attach to workspace "${workspace.id}": ${String(error)}`,
+            { sessionId: childId, workspaceId: workspace.id },
+          )
+        }
+      }
+      owned.set(childId, handle)
+      if (!stopped) touchSession(childId)
+      assertActiveContext()
+      return { sessionId: childId }
     } finally {
-      if (disposing.get(sessionId) === dispose) disposing.delete(sessionId)
-      if (ownerAgents()?.get?.(sessionId) !== handle.agent) owned.delete(sessionId)
+      try { source?.[Symbol.dispose]?.() } catch {}
+    }
+  }
+
+  function isSessionBusySync(sessionId, agent) {
+    if (agent === undefined) return true
+    if (agent.status !== 'idle') return true
+    if ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0) return true
+    if (rt.live?.get?.(sessionId)?.turn !== undefined) return true
+    if (rt.hasActiveSessionClaim?.(sessionId) === true) return true
+    if ((rt.unreadOf?.(sessionId)?.length ?? 0) > 0) return true
+    if (rt.hasPendingApproval?.(sessionId) === true || rt.waitsForApproval?.(sessionId) === true) return true
+    if (state?.switching?.[sessionId] !== undefined || rt.isSwitchingPart?.(sessionId) === true || rt.isCheckingContext?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) return true
+    if (rt.hasSubagents?.(sessionId) === true) return true
+    if (rt.hasDispatchedSessions?.(sessionId) === true) return true
+    if (typeof rt.runningJobs === 'function' && rt.runningJobs(sessionId).length > 0) return true
+    const taskOwner = rt.taskOwners?.get?.(sessionId)
+    if (taskOwner !== undefined) {
+      const bot = rt.botOf?.(taskOwner.botId)
+      const task = bot?.tasks?.find?.(item => item?.id === taskOwner.taskId)
+      if (task !== undefined && ['running', 'waiting_work', 'waiting_approval'].includes(task.status)) return true
+    }
+    const roomId = rt.roomOf?.(sessionId)?.id ?? rt.groupOwners?.get?.(sessionId)?.roomId
+    if (roomId !== undefined) {
+      if (rt.roomActive?.(roomId) === true) return true
+      if (rt.roomProgress !== undefined) {
+        for (const round of rt.roomProgress.values()) {
+          if (round?.roomId === roomId) return true
+        }
+      }
+    }
+    const botId = rt.selfOf?.(sessionId)
+    if (rt.isComputerBusy?.(botId, sessionId) === true) return true
+    return false
+  }
+
+  async function hasBlockingHostActivity(sessionId) {
+    if (typeof ctx.waterfall !== 'function') return false
+    checkingIdleActivity.add(sessionId)
+    try {
+      const entries = await ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
+      // Dormant enabled schedules resume transparently when due and must not pin idle Sessions in RAM.
+      if (Array.isArray(entries) && entries.some(entry => entry?.kind !== 'schedule')) return true
+      const inbox = await readSessionInbox(sessionId)
+      return (inbox?.nextStep?.length ?? 0) > 0 || (inbox?.nextTurn?.length ?? 0) > 0
+    } catch {
+      // Fail closed on unexpected activity query errors so active work is never cut short.
+      return true
+    } finally {
+      checkingIdleActivity.delete(sessionId)
+    }
+  }
+
+  // Capture a cold list summary (`agentAvailable: false, running: false`) right
+  // before disposing a non-archived Session so re-emitting `api-session/added`
+  // immediately restores the row and its projections after DSH's `session/disposed`
+  // -> `api-session/removed` broadcast.
+  function buildColdSummary(session) {
+    if (session === undefined || session === null) return undefined
+    const header = session.header
+    if (!header) return undefined
+    let metadata
+    let projections
+    try {
+      metadata = service('sessionQuery')?.getListMetadata?.(session)
+      const registry = service('sessionProjections')
+      const keys = registry?.summaryKeys?.()
+      const snapshot = keys && registry.getProjections?.(session, keys)
+      if (snapshot?.values && Object.keys(snapshot.values).length > 0) {
+        projections = { kind: 'sequenced', asOfSeq: snapshot.asOfSeq, values: snapshot.values }
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: list hints unavailable for %s: %s', session.id, error)
+    }
+    return {
+      sessionId: session.id,
+      updatedAt: Math.max(header.createdAt ?? Date.now(), metadata?.lastPromptAt ?? 0),
+      agentAvailable: false,
+      formatStatus: 'current',
+      running: false,
+      blank: metadata?.blank ?? false,
+      ...(projections === undefined ? {} : { projections }),
+      ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
+      ...(header.createdAt !== undefined ? { createdAt: header.createdAt } : {}),
+      ...(header.origin !== undefined ? { origin: header.origin } : {}),
+      ...(header.parentSession !== undefined ? { parentSessionId: header.parentSession } : {}),
+      ...(header.delegationDepth !== undefined ? { delegationDepth: header.delegationDepth } : {}),
+    }
+  }
+
+  function canDisposeSync(sessionId, handle, { archived, force, allowFollowed, graceMs }) {
+    if (stopped || owned.get(sessionId) !== handle) return false
+    if (disposing.has(sessionId) || resuming.has(sessionId) || cancelling.has(sessionId) || (leases.get(sessionId) ?? 0) > 0) return false
+    const agents = ownerAgents()
+    if (agents?.get?.(sessionId) !== handle.agent) {
+      owned.delete(sessionId)
+      lastActiveAt.delete(sessionId)
+      return false
+    }
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return false
+    if (archived) {
+      return handle.agent?.status === 'idle'
+    }
+    if (isSessionBusySync(sessionId, handle.agent)) return false
+    // Actively viewed UI sessions stay warm even under `forceIds` unless explicitly
+    // overridden (`allowFollowed: true`), preventing `api-session/removed` from
+    // locking a resident client Session instance.
+    if (!allowFollowed && (activeFollowers.get(sessionId) ?? 0) > 0) return false
+    if (!force && Date.now() - (lastActiveAt.get(sessionId) ?? 0) < graceMs) return false
+    // Respect a warm local-agent CLI session's bounded idle keepalive (45m) during
+    // periodic sweeps so unfollowed tabs do not cold-restart the CLI after 5m;
+    // once the adapter's own timer closes the CLI (or on archive/force eviction),
+    // the Session unloads normally.
+    if (!force && graceMs > 0 && rt.hasWarmLocalAgentSession?.(sessionId) === true) return false
+    return true
+  }
+
+  async function disposeOwned(sessionId, handle, { archived = false, force = false, allowFollowed = false, graceMs = idleUnloadMs, onDeferred } = {}) {
+    const opts = { archived, force, allowFollowed, graceMs }
+    if (!canDisposeSync(sessionId, handle, opts)) return false
+    if (!archived) {
+      if (await hasBlockingHostActivity(sessionId)) return false
+      if (!canDisposeSync(sessionId, handle, opts)) return false
+      // Flush all buffered events to disk BEFORE committing eviction so disk errors
+      // abort the unload safely and no new message can slip into a post-commit await.
+      const sessions = service('sessions')
+      if (typeof sessions?.flush === 'function') {
+        try {
+          const flushed = await sessions.flush(handle.agent.session)
+          if (flushed === false) {
+            rt.warn?.('ds-bot: flushing Session %s before idle unload was not confirmed; keeping live', sessionId)
+            return false
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: flushing Session %s before idle unload failed; keeping live: %s', sessionId, error)
+          return false
+        }
+      }
+      // Final synchronous re-check after all awaits before starting `handle.dispose()`.
+      if (!canDisposeSync(sessionId, handle, opts)) return false
+    }
+
+    const coldSummary = archived ? undefined : buildColdSummary(handle.agent.session)
+
+    // Remove from `owned` and publish `disposing` synchronously IMMEDIATELY before
+    // calling `handle.dispose()` with zero intervening awaits, so any concurrent
+    // `resolveAgent(sessionId)` awaits teardown completion instead of racing.
+    owned.delete(sessionId)
+    lastActiveAt.delete(sessionId)
+    tearingDown.add(sessionId)
+    if (!archived) idleUnloading.add(sessionId)
+    const disposePromise = (async () => {
+      try {
+        rt.releaseSession?.(sessionId, { reason: archived ? 'archived' : 'idle-unload', force: true })
+        if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
+          onDeferred?.()
+          if (ownerAgents()?.get?.(sessionId) === handle.agent) {
+            owned.set(sessionId, handle)
+            if (!stopped) touchSession(sessionId)
+          }
+          return false
+        }
+        await rt.awaitSessionRelease?.(sessionId)
+        await handle.dispose()
+        // Drain any deferred sibling cleanup triggered by `agent/disposed` inside `handle.dispose()`
+        // before marking disposal finished and clearing `disposing`.
+        await rt.awaitSessionRelease?.(sessionId)
+        unloadedCount += 1
+        if (!archived && coldSummary !== undefined && !stopped
+          && ownerAgents()?.get?.(sessionId) === undefined
+          && service('sessions')?.get?.(sessionId) === undefined) {
+          const emitter = rootOf(ctx) ?? ctx
+          emitter?.emit?.('api-session/added', coldSummary)
+        }
+        return true
+      } catch (error) {
+        rt.warn?.('ds-bot: unloading Session %s failed: %s', sessionId, error)
+        if (ownerAgents()?.get?.(sessionId) === handle.agent) {
+          owned.set(sessionId, handle)
+          if (!stopped) touchSession(sessionId)
+        }
+        return false
+      } finally {
+        await rt.awaitSessionRelease?.(sessionId)?.catch?.(() => {})
+        tearingDown.delete(sessionId)
+        if (!archived) idleUnloading.delete(sessionId)
+        if (disposing.get(sessionId) === disposePromise) disposing.delete(sessionId)
+      }
+    })()
+    disposing.set(sessionId, disposePromise)
+    return disposePromise
+  }
+
+  async function evictIdleSessions({ forceIds, allowFollowed = false, idleUnloadMs: graceOverride } = {}) {
+    if (stopped) return { evicted: [] }
+    const forceSet = forceIds === undefined ? undefined : new Set(forceIds)
+    const graceMs = typeof graceOverride === 'number' && Number.isFinite(graceOverride) && graceOverride >= 0
+      ? graceOverride
+      : idleUnloadMs
+    const evicted = []
+    for (const [sessionId, handle] of Array.from(owned.entries())) {
+      if (stopped) break
+      const force = forceSet?.has(sessionId) === true
+      if (forceSet !== undefined && !force) continue
+      const archived = isArchivedSession(sessionId)
+      if (await disposeOwned(sessionId, handle, { archived, force, allowFollowed, graceMs })) {
+        evicted.push(sessionId)
+      }
+    }
+    return { evicted }
+  }
+
+  async function runSweep() {
+    if (stopped || sweeping || idleUnloadMs <= 0 || owned.size === 0) return
+    sweeping = true
+    try {
+      await evictIdleSessions()
+    } catch (error) {
+      rt.warn?.('ds-bot: idle session sweep failed: %s', error)
+    } finally {
+      sweeping = false
     }
   }
 
   function scheduleArchivedDispose(sessionId) {
-    if (stopped || !owned.has(sessionId) || scheduledArchives.has(sessionId)) return
-    scheduledArchives.add(sessionId)
-    // Archive notifications run within the DSH workspace registry's write transaction.
-    queueMicrotask(async () => {
+    if (stopped || typeof sessionId !== 'string' || !owned.has(sessionId) || archivedDisposing.has(sessionId)) return
+    archivedDisposing.add(sessionId)
+    // Explicitly yield out of `workspaceRegistry`'s `workspace/session-archived`
+    // parallel callback so disposal teardown never runs inside the registry lock.
+    void (async () => {
+      let disposedOk = false
+      let latest
+      let wasEligible = false
+      let deferredByRelease = false
       try {
-        const handle = owned.get(sessionId)
-        if (handle === undefined || !isArchivedSession(sessionId)) return
-        if (handle.agent?.status === 'running' && typeof handle.agent.whenIdle === 'function') {
+        await Promise.resolve()
+        if (stopped) return
+        const current = owned.get(sessionId)
+        if (current === undefined) return
+        if (current.agent?.status === 'running' && typeof current.agent.whenIdle === 'function') {
           let timer
           await Promise.race([
-            Promise.resolve(handle.agent.whenIdle()),
-            new Promise(resolve => {
+            Promise.resolve(current.agent.whenIdle()).catch(() => {}),
+            new Promise((resolve) => {
               timer = setTimeout(resolve, ARCHIVED_IDLE_WAIT_MS)
               timer.unref?.()
             }),
           ]).finally(() => clearTimeout(timer))
         }
-        await disposeArchived(sessionId, handle)
-      } catch (error) {
-        rt.warn?.('ds-bot: unloading archived Session %s failed: %s', sessionId, error)
+        if (stopped || !isArchivedSession(sessionId)) return
+        latest = owned.get(sessionId)
+        wasEligible = latest !== undefined && canDisposeSync(sessionId, latest, { archived: true, allowFollowed: true })
+        if (latest !== undefined) {
+          disposedOk = await disposeOwned(sessionId, latest, {
+            archived: true,
+            allowFollowed: true,
+            onDeferred: () => { deferredByRelease = true },
+          })
+        }
       } finally {
-        scheduledArchives.delete(sessionId)
+        archivedDisposing.delete(sessionId)
+        if (!disposedOk && !stopped && owned.has(sessionId) && isArchivedSession(sessionId)) {
+          const latestAfter = owned.get(sessionId)
+          if (latestAfter !== undefined
+            && (!wasEligible || deferredByRelease || latestAfter !== latest)
+            && canDisposeSync(sessionId, latestAfter, { archived: true, allowFollowed: true })) {
+            scheduleArchivedDispose(sessionId)
+          }
+        }
       }
-    })
+    })().catch(error => rt.warn?.('ds-bot: unloading archived Session %s failed: %s', sessionId, error))
   }
+
+  const offSessionReleased = rt.onSessionReleased?.((id, { reason } = {}) => {
+    if (reason !== 'idle-unload' && owned.has(id) && isArchivedSession(id)) {
+      scheduleArchivedDispose(id)
+    }
+  }, { includeActiveOwnerOnArchive: true, notifyOnRetroactiveFlush: true })
+
+  // DSH 0.4.0 permanent deletion (`workspaceRegistry.deleteSession`) dispatches
+  // `workspace/session-stop` `{ sessionIds }` and awaits listeners releasing live
+  // AgentHandles before taking deletion reservations. Release every owned handle
+  // that is not an active current Bot/Room chat (i.e. Classic sessions, retired
+  // parts, or tasks) so deletions never stall on `WorkspaceSessionReleaseTimeoutError`.
+  ctx.on?.('workspace/session-stop', async ({ sessionIds, sessionId } = {}) => {
+    if (stopped) return
+    const ids = Array.isArray(sessionIds) ? sessionIds : (typeof sessionId === 'string' && sessionId !== '' ? [sessionId] : [])
+    const tasks = []
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === '') continue
+      if (rt.isBotSession?.(id) === true || rt.roomOwners?.has?.(id) === true) continue
+      const handle = owned.get(id)
+      if (handle === undefined) continue
+      tasks.push((async () => {
+        try { handle.agent?.cancel?.() } catch {}
+        if (owned.get(id) === handle) owned.delete(id)
+        try {
+          await Promise.resolve(handle.dispose?.())
+        } catch (error) {
+          rt.warn?.('ds-bot: releasing stopped Session %s failed: %s', id, error)
+        }
+      })())
+    }
+    if (tasks.length > 0) await Promise.allSettled(tasks)
+  })
+
+  ctx.on?.('session/event', (session) => {
+    const id = session?.id
+    if (typeof id === 'string' && (owned.has(id) || lastActiveAt.has(id))) touchSession(id)
+  })
 
   ctx.on?.('agent/status', ({ agent }) => {
     const id = agent?.id ?? agent?.session?.id
-    if (agent?.status === 'idle' && isArchivedSession(id)) scheduleArchivedDispose(id)
+    if (typeof id !== 'string') return
+    touchSession(id)
+    if (agent?.status === 'idle' && owned.has(id) && isArchivedSession(id)) {
+      scheduleArchivedDispose(id)
+    }
   })
+
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id ?? agent?.session?.id
+    if (typeof id !== 'string') return
     if (owned.get(id)?.agent === agent) owned.delete(id)
+    lastActiveAt.delete(id)
   })
+
   ctx.on?.('workspace/session-archived', ({ sessionId }) => {
     scheduleArchivedDispose(sessionId)
   })
-  ctx.effect?.(() => () => {
-    stopped = true
-    resuming.clear()
-    disposing.clear()
-    leases.clear()
-    scheduledArchives.clear()
+
+  ctx.effect?.(() => {
+    const timer = idleUnloadMs > 0
+      ? runWithoutInitiator(ownerAgents(), () => {
+          const handle = setInterval(() => { void runSweep() }, sweepIntervalMs)
+          handle.unref?.()
+          return handle
+        })
+      : undefined
+    return () => {
+      stopped = true
+      offSessionReleased?.()
+      if (timer !== undefined) clearInterval(timer)
+      // Keep live AgentHandles and active follow counts in the shared host-keyed
+      // maps across in-place plugin hot reloads so the replacement runtime adopts
+      // handles and keeps viewed chats protected until their follow streams close.
+      lastActiveAt.clear()
+      for (const entry of resuming.values()) {
+        clearTimeout(entry.cancelTimer)
+        entry.cancelTimer = undefined
+        entry.cancelDeadline = undefined
+      }
+      // In-progress activations stay visible to the replacement runtime through
+      // the host-shared map; their cancel timers are runtime-local and may be
+      // re-armed by the next resolver. Cancelling entries stay owned by the old
+      // themselves when the temporary registry entry has actually rolled back.
+      disposing.clear()
+      leases.clear()
+      idleUnloading.clear()
+      tearingDown.clear()
+      archivedDisposing.clear()
+      checkingIdleActivity.clear()
+    }
   }, 'ds-bot: session pool')
 
+  const sessionPoolStats = () => ({
+    owned: owned.size,
+    ownedIds: [...owned.keys()],
+    liveAgents: ownerAgents()?.list?.()?.length ?? 0,
+    liveSessions: service('sessions')?.list?.()?.length ?? 0,
+    activeFollowers: activeFollowers.size,
+    activeLeases: leases.size,
+    // Which Sessions hold a lease: a test that waits on its own kickoffs can name them instead of
+    // failing on unrelated background work that happens to hold one.
+    activeLeaseIds: [...leases.keys()],
+    unloadedCount,
+    resumedCount,
+    idleUnloadMs,
+  })
+
   Object.assign(rt, {
-    forkAgentExecution,
-    discardAgentExecution,
     resolveAgent,
     liveAgent,
     resolveLiveAgent,
@@ -891,16 +1626,15 @@ export function install(rt) {
     inspectSession,
     createManagedSession,
     forkManagedSession,
+    forkAgentExecution,
+    discardAgentExecution,
+    touchSession,
     withSessionLease,
-    isSessionDisposing: id => disposing.has(id),
-    sessionPoolStats: () => ({
-      owned: owned.size,
-      ownedIds: [...owned.keys()],
-      liveAgents: ownerAgents()?.list?.()?.length ?? 0,
-      liveSessions: service('sessions')?.list?.()?.length ?? 0,
-      activeLeases: leases.size,
-      unloadedCount,
-      resumedCount,
-    }),
+    holdSessionFollow,
+    evictIdleSessions,
+    isIdleUnloading: id => idleUnloading.has(id),
+    isSessionDisposing: id => tearingDown.has(id) || disposing.has(id) || idleUnloading.has(id),
+    isCheckingIdleActivity: id => checkingIdleActivity.has(id),
+    sessionPoolStats,
   })
 }

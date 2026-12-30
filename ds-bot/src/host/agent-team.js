@@ -342,7 +342,7 @@ export function createAgentTeamService(rt) {
     if (failure) throw failure
   }
 
-  async function guardWorkerStep({ agent, turn, step, messages }) {
+  async function guardWorkerStep({ agent, turn, step, messages = [] }) {
     const sessionId = agent?.session?.id
     if (!sessionId) return
     if (step > 1) await guardWorker(agent, turn)

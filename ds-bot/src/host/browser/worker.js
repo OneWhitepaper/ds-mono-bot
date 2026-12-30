@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawnSync } from 'node:child_process'
 import { gateScope } from './gate.js'
 import { openBotBrowser } from './session.js'
+import { redactBrowserDiagnosticUrl } from './url-safety.js'
 
 const DISCONNECT_CLOSE_TIMEOUT_MS = 1_500
 const FATAL_CLOSE_TIMEOUT_MS = 1_500
@@ -21,6 +22,7 @@ let openingPromise = null
 let openAbortController = null
 let sessionClosePromise = null
 let syncedHold = null
+let lastRequestedUrl = ''
 let fatalHandling = false
 let shuttingDown = false
 let shutdownTimer = null
@@ -42,6 +44,7 @@ function serializeError(error) {
       name: error.name || 'Error',
       message: error.message || String(error),
       ...(typeof error.code === 'string' ? { code: error.code } : {}),
+      ...(typeof error.stack === 'string' ? { stack: error.stack.slice(0, 4_000) } : {}),
     }
   }
   return { name: 'Error', message: String(error ?? 'Unknown error') }
@@ -74,6 +77,17 @@ function safeSessionUrl() {
   } catch {
     return ''
   }
+}
+
+function collectDiagnosticUrls() {
+  const seen = new Set()
+  const add = raw => {
+    const clean = redactBrowserDiagnosticUrl(raw)
+    if (clean) seen.add(clean)
+  }
+  add(safeSessionUrl())
+  add(lastRequestedUrl)
+  return [...seen]
 }
 
 function invokeHostCallback(name, args, callId, signal) {
@@ -147,11 +161,17 @@ function killWindowsTreeBeforeExit() {
   try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
 }
 
-function handleFatal(kind) {
+function handleFatal(kind, error) {
   if (fatalHandling) return
   fatalHandling = true
   process.exitCode = 1
   openAbortController?.abort(new Error(`Browser worker ${kind}.`))
+  const serialized = serializeError(error)
+  const urls = collectDiagnosticUrls()
+  const urlPart = urls.length > 0 ? ` [urls: ${urls.join(', ')}]` : ''
+  try {
+    process.stderr.write(`ds-bot browser worker ${kind}${urlPart}: ${serialized.stack || `${serialized.name}: ${serialized.message}`}\n`)
+  } catch {}
   for (const controller of callAborts.values()) controller.abort(new Error(`Browser worker ${kind}.`))
   callAborts.clear()
   const finishExit = () => {
@@ -170,20 +190,20 @@ function handleFatal(kind) {
     })
   }
   const fallback = setTimeout(finishExit, FATAL_EXIT_FALLBACK_MS)
-  send({ type: 'fatal', kind }, () => {
+  send({ type: 'fatal', kind, error: serialized, urls }, () => {
     clearTimeout(fallback)
     finishExit()
   })
 }
 
-process.on('unhandledRejection', () => handleFatal('unhandledRejection'))
-process.on('uncaughtException', () => handleFatal('uncaughtException'))
+process.on('unhandledRejection', error => handleFatal('unhandledRejection', error))
+process.on('uncaughtException', error => handleFatal('uncaughtException', error))
 process.on('error', error => {
   if (error && IPC_CLOSE_CODES.has(error.code)) {
     shutdownAndExit(1_500)
     return
   }
-  handleFatal('error')
+  handleFatal('error', error)
 })
 
 function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
@@ -267,13 +287,16 @@ async function handleOpen(message) {
       syncedHold = hold ?? null
       send({ type: 'event', name: 'hold', hold: hold ?? null })
     },
-    onScriptHandoff: async (reason, note, origin, signal) => {
-      const result = await invokeHostCallback('handoff', [reason, note, origin], callIdScope.getStore() ?? null, signal)
-      syncedHold = result?.hold ?? null
+    onActivity: options.hasOnActivity
+      ? () => send({ type: 'event', name: 'activity' })
+      : undefined,
+    onScriptHandoff: async (reason, note, origin) => {
+      const result = await invokeHostCallback('handoff', [reason, note, origin], callIdScope.getStore() ?? null)
+      syncedHold = result?.hold ?? syncedHold
       return result?.message ?? ''
     },
-    onScriptResume: async (origin, signal) => {
-      const result = await invokeHostCallback('resume', [origin], callIdScope.getStore() ?? null, signal)
+    onScriptResume: async (origin) => {
+      const result = await invokeHostCallback('resume', [origin], callIdScope.getStore() ?? null)
       syncedHold = null
       return result?.message ?? ''
     },
@@ -312,8 +335,7 @@ async function handleOpen(message) {
     })
   } catch (error) {
     if (!fatalHandling && !shuttingDown) {
-      const failure = options.hasConnect ? new Error('The browser worker could not attach to the app browser.') : error
-      send({ type: 'reply', id, ok: false, error: serializeError(failure) })
+      send({ type: 'reply', id, ok: false, error: serializeError(error) })
     }
   } finally {
     if (openingPromise === openTask) openingPromise = null
@@ -335,6 +357,9 @@ async function handleCall(message) {
   if (!ALLOWED_METHODS.has(method) || typeof session[method] !== 'function') {
     send({ type: 'reply', id, ok: false, error: serializeError(new Error(`Unsupported browser session method: ${String(method)}`)) })
     return
+  }
+  if (method === 'open' && typeof args[0] === 'string') {
+    lastRequestedUrl = args[0]
   }
   if (method === 'close') {
     closingByRpc = true
@@ -365,15 +390,16 @@ async function handleCall(message) {
     }
     return
   }
-  const abortController = new AbortController()
-  callAborts.set(id, abortController)
-  const remoteGate = hasGate ? async (action, gateSignal) => {
-    const signal = gateSignal ? AbortSignal.any([abortController.signal, gateSignal]) : abortController.signal
-    await invokeHostCallback('gate', [action], id, signal)
-    signal.throwIfAborted()
-  } : undefined
+  const remoteGate = hasGate
+    ? async (action, gateSignal) => invokeHostCallback('gate', [action], id, gateSignal)
+    : undefined
+  let abortController = null
   const callArgs = decodeArgs(args)
-  if (method === 'runScript') callArgs[2] = abortController.signal
+  if (method === 'runScript') {
+    abortController = new AbortController()
+    callAborts.set(id, abortController)
+    callArgs[2] = abortController.signal
+  }
   try {
     const value = await callIdScope.run(id, () => gateScope.run(remoteGate, () => session[method](...callArgs)))
     const reply = {
@@ -417,7 +443,7 @@ async function handleCall(message) {
       })
     }
   } finally {
-    callAborts.delete(id)
+    if (abortController) callAborts.delete(id)
   }
 }
 

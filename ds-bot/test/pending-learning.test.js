@@ -18,7 +18,7 @@ function createHarness() {
   }
   const removeListener = (type, fn) => listeners.get(type)?.delete(fn)
   const dispatch = (type, event) => {
-    for (const fn of Array.from(listeners.get(type) ?? [])) fn(event)
+    for (const fn of [...(listeners.get(type) ?? [])]) fn(event)
   }
   const timers = new Map()
   let nextTimer = 1
@@ -46,6 +46,8 @@ function createHarness() {
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
     createContext: () => ({}),
+    useCallback: fn => fn,
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
     useState(initial) {
       const inst = currentInst
       const i = hookIdx++
@@ -137,7 +139,7 @@ function createHarness() {
   function render(element) {
     const seen = new Set()
     const tree = mount(element, 'root', seen)
-    for (const [key, inst] of Array.from(instances.entries())) {
+    for (const [key, inst] of [...instances.entries()]) {
       if (seen.has(key)) continue
       for (const slot of inst.hooks) {
         if (slot && typeof slot.cleanup === 'function') slot.cleanup()
@@ -322,4 +324,24 @@ test('pending panels fit the header column instead of the viewport at every brea
   assert.doesNotMatch(LEARNING_CSS, /\.bt-learning-pending-panel[^{}]*\{[^}]*position:fixed/)
   assert.match(LEARNING_CSS, /\.bt-learning-pending-panel \.bt-q-head\{flex-wrap:wrap\}/)
   assert.match(LEARNING_CSS, /\.bt-learning-pending-panel \.bt-q-text\{flex-basis:140px\}/)
+})
+
+test('a blocked update keeps Decline, and the same card can approve again when permission returns (#4238)', async () => {
+  const harness = createHarness()
+  const { ProposalCard } = harness.exports
+  const answers = []
+  const actions = { learningAnswer: (id, approve) => answers.push([id, approve]) }
+  const renderCard = approvalBlocked => harness.render({
+    type: ProposalCard,
+    props: { proposal: { ...skill, kind: 'skill', action: 'update', approvalBlocked }, actions },
+  })
+  const button = (tree, name) => collect(tree).find(n => n.type === 'button' && n.props.className?.includes('bt-learning-' + name))
+  const blocked = renderCard(true)
+  assert.equal(button(blocked, 'approve').props.disabled, true)
+  assert.match(textOf(blocked), /cannot edit this skill/)
+  assert.equal(!!button(renderCard(undefined), 'approve').props.disabled, false)
+  const decline = button(renderCard(true), 'decline')
+  assert.ok(!decline.props.disabled)
+  await decline.props.onClick()
+  assert.deepEqual(answers, [['skill', false]])
 })

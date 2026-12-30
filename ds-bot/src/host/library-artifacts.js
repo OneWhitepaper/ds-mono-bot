@@ -7,7 +7,7 @@ import { agentHistoryIds, agentHistoryVersions } from './agent-history.js'
 import { SOURCE_KIND } from './constants.js'
 import { artifactThumbnail } from './library-artifact-preview.js'
 import { openFileWithinRoot, drainFileHandle } from './safe-file.js'
-import { officeFilePreview, supportsOfficePreview } from './workspace-panel.js'
+import { createOfficeConversionState, officeFilePreview, supportsOfficePreview } from './workspace-panel.js'
 
 const EVENT_PAGE = 160
 const ROOM_PAGE = 200
@@ -101,6 +101,7 @@ export function createLibraryArtifacts(rt) {
   const lifetime = new AbortController()
   const requestSignal = signal => signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
   let turn = 0
+  const officeConversionState = createOfficeConversionState()
   let request = Promise.resolve()
 
   const stopSessionEvents = ctx.on('session/event', (session, event) => {
@@ -554,7 +555,7 @@ export function createLibraryArtifacts(rt) {
         const { name, mime } = entry
         return preview && supportsOfficePreview(name)
           ? officeFilePreview({ name, mime, size: bytes.length }, {
-            readBytes: () => bytes, source: () => bytes,
+            readBytes: () => bytes, source: () => bytes, officeConversionState,
             convert: typeof rt.convertOfficeToPdf === 'function' ? rt.convertOfficeToPdf : undefined,
             signal,
           })

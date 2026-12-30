@@ -126,7 +126,7 @@ export function install(rt, { desktop = process.env.DS_BOT_APP === '1' } = {}) {
     if (agent) {
       try {
         const ownedRegistry = rt.codeModeRegistryFor?.(agent)
-        const enumerate = ownedRegistry ? () => ownedRegistry.native.getAll(agent)
+        const enumerate = ownedRegistry ? () => ownedRegistry.visibleTools(ownedRegistry.registrations(agent))
           : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
             : typeof tools?.definitions === 'function' ? () => tools.definitions(agent) : undefined
         if (enumerate) {

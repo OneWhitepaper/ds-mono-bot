@@ -6,8 +6,8 @@ function toolAvailable(rt, context, name) {
   const tools = workflowToolService(rt, context.agent)
   if (tools?.get?.(name, context.agent)) return true
   if (hidden?.has('run_code') || !tools?.get?.('run_code', context.agent)) return false
-  const program = rt.codeModeRegistryFor?.(context.agent)?.program
-  return program ? program.bindings(context.agent).some(tool => tool.name === name) : undefined
+  const program = rt.codeModeRegistryFor?.(context.agent)
+  return program ? program.bindings(context.agent).has(name) : undefined
 }
 
 export function previewScriptCapabilities(rt, context, calls, jobs) {

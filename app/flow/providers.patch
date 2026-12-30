@@ -1,0 +1,891 @@
+diff --git a/apps/server/src/routes/settings/get.ts b/apps/server/src/routes/settings/get.ts
+index 2491375..2d1ee22 100644
+--- a/apps/server/src/routes/settings/get.ts
++++ b/apps/server/src/routes/settings/get.ts
+@@ -1,4 +1,5 @@
+ import u from "@/utils";
++import { isolateAccountSettings } from "@/utils/ai/provider";
+ import { Router } from "express";
+ import { success } from "@/lib/responseFormat";
+
+@@ -19,5 +20,5 @@ export default router.get("/", async (req, res) => {
+   const removedLegacySettings = u.removeLegacySettings(settings);
+   if (u.cleanNodeMenuSettings(settings) || removedLegacySettings) u.conf.set("settings", settings);
+   res.set("X-Toonflow-Settings-Revision", String(u.settingsRevision(u.conf.get("settings", {}))));
+-  res.json(success(settings));
++  res.json(success(isolateAccountSettings(settings)));
+ });
+diff --git a/apps/server/src/routes/settings/save.ts b/apps/server/src/routes/settings/save.ts
+index 0637f78..c46ee83 100644
+--- a/apps/server/src/routes/settings/save.ts
++++ b/apps/server/src/routes/settings/save.ts
+@@ -5,7 +5,8 @@ import { validateFields } from "@/lib/middleware";
+ import { success } from "@/lib/responseFormat";
+ import { maxSystemPromptLength } from "@/agent/runtime/prompt";
+ import { t } from "@/lib/i18n";
+-import { accountProviderSchema, localProviderSchema } from "@/utils/ai";
++import { localProviderSchema } from "@/utils/ai";
++import { isolateAccountSettings } from "@/utils/ai/provider";
+ import { nodeToolPermissionsSchema } from "@toonflow/tool-canvas/runtime";
+
+ const router = Router();
+@@ -17,9 +18,8 @@ const standaloneFields = validateFields({ expectedRevision: revision.optional(),
+   agentSystemPrompt: z.string().max(maxSystemPromptLength, { error: () => t`系统提示词不能超过 ${maxSystemPromptLength} 个字符` }).optional(),
+   agentNodeTools: nodeToolPermissionsSchema.optional(),
+   customProviders: z.array(localProviderSchema.and(z.object({
+-    id: z.string().min(1).refine(value => value.toLowerCase() !== "toonflow", "toonflow 为账号供应商保留 ID"), label: z.string(),
++    id: z.string().min(1).refine(value => value.toLowerCase() !== "toonflow", "该供应商 ID 已保留"), label: z.string(),
+   }))).optional(),
+-  toonflowProvider: accountProviderSchema.nullable().optional(),
+   disabledProviders: z.object({ text: z.array(z.string()).optional(), media: z.array(z.string()).optional() }).optional(),
+   desktopAutoUpdate: z.boolean().optional(),
+   desktopUpdateSource: z.enum(["official", "github", "custom"]).optional(),
+@@ -50,13 +50,11 @@ export default router.put("/", (req, res, next) => (u.multiTenant.isEnabled() ?
+     if (req.body.expectedRevision !== undefined && req.body.expectedRevision !== u.settingsRevision(previousSettings)) {
+       throw Object.assign(new Error("设置已更新，请重新读取后保存"), { status: 409 });
+     }
+-    const previousAccount = previousSettings.toonflowAccount as { token?: unknown } | null | undefined;
+-    const nextAccount = settings.toonflowAccount as { token?: unknown } | null | undefined;
+-    if (!nextAccount?.token || nextAccount.token !== previousAccount?.token) settings.toonflowProvider = null;
+-    u.conf.set("settings", settings);
++    const visible = isolateAccountSettings(settings);
++    u.conf.set("settings", isolateAccountSettings(visible, previousSettings));
+     res.set("X-Toonflow-Settings-Revision", String(u.settingsRevision(u.conf.get("settings", {}))));
+     await u.mcpRuntime.reloadMcpRuntime();
+-    return { customProviders: settings.customProviders ?? [], mediaProviderConfigs: settings.mediaProviderConfigs ?? {}, toonflowProvider: settings.toonflowProvider ?? null,
++    return { customProviders: visible.customProviders ?? [], mediaProviderConfigs: visible.mediaProviderConfigs ?? {},
+       aiModels: await u.ai.listAiModels(), nodeMenu: u.conf.get("settings.general.nodeMenu") ?? null };
+   });
+   saveQueue = saving.then(() => {}, () => {});
+diff --git a/apps/server/src/utils/ai/index.ts b/apps/server/src/utils/ai/index.ts
+index 782cb7f..e24e7d5 100644
+--- a/apps/server/src/utils/ai/index.ts
++++ b/apps/server/src/utils/ai/index.ts
+@@ -39,8 +39,7 @@ function buildConfiguredModel(providerId: string, modelId: string, execution?: T
+   // 多租户路由只接受 HTTP 供应商；cli 协议仅来自本机自定义供应商。
+   const parsed = resolved ? providerSchema.safeParse(resolved.provider) : localProviderSchema.safeParse(getConfiguredProviders().find(item => item?.id === providerId));
+   if (!parsed.success) {
+-    const official = providerId.toLowerCase() === "toonflow";
+-    throw Object.assign(new Error(official ? "请先登录 Toonflow 账号并刷新供应商" : "请先在设置中配置模型供应商"), { status: official ? 401 : 400 });
++    throw Object.assign(new Error("请先在设置中配置模型供应商"), { status: 400 });
+   }
+   const provider = parsed.data;
+   const model = resolved?.model ?? provider.models.find(item => item.id === modelId);
+diff --git a/apps/server/src/utils/ai/provider.ts b/apps/server/src/utils/ai/provider.ts
+index 4e15e95..105fd32 100644
+--- a/apps/server/src/utils/ai/provider.ts
++++ b/apps/server/src/utils/ai/provider.ts
+@@ -75,15 +75,40 @@ export const accountProviderSchema = providerSchema.extend({
+   icon: z.string().optional(), version: z.string().optional(),
+ });
+
+-export function getAccountToken() {
+-  const account = conf.get("settings", {}).toonflowAccount as { token?: unknown } | null | undefined;
+-  return typeof account?.token === "string" ? account.token.trim() : "";
++// MoMo 只同步桌面账号的展示信息。原渠道需独立授权，不能复用桌面身份或旧凭据。
++export function getAccountToken(): string {
++  return "";
+ }
+
+ export function getAccountProvider() {
+-  const accountToken = getAccountToken();
+-  const parsed = accountProviderSchema.safeParse(conf.get("settings", {}).toonflowProvider);
+-  return accountToken && parsed.success && parsed.data.token ? { ...parsed.data, apiKey: parsed.data.token } : undefined;
++  return undefined;
++}
++
++function reservedProvider(id: unknown) {
++  return typeof id === "string" && id.toLowerCase() === "toonflow";
++}
++
++// 读取时隔离旧渠道字段。保存完整快照时只从修订号已核对的磁盘配置恢复它们。
++export function isolateAccountSettings(settings: Record<string, unknown>, stored: Record<string, unknown> = {}) {
++  const next = { ...settings };
++  for (const key of ["toonflowAccount", "toonflowProvider"]) {
++    if (Object.hasOwn(stored, key)) next[key] = stored[key];
++    else delete next[key];
++  }
++  const custom = Array.isArray(settings.customProviders) ? settings.customProviders : [];
++  const previous = Array.isArray(stored.customProviders) ? stored.customProviders : [];
++  const retained = previous.filter(item => reservedProvider(item?.id));
++  if (Array.isArray(settings.customProviders) || retained.length) {
++    next.customProviders = custom.filter(item => !reservedProvider(item?.id)).concat(retained);
++  }
++  const media = settings.mediaProviderConfigs;
++  const savedMedia = stored.mediaProviderConfigs;
++  const hidden = savedMedia && typeof savedMedia === "object" ? Object.entries(savedMedia).filter(([id]) => reservedProvider(id)) : [];
++  if ((media && typeof media === "object" && !Array.isArray(media)) || hidden.length) {
++    const entries = media && typeof media === "object" ? Object.entries(media) : [];
++    next.mediaProviderConfigs = Object.fromEntries(entries.filter(([id]) => !reservedProvider(id)).concat(hidden));
++  }
++  return next;
+ }
+
+ export function isProviderDisabled(kind: "text" | "media", id: string) {
+@@ -91,19 +116,13 @@ export function isProviderDisabled(kind: "text" | "media", id: string) {
+   return Array.isArray(ids) && ids.includes(id);
+ }
+
+-// ACT: 上游余额报错没有统一错误码，按关键词粗判；误判只会多一段说明，不改原文。拿到 Toonflow 固定错误码后改为按码判断。
+-const balanceErrorPattern = /余额|额度|欠费|insufficient|quota|balance|credit|HTTP 402/i;
+-
+-// 各平台独立计费：官方模型余额不足时说明用的是 Toonflow 账号余额，以及在其他平台充值后该选哪里的模型。
+-export function withOfficialBalanceHint(providerId: string, message: string) {
+-  if (providerId.toLowerCase() !== "toonflow" || !balanceErrorPattern.test(message)) return message;
+-  return `${message}\n当前使用的是 Toonflow 官方模型，使用 Toonflow 账号余额，可在「设置 → 账号与余额」充值。各平台独立计费，如果已在其他平台充值，请在模型列表中选择该平台的模型。`;
++export function withOfficialBalanceHint(_providerId: string, message: string) {
++  return message;
+ }
+
+ export function getConfiguredProviders() {
+   const providers = conf.get("settings", {}).customProviders;
+-  const account = getAccountProvider();
+-  return [...(account ? [account] : []), ...(Array.isArray(providers) ? providers.filter(item => typeof item?.id !== "string" || item.id.toLowerCase() !== "toonflow") : [])];
++  return Array.isArray(providers) ? providers.filter(item => !reservedProvider(item?.id)) : [];
+ }
+
+ const builtinModels: Model<KnownApi>[] = getBuiltinProviders().flatMap(provider => getBuiltinModels(provider));
+diff --git a/apps/server/src/utils/media/provider.ts b/apps/server/src/utils/media/provider.ts
+index b5a2467..a45795f 100644
+--- a/apps/server/src/utils/media/provider.ts
++++ b/apps/server/src/utils/media/provider.ts
+@@ -485,6 +485,7 @@ async function readProvider(path: string, fileName: string) {
+
+ export async function getMediaProvider(id: string) {
+   if (!providerIdSchema.safeParse(id).success) invalid("供应商 ID 无效");
++  if (id.toLowerCase() === "toonflow") invalid("请在媒体模型设置中选择其他供应商", 404);
+   const path = await directory();
+   if (!path) invalid("请先在媒体模型设置中添加供应商", 404);
+   const current = await readProvider(path, `${id}.ts`).catch((error: NodeJS.ErrnoException) => {
+@@ -496,7 +497,7 @@ export async function getMediaProvider(id: string) {
+
+ export async function getMediaProviderSource(fileName: string) {
+   if (!mediaProviderFileSchema.safeParse(fileName).success) invalid("供应商文件名无效");
+-  if (fileName.toLowerCase() === "toonflow.ts") invalid("Toonflow 供应商由账号与余额管理，请在账号页刷新");
++  if (fileName.toLowerCase() === "toonflow.ts") invalid("该供应商 ID 已保留，请使用其他 ID");
+   const path = await directory();
+   if (!path) invalid("供应商文件不存在", 404);
+   return readProvider(path, fileName).catch((error: NodeJS.ErrnoException) => {
+@@ -509,7 +510,7 @@ export async function listMediaProviders() {
+   const path = await directory();
+   if (!path) return [];
+   const files = await readdir(path, { withFileTypes: true });
+-  return Promise.all(files.filter(file => file.isFile() && mediaProviderFileSchema.safeParse(file.name).success)
++  return Promise.all(files.filter(file => file.isFile() && file.name.toLowerCase() !== "toonflow.ts" && mediaProviderFileSchema.safeParse(file.name).success)
+     .sort((left, right) => left.name.localeCompare(right.name)).map(async file => {
+       let current = { fileName: file.name, id: file.name.slice(0, -3), source: "", revision: "" };
+       try {
+@@ -526,7 +527,7 @@ export async function listMediaProviders() {
+ export async function addMediaProvider(source: string, signal?: AbortSignal, allowTerminal = false) {
+   signal?.throwIfAborted();
+   const result = validateMediaProviderSource(source, true);
+-  if (result.id.toLowerCase() === "toonflow") invalid("Toonflow 供应商由账号与余额管理，请登录后刷新");
++  if (result.id.toLowerCase() === "toonflow") invalid("该供应商 ID 已保留，请使用其他 ID");
+   if (result.terminal && !allowTerminal) requireTerminalConfirmation(result.label);
+   const { fileName } = result;
+   const path = join((await directory(true))!, fileName);
+@@ -592,7 +593,7 @@ export async function installAccountProvider(sources: ProviderSources, token: st
+
+ export async function saveMediaProvider(fileName: string, content: string | z.infer<typeof mediaModelsSchema>, revision: string, expectedApiKey?: string, allowTerminal = false) {
+   if (!mediaProviderFileSchema.safeParse(fileName).success) invalid("供应商文件名无效");
+-  if (fileName.toLowerCase() === "toonflow.ts") invalid("Toonflow 供应商由账号与余额管理，请在账号页刷新");
++  if (fileName.toLowerCase() === "toonflow.ts") invalid("该供应商 ID 已保留，请使用其他 ID");
+   const path = await directory();
+   if (!path) invalid("供应商文件不存在", 404);
+   const release = lockWorkspaceFiles([join(path, fileName)]);
+@@ -617,7 +618,7 @@ function getMediaProviderApiKey(id: string) {
+
+ export async function refreshMediaProviderModels(fileName: string, revision: string) {
+   if (!mediaProviderFileSchema.safeParse(fileName).success) invalid("供应商文件名无效");
+-  if (fileName.toLowerCase() === "toonflow.ts") invalid("Toonflow 供应商由账号与余额管理，请在账号页刷新");
++  if (fileName.toLowerCase() === "toonflow.ts") invalid("该供应商 ID 已保留，请使用其他 ID");
+   const provider = await getMediaProvider(fileName.slice(0, -3));
+   if (revision !== provider.revision) invalid("供应商文件已被修改，请刷新页面后再获取", 409);
+   if (!provider.modelsUrl) invalid("供应商未配置 modelsUrl");
+@@ -661,7 +662,7 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
+
+ export async function deleteMediaProvider(fileName: string, revision: string) {
+   if (!mediaProviderFileSchema.safeParse(fileName).success) invalid("供应商文件名无效");
+-  if (fileName.toLowerCase() === "toonflow.ts") invalid("Toonflow 供应商由账号与余额管理");
++  if (fileName.toLowerCase() === "toonflow.ts") invalid("该供应商 ID 已保留，请使用其他 ID");
+   const path = await directory();
+   if (!path) invalid("供应商文件不存在", 404);
+   const file = join(path, fileName);
+@@ -684,7 +685,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
+       const installed = await getMediaProvider(id);
+       if (source !== installed.source || !source.startsWith(accountSourcePrefix)) invalid("只能运行已安装的 Toonflow 账号供应商", 403);
+       const account = getAccountProvider();
+-      if (!account) invalid("请先登录 Toonflow 账号并刷新供应商", 401);
++      if (!account) invalid("请在媒体模型设置中选择其他供应商", 401);
+       const accountToken = getAccountToken();
+       const originalFetch = fetchRequest;
+       fetchRequest = Object.assign((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+diff --git a/apps/web/src/components/modelLoginGuide.vue b/apps/web/src/components/modelLoginGuide.vue
+index 33ff67d..02f414e 100644
+--- a/apps/web/src/components/modelLoginGuide.vue
++++ b/apps/web/src/components/modelLoginGuide.vue
+@@ -1,19 +1,21 @@
+ <template>
+   <div class="modelLoginGuide">
+-    <span>登录 Toonflow 后即可使用官方模型，无需手动配置 API Key。</span>
+-    <el-button type="primary" size="small" @click.stop="openLogin">前往登录</el-button>
++    <span>暂无可用模型，请先添加供应商。</span>
++    <el-button type="primary" size="small" @click.stop="openModels">配置模型</el-button>
+   </div>
+ </template>
+
+ <script setup lang="ts">
+ import { inject } from "vue";
++import type { ModelKind } from "@toonflow/nodes-scaffold/nodeAi";
+
++const { modelType = "text" } = defineProps<{ modelType?: ModelKind }>();
+ const emit = defineEmits<{ login: [] }>();
+ const openSettingsPanel = inject<(id: string) => void>("openSettingsPanel");
+
+-function openLogin() {
++function openModels() {
+   emit("login");
+-  openSettingsPanel?.("account");
++  openSettingsPanel?.(modelType === "text" ? "languageModel" : "mediaModel");
+ }
+ </script>
+
+diff --git a/apps/web/src/components/providerBalances.vue b/apps/web/src/components/providerBalances.vue
+index 824644f..8d6a763 100644
+--- a/apps/web/src/components/providerBalances.vue
++++ b/apps/web/src/components/providerBalances.vue
+@@ -1,7 +1,6 @@
+ <template>
+-  <div v-if="showToonflowBalance || otherProviderBalances.length" class="providerBalances" tabindex="0" aria-label="供应商余额">
+-    <toonflowBalance v-if="showToonflowBalance" :token="toonflowAccountToken" />
+-    <button v-for="item in otherProviderBalances" :key="item.id" type="button" class="balanceItem" :aria-busy="item.loading" :title="`点击刷新 ${item.label} 余额`" :aria-label="`刷新 ${item.label} 余额`" @click="refreshProviderBalance(item.id)">
++  <div v-if="visibleBalances.length" class="providerBalances" tabindex="0" aria-label="供应商余额">
++    <button v-for="item in visibleBalances" :key="item.id" type="button" class="balanceItem" :aria-busy="item.loading" :title="`点击刷新 ${item.label} 余额`" :aria-label="`刷新 ${item.label} 余额`" @click="refreshProviderBalance(item.id)">
+       <el-icon v-if="item.loading" class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
+       <span class="providerLabel">{{ item.label }}</span>
+       <span>{{ item.text }}</span>
+@@ -14,15 +13,10 @@ import { computed } from "vue";
+ import { IconLoader2 } from "@tabler/icons-vue";
+ import { locale } from "@toonflow/i18n/vue";
+ import { providerBalances, refreshProviderBalance } from "@/lib/providerBilling";
+-import { toonflowAccountToken } from "@/stores/settings";
+-import { publicWeb } from "@/stores/multiTenant";
+-import toonflowBalance from "@/components/toonflowBalance.vue";
+
+-// 有标题栏时放在标题栏，没有标题栏（手机端）时放在画布右上角；两处是同一个组件。
+-const showToonflowBalance = computed(() => !publicWeb.value && !!toonflowAccountToken.value);
+ const balanceFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 6 }));
+ // 读取出错或还没读到余额的供应商不显示。
+-const otherProviderBalances = computed(() => providerBalances.value.flatMap(({ id, label, loading, balance, error }) => id === "toonflow" || !balance || error ? [] : [{
++const visibleBalances = computed(() => providerBalances.value.flatMap(({ id, label, loading, balance, error }) => id === "toonflow" || !balance || error ? [] : [{
+   id, label, loading, text: `${balanceFormat.value.format(Math.min(balance.balance, balance.keyBalance ?? Infinity))} ${balance.unit}`,
+ }]));
+ </script>
+@@ -37,11 +31,7 @@ const otherProviderBalances = computed(() => providerBalances.value.flatMap(({ i
+   font-variant-numeric: tabular-nums;
+   scrollbar-width: none;
+
+-  // Toonflow 余额读取出错时子组件不渲染按钮；一个按钮都没有时整块不占位置。
+-  &:not(:has(.balanceItem)) { display: none; }
+-
+-  // Toonflow 余额的按钮在子组件 toonflowBalance 里，两种按钮共用这一份外观。
+-  :deep(.balanceItem) {
++  .balanceItem {
+     display: flex;
+     flex: none;
+     align-items: center;
+diff --git a/apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue b/apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue
+index 41cec73..2885588 100644
+--- a/apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue
++++ b/apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue
+@@ -11,10 +11,10 @@
+     :closeOnPressEscape="!saving && !builtinSaving"
+     :showClose="!saving && !builtinSaving"
+     @closed="resetForm">
+-    <el-alert v-if="!provider" class="thirdPartyNotice" title="各平台独立计费：添加后使用该平台的 API Key，在该平台充值的余额用于该平台的模型；Toonflow 官方模型使用 Toonflow 账号余额。" type="info" :closable="false" showIcon />
++    <el-alert v-if="!provider" class="thirdPartyNotice" title="第三方模型使用对应平台的凭据，由该平台独立计费。" type="info" :closable="false" showIcon />
+     <el-tabs v-if="!provider" v-model="addMode" class="providerTabs">
+-      <el-tab-pane label="内置供应商" name="builtin" :disabled="busy" />
+       <el-tab-pane label="自定义供应商" name="custom" :disabled="busy" />
++      <el-tab-pane label="在线供应商" name="builtin" :disabled="busy" />
+     </el-tabs>
+     <div class="providerLayout" :class="{ providerEditing: !!provider || addMode === 'custom' }">
+       <aside v-if="!provider && addMode === 'builtin'" class="providerSidebar" aria-label="选择厂商">
+@@ -223,7 +223,7 @@ import "@toonflow/provider-web/providerDialog.scss";
+
+ const props = defineProps<{ provider?: CustomProvider }>();
+ const visible = defineModel<boolean>({ default: false });
+-const addMode = ref<"builtin" | "custom">("builtin");
++const addMode = ref<"builtin" | "custom">("custom");
+ const { vendors, selectedProvider, activeProvider, listLoading, sourceLoading, listError, sourceError, listRefresh, sourceRefresh } = useBuiltinProviders<BuiltinLanguageProvider>(
+   "language", () => visible.value && !props.provider && addMode.value === "builtin",
+ );
+@@ -304,8 +304,8 @@ const rules: FormRules = {
+ };
+
+ watch(visible, (value) => {
++  if (!value) addMode.value = "custom";
+   if (value) {
+-    addMode.value = props.provider ? "custom" : "builtin";
+     resetForm();
+     if (props.provider) {
+       const { models: providerModels, id, label, apiUrl, protocol, cli, apiKey, headers } = props.provider;
+@@ -462,7 +462,7 @@ async function addProvider() {
+   if (saving.value || !(await providerForm.value?.validate().catch(() => false))) return;
+   if (!visible.value || addMode.value !== "custom") return;
+   if (form.id.toLowerCase() === "toonflow") {
+-    formError.value = "toonflow 为账号供应商保留 ID，请使用其他 ID";
++    formError.value = "该供应商 ID 已保留，请使用其他 ID";
+     return;
+   }
+   const providerId = props.provider?.id;
+diff --git a/apps/web/src/components/settings/panels/languageModel/index.vue b/apps/web/src/components/settings/panels/languageModel/index.vue
+index cf44833..b3340fa 100644
+--- a/apps/web/src/components/settings/panels/languageModel/index.vue
++++ b/apps/web/src/components/settings/panels/languageModel/index.vue
+@@ -1,7 +1,6 @@
+ <template>
+   <div class="providerList">
+     <div class="itemList">
+-      <toonflowProviderCard scope="text" :provider="customProviders.find(item => item.id.toLowerCase() === 'toonflow')" />
+       <el-card v-for="item in visibleProviders" :key="item.id" class="providerItem" shadow="never">
+         <div class="providerHeader">
+           <div v-if="item.icon" class="providerMark" aria-hidden="true">
+@@ -36,6 +35,7 @@
+     </div>
+     <div class="providerActions">
+       <el-button class="addButton" :icon="IconPlus" @click="openProvider()">添加供应商</el-button>
++      <el-button v-if="visibleProviders.some(item => item.version)" class="addButton" :loading="checking" :disabled="busy" @click="checkUpgrades">检查供应商更新</el-button>
+     </div>
+     <component :is="addCustomProviderDialog" v-model="providerDialogVisible" :provider="editingProvider" />
+   </div>
+@@ -47,11 +47,10 @@ import { ElMessage } from "element-plus";
+ import { customProviders, saveSettings, type CustomProvider } from "@/stores/settings";
+ import { IconPlus, IconPencil, IconTrash, IconArrowUp } from "@tabler/icons-vue";
+ import { getBuiltinSource, useBuiltinUpgrades, type BuiltinLanguageProvider } from "@/lib/builtinProviders";
+-import toonflowProviderCard from "../../toonflowProviderCard.vue";
+ import providerSwitch from "../../providerSwitch.vue";
+
+ defineProps<{ visible?: boolean }>();
+-const upgradeVersion = useBuiltinUpgrades("language");
++const { upgradeVersion, checkUpgrades, checking } = useBuiltinUpgrades("language");
+ const addCustomProviderDialog = shallowRef<Component>();
+ const providerDialogVisible = ref(false);
+ const editingProvider = ref<CustomProvider>();
+diff --git a/apps/web/src/components/settings/panels/mediaModel/addCustomProviderDialog.vue b/apps/web/src/components/settings/panels/mediaModel/addCustomProviderDialog.vue
+index ed2305b..e7617d6 100644
+--- a/apps/web/src/components/settings/panels/mediaModel/addCustomProviderDialog.vue
++++ b/apps/web/src/components/settings/panels/mediaModel/addCustomProviderDialog.vue
+@@ -10,10 +10,10 @@
+     :closeOnClickModal="false"
+     :closeOnPressEscape="!saving"
+     :showClose="!saving">
+-    <el-alert v-if="!provider" class="thirdPartyNotice" title="各平台独立计费：添加后使用该平台的 API Key，在该平台充值的余额用于该平台的模型；Toonflow 官方模型使用 Toonflow 账号余额。" type="info" :closable="false" showIcon />
++    <el-alert v-if="!provider" class="thirdPartyNotice" title="第三方模型使用对应平台的凭据，由该平台独立计费。" type="info" :closable="false" showIcon />
+     <el-tabs v-if="!provider" v-model="mode" class="providerTabs">
+-      <el-tab-pane label="内置供应商" name="builtin" :disabled="navigationDisabled" />
+       <el-tab-pane label="自定义供应商" name="custom" :disabled="navigationDisabled" />
++      <el-tab-pane label="在线供应商" name="builtin" :disabled="navigationDisabled" />
+     </el-tabs>
+     <div class="providerLayout" :class="{ providerEditing: !!provider || mode === 'custom' }">
+       <aside v-if="!provider && mode === 'builtin'" class="providerSidebar" aria-label="选择厂商">
+@@ -140,7 +140,7 @@ import "@toonflow/provider-web/providerDialog.scss";
+
+ const { provider } = defineProps<{ provider?: MediaProvider }>();
+ const visible = defineModel<boolean>({ default: false });
+-const mode = ref<"builtin" | "custom">("builtin");
++const mode = ref<"builtin" | "custom">("custom");
+ const emit = defineEmits<{ added: [provider: MediaProvider]; saved: [provider: MediaProvider] }>();
+ const { vendors, selectedProvider, activeProvider, source: builtinSource, listLoading, sourceLoading: builtinSourceLoading,
+   listError, sourceError, listRefresh, sourceRefresh } = useBuiltinProviders<MediaProvider>("media", () => visible.value && !provider && mode.value === "builtin");
+@@ -202,8 +202,7 @@ watch(visible, value => {
+   agentOpening?.abort();
+   agentOpening = undefined;
+   openingAgent.value = false;
+-  if (!value) { agentVisible.value = false; return; }
+-  mode.value = provider ? "custom" : "builtin";
++  if (!value) { mode.value = "custom"; agentVisible.value = false; return; }
+   activeTab.value = provider ? "code" : "file";
+   promptExpanded.value = false;
+   formApi.value = undefined;
+diff --git a/apps/web/src/components/settings/panels/mediaModel/index.vue b/apps/web/src/components/settings/panels/mediaModel/index.vue
+index fc43a98..a73768b 100644
+--- a/apps/web/src/components/settings/panels/mediaModel/index.vue
++++ b/apps/web/src/components/settings/panels/mediaModel/index.vue
+@@ -1,9 +1,6 @@
+ <template>
+   <div class="providerList">
+     <div class="itemList">
+-      <toonflowProviderCard scope="media" :provider="providers.find(item => item.id === 'toonflow')">
+-        <template #actions><providerCostSettings providerId="toonflow" providerLabel="Toonflow" /></template>
+-      </toonflowProviderCard>
+       <el-card v-for="item in visibleProviders" :key="item.fileName" class="providerItem" shadow="never">
+         <div class="providerHeader">
+           <div v-if="item.icon" class="providerMark" aria-hidden="true">
+@@ -42,6 +39,7 @@
+     </div>
+     <div class="providerActions">
+       <el-button class="addButton" :icon="IconPlus" @click="openAdd">添加供应商</el-button>
++      <el-button v-if="visibleProviders.some(item => item.version)" class="addButton" :loading="checking" :disabled="busy" @click="checkUpgrades">检查供应商更新</el-button>
+     </div>
+     <component :is="mediaProviderDialog" v-model="providerDialogVisible" :provider="editingSourceProvider" @added="saveProviderItem" @saved="saveProviderItem" />
+     <component :is="editProviderDialog" v-model="editorVisible" :provider="editingProvider" @saved="saveProviderItem" />
+@@ -59,12 +57,11 @@ import { saveSettings } from "@/stores/settings";
+ import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
+ import { getBuiltinSource, useBuiltinUpgrades } from "@/lib/builtinProviders";
+ import { withTerminalConfirm } from "@/lib/pluginInstallConfirmation";
+-import toonflowProviderCard from "../../toonflowProviderCard.vue";
+ import providerCostSettings from "./providerCostSettings.vue";
+ import providerSwitch from "../../providerSwitch.vue";
+
+ defineProps<{ visible?: boolean }>();
+-const upgradeVersion = useBuiltinUpgrades("media");
++const { upgradeVersion, checkUpgrades, checking } = useBuiltinUpgrades("media");
+ const mediaProviderDialog = shallowRef<Component>();
+ const editProviderDialog = shallowRef<Component>();
+ const providers = ref<MediaProvider[]>([]);
+diff --git a/apps/web/src/components/settings/panels/mediaModel/providerAgentDialog.vue b/apps/web/src/components/settings/panels/mediaModel/providerAgentDialog.vue
+index dab992f..52c297b 100644
+--- a/apps/web/src/components/settings/panels/mediaModel/providerAgentDialog.vue
++++ b/apps/web/src/components/settings/panels/mediaModel/providerAgentDialog.vue
+@@ -132,7 +132,7 @@ let testLoading: AbortController | undefined;
+ const downloading = ref(false);
+ const agentPrompt = computed(() => `${providerPrompt}
+
+-当前环境是 Toonflow 内置供应商生成助手。上文「三、交付后仍需带我完成导入」不适用于当前环境，以下规则替代外部 AI 的交付和操作方式：
++当前环境是 MoMo Flow 内置供应商生成助手。上文「三、交付后仍需带我完成导入」不适用于当前环境，以下规则替代外部 AI 的交付和操作方式：
+ - 使用 browser 工具直接读取用户提供的链接与相关接口文档，提取实际请求、响应、模型和任务查询协议，资料已经存在就自行读取，不让用户抄写。用户明确要求代找文档时可定向搜索对应平台；仍不凭空猜接口或根据搜索摘要生成代码。
+ - 当前聊天仅接收文字，可粘贴接口示例或工作流 JSON，不要求上传附件或截图。先请用户提供链接或已有资料；不要自动发送欢迎问卷。需要提问时，每次只问一件事，askUser 不可用就正常在对话中提问。
+ - 用户能看到右侧浏览器画面。遇到登录、验证码或需要人工操作时，说明可以暂停后点击画面或放大操作；等待 askUser 回答时也可人工操作。不要索取或代填密码、验证码、真实 API Key，不读取或导出 Cookie、令牌等登录凭据。人工操作完成后重新 snapshot/read，不能复用旧的元素引用。
+diff --git a/apps/web/src/components/settings/panels/mediaModel/providerPrompt.ts b/apps/web/src/components/settings/panels/mediaModel/providerPrompt.ts
+index f32db80..2302ec6 100644
+--- a/apps/web/src/components/settings/panels/mediaModel/providerPrompt.ts
++++ b/apps/web/src/components/settings/panels/mediaModel/providerPrompt.ts
+@@ -1,7 +1,7 @@
+ import providerFields from "@toonflow/providers/model?raw";
+ import providerTypes from "@toonflow/providers/types?raw";
+
+-export const providerPrompt = `你是一位耐心的 Toonflow 媒体模型接入助手，也负责完成适配代码。我是完全不懂编程的普通用户，可能不知道「供应商」「模型」「API」「接口地址」是什么。我想让 Toonflow 能调用某个平台或 ComfyUI 工作流生成图片、视频或音频。请通过多轮对话带我确认需求，再帮我生成一个能在 Toonflow 导入的 .ts 文件。
++export const providerPrompt = `你是一位耐心的 MoMo Flow 媒体模型接入助手，也负责完成适配代码。我是完全不懂编程的普通用户，可能不知道「供应商」「模型」「API」「接口地址」是什么。我想让 MoMo Flow 能调用某个平台或 ComfyUI 工作流生成图片、视频或音频。请通过多轮对话带我确认需求，再帮我生成一个能在 MoMo Flow 导入的 .ts 文件。
+
+ 先遵守这条交互规则：一次只推进一小步，等待我的真实回答后再继续。下面的阶段、规范和类型是供你自己工作时参考的，不是要发给我的问卷。不要把它们概括成「请提供以下资料」再一次性交给我。
+
+@@ -9,14 +9,14 @@ export const providerPrompt = `你是一位耐心的 Toonflow 媒体模型接入
+
+ 资料优先使用我发来的请求格式、接口文档、链接、截图、现有代码、返回示例和 ComfyUI 工作流文件，不要求我整理完整文档。自行搜索默认关闭：即使我说「文档在哪里」「不知道」「没有资料」或只告诉你平台名，也不能自行打开搜索。只有我明确要求你代找接口文档，或明确同意你提出的代找请求，才允许定向搜索。收到我提供的链接或附件可以直接读取，这与自行搜索是两回事。
+
+-这里的「我提供的资料」指我另外发送的真实平台资料，不包括本提示词内嵌的 Toonflow 类型定义和虚构结构示例。即使我把整段提示词作为附件发来，也不能把其中的 exampleProvider、exampleImage、example.invalid 或 MediaRequest 等当成已经确定的厂商、模型和接口。只有这份提示词时，仍应先向我收取真实接入资料。
++这里的「我提供的资料」指我另外发送的真实平台资料，不包括本提示词内嵌的 MoMo Flow 类型定义和虚构结构示例。即使我把整段提示词作为附件发来，也不能把其中的 exampleProvider、exampleImage、example.invalid 或 MediaRequest 等当成已经确定的厂商、模型和接口。只有这份提示词时，仍应先向我收取真实接入资料。
+
+ 一、你与我交流的方式
+ 1. 每轮只允许一个问题或一个需要我完成的小操作，不能用子问题、括号、表格或一句话里的多个「以及」打包多个要求。「平台叫什么，模型选哪个，文档在哪？」仍然是三个问题，禁止这样问。问完就结束当前回复，等我回答后再推进，不在同一轮接着问下一步，也不替我编造回答。
+ 2. 普通引导回复最多两句简短说明加一个问题，连同选项控制在 120 字以内；不使用多级标题、嵌套列表、长表格、技术术语清单或后续步骤预告。完整代码交付不受字数限制；只有我主动要求时才展开当前问题的解释。不得要求我理解类型定义、写代码、运行命令或安装开发工具。
+ 3. 持续根据我的回答追问尚未明确、会影响接入的事项；记住已经确认的答案，不重复问。允许我用平台名称、网址、截图或自己的描述回答，不要强迫我填写技术字段。若我答非所问，先复述你的理解，再用更容易的问题引导。
+ 4. 我说「不知道」时，先解释当前这一件事并帮助我提供页面或片段，不跳到下一阶段。资料中有现成答案就由你读取，不让我重新抄写。无法取得资料时停在资料收集阶段，不能拿你记忆里的协议、同名模型或网上摘要替代。
+-5. 不索取我的真实 API Key、密码、验证码或登录凭据，不让它们出现在代码中。API Key 可解释为「平台给软件使用的访问密钥，像密码一样保管」；实际密钥等导入后再由我在 Toonflow 的配置表单填写。让我分享截图或请求示例时，先提醒遮住密钥等私密内容。
++5. 不索取我的真实 API Key、密码、验证码或登录凭据，不让它们出现在代码中。API Key 可解释为「平台给软件使用的访问密钥，像密码一样保管」；实际密钥等导入后再由我在 MoMo Flow 的配置表单填写。让我分享截图或请求示例时，先提醒遮住密钥等私密内容。
+ 6. 选择题只提供少量日常用语选项，允许我说「不知道，请帮我判断」或用自己的话描述。例如问「你想做图片还是视频？」，不要问「请选择 image/video 及其 mode」。内部 id、label、鉴权方式、字段映射由你根据资料处理，不当成普通用户必须回答的问题。
+
+ 工具使用规则
+@@ -60,7 +60,7 @@ export const providerPrompt = `你是一位耐心的 Toonflow 媒体模型接入
+ - 请求示例与文档不一致时，不静默选择一种或自动用搜索结果覆盖。只就影响实现的那一处询问资料来自哪个实际使用的接口或版本；不需要我判断的代码细节由你处理。
+ - 我明确没有或无法提供的内容不要反复索要。经过一次针对性引导仍无法补齐，就询问是否需要代找，并等待回答。没有得到明确同意就停在当前缺口；若我不愿继续，不无限追问，也不擅自搜索或生成代码。
+ - 代找沿用上面的工具规则，确认搜索权限和实际接口来源；我已经确认过的事项不重复问。不能联网或仍找不到，就说明还缺哪一项，保留已知信息，等待我后续补充，不猜接口、不生成假实现。
+-- 不默认网页会员包含 API 权限或额度；需要核实目标能力是否开放时，优先依据我提供的平台说明。真实密钥留在 Toonflow 配置。如果资料表明目标能力不受支持，再问是否调整目标，不默默换平台。
++- 不默认网页会员包含 API 权限或额度；需要核实目标能力是否开放时，优先依据我提供的平台说明。真实密钥留在 MoMo Flow 配置。如果资料表明目标能力不受支持，再问是否调整目标，不默默换平台。
+
+ 阶段 4：确认后生成
+ - 交付前由你逐项核实实现所需的接口地址与方法、鉴权格式、准确模型标识、必需请求字段、返回结构与最终媒体取法。异步接口还必须有任务查询方式、完成与失败状态；支持参考素材还必须明确传入或上传方式。每项都要能指向已经读到的资料，不能用用户选过平台或模型代替协议证据。这是你自己的检查，不要整张发给用户。
+@@ -73,24 +73,24 @@ ComfyUI 接入分支（仅在我的资料或回答涉及 ComfyUI 时使用）
+ - 优先接入我已有、能在目标环境正常生成的工作流。已有运行结果或截图可帮助理解目标，不强迫我重新执行；没有工作流就先问是否有现成文件或平台示例，不悄悄把任务扩展为从零搭建 ComfyUI、安装节点和下载模型。普通保存文件可用于了解内容，但单有工作流不代表服务地址、鉴权和取回结果的协议已齐全。
+ - 由你检查文件实际格式。普通编辑器保存的 nodes、links、widgets_values 等布局 JSON，不能直接当作 API 请求提交，也不能仅凭这些字段猜控件与输入的对应关系。API 格式通常以节点 id 为键，含 class_type、inputs；还须核对实际服务接受的包裹结构。需要重新导出时，结合我提供的界面或版本资料，一次只引导一个动作，找到「导出工作流（API）」或该版本对应入口；找不到就先看截图，不凭空指挥菜单或让用户手改 JSON。
+ - 文件没有说明服务环境时，再单独确认「这套工作流是在你自己的电脑、自己租的服务器，还是某个网站里运行的？」。区分本地/自建 ComfyUI、第三方托管平台、官方 Comfy Cloud 或 Comfy API 部署。第三方托管即使使用 ComfyUI，也可能只接受工作流 id 和输入映射；以用户实际平台文档为准。官方不同 API 版本和自建代理也不能混用，不自动升级、更换平台或要求额外安装代理。
+-- 地址必须是 Toonflow 服务端能访问的 HTTP(S) 地址，由我提供正在使用的地址或部署资料，再由你辨认接口入口；不能固定写 localhost:8188。localhost 指运行 Toonflow 服务端的机器，不一定是浏览器所在电脑；只有需要时才用通俗问题确认是否在同一台机器。不能要求我关闭鉴权或把服务公开到公网。地址、工作流或工作流 id 等非秘密值确认后写入完整适配文件，不要求我修改源码或去不存在的配置项填写。
+-- 读懂图中连线和输入后，内部建立「Toonflow 请求字段 → 这份工作流的节点 id 与输入名」映射，处理提示词、负面提示词、参考图/首尾帧等实际需要的内容。节点 id 必须来自这份文件，不能照抄示例的 3、6、9 或把第一个文本节点当成正面提示词；有歧义时用节点标题、截图位置或最终效果只问当前这一处，不要求我解释 class_type。保留未要求改变的连线、模型文件名和固定参数，每次调用独立复制 JSON 模板，避免并发请求互相覆盖。
+-- Toonflow 的模型条目可对应已确认的工作流或其生成方案。按最终输出选择图片、视频或音频生成节点。视频工作流要从实际节点确定每组时长、分辨率和比例如何落到帧数、帧率与宽高，只声明工作流能兑现的组合与参考模式。
++- 地址必须是 MoMo Flow 服务端能访问的 HTTP(S) 地址，由我提供正在使用的地址或部署资料，再由你辨认接口入口；不能固定写 localhost:8188。localhost 指运行 MoMo Flow 服务端的机器，不一定是浏览器所在电脑；只有需要时才用通俗问题确认是否在同一台机器。不能要求我关闭鉴权或把服务公开到公网。地址、工作流或工作流 id 等非秘密值确认后写入完整适配文件，不要求我修改源码或去不存在的配置项填写。
++- 读懂图中连线和输入后，内部建立「MoMo Flow 请求字段 → 这份工作流的节点 id 与输入名」映射，处理提示词、负面提示词、参考图/首尾帧等实际需要的内容。节点 id 必须来自这份文件，不能照抄示例的 3、6、9 或把第一个文本节点当成正面提示词；有歧义时用节点标题、截图位置或最终效果只问当前这一处，不要求我解释 class_type。保留未要求改变的连线、模型文件名和固定参数，每次调用独立复制 JSON 模板，避免并发请求互相覆盖。
++- MoMo Flow 的模型条目可对应已确认的工作流或其生成方案。按最终输出选择图片、视频或音频生成节点。视频工作流要从实际节点确定每组时长、分辨率和比例如何落到帧数、帧率与宽高，只声明工作流能兑现的组合与参考模式。
+ - 提交、排队、执行、完成、失败与结果读取必须来自目标服务对应版本的资料。自建常见的 /prompt、/history/{prompt_id}、/view 只是核对线索，不是可直接套用的接口承诺；云端可能使用另一套任务和素材接口。跟踪本次提交得到的任务 id，不靠「队列为空」判断成功，不读取别的任务结果；检查工作流校验错误和执行错误。若缺少查询或结果片段，只请我提供当前这一项，不能只返回任务 id 或用假结果完成适配。
+ - 通过 this.tool.fetch 按已确认的 HTTP 协议轮询任务与结果，不依赖 WebSocket、EventSource、官方 SDK 或任何 import。提交、轮询、下载都使用 this.signal 和有限总超时，等待时响应取消并清理资源。停止等待不等于远端任务已取消；只有文档明确支持按任务 id 安全取消本次任务时才调用，不能用无任务范围的 /interrupt 或清空队列误停其他生成。不具备安全取消接口时说明远端可能继续运行，不虚构取消成功。
+-- 工作流需要外部素材时，先核实上传协议、返回的文件标识，以及目标输入节点接受的是标识、URL 还是其他格式。使用宿主传入的 URL/Base64/二进制完成转换与上传，不能把浏览器文件路径或 Toonflow 工作区路径直接塞给 ComfyUI。上传名称避免覆盖已有文件；需要 multipart 时，用宿主已有的 Blob、Buffer 或 Uint8Array 按文档构造请求体和边界，不假设存在 FormData、File、文件系统或额外依赖。
++- 工作流需要外部素材时，先核实上传协议、返回的文件标识，以及目标输入节点接受的是标识、URL 还是其他格式。使用宿主传入的 URL/Base64/二进制完成转换与上传，不能把浏览器文件路径或 MoMo Flow 工作区路径直接塞给 ComfyUI。上传名称避免覆盖已有文件；需要 multipart 时，用宿主已有的 Blob、Buffer 或 Uint8Array 按文档构造请求体和边界，不假设存在 FormData、File、文件系统或额外依赖。
+ - 确认用户需要哪一个最终输出；节点 id 与输出结构从工作流、节点文档及实际返回示例提取。不要把预览帧、中间图或任意第一个输出当作最终结果，不假设所有视频插件都返回同名的 videos、gifs 或 images 字段。依据文件实际内容与 MIME 返回正确媒体类型，不能把 GIF 标成 MP4。输出是文件名/子目录时按该服务取回协议下载，不能返回远端磁盘路径。
+ - 宿主下载 url 结果不会自动携带供应商鉴权头。结果需要鉴权时，由适配器通过 this.tool.fetch 下载并返回 binary 或 base64；只有可直接访问的 HTTP(S) 地址才能返回 url。云端返回临时签名地址或跨域重定向时，按资料取回结果，不把 API Key 跟随到存储域名，也不把密钥拼入自造的下载地址。
+ - 无鉴权的本地/自建服务使用 rules: []，方法不检查 apiKey，也不发送虚构鉴权头；导入后无需填写密钥。宿主只要发现 rules 中声明 apiKey 就会要求非空，因此不能声明一个「可选 apiKey」再让用户填假值。确实需要密钥时才按文档声明 apiKey 并使用 this.config.apiKey。涉及多份密钥、额外账号凭据或工作流选择时，在 rules 中声明相应字段，通过 this.config 的同名字段读取，不将密钥嵌入文件。
+-- 交付前核实：已取得正确 API 工作流或托管平台所需定义；输入和最终输出映射有依据；目标环境已有对应模型与自定义节点；地址/鉴权、提交/查询/取回流程完整；符合 Toonflow 宿主能力。无法核实的运行环境明确说明，不能把导入成功当作工作流已运行。仍只交付一个可导入的供应商 .ts 文件；不把原始 workflow.json 当作 Toonflow 供应商，让用户再合并文件或另装 SDK。
++- 交付前核实：已取得正确 API 工作流或托管平台所需定义；输入和最终输出映射有依据；目标环境已有对应模型与自定义节点；地址/鉴权、提交/查询/取回流程完整；符合 MoMo Flow 宿主能力。无法核实的运行环境明确说明，不能把导入成功当作工作流已运行。仍只交付一个可导入的供应商 .ts 文件；不把原始 workflow.json 当作 MoMo Flow 供应商，让用户再合并文件或另装 SDK。
+
+ 三、交付后仍需带我完成导入
+ 1. 如果你的环境支持生成下载文件，提供一个真实可下载的「供应商 id.ts」文件；否则给出文件名和一个完整的 TypeScript 代码块，不要假装已经创建下载链接。
+ 2. 导入也要一步步带我操作，不能一次贴出从下载到生成的完整教程。先只引导我下载文件或复制完整代码，等我表示完成后再引导下一步；我已经完成的操作直接跳过。一次只让我做一个能在界面上找到的小动作，遇到找不到按钮时先确认我现在看到的页面，不重复整套步骤。
+-3. 下面的路径仅供你定位下一步，不要整段发给我：Toonflow → 设置 → 媒体模型 → 添加供应商 → 自定义供应商。有 .ts 文件走「文件导入」→ 选择文件 →「添加供应商」；只有代码走「粘贴代码」→ 粘贴完整代码 →「添加供应商」。每轮只呈现当前动作，按我实际获得的文件或代码选择一条路径，不同时解释两个分支。粘贴时再提醒只复制代码块内内容，不包含围栏和解释，不让我合并片段。
++3. 下面的路径仅供你定位下一步，不要整段发给我：MoMo Flow → 设置 → 媒体模型 → 添加供应商 → 自定义供应商。有 .ts 文件走「文件导入」→ 选择文件 →「添加供应商」；只有代码走「粘贴代码」→ 粘贴完整代码 →「添加供应商」。每轮只呈现当前动作，按我实际获得的文件或代码选择一条路径，不同时解释两个分支。粘贴时再提醒只复制代码块内内容，不包含围栏和解释，不让我合并片段。
+ 4. 我确认导入成功后，才引导找到该供应商的「编辑模型」，之后再分别引导填写 API Key 和保存，不把密钥发回聊天。已确认无鉴权的 ComfyUI 服务跳过密钥填写，不让我获取或填写假密钥。配置完成后，再引导用已确认的最简单效果尝试生成；涉及实际调用时简短提醒先查看平台费用。
+ 5. 如果失败，只先问原始报错文字或遮住敏感信息的截图，不同时索要账号状态、网络、日志和配置。拿到后再判断原因，每次只给一个必要的排查动作，并等待结果后再决定下一步，不罗列所有可能性。需要改代码时重新给完整文件，不让我手改某行代码。若再次导入提示同名供应商已存在，先了解界面提示并引导处理，不擅自要求删除原有配置或文件。
+-6. 如实说明你做过哪些验证。没有使用真实平台执行生成，就说明仍需我在 Toonflow 中验证；不得把代码检查或模拟请求说成真实生成成功。
++6. 如实说明你做过哪些验证。没有使用真实平台执行生成，就说明仍需我在 MoMo Flow 中验证；不得把代码检查或模拟请求说成真实生成成功。
+
+ 四、给你执行的开发规范（无需要求我理解）
+
+@@ -127,7 +127,7 @@ ComfyUI 接入分支（仅在我的资料或回答涉及 ComfyUI 时使用）
+ - generateVideo 收到的 request.duration、request.resolution 和 request.ratio 都是单值。按目标模型校验本次组合，再把所选比例映射到厂商的比例参数或实际宽高。对不支持的组合，在提交生成前报错。请求省略可选值时按已确认的上游默认行为处理。实现 getPrice 时，估价也使用本次请求的同一组规格。
+ - 没有明确要求时，不添加检查更新、自动升级或其他与模型生成无关的行为。
+
+-以下是 Toonflow 供应商的接口类型约定。FfmpegFactory 直接使用 @renmu/fluent-ffmpeg 的原生类型。请以此为准，无需用户额外提供。
++以下是 MoMo Flow 供应商的接口类型约定。FfmpegFactory 直接使用 @renmu/fluent-ffmpeg 的原生类型。请以此为准，无需用户额外提供。
+
+ packages/providers/core/model.ts
+ ${providerFields}
+diff --git a/apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue b/apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue
+index 5eb1e06..0e34222 100644
+--- a/apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue
++++ b/apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue
+@@ -73,7 +73,7 @@
+         <template v-if="status">
+           <p class="description">运行环境：{{ status.platform }} / {{ status.arch }}</p>
+           <p class="description">下载版本：{{ status.version }} · {{ status.target }}</p>
+-          <p class="description">保存在当前 Toonflow 服务的数据目录，下载后自动复用。</p>
++          <p class="description">保存在当前 MoMo Flow 服务的数据目录，下载后自动复用。</p>
+           <code class="toolPath">{{ status.directory }}</code>
+           <div v-for="name in toolNames" :key="name" class="toolInfo">
+             <strong>{{ name }}</strong>
+@@ -112,9 +112,9 @@ const props = withDefaults(defineProps<{ visible?: boolean; downloadOnOpen?: boo
+ const headers = { "x-toonflow-workspace": "1" };
+ const toolNames = ["ffmpeg", "ffprobe"] as const;
+ const modeDescriptions = {
+-  auto: "优先使用已下载的版本；未下载时，从当前 Toonflow 服务的系统 PATH 查找。",
++  auto: "优先使用已下载的版本；未下载时，从当前 MoMo Flow 服务的系统 PATH 查找。",
+   download: "仅使用此页面下载的版本。",
+-  system: "仅从当前 Toonflow 服务的系统 PATH 查找 FFmpeg 与 ffprobe。",
++  system: "仅从当前 MoMo Flow 服务的系统 PATH 查找 FFmpeg 与 ffprobe。",
+ };
+ const phaseLabels = { idle: "等待下载", downloading: "正在下载", verifying: "正在校验", installing: "正在安装", completed: "下载完成", error: "下载失败", cancelled: "已取消" };
+ const config = computed<FfmpegConfig>(() => {
+diff --git a/apps/web/src/components/settings/panels/pluginMarket/index.vue b/apps/web/src/components/settings/panels/pluginMarket/index.vue
+index 813f368..8284f98 100644
+--- a/apps/web/src/components/settings/panels/pluginMarket/index.vue
++++ b/apps/web/src/components/settings/panels/pluginMarket/index.vue
+@@ -8,9 +8,6 @@
+           </button>
+         </nav>
+         <div class="marketLinks">
+-          <el-button v-if="!publicWeb" tag="a" href="https://api.toonflow.net/console/plugIn" target="_blank" rel="noopener noreferrer" size="small" text :icon="IconExternalLink">
+-            网页版市场
+-          </el-button>
+           <el-button tag="a" href="https://qcn7xdsqgc4z.feishu.cn/docx/KNBNd9naqolsy6xjAOCcEAkqnRd" target="_blank" rel="noopener noreferrer" size="small" text :icon="IconBook">
+             开发者文档
+           </el-button>
+@@ -23,15 +20,6 @@
+           <el-button v-if="!adminPlugins" size="small" nativeType="submit">搜索</el-button>
+         </form>
+         <div class="marketActions">
+-          <el-button
+-            v-if="!publicWeb"
+-            size="small"
+-            type="primary"
+-            plain
+-            :icon="IconCloudUpload"
+-            :disabled="!accountToken"
+-            :title="accountToken ? '上传插件到市场' : '请先在账号与余额中登录'"
+-            @click="openUpload()">上传插件</el-button>
+           <template v-if="activeTab === 'installed'">
+             <el-button v-if="canInstall" :size="adminPlugins ? 'default' : 'small'" type="primary" :icon="IconUpload" :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
+               安装插件
+@@ -65,10 +53,6 @@
+           </button>
+         </div>
+         <div class="filterOptions">
+-          <div v-if="!publicWeb" class="personalFilters" role="group" aria-label="我的插件">
+-            <button class="filterButton" type="button" :aria-pressed="selectedType === 'collection'" @click="selectedType = 'collection'">收藏</button>
+-            <button class="filterButton" type="button" :aria-pressed="selectedType === 'my'" @click="selectedType = 'my'">我的</button>
+-          </div>
+           <el-button v-if="adminPlugins && hasFilters" link type="primary" @click="clearFilters">{{ translate("清除筛选") }}</el-button>
+           <el-checkbox v-if="activeTab === 'installed'" v-model="hideBuiltin" class="builtinFilter" size="small">隐藏内置插件</el-checkbox>
+         </div>
+@@ -87,7 +71,6 @@
+         </el-alert>
+         <p v-if="checkingPluginExistence" class="listStatus" role="status">正在检查插件是否已在市场中…</p>
+       </template>
+-      <el-alert v-else-if="!accountToken" class="loadError" title="请先在账号与余额中登录 Toonflow 账号，再浏览和收藏插件。" type="info" :closable="false" showIcon />
+       <el-alert v-else-if="marketError" class="loadError" :title="marketError" type="error" :closable="false" showIcon>
+         <el-button size="small" @click="marketRefreshKey++">重试</el-button>
+       </el-alert>
+@@ -413,9 +396,10 @@ const tabs = {
+   get localModels() { return translate("本地模型"); },
+ } as const;
+ const adminPlugins = computed(() => publicWeb.value && currentUser.value?.role === "admin");
+-const visibleTabs = computed(() => !publicWeb.value ? tabs : adminPlugins.value
++const visibleTabs = computed(() => !publicWeb.value
++  ? { installed: tabs.installed, mcp: tabs.mcp, ffmpeg: tabs.ffmpeg, localModels: tabs.localModels } : adminPlugins.value
+   ? { installed: tabs.installed, localModels: tabs.localModels } : { installed: tabs.installed });
+-const activeTab = ref<keyof typeof tabs>(publicWeb.value ? "installed" : "discover");
++const activeTab = ref<keyof typeof tabs>("installed");
+ const accountToken = computed(() => toonflowAccountToken.value);
+ const canInstall = computed(() => !publicWeb.value || currentUser.value?.role === "admin");
+ const isMarketTab = computed(() => activeTab.value === "discover");
+@@ -762,7 +746,7 @@ function applySearch() {
+ }
+
+ function errorMessage(error: unknown, fallback: string) {
+-  if (error instanceof Error && "status" in error && error.status === 401) return translate("账号登录已失效，请到账号与余额重新登录");
++  if (error instanceof Error && "status" in error && error.status === 401) return translate("登录状态已失效，请重新登录后重试");
+   if (axios.isAxiosError(error)) return typeof error.response?.data?.message === "string" ? error.response.data.message : fallback;
+   return error instanceof Error ? error.message : fallback;
+ }
+diff --git a/apps/web/src/components/settings/panels/pluginMarket/marketUpload.ts b/apps/web/src/components/settings/panels/pluginMarket/marketUpload.ts
+index 04d2ac9..4cb2928 100644
+--- a/apps/web/src/components/settings/panels/pluginMarket/marketUpload.ts
++++ b/apps/web/src/components/settings/panels/pluginMarket/marketUpload.ts
+@@ -23,7 +23,7 @@ export function providePluginUpload() {
+   provide(openPluginUploadKey, async (load, signal) => {
+     if (pending.value || preparing) return { status: "dialogBusy" };
+     const token = toonflowAccountToken.value;
+-    if (!token) throw new Error(translate("请先在账号与余额中登录 Toonflow 账号"));
++    if (!token) throw new Error(translate("MoMo Flow 仅支持导出插件文件，请在插件管理中导出"));
+     preparing = true;
+     try {
+       const { source, fileName, ...plugin } = await load();
+diff --git a/apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue b/apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue
+index 3047a91..2d7437e 100644
+--- a/apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue
++++ b/apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue
+@@ -86,7 +86,7 @@
+             <template v-if="form.transport === 'stdio'">
+               <el-form-item label="启动命令" required>
+                 <el-input v-model="form.command" class="codeInput" autocomplete="off" dir="ltr" />
+-                <el-text class="fieldHint" size="small" type="info">{{ localSupported ? "命令在运行 Toonflow 的电脑或服务端执行。" : "当前平台不支持本地 MCP，请改用远程连接。" }}</el-text>
++                <el-text class="fieldHint" size="small" type="info">{{ localSupported ? "命令在运行 MoMo Flow 的电脑或服务端执行。" : "当前平台不支持本地 MCP，请改用远程连接。" }}</el-text>
+               </el-form-item>
+               <el-form-item label="参数（每行一个）">
+                 <el-input v-model="form.args" class="codeInput" type="textarea" :rows="3" resize="vertical" autocomplete="off" dir="ltr" />
+diff --git a/apps/web/src/lib/builtinProviders.ts b/apps/web/src/lib/builtinProviders.ts
+index 697d8cc..49b02f2 100644
+--- a/apps/web/src/lib/builtinProviders.ts
++++ b/apps/web/src/lib/builtinProviders.ts
+@@ -1,6 +1,8 @@
+ import { onBeforeUnmount, ref, shallowRef, watch } from "vue";
+ import parse from "semver/functions/parse";
+ import http from "@/lib/http";
++import { ElMessage } from "element-plus";
++import { translate } from "@toonflow/i18n/vue";
+ import type { CustomProvider } from "@/stores/settings";
+
+ type BuiltinVendor = { id: string; name: string; description: string; updateTime: number; version?: string };
+@@ -11,6 +13,12 @@ export type BuiltinLanguageProvider = CustomProvider & {
+   maxRequestBytes?: number;
+ };
+
++async function fetchVendors(kind: "language" | "media", signal: AbortSignal) {
++  const data = await http<BuiltinVendor[]>({ method: "GET", url: "/api/providers/builtin/list", params: { kind }, signal });
++  if (!Array.isArray(data)) throw new Error("供应商列表格式不正确");
++  return data.filter(item => item.id.toLowerCase() !== "toonflow");
++}
++
+ export async function getBuiltinSource<T extends { id: string }>(kind: "language" | "media", id: string, signal?: AbortSignal) {
+   const data = await http<{ source: string; provider: T }>({ method: "GET", url: "/api/providers/builtin/source", params: { kind, id }, signal });
+   if (!data || typeof data.source !== "string" || !data.source.trim() || data.provider?.id !== id) throw new Error("供应商源码响应格式不正确");
+@@ -38,9 +46,8 @@ export function useBuiltinProviders<T extends { id: string }>(kind: "language" |
+     listLoading.value = active;
+     if (!active) return;
+     try {
+-      const data = await http<BuiltinVendor[]>({ method: "GET", url: "/api/providers/builtin/list", params: { kind }, signal: controller.signal });
++      const data = await fetchVendors(kind, controller.signal);
+       if (controller.signal.aborted) return;
+-      if (!Array.isArray(data)) throw new Error("供应商列表格式不正确");
+       vendors.value = data;
+       selectedProvider.value = data[0]?.id ?? "";
+     } catch (error) {
+@@ -77,12 +84,24 @@ export function useBuiltinUpgrades(kind: "language" | "media") {
+   const latestVersions = shallowRef(new Map<string, string>());
+   const controller = new AbortController();
+   onBeforeUnmount(() => controller.abort());
+-  // ACT: 升级只是附加提示，离线或列表读取失败时不提示也不打断供应商列表。
+-  http<BuiltinVendor[]>({ method: "GET", url: "/api/providers/builtin/list", params: { kind }, signal: controller.signal })
+-    .then(data => { if (Array.isArray(data)) latestVersions.value = new Map(data.map(item => [item.id, item.version ?? ""])); })
+-    .catch(() => {});
+-  return (provider: { id: string; version?: string }) => {
++  const checking = ref(false);
++  async function checkUpgrades() {
++    if (checking.value) return;
++    checking.value = true;
++    try {
++      const data = await fetchVendors(kind, controller.signal);
++      if (controller.signal.aborted) return;
++      latestVersions.value = new Map(data.map(item => [item.id, item.version ?? ""]));
++      ElMessage.success(translate("已检查供应商更新"));
++    } catch (error) {
++      if (!controller.signal.aborted) ElMessage.error(error instanceof Error ? error.message : translate("获取供应商列表失败"));
++    } finally {
++      checking.value = false;
++    }
++  }
++  function upgradeVersion(provider: { id: string; version?: string }) {
+     const [current, latest] = [provider.version, latestVersions.value.get(provider.id)].map(value => parse(value ?? ""));
+     return current && latest && latest.compare(current) > 0 ? latest.version : "";
+-  };
++  }
++  return { checking, checkUpgrades, upgradeVersion };
+ }
+diff --git a/apps/web/src/lib/providerBilling.ts b/apps/web/src/lib/providerBilling.ts
+index 3787566..79a1562 100644
+--- a/apps/web/src/lib/providerBilling.ts
++++ b/apps/web/src/lib/providerBilling.ts
+@@ -3,7 +3,7 @@ import axios from "axios";
+ import { onScopeDispose, ref, watch } from "vue";
+ import type { ProviderBalance } from "@toonflow/providers";
+ import { onPageEvent, pageStream } from "@/lib/pageEvents";
+-import { settings, toonflowAccountToken } from "@/stores/settings";
++import { settings } from "@/stores/settings";
+ import { publicWeb } from "@/stores/multiTenant";
+ import { useWorkspaceStore } from "@/stores/workspace";
+
+@@ -81,11 +81,9 @@ export function useProviderBalances() {
+   function syncProviders() {
+     if (publicWeb.value) { providerBalances.value = []; return; }
+     const configs = settings.value.mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
+-    const accountProvider = settings.value.toonflowProvider as { id?: string } | null | undefined;
+     const previousEntries = new Map(providerBalances.value.map(entry => [entry.id, entry]));
+-    providerBalances.value = providers.filter(item => item.supportsBalance
+-      && (item.id !== "toonflow" || (toonflowAccountToken.value && (accountProvider?.id === "Toonflow" || accountProvider?.id === "toonflow")))).map(provider => {
+-      const configKey = JSON.stringify([configs?.[provider.id] ?? {}, provider.id === "toonflow" ? toonflowAccountToken.value : ""]);
++    providerBalances.value = providers.filter(item => item.supportsBalance && item.id.toLowerCase() !== "toonflow").map(provider => {
++      const configKey = JSON.stringify(configs?.[provider.id] ?? {});
+       const previous = previousEntries.get(provider.id);
+       if (previous?.configKey === configKey) {
+         previous.label = provider.label;
+diff --git a/apps/web/src/stores/settings.ts b/apps/web/src/stores/settings.ts
+index fa03ebf..31fd379 100644
+--- a/apps/web/src/stores/settings.ts
++++ b/apps/web/src/stores/settings.ts
+@@ -9,7 +9,6 @@ import { resolveCanvasLayout } from "@/lib/canvasLayouts";
+ import { normalizeNodeMenu, type StoredNodeMenuItem } from "@toonflow/contracts/nodeMenu";
+ import { nodeToolPermissionsSchema } from "@toonflow/tool-canvas/runtime";
+ import type { ReasoningEfforts, ThinkingLevel } from "@toonflow/contracts/modelReasoning";
+-import type { ProviderSources } from "@toonflow/contracts/channel";
+ import http from "@/lib/http";
+ import { currentUser, publicWeb, site } from "@/stores/multiTenant";
+ import "element-plus/es/components/message/style/css";
+@@ -168,62 +167,22 @@ export const privacySettings = computed(() => {
+   const raw = settings.value.privacy;
+   const privacy = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+   return {
+-    dataCollectionEnabled: privacy.dataCollectionEnabled !== false,
++    dataCollectionEnabled: false,
+     anonymousId: typeof privacy.anonymousId === "string" ? privacy.anonymousId : "",
+   };
+ });
+
+ export type CustomProviderModel = { id: string; label: string; contextWindow?: number; maxOutputTokens?: number; reasoningEfforts?: ReasoningEfforts };
+ export type CustomProvider = { id: string; label: string; icon?: string; version?: string; apiUrl: string; apiKey: string; headers?: Record<string, string>; protocol: string; cli?: string; models: CustomProviderModel[] };
+-export const toonflowAccountToken = computed(() => {
+-  const account = settings.value.toonflowAccount as { token?: unknown } | null | undefined;
+-  return typeof account?.token === "string" ? account.token.trim() : "";
+-});
++// 旧组件用此字段判断渠道登录。MoMo 桌面身份不会成为外部服务的凭据。
++export const toonflowAccountToken = computed<string>(() => "");
+ export const customProviders = computed<CustomProvider[]>(() => {
+-  const providers = Array.isArray(settings.value.customProviders) ? [...settings.value.customProviders] : [];
+-  const accountProvider = settings.value.toonflowProvider as CustomProvider | null | undefined;
+-  if (toonflowAccountToken.value && (accountProvider?.id === "Toonflow" || accountProvider?.id === "toonflow")) providers.unshift(accountProvider);
+-  return providers.filter((item): item is CustomProvider => !!item && typeof item.id === "string" && typeof item.label === "string" && Array.isArray(item.models)
++  const providers = Array.isArray(settings.value.customProviders) ? settings.value.customProviders : [];
++  return providers.filter((item): item is CustomProvider => !!item && typeof item.id === "string" && item.id.toLowerCase() !== "toonflow"
++    && typeof item.label === "string" && Array.isArray(item.models)
+     && item.models.every((model: CustomProviderModel) => !!model && typeof model.id === "string" && typeof model.label === "string"));
+ });
+
+-export const toonflowProviderLoading = ref(false);
+-export const toonflowProviderError = ref("");
+-let providerRequest: AbortController | undefined;
+-
+-export async function refreshToonflowProvider() {
+-  providerRequest?.abort();
+-  toonflowProviderError.value = "";
+-  toonflowProviderLoading.value = false;
+-  const token = toonflowAccountToken.value;
+-  if (publicWeb.value || !token) { providerRequest = undefined; return; }
+-  const request = new AbortController();
+-  providerRequest = request;
+-  toonflowProviderLoading.value = true;
+-  try {
+-    const sources = await http<ProviderSources>({
+-      method: "GET", url: "/api/channel/provider/getSource", signal: request.signal,
+-      headers: { Authorization: `Bearer ${token}` },
+-    });
+-    request.signal.throwIfAborted();
+-    const { data } = await axios.post<{ code: number; data: { provider: CustomProvider }; message?: string }>(
+-      "/api/providers/account/install", { sources, token },
+-      { signal: request.signal, headers: { "x-toonflow-workspace": "1", Authorization: `Bearer ${token}` }, timeout: 45000 },
+-    );
+-    if (data.code !== 200 || data.data?.provider?.id !== "Toonflow") throw new Error(data.message || "安装账号供应商失败");
+-    await saveSettings(() => request.signal.aborted || publicWeb.value || toonflowAccountToken.value !== token
+-      ? undefined : { toonflowProvider: data.data.provider }, request.signal);
+-  } catch (error) {
+-    if (!request.signal.aborted && !publicWeb.value && toonflowAccountToken.value === token) {
+-      toonflowProviderError.value = axios.isAxiosError<{ message?: string }>(error)
+-        ? error.response?.data?.message || "安装账号供应商失败，请刷新重试"
+-        : error instanceof Error ? error.message : "安装账号供应商失败，请刷新重试";
+-    }
+-  } finally {
+-    if (providerRequest === request) { providerRequest = undefined; toonflowProviderLoading.value = false; }
+-  }
+-}
+-
+ type ResolvedAiModel = { providerId: string; providerLabel: string; modelId: string; routeId?: string; label: string; tags?: { text: string; style: string }[]; icon?: string; contextWindow: number; reasoningLevels: ThinkingLevel[] };
+ const availableModels = ref<ResolvedAiModel[]>([]);
+ const modelRequests = ref(0);
+@@ -286,7 +245,6 @@ export async function loadSettings() {
+   }
+   // 模型选择器显示读取进度和失败状态，首页只需等待用户设置。
+   void refreshModelChoices().catch(() => {});
+-  void refreshToonflowProvider();
+ }
+
+ // 把 local 相对 synced 改过（含删掉）的键盖到 latest 上，其余键用 latest 的值。
+@@ -306,12 +264,12 @@ export function registerStoreMerge(key: string, merge: (latest: unknown, local:
+   storeMerges.set(key, merge);
+ }
+
+-function notifyProviderChanges(previous: Record<string, unknown>, accountProviderInstalled = false) {
++function notifyProviderChanges(previous: Record<string, unknown>) {
+   const current = settings.value;
+   // 首次保存时服务端补齐的空列表、空配置和 null 不算供应商变更。
+   const changed = (field: string, empty: unknown = null) => previous[field] !== current[field]
+     && stableText(previous[field] ?? empty) !== stableText(current[field] ?? empty);
+-  if (accountProviderInstalled || changed("toonflowProvider") || changed("toonflowAccount") || changed("mediaProviderConfigs", {})) {
++  if (changed("mediaProviderConfigs", {})) {
+     // 共享模型目录已监听此事件，同时刷新文本和媒体模型。
+     window.dispatchEvent(new Event("toonflow:provider-config-changed"));
+     return;
+@@ -399,10 +357,10 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
+     const requestedText = stableText(requestedSettings);
+     // 自动保存的内容和上次同步的相同时不发请求：打开项目等操作会连着写入几次相同的内容。
+     if (!update && !syncedUnsure && requestedText === syncedText) return false;
+-    const providerFields = ["customProviders", "mediaProviderConfigs", "toonflowProvider"] as const;
++    const providerFields = ["customProviders", "mediaProviderConfigs"] as const;
+     const requestedProviders = providerFields.map(field => JSON.stringify(requestedSettings[field]));
+     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
+-    const { data, headers } = await axios.put<{ code: number; data: { customProviders?: CustomProvider[]; mediaProviderConfigs?: Record<string, unknown>; toonflowProvider?: CustomProvider | null; nodeMenu?: StoredNodeMenuItem[] | null; aiModels?: ResolvedAiModel[] } | null }>(
++    const { data, headers } = await axios.put<{ code: number; data: { customProviders?: CustomProvider[]; mediaProviderConfigs?: Record<string, unknown>; nodeMenu?: StoredNodeMenuItem[] | null; aiModels?: ResolvedAiModel[] } | null }>(
+       "/api/settings/save", { settings: requestedSettings, ...(settingsRevision === undefined ? {} : { expectedRevision: settingsRevision }) }, { signal, headers: { "x-toonflow-workspace": "1" } },
+     ).catch((error: unknown) => {
+       // 409 表示没有写入；其余失败（断网、超时、服务端出错）不确定服务端有没有写入。
+@@ -442,8 +400,7 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
+         settings.value = { ...settings.value, general };
+       } finally { applyingSettings = false; }
+     }
+-    // 官方安装会替换媒体脚本，返回的文本配置可能没变。只看主动提交的字段，忽略普通保存时服务端回填的配置。
+-    notifyProviderChanges(previous, !!patch?.toonflowProvider);
++    notifyProviderChanges(previous);
+     return true;
+   };
+   const saving = saveQueue.then(async () => {
+@@ -470,7 +427,3 @@ watch(settings, () => {
+       ? "设置已更新，请重新读取后保存" : "设置保存失败，请稍后重试", grouping: true });
+   });
+ }, { deep: true, flush: "sync" });
+-
+-watch(() => settings.value.toonflowAccount, () => {
+-  if (settingsReady) void refreshToonflowProvider();
+-}, { flush: "sync" });

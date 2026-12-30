@@ -22,6 +22,9 @@ const stubs = {
     export const ThinkingRow = ({ text, live, ms, viewKey }) => ({ type: 'thinking', props: { text, live, ms, viewKey, children: [text] } })
     export const AgentActivityRow = ({ items, live, viewKey }) => ({ type: 'agent-activity', props: { items, live, viewKey, children: items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: ['earlier-parts:' + sessionId] } })
+    import { createElement } from 'react'
+    import { ReadAloudButton as Reader } from 'real-cells'
+    export const ReadAloudButton = props => createElement(Reader, { ...props, hoverGroup: null })
     export const PartLine = ({ time }) => ({ type: 'part-line', props: { time, children: [] } })
     export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
     export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
@@ -66,18 +69,20 @@ const stubs = {
     }
   `,
   'widget-cell.js': `
+    export const ClosedView = () => null
+    export const TranscriptView = () => null
     export const WidgetCell = ({ callId, args, done, isError, heldCards }) => ({
       type: 'widget-cell',
       props: { callId, title: args?.text?.('title'), done, isError, heldCards, children: ['widget:' + (args?.text?.('title') ?? callId)] },
     })
-    export const WidgetDock = ({ sessionId, useHeldCards }) => ({ type: 'widget-dock', props: { sessionId, hasHeldHook: typeof useHeldCards === 'function', children: [] } })
+    export const ViewTail = ({ ctx }) => ({ type: 'widget-dock', props: { sessionId: ctx?.sessionId, hasHeldHook: typeof ctx?.use?.heldCards === 'function', children: [] } })
     export const AnsweredReply = ({ node }) => ({
       type: 'answered-reply',
       props: { data: node?.data, children: ['answered:' + (node?.data?.questions?.[0]?.question ?? node?.data?.views?.[0]?.title ?? 'ok')] },
     })
     export const ViewCard = () => null
   `,
-  'model-menu.js': 'export const useAgentModels = () => [false, async () => [], null]\nexport const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'model-menu.js': 'export const useAgentModels = () => [false, async () => [], null]\nexport const ModelChoiceTail = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -113,9 +118,11 @@ const { outputFiles } = await build({
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom'],
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   plugins: [{
     name: 'session-chat-stubs',
     setup(bundler) {
+      bundler.onResolve({ filter: /^real-cells$/ }, () => ({ path: fileURLToPath(new URL('../../ds-bot/src/client/cells.js', import.meta.url)) }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
       bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
@@ -642,7 +649,7 @@ test('slots support React.memo, orphan tools skip unkeyed slots, streaming Parti
   assert.doesNotMatch(textOf(tree), /line-20/)
   const foldBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-tool-fold')[0]
   assert.ok(foldBtn)
-  assert.match(textOf(foldBtn), /Show all \(20 lines\)/)
+  assert.match(textOf(foldBtn), /Show all 20 lines/)
   foldBtn.props.onClick()
   tree = genericMount.render()
   assert.match(textOf(tree), /line-20/)
@@ -3027,7 +3034,7 @@ test('Agent legacy assistant slots own each complete row once and react to regis
   }
 })
 
-test('finished Agent replies offer shared system reading and silence it when the transcript unmounts', () => {
+test('finished Agent replies offer shared system reading and silence it when the transcript unmounts', async () => {
   const utterances = []
   let cancelled = 0
   sandbox.window.speechSynthesis = { speak: value => utterances.push(value), cancel() { cancelled += 1 } }
@@ -3051,6 +3058,7 @@ test('finished Agent replies offer shared system reading and silence it when the
     assert.ok(reader)
     assert.equal(reader.props.className, 'dsb-dsh-act-btn bt-read-aloud')
     reader.props.onClick()
+    await tick()
     assert.equal(utterances[0].text, 'Read this reply.')
     assert.equal(all(instance.render(), node => node.props?.['aria-label'] === 'Stop reading').length, 1)
   } finally {
@@ -3061,7 +3069,7 @@ test('finished Agent replies offer shared system reading and silence it when the
   assert.ok(cancelled >= 2)
 })
 
-test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft DSH user bubbles, hover actions, and zero iMessage date separators while keeping Bot DM unchanged', async () => {
+test('SessionTranscript in classic DSH mode renders prose, soft user bubbles, hover actions and a time separator while keeping Bot DM unchanged', async () => {
   const snapshot = {
     type: 'snapshot',
     header: { id: 'agent-s1', cwd: '/repo' },
@@ -3087,7 +3095,7 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
   const classicInst = mount(SessionTranscript, { ...baseProps, classic: true })
   try {
     const tree = classicInst.render()
-    assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 0, 'classic DSH transcript omits iMessage date separators')
+    assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 1, 'classic DSH transcript keeps the opening time separator')
     assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 0, 'classic DSH user prompt does not render MoMo bot bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble').length, 1, 'classic DSH user prompt renders soft-tinted DSH bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-actions').length, 1, 'classic DSH user prompt provides hover action bar')

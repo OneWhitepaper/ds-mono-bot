@@ -1,8 +1,10 @@
+import { STORAGE } from '../../../ds-bot/src/client/storage.js'
+
 // Unified right sidebar workspace state: coexists with Bot/Group details, browser, side
 // chats, and tasks inside one shared `BotPanel` strip.
-const WORKSPACE_TABS_STORAGE_KEY = 'dsb.workspace.tabs.v1'
+const WORKSPACE_TABS_STORAGE_KEY = STORAGE.workspaceTabs
 const MAX_SAVED_WORKSPACE_SESSIONS = 30
-const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, agentSubagents: null, terminalNonce: 0 }
+const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], peek: null, peekFrom: null, file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileBotId: null, fileRoot: null, fileResolvedRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, trace: null, agentSubagents: null, terminalNonce: 0 }
 export const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
 
 export const normalizePreviewPosix = (raw) => {
@@ -42,9 +44,9 @@ export const canonicalPreviewPath = (target, root = null) => {
   return normalizePreviewPosix(`${normRoot}/${normTarget}`)
 }
 
-export const previewTabIdFor = (path, sessionId, root) => {
+export const previewTabIdFor = (path, sessionId, root, { forceScope = false } = {}) => {
   const canon = canonicalPreviewPath(path, root)
-  if (canon.startsWith('/') || /^[a-z]:\//.test(canon)) return `preview:${canon}`
+  if (!forceScope && (canon.startsWith('/') || /^[a-z]:\//.test(canon))) return `preview:${canon}`
   return `preview:${sessionId ?? ''}:${root ?? ''}:${canon || path}`
 }
 
@@ -57,7 +59,9 @@ export const syncActivePreviewFields = (panel) => {
       fileLine: activePreview.line ?? null,
       fileEndLine: activePreview.endLine ?? null,
       fileSessionId: activePreview.sessionId ?? null,
+      fileBotId: activePreview.botId ?? null,
       fileRoot: activePreview.root ?? null,
+      fileResolvedRoot: activePreview.resolvedRoot ?? null,
       fileFallback: activePreview.fallback ?? null,
     }
   }
@@ -69,7 +73,9 @@ export const syncActivePreviewFields = (panel) => {
     fileLine: fallbackPreview?.line ?? null,
     fileEndLine: fallbackPreview?.endLine ?? null,
     fileSessionId: fallbackPreview?.sessionId ?? null,
+    fileBotId: fallbackPreview?.botId ?? null,
     fileRoot: fallbackPreview?.root ?? null,
+    fileResolvedRoot: fallbackPreview?.resolvedRoot ?? null,
     fileFallback: fallbackPreview?.fallback ?? null,
   }
 }
@@ -87,7 +93,9 @@ export const normalizeRightPanel = (prev) => {
       line: prev.fileLine ?? null,
       endLine: prev.fileEndLine ?? null,
       sessionId: prev.fileSessionId ?? null,
+      botId: prev.fileBotId ?? null,
       root: prev.fileRoot ?? null,
+      resolvedRoot: prev.fileResolvedRoot ?? null,
       fallback: prev.fileFallback ?? null,
     }
   }
@@ -108,9 +116,13 @@ const pruneStaleWorkspace = (prev) => {
     || prev.fileLine !== null
     || prev.fileEndLine !== null
     || prev.fileSessionId !== null
+    || prev.fileBotId !== null
     || prev.fileRoot !== null
+    || prev.fileResolvedRoot !== null
     || prev.revealDir !== null
     || prev.changes !== null
+    || prev.peek !== null
+    || prev.peekFrom !== null
   if (!changed) return prev
   return {
     ...normalized,
@@ -118,17 +130,22 @@ const pruneStaleWorkspace = (prev) => {
     tab: nextTab,
     previews: {},
     collapsedPreviewTabs: [],
+    peek: null,
+    peekFrom: null,
     file: null,
     fileLine: null,
     fileEndLine: null,
     fileSessionId: null,
+    fileBotId: null,
     fileRoot: null,
+    fileResolvedRoot: null,
     fileFallback: null,
     revealDir: null,
     changes: null,
     trace: null,
     agentSubagents: null,
     sideChats: {},
+    openedFrom: {},
   }
 }
 
@@ -144,6 +161,7 @@ function savedPreview(id, entry) {
     sessionId: typeof entry.sessionId === 'string' && entry.sessionId !== '' ? entry.sessionId : null,
     botId: typeof entry.botId === 'string' && entry.botId !== '' ? entry.botId : null,
     root: typeof entry.root === 'string' && entry.root !== '' ? entry.root : null,
+    resolvedRoot: typeof entry.resolvedRoot === 'string' && entry.resolvedRoot !== '' ? entry.resolvedRoot : null,
     fallback: null,
   }
 }
@@ -243,6 +261,9 @@ export function createWorkspaceHistory(roster) {
       tab: activeTab,
       previews: restoredPreviews,
       collapsedPreviewTabs: [],
+      peek: null,
+      peekFrom: null,
+      openedFrom: {},
       revealDir: null,
       changes: null,
     })

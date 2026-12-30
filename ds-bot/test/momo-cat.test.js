@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MOMO_CAT_ART } from '../src/client/momo-cat-art.js'
+import { MOMO_CAT_ART } from '../src/shared/momo-cat-art.js'
 import { bodyOf, characterMarkup, hasShape, lookOf, maskOf, shapeOf } from '../src/client/characters.js'
 
 test('a saved MoMo cat remains selectable without replacing other identities or uploaded photos', () => {

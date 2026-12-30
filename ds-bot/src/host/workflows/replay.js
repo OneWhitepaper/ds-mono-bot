@@ -44,22 +44,24 @@ function filteredArgs(rt, input) {
 function ptcCall(rt, context, tools, name, args) {
   const agent = context.agent
   const runtime = agent?.ctx?.get?.('ptcRuntime') ?? rt.ctx?.get?.('ptcRuntime')
-  if (!tools.get?.('run_code', agent) || runtime?.language !== 'typescript') return undefined
   const owned = rt.codeModeRegistryFor?.(agent)
-  if (owned && !owned.program.bindings(agent).some(tool => tool.name === name)) return undefined
+  if (!tools.get?.('run_code', agent) || rt.hiddenToolsFor?.(context.sessionId)?.has('run_code')) return undefined
+  if (owned ? !owned.bindings(agent).has(name) : runtime?.language !== 'typescript') return undefined
   if (!PROGRAM_ACTIONS.has(name) && !computerName(name) && connectorId(rt, name, context) === undefined) return undefined
   // This program is fixed; the tool name and inputs are JSON literals, never executable input.
   return {
     name: 'run_code',
     args: { description: 'Run a saved MoMo workflow step', code: `{
 const value = await tools[${JSON.stringify(name)}](${JSON.stringify(args)});
-console.log(${JSON.stringify(outputPrefix)} + JSON.stringify(value));
+${owned ? 'text' : 'console.log'}(${JSON.stringify(outputPrefix)} + JSON.stringify(value));
 }` },
   }
 }
 
 function fromProgram(result) {
-  const logs = result.value?.logs
+  const logs = result.value?.status === 'completed' && Array.isArray(result.value.blocks)
+    ? result.value.blocks.flatMap(block => block?.type === 'text' ? block.text.split('\n') : [])
+    : result.value?.logs
   const log = Array.isArray(logs) ? logs.filter(line => typeof line === 'string' && line.startsWith(outputPrefix)) : []
   if (result.value?.outputTruncated || log.length !== 1) throw new Error('The tool result was not returned in full.')
   return JSON.parse(log[0].slice(outputPrefix.length))
@@ -74,7 +76,7 @@ export async function dispatch(rt, context, name, rawArgs, signal, { strict = fa
   if (rt.hiddenToolsFor?.(context.sessionId)?.has(name)) return fail('This tool is not available to the target session.')
   const tools = workflowToolService(rt, context.agent)
   if (!tools?.execute || !tools?.get) return fail('The session tool service is unavailable.')
-  let cleanup, offResult, offExecute, entered = false, dispatched = false, innerFailure
+  let cleanup, offResult, offExecute, entered = false, dispatched = false, innerResult
   try {
     const args = filteredArgs(rt, rawArgs)
     if (background) {
@@ -100,19 +102,21 @@ export async function dispatch(rt, context, name, rawArgs, signal, { strict = fa
       }
       return next()
     }, { prepend: true })
-    if (strict && program) offResult = rt.ctx.on?.('tools/result', (exec, result) => {
-      if (exec.rootCallId === id && exec.name === name && result.isError) innerFailure = result.error
+    if (program) offResult = rt.ctx.on?.('tools/result', (exec, result) => {
+      if (exec.rootCallId === id && exec.name === name) innerResult = result
     })
     dispatched = true
     const batch = await tools.execute({ agent: context.agent, calls: [call], signal: signal ?? new AbortController().signal })
     const result = batch?.results?.find(item => item.callId === id)?.result
     if (!result || result.isError !== false) {
-      const error = result?.error?.info?.code === 'CODE_RUN_FAILED' && innerFailure ? innerFailure : result?.error
+      const error = result?.error?.info?.code === 'CODE_RUN_FAILED' && innerResult?.isError ? innerResult.error : result?.error
       const code = error?.info?.code
       const failure = denied(safeWorkflowText(rt, error?.message ?? 'The tool did not return a valid result.'))
       if (!strict || (entered && ordinaryToolErrors.has(code))) return failure
       return { ...failure, control: true, ...((!offExecute || entered || !result) && (!knownControlError(code) || code === 'ABORTED') ? { needsVerification: true } : {}) }
     }
+    // The script SDK adapts shell and file outputs for display. Replay needs the post-policy tool result.
+    if (program && result.value?.status === 'completed' && innerResult?.isError === false) return { ok: true, output: innerResult.value }
     return { ok: true, output: program ? fromProgram(result) : result.value }
   } catch (error) {
     return { ...fail(safeWorkflowText(rt, error?.message ?? 'The tool could not be executed.')), ...(strict && dispatched ? { needsVerification: true } : {}) }

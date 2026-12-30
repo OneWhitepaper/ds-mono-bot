@@ -5,6 +5,7 @@
 
 /** Height of the caption band in device-independent pixels. */
 export const CAPTION_HEIGHT = 52
+export const TITLEBAR_HEIGHT = 36
 
 /** The traffic lights, 14 px high, centred in the band. */
 export const TRAFFIC_LIGHTS = { x: 16, y: (CAPTION_HEIGHT - 14) / 2 }
@@ -27,7 +28,11 @@ export function frameOptions(platform, material, caption) {
     return { titleBarStyle: 'hidden', titleBarOverlay: { height: CAPTION_HEIGHT, ...caption }, ...(material === 'mica' ? { backgroundMaterial: 'mica' } : {}) }
   }
   // 'active' keeps the material when the window loses the focus; 'followWindow' washes it out.
-  if (platform === 'darwin') return { titleBarStyle: 'hidden', trafficLightPosition: TRAFFIC_LIGHTS, vibrancy: 'sidebar', visualEffectState: 'active' }
+  if (platform === 'darwin') return {
+    titleBarStyle: 'hidden',
+    trafficLightPosition: caption?.height ? { x: TRAFFIC_LIGHTS.x, y: (caption.height - 14) / 2 } : TRAFFIC_LIGHTS,
+    vibrancy: 'sidebar', visualEffectState: 'active',
+  }
   return {}
 }
 

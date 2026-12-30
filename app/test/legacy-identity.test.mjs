@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { parse } from 'yaml'
 import { UUID } from 'builder-util-runtime'
-import { APP_ID, configureIdentity, legacyLocations, LEGACY_PRODUCT_NAMES, mockKeychainArgs, PRODUCT_NAME } from '../src/legacy.mjs'
+import { APP_ID, configureIdentity, legacyLocations, LEGACY_PRODUCT_NAMES, mockKeychainArgs, PRODUCT_NAME, SOURCE_APP_ID } from '../src/legacy.mjs'
 
 function fixture({ packaged = true, initialSwitches = [] } = {}) {
   const app = new EventEmitter()
@@ -49,6 +49,13 @@ test('explicit development directories preserve the existing team shell', () => 
   assert.equal(actual.userData, explicit)
   assert.equal(f.paths.sessionData, explicit)
   assert.deepEqual(f.switches, ['use-mock-keychain'])
+})
+
+test('Windows source launches use a separate taskbar group from the installer', () => {
+  const f = fixture({ packaged: false })
+  configureIdentity(f.app, { env: {}, platform: 'win32', mkdir: () => {} })
+  assert.equal(f.app.id, SOURCE_APP_ID)
+  assert.notEqual(f.app.id, APP_ID)
 })
 
 test('mock keychain is limited to explicitly isolated unpackaged macOS runs', () => {

@@ -33,7 +33,12 @@
     "./web-search": "./web-search.js",
     "./web-fetch": "./web-fetch.js",
     "./code-mode": "./code-mode.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./h2-idle-guard": "./src/host/h2-idle-guard.js",
+    "./process-identity": "./src/host/process-identity.js",
+    "./deep-view/core": "./src/deep-view/core.js",
+    "./deep-view/fence-languages": "./src/deep-view/fence-languages.js",
+    "./deep-view/react": "./src/deep-view/react.js"
   },
   "files": [
     "assets/",
@@ -41,9 +46,6 @@
     "plugin.js",
     "index.js",
     "src/host/",
-    "src/client/agent-logos.js",
-    "src/client/agent-routes.js",
-    "src/client/inks.js",
     "src/shared/",
     "src/office/",
     "client.js",
@@ -56,36 +58,38 @@
     "assets/pwa/",
     "README.md",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "src/deep-view/"
   ],
   "scripts": {
     "build": "node scripts/build-client.mjs && node scripts/build-link.mjs",
-    "test": "node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
+    "test": "node ../scripts/run-node-tests.mjs --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
     "test:windows": "node --import ./test/harness-resolve.mjs --test --test-concurrency=2 --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
     "test:windows:shard": "node scripts/run-tests-shard.mjs",
     "test:browser": "node --import ./test/harness-resolve.mjs --test --test-concurrency=1 --test-timeout=120000 --test-force-exit \"test/browser/*.test.js\"",
     "lint": "node scripts/lint.mjs",
     "lint:project": "node scripts/lint.mjs --project",
     "harness": "npm ci --prefix dev/harness --legacy-peer-deps=false --no-fund --no-audit",
-    "check": "sh dev/check.sh"
+    "check": "sh dev/check.sh",
+    "test:changed": "node scripts/test-changed.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/dsh-fs-patch": "*",
-    "@deepseek-ai/dsh-llm": "*",
-    "@deepseek-ai/dsh-ptc-runtime": "*",
-    "@deepseek-ai/dsh-sandbox": "*",
-    "@deepseek-ai/dsh-sandbox-policy": "*",
-    "@deepseek-ai/dsh-scope": "*",
-    "@deepseek-ai/dsh-session": "*",
-    "@deepseek-ai/dsh-session-store": "*",
-    "@deepseek-ai/dsh-tools": "*",
-    "@deepseek-ai/dsh-tool-registry-native": "*",
-    "@deepseek-ai/dsh-tool-registry-ptc": "*",
-    "@deepseek-ai/dsh-typert-protocol": "*",
-    "@deepseek-ai/dsh-web": "*",
+    "@deepseek-ai/dsh-fs-patch": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-llm": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-ptc-runtime": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-sandbox": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-sandbox-policy": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-scope": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-session": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-session-store": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tools": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-registry-native": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-registry-ptc": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.4.1-alpha.1",
+    "@deepseek-ai/dsh-web": ">=0.4.1-alpha.1",
     "@deepseek-ai/schemastery": "*",
-    "@deepseek-ai/dsh-plugin-manager": "*"
+    "@deepseek-ai/dsh-plugin-manager": ">=0.4.1-alpha.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-fs-patch": {
@@ -120,10 +124,14 @@
     "esbuild": "0.28.2",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "@xyflow/react": "12.12.1",
+    "koffi": "3.1.1",
+    "mafs": "0.21.0",
+    "maplibre-gl": "6.18.0"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-plugin-market-index": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-plugin-market-index": "0.4.1-alpha.1",
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/client": "2.4.0",
     "deep-view": "0.1.2",
@@ -139,7 +147,10 @@
     "semver": "^7.8.6",
     "undici": "8.11.2",
     "ws": "8.22.0",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@dagrejs/dagre": "3.1.4",
+    "acorn": "8.19.0",
+    "jsonrepair": "3.15.0"
   },
   "bin": {
     "ds-bot": "./bin/ds-bot-cli.mjs",

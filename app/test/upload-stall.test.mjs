@@ -20,14 +20,14 @@ test('a stalled upload or response rejects with a network error', async (t) => {
   const file = new Blob(['file'])
   const stalled = uploadAttachment(file, { stallTimeoutMs: 10 })
   t.mock.timers.tick(10)
-  await assert.rejects(stalled, { code: 'bot/network', message: 'Upload timed out' })
+  await assert.rejects(stalled, { code: 'bot/network', timeout: true, transport: true, message: 'Lost connection while waiting for a response.' })
   const waiting = uploadAttachment(file, { stallTimeoutMs: 10, responseTimeoutMs: 20 })
   Request.latest.upload.onload()
   t.mock.timers.tick(10)
-  Request.latest.responseText = JSON.stringify({ ok: true, value: { id: 1 } })
+  Request.latest.responseText = JSON.stringify({ ok: true, value: { id: 'attachment-1' } })
   Request.latest.status = 200
   Request.latest.onload()
-  assert.deepEqual(await waiting, { id: 1 })
+  assert.deepEqual(await waiting, { id: 'attachment-1' })
 })
 
 test('caller abort and unexpected upload termination are distinguishable', async (t) => {

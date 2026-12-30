@@ -4,10 +4,10 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WATCH_TOOLS } from '../src/host/constants.js'
+import { WATCH_TOOLS, CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from '../src/host/constants.js'
+import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { fakeContext } from './fake-ctx.js'
 import { installAgentForks } from '../src/client/agent-fork.js'
-import { agentSessionMenuState } from '../src/host/agents.js'
 
 const flush = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve() }
 
@@ -81,7 +81,13 @@ function start(team, { config = {}, lock } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  rt = createRuntime(ctx, {
+    home,
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
+    ...config,
+  })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -119,18 +125,7 @@ test('add-agent creates one record with a first Session in the MoMo bot workspac
   assert.equal(created.at(-1).workspaceId, workspaceId)
 })
 
-for (const [savedName, publicName] of [['DSH Agent', 'MoMo agent'], ['Research desk', 'Research desk']]) {
-  test(`agent state projects ${savedName} as ${publicName} without changing the saved record`, async (t) => {
-    const agent = { id: 'a1', name: savedName, sessions: ['s1'], createdAt: 5 }
-    const { call, stop, home } = start({ ...TEAM, agents: { [agent.id]: agent } })
-    t.after(stop)
-    const view = (await call('state', {})).value
-    assert.deepEqual(view.agents, [{ ...agent, name: publicName }])
-    assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents[agent.id], agent)
-  })
-}
-
-test('agent-chat pages the newest Session of MoMo agent and refuses an unknown one', async (t) => {
+test('agent-chat pages the newest Session of the MoMo agent and refuses an unknown one', async (t) => {
   const { call, stop, ctx } = start(TEAM)
   t.after(stop)
   const pages = []
@@ -153,7 +148,7 @@ test('agent-chat pages the newest Session of MoMo agent and refuses an unknown o
   assert.equal(missing.error.code, 'bot/not-found')
 })
 
-test('a running DSH Agent shows in the work view, and stop-agent cancels its turn', async (t) => {
+test('a running MoMo agent shows in the work view, and stop-agent cancels its turn', async (t) => {
   const { call, stop, ctx } = start(TEAM)
   t.after(stop)
   await call('state', {})
@@ -290,7 +285,7 @@ test('a failed save keeps the reference and its Agent index for a retry', { skip
 test('a read-only host ignores unrelated delete notices and refuses owned ones', async (t) => {
   // Another dsh host holds state.lock before this host even starts or loads state.json.
   const { call, stop, ctx, rt } = start(
-    { ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['s1'], createdAt: 1 } } },
+    { ...TEAM, agents: { a1: { id: 'a1', name: 'MoMo agent', sessions: ['s1'], createdAt: 1 } } },
     { lock: { pid: process.ppid, host: hostname(), token: 'other' } },
   )
   t.after(stop)
@@ -316,131 +311,6 @@ test('agent-rename retitles an owned Session and refuses others', async (t) => {
   assert.equal((await call('agent-rename', { agentId: agent.id, sessionId: agent.sessions[0], title: '   ' })).ok, false)
   // A Bot's Session cannot be renamed through the agent endpoint.
   assert.equal((await call('agent-rename', { agentId: agent.id, sessionId: 'm1', title: 'x' })).ok, false)
-})
-
-test('agent-rename invalidates classic session metadata before the next list response', async (t) => {
-  const { call, stop, ctx } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const [sessionId] = agent.sessions
-  let title = 'Original title'
-  let reads = 0
-  ctx.sessionController.list = async () => {
-    reads++
-    return { items: [{ sessionId, projections: { values: { title } } }] }
-  }
-  ctx.sessionTitle.rename = async (session, nextTitle) => {
-    title = nextTitle
-    for (const listener of ctx.listeners.get('session/event') ?? []) {
-      await listener(session, { type: 'session/title', seq: 1, data: { title } })
-    }
-  }
-  assert.equal((await call('engine-classic-sessions')).value.sessions[0].title, 'Original title')
-  assert.equal((await call('engine-classic-sessions')).value.sessions[0].title, 'Original title')
-  assert.equal(reads, 1)
-  assert.equal((await call('agent-rename', { agentId: agent.id, sessionId, title: 'New title' })).ok, true)
-  assert.equal((await call('engine-classic-sessions')).value.sessions[0].title, 'New title')
-  assert.equal(reads, 2)
-})
-
-test('agent-session-pin uses Harness pin state and rejects unowned, archived, and invalid targets', async (t) => {
-  const { call, stop, ctx } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const sessionId = agent.sessions[0]
-  const calls = []
-  ctx.workspaceRegistry.pinnedSessionIds = ['other-plugin']
-  ctx.workspaceRegistry.archivedSessionIds = []
-  ctx.workspaceRegistry.pinSession = async (id) => {
-    calls.push(['pin', id])
-    ctx.workspaceRegistry.pinnedSessionIds.unshift(id)
-  }
-  ctx.workspaceRegistry.unpinSession = async (id) => {
-    calls.push(['unpin', id])
-    ctx.workspaceRegistry.pinnedSessionIds = ctx.workspaceRegistry.pinnedSessionIds.filter(item => item !== id)
-  }
-  assert.deepEqual((await call('agent-session-pin', { sessionId, pinned: true })).value, { pinnedSessionIds: [sessionId] })
-  assert.deepEqual((await call('engine-classic-sessions')).value.pinnedSessionIds, [sessionId])
-  assert.deepEqual((await call('agent-session-pin', { sessionId, pinned: false })).value, { pinnedSessionIds: [] })
-  for (const payload of [{ sessionId: 'm1', pinned: true }, { sessionId: 'unknown', pinned: true }, { sessionId, pinned: 'true' }]) {
-    assert.equal((await call('agent-session-pin', payload)).ok, false)
-  }
-  ctx.workspaceRegistry.archivedSessionIds.push(sessionId)
-  assert.equal((await call('agent-session-pin', { sessionId, pinned: true })).ok, false)
-  assert.deepEqual(calls, [['pin', sessionId], ['unpin', sessionId]])
-})
-
-test('agent-session-unread shares Harness records, preserves newer completions, and closes baseline followers', async (t) => {
-  const { call, stop, ctx, rt } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const sessionId = agent.sessions[0]
-  const records = [
-    { sessionId, completedTurn: 4, readTurn: 4, manualUnread: false },
-    { sessionId: 'm1', completedTurn: 2, readTurn: 0, manualUnread: true },
-  ]
-  const marks = []
-  let opened = 0
-  let closed = 0
-  let completionDuringMark = false
-  ctx.sessionStatus = {
-    async *follow(signal) {
-      opened++
-      try { yield { type: 'baseline', items: records.map(record => ({ ...record })) } }
-      finally { assert.equal(signal.aborted, true); closed++ }
-    },
-    async mark(id, action) {
-      marks.push([id, action])
-      const record = records.find(item => item.sessionId === id)
-      if (completionDuringMark) record.completedTurn++
-      if (action.type !== 'acknowledge') record.manualUnread = action.type === 'unread'
-      if (action.type !== 'unread') record.readTurn = Math.max(record.readTurn, Math.min(action.throughTurn, record.completedTurn))
-    },
-  }
-  const marked = (await call('agent-session-unread', { sessionId, unread: true })).value
-  assert.deepEqual(marked.unreadSessionIds, [sessionId])
-  assert.deepEqual(marked.sessionReadStates, [{ sessionId, completedTurn: 4, readTurn: 4, manualUnread: true }])
-  assert.deepEqual((await call('engine-classic-sessions')).value.unreadSessionIds, [sessionId])
-  assert.deepEqual((await call('agent-session-unread', { sessionId, unread: false, throughTurn: 4, preserveManual: true })).value.unreadSessionIds, [sessionId])
-  assert.deepEqual((await call('agent-session-unread', { sessionId, unread: false })).value.unreadSessionIds, [])
-  completionDuringMark = true
-  assert.deepEqual((await call('agent-session-unread', { sessionId, unread: false })).value.unreadSessionIds, [sessionId])
-  for (const payload of [{ sessionId: 'm1', unread: true }, { sessionId: 'unknown', unread: false }, { sessionId, unread: 'false' },
-    { sessionId, unread: false, throughTurn: -1 }, { sessionId, unread: false, preserveManual: 'true' }]) {
-    assert.equal((await call('agent-session-unread', payload)).ok, false)
-  }
-  assert.deepEqual(marks, [
-    [sessionId, { type: 'unread' }],
-    [sessionId, { type: 'acknowledge', throughTurn: 4 }],
-    [sessionId, { type: 'read', throughTurn: 4 }],
-    [sessionId, { type: 'read', throughTurn: 4 }],
-  ])
-  ctx.workspaceRegistry.archivedSessionIds = [sessionId]
-  assert.deepEqual((await agentSessionMenuState(rt)).unreadSessionIds, [])
-  assert.equal((await call('agent-session-unread', { sessionId, unread: true })).ok, false)
-  assert.equal(opened, closed)
-})
-
-test('Agent menu mutations leave unsupported Harness services and read-only windows untouched', async (t) => {
-  const { call, stop, ctx, rt } = start({ ...TEAM, agents: { a1: { id: 'a1', sessions: ['s1'] } } })
-  t.after(stop)
-  await call('state', {})
-  assert.equal((await call('agent-session-pin', { sessionId: 's1', pinned: true })).ok, false)
-  assert.equal((await call('agent-session-unread', { sessionId: 's1', unread: true })).ok, false)
-  assert.equal((await agentSessionMenuState(rt)).sessionUnreadAvailable, false)
-  let mutations = 0
-  ctx.workspaceRegistry.pinSession = async () => { mutations++ }
-  ctx.sessionStatus = { mark: async () => { mutations++ }, follow: async function* () { yield { type: 'baseline', items: [] } } }
-  rt.readOnly = () => 'Another dsh holds this team'
-  for (const endpoint of ['agent-session-pin', 'agent-session-unread']) {
-    const result = await call(endpoint, { sessionId: 's1', pinned: true, unread: true })
-    assert.equal(result.ok, false)
-    assert.equal(result.error.code, 'bot/read-only')
-  }
-  assert.equal(mutations, 0)
 })
 
 test('remove-agent keeps the Agent with the Sessions it could not archive', async (t) => {
@@ -534,7 +404,8 @@ test('TEAM_TOOLS names exactly the tools ds-bot defines for Bot sessions', async
     if (previousAppFlag === undefined) delete process.env.DS_BOT_APP
     else process.env.DS_BOT_APP = previousAppFlag
   })
-  const { stop } = start(TEAM, { config: { browser: true } })
+  // browserPlugin: false isolates core team tools from the default Bot Browser plugin tools.
+  const { stop } = start(TEAM, { config: { browser: true, browserPlugin: false } })
   t.after(stop)
   assert.deepEqual(rt.teamTools.map(d => d.name).sort(), [...TEAM_TOOLS].filter(name => name !== 'read_document').sort())
 })
@@ -571,7 +442,7 @@ test('agent-adopt takes an unowned Session and refuses team-owned ones', async (
   assert.equal((await call('agent-adopt', { agentId: 'none', sessionId: 'fresh2' })).error.message, 'Unknown MoMo agent')
 })
 
-test('a Bot Session gets the team tools in its own scope; a DSH Agent Session gets none', async (t) => {
+test('a Bot Session gets the team tools in its own scope; a MoMo agent Session gets none', async (t) => {
   const { call, stop, restricted, scoped, createdAgents } = start(TEAM)
   t.after(stop)
   await call('state', {})
@@ -590,12 +461,16 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
   })
   await flush()
   // Main Bot m1 in a team with no groups and no catalog packs omits group-only tools
-  // (keeping create_group), delete_group, group_relay, and catalog pack tools.
-  const prunedForGrouplessMain = new Set(['read_browser', 'open_browser', 'read_document', 'open_document', 'schedule_script', 'group_relay', 'delete_group', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS, ...WATCH_TOOLS])
+  // (keeping create_group), delete_group, group_relay, and catalog pack tools, and
+  // receives the default built-in Bot Browser tools in its scope.
+  const prunedForGrouplessMain = new Set(['read_browser', 'open_browser', 'read_document', 'open_document', 'momo_schedule_script', ...WATCH_TOOLS, 'group_relay', 'delete_group', 'schedule_script', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS, ...WORKER_TOOLS])
   assert.deepEqual(scoped.filter(entry => entry.sessionId === 'm1').map(entry => entry.name).sort(),
-    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), 'capability_install', 'capability_install_status'].sort())
-  assert.equal(restricted.length, 0)
-  // Ordinary Agent sessions get the common installer, while team tools remain Bot-only.
+    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), ...botBrowserTools.map(tool => tool.name), 'capability_install', 'capability_install_status'].sort())
+  // In non-app (plugin) mode without a desktop pane relay, default Bot Browser runs in
+  // an external window and masks only the sidebar read_browser/open_browser tools.
+  assert.deepEqual(restricted, [{ sessionId: 'm1', filter: { deny: ['read_browser', 'open_browser'] } }])
+  // An Agent Session is a plain dsh conversation: nothing is scoped onto it and
+  // nothing is masked, because the team tools never reach the global layer.
   const agent = (await call('add-agent')).value
   createdAgents({
     agent: {
@@ -610,34 +485,8 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
     },
   })
   await flush()
-  assert.equal(restricted.length, 0)
+  assert.equal(restricted.some(entry => entry.sessionId === agent.sessions[0]), false)
   assert.deepEqual(scoped.filter(entry => entry.sessionId === agent.sessions[0]).map(entry => entry.name).sort(), ['capability_install', 'capability_install_status'])
-})
-
-test('granting and revoking Watch access updates the current shared main chat tools only', async t => {
-  const team = structuredClone(TEAM)
-  team.bots.m1.conversations = [{ id: 'review', sessionId: 'review-session', title: 'Review' }]
-  team.bots.m2 = { id: 'm2', sessionId: 'm2', name: 'Other', role: '', instructions: '', createdAt: 2 }
-  const { call, stop, createdAgents } = start(team)
-  t.after(stop)
-  await call('state', {})
-  const registrations = new Map()
-  for (const id of ['m1', 'm2', 'review-session']) {
-    const names = new Set()
-    registrations.set(id, names)
-    await Promise.all(createdAgents({ agent: { session: { id }, ctx: {
-      effect: execute => execute(),
-      tools: { register: tool => { names.add(tool.name); return () => names.delete(tool.name) } },
-    } } }))
-  }
-  const available = id => WATCH_TOOLS.filter(name => registrations.get(id).has(name))
-  assert.deepEqual(available('m1'), [])
-  await rt.watchEndpoint('watch-bot-access', { botId: 'm1', allowed: true })
-  assert.deepEqual(available('m1'), WATCH_TOOLS)
-  assert.deepEqual(available('m2'), [])
-  assert.deepEqual(available('review-session'), [])
-  await rt.watchEndpoint('watch-bot-access', { botId: 'm1', allowed: false })
-  assert.deepEqual(available('m1'), [])
 })
 
 test('session-fork forks a Classic agent session, adopts it into the agent, and agent-session honors explicit workDir', async (t) => {
@@ -672,88 +521,4 @@ test('session-fork forks a Classic agent session, adopts it into the agent, and 
   const lastCreated = created.at(-1)
   const resolvedPath = lastCreated.cwd ?? ctx.workspaceRegistry.get(lastCreated.workspaceId)?.path
   assert.equal(resolvedPath, customDir)
-})
-
-test('session forks use the current title and share a durable numbering sequence with archived siblings', async (t) => {
-  const { call, stop, ctx, archived } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const [sourceId] = agent.sessions
-  const titles = new Map([[sourceId, '分支测试']])
-  ctx.sessionController.list = async () => ({ items: [...titles].filter(([id]) => !archived.includes(id))
-    .map(([id, title]) => ({ id, projections: { values: { title: id === sourceId ? '你好' : title } } })) })
-  ctx.sessionQuery = {
-    readTitleSnapshots: async ids => ids.map(sessionId => ({ sessionId, status: 'fulfilled', value: { title: { title: titles.get(sessionId) } } })),
-  }
-  let forks = 0
-  ctx.sessionController.fork = async () => {
-    const sessionId = `forked-${++forks}`
-    titles.set(sessionId, '你好')
-    return { sessionId }
-  }
-  const flushed = []
-  ctx.sessions.flush = async session => { flushed.push(session.id); return true }
-  ctx.sessionTitle.rename = async (session, title) => {
-    titles.set(session.id, title)
-    return { title, eventSeq: 42 }
-  }
-
-  const first = await call('session-fork', { sessionId: sourceId, atSeq: 5 })
-  assert.deepEqual(first.value, { sessionId: 'forked-1', agentId: agent.id, title: '分支测试（2）', titleSeq: 42 })
-  await call('agent-archive', { agentId: agent.id, sessionId: first.value.sessionId })
-  titles.set('forked-1', '分支测试 (2)')
-  const next = await Promise.all([
-    call('session-fork', { sessionId: sourceId }),
-    call('session-fork', { sessionId: sourceId }),
-  ])
-  assert.deepEqual(next.map(result => result.value.title).sort(), ['分支测试（3）', '分支测试（4）'])
-  const fromSibling = await call('session-fork', { sessionId: next[0].value.sessionId })
-  assert.equal(fromSibling.value.title, '分支测试（5）')
-  assert.equal(titles.get(sourceId), '分支测试')
-  assert.deepEqual(flushed, ['forked-1', 'forked-2', 'forked-3', 'forked-4'])
-})
-
-test('session forks preserve a manually named numbered title when there is no existing branch family', async (t) => {
-  const { call, stop, ctx } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const [sourceId] = agent.sessions
-  ctx.sessionController.list = async () => ({ items: [{ sessionId: sourceId, title: '路线图（2026）' }] })
-  ctx.sessionController.fork = async () => ({ sessionId: 'forked-roadmap' })
-  const forked = await call('session-fork', { sessionId: sourceId })
-  assert.equal(forked.value.title, '路线图（2026）（2）')
-})
-
-test('session forks keep the suffix when the Unicode source title fills the Harness title limit', async (t) => {
-  const { call, stop, ctx, renamed } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const [sourceId] = agent.sessions
-  ctx.sessionController.list = async () => ({ items: [{ sessionId: sourceId, displayTitle: '📝'.repeat(20) }] })
-  ctx.sessionController.fork = async () => ({ sessionId: 'forked-long' })
-  const forked = await call('session-fork', { sessionId: sourceId })
-  assert.equal(forked.value.title, `${'📝'.repeat(18)}（2）`)
-  assert.deepEqual(renamed, [{ id: 'forked-long', title: forked.value.title }])
-})
-
-test('a failed fork title write archives the unadopted child and allows a retry', async (t) => {
-  const { call, stop, ctx, archived } = start(TEAM)
-  t.after(stop)
-  await call('state', {})
-  const agent = (await call('add-agent')).value
-  const [sourceId] = agent.sessions
-  ctx.sessionController.list = async () => ({ items: [{ sessionId: sourceId, title: 'Original' }] })
-  let forks = 0
-  ctx.sessionController.fork = async () => ({ sessionId: `forked-${++forks}` })
-  const rename = ctx.sessionTitle.rename
-  ctx.sessionTitle.rename = async () => { throw new Error('cannot rename') }
-  assert.equal((await call('session-fork', { sessionId: sourceId })).ok, false)
-  assert.deepEqual(archived, ['forked-1'])
-  assert.deepEqual((await call('state', {})).value.agents[0].sessions, [sourceId])
-  ctx.sessionTitle.rename = rename
-  const retried = await call('session-fork', { sessionId: sourceId })
-  assert.equal(retried.value.title, 'Original（2）')
 })

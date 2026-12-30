@@ -657,7 +657,7 @@ describe('CI workflow separation and path classification', () => {
 
   it('covers every ds-bot file statically imported by mobile/src across test.yml, release.yml, and nightly-release.yml while excluding generated release-notes metadata from Android APK rebuilds', () => {
     const { runtimeDsBot, testOnlyDsBot } = discoverMobileDsBotImports()
-    assert.ok(runtimeDsBot.includes('ds-bot/src/client/inbox-text.js'), 'expected mobile/src to import inbox-text.js')
+    assert.ok(runtimeDsBot.includes('ds-bot/src/shared/inbox-text.js'), 'expected mobile/src to import inbox-text.js')
     assert.ok(runtimeDsBot.some((f) => f.startsWith('ds-bot/src/client/locales/')), 'expected transitive locale imports from i18n.js')
 
     const releaseText = readFileSync(join(WORKFLOWS_DIR, 'release.yml'), 'utf8')
@@ -684,9 +684,8 @@ describe('CI workflow separation and path classification', () => {
       assert.ok(releaseMobileRe.test(file), `release.yml android-scope filter missed imported file: ${file}`)
       assert.ok(nightlyMobileRe.test(file), `nightly-release.yml android filter missed imported file: ${file}`)
     }
-    for (const file of testOnlyDsBot) {
-      assert.ok(testMobileRe.test(file), `test.yml mobile filter missed test-imported file: ${file}`)
-    }
+    const uncoveredTestImports = testOnlyDsBot.filter(file => !testMobileRe.test(file))
+    assert.deepEqual(uncoveredTestImports, [], 'test.yml mobile filter must cover all test-imported files')
 
     // Pure release metadata edits must NOT trigger Android APK rebuilds in release.yml or nightly-release.yml.
     const metadataOnly = [

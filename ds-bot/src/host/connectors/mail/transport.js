@@ -23,14 +23,23 @@ export async function connectImap(account, deps = {}) {
   signal?.throwIfAborted()
   const imap = new ImapFlow(imapOptions(account, deps))
   let gone = false
+  let retired = false
   let smtp
   const sockets = new Set()
+  const teardownSmtp = () => {
+    for (const socket of sockets) {
+      try { socket.destroy() } catch { /* dropped */ }
+    }
+    sockets.clear()
+    try { smtp?.close?.() } catch { /* dropped */ }
+  }
   const retire = () => {
-    if (gone) return
+    if (retired) return
+    retired = true
     gone = true
-    imap.close()
-    for (const socket of sockets) socket.destroy()
-    smtp?.close()
+    signal?.removeEventListener('abort', retire)
+    teardownSmtp()
+    try { imap.close() } catch { /* dropped */ }
     deps.onGone?.()
   }
   imap.on('error', retire)
@@ -56,6 +65,11 @@ export async function connectImap(account, deps = {}) {
       // Preserve Nodemailer's documented default connection timeout.
       socket.setTimeout(options.connectionTimeout ?? 120_000, () => socket.destroy(new Error('SMTP connection timeout')))
       socket.connect({ host: options.host, port: options.port }, () => {
+        if (gone) {
+          socket.destroy()
+          fail(new Error('The mail connection is closed'))
+          return
+        }
         if (answered) return
         answered = true
         socket.setTimeout(0)
@@ -64,11 +78,13 @@ export async function connectImap(account, deps = {}) {
     },
   })
   smtp.on('error', retire)
+  // Keep the abort listener attached for the full lifetime of the IMAP/SMTP session;
+  // it is removed only when retired or closed.
   signal?.addEventListener('abort', retire, { once: true })
   try {
     await Promise.all([
       imap.connect().then(() => { if (gone) imap.close() }),
-      smtp.verify().then(() => { if (gone) smtp.close() }),
+      smtp.verify().then(() => { if (gone) teardownSmtp() }),
     ])
     signal?.throwIfAborted()
     if (gone) throw new Error('The mail connection closed during verification')
@@ -76,8 +92,6 @@ export async function connectImap(account, deps = {}) {
     retire()
     signal?.throwIfAborted()
     throw error
-  } finally {
-    signal?.removeEventListener('abort', retire)
   }
 
   const folders = async () => {
@@ -135,7 +149,15 @@ export async function connectImap(account, deps = {}) {
   return {
     kind: 'imap',
     get usable() { return !gone && imap.usable },
-    async close() { try { if (!gone) await imap.logout() } catch { /* dropped */ } finally { retire() } },
+    async close() {
+      const shouldLogout = !gone
+      gone = true
+      signal?.removeEventListener('abort', retire)
+      // Synchronously tear down SMTP and active sockets before awaiting IMAP logout
+      // so an in-flight sendMail() cannot transmit the message body while logout waits.
+      teardownSmtp()
+      try { if (shouldLogout) await imap.logout() } catch { /* dropped */ } finally { retire() }
+    },
     async unreadIds({ folder, from, subject, unreadOnly = true, signal }) {
       signal?.throwIfAborted()
       const lock = await imap.getMailboxLock(folder)
@@ -265,13 +287,19 @@ export async function connectImap(account, deps = {}) {
       return { path: to, filename: part.filename ?? filename, bytes: part.size ?? part.content.length }
     },
     async draft({ to, cc, bcc, subject, text }) {
+      if (gone) throw new Error('The mail connection is closed')
       const { drafts } = await special()
+      if (gone) throw new Error('The mail connection is closed')
       if (drafts === undefined) throw new Error('This account has no Drafts folder')
       const raw = await compose(account.address, { to, cc, bcc, subject, text })
+      if (gone) throw new Error('The mail connection is closed')
       await imap.append(drafts, raw, ['\\Seen'])
       return { folder: drafts }
     },
-    async send({ to, cc, bcc, subject, text, attachments = [], inReplyTo, references }) {
+    async send({ to, cc, bcc, subject, text, attachments = [], inReplyTo, references }, options = {}) {
+      if (gone) throw new Error('The mail connection is closed')
+      options?.assertBeforeDispatch?.()
+      if (gone) throw new Error('The mail connection is closed')
       const info = await smtp.sendMail({
         from: account.address, to, cc, bcc, subject, text,
         ...(inReplyTo ? { inReplyTo, references: references ?? [inReplyTo] } : {}),
@@ -302,17 +330,96 @@ const compose = async (from, { to, cc, bcc, subject, text }) => {
   return await new MailComposer({ from, to, cc, bcc, subject, text }).compile().build()
 }
 
+// Cap concurrent Gmail metadata fetches to avoid HTTP 429 burst limits while
+// eliminating serialized per-message round trips during search.
+const GMAIL_SEARCH_CONCURRENCY = 6
+const GMAIL_ID_RE = /^[A-Za-z0-9_-]{1,256}$/
+// Gmail attachment IDs are URL-safe base64 tokens and can exceed 256 characters.
+const GMAIL_ATTACHMENT_ID_RE = /^[A-Za-z0-9_-]{1,2048}$/
+
+function encodeGmailPathId(value, label, pattern = GMAIL_ID_RE) {
+  const id = typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
+    ? String(value)
+    : ''
+  if (!pattern.test(id)) {
+    throw new Error(`Invalid Gmail ${label}`)
+  }
+  return encodeURIComponent(id)
+}
+
 // Gmail REST API backend for accounts signed in with Google. Same interface.
 export function connectGmail(account, deps = {}) {
+  let closed = false
+  const closeController = new AbortController()
+  const closeError = () => Object.assign(new Error('The Gmail connection is closed'), { code: 'bot/mail-closed' })
+  const onDepsAbort = () => {
+    if (closed) return
+    closed = true
+    closeController.abort(deps.signal?.reason ?? closeError())
+  }
+  if (deps.signal) {
+    if (deps.signal.aborted) onDepsAbort()
+    else deps.signal.addEventListener('abort', onDepsAbort, { once: true })
+  }
+  const ensureOpen = (signal) => {
+    if (closed || closeController.signal.aborted) throw closeError()
+    signal?.throwIfAborted?.()
+  }
+  const awaitOpen = async (promise, signal) => {
+    ensureOpen(signal)
+    const combined = signal ? AbortSignal.any([closeController.signal, signal]) : closeController.signal
+    let onAbort
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(closed || closeController.signal.aborted ? closeError() : combined.reason)
+      combined.addEventListener('abort', onAbort, { once: true })
+    })
+    promise.catch(() => {})
+    try {
+      const value = await Promise.race([promise, aborted])
+      ensureOpen(signal)
+      return value
+    } finally {
+      combined.removeEventListener('abort', onAbort)
+    }
+  }
+  let refreshPromise = null
+  let tokenGeneration = 0
+  const coalesceRefresh = (seenGeneration, seenToken, signal) => {
+    if (tokenGeneration !== seenGeneration || deps.token() !== seenToken) {
+      return Promise.resolve(true)
+    }
+    if (!refreshPromise) {
+      const pending = Promise.resolve().then(() => deps.refresh()).then((ok) => {
+        if (ok === true) tokenGeneration += 1
+        return ok
+      })
+      refreshPromise = pending
+      pending.finally(() => {
+        if (refreshPromise === pending) refreshPromise = null
+      }).catch(() => {})
+    }
+    return awaitOpen(refreshPromise, signal)
+  }
   const send = async (path, init = {}, retried = false) => {
+    const { assertBeforeDispatch, ...fetchInit } = init
+    ensureOpen(fetchInit.signal)
+    assertBeforeDispatch?.()
+    ensureOpen(fetchInit.signal)
+    const timeoutSignal = fetchInit.signal ?? AbortSignal.timeout(30_000)
+    const signal = AbortSignal.any([timeoutSignal, closeController.signal])
+    const seenGeneration = tokenGeneration
+    const seenToken = deps.token()
     const response = await (deps.fetch ?? fetch)(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
-      ...init,
-      signal: init.signal ?? AbortSignal.timeout(30_000),
-      headers: { Authorization: `Bearer ${deps.token()}`, 'Content-Type': 'application/json', ...init.headers },
+      ...fetchInit,
+      signal,
+      headers: { Authorization: `Bearer ${seenToken}`, 'Content-Type': 'application/json', ...fetchInit.headers },
     })
     if (response.status === 401 && !retried && deps.refresh) {
       await response.body?.cancel?.().catch(() => {})
-      if (await deps.refresh() === true) return send(path, init, true)
+      ensureOpen(fetchInit.signal)
+      const refreshed = await coalesceRefresh(seenGeneration, seenToken, fetchInit.signal)
+      ensureOpen(fetchInit.signal)
+      if (refreshed === true) return send(path, init, true)
     }
     if (!response.ok) {
       await response.body?.cancel?.().catch(() => {})
@@ -343,9 +450,15 @@ export function connectGmail(account, deps = {}) {
   }
   return {
     kind: 'gmail',
-    async close() {},
+    get usable() { return !closed },
+    async close() {
+      if (closed) return
+      closed = true
+      deps.signal?.removeEventListener?.('abort', onDepsAbort)
+      closeController.abort(closeError())
+    },
     async unreadIds({ folder, from, subject, unreadOnly = true, signal }) {
-      const quote = value => `"${value.replace(/[\\"]/g, '\\$&')}"`
+      const quote = value => `"${value.replace(/[\\"]/g, '\\    async search({ folder,')}"`
       const filters = [folder === 'INBOX' ? '' : `label:${quote(folder)}`, from ? `from:${quote(from)}` : '', subject ? `subject:${quote(subject)}` : '']
       const params = new URLSearchParams({ q: filters.filter(Boolean).join(' '), maxResults: '100', fields: 'messages(id)' })
       if (unreadOnly) params.append('labelIds', 'UNREAD')
@@ -361,44 +474,108 @@ export function connectGmail(account, deps = {}) {
         unread ? 'is:unread' : '', folder && folder !== 'INBOX' ? `in:${folder}` : '',
       ].filter(Boolean).join(' ')
       const list = await send(`/messages?${new URLSearchParams({ q, maxResults: String(limit) })}`)
-      const rows = []
-      for (const ref of list.messages ?? []) {
-        const full = await send(`/messages/${ref.id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`)
-        const headers = full.payload?.headers ?? []
-        rows.push({ uid: full.id, folder: 'gmail', from: header(headers, 'From'), to: header(headers, 'To'), subject: header(headers, 'Subject'), date: header(headers, 'Date'), seen: !(full.labelIds ?? []).includes('UNREAD'), flagged: (full.labelIds ?? []).includes('STARRED') })
+      const refs = list.messages ?? []
+      if (refs.length === 0) return []
+      const rows = Array.from({ length: refs.length })
+      const searchController = new AbortController()
+      let nextIndex = 0
+      let failed = false
+      let firstError
+      const worker = async () => {
+        while (!failed && !searchController.signal.aborted) {
+          const index = nextIndex++
+          if (index >= refs.length) return
+          try {
+            const signal = AbortSignal.any([searchController.signal, AbortSignal.timeout(30_000)])
+            const msgId = encodeGmailPathId(refs[index]?.id, 'message id')
+            const full = await send(
+              `/messages/${msgId}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
+              { signal },
+            )
+            const headers = full.payload?.headers ?? []
+            rows[index] = {
+              uid: full.id,
+              folder: 'gmail',
+              from: header(headers, 'From'),
+              to: header(headers, 'To'),
+              subject: header(headers, 'Subject'),
+              date: header(headers, 'Date'),
+              seen: !(full.labelIds ?? []).includes('UNREAD'),
+              flagged: (full.labelIds ?? []).includes('STARRED'),
+            }
+          } catch (error) {
+            if (!failed) {
+              failed = true
+              firstError = error
+              searchController.abort(error)
+            }
+            return
+          }
+        }
       }
+      await Promise.all(Array.from({ length: Math.min(GMAIL_SEARCH_CONCURRENCY, refs.length) }, worker))
+      if (failed) throw firstError
       return rows
     },
     async read({ uid, thread = false }) {
-      const full = await send(`/messages/${uid}?format=full`)
+      const msgId = encodeGmailPathId(uid, 'message uid')
+      const full = await send(`/messages/${msgId}?format=full`)
       const main = toMessage(full)
       if (!thread) return { messages: [main] }
-      const all = await send(`/threads/${full.threadId}?format=full`)
+      const threadId = encodeGmailPathId(full.threadId, 'thread id')
+      const all = await send(`/threads/${threadId}?format=full`)
       const messages = (all.messages ?? []).map(toMessage)
       messages.sort((a, b) => String(a.date).localeCompare(String(b.date)))
       return { messages: messages.length > 0 ? messages : [main] }
     },
     async saveAttachment({ uid, filename, to }) {
-      const full = await send(`/messages/${uid}?format=full`)
+      const msgId = encodeGmailPathId(uid, 'message uid')
+      const full = await send(`/messages/${msgId}?format=full`)
       const { attachments } = walk(full.payload)
       const part = attachments.find(a => a.filename === filename) ?? attachments[0]
       if (part === undefined) throw new Error('No such attachment')
-      const data = await send(`/messages/${uid}/attachments/${part.attachmentId}`)
+      const attachmentId = encodeGmailPathId(part.attachmentId, 'attachment id', GMAIL_ATTACHMENT_ID_RE)
+      const data = await send(`/messages/${msgId}/attachments/${attachmentId}`)
       const { writeFile } = await import('node:fs/promises')
       await writeFile(to, Buffer.from(String(data.data ?? '').replace(/-/g, '+').replace(/_/g, '/'), 'base64'))
       return { path: to, filename: part.filename, bytes: part.size }
     },
-    async draft(args) { return gmailDraft(send, account.address, args) },
-    async send(args) { return gmailSend(send, account.address, args) },
+    async draft(args) {
+      ensureOpen(args?.signal)
+      const raw = await awaitOpen(gmailRaw(account.address, args, deps), args?.signal)
+      ensureOpen(args?.signal)
+      const draft = await send('/drafts', {
+        method: 'POST',
+        body: JSON.stringify({ message: { raw } }),
+        ...(args?.signal ? { signal: args.signal } : {}),
+      })
+      return { folder: 'DRAFT', id: draft.id }
+    },
+    async send(args, options = {}) {
+      const assertBeforeDispatch = options?.assertBeforeDispatch
+      ensureOpen(args?.signal)
+      assertBeforeDispatch?.()
+      const raw = await awaitOpen(gmailRaw(account.address, args, deps), args?.signal)
+      ensureOpen(args?.signal)
+      assertBeforeDispatch?.()
+      const sent = await send('/messages/send', {
+        method: 'POST',
+        body: JSON.stringify({ raw }),
+        ...(args?.signal ? { signal: args.signal } : {}),
+        ...(assertBeforeDispatch ? { assertBeforeDispatch } : {}),
+      })
+      return { messageId: sent.id }
+    },
     async update({ uid, seen, flagged, move }) {
-      if (move === 'trash' || move === 'TRASH') { await send(`/messages/${uid}/trash`, { method: 'POST' }); return }
+      const msgId = encodeGmailPathId(uid, 'message uid')
+      if (move === 'trash' || move === 'TRASH') { await send(`/messages/${msgId}/trash`, { method: 'POST' }); return }
       const add = [], remove = []
       if (seen === true) remove.push('UNREAD')
       if (seen === false) add.push('UNREAD')
       if (flagged === true) add.push('STARRED')
       if (flagged === false) remove.push('STARRED')
       if (move !== undefined) { remove.push('INBOX'); add.push(String(move).toUpperCase()) }
-      await send(`/messages/${uid}/modify`, { method: 'POST', body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }) })
+      await send(`/messages/${msgId}/modify`, { method: 'POST', body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }) })
     },
   }
 }
@@ -476,8 +653,8 @@ function htmlToText(html) {
 
 const messageText = (text, html) => text.trim() === '' && html ? htmlToText(html) : text
 
-const gmailRaw = async (from, { to, cc, bcc, subject, text, attachments = [], inReplyTo, references }) => {
-  const MailComposer = (await import('nodemailer/lib/mail-composer')).default
+const gmailRaw = async (from, { to, cc, bcc, subject, text, attachments = [], inReplyTo, references }, deps = {}) => {
+  const MailComposer = deps.modules?.MailComposer ?? (await import('nodemailer/lib/mail-composer')).default
   const list = Array.isArray(attachments) ? attachments : []
   const raw = await new MailComposer({
     from, to, cc, bcc, subject, text,
@@ -485,14 +662,4 @@ const gmailRaw = async (from, { to, cc, bcc, subject, text, attachments = [], in
     ...(inReplyTo ? { inReplyTo, references: references ?? [inReplyTo] } : {}),
   }).compile().build()
   return raw.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-const gmailDraft = async (send, from, args) => {
-  const raw = await gmailRaw(from, args)
-  const draft = await send('/drafts', { method: 'POST', body: JSON.stringify({ message: { raw } }) })
-  return { folder: 'DRAFT', id: draft.id }
-}
-const gmailSend = async (send, from, args) => {
-  const raw = await gmailRaw(from, args)
-  const sent = await send('/messages/send', { method: 'POST', body: JSON.stringify({ raw }) })
-  return { messageId: sent.id }
 }

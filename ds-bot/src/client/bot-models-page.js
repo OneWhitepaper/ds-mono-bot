@@ -2,8 +2,8 @@ import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { CheckIcon } from './icons.js'
-import { ModelMenu, modelOf, modelSourceLabel } from './model-menu.js'
-import { isLocalRoute, routeOf } from './agent-routes.js'
+import { ModelMenu, modelOf } from './model-menu.js'
+import { isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { SKIP_LOCAL_AGENT, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
 import { t } from './i18n.js'
 
@@ -14,15 +14,12 @@ import { t } from './i18n.js'
 export const modelLine = (bot, roster) => {
   const shown = modelOf(bot, roster)
   if (shown === undefined) return t('No model picked yet')
-  if (!shown.served) return t('{model} (not available)', { model: shown.name })
-  return shown.source ? `${shown.name} · ${shown.source}` : shown.name
+  return shown.served ? shown.name : t('{model} (not available)', { model: shown.name })
 }
 
 // A model's name, with its provider when another usable model shares the name.
 export const modelName = (entry, catalog) => {
   const name = entry.name ?? entry.ref
-  const source = modelSourceLabel(entry)
-  if (source) return `${name} · ${source}`
   const twin = catalog.some(other => other.ref !== entry.ref && (other.name ?? other.ref) === name)
   return twin ? `${name} · ${entry.providerName ?? entry.ref.split('/')[0]}` : name
 }
@@ -65,7 +62,7 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
   }
   const [offer, setOffer] = useState(preset)
   useEffect(() => { setOffer(preset) }, [preset])
-  const offered = offer ? (roster.models ?? []).find(entry => entry.ref === offer && !entry.pickerHidden) : undefined
+  const offered = offer ? (roster.models ?? []).find(entry => entry.ref === offer) : undefined
   // Only the Bots that would change: one already on the model is not counted.
   const moving = offered ? eligible.filter(bot => modelRefOf(bot) !== offered.ref) : []
   const apply = (ref, chosen = bots.filter(bot => selected.has(bot.id))) => {
@@ -116,8 +113,7 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
             h('span', null, bot.name),
             local ? h('span', { className: 'bt-tag bt-bm-agent' }, h(AgentBadge, { engine: routeOf(modelRefOf(bot)), size: 13 }), t('Local agent')) : null,
             entry === undefined ? null : h('span', { className: 'bt-bm-out', 'data-state': entry.status }, resultLine(entry))),
-          h('span', { className: 'bt-set-hint bt-bm-model' }, modelLine(bot, roster)),
-          local ? h('span', { className: 'bt-set-hint' }, t("Change it in the Bot's settings.")) : null))
+          h('span', { className: 'bt-set-hint bt-bm-model' }, modelLine(bot, roster))))
     }))
 }
 
@@ -126,7 +122,8 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
 export const BOT_MODELS_CSS = `
 .bt-bm-bar{flex-wrap:wrap}
 .bt-bm-actions{flex-wrap:wrap;justify-content:flex-end}
-.bt-bm-row{cursor:pointer;gap:10px}
+.bt-bm-row.bt-set-row{cursor:pointer;flex-direction:row;align-items:center;gap:10px}
+.bt-bm-row.bt-set-row>.bt-set-copy{flex:1;width:auto;min-width:0}
 .bt-bm-row[data-local]{cursor:default}
 .bt-bm-row[data-selected]{background:var(--bt-active)}
 .bt-bm-check{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center}

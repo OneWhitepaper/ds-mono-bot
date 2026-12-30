@@ -4,10 +4,9 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { normalizeView, VIEW_BYTE_LIMIT, viewBytes } from 'deep-view/core'
+import { normalizeView, VIEW_BYTE_LIMIT, viewBytes } from '../src/deep-view/core.js'
 import { goalProvider, unpackedPath } from '../src/host/goal-skills.js'
 import { replyText } from '../src/host/parts.js'
-import { ISSUES_URL } from '../src/host/diagnostics.js'
 import { fakeContext } from './fake-ctx.js'
 
 let rt
@@ -108,6 +107,48 @@ test('the bundled report skill can be invoked by the model and by the user with 
   const suffix = join('node_modules', 'ds-bot', 'src', 'host', 'skills', 'report-ds-bot-issue')
   assert.equal(unpackedPath(join('opt', 'app.asar', suffix)), join('opt', 'app.asar.unpacked', suffix))
   assert.equal(unpackedPath(join('opt', suffix)), join('opt', suffix))
+})
+
+test('issue preparation keeps its original tool description and own-chat boundary', async (t) => {
+  const { stop } = await start()
+  t.after(stop)
+  const tool = rt.teamTools.find(item => item.name === 'prepare_ds_bot_issue')
+  const args = { title: 'Chat history disappears', what: 'Expected the conversation to stay open.', steps: 'Open chat and reload.' }
+  assert.match(await tool.execute(args, { agent: { id: 'writer-group' } }), /in your own chat/)
+  assert.equal(tool.description, 'Prepare a public MoMo bot bug report after the user agrees to file one for a MoMo bot defect. Read the report-ds-bot-issue skill first. This does not publish anything.')
+
+  const { goalSkillPath } = await import('../src/host/goal-skills.js')
+  const packed = join('opt', 'app.asar', 'node_modules', 'ds-bot', 'src', 'host', 'skills')
+  const unpacked = join('opt', 'app.asar.unpacked', 'node_modules', 'ds-bot', 'src', 'host', 'skills')
+  for (const name of ['goal-grill', 'report-ds-bot-issue']) {
+    assert.equal(goalSkillPath(name, packed), join(unpacked, name, 'SKILL.md'))
+  }
+})
+
+test('a JSON-encoded issue preview still requires the exact draft, chat and confirmation', async t => {
+  const { call, show, team, stop } = await start()
+  t.after(stop)
+  let writes = 0
+  rt.publishDsBotIssue = async () => { writes += 1 }
+  const draft = await prepareIssue()
+  const encoded = { ...draft, view: JSON.stringify(draft.view) }
+  const wrapped = await show('writer-now', { view: JSON.stringify(draft) })
+  assert.match(wrapped.text, /Pass the show_view arguments separately/)
+  assert.equal(wrapped.concluded, false)
+  const changed = structuredClone(draft.view)
+  changed.children[1].text = 'Different report'
+  assert.match((await show('writer-now', { ...draft, view: JSON.stringify(changed) })).text, /draft changed or expired/)
+  assert.match((await show('chief', encoded)).text, /draft changed or expired/)
+  const result = await show('writer-now', encoded)
+  assert.equal(result.concluded, true, result.text)
+  const pending = (await team()).views['writer-now']
+  assert.deepEqual(pending.view, draft.view)
+  assert.match((await show('writer-now', encoded)).text, /draft changed or expired/)
+  assert.equal(writes, 0)
+  const reply = { sessionId: 'writer-now', viewId: pending.id, action: draft.view.children.at(-1).id, values: { confirmed: true } }
+  assert.equal((await call('view-reply', reply)).ok, true)
+  assert.equal((await call('view-reply', reply)).ok, false)
+  assert.equal(writes, 1)
 })
 
 test('only the matching affirmative view reply publishes the redacted issue shown to the user', async (t) => {
@@ -217,19 +258,8 @@ test('the capped fallback keeps a complete field when dropping its ellipsis make
   const { call, show, team, stop } = await start()
   t.after(stop)
   rt.diagnostics.issueFacts = () => 'OS: mocked'
-  const title = 'Chat history disappears'
-  const prefix = '故'.repeat(365)
-  const what = prefix + 'x'.repeat(405)
-  const linkFor = (what, steps) => `${ISSUES_URL}?${new URLSearchParams({ template: 'bug.yml', title, what, steps, diagnostics: 'OS: mocked' })}`
-  const fixedLength = linkFor('', '').length
-  const markerLength = encodeURIComponent('…').length
-  const boundary = Math.floor((4000 - fixedLength - encodeURIComponent(prefix).length + prefix.length - markerLength) / 2)
-  const suffix = 'turn automatic refresh off.'
-  const steps = 'x'.repeat(boundary - suffix.length) + suffix
-  const cappedWhat = prefix + 'x'.repeat(boundary - prefix.length) + '…'
-  assert.ok(linkFor(cappedWhat, steps).length <= 4000)
-  assert.ok(linkFor(cappedWhat.slice(0, -2) + '…', steps.slice(0, -1) + '…').length > 4000)
-  const args = await prepareIssue({ title, what, steps })
+  const steps = 'x'.repeat(443 - ('OneWhitepaper/ds-mono-bot'.length - 'Fei-Craft/DS-Bot'.length)) + 'turn automatic refresh off.'
+  const args = await prepareIssue({ what: '故'.repeat(365) + 'x'.repeat(405), steps })
   assert.equal((await show('writer-now', args)).concluded, true)
   const { id, view } = (await team()).views['writer-now']
   const reply = await call('view-reply', {

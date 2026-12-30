@@ -3,11 +3,11 @@
 //
 //   node scripts/start.mjs [--data-root <dir>] [--prepare-only] [--dev]
 //
-// Run from any shell with Node.js.
+// start.cmd, start.command, start.sh and start.ps1 forward to this file.
 // Node builtins only: it runs before any dependency is installed.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -32,11 +32,11 @@ const RESTART_DIRS = [
 ]
 // Written by `npm run build` in ds-bot; not a host change.
 const GENERATED = new Set(['ds-bot/src/shared/release-notes-generated.js'])
-// Changes to local package dependencies require an app npm ci.
-const LOCAL_PACKAGES = ['ds-bot', 'app/engine']
+// The local packages the app installs as copies (install-links), as [name, repo-relative directory].
+const LOCAL_PACKAGES = [['ds-bot', 'ds-bot'], ['dsbot-engine', 'app/engine']]
 
-const log = (message) => console.log(`[momo-bot] ${message}`)
-const warn = (message) => console.warn(`[momo-bot] ${message}`)
+const log = (message) => console.log(`[ds-bot] ${message}`)
+const warn = (message) => console.warn(`[ds-bot] ${message}`)
 const toPosix = (path) => path.split(sep).join('/')
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 
@@ -47,7 +47,12 @@ Options:
   --prepare-only      Install dependencies, build the plugin and the app window and verify Electron, then exit
   --dev               Rebuild the app window on save (Ctrl+R in the MoMo bot window loads it); quit MoMo bot from the tray after a host change to restart it; Ctrl+C stops the launcher
   --help              Show this help
-`
+
+Wrappers in the repository root:
+  start.cmd           Windows (double-click or terminal)
+  start.command       macOS (double-click in Finder)
+  start.sh            Linux and other POSIX terminals
+  start.ps1           PowerShell forwarder: .\\start.ps1 -DataRoot <dir> -PrepareOnly -Dev`
 
 export function parseLauncherArgs(argv, repo = REPO_ROOT) {
   const { values } = parseArgs({
@@ -143,6 +148,43 @@ export function electronReady(appDir) {
     return Boolean(wanted) && have === wanted
   } catch {
     return false
+  }
+}
+
+export function planAppInstall({ appDir, depsHash, copyHashes }) {
+  const stamp = readStamp(appDir)
+  if (stamp.deps !== depsHash || !existsSync(join(appDir, ELECTRON_REQUIRED))) return { install: true, sync: [] }
+  const copies = stamp.copies !== null && typeof stamp.copies === 'object' ? stamp.copies : {}
+  const sync = Object.keys(copyHashes).filter((name) => copies[name] !== copyHashes[name]
+    || isLink(join(appDir, 'node_modules', name)))
+  return { install: false, sync }
+}
+
+// Whether a path is a symlink or junction. npm may leave a file: dependency as a link
+// (a Windows junction included) even with install-links; writing through one would edit
+// the source checkout and delete the files it points at.
+export function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+// Refreshes the installed copy of a local package: removes everything but node_modules (npm
+// may have nested conflicting dependencies there), then copies npm's file list, structure kept.
+export function syncPackageCopy(sourceDir, files, targetDir) {
+  if (isLink(targetDir)) rmSync(targetDir, { recursive: true, force: true })
+  mkdirSync(targetDir, { recursive: true })
+  for (const entry of readdirSync(targetDir)) {
+    if (entry === 'node_modules') continue
+    rmSync(join(targetDir, entry), { recursive: true, force: true })
+  }
+  for (const file of files) {
+    const segments = String(file).replace(/\\/g, '/').split('/')
+    const destination = join(targetDir, ...segments)
+    mkdirSync(dirname(destination), { recursive: true })
+    copyFileSync(join(sourceDir, ...segments), destination)
   }
 }
 
@@ -259,6 +301,16 @@ function installIfChanged(dir, label, requiredFile, hash) {
   writeStamp(dir, { ...stamp, deps: hash })
 }
 
+// npm prints its own lines before the JSON report, so start at the first bracket.
+function packFileList(dir) {
+  const output = runNpm(['pack', '--dry-run', '--json', '--ignore-scripts'], dir, { capture: true })
+  const start = output.indexOf('[')
+  const report = start === -1 ? null : JSON.parse(output.slice(start))
+  const files = (Array.isArray(report) ? report[0] : report)?.files
+  if (!Array.isArray(files) || files.length === 0) throw new Error(`npm did not return the package file list of ${dir}`)
+  return files.map((file) => file.path)
+}
+
 // Workspaces labeled Low Mandatory Level pass that label onto extracted binaries and DLLs;
 // Windows then starts electron.exe at Low Integrity (failing user32.dll delay-load with
 // ERROR_DLL_INIT_FAILED) and blocks sandboxed renderer/GPU processes from loading sibling
@@ -277,6 +329,7 @@ function ensureMediumIntegrity(dir) {
 function ensureElectron(appDir) {
   if (electronReady(appDir)) return
   const electronDir = join(appDir, 'node_modules/electron')
+  rmSync(join(electronDir, 'dist'), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   rmSync(join(electronDir, 'path.txt'), { force: true })
   if (!existsSync(join(electronDir, 'install.js'))) throw new Error(`Electron is not installed in ${electronDir}; run the launcher again.`)
   log('Downloading the Electron runtime...')
@@ -302,17 +355,36 @@ function prepare({ dataRoot }) {
   log('Building the plugin from this checkout...')
   runNpm(['run', 'build'], dsBotDir)
 
+  // The app installs ds-bot and dsbot-engine as copies (install-links). The manifests of
+  // the app and both packages, and npm's file list of each package, decide between npm ci
+  // and syncing only the changed copy.
   const depsHash = sourceHash(appDir, [
-    ...present(appDir, MANIFESTS),
-    ...LOCAL_PACKAGES.map((dir) => toPosix(relative(appDir, join(REPO_ROOT, dir, 'package.json')))),
+    ...present(appDir, MANIFESTS).map((name) => `./${name}`),
+    ...LOCAL_PACKAGES.map(([, dir]) => `./${toPosix(relative(appDir, join(REPO_ROOT, dir)))}/package.json`),
   ])
-  installIfChanged(appDir, 'app', ELECTRON_REQUIRED, depsHash)
-  const refresh = spawnSync(process.execPath, ['scripts/check-local-plugin.mjs', '--refresh'], {
-    cwd: appDir,
-    stdio: 'inherit',
-  })
-  if (refresh.error) throw refresh.error
-  if (refresh.status !== 0) throw new Error('The desktop plugin could not be refreshed.')
+  const copyHashes = {}
+  for (const [name, dir] of LOCAL_PACKAGES) copyHashes[name] = sourceHash(join(REPO_ROOT, dir), packFileList(join(REPO_ROOT, dir)))
+  const plan = planAppInstall({ appDir, depsHash, copyHashes })
+  const stamp = readStamp(appDir)
+  if (plan.install) {
+    log('Installing dependencies: app')
+    runNpm(NPM_CI, appDir)
+    if (!existsSync(join(appDir, ELECTRON_REQUIRED))) throw new Error(`Installation is incomplete: ${join(appDir, ELECTRON_REQUIRED)}`)
+    writeStamp(appDir, { ...stamp, deps: depsHash, copies: copyHashes })
+  } else {
+    log('Dependencies ready: app')
+    if (plan.sync.length > 0) {
+      const copies = { ...(stamp.copies ?? {}) }
+      for (const name of plan.sync) {
+        const dir = join(REPO_ROOT, LOCAL_PACKAGES.find(([packageName]) => packageName === name)[1])
+        syncPackageCopy(dir, packFileList(dir), join(appDir, 'node_modules', name))
+        copies[name] = copyHashes[name]
+        log(`Synced ${name} into app/node_modules`)
+      }
+      writeStamp(appDir, { ...stamp, copies })
+    }
+  }
+
   ensureElectron(appDir)
   if (process.platform === 'win32') ensureMediumIntegrity(join(appDir, 'node_modules/electron/dist'))
   // mandatory on Linux (the Host runs this Node so sharp's libvips stays out of Electron);
@@ -448,7 +520,6 @@ export async function runDev({ dataRoot }, hooks = {}) {
   const hostRestart = hooks.hostRestart ?? createHostRestart({ now: hooks.now, settleMs: hooks.settleMs })
   const appDir = join(REPO_ROOT, 'app')
   let env = prepareRun()
-  if (hooks.prepare === undefined) runNpm(['run', 'build:computer-helper'], appDir, { env })
 
   let stopping = false
   let stopCode = 0
@@ -593,13 +664,13 @@ export async function main(argv = process.argv.slice(2), hooks = {}) {
     log('Ready. Run the launcher again to open MoMo bot.')
     return
   }
-  log('Starting MoMo bot. Configure model providers in Settings; quit from the tray to stop.')
+  log('Starting MoMo bot. Configure model providers in Settings; close the window to stop.')
   run(['start'], join(REPO_ROOT, 'app'), { env })
 }
 
 if (invokedDirectly()) {
   main().catch((error) => {
-    console.error(`[momo-bot] ${error?.message ?? error}`)
+    console.error(`[ds-bot] ${error?.message ?? error}`)
     process.exit(1)
   })
 }

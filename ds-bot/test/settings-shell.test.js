@@ -18,21 +18,22 @@ const react = {
   Component: class {}, createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
   useEffect() {}, useLayoutEffect() {}, useCallback: fn => fn, useRef: current => ({ current }), useMemo: make => make(), useId: () => 'id',
   useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
-  useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
   createContext: value => ({ Provider: 'Provider', value }), useContext: context => context.value,
 }
-const load = (text) => {
+const load = (text, extraGlobals = {}) => {
   const module = { exports: {} }
   runInNewContext(text, {
     module, exports: module.exports,
     window: { innerWidth: 1280, matchMedia: () => ({ matches: false }) },
     requestAnimationFrame: () => 0, cancelAnimationFrame() {}, setTimeout, clearTimeout, Promise,
     require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : new Proxy({}, { get: (_, key) => key })),
+    ...extraGlobals,
   })
   return module.exports
 }
-const shell = load(await bundle("export * from './src/client/settings-shell.js'"))
-const { SettingsDialog } = load(await bundle("export { SettingsDialog } from './src/client/settings.js'"))
+const shellBundle = await bundle("export * from './src/client/settings-shell.js'")
+const shell = load(shellBundle)
+const { SettingsDialog } = load(await bundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'"))
 
 const walk = (node, match, out = []) => {
   if (Array.isArray(node)) { node.forEach(child => walk(child, match, out)); return out }
@@ -67,7 +68,7 @@ function fakeDefineStore(spec) {
           mutate(draft, ...args)
           if (Object.keys(draft).some(key => draft[key] !== snapshot[key])) {
             snapshot = draft
-            for (const listener of Array.from(listeners)) listener()
+            for (const listener of [...listeners]) listener()
           }
         }
       }
@@ -87,7 +88,7 @@ function dshShellDeclarations() {
   const stub = () => new Proxy(function () {}, { get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => '' : stub()), apply: () => stub(), construct: () => stub() })
   const module = factory((name) => {
     if (name === 'react' || name === 'react/jsx-runtime') return react
-    if (name === '@deepseek-ai/dsh-client-store') {
+    if (name === '@deepseek-ai/dsh-client-store' || name === '@deepseek-ai/dsh-client-store/client') {
       // defineStore is real so the shell store behaves; the rest of the package stays a stub.
       return new Proxy({ defineStore: fakeDefineStore }, { get: (target, key) => (key in target ? target[key] : stub()) })
     }
@@ -95,13 +96,19 @@ function dshShellDeclarations() {
   })
   const children = {}
   let seat
-  const register = options => {
-    Object.assign(children, options.children ?? {})
-    if (options.name === 'sidebar.settings') seat = options
-    return () => {}
-  }
   const ctx = new Proxy({
-    slots: { inject: (_, fn) => fn(), register, registerFactory: register },
+    slots: {
+      inject: (_, fn) => fn(),
+      registerFactory: (options) => {
+        Object.assign(children, options.children ?? {})
+        return () => {}
+      },
+      register: (options) => {
+        Object.assign(children, options.children ?? {})
+        if (options.name === 'sidebar.settings') seat = options
+        return () => {}
+      },
+    },
     effect: fn => fn(),
     remote: { $host: { isLoopback: false } },
     remoteAccess: { whenAccess: (_, fn) => fn() },
@@ -113,7 +120,16 @@ function dshShellDeclarations() {
 
 // Slots a newer DSH's shell declares than the oldest DSH MoMo bot runs on. Declaring one
 // an older shell lacks is harmless: nothing registers into it there.
-const NEWER_SLOTS = new Set(['settings.section.icon'])
+const NEWER_SLOTS = new Set([
+  'settings.section.icon',
+  'settings.notice',
+  'settings.general.group',
+  'settings.general.group.display.item',
+  'settings.general.group.interaction.item',
+  'settings.general.group.notifications.item',
+  'settings.general.group.data.item',
+  'settings.general.group.updates.item',
+])
 
 // Settings in Agent mode carries MoMo bot's own rules only: the DSH page around it keeps its look.
 const styles = load(await bundle("export { botOwnCss, SHELL_CSS } from './src/client/styles.js'\nexport { DSH_SHELL_CSS } from './src/client/styles-dsh.js'"))
@@ -121,10 +137,30 @@ const styles = load(await bundle("export { botOwnCss, SHELL_CSS } from './src/cl
 test('the seat declares every child slot DSH\'s own settings shell declares, alike', () => {
   // Both sides come from their own realms, so the comparison goes through plain data.
   const plain = value => JSON.parse(JSON.stringify(value))
-  const ours = plain({ ...shell.SETTINGS_CHILDREN, ...shell.SETTINGS_SECTION_CHILDREN })
+  const ours = plain(shell.SETTINGS_CHILDREN)
   const dsh = plain(dshShellDeclarations().children)
   for (const [name, spec] of Object.entries(dsh)) assert.deepEqual(ours[name], spec, name)
   assert.deepEqual(Object.keys(ours).filter(name => !(name in dsh) && !NEWER_SLOTS.has(name)), [])
+  for (const slot of ['settings.notice', 'settings.general.group', ...shell.GENERAL_ITEM_SLOTS]) {
+    assert.ok(ours[slot], `SETTINGS_CHILDREN must declare ${slot}`)
+  }
+})
+
+test('the settings trigger row keeps the host anchor third-party sidebar entries look for (#1238)', () => {
+  // A third-party sidebar entry ports itself into DSH's settings trigger row via
+  // `[class*="settingsArea"] [class*="triggerRow"]`. `triggerRow` came from
+  // ui-settings-general, which MoMo bot's bundle patch turns off, so the row MoMo bot draws
+  // in its place has to keep a class that still contains it or such an entry falls back
+  // to its standard place without saying anything.
+  assert.match(shell.SETTINGS_ROW_CLASS, /(^|\s)[^\s]*triggerRow[^\s]*(\s|$)/)
+  // It stays MoMo bot's own row: the class our stylesheet targets is still there and the
+  // marker adds no rule of its own.
+  assert.match(shell.SETTINGS_ROW_CLASS, /(^|\s)bt-settings-row(\s|$)/)
+  assert.doesNotMatch(shell.SETTINGS_SHELL_CSS, /triggerRow/)
+  // The row itself uses that class, so the anchor is on the live DOM and not just declared.
+  const source = readFileSync(`${plugin}/src/client/settings-shell.js`, 'utf8')
+  assert.match(source, /className: SETTINGS_ROW_CLASS/)
+  assert.doesNotMatch(source, /className: 'bt-settings-row'/)
 })
 
 test('the bundle patch turns off the DSH settings shell row that dsh-web-app mounts', () => {
@@ -139,7 +175,6 @@ test('the bundle patch turns off the DSH settings shell row that dsh-web-app mou
 function settingsInstall({ dsh = false, ready = true } = {}) {
   const declared = new Map(ready ? [['sidebar.settings', {}]] : [])
   const entries = new Map()
-  const factories = new Map()
   const rows = new Map()
   const versions = new Map()
   const listeners = new Map()
@@ -161,25 +196,13 @@ function settingsInstall({ dsh = false, ready = true } = {}) {
   }
   const bump = (name) => {
     versions.set(name, (versions.get(name) ?? 0) + 1)
-    for (const listener of Array.from(listeners.get(name) ?? [])) listener()
+    for (const listener of [...(listeners.get(name) ?? [])]) listener()
   }
   const declare = (name, spec) => {
     declared.set(name, spec)
     for (const wait of waits) activate(wait)
   }
   const slots = {
-    registerFactory(options, component) {
-      if (factories.has(options.name)) throw new Error(`duplicate factory: ${options.name}`)
-      for (const child of Object.keys(options.children ?? {})) {
-        if (declared.has(child)) throw new Error(`duplicate declaration: ${child}`)
-      }
-      factories.set(options.name, { options, component })
-      for (const [child, spec] of Object.entries(options.children ?? {})) declare(child, spec)
-      return () => {
-        factories.delete(options.name)
-        for (const child of Object.keys(options.children ?? {})) declared.delete(child)
-      }
-    },
     register(options, component) {
       const { name, children = {} } = options
       if (!declared.has(name)) throw new Error(`undeclared slot: ${name}`)
@@ -194,14 +217,31 @@ function settingsInstall({ dsh = false, ready = true } = {}) {
       rows.get(name).push(row)
       bump(name)
       for (const [child, spec] of Object.entries(children)) declare(child, spec)
-      return () => {
+      const off = () => {
+        if (!entries.has(id)) return
         entries.delete(id)
         const list = rows.get(name)
-        if (list) list.splice(list.indexOf(row), 1)
+        if (list) {
+          const at = list.indexOf(row)
+          if (at !== -1) list.splice(at, 1)
+        }
         bump(name)
-        for (const child of Object.keys(children)) declared.delete(child)
+        for (const child of Object.keys(children)) {
+          declared.delete(child)
+          for (const wait of waits) {
+            if (wait.name === child && wait.active) {
+              wait.active = false
+              const waitOff = wait.off
+              wait.off = undefined
+              waitOff?.()
+            }
+          }
+        }
       }
+      row.off = off
+      return off
     },
+    spec: name => declared.get(name),
     entries: name => [...(rows.get(name) ?? [])],
     getVersion: name => versions.get(name) ?? 0,
     subscribe(name, listener) {
@@ -240,29 +280,8 @@ function settingsInstall({ dsh = false, ready = true } = {}) {
   const install = () => shell.installSettingsShell(ctx, {
     face: () => ({}), actions, ui, held: { set: value => held.push(value) },
   })
-  return { entries, slots, ui, actions, calls, declared, factories, held, dshTrigger, dshSeat, install, declare }
+  return { entries, slots, ui, actions, calls, declared, held, dshTrigger, dshSeat, install, declare }
 }
-
-test('the settings page Factory owns sections and passes each surface its own close action', () => {
-  const rig = settingsInstall()
-  const installed = rig.install()
-  const factory = rig.factories.get('settings.section.view')
-  assert.ok(factory, 'Plugins and Settings need the same settings page Factory')
-  assert.deepEqual(JSON.parse(JSON.stringify(factory.options.children)), { 'settings.section': { kind: 'list', scope: 'root' } })
-  assert.equal(shell.SETTINGS_CHILDREN['settings.section'], undefined, 'the seat must not redeclare the Factory child')
-  const close = () => {}
-  const subTarget = { id: 'plugin-row' }
-  const calls = []
-  const renderSlot = (...args) => { calls.push(args); return 'page' }
-  assert.equal(factory.component({ id: 'models', close, subTarget, renderSlot }), 'page')
-  assert.equal(calls[0][0], 'settings.section')
-  assert.equal(calls[0][1].close, close)
-  assert.equal(calls[0][1].subTarget, subTarget)
-  assert.equal(calls[0][2].only, 'models')
-  installed.dispose()
-  assert.equal(rig.factories.size, 0)
-  assert.equal(rig.declared.has('settings.section'), false)
-})
 
 test('an enabled DSH settings shell keeps its trigger and MoMo bot installs without a collision (#1245)', () => {
   const rig = settingsInstall({ dsh: true })
@@ -331,12 +350,12 @@ test('a step\'s openSection lands on MoMo bot\'s page for that section', () => {
 })
 
 test('sectionOfRoute reads the section a Settings route shows, as the dialog resolves it', () => {
-  // Merged sections read as themselves on their canonical DS Bot pages.
+  // Merged sections read as themselves on their canonical MoMo bot pages.
   assert.equal(shell.sectionOfRoute('general', null), 'general')
   assert.equal(shell.sectionOfRoute('account', null), 'account')
   assert.equal(shell.sectionOfRoute('web-search', null), 'web-search')
   assert.equal(shell.sectionOfRoute('models', null), 'models')
-  // A dsh page reads as its section; pages of DS Bot's own read as no section.
+  // A dsh page reads as its section; pages of MoMo bot's own read as no section.
   assert.equal(shell.sectionOfRoute('dsh', 'prompt-enhancer'), 'prompt-enhancer')
   assert.equal(shell.sectionOfRoute('dsh', 'agent-presets:usage'), 'agent-presets')
   assert.equal(shell.sectionOfRoute('plugins', null), undefined)
@@ -405,7 +424,7 @@ function seatRig(sectionIds = DEFAULT_SECTIONS) {
   return { ...rig, installed, store, registerSection, unregisterSection }
 }
 
-test('DSH\'s own shell publishes a working shell store on the seat, and DS Bot\'s seat matches its contract (#2637)', () => {
+test('DSH\'s own shell publishes a working shell store on the seat, and MoMo bot\'s seat matches its contract (#2637)', () => {
   // The reference contract, extracted from the real dsh-client-ui-settings-general bundle:
   // a `store` on the seat options whose create() hands the one live shell instance.
   const { seat } = dshShellDeclarations()
@@ -424,7 +443,7 @@ test('DSH\'s own shell publishes a working shell store on the seat, and DS Bot\'
   assert.deepEqual(snap(instance.getSnapshot()), { open: true, activeId: 'general' })
   instance.actions.close()
   assert.deepEqual(snap(instance.getSnapshot()), { open: false, activeId: undefined })
-  // The store DS Bot publishes on the same seat offers the same instance shape.
+  // The store MoMo bot publishes on the same seat offers the same instance shape.
   const { store, installed } = seatRig()
   assert.equal(typeof store?.create, 'function')
   const ours = store.create()
@@ -442,7 +461,7 @@ test('openSection deep-links into a plugin section, a merged page, and is a no-o
   instance.actions.openSection('prompt-enhancer')
   assert.deepEqual(ui.getSnapshot().settings, { page: 'dsh', id: 'prompt-enhancer' })
   assert.deepEqual(snap(instance.getSnapshot()), { open: true, activeId: 'prompt-enhancer' })
-  // Merged sections land on DS Bot's page for them.
+  // Merged sections land on MoMo bot's page for them.
   instance.actions.openSection('general')
   assert.deepEqual(ui.getSnapshot().settings, { page: 'general', id: null })
   assert.deepEqual(snap(instance.getSnapshot()), { open: true, activeId: 'general' })
@@ -527,7 +546,7 @@ test('the snapshot follows the dialog wherever it moves, with a stable reference
   assert.deepEqual(snap(instance.getSnapshot()), { open: true, activeId: 'general' })
   assert.ok(instance.getSnapshot() !== first)
   assert.equal(notified, 1)
-  // ... moves to a plugin section and to pages of DS Bot's own.
+  // ... moves to a plugin section and to pages of MoMo bot's own.
   ui.set(state => ({ ...state, settings: { page: 'dsh', id: 'prompt-enhancer' } }))
   assert.deepEqual(snap(instance.getSnapshot()), { open: true, activeId: 'prompt-enhancer' })
   ui.set(state => ({ ...state, settings: { page: 'bots', id: 'some-bot' } }))
@@ -667,46 +686,44 @@ test('the settings file action shows only when the Host has a document to open',
 })
 
 // The dialog with DSH's ledger: renderSlot answers with a marker naming what it drew.
-function dialog({ page = 'general', id = null, sections, items = [], actions = {}, preferences, sharedPlugins } = {}) {
+function dialog({ page = 'general', id = null, sections, items = [], actions = {}, preferences } = {}) {
   const calls = []
   const drawn = []
-  const factoryCalls = []
   const dsh = {
     sections: sections ?? [{ id: 'account', order: -10, label: 'Account' }, { id: 'general', order: 0, label: 'General' }, { id: 'models', order: 10, label: 'Models' }, { id: 'plugins', order: 15, label: 'Plugins' }, { id: 'agent-presets', order: 20, label: 'Agent presets' }],
     items,
     preferences,
-    sharedPlugins,
-    renderSlot: (name, owner, opts) => { factoryCalls.push({ name, props: { ...owner, id: opts?.only } }); drawn.push([name, opts?.only ?? null]); return { type: 'slot', props: { name, only: opts?.only ?? null } } },
-    renderFactorySlot: (name, owner) => { factoryCalls.push({ name, props: owner }); drawn.push([name, owner.id]); return { type: 'factory', props: { name, id: owner.id } } },
+    renderSlot: (name, owner, opts) => { drawn.push([name, opts?.only ?? null]); return { type: 'slot', props: { name, only: opts?.only ?? null } } },
   }
   const all = { closeSettings: () => calls.push('close'), openSettings: (...args) => calls.push(args), providers: () => {}, ...actions }
   const tree = SettingsDialog({ page, id, roster, actions: all, useUpdate: pick => pick({}), dsh })
-  return { tree, calls, drawn, factoryCalls }
+  return { tree, calls, drawn }
 }
 const navLabels = tree => walk(walk(tree, node => node.type === 'nav')[0], node => node.type === 'button').map(textOf)
 
 test('one Settings: MoMo bot\'s grouped pages (with Account promoted), then DSH\'s, then About MoMo bot; no Harness settings', () => {
   const labels = navLabels(dialog().tree)
   assert.ok(!labels.includes('Harness settings'))
-  assert.deepEqual(labels.slice(0, 3), ['Overview', 'DeepSeek account', 'General'])
+  assert.deepEqual(labels.slice(0, 3), ['Overview', 'Account', 'General'])
   assert.deepEqual(labels.slice(-2), ['Agent presets', 'About MoMo bot'])
-  assert.equal(labels.filter(label => label === 'DeepSeek account').length, 1)
+  assert.equal(labels.filter(label => label === 'Account').length, 1)
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
-  assert.equal(labels.filter(label => label === 'Plugins').length, 1)
+  assert.equal(labels.filter(label => label === 'Extensions').length, 1)
+  assert.ok(!labels.includes('Plugins') && !labels.includes('Connectors'), 'both are parts of Extensions')
   assert.equal(labels[0], 'Overview')
 })
 
 test('Account opens directly from the top-level rail and via legacy dsh/account route', () => {
   const nav = dialog()
-  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'DeepSeek account')[0].props.onClick()
+  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'Account')[0].props.onClick()
   assert.deepEqual(nav.calls, [['account']])
   const direct = dialog({ page: 'account' })
   assert.ok(direct.drawn.some(([name, only]) => name === 'settings.section' && only === 'account'))
-  assert.equal(textOf(walk(direct.tree, node => node.type === 'h2')[0]), 'DeepSeek account')
+  assert.equal(textOf(walk(direct.tree, node => node.type === 'h2')[0]), 'Account')
   const legacy = dialog({ page: 'dsh', id: 'account' })
   assert.ok(legacy.drawn.some(([name, only]) => name === 'settings.section' && only === 'account'))
-  assert.equal(textOf(walk(legacy.tree, node => node.type === 'h2')[0]), 'DeepSeek account')
+  assert.equal(textOf(walk(legacy.tree, node => node.type === 'h2')[0]), 'Account')
 })
 
 test('a DSH page opens in the dialog and draws that section', () => {
@@ -751,66 +768,8 @@ test('DSH\'s Plugins page is Plugins → Engine plugins, with a way back', () =>
   assert.ok(legacy.drawn.some(([name, only]) => name === 'settings.section' && only === 'plugins'))
 })
 
-test('the desktop shared Plugins hub opens at the root and retains the Bot catalog renderer', () => {
-  const page = dialog({ page: 'plugins', sharedPlugins: true })
-  const section = page.factoryCalls.find(call => call.name === 'settings.section' && call.props.id === 'plugins')
-  assert.ok(section, 'the root Plugins page uses the shared settings section')
-  assert.equal(section.props.subTarget, undefined)
-  assert.equal(textOf(walk(page.tree, node => node.type === 'h2')[0]), 'Plugins')
-  assert.equal(walk(page.tree, node => node.type === 'button' && node.props['aria-label'] === 'Back to Plugins').length, 0)
-  assert.equal(typeof section.props.renderBotPlugins, 'function')
-  const catalog = section.props.renderBotPlugins({ initialFilter: 'browser' })
-  const [plugins] = walk(catalog, node => typeof node.type === 'function' && node.type.name === 'PluginsPage')
-  assert.ok(plugins, 'Bot extensions keep the existing catalog and controls')
-  assert.equal(plugins.props.initialFilter, 'browser')
-  assert.equal(plugins.props.openEnginePlugins == null, true, 'the shared hub needs no nested Engine plugins link')
-})
-
-test('the shared Plugins hub preserves browser, catalog, discovery and legacy configuration links', () => {
-  const routes = [
-    ['plugins', 'browser', 'bot-browser'],
-    ['plugins', 'bot', 'bot'],
-    ['plugins', 'dsh:discover', 'discover'],
-    ['dsh', 'plugins:web-search', 'web-search'],
-  ]
-  for (const [page, id, expectedTarget] of routes) {
-    const result = dialog({ page, id, sharedPlugins: true })
-    const section = result.factoryCalls.find(call => call.name === 'settings.section' && call.props.id === 'plugins')
-    assert.ok(section, `${page}/${id} opens the shared section`)
-    assert.equal(section.props.subTarget, expectedTarget, `${page}/${id} forwards its destination`)
-    assert.equal(textOf(walk(result.tree, node => node.type === 'h2')[0]), 'Plugins')
-  }
-})
-
-test('shared Plugins keeps Bot extensions diagnostics and direct palette destinations reachable', () => {
-  const sections = [{ id: 'plugins', label: 'Plugins' }, { id: 'engine-diagnostics', label: 'Engine diagnostics' }]
-  const root = dialog({ page: 'plugins', sharedPlugins: true, sections })
-  const hub = root.factoryCalls.find(call => call.name === 'settings.section' && call.props.id === 'plugins')
-  const catalog = hub.props.renderBotPlugins({ initialFilter: 'browser' })
-  assert.equal(catalog.props.engineDiagnostics.type, 'slot')
-  assert.equal(catalog.props.engineDiagnostics.props.only, 'engine-diagnostics')
-  assert.equal(catalog.props.openEnginePlugins == null, true, 'the shared hub needs no duplicate engine-plugin link')
-  for (const target of ['inventory', 'shell', 'agent-loop', 'subagent']) {
-    const page = dialog({ page: 'plugins', id: `diagnostics:${target}`, sharedPlugins: true, sections })
-    assert.equal(page.factoryCalls.some(call => call.name === 'settings.section' && call.props.id === 'plugins'), false, target)
-    const diagnostics = page.factoryCalls.find(call => call.name === 'settings.section' && call.props.id === 'engine-diagnostics')
-    assert.equal(diagnostics?.props.subTarget, target, `palette route ${target} opens diagnostics directly`)
-    assert.ok(walk(page.tree, node => typeof node.type === 'function' && node.type.name === 'PluginsPage').some(node => node.props.engineDiagnostics))
-  }
-})
-
-test('a host without shared Plugins keeps the Bot catalog as its default page', () => {
-  const page = dialog({ page: 'plugins' })
-  assert.ok(!page.factoryCalls.some(call => call.name === 'settings.section' && call.props.id === 'plugins'))
-  const [catalog] = walk(page.tree, node => typeof node.type === 'function' && node.type.name === 'PluginsPage')
-  assert.ok(catalog)
-  assert.equal(typeof catalog.props.openEnginePlugins, 'function')
-  catalog.props.openEnginePlugins()
-  assert.deepEqual(page.calls, [['plugins', 'dsh']])
-})
-
-test('DSH\'s General rows join Appearance (look), General Basics (language), and Advanced (rest)', () => {
-  const items = [{ id: 'permission', order: -20 }, { id: 'language', order: 0 }, { id: 'appearance', order: 10 }, { id: 'font-size', order: 11 }, { id: 'developer-tools', order: 15 }]
+test('DSH\'s General rows join Appearance (look), New Bots (permission), Basics (language), and Advanced (rest)', () => {
+  const items = [{ id: 'permission', order: -20, slot: 'settings.general.group.display.item' }, { id: 'language', order: 0 }, { id: 'appearance', order: 10 }, { id: 'font-size', order: 11 }, { id: 'developer-tools', order: 15 }]
   const [appearance] = walk(dialog({ page: 'appearance', items }).tree, node => typeof node.type === 'function' && node.type.name === 'AppearancePage')
   const only = node => walk(node, item => item.type === 'slot').map(item => item.props.only)
   // In DSH, light or dark and the font size stay DSH's own rows, now on the Appearance page.
@@ -819,8 +778,10 @@ test('DSH\'s General rows join Appearance (look), General Basics (language), and
 
   const [general] = walk(dialog({ page: 'general', items }).tree, node => typeof node.type === 'function' && node.type.name === 'GeneralPage')
   const generalSections = general.type({ ...general.props, openAdvanced: true }).filter(Boolean)
+  assert.deepEqual(only(generalSections.find(node => node.props.key === 'new-bots')), ['permission'])
+  assert.ok(walk(generalSections, node => node.type === 'slot').some(node => node.props.name === 'settings.general.group.display.item' && node.props.only === 'permission'))
   assert.deepEqual(only(generalSections.find(node => node.props.key === 'basics')), ['language'])
-  assert.deepEqual(only(generalSections.find(node => node.props.key === 'more')), ['permission', 'developer-tools'])
+  assert.deepEqual(only(generalSections.find(node => node.props.key === 'more')), ['developer-tools'])
 })
 
 test('MoMo bot draws known General selectors, while unrelated DSH rows keep their public slots', () => {
@@ -838,15 +799,15 @@ test('header actions from DSH and plugins sit beside the title', () => {
   assert.ok(dialog().drawn.some(([name]) => name === 'settings.action'))
 })
 
-test('General settings puts the MoMo agent mode switch at top level (outside Advanced)', () => {
+test('General settings puts the Classic Agent mode switch at top level (outside Advanced)', () => {
   const calls = []
   const tree = SettingsDialog({
     page: 'general', id: null, roster, useUpdate: pick => pick({}),
     actions: { closeSettings() {}, openSettings() {}, setSurface: mode => calls.push(mode) },
   })
   const [general] = walk(tree, node => typeof node.type === 'function' && node.type.name === 'GeneralPage')
-  const [row] = walk(general.type({ ...general.props, openAdvanced: false }), node => node.props?.label === 'MoMo agent mode')
-  assert.ok(row !== undefined, 'MoMo agent mode must be visible without expanding Advanced')
+  const [row] = walk(general.type({ ...general.props, openAdvanced: false }), node => node.props?.label === 'Classic Agent mode')
+  assert.ok(row !== undefined, 'Classic Agent mode must be visible without expanding Advanced')
   const [button] = walk(row, node => node.type === 'button' && textOf(node) === 'Switch')
   button.props.onClick()
   assert.deepEqual(calls, ['agent'])
@@ -856,11 +817,10 @@ test('General settings puts the MoMo agent mode switch at top level (outside Adv
 // component crashed is set aside. A registration that succeeds is not a shell on screen.
 const fakeSlots = () => {
   const registered = []
-  const register = (options, component) => { const row = { options, component }; registered.push(row); return () => registered.splice(registered.indexOf(row), 1) }
   return {
     registered,
     inject: (_, fn) => { const off = fn(); return () => off?.() },
-    register, registerFactory: register,
+    register: (options, component) => { const row = { options, component }; registered.push(row); return () => registered.splice(registered.indexOf(row), 1) },
     entries: () => [], getVersion: () => 0, subscribe: () => () => {},
   }
 }
@@ -904,60 +864,27 @@ const mounted = async () => {
   })
   const shellModule = module.exports
   const pick = value => fn => fn(value)
-  const props = (holdSeat, overrides = {}) => ({
+  const props = (holdSeat) => ({
     wide: true, renderSlot: () => null, actions: { closeSettings() {}, openSettings() {} },
     useUi: pick({ settings: null }), useRoster: pick(roster), useUpdate: pick({}), useSessions: pick({}),
     useSections: pick([]), useGeneralItems: pick([]), useOnboardingSteps: pick([]), useOnboardingRequest: pick(undefined),
     useConnectionState: pick('connected'), useDesktopUpdate: pick({}), useSettingsShortcut: pick(undefined),
     reconnect() {}, openDesktopUpdate() {}, openOnboarding() {}, finishOnboarding() {}, holdSeat,
-    ...overrides,
   })
   // Each render returns the cleanups of the layout effects it ran, like one mount.
-  const mount = (holdSeat, overrides) => {
+  const mount = (holdSeat) => {
     effects.length = 0
-    const tree = shellModule.SettingsShell(props(holdSeat, overrides))
-    const cleanups = effects.splice(0).map(fn => fn()).filter(cleanup => typeof cleanup === 'function')
-    return { tree, cleanups }
+    shellModule.SettingsShell(props(holdSeat))
+    return effects.splice(0).map(fn => fn()).filter(cleanup => typeof cleanup === 'function')
   }
   return { shellModule, mount }
 }
-
-test('settings notice mounts above the launcher, follows rail visibility, and opens its requested section', async () => {
-  const { mount } = await mounted()
-  const opened = []
-  const render = wide => {
-    const slots = []
-    const { tree } = mount(undefined, {
-      wide,
-      renderSlot: (...args) => { slots.push(args); return null },
-      actions: { closeSettings() {}, openSettings: (...args) => opened.push(args) },
-    })
-    const [row] = walk(tree, node => node.props?.className === 'bt-settings-notice-row')
-    const [launcher] = walk(tree, node => node.props?.className === 'bt-settings-row')
-    return { slots, row, launcher }
-  }
-
-  const wide = render(true)
-  const notice = wide.slots.find(([name]) => name === 'settings.notice')
-  assert.ok(notice, 'the DSH account notice slot must be rendered')
-  assert.equal(wide.row?.props.hidden, false)
-  assert.equal(wide.launcher?.props['data-rail'], undefined)
-  notice[1].openSettings('account')
-  assert.deepEqual(opened, [['account']])
-  notice[1].openSettings()
-  assert.deepEqual(opened, [['account'], ['overview']])
-
-  const rail = render(false)
-  assert.ok(rail.slots.some(([name]) => name === 'settings.notice'), 'rail visibility must not unmount the notice')
-  assert.equal(rail.row?.props.hidden, true)
-  assert.equal(rail.launcher?.props['data-rail'], '')
-})
 
 test('MoMo bot holds the seat only while SettingsShell is on screen', async () => {
   const { shellModule, mount } = await mounted()
   const held = heldSource()
   const seat = shellModule.seatHold(held)
-  const { cleanups } = mount(seat.hold)
+  const cleanups = mount(seat.hold)
   assert.equal(held.getSnapshot(), true)
   for (const cleanup of cleanups) cleanup()
   assert.equal(held.getSnapshot(), false)
@@ -967,14 +894,14 @@ test('a remount that overlaps the old shell keeps the seat held until the last o
   const { shellModule, mount } = await mounted()
   const held = heldSource()
   const seat = shellModule.seatHold(held)
-  const first = mount(seat.hold).cleanups
-  const second = mount(seat.hold).cleanups
+  const first = mount(seat.hold)
+  const second = mount(seat.hold)
   for (const cleanup of first) cleanup()
   assert.equal(held.getSnapshot(), true)
   for (const cleanup of second) cleanup()
   assert.equal(held.getSnapshot(), false)
   // A release that runs twice does not take another mount's hold with it.
-  const third = mount(seat.hold).cleanups
+  const third = mount(seat.hold)
   for (const cleanup of first) cleanup()
   assert.equal(held.getSnapshot(), true)
   for (const cleanup of third) cleanup()
@@ -994,7 +921,10 @@ test('the installer hands SettingsShell the hold through the seat\'s face', () =
 
 test('settings slot icons take precedence over legacy plugin nav decorators', () => {
   assert.match(styles.SHELL_CSS, /\.bt-settings-item:has\(>\.bt-settings-icon\)::before\{content:none!important\}/)
-  assert.match(styles.DSH_SHELL_CSS, /\.bt-settings-icon>\[data-slot="settings\.section\.icon"\]>svg\{display:block!important\}/)
+  assert.match(
+    styles.DSH_SHELL_CSS,
+    /\.bt-settings-icon>\[data-slot="settings\.section\.icon"\]>svg,\.bt-settings-icon>\[data-slot="settings\.section\.icon"\]>\[data-slot-item\]>svg\{display:block!important\}/,
+  )
 })
 
 test('the Agent-mode sheet keeps MoMo bot\'s own rules and drops the shell overrides', () => {
@@ -1029,24 +959,489 @@ test('in Agent mode, General offers the way back to Bot mode', () => {
   assert.deepEqual(calls, ['bot'])
 })
 
-test('General item projection keeps alpha.3 grouped items and their owning slots', () => {
-  const entries = new Map([
-    ['settings.general.item', [{ options: { id: 'language', order: 1 } }]],
-    ['settings.general.group.display.item', [{ options: { id: 'font-size', order: 2 } }]],
-    ['settings.general.group.interaction.item', [{ options: { id: 'shortcuts', order: 3 } }]],
-    ['settings.general.group.data.item', [{ options: { id: 'session-log-deepseek', order: 4 } }]],
+test('notifications and developer-tools survive 0.2.2 Bot->Agent mode switch and 0.3.0 late Agent-mode slot declaration', () => {
+  const makeRig = ({ ready }) => {
+    const rig = settingsInstall({ ready })
+    const configForms = {
+      developerTools: { enabled: shell.snapshotStore(false), setEnabled: async () => {} },
+      get: () => shell.snapshotStore({ value: { enabled: false } }),
+    }
+    const disposers = []
+    const ctx = {
+      slots: rig.slots,
+      get: () => undefined,
+      inject: (deps, fn) => {
+        if (deps.includes('configForms') && deps.length === 1) {
+          const scope = { configForms, effect: (ef) => { const off = ef(); disposers.push(off); return off } }
+          fn(scope)
+        }
+        return { dispose: () => { while (disposers.length) disposers.pop()?.() } }
+      },
+      effect: (fn) => { const off = fn(); return { dispose: off } },
+    }
+    const installed = shell.installSettingsShell(ctx, {
+      face: () => ({}), actions: rig.actions, ui: rig.ui, held: { set: () => {} },
+    })
+    return { ...rig, installed }
+  }
+
+  // Case 1: DSH 0.2.2 starts in Bot mode (SETTINGS_CHILDREN declares grouped slots, so slots.spec() sees them),
+  // then switches to native Agent mode where 0.2.2 only declares `settings.general.item`.
+  const r022 = makeRig({ ready: true })
+  assert.ok(r022.slots.spec('settings.general.group.notifications.item'), 'Bot mode declares 0.3.0 group slots')
+  assert.ok(r022.entries.has('settings.general.group.notifications.item:notifications'))
+  assert.ok(r022.entries.has('settings.general.item:notifications'))
+  assert.ok(r022.entries.has('settings.general.group.display.item:developer-tools'))
+  assert.ok(r022.entries.has('settings.general.item:developer-tools'))
+  // MoMo bot shell ledger deduplicates both rows to one entry per id (preferring the grouped slot).
+  const seatEntry = r022.slots.entries('sidebar.settings')[0]
+  const deduped = seatEntry.options.inject().hooks.generalItems.getSnapshot()
+  assert.deepEqual(Array.from(deduped, row => `${row.id}@${row.slot}`), [
+    'notifications@settings.general.group.notifications.item',
+    'developer-tools@settings.general.group.display.item',
   ])
-  let version = 0
-  const source = shell.generalItemsSource({ getVersion: () => version, entries: name => entries.get(name) ?? [], subscribe: () => () => {} }, () => undefined)
-  const original = source.getSnapshot()
-  assert.equal(source.getSnapshot(), original)
-  assert.deepEqual(JSON.parse(JSON.stringify(original.map(({ id, slot }) => ({ id, slot })))), [
-    { id: 'language', slot: 'settings.general.item' },
-    { id: 'font-size', slot: 'settings.general.group.display.item' },
-    { id: 'shortcuts', slot: 'settings.general.group.interaction.item' },
-    { id: 'session-log-deepseek', slot: 'settings.general.group.data.item' },
-  ])
-  entries.get('settings.general.group.display.item').push({ options: { id: 'language' } })
-  version += 1
-  assert.equal(source.getSnapshot().filter(row => row.id === 'language').length, 1)
+  // Unmount MoMo bot's seat (simulating switch to 0.2.2 native Agent shell): all SETTINGS_CHILDREN
+  // and previously mounted rows tear down cleanly, then 0.2.2 declares only `settings.general.item`
+  // and both notifications and developer-tools re-mount once on the legacy slot.
+  seatEntry.off()
+  assert.equal(r022.entries.has('settings.general.group.notifications.item:notifications'), false)
+  assert.equal(r022.entries.has('settings.general.item:notifications'), false)
+  assert.equal(r022.entries.has('settings.general.group.display.item:developer-tools'), false)
+  assert.equal(r022.entries.has('settings.general.item:developer-tools'), false)
+  r022.declare('settings.general.item', { kind: 'list', scope: 'root' })
+  assert.deepEqual(
+    r022.slots.entries('settings.general.item').map(entry => entry.options.id).sort(),
+    ['developer-tools', 'notifications'],
+    '0.2.2 native Agent shell re-mounts both notifications and developer-tools once on settings.general.item',
+  )
+  assert.equal(r022.entries.has('settings.general.group.notifications.item:notifications'), false)
+  assert.equal(r022.entries.has('settings.general.group.display.item:developer-tools'), false)
+  r022.installed.dispose()
+
+  // Case 2: DSH 0.3.0 starts in Agent mode BEFORE ui-settings-general declares group slots (slots.spec() is initially undefined).
+  const r030 = makeRig({ ready: false })
+  assert.equal(r030.slots.spec('settings.general.group.notifications.item'), undefined)
+  r030.declare('settings.general.group.notifications.item', { kind: 'list', scope: 'root' })
+  r030.declare('settings.general.group.display.item', { kind: 'list', scope: 'root' })
+  assert.ok(r030.entries.has('settings.general.group.notifications.item:notifications'), '0.3.0 late declaration mounts notifications')
+  assert.ok(r030.entries.has('settings.general.group.display.item:developer-tools'), '0.3.0 late declaration mounts developer-tools')
+  assert.equal(r030.entries.has('settings.general.item:notifications'), false, '0.3.0 host without legacy slot does not mount duplicate')
+  r030.installed.dispose()
+})
+
+test('sidebar.toggle.badge registers at a free positive fallback priority and never breaks activation (#4537)', () => {
+  // Priority-aware single-slot rig matching DSH's runtime contract:
+  // duplicate priority throws; lowest numeric priority renders.
+  function makePriorityRig({ preRegisterDsh = false, throwOnBadgeRegister = false } = {}) {
+    const declared = new Map([
+      ['sidebar.settings', { kind: 'single' }],
+      ['sidebar.toggle.badge', { kind: 'single' }],
+    ])
+    const rows = new Map()
+    const waits = new Set()
+    const activate = (wait) => {
+      if (wait.stopped || wait.active || !declared.has(wait.name)) return
+      wait.active = true
+      const off = wait.setup()
+      wait.off = typeof off === 'function' ? off : () => {}
+    }
+    const slots = {
+      register(options, component) {
+        const { name, priority = 0 } = options
+        if (!declared.has(name)) throw new Error(`undeclared slot: ${name}`)
+        if (name === 'sidebar.toggle.badge' && throwOnBadgeRegister) {
+          throw new Error('single slot "sidebar.toggle.badge" already occupied')
+        }
+        const list = rows.get(name) ?? []
+        if (declared.get(name)?.kind === 'single') {
+          const dup = list.find(entry => (entry.options.priority ?? 0) === priority)
+          if (dup) {
+            throw new Error(`single slot "${name}" already has a registration at priority ${priority} — register at a different priority to shadow it (lowest renders)`)
+          }
+        }
+        const row = { options: { ...options, priority }, component }
+        list.push(row)
+        rows.set(name, list)
+        return () => {
+          const cur = rows.get(name)
+          if (!cur) return
+          const idx = cur.indexOf(row)
+          if (idx !== -1) cur.splice(idx, 1)
+        }
+      },
+      spec: name => declared.get(name),
+      entries: name => [...(rows.get(name) ?? [])],
+      getVersion: () => 0,
+      subscribe: () => () => {},
+      inject(name, setup) {
+        const wait = { name, setup }
+        waits.add(wait)
+        activate(wait)
+        return () => { wait.stopped = true; wait.off?.(); waits.delete(wait) }
+      },
+    }
+    const dshBadge = () => 'dsh-badge'
+    if (preRegisterDsh) {
+      slots.register({ name: 'sidebar.settings' }, () => null)
+      slots.register({ name: 'sidebar.toggle.badge' }, dshBadge)
+    }
+    const desktopUpdate = {
+      subscribe: () => () => {},
+      status: () => Promise.resolve({ phase: 'idle' }),
+      open: () => Promise.resolve(),
+    }
+    const desktopShell = load(shellBundle, {
+      dshDesktop: { protocolVersion: 1, updates: desktopUpdate },
+      console: { warn() {} },
+    })
+    const ctx = {
+      slots,
+      get: () => undefined,
+      inject: () => ({ dispose() {} }),
+      effect: (fn) => { const off = fn(); return { dispose: off } },
+    }
+    const ui = desktopShell.snapshotStore({ settings: null })
+    const actions = { openSettings: () => {}, closeSettings: () => {} }
+    return {
+      slots,
+      dshBadge,
+      DesktopUpdateBadge: desktopShell.DesktopUpdateBadge,
+      install: () => desktopShell.installSettingsShell(ctx, {
+        face: () => ({}), actions, ui, held: { set: () => {} },
+      }),
+      lowestBadge() {
+        return slots.entries('sidebar.toggle.badge')
+          .slice()
+          .sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))[0]
+      },
+    }
+  }
+
+  // Case 1: DSH 0.3.0-rc.2 already registered sidebar.toggle.badge at priority 0.
+  const preOccupied = makePriorityRig({ preRegisterDsh: true })
+  const inst1 = preOccupied.install()
+  assert.equal(preOccupied.slots.entries('sidebar.toggle.badge').length, 2)
+  assert.equal(preOccupied.lowestBadge().component, preOccupied.dshBadge, 'DSH built-in priority 0 keeps precedence')
+  const botEntry1 = preOccupied.slots.entries('sidebar.toggle.badge').find(e => e.component === preOccupied.DesktopUpdateBadge)
+  assert.ok(botEntry1 && botEntry1.options.priority >= 100, 'MoMo bot uses positive fallback priority')
+  inst1.dispose()
+  assert.equal(preOccupied.slots.entries('sidebar.toggle.badge').length, 1)
+
+  // Case 2: MoMo bot activates first, then DSH built-in registers at priority 0 (reverse order).
+  const reverseOrder = makePriorityRig({ preRegisterDsh: false })
+  const inst2 = reverseOrder.install()
+  assert.equal(reverseOrder.lowestBadge().component, reverseOrder.DesktopUpdateBadge, 'MoMo bot renders when sole occupant')
+  assert.doesNotThrow(() => {
+    reverseOrder.slots.register({ name: 'sidebar.toggle.badge' }, reverseOrder.dshBadge)
+  })
+  assert.equal(reverseOrder.lowestBadge().component, reverseOrder.dshBadge, 'DSH priority 0 takes precedence without colliding')
+  inst2.dispose()
+  assert.equal(reverseOrder.slots.entries('sidebar.toggle.badge').length, 1)
+
+  // Case 3: Another plugin already holds priority 100 -> MoMo bot picks a higher free priority.
+  const occupied100 = makePriorityRig({ preRegisterDsh: false })
+  occupied100.slots.register({ name: 'sidebar.toggle.badge', priority: 100 }, () => 'other')
+  const inst3 = occupied100.install()
+  const botEntry3 = occupied100.slots.entries('sidebar.toggle.badge').find(e => e.component === occupied100.DesktopUpdateBadge)
+  assert.equal(botEntry3.options.priority, 101)
+  inst3.dispose()
+
+  // Case 4: Host throws unconditionally on badge collision -> caught, activation succeeds.
+  const hardFail = makePriorityRig({ throwOnBadgeRegister: true })
+  const inst4 = hardFail.install()
+  assert.equal(hardFail.slots.entries('sidebar.toggle.badge').length, 0)
+  inst4.dispose()
+
+  // Case 5: slots.entries throws or returns non-array -> guard still catches cleanly.
+  const brokenEntries = makePriorityRig({ preRegisterDsh: false })
+  brokenEntries.slots.entries = () => { throw new Error('entries unavailable') }
+  assert.doesNotThrow(() => {
+    const inst5 = brokenEntries.install()
+    inst5.dispose()
+  })
+})
+
+test('installSettingsShell mounts open-document on late-arriving DSH 0.4 remote:settings and deduplicates dual-key activation', async () => {
+  const registered = []
+  const slots = {
+    inject: (_name, fn) => {
+      const off = fn()
+      return () => off?.()
+    },
+    register: (entry) => {
+      registered.push(entry)
+      return () => {
+        const idx = registered.indexOf(entry)
+        if (idx >= 0) registered.splice(idx, 1)
+      }
+    },
+    entries: name => registered.filter(e => e.name === name).map(options => ({ options })),
+    subscribe: () => () => {},
+    declare: () => () => {},
+  }
+  const injectCallbacks = []
+  let disposedCount = 0
+  const ctx = {
+    slots,
+    reflect: { props: {} },
+    get: () => undefined,
+    inject: (deps, fn) => {
+      const record = { deps, fn, cleanups: [] }
+      injectCallbacks.push(record)
+      return {
+        dispose: () => {
+          disposedCount += 1
+          for (const cleanup of record.cleanups.splice(0).reverse()) cleanup()
+        },
+      }
+    },
+    effect: (fn) => {
+      const off = fn()
+      return typeof off === 'function' ? off : () => {}
+    },
+  }
+  const ui = shell.snapshotStore({ settings: null })
+  const installed = shell.installSettingsShell(ctx, {
+    face: () => ({}),
+    actions: { openSettings: () => {}, closeSettings: () => {} },
+    ui,
+    held: { set: () => {} },
+  })
+
+  const colonFiber = injectCallbacks.find(r => r.deps.includes('remote:settings'))
+  const dottedFiber = injectCallbacks.find(r => r.deps.includes('remote.settings'))
+  assert.ok(colonFiber, 'must register a child fiber for late-arriving remote:settings')
+  assert.ok(dottedFiber, 'must register a child fiber for legacy remote.settings')
+
+  let openDocumentCalls = 0
+  const remoteSettings = {
+    openSettingsDocument: async () => { openDocumentCalls += 1; return { ok: true } },
+  }
+  const configForms = {
+    describe: () => ({
+      getSnapshot: () => ({ view: { hasDocument: true }, error: null }),
+      subscribe: () => () => {},
+      ensure: async () => {},
+    }),
+  }
+  const activate = (record, key) => {
+    record.fn({
+      remote: { $host: { isLoopback: true } },
+      [key]: remoteSettings,
+      configForms,
+      effect: (fn) => {
+        const cleanup = fn()
+        if (typeof cleanup === 'function') record.cleanups.push(cleanup)
+      },
+    })
+  }
+
+  // Simulate late-arriving DSH 0.4 colon-only remote:settings service.
+  activate(colonFiber, 'remote:settings')
+  const openDocEntries = () => registered.filter(e => e.name === 'settings.action' && e.id === 'open-document')
+  assert.equal(openDocEntries().length, 1)
+
+  // If both fibers activate for the same underlying service (e.g. Cordis 4.2.2 P19 normalization),
+  // open-document stays mounted once without duplicate registration or thrashing.
+  activate(dottedFiber, 'remote.settings')
+  assert.equal(openDocEntries().length, 1)
+
+  const props = openDocEntries()[0].inject()
+  props.loadDocument()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  props.openDocument()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(openDocumentCalls, 1)
+
+  installed.dispose()
+  assert.equal(openDocEntries().length, 0)
+  assert.ok(disposedCount >= 2)
+})
+
+test('DSH plugin mode with native ui-settings-general active never crashes companion fibers on duplicate registrations', () => {
+  const makeFullRig = ({ preRegisterDsh = true, ready = true } = {}) => {
+    const declared = new Map(ready ? [['sidebar.settings', {}], ['shell.overlay', { kind: 'list' }]] : [])
+    const entries = new Map()
+    const rows = new Map()
+    const waits = new Set()
+    const shortcutsRegistered = new Map()
+    const warnings = []
+    const activate = (wait) => {
+      if (wait.stopped || wait.active || !declared.has(wait.name)) return
+      wait.active = true
+      const off = wait.setup()
+      wait.off = typeof off === 'function' ? off : () => {}
+    }
+    const declare = (name, spec = {}) => {
+      declared.set(name, spec)
+      for (const wait of waits) activate(wait)
+    }
+    const slots = {
+      register(options, component) {
+        const { name, children = {} } = options
+        if (!declared.has(name)) throw new Error(`undeclared slot: ${name}`)
+        const id = `${name}:${options.id ?? ''}`
+        if (entries.has(id)) throw new Error(`duplicate entry: ${id}`)
+        for (const child of Object.keys(children)) {
+          if (declared.has(child)) throw new Error(`duplicate declaration: ${child}`)
+        }
+        entries.set(id, component)
+        const row = { options, component }
+        if (!rows.has(name)) rows.set(name, [])
+        rows.get(name).push(row)
+        for (const [child, spec] of Object.entries(children)) declare(child, spec)
+        return () => {
+          if (!entries.has(id)) return
+          entries.delete(id)
+          const list = rows.get(name)
+          if (list) {
+            const idx = list.indexOf(row)
+            if (idx !== -1) list.splice(idx, 1)
+          }
+          for (const child of Object.keys(children)) declared.delete(child)
+        }
+      },
+      spec: name => declared.get(name),
+      entries: name => [...(rows.get(name) ?? [])],
+      getVersion: () => 0,
+      subscribe: () => () => {},
+      inject(name, setup) {
+        const wait = { name, setup }
+        waits.add(wait)
+        activate(wait)
+        return () => { wait.stopped = true; wait.off?.(); waits.delete(wait) }
+      },
+    }
+    const shortcuts = {
+      register(command) {
+        if (shortcutsRegistered.has(command.id)) {
+          throw new Error(`Duplicate shortcut command: ${command.id}`)
+        }
+        shortcutsRegistered.set(command.id, command)
+        return () => { shortcutsRegistered.delete(command.id) }
+      },
+    }
+    const dshShortcut = { id: 'settings.open', owner: 'dsh' }
+    const dshOverlay = () => 'dsh-release'
+    const dshDevTools = () => 'dsh-dev-tools'
+    const dshOpenDoc = () => 'dsh-open-doc'
+    if (preRegisterDsh) {
+      slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-seat')
+      slots.register({ name: 'settings.trigger' }, () => 'dsh-trigger')
+      shortcuts.register(dshShortcut)
+      slots.register({ name: 'shell.overlay', id: 'host-release-change' }, dshOverlay)
+      slots.register({ name: 'settings.general.item', id: 'developer-tools' }, dshDevTools)
+      slots.register({ name: 'settings.general.group.display.item', id: 'developer-tools' }, dshDevTools)
+      slots.register({ name: 'settings.action', id: 'open-document' }, dshOpenDoc)
+    }
+    const quietShell = load(shellBundle, { console: { warn: (...args) => warnings.push(args) } })
+    const configForms = {
+      developerTools: { enabled: quietShell.snapshotStore(false), setEnabled: async () => {} },
+      get: () => quietShell.snapshotStore({ value: { enabled: false } }),
+      describe: () => ({
+        getSnapshot: () => ({ view: { hasDocument: true }, error: null }),
+        subscribe: () => () => {},
+        ensure: async () => {},
+      }),
+    }
+    const modules = {
+      entries: {
+        dismissRelease: () => {},
+        releaseChange: quietShell.snapshotStore(null),
+      },
+    }
+    const remoteSettings = { openSettingsDocument: async () => ({ ok: true }) }
+    const ctx = {
+      slots,
+      get: () => undefined,
+      effect: (fn) => {
+        const off = fn()
+        return { dispose: () => { if (typeof off === 'function') off() } }
+      },
+      inject: (deps, fn) => {
+        const cleanups = []
+        const scope = {
+          shortcuts,
+          modules,
+          configForms,
+          remote: { $host: { isLoopback: true } },
+          'remote:settings': remoteSettings,
+          'remote.settings': remoteSettings,
+          effect: (ef) => {
+            const off = ef()
+            if (typeof off === 'function') cleanups.push(off)
+          },
+        }
+        fn(scope)
+        return { dispose: () => { for (const off of cleanups.splice(0).reverse()) off() } }
+      },
+    }
+    const ui = quietShell.snapshotStore({ settings: null })
+    const install = () => quietShell.installSettingsShell(ctx, {
+      face: () => ({}),
+      actions: { openSettings: () => {}, closeSettings: () => {} },
+      ui,
+      held: { set: () => {} },
+    })
+    return { entries, shortcutsRegistered, warnings, declare, slots, shortcuts, dshShortcut, dshOverlay, dshDevTools, dshOpenDoc, install }
+  }
+
+  // Case 1: DSH native ui-settings-general already occupies sidebar.settings and all 4 companions.
+  const rig1 = makeFullRig({ preRegisterDsh: true, ready: true })
+  let installed1
+  assert.doesNotThrow(() => { installed1 = rig1.install() })
+  assert.equal(rig1.shortcutsRegistered.get('settings.open'), rig1.dshShortcut, 'DSH settings.open shortcut stays intact')
+  assert.equal(rig1.entries.get('shell.overlay:host-release-change'), rig1.dshOverlay, 'DSH host-release-change overlay stays intact')
+  assert.equal(rig1.entries.get('settings.general.item:developer-tools'), rig1.dshDevTools, 'DSH legacy developer-tools stays intact')
+  assert.equal(rig1.entries.get('settings.general.group.display.item:developer-tools'), rig1.dshDevTools, 'DSH grouped developer-tools stays intact')
+  assert.equal(rig1.entries.get('settings.action:open-document'), rig1.dshOpenDoc, 'DSH open-document action stays intact')
+  assert.equal(rig1.entries.has('settings.general.group.notifications.item:notifications'), true, 'MoMo bot notifications row still mounts in DSH plugin mode')
+  installed1.dispose()
+  assert.equal(rig1.shortcutsRegistered.get('settings.open'), rig1.dshShortcut)
+  assert.equal(rig1.entries.get('shell.overlay:host-release-change'), rig1.dshOverlay)
+  assert.equal(rig1.entries.get('settings.general.item:developer-tools'), rig1.dshDevTools)
+  assert.equal(rig1.entries.get('settings.action:open-document'), rig1.dshOpenDoc)
+  assert.equal(rig1.entries.has('settings.general.group.notifications.item:notifications'), false)
+
+  // Case 2: Individual companion duplicate conflicts (even before sidebar.settings is declared) back off gracefully.
+  const rig2 = makeFullRig({ preRegisterDsh: false, ready: false })
+  rig2.declare('shell.overlay', { kind: 'list' })
+  rig2.declare('settings.general.item', { kind: 'list' })
+  rig2.declare('settings.action', { kind: 'list' })
+  rig2.shortcuts.register(rig2.dshShortcut)
+  rig2.slots.register({ name: 'shell.overlay', id: 'host-release-change' }, rig2.dshOverlay)
+  rig2.slots.register({ name: 'settings.general.item', id: 'developer-tools' }, rig2.dshDevTools)
+  rig2.slots.register({ name: 'settings.action', id: 'open-document' }, rig2.dshOpenDoc)
+  let installed2
+  assert.doesNotThrow(() => { installed2 = rig2.install() })
+  assert.equal(rig2.shortcutsRegistered.get('settings.open'), rig2.dshShortcut)
+  assert.equal(rig2.entries.get('shell.overlay:host-release-change'), rig2.dshOverlay)
+  assert.equal(rig2.entries.get('settings.general.item:developer-tools'), rig2.dshDevTools)
+  assert.equal(rig2.entries.get('settings.action:open-document'), rig2.dshOpenDoc)
+  assert.ok(rig2.warnings.length >= 4, 'each backed-off duplicate companion logs a warning instead of throwing')
+  installed2.dispose()
+
+  // Case 3: Late sidebar.settings collision releases already-mounted MoMo bot companions cleanly.
+  const rig3 = makeFullRig({ preRegisterDsh: false, ready: false })
+  rig3.declare('shell.overlay', { kind: 'list' })
+  const installed3 = rig3.install()
+  assert.equal(rig3.shortcutsRegistered.has('settings.open'), true)
+  assert.equal(rig3.entries.has('shell.overlay:host-release-change'), true)
+  // Pre-occupy sidebar.settings right as it becomes declared (DSH seat registered before MoMo bot wait runs).
+  rig3.slots.inject('sidebar.settings', () => rig3.slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-late-seat'))
+  // Re-order: simulate DSH owning sidebar.settings before MoMo bot's pending wait fires.
+  rig3.declare('sidebar.settings', {})
+  // Note: MoMo bot's wait was registered first so MoMo bot owns the seat unless DSH registered first.
+  // Verify when DSH owns it first, MoMo bot releases companions:
+  installed3.dispose()
+  const rig4 = makeFullRig({ preRegisterDsh: false, ready: false })
+  rig4.declare('shell.overlay', { kind: 'list' })
+  rig4.slots.inject('sidebar.settings', () => rig4.slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-late-seat'))
+  const installed4 = rig4.install()
+  assert.equal(rig4.shortcutsRegistered.has('settings.open'), true, 'mounted before sidebar.settings existed')
+  assert.equal(rig4.entries.has('shell.overlay:host-release-change'), true)
+  assert.doesNotThrow(() => rig4.declare('sidebar.settings', {}))
+  assert.equal(rig4.shortcutsRegistered.has('settings.open'), false, 'released once DSH seat collision is detected')
+  assert.equal(rig4.entries.has('shell.overlay:host-release-change'), false, 'released once DSH seat collision is detected')
+  installed4.dispose()
 })

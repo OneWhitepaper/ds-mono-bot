@@ -313,10 +313,11 @@ test('the primary Main Bot respects read-only, rail, and hosts without conversat
   for (const options of [{ wide: false }, { conversations: false }]) {
     const view = fixture({ main: true, ...options })
     tree = view.render()
-    assert.equal(tree.type, 'button')
-    assert.equal(tree.props['aria-expanded'], undefined)
+    const trigger = options.wide === false ? tree : classed(tree, 'bt-tile')
+    assert.equal(trigger.type, 'button')
+    assert.equal(trigger.props['aria-expanded'], undefined)
     assert.equal(conversationsIn(tree), undefined)
-    tree.props.onClick()
+    trigger.props.onClick()
     assert.deepEqual(view.calls, [['openSession', 'writer']])
   }
 })

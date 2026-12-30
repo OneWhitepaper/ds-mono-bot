@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createLocale } from '../../app/ui/src/locale.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+import { ACCENTS } from '../src/shared/inks.js'
+import { darkAccent, lightAccent } from '../src/shared/theme-palette.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 // A slider or color rests this long before it saves (useResting), plus a margin.
@@ -12,6 +14,7 @@ async function load() {
     export { APPEARANCE_PAGE_CSS, AppearancePage, BackgroundEditor, ChatBackgroundSection, CODE_FONT_PRESETS, ColorsSection, FontField, UI_FONT_PRESETS } from './src/client/appearance-page.js'
     export { triggerColorMorph } from './src/client/appearance.js'
     export { ensureLocale, installLocale } from './src/client/i18n.js'
+    export { AccentSwatches } from './src/client/theme-card.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -40,10 +43,20 @@ const byLabel = (tree, label) => find(tree, node => node.props?.['aria-label'] =
 const textOfNode = node => (typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(textOfNode).join('') : (node?.children ?? []).map(textOfNode).join(''))
 const kindButton = (tree, kind) => find(tree, node => node.props?.['data-kind'] === kind)
 
+// Node has no animation frames: give the page timer-backed ones for the test, and put
+// back exactly what was there (including "nothing") afterwards.
 function withDocument(t) {
-  const before = { document: globalThis.document, FileReader: globalThis.FileReader }
+  const names = ['document', 'FileReader', 'requestAnimationFrame', 'cancelAnimationFrame']
+  const before = Object.fromEntries(names.map(name => [name, globalThis[name]]))
   globalThis.document = { body: { hasAttribute: () => false } }
-  t.after(() => Object.assign(globalThis, before))
+  globalThis.requestAnimationFrame = run => setTimeout(() => run(performance.now()), 0)
+  globalThis.cancelAnimationFrame = id => clearTimeout(id)
+  t.after(() => {
+    for (const name of names) {
+      if (before[name] === undefined) delete globalThis[name]
+      else globalThis[name] = before[name]
+    }
+  })
 }
 
 const GRADIENT = { kind: 'gradient', from: '#223344', to: '#445566', angle: 90 }
@@ -67,6 +80,7 @@ test('Chinese group background settings distinguish the image sizing label from 
   assert.deepEqual(buttons.map(textOfNode), ['铺满', '适应', '平铺'])
   assert.equal(choices.props['aria-label'], '显示方式')
   assert.ok(find(tree, node => node.type === 'span' && textOfNode(node) === '显示方式'))
+  assert.equal(find(tree, node => node.props?.className === 'bt-look-note'), undefined)
   buttons[1].props.onClick()
   assert.deepEqual(saves, [{ roomId: owner.id, background: { ...owner.background, fit: 'contain' } }])
 })
@@ -142,6 +156,53 @@ test('a picture still uploading gives way to a kind picked meanwhile; one that l
   uploaded({ id: 'b'.repeat(64) })
   await sleep(5)
   assert.deepEqual(saves.at(-1), { kind: 'image', image: 'b'.repeat(64), dim: 40 })
+  harness.unmount()
+})
+
+test('AccentSwatches saves all-digit custom accents literally and presets by identity', async (t) => {
+  withDocument(t)
+  const { harness, AccentSwatches } = await load()
+  const saved = []
+  const pick = value => { saved.push(value); return Promise.resolve() }
+  const draw = value => harness.render(harness.React.createElement(AccentSwatches, {
+    value, fallback: '#4d6bfe', pick, delay: 0,
+  }))
+  let tree
+  for (const [color, ink] of [['#202225', 'charcoal'], ['#586478', 'graphite']]) {
+    const label = ink[0].toUpperCase() + ink.slice(1)
+    const input = () => find(tree, node => node.type === 'input' && node.props?.type === 'color')
+    const custom = () => find(tree, node => node.props?.className === 'bt-swatch bt-swatch-custom')
+    tree = draw(null)
+    tree = draw(null)
+    assert.equal(input().props.value, '#4d6bfe')
+    input().props.onChange({ target: { value: color } })
+    assert.equal(saved.at(-1), color, 'a custom color saves as picked')
+    assert.equal(lightAccent(saved.at(-1)), color)
+    assert.equal(darkAccent(saved.at(-1)), color, 'a custom all-digit color stays literal in dark mode')
+
+    // The saved custom color is drawn as itself, not as the matching preset.
+    tree = draw(color)
+    tree = draw(color)
+    assert.equal(input().props.value, color)
+    assert.equal(custom().props['data-on'], true)
+    assert.equal(byLabel(tree, label).props['aria-pressed'], false)
+
+    // Picking the preset saves its identity; the picker shows its light palette value.
+    byLabel(tree, label).props.onClick()
+    assert.equal(saved.at(-1), ink, 'a preset saves its identity')
+    assert.equal(lightAccent(ink), ACCENTS[ink][0])
+    assert.equal(darkAccent(ink), ACCENTS[ink][1])
+    tree = draw(ink)
+    tree = draw(ink)
+    assert.equal(input().props.value, ACCENTS[ink][0])
+    assert.equal(custom().props['data-on'], false)
+    assert.equal(byLabel(tree, label).props['aria-pressed'], true)
+  }
+  // A value that is neither a preset nor a color shows as the theme's accent, not as black.
+  tree = draw('kimi')
+  tree = draw('kimi')
+  assert.equal(find(tree, node => node.type === 'input' && node.props?.type === 'color').props.value, '#4d6bfe')
+  assert.equal(find(tree, node => node.props?.className === 'bt-swatch bt-swatch-custom').props['data-on'], false)
   harness.unmount()
 })
 

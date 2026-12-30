@@ -2,7 +2,7 @@
 .dsb-auto-heading,.dsb-auto-heading-actions,.dsb-auto-task-details,.dsb-auto-task-actions,.dsb-auto-task-title,.dsb-auto-filters{display:flex;align-items:center;gap:8px}
 .dsb-auto-heading{justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px}
 .dsb-auto-heading-actions{flex-wrap:wrap}
-.dsb-auto-heading h1{margin:0;font-size:24px;line-height:30px;font-weight:650;letter-spacing:-.02em}
+.dsb-auto-heading h1{margin:0;font-size:24px;line-height:30px;font-weight:600;letter-spacing:-.02em}
 .dsb-auto-muted,.dsb-auto-heading p,.dsb-auto-error{margin:4px 0 0;color:var(--bt-ink-2);font-size:13px;line-height:19px}
 .dsb-auto-error{color:var(--bt-danger);overflow-wrap:anywhere}
 .dsb-auto-filters{flex-wrap:wrap}
@@ -33,13 +33,13 @@
 .dsb-auto-dialog::backdrop{background:rgb(0 0 0 / 30%)}
 .dsb-auto-dialog-head,.dsb-auto-dialog-actions,.dsb-auto-receipt-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .dsb-auto-dialog-head{margin-bottom:12px}
-.dsb-auto-dialog-head h2{margin:0;font-size:17px;font-weight:620;line-height:23px}
+.dsb-auto-dialog-head h2{margin:0;font-size:17px;font-weight:600;line-height:23px}
 .dsb-auto-dialog-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:16px}
 .dsb-auto-dialog .dsb-auto-danger{color:var(--bt-danger)}
 .dsb-auto-form,.dsb-auto-weekdays{min-width:0;margin:0;padding:0;border:0}
 .dsb-auto-form,.dsb-auto-form-grid,.dsb-auto-field{display:grid;gap:9px}
 .dsb-auto-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-.dsb-auto-field{min-width:0;gap:4px;font-size:12px;line-height:17px;font-weight:550}
+.dsb-auto-field{min-width:0;gap:4px;font-size:12px;line-height:17px;font-weight:600}
 .dsb-auto-field>.bt-input{box-sizing:border-box;width:100%;min-width:0;font-size:13px}
 .dsb-auto-field textarea{resize:vertical}
 .dsb-auto-weekdays{grid-column:1/-1;font-size:12px}
@@ -50,7 +50,7 @@
 .dsb-auto-history-task{margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
 .dsb-auto-receipts{display:grid;gap:6px;margin-top:10px}
 .dsb-auto-receipts li{padding:8px 0;border-top:1px solid var(--bt-line)}
-.dsb-auto-receipts time{font-size:13px;font-weight:550}
+.dsb-auto-receipts time{font-size:13px;font-weight:600}
 .dsb-auto-receipts p{margin:5px 0 0;color:var(--bt-ink-2);font-size:13px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
 .dsb-auto-dialog>.bt-soft{margin-top:8px}
 @media(max-width:560px){.dsb-auto-form-grid{grid-template-columns:1fr}.dsb-auto-task-actions{grid-column:1/-1}.dsb-auto-dialog{padding:13px}}

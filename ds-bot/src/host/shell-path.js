@@ -15,7 +15,7 @@ export function resolveLoginShell(env = process.env, { getUserInfo = userInfo } 
 
 // Fish expands PATH as a list. POSIX shells can print the exported value.
 export function loginPathCommand(shell) {
-  const printPath = basename(shell) === 'fish' ? 'string join : -- $PATH' : '/usr/bin/printenv PATH'
+  const printPath = basename(shell) === 'fish' ? 'string join : -- $PATH' : "printf '%s' \"$PATH\""
   return `echo ${LOGIN_PATH_START}; ${printPath}; echo; echo ${LOGIN_PATH_END}`
 }
 

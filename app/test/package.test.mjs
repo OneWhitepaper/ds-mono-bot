@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { join, posix, resolve } from 'node:path'
 import { FileMatcher, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
+import { WinPackager } from 'electron-builder'
 import { parse } from 'yaml'
 
 test('packaged auto-updates use the OneWhitepaper GitHub release feed', () => {
@@ -84,7 +85,7 @@ test('the desktop production graph ships the same interpreter and parser as the 
   const parser = resolveLockedDependency(packages, interpreter, 'acorn')
   const production = productionClosure(packages)
   for (const [path, name] of [[interpreter, 'psychoscript'], [parser, 'acorn']]) {
-    const reference = pluginLock.packages[`node_modules/${name}`]
+    const reference = pluginLock.packages[resolveLockedDependency(pluginLock.packages, name === 'acorn' ? 'node_modules/psychoscript' : '', name)]
     assert.ok(production.has(path), `${name} must be a production dependency`)
     assert.equal(packages[path].version, reference.version)
     assert.equal(packages[path].integrity, reference.integrity)
@@ -186,6 +187,19 @@ test('on Windows the Cua Driver SDK and its runtime ship as plain files beside t
     const beside = config.win.extraResources.find(set => set.to === `node_modules/${scope}`)
     assert.equal(beside?.from, `node_modules/${scope}`, scope)
   }
+})
+
+test('the Windows package looks for SayHand for its own architecture beside the asar', () => {
+  const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+  const runtime = config.win.extraResources.find(set => set.to === 'sayhand')
+  assert.equal(runtime?.from, 'build/sayhand-${arch}')
+  assert.equal(config.extraResources.some(set => set.to === 'sayhand'), false)
+  const shouldSign = WinPackager.prototype.shouldSignFile.bind({ platformSpecificBuildOptions: config.win })
+  assert.deepEqual(config.win.signExts, ['!sayhand.exe', '!sayhand.com'])
+  assert.equal(shouldSign(join('resources', 'sayhand', 'sayhand.exe'), true), false)
+  assert.equal(shouldSign(join('resources', 'sayhand', 'sayhand.com'), true), false)
+  assert.equal(shouldSign('MoMo bot.exe'), true)
+  assert.equal(shouldSign(join('resources', 'momo-flow', 'bun.exe')), true)
 })
 
 test('the mac package ships only the separately signed MoMo helper', () => {

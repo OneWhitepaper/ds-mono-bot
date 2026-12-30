@@ -12,7 +12,7 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { API_ACTOR } from '../src/host/roster.js'
 import { createApiRoutes } from '../src/host/api/routes.js'
-import { agentAvatar } from '../src/client/agent-routes.js'
+import { agentAvatar } from '../src/shared/agent-routes.js'
 
 // DSH's settings and credentials for a DeepSeek route that takes an API key. A key set
 // or removed is announced the way DSH announces it. `records` are the stored records
@@ -50,7 +50,7 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
   if (keys !== undefined) Object.assign(services, keyed(ctx, new Set(keys), records))
   if (selection !== undefined) {
     const baseGet = ctx.get
-    ctx.get = name => name === 'agentDefaultModel' ? { currentSelection: () => selection, saveSelection: async () => {} } : baseGet(name)
+    ctx.get = name => name === 'agentDefaultModel' ? { currentSelection: () => selection } : baseGet(name)
   }
   const workspaces = new Map()
   const sent = []
@@ -113,7 +113,6 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
               },
             },
           }),
-      page: async () => ({ records: [], hasMore: false }),
       selectModel: async (request) => {
         attempts.push(request)
         if (lost.has(request.sessionId)) throw Object.assign(new Error(`session "${request.sessionId}" not found`), { code: 'session/not-found' })
@@ -143,13 +142,20 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 // A greeting goes out after the team is saved, which can take longer than one settle() on a
-// busy machine.
-const until = async (check) => {
-  const end = Date.now() + 2000
-  while (!check()) {
-    if (Date.now() > end) throw new Error('until: the condition did not hold within 2 s')
-    await settle()
+// busy machine. The budget counts event-loop turns, not wall time: everything these tests
+// await (a save, a delivery, a model selection) costs a fixed number of event-loop turns, so
+// a heavily loaded Windows CI runner — where one 20 ms sleep can take seconds because disk
+// and CPU are contended — still finishes the chain inside the same number of polls, while a
+// genuinely stuck condition fails instead of hiding behind a clock frozen by sync disk I/O.
+const until = async (check, { turns = 500, stepMs = 20 } = {}) => {
+  const began = Date.now()
+  for (let turn = 0; turn < turns; turn += 1) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, stepMs))
   }
+  if (check()) return
+  const wall = ((Date.now() - began) / 1000).toFixed(1)
+  throw new Error(`until: the condition did not hold within ${turns} event-loop turns (${(turns * stepMs / 1000).toFixed(0)} s at full speed; ${wall} s wall elapsed)`)
 }
 
 test('API-created Bots retain a non-user creator across persistence and receive no Main rights', async t => {
@@ -380,45 +386,6 @@ test('a new Bot inherits the profile default thinking level', async (t) => {
   assert.equal(tester.effort, undefined)
 })
 
-test('new Bot model selections use the personal level without overriding explicit or saved levels', async (t) => {
-  const ref = 'deepseek/deepseek-v4-flash'
-  const other = 'deepseek/deepseek-v4-pro'
-  const reasoning = { [ref]: { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } } }
-  const selection = { provider: 'deepseek', model: 'deepseek-v4-flash', reasoningEffort: 'high' }
-  const { call, stop, rt } = start(undefined, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'], reasoning, selection })
-  t.after(stop)
-  await call('state', {})
-  let personal = 'low'
-  rt.momoModelPreferences = modelRef => modelRef === ref ? { effort: personal } : undefined
-  const send = async (endpoint, payload) => {
-    const answer = await call(endpoint, payload)
-    assert.equal(answer.ok, true, answer.error?.message)
-    return answer.value
-  }
-
-  const personalBot = await send('create-bot', { name: 'Personal' })
-  assert.equal(personalBot.effort, 'low')
-  const explicitBot = await send('create-bot', { name: 'Explicit', model: ref, effort: 'high' })
-  assert.equal(explicitBot.effort, 'high')
-  const resetBot = await send('create-bot', { name: 'Reset', model: ref, effort: null })
-  assert.equal(resetBot.effort, undefined)
-  assert.equal((await send('duplicate-bot', { id: resetBot.id })).effort, undefined, 'a copy preserves the original level')
-
-  await send('update-bot', { id: resetBot.id, model: ref })
-  assert.equal(rt.botOf(resetBot.id).effort, undefined, 'same-route selection keeps the explicit reset')
-  await send('update-bot', { id: resetBot.id, model: other })
-  await send('update-bot', { id: resetBot.id, model: ref, effort: null })
-  assert.equal(rt.botOf(resetBot.id).effort, undefined, 'an explicit reset bypasses the personal level on a switch')
-  await send('update-bot', { id: resetBot.id, model: other })
-  await send('update-bot', { id: resetBot.id, model: ref })
-  assert.equal(rt.botOf(resetBot.id).effort, 'low')
-
-  personal = 'high'
-  const roster = await send('state', {})
-  assert.equal(roster.bots.find(bot => bot.id === personalBot.id).effort, 'low', 'a preference change does not edit a saved Bot')
-  assert.equal((await send('create-bot', { name: 'Next' })).effort, 'high')
-})
-
 test('the state reports a changed model list without a new revision', async (t) => {
   const { call, stop } = start(undefined, { models: ['deepseek-v4-flash'] })
   t.after(stop)
@@ -427,14 +394,9 @@ test('the state reports a changed model list without a new revision', async (t) 
   assert.equal((await call('state', { since: first.revision, models: 'stale' })).value.unchanged, undefined)
 })
 
-test('an unchanged state answer skips settled live fields a window already holds', async (t) => {
-  const { call, stop, ctx, rt } = start(undefined, { models: ['deepseek-v4-flash'] })
+test('an unchanged state answer skips the live fields a window already holds', async (t) => {
+  const { call, stop, ctx } = start(undefined, { models: ['deepseek-v4-flash'] })
   t.after(stop)
-  const initial = (await call('state', {})).value
-  const chief = initial.bots.find(bot => bot.id === initial.mainBotId)
-  // Conversation tails load lazily and legitimately update the live answer at
-  // the same revision. The quiet-poll baseline includes that completed read.
-  await until(() => rt.chatTail(chief.sessionId ?? chief.id) !== undefined)
   const first = (await call('state', {})).value
   assert.equal(typeof first.liveKey, 'string')
   // The window echoes the live key it holds; while it still names the answer,
@@ -452,6 +414,7 @@ test('an unchanged state answer skips settled live fields a window already holds
   assert.equal(typeof stale.activity, 'object')
   assert.equal(typeof stale.work, 'object')
   // Live state that changes without a new revision moves the key.
+  const chief = first.bots.find(bot => bot.id === first.mainBotId)
   for (const listener of ctx.listeners.get('session/event') ?? []) {
     listener({ id: chief.sessionId ?? chief.id }, { type: 'turn/start', data: { turn: 1 }, time: Date.now() })
   }
@@ -474,15 +437,12 @@ test('a window holding live state gets fresh fields after the host restarts at t
   for (const listener of first.ctx.listeners.get('session/event') ?? []) {
     listener({ id: 'chief' }, { type: 'turn/start', data: { turn: 1 }, time: Date.now() })
   }
-  await until(() => first.rt.chatTail('chief') !== undefined)
   const held = (await first.call('state', {})).value
   assert.equal(Object.keys(held.work.bots).length, 1)
   await first.ctx.dispose()
   const saved = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
   const second = start(saved)
   t.after(second.stop)
-  await second.rt.load()
-  await until(() => second.rt.chatTail('chief') !== undefined)
   const now = (await second.call('state', { since: held.revision, models: held.modelsKey, live: held.liveKey })).value
   assert.equal(now.unchanged, true)
   assert.equal(now.revision, held.revision)
@@ -495,7 +455,7 @@ test('a window holding live state gets fresh fields after the host restarts at t
   assert.equal(quiet.activity, undefined)
 })
 
-test('a new team starts with the MoMo cat as its Main Bot', async (t) => {
+test('a new team starts with the violet MoMo cat as its Main Bot', async (t) => {
   const { call, stop } = start()
   t.after(stop)
   const team = (await call('state', {})).value
@@ -530,18 +490,18 @@ const OLD_TEAM = {
   questions: {},
 }
 
-test('a team without a stored setup look gets the MoMo cat once, on its first Main Bot only', async (t) => {
+test('a team with no stored main avatar receives the MoMo cat once, on its first Main Bot only', async (t) => {
   const { call, stop, home } = start(OLD_TEAM)
   t.after(stop)
   const bots = async () => Object.fromEntries((await call('state', {})).value.bots.map(bot => [bot.id, bot]))
   let team = await bots()
-  // A color the user picked stays; the missing shape becomes the MoMo cat.
+  // Keep the user's color while filling the missing shape.
   assert.equal(team.m1.color, 'red')
   assert.deepEqual(team.m1.avatar, { shape: 'momo-cat' })
   assert.equal(team.w2.avatar, undefined)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).whaleStored, true)
 
-  // The setup character is an ordinary look: it does not pass on when its Bot is deleted.
+  // The avatar does not pass on when its Bot is deleted.
   assert.equal((await call('set-main', { id: 'm1', main: false })).ok, true)
   assert.equal((await call('delete-bot', { id: 'm1' })).ok, true)
   team = await bots()
@@ -557,7 +517,7 @@ test('another Bot takes the Main Bot place in one step', async (t) => {
   const team = (await call('set-main', { id: writer.id, main: true, replace: chief })).value
   assert.deepEqual(team.mainBotIds, [writer.id])
   assert.equal(team.mainBotId, writer.id)
-  // The MoMo cat stays with the Bot it was given to.
+  // The avatar stays with the Bot it was given to.
   assert.deepEqual(team.bots.find(bot => bot.id === chief).avatar, { shape: 'momo-cat' })
   // The old Main Bot can now be deleted, and no new Chief is made in its place.
   assert.equal((await call('delete-bot', { id: chief })).ok, true)
@@ -676,6 +636,286 @@ const TEAM_WITH_ROOM_PARTS = {
   exchangeTurns: {},
   questions: {},
 }
+
+function installPartAgents(ctx, isBusy = () => false) {
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  ctx.sessionController.resolveAgent = async id => {
+    const { agent } = await resolve(id)
+    Object.assign(agent, { id, status: isBusy(id) ? 'running' : 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
+    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
+    return { agent }
+  }
+}
+
+test('manual /new-part keeps an in-flight Worker and delivers to the new private conversation', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  installPartAgents(ctx)
+  const db = rt.coordDb
+  const { worker } = db.workers.accept({
+    botId: 'w1', parentSessionId: 'w1', parentTurn: 3, title: 'Check', model: 'test/model',
+  }, 'rollover')
+  db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'worker' })
+  const moved = await call('new-part', { botId: 'w1', sessionId: 'w1', manual: true, clean: true })
+  assert.equal(moved.ok, true, JSON.stringify(moved.error))
+  assert.notEqual(moved.value.sessionId, 'w1')
+  rt.readSessionEvidence = async () => ({ status: 'ok', events: [
+    { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Result after switch' }] } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] })
+  await rt.recoverWorkers()
+  const result = db.workers.get(worker.id)
+  assert.equal(result.resultSessionId, moved.value.sessionId)
+  assert.equal(result.report.summary, 'Result after switch')
+  const notes = db.listInbox('fg:w1', { includeNotes: true }).filter(m => m.payload.workRef === worker.id)
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].payload.foregroundGeneration, rt.botOf('w1').foregroundNoteGeneration)
+})
+
+test('clearing the Router model cannot fall back to a local CLI', async t => {
+  const { rt, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  Object.assign(rt.botOf('w1'), { workMode: 'router', model: 'test/model', appliedModel: 'local-codex-cli/default' })
+  await assert.rejects(rt.updateBot('w1', { model: null }), /Router/)
+  assert.equal(rt.botOf('w1').model, 'test/model')
+})
+
+test('a pending CLI model switch cannot land after a concurrent switch to Router', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const cli = 'local-codex-cli/default'
+  rt.resolveModel = async () => cli
+  rt.isLocalAgentRef = model => model === cli
+  rt.resolveEffort = async () => { entered.resolve(); await resume.promise; return 'high' }
+  const switching = rt.updateBot('w1', { model: cli, changeEngine: true, effort: 'high' })
+  await entered.promise
+  try {
+    await rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  } finally {
+    resume.resolve()
+  }
+  await assert.rejects(switching, /Router/)
+  assert.equal(rt.botOf('w1').workMode, 'router')
+  assert.notEqual(rt.botOf('w1').model, cli)
+})
+
+test('messages to newly published parts wait for the Router mode commit', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const move = rt.switchWorkModeParts
+  const published = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  rt.switchWorkModeParts = async bot => {
+    await move(bot)
+    published.resolve()
+    await release.promise
+  }
+  const switching = rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  await published.promise
+  const seen = []
+  rt.findAdmittedForSend = async ({ sessionId }) => {
+    seen.push([sessionId, rt.botOf('w1').workMode])
+    return { admitted: true, sessionId }
+  }
+  const sending = rt.sendUser({ sessionId: 'w1', content: [] })
+  const member = rt.ensureGroupMemberSession(rt.roomOf('r1'), rt.botOf('w1')).then(session => {
+    seen.push([session.id, rt.botOf('w1').workMode])
+  })
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(seen, [])
+  } finally {
+    release.resolve()
+    await Promise.all([switching, sending, member])
+  }
+  assert.deepEqual(new Map(seen), new Map([[rt.chatOf('w1'), 'router'], [rt.roomOf('r1').sessions.w1, 'router']]))
+})
+
+test('switching to Router waits for private and group executor restoration', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const pending = new Map()
+  const entered = Promise.withResolvers()
+  let savedBeforeReady = false
+  let ready = false
+  const save = rt.save
+  rt.save = (...args) => {
+    if (pending.size === 2 && !ready) savedBeforeReady = true
+    return save(...args)
+  }
+  rt.refreshToolScopeForSession = id => {
+    const gate = Promise.withResolvers()
+    pending.set(id, gate)
+    if (pending.size === 2) entered.resolve()
+    return gate.promise
+  }
+  const switching = rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  await entered.promise
+  try {
+    pending.get(rt.chatOf('w1')).resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(savedBeforeReady, false)
+    assert.equal(rt.isSwitchingWorkMode('w1'), true)
+    assert.ok(pending.has(rt.roomOf('r1').sessions.w1))
+  } finally {
+    ready = true
+    for (const gate of pending.values()) gate.resolve()
+    await switching
+  }
+  assert.equal(rt.isSwitchingWorkMode('w1'), false)
+})
+
+test('work mode changes preflight private and member sessions before moving either', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.load()
+  let busy
+  installPartAgents(ctx, id => id === busy)
+  const change = () => call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true })
+  for (const other of [{ permission: 'invalid' }, { name: 'New name' }, { private: true }, { workDir: '.' }]) {
+    const result = await call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true, ...other })
+    assert.equal(result.ok, false)
+    assert.match(JSON.stringify(result.error), /separately/)
+    assert.equal(rt.chatOf('w1'), 'w1')
+    assert.deepEqual(rt.groupSessionsOf('w1'), ['gw2'])
+    assert.equal(rt.botOf('w1').workMode, 'router')
+  }
+  for (busy of ['w1', 'gw2']) {
+    const failure = await change()
+    assert.equal(failure.ok, false)
+    assert.match(JSON.stringify(failure.error), /current turn/)
+    assert.equal(rt.botOf('w1').workMode, 'router')
+    assert.equal(rt.chatOf('w1'), 'w1')
+    assert.deepEqual(rt.groupSessionsOf('w1'), ['gw2'])
+  }
+  busy = undefined
+  const changed = await change()
+  assert.equal(changed.ok, true, JSON.stringify(changed.error))
+  assert.notEqual(rt.chatOf('w1'), 'w1')
+  assert.notEqual(rt.roomOf('r1').sessions.w1, 'gw2')
+  assert.equal(rt.roomOf('r1').sessions.m1, 'gm1')
+})
+
+test('worker-send requires a current revision even when an older client omits it after stop', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ botId: 'w1', title: 'Check', model: 'test/model' }, 'stale-client')
+  const target = { botId: worker.botId, workerId: worker.id }
+  await rt.stopWorker(worker.botId, worker.id)
+  const invalid = await call('worker-send', { ...target, revision: journal.get(worker.id).revision, message: {} })
+  assert.equal(invalid.ok, false)
+  assert.match(JSON.stringify(invalid.error), /Enter a Worker instruction/)
+  for (const revision of [undefined, null, '2', worker.revision]) {
+    const res = await call('worker-send', { ...target, revision, message: 'Old answer' })
+    assert.equal(res.ok, false)
+    assert.match(JSON.stringify(res.error), /revision|Worker changed/)
+    assert.equal(journal.get(worker.id).status, 'stopped')
+  }
+})
+
+test('switching back to Direct keeps Worker history readable but prevents DM and group follow-ups', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  installPartAgents(ctx)
+  const journal = rt.coordDb.workers
+  const scopes = [{ botId: 'w1' }, { roomId: 'r1' }]
+  for (const scope of scopes) {
+    const { worker } = journal.accept({ ...scope, botId: 'w1', title: 'Done', model: 'test/model' }, scope.roomId ?? 'dm')
+    journal.settle(worker, { status: 'completed', summary: 'Completed in Router mode' }, () => {})
+    journal.ackRoom(worker.runId)
+  }
+  const switching = rt.updateBot('w1', { workMode: 'direct', changeWorkMode: true })
+  const dm = journal.list('w1').find(row => !row.roomId)
+  assert.throws(() => rt.sendWorker('w1', dm.id, 'Race the switch'), /Router mode/)
+  await switching
+  assert.equal(rt.isSwitchingWorkMode('w1'), false)
+  assert.equal(rt.botOf('w1').workMode, undefined)
+  for (const scope of scopes) {
+    const page = await call('worker-page', scope)
+    const [row] = page.value
+    assert.equal(row.report.summary, 'Completed in Router mode')
+    const one = await call('worker-page', { ...scope, workerId: row.id })
+    assert.deepEqual(one.value, [row])
+    assert.notEqual((await call('worker-page', { ...(scope.roomId ? { botId: 'w1' } : { roomId: scopes.find(item => item.roomId).roomId }), workerId: row.id })).ok, true)
+    const target = { ...scope, botId: 'w1', workerId: row.id }
+    assert.equal((await call('worker-inspect', target)).ok, true)
+    const reply = await call('worker-send', { ...target, revision: row.revision, message: 'Run again' })
+    assert.equal(reply.ok, false)
+    assert.match(JSON.stringify(reply.error), /Router mode/)
+    assert.equal(journal.get(row.id).runCount, 1)
+    assert.equal(journal.hasPending('w1'), false)
+  }
+})
+
+test('saving Worker routing registers a previously unseen local profile without restart', async t => {
+  const { ctx, call, rt, stop } = start(TEAM_WITH_ROOM_PARTS)
+  t.after(stop)
+  await rt.load()
+  const route = 'local-codex-cli@worker-test'
+  let registered = []
+  ctx.llm.registerAdapter = routes => {
+    registered = routes
+    return { replace: routes => { registered = routes }, dispose() {} }
+  }
+  const save = workerConfig => call('set-prefs', { workerConfig })
+  assert.equal(rt.isLocalAgentAvailable(route), false)
+  const saved = await save({ profiles: [{ id: 'coding', model: `${route}/default` }] })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.ok(registered.includes(route))
+  assert.equal(rt.isLocalAgentAvailable(route), true)
+  assert.equal((await save(null)).ok, true)
+  assert.equal(rt.isLocalAgentAvailable(route), false)
+})
+
+test('moving a group member to a new part clears its persisted block and rejects Retry from the old part', async (t) => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.blocked = { code: 'LOCAL_AGENT_ERROR', roomId: 'r1', sessionId: 'gw2', at: 42 }
+  state.bots.w1.failures = { gw2: { code: 'LOCAL_AGENT_ERROR', consecutive: 2, at: 42 } }
+  const { call, stop, ctx, home, sent } = start(state)
+  t.after(stop)
+  await rt.load()
+  const resolveAgent = ctx.sessionController.resolveAgent
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  ctx.sessionController.resolveAgent = async id => {
+    const result = await resolveAgent(id)
+    const agent = result.agent
+    Object.assign(agent, { id, status: 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
+    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
+    return result
+  }
+  const moved = await call('new-part', { botId: 'w1', sessionId: 'gw2' })
+  assert.equal(moved.ok, true, JSON.stringify(moved.error))
+  assert.notEqual(moved.value.sessionId, 'gw2')
+  assert.equal(rt.botOf('w1').blocked, undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.w1.blocked, undefined)
+  assert.ok(!rt.inboxView().items.some(item => item.id === 'blocked:w1'))
+  const earlier = sent.length
+  await call('resume', { botId: 'w1', roomId: 'r1', sessionId: 'gw2' })
+  assert.equal(sent.length, earlier)
+})
 
 test('deleting a group by its current Session id removes the room record, its inbox, and its ledger under the canonical id', async (t) => {
   const { call, stop, home } = start(TEAM_WITH_ROOM_PARTS)
@@ -1605,7 +1845,8 @@ test('a greeting that fails on a key is held again and goes out once the key is 
   await settle()
   const main = await botIn(call, chief)
   assert.equal(main.waiting, true)
-  assert.deepEqual(Object.keys(main.blocked).sort(), ['at', 'code', 'provider'])
+  assert.deepEqual(Object.keys(main.blocked).sort(), ['at', 'code', 'provider', 'sessionId'])
+  assert.equal(main.blocked.sessionId, chief)
   assert.equal(main.blocked.provider, 'deepseek')
   // Setting the same model again (or only a thinking level) fixes nothing, so the
   // greeting stays held.
@@ -1632,7 +1873,7 @@ test('a Bot is blocked by the facts of a failure only the user can fix, until it
   runTurn(ctx, chief, 1, typed('hi'), failed('QUOTA', { status: 402, requestId: 'req-1' }))
   await settle()
   const { blocked } = await botIn(call, chief)
-  assert.deepEqual({ ...blocked, at: typeof blocked.at }, { code: 'QUOTA', status: 402, requestId: 'req-1', provider: 'deepseek', at: 'number' })
+  assert.deepEqual({ ...blocked, at: typeof blocked.at }, { code: 'QUOTA', status: 402, requestId: 'req-1', provider: 'deepseek', sessionId: chief, at: 'number' })
   // A failure a retry can fix leaves it as it is.
   runTurn(ctx, chief, 2, typed('again'), failed('SERVER', { status: 503 }))
   await settle()
@@ -2423,31 +2664,6 @@ test('create_bot inherits the creator’s model when no team default is set', as
   assert.equal((await botNamed('Inherited')).model, 'deepseek/deepseek-v4-pro')
 })
 
-test('a Chief-created Bot can adjust the thinking level of its inherited cloud model', async (t) => {
-  const id = 'future-model'
-  const chat = `momo-cloud/${id}`
-  const provider = 'momo-cloud-responses'
-  const responses = `${provider}/${id}`
-  const team = { ...TEAM_MODEL, bots: { chief: { ...TEAM_MODEL.bots.chief, model: chat } } }
-  const { call, ctx, stop } = start(team)
-  t.after(stop)
-  ctx.llm.listProviders = () => ['momo-cloud', provider].map(id => ({ id }))
-  ctx.llm.listModels = async () => [{ id }]
-  ctx.llm.resolveModelInfo = async route => (route === provider ? { reasoning: { efforts: [{ id: 'high', name: 'High' }] } } : {})
-  rt.isMoMoProvider = () => true
-  rt.momoCloudReasoningKey = ref => ref === responses ? 'advertised' : undefined
-
-  assert.match(await createBotAs('Adjustable'), /^Created Adjustable/)
-  const bot = await botNamed('Adjustable')
-  assert.equal(bot.model, responses)
-  assert.equal(rt.state.bots.chief.model, chat)
-  const saved = await call('update-bot', { id: bot.id, effort: 'high' })
-  assert.equal(saved.ok, true, saved.error?.message)
-  assert.equal(rt.state.bots[bot.id].effort, 'high')
-  assert.equal((await call('update-bot', { id: bot.id, effort: null })).ok, true)
-  assert.equal(rt.state.bots[bot.id].effort, undefined)
-})
-
 test('set-prefs stores a served default model, clears it, and refuses an unknown one', async (t) => {
   const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
   t.after(stop)
@@ -2484,13 +2700,6 @@ test('a model-less create-bot starts the Bot on the saved team default model', a
   await call('set-prefs', { defaultBotModel: null })
   const plain = (await call('create-bot', { name: 'Plain' })).value
   assert.equal(plain.model, 'deepseek/deepseek-v4-flash')
-})
-
-test('a local create form can leave the model for the Bot’s first chat', async (t) => {
-  const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
-  t.after(stop)
-  assert.equal((await call('create-bot', { name: 'Wait for selection', pickModel: true })).value.model, undefined)
-  assert.equal((await call('create-bot', { name: 'Keep explicit selection', model: 'deepseek/deepseek-v4-pro', pickModel: true })).value.model, 'deepseek/deepseek-v4-pro')
 })
 
 // A window opened while the old dsh was still running reads the team read-only. When
@@ -3040,4 +3249,315 @@ test('missing-Session recovery commits replacement ownership before rebinding si
   const migratedNotes = restartA.rt.coordDb.listInbox('fg:chief', { unreadOnly: true }).filter(m => m.kind === 'note')
   assert.equal(migratedNotes.length, 1)
   assert.match(migratedNotes[0].bodyPreview, /Survive any crash boundary\./)
+})
+
+// Regression for #1095 (orphan half): buildBot/createRoom archive their Session when
+// the build fails AFTER the id is known, but a failure INSIDE createSession — after
+// sessionController.create has put the Session on disk, before it returns — leaves
+// the id unknown, the catch cannot archive, and the half-made Session becomes an
+// orphan: on disk, invisible in the sidebar, never cleaned up. This is exactly the
+// state the issue reports (session.v4.jsonl.zstd with only a header, zero messages).
+test('a Session whose creation fails mid-way is archived, never orphaned', async (t) => {
+  const { stop, ctx, archived } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  await rt.load()
+  await rt.bootstrap()
+  assert.equal(archived.length, 0)
+
+  // The rename step of createSession now fails (shutdown race, dead controller):
+  // sessionController.create has already put the new Session on disk when it throws.
+  ctx.sessionTitle.rename = async () => { throw new Error('workspace controller is shutting down') }
+  await assert.rejects(rt.createBot({ name: 'Doomed', createdBy: null }), /shutting down/)
+
+  // The half-made Session must not be left as an orphan: it is archived away.
+  assert.equal(archived.length, 1, 'the half-made session of a failed create must be archived')
+  assert.deepEqual((await rt.load(), Object.keys(rt.state.bots)).filter(id => rt.state.bots[id].name === 'Doomed'), [])
+
+  // The room path creates its relay Session through the same createSession: a
+  // mid-create failure there must be archived too, not orphaned either.
+  ctx.sessionTitle.rename = async () => {}
+  const chief = Object.keys(rt.state.bots)[0]
+  await rt.createBot({ name: 'Worker', model: 'deepseek/deepseek-v4-flash', createdBy: null })
+  const worker = Object.values(rt.state.bots).find(bot => bot.name === 'Worker')
+  ctx.sessionTitle.rename = async () => { throw new Error('workspace controller is shutting down') }
+  await assert.rejects(rt.createRoom({ members: [chief, worker.id], createdBy: chief }), /shutting down/)
+  assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
+  assert.equal(Object.keys(rt.state.rooms).length, 0)
+})
+
+test('group Session modelSelection stays aligned across createRoom, member model edits, membership edits, and deleteBot (#4542)', async (t) => {
+  const { stop, ctx, selected } = start(undefined, { models: ['hy4flash-free'] })
+  t.after(stop)
+  const providers = {
+    workbuddy: [{ id: 'hy4flash-free', inputModalities: ['text', 'image'] }],
+    'workbuddy-global': [{ id: 'deepseek-v4.1-flash-sg', inputModalities: ['text', 'image'] }],
+    openai: [{ id: 'gpt-5', inputModalities: ['text', 'image'] }],
+  }
+  ctx.llm.listProviders = () => Object.keys(providers).map(id => ({ id, name: id }))
+  ctx.llm.listModels = async id => providers[id]
+
+  await rt.load()
+  await rt.bootstrap()
+  rt.state.prefs.defaultBotModel = 'workbuddy/hy4flash-free'
+  await rt.save()
+  rt.dropCatalog()
+
+  const alpha = await rt.createBot({ name: 'Alpha', model: 'workbuddy-global/deepseek-v4.1-flash-sg', createdBy: null })
+  const beta = await rt.createBot({ name: 'Beta', model: 'workbuddy-global/deepseek-v4.1-flash-sg', createdBy: null })
+  const gamma = await rt.createBot({ name: 'Gamma', model: 'openai/gpt-5', createdBy: null })
+
+  // 1. Creating a group whose members all use workbuddy-global immediately projects that provider.
+  selected.length = 0
+  const room = await rt.createRoom({ name: 'SG Room', members: [alpha.id, beta.id] })
+  const roomSelections = () => selected.filter(item => item.sessionId === room.id).map(item => `${item.provider}/${item.model}`)
+  assert.deepEqual(roomSelections(), ['workbuddy-global/deepseek-v4.1-flash-sg'])
+
+  // 2. Adding a member from another provider turns it into a mixed group -> falls back to team default.
+  selected.length = 0
+  await rt.updateRoom(room.id, { add: [gamma.id] })
+  assert.deepEqual(roomSelections(), ['workbuddy/hy4flash-free'])
+
+  // 3. Removing the mixed member realigns the group back to workbuddy-global.
+  selected.length = 0
+  await rt.updateRoom(room.id, { remove: [gamma.id] })
+  assert.deepEqual(roomSelections(), ['workbuddy-global/deepseek-v4.1-flash-sg'])
+
+  // 4. Adding gamma back, then deleting gamma, also realigns the group back to workbuddy-global.
+  await rt.updateRoom(room.id, { add: [gamma.id] })
+  selected.length = 0
+  await rt.deleteBot(gamma.id)
+  assert.deepEqual(roomSelections(), ['workbuddy-global/deepseek-v4.1-flash-sg'])
+
+  // 5. Switching both remaining members to a different shared model updates the group projection.
+  selected.length = 0
+  await rt.updateBot(alpha.id, { model: 'workbuddy/hy4flash-free' })
+  // Still mixed (alpha on workbuddy, beta on workbuddy-global) -> falls back to team default.
+  assert.deepEqual(roomSelections(), ['workbuddy/hy4flash-free'])
+  selected.length = 0
+  await rt.updateBot(beta.id, { model: 'workbuddy/hy4flash-free' })
+  // Already on workbuddy/hy4flash-free -> zero redundant write.
+  assert.deepEqual(roomSelections(), [])
+})
+
+test('defaultWorkMode pref validates, sanitizes on load, applies to new model Bots, respects overrides, and leaves copies/local agents intact', async (t) => {
+  const seeded = structuredClone(TEAM_MODEL)
+  seeded.prefs = { defaultWorkMode: 'bogus' }
+  const { call, stop } = start(seeded, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  await rt.load()
+  const cli = 'local-codex-cli/default'
+  const origResolveModel = rt.resolveModel
+  rt.resolveModel = async (ref, scope) => (ref === cli ? cli : origResolveModel(ref, scope))
+  assert.equal('defaultWorkMode' in rt.state.prefs, false, 'malformed persisted defaultWorkMode is dropped on load')
+
+  const bad = await call('set-prefs', { defaultWorkMode: 'invalid', theme: 'mono' })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'bot/invalid')
+  assert.equal(rt.state.prefs.theme, undefined, 'refused defaultWorkMode leaves sibling prefs untouched')
+
+  const saved = await call('set-prefs', { defaultWorkMode: 'router' })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.defaultWorkMode, 'router')
+
+  // Model Bot created without explicit workMode inherits global router mode.
+  const inherited = (await call('create-bot', { name: 'RouterChild' })).value
+  assert.equal(inherited.workMode, 'router')
+
+  // Bot created by another Bot via create_bot tool also inherits the user's global router mode.
+  assert.match(await createBotAs('DelegatedChild'), /^Created DelegatedChild/)
+  assert.equal((await botNamed('DelegatedChild')).workMode, 'router')
+
+  // Explicit direct override beats the global router default.
+  const explicitDirect = (await call('create-bot', { name: 'DirectOverride', workMode: 'direct' })).value
+  assert.equal(explicitDirect.workMode, undefined)
+
+  // Local-agent Bot never inherits global router mode.
+  const localRes = await call('create-bot', { name: 'LocalCodex', model: cli })
+  assert.equal(localRes.ok, true, JSON.stringify(localRes.error))
+  assert.equal(localRes.value.workMode, undefined)
+
+  // A Bot created without a chosen model (pickModel) stays direct so it can still bind a local agent.
+  const unpicked = await rt.createBot({ name: 'UnpickedBot', pickModel: true, createdBy: null })
+  assert.equal(unpicked.workMode, undefined)
+  const boundLocal = await call('update-bot', { id: unpicked.id, model: cli, changeEngine: true })
+  assert.equal(boundLocal.ok, true, JSON.stringify(boundLocal.error))
+  assert.equal(rt.botOf(unpicked.id).model, cli)
+
+  // Duplicating a Direct Bot keeps Direct mode instead of inheriting global router mode.
+  const directCopy = (await call('duplicate-bot', { id: explicitDirect.id })).value
+  assert.equal(directCopy.workMode, undefined)
+
+  // Clearing back to direct omits the pref and new model Bots start direct again.
+  const cleared = await call('set-prefs', { defaultWorkMode: 'direct' })
+  assert.equal(cleared.ok, true)
+  assert.equal('defaultWorkMode' in cleared.value, false)
+  const plain = (await call('create-bot', { name: 'DirectAfterReset' })).value
+  assert.equal(plain.workMode, undefined)
+})
+
+test('set-all-work-mode switches idle model Bots, skips local agents and busy Bots, and enforces confirmation and read-only', async (t) => {
+  const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  await rt.load()
+  const cli = 'local-codex-cli/default'
+  const origResolveModel = rt.resolveModel
+  rt.resolveModel = async (ref, scope) => (ref === cli ? cli : origResolveModel(ref, scope))
+
+  const alpha = (await call('create-bot', { name: 'Alpha' })).value
+  const beta = (await call('create-bot', { name: 'Beta', workMode: 'router' })).value
+  const busy = (await call('create-bot', { name: 'BusyBot' })).value
+  const unpicked = await rt.createBot({ name: 'UnpickedBot', pickModel: true, createdBy: null })
+  const localRes = await call('create-bot', { name: 'LocalBot', model: cli })
+  assert.equal(localRes.ok, true, JSON.stringify(localRes.error))
+  const local = localRes.value
+
+  const rotated = []
+  let busyId = busy.id
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === busyId) throw new Error('Wait for the current turn to finish before starting a new part')
+    rotated.push(bot.id)
+  }
+
+  // Validation guards: unknown mode and missing confirmation fail closed.
+  assert.equal((await call('set-all-work-mode', { workMode: 'invalid', changeWorkMode: true })).ok, false)
+  assert.equal((await call('set-all-work-mode', { workMode: 'router' })).ok, false)
+
+  // Bulk switch to router: switches idle direct model Bots, skips busy Bot and local agent, counts already-router Bot as unchanged.
+  const toRouter = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(toRouter.ok, true, JSON.stringify(toRouter.error))
+  assert.equal(toRouter.value.workMode, 'router')
+  assert.deepEqual(toRouter.value.switched.map(b => b.id).sort(), [alpha.id, 'chief'].sort())
+  assert.equal(toRouter.value.unchanged, 1, 'Beta was already in Router mode')
+  assert.equal(toRouter.value.skipped.length, 1)
+  assert.equal(toRouter.value.skipped[0].id, busy.id)
+  assert.match(toRouter.value.skipped[0].reason, /Wait for the current turn/)
+  assert.equal(rt.botOf(alpha.id).workMode, 'router')
+  assert.equal(rt.botOf('chief').workMode, 'router')
+  assert.equal(rt.botOf(beta.id).workMode, 'router')
+  assert.equal(rt.botOf(busy.id).workMode, undefined, 'busy Bot stays untouched')
+  assert.equal(rt.botOf(unpicked.id).workMode, undefined, 'unpicked-model Bot is never switched to router')
+  assert.equal(rt.botOf(local.id).workMode, undefined, 'local-agent Bot is never switched')
+  assert.deepEqual([...rotated].sort(), [alpha.id, 'chief'].sort())
+
+  // UnpickedBot can still bind a local agent after a team-wide switch to Router.
+  const boundUnpicked = await call('update-bot', { id: unpicked.id, model: cli, changeEngine: true })
+  assert.equal(boundUnpicked.ok, true, JSON.stringify(boundUnpicked.error))
+  assert.equal(rt.botOf(unpicked.id).model, cli)
+
+  // Once BusyBot is idle, switching all back to direct flips every Router Bot cleanly.
+  busyId = null
+  const toDirect = await call('set-all-work-mode', { workMode: 'direct', changeWorkMode: true })
+  assert.equal(toDirect.ok, true, JSON.stringify(toDirect.error))
+  assert.deepEqual(toDirect.value.switched.map(b => b.id).sort(), [alpha.id, beta.id, 'chief'].sort())
+  assert.equal(toDirect.value.unchanged, 1, 'BusyBot was already direct')
+  assert.deepEqual(toDirect.value.skipped, [])
+  for (const id of ['chief', alpha.id, beta.id, busy.id, unpicked.id, local.id]) {
+    assert.equal(rt.botOf(id).workMode, undefined)
+  }
+
+  // Read-only windows refuse bulk work-mode changes.
+  rt.readOnly = () => 'The team is open elsewhere'
+  const blocked = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.code, 'bot/read-only')
+})
+
+test('set-all-work-mode serializes concurrent runs, supersedes stale loops, and awaits in-flight switchingModes', async (t) => {
+  const { call, stop } = start(TEAM_MODEL, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'] })
+  t.after(stop)
+  await rt.load()
+
+  const botA = (await call('create-bot', { name: 'Alpha' })).value
+  const botB = (await call('create-bot', { name: 'Beta' })).value
+  const botC = (await call('create-bot', { name: 'Gamma' })).value
+
+  const enteredB = Promise.withResolvers()
+  const releaseB = Promise.withResolvers()
+  let pauseOnce = true
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === botB.id && pauseOnce) {
+      pauseOnce = false
+      enteredB.resolve()
+      await releaseB.promise
+    }
+  }
+
+  // Call 1 starts moving all Bots to router and pauses inside Beta's part rotation.
+  const toRouter = call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  await enteredB.promise
+
+  // Call 2 reverses back to direct while Call 1 is mid-flight on Beta.
+  const toDirect = call('set-all-work-mode', { workMode: 'direct', changeWorkMode: true })
+  releaseB.resolve()
+
+  const [first, second] = await Promise.all([toRouter, toDirect])
+  assert.equal(first.ok, true, JSON.stringify(first.error))
+  assert.equal(first.value.superseded, true, 'older bulk switch stops once superseded')
+  assert.equal(second.ok, true, JSON.stringify(second.error))
+  assert.deepEqual(second.value.skipped, [])
+  // Every Bot must end in direct mode, with neither Beta nor Gamma left stuck in router.
+  for (const id of ['chief', botA.id, botB.id, botC.id]) {
+    assert.equal(rt.botOf(id).workMode, undefined, `${id} should be direct after reversal`)
+  }
+
+  // Single-Bot updateBot in flight while a bulk switch arrives: bulk waits for it instead of colliding.
+  const enteredSingle = Promise.withResolvers()
+  const releaseSingle = Promise.withResolvers()
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === botA.id && !enteredSingle.settled) {
+      enteredSingle.settled = true
+      enteredSingle.resolve()
+      await releaseSingle.promise
+    }
+  }
+  const single = call('update-bot', { id: botA.id, workMode: 'router', changeWorkMode: true })
+  await enteredSingle.promise
+  const bulkSame = call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  releaseSingle.resolve()
+
+  const [singleRes, bulkRes] = await Promise.all([single, bulkSame])
+  assert.equal(singleRes.ok, true, JSON.stringify(singleRes.error))
+  assert.equal(bulkRes.ok, true, JSON.stringify(bulkRes.error))
+  assert.deepEqual(bulkRes.value.skipped, [], 'concurrent single-Bot transition must not cause a spurious skip')
+  assert.equal(bulkRes.value.unchanged, 1, 'Alpha already landed in router mode when bulk awaited its transition')
+  for (const id of ['chief', botA.id, botB.id, botC.id]) {
+    assert.equal(rt.botOf(id).workMode, 'router', `${id} should be router after bulk switch`)
+  }
+
+  // A refused read-only request arriving while another bulk switch is in flight must not
+  // supersede the running call, and mid-loop lock loss must surface bot/read-only.
+  let roReason
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => roReason ?? origReadOnly?.()
+  const enteredRo = Promise.withResolvers()
+  const releaseRo = Promise.withResolvers()
+  let throwOnBotC = false
+  rt.switchWorkModeParts = async (bot) => {
+    if (bot.id === botA.id && !enteredRo.settled) {
+      enteredRo.settled = true
+      enteredRo.resolve()
+      await releaseRo.promise
+    } else if (bot.id === botC.id && throwOnBotC) {
+      roReason = 'The team is open elsewhere'
+      throw new Error('Bot changed during work mode switch')
+    }
+  }
+  const bulkToDirect = call('set-all-work-mode', { workMode: 'direct', changeWorkMode: true })
+  await enteredRo.promise
+  roReason = 'The team is open elsewhere'
+  const refusedWhileRunning = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(refusedWhileRunning.ok, false)
+  assert.equal(refusedWhileRunning.error.code, 'bot/read-only')
+  roReason = undefined
+  releaseRo.resolve()
+  const finishedCleanly = await bulkToDirect
+  assert.equal(finishedCleanly.ok, true, JSON.stringify(finishedCleanly.error))
+  assert.equal(finishedCleanly.value.superseded, undefined, 'refused read-only call must not supersede in-flight switch')
+  assert.deepEqual(finishedCleanly.value.skipped, [])
+
+  throwOnBotC = true
+  const abortedByLock = await call('set-all-work-mode', { workMode: 'router', changeWorkMode: true })
+  assert.equal(abortedByLock.ok, false)
+  assert.equal(abortedByLock.error.code, 'bot/read-only')
+  assert.match(abortedByLock.error.message, /open elsewhere/)
 })

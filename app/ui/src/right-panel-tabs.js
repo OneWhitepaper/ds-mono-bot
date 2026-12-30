@@ -6,9 +6,9 @@ import { SubagentRobotIcon } from './agent-subagents-model.js'
 import { summaryText } from './agent-summary-copy.js'
 import { resolvePluginTabs } from './side-apps.js'
 
-export function buildWorkspacePluginMenuItems(pluginEntries = [], onOpen = null) {
+export function buildWorkspacePluginMenuItems(pluginEntries = [], onOpen = null, { hasSubjectDetails = true } = {}) {
   const plugins = resolvePluginTabs(pluginEntries)
-  return plugins.filter(plugin => !plugin.files).map(plugin => ({
+  return plugins.filter(plugin => !plugin.files && (!plugin.teamOnly || hasSubjectDetails)).map(plugin => ({
     key: plugin.id,
     icon: plugin.icon,
     label: plugin.label,
@@ -69,8 +69,8 @@ function previewDisambiguatedLabel(filePath) {
   return parts.slice(-2).join('/')
 }
 
-export function buildWorkspaceTabs(panel, pluginEntries = []) {
-  const plugins = resolvePluginTabs(pluginEntries)
+export function buildWorkspaceTabs(panel, pluginEntries = [], { hasSubjectDetails = true } = {}) {
+  const plugins = resolvePluginTabs(pluginEntries).filter(plugin => !plugin.teamOnly || hasSubjectDetails)
   const pluginById = new Map(plugins.map(tab => [tab.id, tab]))
   const previewEntries = resolveOpenPreviews(panel)
   const previewById = new Map(previewEntries.map(entry => [entry.id, entry]))
@@ -79,6 +79,7 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
     const base = previewBaseName(entry.path)
     nameCounts.set(base, (nameCounts.get(base) ?? 0) + 1)
   }
+  const collapses = id => panel.peek === id || (panel.tabs?.length === 1 && panel.collapsedPreviewTabs?.includes(id) === true)
   const tabs = []
   const seen = new Set()
   for (const id of openTabIds(panel)) {
@@ -94,7 +95,7 @@ export function buildWorkspaceTabs(panel, pluginEntries = []) {
       const entry = previewById.get(id)
       const base = previewBaseName(entry.path)
       const label = (nameCounts.get(base) ?? 0) > 1 ? previewDisambiguatedLabel(entry.path) : base
-      tabs.push({ id, label, title: entry.path, icon: FileIcon, closable: true })
+      tabs.push({ id, label, title: entry.path, icon: FileIcon, closable: true, ...(collapses(id) ? { collapses: true } : {}) })
     } else if (id === 'changes' && panel?.changes) {
       seen.add(id)
       tabs.push({ id: 'changes', label: t('Changes'), icon: DiffIcon, closable: true })

@@ -64,10 +64,10 @@ test('the plugin shows recovery only for a corrupt session and starts a separate
   await renderSession({ openState: 'error', openError: { code: 'session/log_unreadable' } })
   const card = document.querySelector('[data-session-recovery]')
   assert.ok(card)
-  assert.equal(card.querySelector('details').open, false)
+  assert.equal(card.dataset.expanded, 'false')
   assert.deepEqual(requests, [{ endpoint: 'session-recovery', payload: { sessionId: 'broken' } }])
-  card.querySelector('summary').click()
-  assert.equal(card.querySelector('details').open, true)
+  await act(async () => { card.querySelector('[data-sr-toggle]').click() })
+  assert.equal(card.dataset.expanded, 'true')
   const click = label => act(async () => {
     [...card.querySelectorAll('button')].find(button => button.textContent === label).click()
   })

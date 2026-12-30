@@ -1,6 +1,8 @@
 // The team as the window keeps it: the Bot views' own sources and actions, fed by the
 // engine's `state` endpoint and live feed. The views also read a few Session facts that
 // DSH keeps for them in the plugin; here the window keeps those as well.
+import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
+export { publishDesktopAccountState, subscribeDesktopAccountState }
 import { createSourceHook, useSelect } from './source-hook.js'
 import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
@@ -15,10 +17,11 @@ import { watchInboxReads } from '../../../ds-bot/src/client/inbox-read-watch.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
 import { desktopSidebarMetrics } from './agent-layout.js'
 import { formatForgeDraft } from './agent-change-requests-api.js'
-import { hasAgentDraft, seedAgentDraft } from './agent-draft.js'
+import { agentDraftKey, hasAgentDraft, seedAgentDraft } from './agent-draft.js'
 import { activeAgentExecution, agentConversationId, currentConversationPart, conversationFor } from '../../../ds-bot/src/client/sources.js'
-import { createSpeechClient, requestPreparation } from '../../../ds-bot/src/client/speech.js'
+import { requestPreparation } from '../../../ds-bot/src/client/speech.js'
 import { createNavigationHistory } from '../../../ds-bot/src/client/session-history.js'
+import { SESSION_STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
   createBrowserController,
@@ -26,21 +29,24 @@ import {
   createFeedController,
   createNavigationActions,
   createSessionStore,
-  createStoreActions,
+  createSource,
   createTeamPull,
   createTeamStore,
   createUpdateController,
   EMPTY_PENDING,
+  ownerOfSession,
   pruneRemovedChatDrafts,
   sectionFoldWrites,
   startComputerBridge,
-  teamActions,
+  assembleTeamActions,
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { openFeed } from './api.js'
+import { FLOW_ID } from './momo-flow.js'
+import { SAYHAND_ID } from './sayhand.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { pruneFailedSends } from './failed-send-bar.js'
@@ -57,9 +63,9 @@ export const CLASSIC_BROWSER_OWNER = 'classic'
 
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
-export function createTeam() {
+export function createTeam({ onPluginsChange } = {}) {
   const store = createTeamStore({
-    extraUi: { rightPanel: null, agentWorkspaceFolds: {}, libraryRequest: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: null },
+    extraUi: { rightPanel: null, workspaceEditor: null, agentWorkspaceFolds: {}, libraryRequest: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: null },
     initialViewport: 1280,
   })
   const {
@@ -77,6 +83,7 @@ export function createTeam() {
     update,
     surface,
     sidebarPref,
+    frame,
     layout,
     questionDrafts,
     partFor,
@@ -87,6 +94,8 @@ export function createTeam() {
   // Remember positions in both modes so switching Bot <-> Classic preserves each side.
   let lastTeamSession = null
   let lastAgentSession = null
+  let restoreSession = null
+  try { restoreSession = globalThis.sessionStorage?.getItem(SESSION_STORAGE.desktopSession) } catch { /* storage unavailable */ }
   let terminalNonceSeq = 0
   const agentNewInFlight = new Map()
   const pendingAgentSessions = new Map()
@@ -104,14 +113,16 @@ export function createTeam() {
   const sessionHooks = new Map()
   const draftFilesCtrl = createDraftFiles()
 
+  const noteShown = (id, snap) => {
+    if (snap.agentOf?.[id] !== undefined) lastAgentSession = id
+    else if (snap.byId?.[id] !== undefined || snap.roomsById?.[id] !== undefined) lastTeamSession = id
+  }
+  const noteTeamSession = id => { lastTeamSession = id }
   const sessionStore = createSessionStore({
     store,
     workPhrase,
     onNoteLive: (sid, kind, value) => actions.noteLive(sid, kind, value),
-    onShow: (id, snap) => {
-      if (snap.agentOf?.[id] !== undefined) lastAgentSession = id
-      else if (snap.byId?.[id] !== undefined || snap.roomsById?.[id] !== undefined) lastTeamSession = id
-    },
+    onShow: noteShown,
     onPruneExtra: (keep) => {
       for (const id of [...sessionHooks.keys()]) if (!keep(id)) sessionHooks.delete(id)
       draftFilesCtrl.pruneBySessions(keep)
@@ -136,6 +147,16 @@ export function createTeam() {
     pruneSessions,
   } = sessionStore
 
+  let dshSessionServices = null
+  const attachDshSessionServices = (createServices) => {
+    if (dshSessionServices) return dshSessionServices
+    dshSessionServices = createServices({
+      shown, sessions, status, roster,
+      loadTeamWorkspace: async () => (await call('folders'))?.team,
+    })
+    return dshSessionServices
+  }
+
   // Bot browsers need a webview bridge: DSH Desktop's, or the desktop app's of the
   // same shape. Classic mode shares the same browser view plumbing under a dedicated owner key.
   const resolveBrowserOwner = (id) => {
@@ -149,6 +170,7 @@ export function createTeam() {
   }
   const browserCtrl = createBrowserController({
     call,
+    shown,
     store,
     resolveOwner: resolveBrowserOwner,
     extraRetainIds: () => [CLASSIC_BROWSER_OWNER],
@@ -321,7 +343,15 @@ export function createTeam() {
     }
     return call(endpoint, payload, signal)
   }
-  const { pull, reset: resetPull } = createTeamPull({
+  const onHydrated = (indexed) => {
+    if ((indexed.agents ?? []).some(agent => (agent.sessions?.length ?? 0) > 0)) void refreshClassicSessions()
+  }
+  const initialLandingSession = (indexed, remembered = null) => {
+    if (remembered && indexed.agentOf?.[remembered] !== undefined) return remembered
+    const firstAgent = indexed.agents?.[0]
+    return firstAgent ? (latestAgentSession(firstAgent.id) ?? firstAgent.sessions?.[0]) : undefined
+  }
+  const { pull: pullTeam, reset: resetPull } = createTeamPull({
     call: pullCall,
     store,
     foldWrites,
@@ -335,29 +365,121 @@ export function createTeam() {
       pruneRemovedChatDrafts(gone, questionDrafts)
     },
     onHydrated: (indexed) => {
-      if ((indexed.agents ?? []).some(agent => (agent.sessions?.length ?? 0) > 0)) {
-        void refreshClassicSessions()
-      }
+      onHydrated(indexed)
       // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
-      // On first load in Bot mode, land on the Main Bot in the same tick as `roster.set` so the
+      // On first load in Bot mode, land on the chosen chat in the same tick as `roster.set` so the
       // team window paints the chat immediately instead of sitting 400 ms on a blank main area.
       const open = shown.getSnapshot()
+      const remembered = restoreSession
+      restoreSession = null
       if (open) {
         const target = indexed.byId[open] ?? indexed.roomsById[open]
         const nextPart = indexed.byId[open] ? currentConversationPart(indexed, open) : target ? currentPart(target) : open
         if (nextPart && nextPart !== open) show(nextPart)
       } else if (surface.getSnapshot().mode === 'agent') {
-        const firstAgent = (indexed.agents ?? [])[0]
-        const latest = firstAgent ? (latestAgentSession(firstAgent.id) ?? firstAgent.sessions?.[0]) : undefined
+        const latest = initialLandingSession(indexed, remembered)
         if (latest) show(latest)
       } else {
-        const target = indexed.mainBotId ?? indexed.bots?.[0]?.id
+        const target = conversationFor(indexed, remembered)?.sessionId ?? ownerOfSession(indexed, remembered)?.id
+          ?? indexed.mainBotId ?? indexed.bots?.[0]?.id
         if (target) show(partFor(target))
       }
       pruneSessions({ ...indexed, agentOf: { ...indexed.agentOf, ...Object.fromEntries([...agentSideSessions].map(([id, side]) => [id, side.agentId])) } })
     },
   })
+  const pull = async () => {
+    const result = await pullTeam()
+    void dshSessionServices?.refreshWorkspaces()
+    return result
+  }
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
+
+  // Reactive desktop frame and effective sidebar preference: single source of truth shared by
+  // TeamSidebar, Overlays, HeaderPill, ShellOverlayHost, and panelFolded without re-rendering <App>
+  // on continuous window resize.
+  const readViewport = () => (typeof window === 'undefined' || !Number.isFinite(window.innerWidth) ? 1280 : window.innerWidth)
+  const computeDesktopFrame = () => {
+    const vw = readViewport()
+    const isNarrow = vw <= 768
+    const sidebarWidth = layout.getSnapshot().width
+    const drawerOpen = ui.getSnapshot().leftDrawer === true
+    const effectiveSideW = isNarrow
+      ? Math.min(sidebarWidth, Math.max(264, Math.round(vw * 0.84)))
+      : Math.min(sidebarWidth, Math.max(264, vw - 420))
+    return isNarrow
+      ? { viewport: Math.min(vw, 680), sidebarWidth: effectiveSideW, collapsedWidth: drawerOpen ? 88 : 0, collapsed: !drawerOpen }
+      : { viewport: vw, sidebarWidth: effectiveSideW, collapsedWidth: 0, collapsed: false }
+  }
+  const computeEffectiveSidebarPref = () => {
+    const vw = readViewport()
+    const isNarrow = vw <= 768
+    const drawerOpen = ui.getSnapshot().leftDrawer === true
+    const pref = sidebarPref.getSnapshot()
+    if (isNarrow) return drawerOpen ? 'open' : 'hidden'
+    return surface.getSnapshot().mode === 'agent' && pref === 'rail' ? 'open' : pref
+  }
+  frame.set(computeDesktopFrame())
+  const effectiveSidebarPref = createSource(computeEffectiveSidebarPref())
+  const syncViewportState = () => {
+    const nextFrame = computeDesktopFrame()
+    const curFrame = frame.getSnapshot()
+    if (
+      curFrame.viewport !== nextFrame.viewport
+      || curFrame.sidebarWidth !== nextFrame.sidebarWidth
+      || curFrame.collapsedWidth !== nextFrame.collapsedWidth
+      || curFrame.collapsed !== nextFrame.collapsed
+    ) {
+      frame.set(nextFrame)
+    }
+    const nextPref = computeEffectiveSidebarPref()
+    if (effectiveSidebarPref.getSnapshot() !== nextPref) effectiveSidebarPref.set(nextPref)
+  }
+  let resizeRefs = 0
+  let resizeRaf = 0
+  const onWindowResize = () => {
+    if (typeof requestAnimationFrame === 'function') {
+      if (resizeRaf) return
+      resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; syncViewportState() })
+    } else {
+      syncViewportState()
+    }
+  }
+  const retainResizeListener = () => {
+    if (resizeRefs === 0) {
+      syncViewportState()
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', onWindowResize)
+      }
+    }
+    resizeRefs += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      resizeRefs -= 1
+      if (resizeRefs === 0) {
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('resize', onWindowResize)
+        }
+        if (resizeRaf && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(resizeRaf)
+          resizeRaf = 0
+        }
+      }
+    }
+  }
+  const withResizeTracking = source => ({
+    getSnapshot: () => source.getSnapshot(),
+    subscribe: (listener) => {
+      const release = retainResizeListener()
+      const off = source.subscribe(listener)
+      return () => { off(); release() }
+    },
+  })
+  layout.subscribe(syncViewportState)
+  sidebarPref.subscribe(syncViewportState)
+  surface.subscribe(syncViewportState)
+  ui.subscribe(syncViewportState)
 
   const currentFrameMetrics = () => {
     const state = ui.getSnapshot()
@@ -421,7 +543,12 @@ export function createTeam() {
     onLand: target => show(target),
     reportError: (error, where) => actions.reportError?.(error, where),
   })
-  const baseActions = teamActions({ call, after, partFor, openSession: (id, message) => actions.openSession(id, message), getSessionFacts: id => getSessionFacts(id), roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites })
+  const accountBridge = createDesktopAccountBridge({
+    call,
+    after,
+    work,
+    refreshModels: () => pull().catch(() => {}),
+  })
   const getSessionFacts = id => {
     const row = sessions.getSnapshot().byId[id]
     return {
@@ -432,25 +559,52 @@ export function createTeam() {
       draft: Boolean(ui.getSnapshot().quote?.sessionId === id),
     }
   }
-  const speechClient = createSpeechClient(call)
+  const speechCall = (endpoint, payload, signal) => call(endpoint, payload, signal).then(
+    value => ({ ok: true, value }),
+    error => ({ ok: false, error: { code: error?.code ?? 'speech/error', message: error?.message ?? String(error) } }),
+  )
+  const speechClient = {
+    catalog: () => speechCall('speech-catalog', {}),
+    configure: patch => speechCall('speech-configure', patch ?? {}),
+    prepare: (providerId, options) => speechCall('speech-prepare', { providerId, ...(options === undefined ? {} : { options }) }),
+    cancelPreparation: providerId => speechCall('speech-cancel', { providerId }),
+    transcribe: (request, signal) => speechCall('speech-transcribe', request ?? {}, signal),
+  }
 
+  const CLOSED_PANEL = { details: null, view: 'details', renaming: false, tab: null, side: null, task: null, panelYield: false, rightPanel: null }
   const { saveSessionWorkspace, switchWorkspaceForSession } = createWorkspaceHistory(roster)
   const openWorkspaceTab = (tabId, updateFn, fallbackSubject = null) => {
     if (typeof tabId !== 'string' || tabId === '') return
     const snap = roster.getSnapshot()
     const fallbackId = shown.getSnapshot() ?? fallbackSubject ?? snap.mainBotId ?? snap.bots?.[0]?.id ?? null
     ui.set((state) => {
-      const prev = normalizeRightPanel(state.rightPanel)
+      const closed = state.details === null ? store.closedPanel(fallbackId) ?? {} : null
+      const prev = normalizeRightPanel(state.rightPanel ?? closed?.rightPanel)
       const isNewTab = !prev.tabs.includes(tabId)
       const nextTabs = isNewTab ? [...prev.tabs, tabId] : prev.tabs
       const base = { ...prev, tabs: nextTabs, tab: tabId }
       const nextPanel = typeof updateFn === 'function' ? updateFn(base) : base
-      const fromCollapsed = (state.details === null && prev.tabs.length === 0)
+      const fromCollapsed = state.details === null
         || (state.view === 'workspace' && prev.collapsedPreviewTabs.includes(prev.tab))
       const inheritsCollapse = isNewTab && isPreviewTabId(tabId) && fromCollapsed
       const collapsedPreviewTabs = nextPanel.tabs.filter(id => prev.collapsedPreviewTabs.includes(id) || (inheritsCollapse && id === tabId))
       const details = state.details ?? fallbackId
-      const nextRightPanel = { ...nextPanel, collapsedPreviewTabs }
+      // Opened over a closed panel: closing it closes the panel again, and the tabs the
+      // panel held stay for the next time it opens, on the page it was left on.
+      // Once another workspace tab (e.g. Files/Terminal) clears `prev.peek`, opening a new
+      // preview must not re-arm `peek` and collapse the panel while that tab is still open.
+      const peek = isPreviewTabId(tabId)
+        && ((state.details === null && isNewTab) || prev.peek === tabId || (prev.peek !== null && inheritsCollapse))
+        ? tabId
+        : null
+      const peekFrom = peek && closed
+        ? { view: closed.view, side: closed.side, worker: closed.worker, fileTab: closed.fileTab, tab: closed.rightPanel?.tab }
+        : ((peek || collapsedPreviewTabs.length > 0) ? prev.peekFrom : null)
+      const nextRightPanel = {
+        ...nextPanel, collapsedPreviewTabs, peek, peekFrom,
+        // Closing it goes back to the Worker Session it was opened from.
+        ...(state.view === 'worker' ? { openedFrom: { ...prev.openedFrom, [tabId]: state.worker } } : {}),
+      }
       saveSessionWorkspace(shown.getSnapshot() ?? fallbackSubject, nextRightPanel)
       return {
         ...state,
@@ -466,375 +620,49 @@ export function createTeam() {
     })
   }
 
-  const actions = {
-    ...baseActions,
-    ...createStoreActions({ store, clearPanelYieldOnToggle: true }),
-    ...nav.actions,
-    ...updateCtrl.actions,
-    ...browserCtrl.actions,
-    openGroupActivity: (roomId, botId, since, switching) => {
-      if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return
-      ui.set(state => ({ ...state, groupActivity: { roomId, botId, since, switching } }))
-    },
-    closeGroupActivity: () => ui.set(state => (state.groupActivity ? { ...state, groupActivity: null } : state)),
-    draftFiles: draftFilesCtrl.draftFiles,
-    restoreDraftFiles: draftFilesCtrl.restoreDraftFiles,
-    releaseDraftFiles: draftFilesCtrl.releaseDraftFiles,
-    folders: async () => {
-      const result = await baseActions.folders()
-      return typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function' ? { ...result, picker: 'native' } : result
-    },
-    folderPick: () => (typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function'
-      ? globalThis.dsBotApp.pickWorkspaceFolder()
-      : baseActions.folderPick()),
-    libraryFolderPick: () => globalThis.dsBotApp?.pickLibraryFolders?.(),
-    noteSessionTitle,
-    setAgentWorkspaceCollapsed: (id, collapsed) => ui.set(state => {
-      if (state.agentWorkspaceFolds[id] === collapsed) return state
-      return { ...state, agentWorkspaceFolds: { ...state.agentWorkspaceFolds, [id]: collapsed } }
-    }),
-    openSidebarPanel: id => {
-      actions.closeInbox()
-      ui.set(state => ({ ...state, libraryRequest: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: id }))
-    },
-    closeSidebarPanel: () => ui.set(state => state.sidebarPanelId === null ? state : { ...state, sidebarPanelId: null }),
-    openAutomations: () => {
-      actions.closePanel()
-      ui.set(state => ({ ...state, libraryRequest: null, pluginCenterOpen: false, sidebarPanelId: null, agentPage: 'automations' }))
-    },
-    closeAgentPage: () => ui.set(state => state.agentPage === null ? state : { ...state, agentPage: null }),
-    openPluginCenter: () => {
-      actions.closeInbox()
-      actions.closeNewChat()
-      actions.closePanel()
-      actions.closePalette()
-      ui.set(state => state.pluginCenterOpen ? state : { ...state, groupActivity: null, libraryRequest: null, agentPage: null, sidebarPanelId: null, pluginCenterOpen: true })
-    },
-    closePluginCenter: () => ui.set(state => state.pluginCenterOpen ? { ...state, pluginCenterOpen: false } : state),
-    openLibrary: (request) => {
-      if (request?.sessionId && (request.sessionId !== shown.getSnapshot() || roster.getSnapshot().readOnly)) return false
-      actions.closeInbox()
-      actions.closeNewChat()
-      actions.closePanel()
-      ui.set(state => ({ ...state, groupActivity: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: null, libraryRequest: request?.sessionId ? { ...request, mode: 'reference' } : { mode: 'library' } }))
-      return true
-    },
-    closeLibrary: expected => ui.set(state => (
-      state.libraryRequest && (!expected || expected === state.libraryRequest) ? { ...state, libraryRequest: null } : state
-    )),
-    openNewChat: (...args) => { actions.closeLibrary(); actions.closePluginCenter(); return baseActions.openNewChat(...args) },
-    openPalette: (...args) => { actions.closeLibrary(); actions.closePluginCenter(); return baseActions.openPalette(...args) },
-    openSettings: (...args) => { actions.closeLibrary(); return baseActions.openSettings(...args) },
-    openModels: () => actions.openSettings('models'),
-    openPlugins: (focus = null) => actions.openSettings('plugins', focus),
-    openConnectors: () => { actions.closeLibrary(); return baseActions.openConnectors() },
-    openInbox: () => {
-      if (surface.getSnapshot().mode !== 'bot') return
-      actions.closeSidebarPanel()
-      actions.closeLibrary()
-      actions.closePluginCenter()
-      baseActions.openInbox()
-    },
-    closePanel: () => {
-      baseActions.closePanel()
-      ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state))
-    },
-    closeOverlay: () => {
-      if (ui.getSnapshot().groupActivity) {
-        actions.closeGroupActivity()
-        return
-      }
-      const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
-      baseActions.closeOverlay()
-      if (!hadDialog) {
-        ui.set(state => (state.details === null && (state.rightPanel !== null || state.panelYield) ? { ...state, rightPanel: null, panelYield: false } : state))
-      }
-    },
-    toggleDetails: (id, force) => {
-      const reveal = ui.getSnapshot().inbox === true
-      actions.closeInbox()
-      baseActions.toggleDetails(id, force || reveal)
-      ui.set(state => (state.details === null && (state.rightPanel !== null || state.panelYield) ? { ...state, rightPanel: null, panelYield: false } : state))
-    },
-    followPanel: (id) => {
-      if (ui.getSnapshot().inbox === true) return
-      baseActions.followPanel(id)
-    },
-    showDetails: (id, tab) => { actions.closeInbox(); baseActions.showDetails(id, tab) },
-    renameBot: (id) => { actions.closeInbox(); baseActions.renameBot(id) },
-    setPanelView: (view) => { actions.closeInbox(); baseActions.setPanelView(view) },
-    openTask: (...args) => { actions.closeInbox(); baseActions.openTask(...args) },
-    openSideChat: (...args) => { actions.closeInbox(); baseActions.openSideChat(...args) },
-    newSideChat: async (...args) => {
-      const value = await baseActions.newSideChat(...args)
-      actions.closeInbox()
-      return value
-    },
-    selectPanel: (id) => {
-      if (typeof id !== 'string' || id === '') return
-      if (id === 'files' || id === 'terminal' || id === 'preview' || id === 'changes') {
-        actions.closeLibrary()
-        actions.closePluginCenter()
-        openWorkspaceTab(id)
-        return
-      }
-      if (
-        id === 'overview' || id === 'account' || id === 'general' || id === 'shortcuts' || id === 'appearance'
-        || id === 'models' || id === 'local-agents' || id === 'bot-models' || id === 'deepseek-services'
-        || id === 'bots' || id === 'groups' || id === 'schedules'
-        || id === 'connectors' || id === 'im' || id === 'phone' || id === 'api'
-        || id === 'computer' || id === 'browser' || id === 'web-search' || id === 'capabilities' || id === 'secrets'
-        || id === 'plugins' || id === 'usage' || id === 'about' || id === 'privacy' || id === 'feedback'
-      ) {
-        actions.openSettings(id)
-        return
-      }
-      actions.openSettings('overview')
-    },
-    // The full-pane overlays sit above the conversation, so opening one dismisses them.
-    // Switching conversations also clears any preview/diff belonging to the previous workspace.
-    isAgentSession: id => isAgentSessionId(id),
-    agentSideOwner: id => agentSideSessions.get(id),
-    refreshAgentSideChats: async (sessionId) => {
-      const owner = agentSideSessions.get(sessionId)
-      const agentId = owner?.agentId ?? roster.getSnapshot().agentOf?.[sessionId]
-      if (!agentId) return []
-      const requestSeq = ++sideListSeq
-      const result = await call('session-side-list', { sessionId })
-      const rootSessionId = result?.rootSessionId ?? owner?.rootSessionId ?? sessionId
-      const rows = (Array.isArray(result?.sessions) ? result.sessions : [])
-        .filter(row => typeof row?.id === 'string' && row.id && row.id !== rootSessionId)
-        .map(row => ({ ...row, agentId, rootSessionId }))
-      for (const row of rows) agentSideSessions.set(row.id, row)
-      if (requestSeq === sideListSeq) ui.set(state => ({ ...state, agentSideCatalog: { rootSessionId, sessions: rows } }))
-      return rows
-    },
-    openAgentSideChat: (sessionId) => {
-      const side = agentSideSessions.get(sessionId)
-      if (!side) return false
-      actions.closeLibrary()
-      actions.closePluginCenter()
-      if (shown.getSnapshot() !== side.rootSessionId) actions.openAgentSession(side.rootSessionId)
-      const tabId = `agent-side:${sessionId}`
-      openWorkspaceTab(tabId, prev => ({ ...prev, sideChats: { ...prev.sideChats, [tabId]: side } }), side.rootSessionId)
-      return true
-    },
-    newAgentSideChat: (sourceSessionId) => {
-      const sessionId = agentSideSessions.get(sourceSessionId)?.rootSessionId ?? sourceSessionId
-      if (roster.getSnapshot().readOnly || !isAgentSessionId(sessionId)) return Promise.resolve(undefined)
-      if (agentSideInFlight.has(sessionId)) return agentSideInFlight.get(sessionId)
-      const task = (async () => {
-        const agentId = roster.getSnapshot().agentOf?.[sessionId]
-        const result = await call('session-side-create', { sessionId })
-        if (typeof result?.sessionId !== 'string' || !result.sessionId) throw new Error(t('The side conversation could not be created.'))
-        const side = { id: result.sessionId, title: result.title, createdAt: result.createdAt,
-          parentSessionId: result.parentSessionId ?? sessionId, rootSessionId: result.rootSessionId ?? sessionId, agentId }
-        agentSideSessions.set(side.id, side)
-        if (shown.getSnapshot() === side.rootSessionId) actions.openAgentSideChat(side.id)
-        void actions.refreshAgentSideChats(sessionId).catch(error => actions.reportError(error, 'side-chat'))
-        return side
-      })().catch(error => { actions.reportError(error, 'side-chat'); return undefined }).finally(() => agentSideInFlight.delete(sessionId))
-      agentSideInFlight.set(sessionId, task)
-      return task
-    },
-    setSurface: async (mode, { createSession = true } = {}) => {
-      const nextMode = mode === 'agent' ? 'agent' : 'bot'
-      const prevShown = shown.getSnapshot()
-      if (prevShown) {
-        if (isAgentSessionId(prevShown)) lastAgentSession = prevShown
-        else lastTeamSession = prevShown
-      }
-      if ((nextMode === 'agent' && prevShown && !isAgentSessionId(prevShown))
-        || (nextMode === 'bot' && prevShown && isAgentSessionId(prevShown))) {
-        clearShown()
-      }
-      ui.set(state => ({
+  const openSession = (id, message, { keepPluginCenter = false } = {}) => {
+    if (agentSideSessions.has(id)) { actions.openAgentSideChat(id); return }
+    if (isAgentSessionId(id)) {
+      const logicalId = agentConversationId(roster.getSnapshot(), id)
+      const targetId = message?.sourceSessionId ?? id
+      const jump = messageJumpTarget(targetId, message)
+      actions.openAgentSession(logicalId, { keepPluginCenter, executionId: (jump || id !== logicalId) ? targetId : null, jump })
+      return
+    }
+    nav.bumpNavSeq()
+    if (surface.getSnapshot().mode === 'agent') {
+      writeMode('bot')
+      surface.set({ mode: 'bot' })
+    }
+    lastTeamSession = id
+    const prevShown = shown.getSnapshot()
+    const next = partFor(id)
+    const switched = next !== prevShown
+    const fromInbox = ui.getSnapshot().inbox === true
+    show(next)
+    ui.set((state) => {
+      const messageJump = next === id ? messageJumpTarget(id, message) : null
+      const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
+      const rp = switched ? switchWorkspaceForSession(prevShown, next, state.rightPanel, Boolean(state.details)) : state.rightPanel
+      const foldWorkspace = switched && state.view === 'workspace' && rp === null
+      const pluginCenterOpen = keepPluginCenter && state.pluginCenterOpen
+      if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump && !state.agentSubagentConversation && !state.libraryRequest && !state.agentPage && !state.sidebarPanelId && pluginCenterOpen === state.pluginCenterOpen) return state
+      return {
         ...state,
-        details: null,
         libraryRequest: null,
         agentPage: null,
         sidebarPanelId: null,
-        view: 'details',
-        renaming: false,
-        tab: null,
-        side: null,
-        task: null,
-        panelYield: false,
-        rightPanel: null,
-        messageJump: null,
+        pluginCenterOpen,
+        messageJump,
         agentSubagentConversation: null,
-        newChat: null,
-        inbox: false,
-        exchange: null,
-        menu: null,
-        palette: null,
-        groupSearch: null,
-        groupActivity: null,
-        settings: null,
-        releaseNotes: null,
-        shortcuts: false,
-      }))
-      writeMode(nextMode)
-      surface.set({ mode: nextMode })
-      const snap = roster.getSnapshot()
-      const keepPluginCenter = ui.getSnapshot().pluginCenterOpen
-      if (nextMode === 'agent') {
-        const agent = (snap.agents ?? [])[0]
-        if (lastAgentSession && isAgentSessionId(lastAgentSession)) {
-          actions.openAgentSession(lastAgentSession, { keepPluginCenter })
-          return
-        }
-        if (agent) {
-          const latest = latestAgentSession(agent.id)
-          if (latest) { actions.openAgentSession(latest, { keepPluginCenter }); return }
-          if (createSession && !snap.readOnly && !keepPluginCenter) {
-            try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
-          }
-          return
-        }
-        if (createSession && !snap.readOnly && !keepPluginCenter) {
-          try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
-        }
-        return
+        ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
+        ...(foldWorkspace ? { view: 'details' } : {}),
+        rightPanel: rp,
       }
-      const targetTeam = lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)
-        ? lastTeamSession
-        : (snap.mainBotId ?? snap.bots?.[0]?.id)
-      if (targetTeam) actions.openSession(targetTeam, undefined, { keepPluginCenter })
-    },
-    openSession: (id, message, { keepPluginCenter = false } = {}) => {
-      if (agentSideSessions.has(id)) { actions.openAgentSideChat(id); return }
-      if (isAgentSessionId(id)) {
-        const logicalId = agentConversationId(roster.getSnapshot(), id)
-        const targetId = message?.sourceSessionId ?? id
-        const jump = messageJumpTarget(targetId, message)
-        actions.openAgentSession(logicalId, { keepPluginCenter, executionId: (jump || id !== logicalId) ? targetId : null, jump })
-        return
-      }
-      nav.bumpNavSeq()
-      if (surface.getSnapshot().mode === 'agent') {
-        writeMode('bot')
-        surface.set({ mode: 'bot' })
-      }
-      lastTeamSession = id
-      const prevShown = shown.getSnapshot()
-      const next = partFor(id)
-      const switched = next !== prevShown
-      const fromInbox = ui.getSnapshot().inbox === true
-      show(next)
-      ui.set((state) => {
-        const messageJump = next === id ? messageJumpTarget(id, message) : null
-        const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
-        const rp = switched ? switchWorkspaceForSession(prevShown, next, state.rightPanel, Boolean(state.details)) : state.rightPanel
-        const foldWorkspace = switched && state.view === 'workspace' && rp === null
-        const pluginCenterOpen = keepPluginCenter && state.pluginCenterOpen
-        if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump && !state.agentSubagentConversation && !state.libraryRequest && !state.agentPage && !state.sidebarPanelId && pluginCenterOpen === state.pluginCenterOpen) return state
-        return {
-          ...state,
-          libraryRequest: null,
-          agentPage: null,
-          sidebarPanelId: null,
-          pluginCenterOpen,
-          messageJump,
-          agentSubagentConversation: null,
-          ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? next : null, pendingOpen: null } : {}),
-          ...(foldWorkspace ? { view: 'details' } : {}),
-          rightPanel: rp,
-        }
-      })
-    },
-    openConversation: (botId, conversationId) => {
-      const snap = roster.getSnapshot()
-      const conversation = conversationFor(snap, conversationId)
-      if (conversation?.botId !== botId) return
-      if (conversation.manualUnread) void baseActions.updateConversation(botId, conversation.id, { manualUnread: false }).catch(error => actions.reportError(error, 'conversation'))
-      actions.openSession(conversation.sessionId)
-    },
-    openConversationHit: (hit) => {
-      if (hit.agentId && hit.conversationId && hit.sessionId) {
-        const opened = actions.openAgentMessageVersion(hit.conversationId, hit.sessionId, {
-          anchor: Number.isSafeInteger(hit.seq) ? `event:${hit.seq}` : null,
-          role: hit.role,
-        })
-        if (opened || hit.archived !== true) return opened
-        actions.openSessionTrace(hit.sessionId, { seq: hit.seq })
-        return true
-      } else if (hit.roomId) actions.openSession(hit.roomId)
-      else if (hit.botId && hit.conversationId) actions.openConversation(hit.botId, hit.conversationId)
-      else if (hit.sessionId) actions.openSession(hit.sessionId)
-    },
-    openAgentMessageVersion: (sessionId, executionId, { anchor, ordinal, role } = {}) => {
-      const versionId = executionId ?? sessionId
-      const match = /^event:(\d+)$/.exec(anchor ?? '')
-      const jump = messageJumpTarget(versionId, {
-        ...(match ? { seq: Number(match[1]), messageId: anchor } : {}),
-        ...(Number.isInteger(ordinal) ? { turn: ordinal } : {}),
-        ...(role ? { role } : {}),
-      })
-      return actions.openAgentSession(sessionId, { executionId: versionId, jump })
-    },
-    openAgentSession: (sessionId, { keepPluginCenter = false, executionId = null, jump = null } = {}) => {
-      if (!sessionId) return false
-      const snap = roster.getSnapshot()
-      sessionId = agentConversationId(snap, sessionId)
-      if (executionId && (!isAgentSessionId(executionId) || agentConversationId(snap, executionId) !== sessionId)) return false
-      if (surface.getSnapshot().mode !== 'agent') {
-        const previous = shown.getSnapshot()
-        if (previous && !isAgentSessionId(previous)) lastTeamSession = previous
-        writeMode('agent')
-        surface.set({ mode: 'agent' })
-      }
-      nav.bumpNavSeq()
-      const prevShown = shown.getSnapshot()
-      const switched = sessionId !== prevShown
-      const fromInbox = ui.getSnapshot().inbox === true
-      lastAgentSession = sessionId
-      const hasClassicBrowser = Boolean(
-        roster.getSnapshot().browser === true
-        && hasBrowser
-        && (browserTabs.getSnapshot()[CLASSIC_BROWSER_OWNER]?.ids?.length ?? 0) > 0,
-      )
-      show(sessionId)
-      ui.set((state) => {
-        const rp = switched ? switchWorkspaceForSession(prevShown, sessionId, state.rightPanel, Boolean(state.details)) : state.rightPanel
-        const hasWorkspace = rp !== null && rp.tabs.length > 0
-        const keepBrowser = Boolean(state.details && state.view === 'browser' && hasClassicBrowser)
-        const keepWorkspace = Boolean(state.details && hasWorkspace)
-        const keepPanel = keepBrowser || keepWorkspace
-        return {
-          ...state,
-          libraryRequest: null,
-          agentPage: null,
-          sidebarPanelId: null,
-          pluginCenterOpen: keepPluginCenter && state.pluginCenterOpen,
-          ...(keepPanel
-            ? {
-                details: sessionId,
-                view: keepBrowser ? 'browser' : 'workspace',
-                renaming: false,
-                tab: null,
-                side: null,
-                task: null,
-              }
-            : { details: null, view: 'details', renaming: false, tab: null, side: null, task: null, panelYield: false }),
-          newChat: null,
-          exchange: null,
-          menu: null,
-          palette: null,
-          groupSearch: null,
-          groupActivity: null,
-          shortcuts: false,
-          inbox: false,
-            inboxTarget: fromInbox ? sessionId : null,
-          pendingOpen: null,
-          messageJump: jump,
-          agentHistoryView: executionId ? { sessionId, executionId } : null,
-          agentSubagentConversation: null,
-          rightPanel: keepWorkspace ? rp : null,
-        }
-      })
-      return true
-    },
+    })
+    navigationHistory.syncNow()
+  }
+  const agent = {
     addAgent: async (options = {}) => {
       actions.closeLibrary()
       actions.closePluginCenter()
@@ -906,57 +734,25 @@ export function createTeam() {
     archiveAgentSession: async (agentId, sessionId) => {
       await after(call('agent-archive', { agentId, sessionId }))
       pendingAgentSessions.delete(sessionId)
-      pruneRemovedChatDrafts([sessionId], questionDrafts)
-      pruneFailedSends([sessionId])
+      const keys = [sessionId, agentDraftKey(sessionId)]
+      pruneRemovedChatDrafts(keys, questionDrafts)
+      pruneFailedSends(keys)
       if (lastAgentSession === sessionId) lastAgentSession = null
       if (shown.getSnapshot() === sessionId) {
         const snap = roster.getSnapshot()
         const rest = snap.agentsById?.[agentId]?.sessions ?? []
         if (rest.length > 0) actions.openAgent(agentId)
-        else if (surface.getSnapshot().mode === 'agent') shown.set(null)
+        else if (surface.getSnapshot().mode === 'agent') clearShown()
         else if (snap.mainBotId) actions.openSession(snap.mainBotId)
-        else shown.set(null)
+        else clearShown()
       }
       void refreshClassicSessions()
-    },
-    setAgentSessionPinned: (sessionId, pinned) => writeAgentSessionFlag(sessionId, 'agent-session-pin', 'pinned', pinned === true),
-    markAgentSessionUnread: (sessionId) => {
-      if (enterAgentReadingView === sessionId) enterAgentReadingView = null
-      return writeAgentSessionFlag(sessionId, 'agent-session-unread', 'unread', true)
-    },
-    listAgentSessionApps: async (sessionId) => {
-      if (!isAgentSessionId(sessionId) || agentSideSessions.has(sessionId)) return null
-      const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
-      if (typeof bridge?.list !== 'function') return null
-      return bridge.list({ sessionId, path: '' })
-    },
-    openAgentSessionInApp: async (sessionId, appId) => {
-      if (!isAgentSessionId(sessionId) || agentSideSessions.has(sessionId)) return
-      const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
-      if (typeof bridge?.open !== 'function') throw new Error('Opening in an app is not available on this host')
-      return bridge.open(appId, { sessionId, path: '' })
     },
     renameAgentSession: async (agentId, sessionId, title) => {
       await after(call('agent-rename', { agentId, sessionId, title }))
       const clean = String(title ?? '').trim()
       noteSessionTitle({ sessionId, title: clean })
       void refreshClassicSessions()
-    },
-    canEditAgentMessage: executionId => {
-      const snap = roster.getSnapshot()
-      const logicalId = agentConversationId(snap, executionId)
-      return !snap.readOnly && shown.getSnapshot() === logicalId && isAgentSessionId(logicalId)
-        && !agentSideSessions.has(executionId) && activeAgentExecution(snap, logicalId) === executionId
-    },
-    editAgentMessage: async (executionId, { seq, text, requestId }) => {
-      if (!actions.canEditAgentMessage(executionId)) throw new Error('This message is no longer available to edit')
-      const sessionId = agentConversationId(roster.getSnapshot(), executionId)
-      const result = await call('agent-message-edit', { sessionId, executionId, seq, text, requestId })
-      ui.set(state => state.agentHistoryView?.sessionId === sessionId && state.agentHistoryView.executionId === executionId
-        ? { ...state, agentHistoryView: null, messageJump: null } : state)
-      await pull().catch(() => {})
-      void refreshClassicSessions()
-      return result
     },
     forkSession: async (sessionId, options = {}) => {
       if (!sessionId) return undefined
@@ -976,6 +772,511 @@ export function createTeam() {
       }
       return forkedId
     },
+    removeAgent: async (agentId) => {
+      const owned = [...new Set([
+        ...(roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []),
+        ...[...pendingAgentSessions].filter(([, owner]) => owner === agentId).map(([id]) => id),
+      ])]
+      const result = await after(call('remove-agent', { agentId }))
+      for (const id of owned) pendingAgentSessions.delete(id)
+      if (owned.length > 0) {
+        const keys = [...owned, ...owned.map(agentDraftKey)]
+        pruneRemovedChatDrafts(keys, questionDrafts)
+        pruneFailedSends(keys)
+      }
+      if (owned.includes(lastAgentSession)) lastAgentSession = null
+      const currentShown = shown.getSnapshot()
+      if (currentShown !== null && owned.includes(currentShown)) {
+        const snap = roster.getSnapshot()
+        if (surface.getSnapshot().mode === 'agent') clearShown()
+        else if (snap.mainBotId) actions.openSession(snap.mainBotId)
+        else clearShown()
+      }
+      return result
+    },
+  }
+  const classic = {
+    isAgentSession: isAgentSessionId,
+    latestAgentSession,
+    noteShown,
+    noteTeamSession,
+    onHydrated,
+    initialLandingSession,
+    refreshClassicSessions,
+    agent,
+    setSurface: async (mode, { createSession = true } = {}) => {
+      const nextMode = mode === 'agent' ? 'agent' : 'bot'
+      const prevShown = shown.getSnapshot()
+      if (prevShown) {
+        if (isAgentSessionId(prevShown)) lastAgentSession = prevShown
+        else noteTeamSession(prevShown)
+      }
+      if ((nextMode === 'agent' && prevShown && !isAgentSessionId(prevShown))
+        || (nextMode === 'bot' && prevShown && isAgentSessionId(prevShown))) {
+        clearShown()
+      }
+      ui.set(state => ({
+        ...state,
+        details: null,
+        libraryRequest: null,
+        agentPage: null,
+        sidebarPanelId: null,
+        view: 'details',
+        renaming: false,
+        tab: null,
+        side: null,
+        task: null,
+        panelYield: false,
+        rightPanel: null,
+        messageJump: null,
+        agentSubagentConversation: null,
+        newChat: null,
+        inbox: false,
+        exchange: null,
+        menu: null,
+        palette: null,
+        groupSearch: null,
+        groupActivity: null,
+        settings: null,
+        releaseNotes: null,
+        shortcuts: false,
+      }))
+      writeMode(nextMode)
+      surface.set({ mode: nextMode })
+      const snap = roster.getSnapshot()
+      const keepPluginCenter = ui.getSnapshot().pluginCenterOpen
+      if (nextMode === 'agent') {
+        const agent = (snap.agents ?? [])[0]
+        if (lastAgentSession && isAgentSessionId(lastAgentSession)) {
+          actions.openAgentSession(lastAgentSession, { keepPluginCenter })
+          return
+        }
+        if (agent) {
+          const latest = latestAgentSession(agent.id)
+          if (latest) { actions.openAgentSession(latest, { keepPluginCenter }); return }
+          if (createSession && !snap.readOnly && !keepPluginCenter) {
+            try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
+          }
+          return
+        }
+        if (createSession && !snap.readOnly && !keepPluginCenter) {
+          try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
+        }
+        return
+      }
+      const targetTeam = lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)
+        ? lastTeamSession
+        : (snap.mainBotId ?? snap.bots?.[0]?.id)
+      if (targetTeam) actions.openSession(targetTeam, undefined, { keepPluginCenter })
+    },
+    openAgentSession: (sessionId, { keepPluginCenter = false, executionId = null, jump = null } = {}) => {
+      if (!sessionId) return false
+      const snap = roster.getSnapshot()
+      sessionId = agentConversationId(snap, sessionId)
+      if (executionId && (!isAgentSessionId(executionId) || agentConversationId(snap, executionId) !== sessionId)) return false
+      if (surface.getSnapshot().mode !== 'agent') {
+        const previous = shown.getSnapshot()
+        if (previous && !isAgentSessionId(previous)) lastTeamSession = previous
+        writeMode('agent')
+        surface.set({ mode: 'agent' })
+      }
+      nav.bumpNavSeq()
+      const prevShown = shown.getSnapshot()
+      const switched = sessionId !== prevShown
+      const fromInbox = ui.getSnapshot().inbox === true
+      lastAgentSession = sessionId
+      const hasClassicBrowser = Boolean(
+        roster.getSnapshot().browser === true
+        && hasBrowser
+        && (browserTabs.getSnapshot()[CLASSIC_BROWSER_OWNER]?.ids?.length ?? 0) > 0,
+      )
+      show(sessionId)
+      ui.set((state) => {
+        const rp = switched ? switchWorkspaceForSession(prevShown, sessionId, state.rightPanel, Boolean(state.details)) : state.rightPanel
+        const hasWorkspace = rp !== null && rp.tabs.length > 0
+        const keepBrowser = Boolean(state.details && state.view === 'browser' && hasClassicBrowser)
+        const keepWorkspace = Boolean(state.details && hasWorkspace)
+        const keepPanel = keepBrowser || keepWorkspace
+        return {
+          ...state,
+          libraryRequest: null,
+          agentPage: null,
+          sidebarPanelId: null,
+          pluginCenterOpen: keepPluginCenter && state.pluginCenterOpen,
+          ...(keepPanel
+            ? {
+                details: sessionId,
+                view: keepBrowser ? 'browser' : 'workspace',
+                renaming: false,
+                tab: null,
+                side: null,
+                task: null,
+              }
+            : { details: null, view: 'details', renaming: false, tab: null, side: null, task: null, panelYield: false }),
+          newChat: null,
+          exchange: null,
+          menu: null,
+          palette: null,
+          groupSearch: null,
+          groupActivity: null,
+          shortcuts: false,
+          inbox: false,
+            inboxTarget: fromInbox ? sessionId : null,
+          pendingOpen: null,
+          messageJump: jump,
+          agentHistoryView: executionId ? { sessionId, executionId } : null,
+          agentSubagentConversation: null,
+          rightPanel: keepWorkspace ? rp : null,
+        }
+      })
+      navigationHistory.syncNow()
+      return true
+    },
+  }
+  const baseActions = assembleTeamActions({
+    call,
+    after,
+    store,
+    foldWrites,
+    panelFolded,
+    nav,
+    updateCtrl,
+    browserCtrl,
+    clearPanelYieldOnToggle: true,
+    host: {
+      getSessionFacts,
+      agent,
+      isAgentSession: isAgentSessionId,
+      setSurface: (mode, { options }) => classic.setSurface(mode, options),
+      openAgentSession: (id, { options }) => classic.openAgentSession(id, options),
+      openTeamSession: ({ id, message }) => openSession(id, message),
+      openConversation: (botId, conversationId) => {
+        const snap = roster.getSnapshot()
+        const conversation = conversationFor(snap, conversationId)
+        if (conversation?.botId !== botId) return
+        if (conversation.manualUnread) void baseActions.updateConversation(botId, conversation.id, { manualUnread: false }).catch(error => actions.reportError(error, 'conversation'))
+        actions.openSession(conversation.sessionId)
+      },
+      openConversationHit: (hit) => {
+        if (hit.agentId && hit.conversationId && hit.sessionId) {
+          const opened = actions.openAgentMessageVersion(hit.conversationId, hit.sessionId, {
+            anchor: Number.isSafeInteger(hit.seq) ? `event:${hit.seq}` : null,
+            role: hit.role,
+          })
+          if (opened || hit.archived !== true) return opened
+          actions.openSessionTrace(hit.sessionId, { seq: hit.seq })
+          return true
+        } else if (hit.roomId) actions.openSession(hit.roomId)
+        else if (hit.botId && hit.conversationId) actions.openConversation(hit.botId, hit.conversationId)
+        else if (hit.sessionId) actions.openSession(hit.sessionId)
+      },
+      openChanges: changes => openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId),
+      watchStream: (sessionId, listener) => {
+        if (!sessionId || typeof listener !== 'function') return () => {}
+        // Track accumulated stream text per attemptId so interleaved deltas during a mid-work
+        // steer (late chunk from Turn A arriving after Turn B started) never clobber Turn B's buffer.
+        const attemptBuffers = new Map()
+        const skippedAttempts = new Set()
+        const keyOf = id => (id === undefined || id === null ? '__default__' : String(id))
+        return chat.on((event, data) => {
+          if (!data || data.sessionId !== sessionId) return
+          if (event === 'stream') {
+            const key = keyOf(data.attemptId)
+            if (data.phase === 'start') {
+              // On SSE reconnect, host replays phase:'start' + full accumulated text for an
+              // in-flight attempt; reset that attempt's local accumulator for the replayed
+              // snapshot but suppress the duplicate 'start' so Live does not reset its splitter.
+              const isReplay = attemptBuffers.has(key)
+              attemptBuffers.set(key, '')
+              if (attemptBuffers.size > 16) {
+                const oldest = attemptBuffers.keys().next().value
+                if (oldest !== undefined && oldest !== key) attemptBuffers.delete(oldest)
+              }
+              skippedAttempts.delete(key)
+              if (!isReplay) {
+                listener('stream', {
+                  sessionId,
+                  attemptId: data.attemptId,
+                  phase: 'start',
+                  ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+                  ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+                })
+              }
+              return
+            }
+            if (data.phase === 'end') {
+              if (skippedAttempts.delete(key)) return
+              if (!attemptBuffers.has(key)) return
+              attemptBuffers.delete(key)
+              listener('stream', {
+                sessionId,
+                attemptId: data.attemptId,
+                phase: 'end',
+                ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+                ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+              })
+              return
+            }
+            if (typeof data.text === 'string' && data.text !== '') {
+              // If Live subscribed mid-stream (after phase:'start'), skip this in-flight
+              // attempt's partial deltas so Live speaks the complete settled message once.
+              if (!attemptBuffers.has(key)) {
+                skippedAttempts.add(key)
+                return
+              }
+              const next = attemptBuffers.get(key) + data.text
+              attemptBuffers.set(key, next)
+              listener('stream', { ...data, text: next, cumulative: true })
+            }
+            return
+          }
+          if (event === 'message') {
+            listener('message', data)
+          }
+        })
+      },
+      workflowScope,
+      watchWorkflowScope: (sessionId, listener) => {
+        let previous = workflowScope(sessionId)
+        return sessions.subscribe(() => {
+          const next = workflowScope(sessionId)
+          if (next === previous) return
+          previous = next
+          listener()
+        })
+      },
+      closingReply: (sessionId, turn) => sessionStore.closingReply(sessionId, turn),
+      turnFacts: sessionId => sessionStore.turnFacts(sessionId),
+      watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
+      speech: () => (roster.getSnapshot().speech === true ? speechClient : undefined),
+      voiceSetup: (providerId) => (roster.getSnapshot().speech === true && providerId !== undefined
+        ? { prepare: () => requestPreparation(speechClient, providerId) }
+        : null),
+      watchAgentTerminals: sessionId => watchAgentTerminals(slots, sessionId, error => actions.reportError?.(error, 'right-sidebar')),
+      canReferenceChat: () => true,
+      referenceChat: (sessionId, insertion) => chat.emit('reference-chat', { sessionId, insertion }),
+      canOpenFiles: () => true,
+      canOpenTerminal: () => !roster.getSnapshot().readOnly,
+      canOpenRightStart: () => true,
+      openRightStart: () => openWorkspaceTab('start'),
+      newTerminal: () => openWorkspaceTab('terminal', prev => ({ ...prev, terminalNonce: ++terminalNonceSeq })),
+      selectPanel: (id) => {
+        if (typeof id !== 'string' || id === '') return
+        if (id === 'files' || id === 'terminal' || id === 'preview' || id === 'changes') {
+          actions.closeLibrary()
+          actions.closePluginCenter()
+          openWorkspaceTab(id)
+          return
+        }
+        if (
+          id === 'overview' || id === 'account' || id === 'general' || id === 'shortcuts' || id === 'appearance'
+          || id === 'models' || id === 'local-agents' || id === 'bot-models' || id === 'deepseek-services'
+          || id === 'bots' || id === 'groups' || id === 'schedules'
+          || id === 'connectors' || id === 'im' || id === 'phone' || id === 'api'
+          || id === 'computer' || id === 'browser' || id === 'web-search' || id === 'capabilities' || id === 'secrets'
+          || id === 'plugins' || id === 'usage' || id === 'about' || id === 'privacy' || id === 'feedback'
+        ) {
+          actions.openSettings(id)
+          return
+        }
+        actions.openSettings('overview')
+      },
+      // The full-pane overlays sit above the conversation, so opening one dismisses them.
+      // Switching conversations also clears any preview/diff belonging to the previous workspace.
+      afterPluginsChange: onPluginsChange,
+      account: accountBridge,
+      drafts: draftFilesCtrl,
+    },
+  })
+  // MoMo keeps its page and workspace navigation alongside the shared team actions.
+  const actions = {
+    ...baseActions,
+    openSession,
+    folders: async () => {
+      const result = await baseActions.folders()
+      return typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function' ? { ...result, picker: 'native' } : result
+    },
+    folderPick: () => (typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function'
+      ? globalThis.dsBotApp.pickWorkspaceFolder()
+      : baseActions.folderPick()),
+    libraryFolderPick: () => globalThis.dsBotApp?.pickLibraryFolders?.(),
+    noteSessionTitle,
+    openAgentWorkspace: onAdded => ui.set(state => ({ ...state, workspaceEditor: { onAdded } })),
+    editAgentWorkspace: workspace => ui.set(state => ({ ...state, workspaceEditor: { workspace } })),
+    closeAgentWorkspace: () => ui.set(state => state.workspaceEditor ? { ...state, workspaceEditor: null } : state),
+    setAgentWorkspaceCollapsed: (id, collapsed) => ui.set(state => {
+      if (state.agentWorkspaceFolds[id] === collapsed) return state
+      return { ...state, agentWorkspaceFolds: { ...state.agentWorkspaceFolds, [id]: collapsed } }
+    }),
+    openSidebarPanel: id => {
+      actions.closeInbox()
+      if (id === FLOW_ID || id === SAYHAND_ID) {
+        actions.closeNewChat()
+        actions.closePanel()
+        actions.closePalette()
+      }
+      ui.set(state => ({ ...state, libraryRequest: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: id }))
+    },
+    closeSidebarPanel: () => ui.set(state => state.sidebarPanelId === null ? state : { ...state, sidebarPanelId: null }),
+    openAutomations: () => {
+      actions.closePanel()
+      ui.set(state => ({ ...state, libraryRequest: null, pluginCenterOpen: false, sidebarPanelId: null, agentPage: 'automations' }))
+    },
+    closeAgentPage: () => ui.set(state => state.agentPage === null ? state : { ...state, agentPage: null }),
+    openPluginCenter: () => {
+      actions.closeInbox()
+      actions.closeNewChat()
+      actions.closePanel()
+      actions.closePalette()
+      ui.set(state => state.pluginCenterOpen ? state : { ...state, groupActivity: null, libraryRequest: null, agentPage: null, sidebarPanelId: null, pluginCenterOpen: true })
+    },
+    closePluginCenter: () => ui.set(state => state.pluginCenterOpen ? { ...state, pluginCenterOpen: false } : state),
+    openLibrary: (request) => {
+      if (request?.sessionId && (request.sessionId !== shown.getSnapshot() || roster.getSnapshot().readOnly)) return false
+      actions.closeInbox()
+      actions.closeNewChat()
+      actions.closePanel()
+      ui.set(state => ({ ...state, groupActivity: null, pluginCenterOpen: false, agentPage: null, sidebarPanelId: null, libraryRequest: request?.sessionId ? { ...request, mode: 'reference' } : { mode: 'library' } }))
+      return true
+    },
+    closeLibrary: expected => ui.set(state => (
+      state.libraryRequest && (!expected || expected === state.libraryRequest) ? { ...state, libraryRequest: null } : state
+    )),
+    openNewChat: (...args) => { actions.closeLibrary(); actions.closePluginCenter(); return baseActions.openNewChat(...args) },
+    openPalette: (...args) => { actions.closeLibrary(); actions.closePluginCenter(); return baseActions.openPalette(...args) },
+    openSettings: (...args) => { actions.closeLibrary(); return baseActions.openSettings(...args) },
+    openModels: () => actions.openSettings('models'),
+    openPlugins: (focus = null) => actions.openSettings('plugins', focus),
+    openConnectors: () => { actions.closeLibrary(); return baseActions.openConnectors() },
+    openInbox: () => {
+      if (surface.getSnapshot().mode !== 'bot') return
+      actions.closeSidebarPanel()
+      actions.closeLibrary()
+      actions.closePluginCenter()
+      baseActions.openInbox()
+      navigationHistory.syncNow()
+    },
+    closePanel: () => {
+      baseActions.closePanel()
+      ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state))
+    },
+    closeOverlay: () => {
+      if (ui.getSnapshot().groupActivity) {
+        actions.closeGroupActivity()
+        return
+      }
+      const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
+      baseActions.closeOverlay()
+      if (!hadDialog) {
+        ui.set(state => (state.details === null && (state.rightPanel !== null || state.panelYield) ? { ...state, rightPanel: null, panelYield: false } : state))
+      }
+    },
+    toggleDetails: (id, force) => {
+      const reveal = ui.getSnapshot().inbox === true
+      actions.closeInbox()
+      baseActions.toggleDetails(id, force || reveal)
+      ui.set(state => (state.details === null && (state.rightPanel !== null || state.panelYield) ? { ...state, rightPanel: null, panelYield: false } : state))
+    },
+    followPanel: (id) => {
+      if (ui.getSnapshot().inbox === true) return
+      baseActions.followPanel(id)
+    },
+    showDetails: (id, tab) => { actions.closeInbox(); baseActions.showDetails(id, tab) },
+    renameBot: (id) => { actions.closeInbox(); baseActions.renameBot(id) },
+    setPanelView: (view) => { actions.closeInbox(); baseActions.setPanelView(view) },
+    openTask: (...args) => { actions.closeInbox(); baseActions.openTask(...args) },
+    openSideChat: (...args) => { actions.closeInbox(); baseActions.openSideChat(...args) },
+    newSideChat: async (...args) => {
+      const value = await baseActions.newSideChat(...args)
+      actions.closeInbox()
+      return value
+    },
+    agentSideOwner: id => agentSideSessions.get(id),
+    refreshAgentSideChats: async (sessionId) => {
+      const owner = agentSideSessions.get(sessionId)
+      const agentId = owner?.agentId ?? roster.getSnapshot().agentOf?.[sessionId]
+      if (!agentId) return []
+      const requestSeq = ++sideListSeq
+      const result = await call('session-side-list', { sessionId })
+      const rootSessionId = result?.rootSessionId ?? owner?.rootSessionId ?? sessionId
+      const rows = (Array.isArray(result?.sessions) ? result.sessions : [])
+        .filter(row => typeof row?.id === 'string' && row.id && row.id !== rootSessionId)
+        .map(row => ({ ...row, agentId, rootSessionId }))
+      for (const row of rows) agentSideSessions.set(row.id, row)
+      if (requestSeq === sideListSeq) ui.set(state => ({ ...state, agentSideCatalog: { rootSessionId, sessions: rows } }))
+      return rows
+    },
+    openAgentSideChat: (sessionId) => {
+      const side = agentSideSessions.get(sessionId)
+      if (!side) return false
+      actions.closeLibrary()
+      actions.closePluginCenter()
+      if (shown.getSnapshot() !== side.rootSessionId) actions.openAgentSession(side.rootSessionId)
+      const tabId = `agent-side:${sessionId}`
+      openWorkspaceTab(tabId, prev => ({ ...prev, sideChats: { ...prev.sideChats, [tabId]: side } }), side.rootSessionId)
+      return true
+    },
+    newAgentSideChat: (sourceSessionId) => {
+      const sessionId = agentSideSessions.get(sourceSessionId)?.rootSessionId ?? sourceSessionId
+      if (roster.getSnapshot().readOnly || !isAgentSessionId(sessionId)) return Promise.resolve(undefined)
+      if (agentSideInFlight.has(sessionId)) return agentSideInFlight.get(sessionId)
+      const task = (async () => {
+        const agentId = roster.getSnapshot().agentOf?.[sessionId]
+        const result = await call('session-side-create', { sessionId })
+        if (typeof result?.sessionId !== 'string' || !result.sessionId) throw new Error(t('The side conversation could not be created.'))
+        const side = { id: result.sessionId, title: result.title, createdAt: result.createdAt,
+          parentSessionId: result.parentSessionId ?? sessionId, rootSessionId: result.rootSessionId ?? sessionId, agentId }
+        agentSideSessions.set(side.id, side)
+        if (shown.getSnapshot() === side.rootSessionId) actions.openAgentSideChat(side.id)
+        void actions.refreshAgentSideChats(sessionId).catch(error => actions.reportError(error, 'side-chat'))
+        return side
+      })().catch(error => { actions.reportError(error, 'side-chat'); return undefined }).finally(() => agentSideInFlight.delete(sessionId))
+      agentSideInFlight.set(sessionId, task)
+      return task
+    },
+    openAgentMessageVersion: (sessionId, executionId, { anchor, ordinal, role } = {}) => {
+      const versionId = executionId ?? sessionId
+      const match = /^event:(\d+)$/.exec(anchor ?? '')
+      const jump = messageJumpTarget(versionId, {
+        ...(match ? { seq: Number(match[1]), messageId: anchor } : {}),
+        ...(Number.isInteger(ordinal) ? { turn: ordinal } : {}),
+        ...(role ? { role } : {}),
+      })
+      return actions.openAgentSession(sessionId, { executionId: versionId, jump })
+    },
+    setAgentSessionPinned: (sessionId, pinned) => writeAgentSessionFlag(sessionId, 'agent-session-pin', 'pinned', pinned === true),
+    markAgentSessionUnread: (sessionId) => {
+      if (enterAgentReadingView === sessionId) enterAgentReadingView = null
+      return writeAgentSessionFlag(sessionId, 'agent-session-unread', 'unread', true)
+    },
+    listAgentSessionApps: async (sessionId) => {
+      if (!isAgentSessionId(sessionId) || agentSideSessions.has(sessionId)) return null
+      const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
+      if (typeof bridge?.list !== 'function') return null
+      return bridge.list({ sessionId, path: '' })
+    },
+    openAgentSessionInApp: async (sessionId, appId) => {
+      if (!isAgentSessionId(sessionId) || agentSideSessions.has(sessionId)) return
+      const bridge = typeof window !== 'undefined' ? window.dsBotApp?.openInApp : null
+      if (typeof bridge?.open !== 'function') throw new Error('Opening in an app is not available on this host')
+      return bridge.open(appId, { sessionId, path: '' })
+    },
+    canEditAgentMessage: executionId => {
+      const snap = roster.getSnapshot()
+      const logicalId = agentConversationId(snap, executionId)
+      return !snap.readOnly && shown.getSnapshot() === logicalId && isAgentSessionId(logicalId)
+        && !agentSideSessions.has(executionId) && activeAgentExecution(snap, logicalId) === executionId
+    },
+    editAgentMessage: async (executionId, { seq, text, requestId }) => {
+      if (!actions.canEditAgentMessage(executionId)) throw new Error('This message is no longer available to edit')
+      const sessionId = agentConversationId(roster.getSnapshot(), executionId)
+      const result = await call('agent-message-edit', { sessionId, executionId, seq, text, requestId })
+      ui.set(state => state.agentHistoryView?.sessionId === sessionId && state.agentHistoryView.executionId === executionId
+        ? { ...state, agentHistoryView: null, messageJump: null } : state)
+      await pull().catch(() => {})
+      void refreshClassicSessions()
+      return result
+    },
     setClassicWorkDir: async (sessionId, path) => {
       const snap = roster.getSnapshot()
       if (snap.readOnly) return undefined
@@ -988,27 +1289,6 @@ export function createTeam() {
         void actions.archiveAgentSession(agentId, sessionId).catch(() => {})
       }
       return nextId
-    },
-    removeAgent: async (agentId) => {
-      const owned = [...new Set([
-        ...(roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []),
-        ...[...pendingAgentSessions].filter(([, owner]) => owner === agentId).map(([id]) => id),
-      ])]
-      const result = await after(call('remove-agent', { agentId }))
-      for (const id of owned) pendingAgentSessions.delete(id)
-      if (owned.length > 0) {
-        pruneRemovedChatDrafts(owned, questionDrafts)
-        pruneFailedSends(owned)
-      }
-      if (owned.includes(lastAgentSession)) lastAgentSession = null
-      const currentShown = shown.getSnapshot()
-      if (currentShown !== null && owned.includes(currentShown)) {
-        const snap = roster.getSnapshot()
-        if (surface.getSnapshot().mode === 'agent') shown.set(null)
-        else if (snap.mainBotId) actions.openSession(snap.mainBotId)
-        else shown.set(null)
-      }
-      return result
     },
     stopAgent: (agentId, sessionId) => after(call('stop-agent', sessionId ? { agentId, sessionId } : { agentId })),
     stopSubagent: (target, parentSessionId) => {
@@ -1054,6 +1334,11 @@ export function createTeam() {
       ...(Array.isArray(itemIds) && itemIds.length > 0 ? { itemIds } : {}),
       action: { kind: 'steer-all' },
     })),
+    sendSessionQueue: (sessionId, itemIds) => after(call('session-queue-update', {
+      sessionId,
+      ...(Array.isArray(itemIds) && itemIds.length > 0 ? { itemIds } : {}),
+      action: { kind: 'send-all' },
+    })),
     createClassicSession: (options = {}) => {
       const snap = roster.getSnapshot()
       if (snap.readOnly) return undefined
@@ -1061,7 +1346,6 @@ export function createTeam() {
       return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
     },
     startAutomationDraft: () => actions.createClassicSession({
-      agentPreset: 'standard',
       draftText: t('Help me set up an automation. Ask what to do, when it should run (including the time zone), and where to deliver the results. Show me the proposed schedule and wait for my confirmation before creating it.'),
     }),
     startPresetCreator: async ({ draft = false } = {}) => {
@@ -1127,8 +1411,6 @@ export function createTeam() {
         actions.reportError?.(new Error(t('Couldn’t steer the queued messages. Try again.')), 'steer-queue')
       }
     },
-    holdSettingsLook: () => () => {},
-    watchAgentTerminals: sessionId => watchAgentTerminals(slots, sessionId, error => actions.reportError?.(error, 'right-sidebar')),
     openMoMoAccount: target => actions.openSettings('momo-account', target === 'momo-cloud-models' ? target : null),
     getMoMoAccountStatus: async () => roster.getSnapshot().readOnly ? null : (await call('momo-account-connection'))?.state,
     refreshMoMoModelSetup: async () => {
@@ -1136,16 +1418,9 @@ export function createTeam() {
       try { await call(endpoint) }
       finally { await pull().catch(() => {}) }
     },
-    signIn: () => actions.openMoMoAccount(),
-    toggleSidebar: () => actions.toggleLeftHidden(),
-    setSidebarWide: next => actions.setSidebarPref(next ? 'open' : 'hidden'),
     openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),
     closeShortcuts: () => ui.set(state => (state.shortcuts ? { ...state, shortcuts: false } : state)),
     hasRightSidebar: () => true,
-    canOpenFiles: () => true,
-    canOpenTerminal: () => !roster.getSnapshot().readOnly,
-    canOpenRightStart: () => true,
-    openRightStart: () => openWorkspaceTab('start'),
     openAgentSubagents: (sessionId) => {
       if (!isShownRootAgentSession(sessionId)) return false
       openWorkspaceTab('agent-subagents', prev => ({ ...prev, agentSubagents: { sessionId } }), sessionId)
@@ -1203,8 +1478,21 @@ export function createTeam() {
     openFile: (path) => {
       const target = typeof path === 'string' ? path : (typeof path?.path === 'string' ? path.path : '')
       if (target === '') return
-      const fileSessionId = typeof path?.sessionId === 'string' && path.sessionId !== '' ? path.sessionId : null
-      const fileBotId = typeof path?.botId === 'string' && path.botId !== '' ? path.botId : null
+      const explicitSessionId = typeof path?.sessionId === 'string' && path.sessionId !== '' ? path.sessionId : null
+      const explicitBotId = typeof path?.botId === 'string' && path.botId !== '' ? path.botId : null
+      const uiSnap = ui.getSnapshot()
+      const shownSid = shown.getSnapshot?.()
+      const detailsSid = typeof uiSnap?.details === 'string' && uiSnap.details !== '' ? uiSnap.details : null
+      const fileSessionId = explicitSessionId ?? (typeof shownSid === 'string' && shownSid !== '' ? shownSid : detailsSid)
+      const rosterSnap = roster.getSnapshot?.() ?? null
+      const resolveOwningBotId = (sid) => {
+        if (!sid || !rosterSnap) return null
+        const direct = rosterSnap.byId?.[sid]
+        if (direct?.id) return direct.id
+        const found = (rosterSnap.bots ?? []).find(item => item?.id === sid || item?.sessionId === sid || (Array.isArray(item?.parts) && item.parts.includes(sid)))
+        return found?.id ?? null
+      }
+      const fileBotId = explicitBotId ?? resolveOwningBotId(fileSessionId)
       const isDir = path?.isDir === true || (/[\\/]$/.test(target) && target !== '/' && !/^[A-Za-z]:[\\/]$/.test(target))
       if (isDir) {
         actions.revealFolder({ path: target, sessionId: fileSessionId })
@@ -1216,12 +1504,12 @@ export function createTeam() {
       const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
       const fileCanvasEntry = typeof path?.canvasEntry === 'string' ? path.canvasEntry : null
       const fileCanvasFragment = typeof path?.canvasFragment === 'string' && /^#[^\p{Cc}]{0,299}$/u.test(path.canvasFragment) ? path.canvasFragment : ''
-      const currentPanel = ui.getSnapshot().rightPanel
+      const fallbackOwnerId = uiSnap?.details ?? shown.getSnapshot?.() ?? fileSessionId ?? rosterSnap?.mainBotId ?? rosterSnap?.bots?.[0]?.id ?? null
+      const currentPanel = uiSnap?.rightPanel ?? (uiSnap?.details === null && fallbackOwnerId ? store.closedPanel(fallbackOwnerId)?.rightPanel ?? null : null)
       const existingEntries = Object.values(currentPanel?.previews ?? {})
       const normTarget = normalizePreviewPosix(target)
       const targetIsAbs = normTarget.startsWith('/') || /^[a-z]:\//.test(normTarget)
-      const activeSid = fileSessionId ?? currentPanel?.sessionId ?? ui.getSnapshot().subject ?? null
-      const rosterSnap = roster.getSnapshot?.() ?? null
+      const activeSid = fileSessionId ?? currentPanel?.sessionId ?? uiSnap?.subject ?? null
       const resolvePrimaryRootFor = (sid, botId) => {
         if (!sid || !rosterSnap) return null
         const room = rosterSnap.roomsById?.[sid]
@@ -1240,25 +1528,38 @@ export function createTeam() {
         return bot?.workDir || null
       }
       const primaryRoot = resolvePrimaryRootFor(activeSid, fileBotId)
-      // Never borrow an arbitrary open preview's root for an unqualified relative chat link:
-      // resolve relative links only against an explicit `fileRoot` or the session's primary root.
       const effectiveRoot = fileRoot ?? (targetIsAbs ? null : primaryRoot)
       const targetCanon = canonicalPreviewPath(target, effectiveRoot)
       const matchedExisting = existingEntries.find((entry) => {
         if (!entry) return false
+        if ((entry.sessionId ?? null) !== fileSessionId) return false
+        if ((entry.botId ?? null) !== fileBotId) return false
         const entryNorm = normalizePreviewPosix(entry.path)
         const entryIsAbs = entryNorm.startsWith('/') || /^[a-z]:\//.test(entryNorm)
         const entryPrimaryRoot = resolvePrimaryRootFor(entry.sessionId ?? activeSid, entry.botId ?? null)
         const entryRoot = entry.root ?? (entryIsAbs ? null : entryPrimaryRoot)
-        // Without a known primary root, do not match an unqualified relative link against an explicit-root tab.
         if (!targetIsAbs && effectiveRoot === null && entryRoot !== null) return false
-        if (!targetIsAbs && effectiveRoot === null && entryRoot === null && (entry.botId ?? null) !== fileBotId) return false
         const entryCanon = canonicalPreviewPath(entry.path, entryRoot)
         return entryCanon !== '' && entryCanon === targetCanon
       })
-      const tabId = matchedExisting?.id ?? previewTabIdFor(target, fileBotId ? `${fileSessionId ?? activeSid ?? ''}:${fileBotId}` : fileSessionId, effectiveRoot)
+      const baseTabId = previewTabIdFor(target, explicitBotId ? `${explicitSessionId ?? activeSid ?? ''}:${explicitBotId}` : explicitSessionId, effectiveRoot)
+      const occupying = currentPanel?.previews?.[baseTabId] ?? null
+      const occupiedByOther = occupying !== null && (
+        (occupying.sessionId ?? null) !== fileSessionId
+        || (occupying.botId ?? null) !== fileBotId
+      )
+      const tabId = matchedExisting?.id ?? (
+        occupiedByOther
+          ? previewTabIdFor(target, `${fileSessionId ?? ''}|${fileBotId ?? ''}`, effectiveRoot, { forceScope: true })
+          : baseTabId
+      )
       openWorkspaceTab(tabId, (prev) => {
-        const prevEntry = prev.previews?.[tabId] ?? null
+        const rawPrev = prev.previews?.[tabId] ?? null
+        const prevEntry = rawPrev !== null
+          && (rawPrev.sessionId ?? null) === fileSessionId
+          && (rawPrev.botId ?? null) === fileBotId
+          ? rawPrev
+          : null
         const nextLineNonce = fileLine !== null ? ((prevEntry?.lineNonce ?? 0) + 1) : (prevEntry?.lineNonce ?? 0)
         const nextPreviews = {
           ...prev.previews,
@@ -1271,6 +1572,7 @@ export function createTeam() {
             sessionId: fileSessionId ?? prevEntry?.sessionId ?? null,
             botId: fileBotId ?? prevEntry?.botId ?? null,
             root: fileRoot ?? (matchedExisting ? (prevEntry?.root ?? null) : null),
+            resolvedRoot: effectiveRoot ?? (matchedExisting ? (prevEntry?.resolvedRoot ?? null) : null),
             fallback: fileFallback ?? prevEntry?.fallback ?? null,
             ...(fileCanvasEntry ? { canvasEntry: fileCanvasEntry, canvasFragment: fileCanvasFragment } : {}),
           },
@@ -1282,7 +1584,27 @@ export function createTeam() {
       if (typeof content !== 'string' || content.trim() === '') return
       const label = typeof title === 'string' && title.trim() !== '' ? title.trim() : t('Plan')
       const rawId = typeof id === 'string' && id.trim() !== '' ? id.trim() : label
-      const tabId = `preview:doc:${rawId}`
+      const baseTabId = `preview:doc:${rawId}`
+      const uiSnap = ui.getSnapshot()
+      const shownSid = shown.getSnapshot?.()
+      const detailsSid = typeof uiSnap?.details === 'string' && uiSnap.details !== '' ? uiSnap.details : null
+      const ownerSessionId = (typeof docSessionId === 'string' && docSessionId !== '' ? docSessionId : null)
+        ?? (typeof shownSid === 'string' && shownSid !== '' ? shownSid : detailsSid)
+      const rosterSnap = roster.getSnapshot?.() ?? null
+      const ownerBot = ownerSessionId && rosterSnap
+        ? (rosterSnap.byId?.[ownerSessionId] ?? (rosterSnap.bots ?? []).find(item => item?.id === ownerSessionId || item?.sessionId === ownerSessionId || (Array.isArray(item?.parts) && item.parts.includes(ownerSessionId))))
+        : null
+      const ownerBotId = ownerBot?.id ?? null
+      const fallbackOwnerId = uiSnap?.details ?? shown.getSnapshot?.() ?? ownerSessionId ?? rosterSnap?.mainBotId ?? rosterSnap?.bots?.[0]?.id ?? null
+      const currentPanel = uiSnap?.rightPanel ?? (uiSnap?.details === null && fallbackOwnerId ? store.closedPanel(fallbackOwnerId)?.rightPanel ?? null : null)
+      const occupying = currentPanel?.previews?.[baseTabId] ?? null
+      const occupiedByOther = occupying !== null && (
+        (occupying.sessionId ?? null) !== ownerSessionId
+        || (occupying.botId ?? null) !== ownerBotId
+      )
+      const tabId = occupiedByOther
+        ? `preview:doc:${ownerSessionId ?? ''}|${ownerBotId ?? ''}:${rawId}`
+        : baseTabId
       openWorkspaceTab(tabId, (prev) => {
         const nextPreviews = {
           ...prev.previews,
@@ -1292,25 +1614,13 @@ export function createTeam() {
             virtual: true,
             kind: 'markdown',
             text: content,
-            sessionId: docSessionId ?? prev.sessionId ?? null,
+            sessionId: ownerSessionId ?? prev.sessionId ?? null,
+            botId: ownerBotId,
           },
         }
         return syncActivePreviewFields({ ...prev, previews: nextPreviews })
-      }, docSessionId)
+      }, ownerSessionId)
     },
-    openChanges: async (changes) => {
-      if (!changes || typeof changes !== 'object' || typeof changes.sessionId !== 'string' || !changes.sessionId || !Number.isInteger(changes.seq)) return false
-      const shownAtClick = shown.getSnapshot()
-      const modeAtClick = surface.getSnapshot().mode
-      const navigationAtClick = nav.actions.navSeq()
-      let available = false
-      try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (shownAtClick !== shown.getSnapshot() || modeAtClick !== surface.getSnapshot().mode || navigationAtClick !== nav.actions.navSeq()) return false
-      if (!available) { actions.notice?.(t('These changes are no longer available')); return false }
-      openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId)
-      return true
-    },
-    newTerminal: () => openWorkspaceTab('terminal', prev => ({ ...prev, terminalNonce: ++terminalNonceSeq })),
     consumeTerminalNonce: (nonce) => {
       if (!nonce) return
       ui.set((state) => {
@@ -1341,6 +1651,7 @@ export function createTeam() {
     closeWorkspaceTab: (tabId) => {
       if (typeof tabId !== 'string' || tabId === '') return
       const snap = roster.getSnapshot()
+      let held
       ui.set((state) => {
         if (!state.rightPanel) return state
         const prev = normalizeRightPanel(state.rightPanel)
@@ -1351,34 +1662,55 @@ export function createTeam() {
         const remaining = prev.tabs.filter(id => id !== targetId)
         const nextPreviews = { ...prev.previews }
         if (isPreviewTabId(targetId)) delete nextPreviews[targetId]
+        const { [targetId]: from, ...openedFrom } = prev.openedFrom ?? {}
+        const owner = snap.byId?.[state.details]?.id ?? snap.roomsById?.[state.details]?.id
+        const back = state.view === 'workspace' && prev.tab === targetId && (state.workerTabs?.[owner] ?? []).some(tab => tab.id === from)
+          ? { view: 'worker', worker: from } : null
         if (remaining.length > 0) {
           const sideChats = { ...prev.sideChats }
           delete sideChats[targetId]
+          const peeked = prev.peek === targetId ? remaining.findLast(id => prev.collapsedPreviewTabs.includes(id)) ?? null : null
+          const nextPeek = prev.peek === targetId ? peeked : prev.peek
+          const nextCollapsed = prev.collapsedPreviewTabs.filter(id => id !== targetId)
           const nextRightPanel = syncActivePreviewFields({
             ...prev,
             tabs: remaining,
-            tab: prev.tab === targetId ? remaining[remaining.length - 1] : prev.tab,
+            tab: prev.tab === targetId ? peeked ?? remaining[remaining.length - 1] : prev.tab,
+            peek: nextPeek,
+            peekFrom: (nextPeek || nextCollapsed.length > 0) ? prev.peekFrom : null,
             previews: nextPreviews,
-            collapsedPreviewTabs: prev.collapsedPreviewTabs.filter(id => id !== targetId),
+            openedFrom,
+            collapsedPreviewTabs: nextCollapsed,
             ...(targetId === 'changes' ? { changes: null } : {}),
             ...(targetId === 'trajectory' ? { trace: null } : {}),
             ...(targetId === 'agent-subagents' ? { agentSubagents: null } : {}),
             ...(targetId.startsWith('agent-side:') ? { sideChats } : {}),
             ...(targetId === 'terminal' ? { terminalNonce: 0 } : {}),
           })
+          if (prev.peek === targetId && peeked === null && state.view === 'workspace' && prev.tab === targetId) {
+            const from = prev.peekFrom ?? {}
+            const panel = remaining.includes(from.tab)
+              ? syncActivePreviewFields({ ...nextRightPanel, tab: from.tab, peek: null, peekFrom: null })
+              : { ...nextRightPanel, peek: null, peekFrom: null }
+            saveSessionWorkspace(shown.getSnapshot(), panel)
+            held = { id: state.details, panel, from }
+            return { ...state, ...CLOSED_PANEL }
+          }
           saveSessionWorkspace(shown.getSnapshot(), nextRightPanel)
           return {
             ...state,
             rightPanel: nextRightPanel,
+            ...back,
           }
         }
         saveSessionWorkspace(shown.getSnapshot(), null)
+        if (back) return { ...state, rightPanel: null, ...back }
         if (state.view !== 'workspace') return { ...state, rightPanel: null }
         const subjectId = state.details
         const bot = subjectId ? snap.byId?.[subjectId] : undefined
         const room = subjectId ? snap.roomsById?.[subjectId] : undefined
         if (!restoreCollapsed && (bot || room)) {
-          const hasSide = Boolean(bot && state.side && (snap.sideChats?.[bot.id] ?? []).some(chat => chat?.id === state.side))
+          const hasSide = Boolean(bot && state.side && (snap.sideChats?.[bot.id] ?? []).some(entry => entry?.id === state.side))
           const hasBotBrowser = Boolean(
             bot
             && snap.browser === true
@@ -1408,18 +1740,10 @@ export function createTeam() {
             task: null,
           }
         }
-        return {
-          ...state,
-          details: null,
-          view: 'details',
-          renaming: false,
-          tab: null,
-          side: null,
-          task: null,
-          panelYield: false,
-          rightPanel: null,
-        }
+        held = { id: state.details, panel: null, from: (prev.peek === targetId || restoreCollapsed) ? prev.peekFrom : null }
+        return { ...state, ...CLOSED_PANEL }
       })
+      if (held?.id) store.keepClosedPanel(held.id, held.panel, held.from)
     },
     closeOtherWorkspaceTabs: (keepTabId) => {
       if (typeof keepTabId !== 'string' || keepTabId === '') return
@@ -1472,46 +1796,36 @@ export function createTeam() {
       })
     },
     closeRightPanel: () => actions.closePanel(),
-    toggleRightPanel: () => {
+    // The shortcut closes any page (`anyPage`); Classic Agent's header button goes from the browser to Files.
+    toggleRightPanel: ({ anyPage = false } = {}) => {
       const state = ui.getSnapshot()
-      if (state.details && state.view === 'workspace') actions.closePanel()
+      const id = shown.getSnapshot()
+      const snap = roster.getSnapshot()
+      const inTeam = Boolean(id && (snap.byId?.[id] || snap.roomsById?.[id]))
+      // A narrow window folds the open panel away: the toggle then brings it back.
+      if (state.details && panelFolded(state.view)) ui.set(value => ({ ...value, panelYield: true }))
+      else if (state.details && (anyPage || inTeam || state.view === 'workspace')) actions.closePanel()
+      else if (inTeam || (!state.details && id && store.closedPanel(id)?.view === 'workspace')) actions.openPanel(id)
       else actions.openFiles()
     },
-    canReferenceChat: () => true,
-    referenceChat: (sessionId, insertion) => chat.emit('reference-chat', { sessionId, insertion }),
     mentionWorkspaceFile: (sessionId, relPath) => {
       const clean = String(relPath ?? '').trim()
       if (!clean) return
       const text = /\s/.test(clean) ? `@"${clean}" ` : `@${clean} `
       chat.emit('insert-file-mention', { sessionId: sessionId ?? shown.getSnapshot(), path: clean, text })
     },
-    speech: () => (roster.getSnapshot().speech === true ? speechClient : undefined),
     hasPluginMic: () => false,
-    voiceSetup: (providerId) => (roster.getSnapshot().speech === true && providerId !== undefined
-      ? { prepare: () => requestPreparation(speechClient, providerId) }
-      : null),
     noteTurnFacts: (sessionId, facts) => sessionStore.noteTurnFacts(sessionId, facts),
     noteAgentSessionView: (sessionId, throughTurn) => {
       if (throughTurn === null && agentReadingView?.sessionId !== sessionId) return
       agentReadingView = throughTurn === null ? null : { sessionId, throughTurn }
       scheduleAgentReading()
     },
-    closingReply: (sessionId, turn) => sessionStore.closingReply(sessionId, turn),
-    turnFacts: sessionId => sessionStore.turnFacts(sessionId),
-    watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
-    workflowScope,
-    watchWorkflowScope: (sessionId, listener) => {
-      let previous = workflowScope(sessionId)
-      return sessions.subscribe(() => {
-        const next = workflowScope(sessionId)
-        if (next === previous) return
-        previous = next
-        listener()
-      })
-    },
     noteSent: (sessionId, meta) => sessionStore.noteSent(sessionId, meta),
     noteReplyArrival: (sessionId, delta) => sessionStore.noteReplyArrival(sessionId, delta),
     reconnectFeed: () => { restartFeed() },
+    canGoBack: () => navigationHistory.getSnapshot().back,
+    canGoForward: () => navigationHistory.getSnapshot().forward,
     navigateHistory: direction => navigationHistory.navigate(direction),
   }
 
@@ -1668,6 +1982,8 @@ export function createTeam() {
     }
     read()
     const stopUpdates = updateCtrl.start()
+    const stopAccountExternal = accountBridge.subscribeExternal()
+    void accountBridge.refresh()
     const stopBotCompletions = watchBotCompletions({
       roster,
       sessions,
@@ -1740,6 +2056,16 @@ export function createTeam() {
         onAllowForeground: botId => actions.computerAllowForeground(botId),
       }),
       installFrameSync(),
+      retainResizeListener(),
+      shown.subscribe(() => {
+        const id = shown.getSnapshot()
+        const snap = roster.getSnapshot()
+        const remembered = snap.agentOf?.[id] !== undefined ? id : conversationFor(snap, id)?.id ?? ownerOfSession(snap, id)?.id
+        try {
+          if (remembered) globalThis.sessionStorage?.setItem(SESSION_STORAGE.desktopSession, remembered)
+          else globalThis.sessionStorage?.removeItem(SESSION_STORAGE.desktopSession)
+        } catch { /* storage unavailable */ }
+      }),
       roster.subscribe(() => { questionDrafts.reconcileRoster(roster.getSnapshot()) }),
       userQuestions.subscribe(reconcileBlockingQuestions),
       status.subscribe(reconcileBlockingQuestions),
@@ -1750,6 +2076,7 @@ export function createTeam() {
     return () => {
       stopped = true
       stopUpdates()
+      stopAccountExternal()
       restartFeed = () => {}
       stopBotCompletions()
       stopInboxReads()
@@ -1788,6 +2115,9 @@ export function createTeam() {
     useBotCompletions: createSourceHook(botCompletions),
     useSessions: createSourceHook(sessions),
     useSessionStatus: createSourceHook(status),
+    usePendingInteractions: createSourceHook(status),
+    useFrame: createSourceHook(withResizeTracking(frame)),
+    useSidebarPref: createSourceHook(withResizeTracking(effectiveSidebarPref)),
     useSessionRetainInfo(id, selector) {
       return useSelect(sessions, list => selector(list.byId[id]))
     },
@@ -1827,5 +2157,5 @@ export function createTeam() {
     connection: () => connection.getSnapshot(),
     browserTabs: () => browserTabs.getSnapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, start }
+  return { actions, hooks, snapshots, sessionHook, chat, start, attachDshSessionServices, classic: { ...classic, actions } }
 }

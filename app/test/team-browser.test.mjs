@@ -14,6 +14,7 @@ const stubs = {
 const entryCode = `
   export { createTeam } from './ui/src/team.js'
   export { MAIN_PANEL_SLOT, slots } from './ui/src/slots.js'
+  export { watchEmbeddedPanel } from './ui/src/embedded-panel.js'
   export { matchGlobalShortcut } from './ui/src/shortcuts.js'
   export { closeActiveSurface, reloadActiveSurface } from './ui/src/surface-shortcuts.js'
   export { paintMode } from './ui/src/mode.js'
@@ -291,6 +292,7 @@ test('history follows the visible desktop page across modes and skips unregister
   const { actions, snapshots } = team
   const availability = () => plain(readHook(team.hooks.useNavigationHistory))
   const unregister = exports.slots.register({ name: exports.MAIN_PANEL_SLOT, key: 'sample' }, () => null)
+  const unregisterSayHand = exports.slots.register({ name: exports.MAIN_PANEL_SLOT, key: 'sayhand' }, () => null)
   const stop = team.start()
   try {
     await tick()
@@ -323,10 +325,74 @@ test('history follows the visible desktop page across modes and skips unregister
     assert.equal(snapshots.ui().libraryRequest.mode, 'library')
     assert.equal(actions.navigateHistory('forward'), true)
     assert.equal(snapshots.ui().pluginCenterOpen, true)
+    actions.openSidebarPanel('sayhand')
+    await tick()
+    assert.equal(actions.navigateHistory('back'), true)
+    assert.equal(snapshots.ui().pluginCenterOpen, true)
+    assert.equal(actions.navigateHistory('forward'), true)
+    assert.equal(snapshots.ui().sidebarPanelId, 'sayhand')
+    assert.equal(snapshots.ui().pluginCenterOpen, false)
   } finally {
+    unregisterSayHand()
     unregister()
     stop()
   }
+})
+
+test('Flow keeps one native placement per rectangle and detaches for overlays and hidden windows', () => {
+  const { exports } = createHarness()
+  const calls = []
+  let resized
+  let mutated
+  let scheduled
+  let overlay
+  const win = Object.assign(new EventTarget(), {
+    ResizeObserver: class {
+      constructor(callback) { resized = callback }
+      observe() {}
+      disconnect() { resized = undefined }
+    },
+    MutationObserver: class {
+      constructor(callback) { mutated = callback }
+      observe() {}
+      disconnect() { mutated = undefined }
+    },
+    requestAnimationFrame(callback) { scheduled = callback; return 1 },
+    cancelAnimationFrame() { scheduled = undefined },
+  })
+  const ownerDocument = Object.assign(new EventTarget(), {
+    defaultView: win, body: {}, querySelectorAll: () => overlay ? [overlay] : [],
+  })
+  const rect = { x: 230, y: 52, width: 770, height: 600 }
+  const element = { ownerDocument, getBoundingClientRect: () => ({
+    ...rect, left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height,
+  }) }
+  const stop = exports.watchEmbeddedPanel(element, (action, bounds) => calls.push([action, bounds && plain(bounds)]))
+  resized()
+  assert.deepEqual(calls, [['show', rect]])
+  rect.x = 100
+  rect.width = 900
+  resized()
+  assert.deepEqual(calls.at(-1), ['show', rect])
+  overlay = { getBoundingClientRect: () => ({ left: 80, top: 60, right: 470, bottom: 182, width: 390, height: 122 }) }
+  mutated()
+  scheduled()
+  resized()
+  assert.equal(calls.length, 3)
+  assert.equal(calls.at(-1)[0], 'hide')
+  overlay = undefined
+  mutated()
+  scheduled()
+  ownerDocument.hidden = true
+  ownerDocument.dispatchEvent(new Event('visibilitychange'))
+  ownerDocument.hidden = false
+  ownerDocument.dispatchEvent(new Event('visibilitychange'))
+  mutated()
+  stop()
+  assert.deepEqual(calls.map(([name]) => name), ['show', 'show', 'hide', 'show', 'hide', 'show', 'hide'])
+  assert.equal(scheduled, undefined)
+  assert.equal(mutated, undefined)
+  assert.equal(resized, undefined)
 })
 
 test('createTeam leaves browser actions undefined when no desktop bridge is present', () => {
@@ -513,6 +579,8 @@ test('createTeam wires Bot Browser actions, unified right sidebar coexistence, s
     team.actions.closePanel()
     team.actions.openFiles()
     team.actions.browserPick('b1', tab3)
+    assert.deepEqual(plain(readHook(team.hooks.useUi).rightPanel.tabs), ['files', 'terminal'])
+    team.actions.closeWorkspaceTab('terminal')
     team.actions.setRightPanelTab('files')
     team.actions.closeWorkspaceTab('files')
     ui = readHook(team.hooks.useUi)
@@ -675,6 +743,9 @@ test('paintMode syncs data-ds-dark-theme and html[data-ds-theme-source] for Elec
   const indexHtml = readFileSync(fileURLToPath(new URL('../ui/index.html', import.meta.url)), 'utf8')
   assert.match(materialCss, /body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-frame/)
   assert.match(materialCss, /body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-side/)
+  assert.match(materialCss, /--bt-leftcol-fill:\s*color-mix\(in srgb,\s*var\(--bt-sidebar\) 88%,\s*transparent\)/)
+  assert.match(materialCss, /\.dsb-frame\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--bt-sidebar\) 88%,\s*transparent\)/)
+  assert.match(materialCss, /\.dsb-titlebar\s*\{\s*background:\s*transparent/)
   assert.match(materialCss, /html:not\(\[data-fullscreen\]\) body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.dsb-main,\s*html:not\(\[data-fullscreen\]\) body:not\(\[data-bt-material="off"\]\):not\(\[data-bt-bg\]\)\s*\.bt-panel/s)
   assert.doesNotMatch(materialCss, /_frame|_sidebarCol|_centerCol|_rightbarCol|\.dsb-rightbar\b/)
   assert.match(preloadSrc, /querySelector\('\.bt-panel, div\[class\*="_rightbarCol"\]'\)/)
@@ -1389,12 +1460,19 @@ test('the conversation sidebar persists its width and collapses independently of
 
 test('App keeps drawer focus and routes Agent transcripts without duplicate header feedback', async (t) => {
   const appStubs = {
+    'mouse-navigation-lazy.js': 'export const attachLazyMouseNavigation = () => () => {}',
+    'classic-session-data.js': 'export const createClassicSessionData = () => null',
+    'right-plugin-bridge.js': 'export const syncPluginSideApps = () => () => {}',
+    'library-page-model.js': 'export const librarySourceTarget = () => null',
+    'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false',
+    'todo-island.js': 'export const TodoIslandPod = () => null; export const hasActiveTodos = () => false',
+    'classic-goal-island.js': 'export const ClassicGoalIslandPod = () => null',
     'activity-row.js': 'export const ActivityIndicator = () => null',
     'characters.js': 'export const maskOf = () => ""',
     'error-boundary.js': 'export const ChatErrorBoundary = ({ children }) => children; export const CardErrorBoundary = ({ children }) => children',
     'enter-key.js': 'export const sendsOnEnter = () => true; export const isImeComposing = () => false',
     'feedback.js': 'export const ErrorToast = () => null',
-    'header.js': 'export const HeaderPill = () => null; export const ConnectionIslandPod = () => null',
+    'header.js': 'export const InlineCleanHistory = () => null; export const HeaderPill = () => null; export const ConnectionIslandPod = () => null',
     'island.js': 'export const DynamicIsland = () => null',
     'i18n.js': `export const t = (s, vars = {}) => s.replaceAll('{count}', vars.count); export const language = () => "en"`,
     'icons.js': `
@@ -1407,6 +1485,8 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       export const PuzzleIcon = () => null
       export const ClockIcon = () => null
       export const HomeIcon = () => null
+      export const MicIcon = () => null
+      export const SlidersIcon = () => null
       export const DiffIcon = () => null
       export const FileIcon = () => null
       export const FolderIcon = () => null
@@ -1432,7 +1512,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'appearance.js': 'export const appearanceCss = () => ""; export const backgroundShown = () => false; export const effectiveBackground = () => undefined; export const onSafeAppearance = () => () => {}; export const pictureUrl = () => ""; export const safeAppearance = () => false; export const setPinnedPicture = () => {}; export const watchSafeAppearance = () => () => {}',
     'computer.js': 'export const ComputerIndicator = () => null',
     'api.js': 'export const call = async () => ({})',
-    'shared-appearance.js': 'export const readAppearance = () => ({})',
+    'shared-appearance.js': 'export const readAppearance = value => value ?? {}',
     'mode.js': 'export const paintMode = () => {}',
     'chat.js': 'export const Chat = () => null',
     'classic-sidebar.js': 'export const AgentEmptyHero = () => null; export const ClassicHeader = () => null; export const ClassicSidebar = (props) => ({ type: "classic-sidebar", props })',
@@ -1454,12 +1534,26 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     'session-history.js': 'export const attachMouseNavigation = () => () => {}',
     'shortcuts-model.js': 'export const resolveMouseShortcutEvent = () => ({ bound: false }); export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
-    'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const SlotErrorBoundary = ({ children }) => children; export const slots = {}; export const useSlotEntries = () => []',
+    'slots.js': `
+      export const RIGHT_PANE_TAB_SLOT = "rp"
+      export const MAIN_PANEL_SLOT = "main"
+      export function SlotEntryView() {}
+      export const ShellOverlayHost = () => null
+      export const SlotErrorBoundary = ({ children }) => children
+      export const slots = {
+        register(entry, component) {
+          globalThis.__testSidebarPanels.set(entry.key, { ...entry, component })
+          return () => globalThis.__testSidebarPanels.delete(entry.key)
+        },
+      }
+      export const useSlotEntries = () => []
+    `,
     'team.js': 'export const createTeam = () => globalThis.__testTeam',
     'agent-automations.js': 'export const AgentAutomationsPage = () => null',
     'agent-summary.js': 'export const AgentSummaryDock = () => null',
     'library-page.js': 'export const LibraryPage = () => null',
     'agent-summary-button.js': 'export const AgentSummaryButton = () => null',
+    'agent-session-mode.js': 'export const AgentSessionMode = () => null',
     'agent-subagents-model.js': 'export const useAgentSubagents = () => null',
     'agent-workspace-dialog.js': 'export const AgentWorkspaceDialog = () => null',
     'native-agent-controls.js': 'export const AgentPermissions = () => null',
@@ -1475,6 +1569,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     write: false,
     logLevel: 'silent',
     external: ['react', 'react-dom'],
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
     plugins: [{
       name: 'app-narrow-stubs',
       setup(bundler) {
@@ -1549,6 +1644,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     return sessionHooks.get(id)
   }
   let settingsOpens = 0
+  let settings = null
   let inboxOpens = 0
   let inbox = false
   let sidebarPref = 'open'
@@ -1562,7 +1658,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     sessionHook,
     chat: { on: () => () => {} },
     snapshots: {
-      ui: () => ({ inbox, libraryRequest, pluginCenterOpen, sidebarPanelId, agentPage }),
+      ui: () => ({ inbox, libraryRequest, pluginCenterOpen, sidebarPanelId, agentPage, settings }),
       roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
       sessions: () => ({ byId: {}, ids: [] }),
       status: () => new Map(),
@@ -1587,6 +1683,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     actions: {
       setChatCovered(covered) { chatCovered = covered },
       closePanel() {},
+      closeAgentWorkspace() {},
       setSidebarPref(pref) { sidebarPref = pref },
       setSidebarWidth() {},
       setLeftDrawer() {},
@@ -1602,7 +1699,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
       closePluginCenter() { pluginCenterOpen = false },
       openSession(id) { shownId = id },
       openAgent() {},
-      openInbox() { inboxOpens += 1; inbox = true; libraryRequest = null; pluginCenterOpen = false },
+      openInbox() { inboxOpens += 1; inbox = true; libraryRequest = null; pluginCenterOpen = false; sidebarPanelId = null },
       closeInbox() { inbox = false },
       openSettings() { settingsOpens += 1 },
       selectPanel() {},
@@ -1623,8 +1720,14 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
   }
 
   const winListeners = new Map()
+  const winEvents = []
   const win = {
     innerWidth: 600,
+    dispatchEvent(event) {
+      winEvents.push(event.type)
+      for (const listener of winListeners.get(event.type) ?? []) listener(event)
+      return true
+    },
     addEventListener: (k, fn) => {
       const list = winListeners.get(k) ?? []
       list.push(fn)
@@ -1639,6 +1742,10 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
   }
   const docListeners = new Map()
   const doc = {
+    dispatchEvent(event) {
+      for (const listener of docListeners.get(event.type) ?? []) listener(event)
+      return true
+    },
     documentElement: { hasAttribute: () => false, dataset: {}, style: { setProperty() {} } },
     body: { dataset: {}, toggleAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
     activeElement: null,
@@ -1665,8 +1772,10 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
     window: win,
     document: doc,
+    Event,
     navigator: { platform: 'MacIntel', userAgent: 'Mac' },
     __testTeam: team,
+    __testSidebarPanels: new Map(),
     __testEscape: null,
     __testMatchShortcut: null,
   }
@@ -1708,11 +1817,22 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
 
   // 1. Narrow closed: mobile menu button is mounted, scrim is absent.
   let tree = render()
+  const appearanceEvents = () => winEvents.filter(type => type === 'ds-bot:appearance-changed').length
+  assert.equal(appearanceEvents(), 1)
+  tree = render()
+  assert.equal(appearanceEvents(), 1, 'unchanged appearance should produce no extra native updates')
+  const initialRoster = appRoster
+  appRoster = { ...appRoster, prefs: { appearance: { css: '.dsb-titlebar { color: rgb(100, 150, 200) }' } } }
+  tree = render()
+  assert.equal(appearanceEvents(), 2, 'constructed stylesheet changes should notify the native caption bridge')
+  appRoster = initialRoster
+  tree = render()
+  assert.equal(appearanceEvents(), 3, 'removing the user stylesheet should restore the native caption ink')
   const rail = () => {
     const entry = findAll(tree, n => n.type?.name === 'NavigationRail')[0]
     return entry.type(entry.props)
   }
-  const railTools = () => Array.from(rail().props.children, node => (
+  const railTools = () => Array.from(rail().props.children.filter(Boolean), node => (
     typeof node.type === 'function' ? node.type(node.props) : node
   ))
   const tool = id => railTools().find(node => node.props['data-tool'] === id)
@@ -1788,6 +1908,31 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
   assert.equal(focusCalls, 3)
   pressTool('conversations')
 
+  await t.test('MoMo Go opens from the narrow Bot drawer and yields to settings and Inbox', () => {
+    const panel = () => findAll(tree, n => n.type?.name === 'SlotEntryView')[0]
+    const previousSession = shownId
+    findAll(tree, n => n.props?.className === 'dsb-mobile-menu')[0].props.onClick()
+    tree = render()
+    pressTool('sayhand')
+    assert.equal(tool('sayhand').props['aria-label'], 'MoMo Go')
+    assert.equal(tool('sayhand').props['aria-current'], 'page')
+    assert.equal(panel().props.entry.key, 'sayhand')
+    assert.equal(panel().props.owner.covered, false)
+    assert.equal(chatCovered, true)
+    assert.equal(findAll(tree, n => n.props?.className === 'dsb-drawer-scrim' || n.props?.className === 'dsb-mobile-menu').length, 0)
+    settings = 'general'
+    tree = render()
+    assert.equal(panel().props.owner.covered, true)
+    settings = null
+    tree = render()
+    assert.equal(panel().props.owner.covered, false)
+    pressTool('inbox')
+    assert.equal(panel(), undefined)
+    pressTool('conversations')
+    assert.equal(chatCovered, false)
+    assert.equal(shownId, previousSession)
+  })
+
   // 7c. Re-open and dismiss via drag-to-rail (`setLeftDrawer(false)` then `setSidebarPref('rail')`
   // in the same event): second dismiss preserves the pending focus restore.
   findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu')[0].props.onClick()
@@ -1839,7 +1984,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
   tree = render()
   assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 0)
 
-  sandbox.__testSidebarPanels = new Map([['sample', { key: 'sample' }]])
+  sandbox.__testSidebarPanels.set('sample', { key: 'sample' })
   const panelNode = () => findAll(tree, n => n.type?.name === 'SidebarMainPanel')[0]
   const chatSeat = () => findAll(tree, n => n.props?.className === 'dsb-conversation-seat')[0]
   const botSidebar = () => findAll(tree, n => n.type?.name === 'TeamSidebar')[0]
@@ -1890,7 +2035,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
 
     appRoster = { ...appRoster, inbox: { count: 2 } }
     tree = render()
-    assert.deepEqual(toolIds(), ['conversations', 'inbox', 'plugins', 'library', 'settings'])
+    assert.deepEqual(toolIds(), ['conversations', 'sayhand', 'inbox', 'plugins', 'library', 'settings'])
     assert.deepEqual(selected(), ['conversations'])
     assert.equal(tool('inbox').props['aria-label'], 'Inbox, 2 waiting for you')
     assert.equal(findAll(tool('inbox'), node => node.props?.className === 'dsb-nav-pending').length, 1)
@@ -1901,7 +2046,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     tree = render()
     assert.equal(botSidebar().props.wide, false)
     assert.equal(botSidebar().props.useSidebarPref(pref => pref), 'hidden')
-    assert.deepEqual(toolIds(), ['conversations', 'inbox', 'plugins', 'library', 'settings'])
+    assert.deepEqual(toolIds(), ['conversations', 'sayhand', 'inbox', 'plugins', 'library', 'settings'])
 
     pressTool('inbox')
     assert.deepEqual(selected(), ['inbox'])
@@ -1938,7 +2083,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     assert.deepEqual(selected(), ['library'])
     team.actions.setSurface('agent')
     tree = render()
-    assert.deepEqual(toolIds(), ['conversations', 'automations', 'plugins', 'library', 'settings'])
+    assert.deepEqual(toolIds(), ['conversations', 'sayhand', 'automations', 'plugins', 'library', 'settings'])
     assert.deepEqual(selected(), ['conversations'])
     assert.equal(libraryPanel().props.active, false, 'mode changes leave the Library mounted and inactive')
     assert.equal(chatSeat().props.hidden, false)
@@ -1974,6 +2119,62 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     classicSidebar().props.actions.toggleSidebar()
     tree = render()
     assert.equal(section('dsb-side').props.inert, undefined)
+    sandbox.dsBotApp = { applicationMenu() {} }
+    const titlebar = () => findAll(tree, node => node.type?.name === 'DesktopTitlebar')[0]
+    pressTool('sayhand')
+    assert.deepEqual(selected(), ['sayhand'])
+    assert.equal(titlebar().props.sidebarDisabled, true)
+    assert.equal(findAll(titlebar(), node => node.type?.name === 'HistoryButtons').length, 1)
+    assert.equal(section('dsb-side').props.inert, true)
+    assert.equal(chatSeat().props.hidden, true)
+    pressTool('automations')
+    assert.deepEqual(selected(), ['automations'])
+    assert.equal(titlebar().props.sidebarDisabled, false)
+    assert.equal(section('dsb-side').props.inert, undefined)
+    pressTool('sayhand')
+    assert.equal(section('dsb-agent-page'), undefined)
+    pressTool('conversations')
+    assert.equal(chatSeat().props.hidden, false)
+    assert.equal(shownId, previousSession)
+    delete sandbox.dsBotApp
+  })
+
+  await t.test('Flow installation publishes one rail entry and removing Flow returns to the same chat', async () => {
+    const previousSession = shownId
+    let publish
+    let initial
+    sandbox.dsBotApp = { flow: {
+      onStatus(listener) { publish = listener; return () => { publish = null } },
+      status: () => new Promise(resolve => { initial = resolve }),
+    } }
+    tree = render()
+    assert.equal(tool('momo-flow'), undefined)
+    publish({ installed: true, state: 'stopped' })
+    initial({ installed: false, state: 'uninstalled' })
+    await tick()
+    tree = render()
+    assert.deepEqual(railTools().map(node => node.props['data-tool']), ['conversations', 'sayhand', 'automations', 'plugins', 'library', 'momo-flow', 'settings'])
+    pressTool('momo-flow')
+    const panel = () => findAll(tree, n => n.type?.name === 'SlotEntryView')[0]
+    assert.equal(panel().props.entry.key, 'momo-flow')
+    assert.equal(panel().props.owner.covered, false)
+    assert.equal(chatSeat().props.hidden, true)
+    assert.equal(tool('momo-flow').props['aria-current'], 'page')
+    pressTool('plugins')
+    assert.equal(panel(), undefined)
+    surfaceMode = 'bot'
+    tree = render()
+    assert.equal(tool('momo-flow').props['aria-label'], 'MoMo Flow')
+    pressTool('momo-flow')
+    publish({ installed: false, state: 'uninstalled' })
+    tree = render()
+    assert.equal(tool('momo-flow'), undefined)
+    assert.equal(panel(), undefined)
+    assert.equal(chatSeat().props.hidden, false)
+    assert.equal(shownId, previousSession)
+    delete sandbox.dsBotApp
+    tree = render()
+    assert.equal(publish, null)
   })
 
   surfaceMode = 'agent'

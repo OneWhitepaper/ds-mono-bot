@@ -113,7 +113,7 @@ export function CapabilityForm({ draft, setDraft, items, actions, onClose, requi
       h(Field, { label: 'Environment (JSON)', value: draft.envText, onChange: value => set('envText', value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })) : null,
     draft.kind === 'mcp' && draft.transport === 'streamable-http' ? h(Fragment, null,
       h(Field, { label: 'URL', value: draft.url, onChange: value => set('url', value) }),
-      h(Field, { label: 'Headers (JSON)', value: draft.headersText, onChange: value => set('headersText', value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })) : null,
+      h(Field, { label: 'Headers', value: draft.headersText, onChange: value => set('headersText', value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })) : null,
     draft.kind === 'skill' ? h(Field, { label: 'Skill instructions', value: draft.content, onChange: value => set('content', value), multiline: true }) : null,
     draft.kind === 'pack' ? h(Fragment, null,
       available.length === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Save an MCP server or skill first.')))

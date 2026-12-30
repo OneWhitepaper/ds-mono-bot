@@ -2,22 +2,72 @@
 // and the DSH plugin client. Reads offline release data generated from release-notes.json
 // and CHANGELOG.md, follows --bt-* theme tokens, and shows only the current version's
 // highlights (with a footer link to the full GitHub changelog for earlier releases).
-import { createElement as h, useId, useMemo, useRef } from 'react'
-import { MOMO_REPO_URL } from '../shared/brand.js'
-import { MAIN_LOOK } from './characters.js'
+import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { MAIN_LOOK } from '../shared/characters.js'
 import { language, t } from './i18n.js'
-import { CloseIcon } from './icons.js'
-import { toTraditional } from './locales/traditional-chinese.js'
+import { ArrowUpRightIcon, CloseIcon } from './icons.js'
+import { toTraditional } from './locales/zh-tw.js'
 import { BotMark } from './mark.js'
+import { matchProviderId, ProviderLogo } from './provider-logos.js'
+import { ESCAPE_PRIORITY } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { ReleaseNotesCardCarousel } from './release-notes-cards.js'
 import {
   cleanSemver,
+  filterReleaseCards,
   getReleaseEntry,
   RELEASE_NOTES,
+  safeHttpsUrl,
   selectReleaseNotes,
 } from '../shared/release-notes.js'
 
-const DEFAULT_RELEASES_URL = `${MOMO_REPO_URL}/releases`
+const DEFAULT_RELEASES_URL = 'https://github.com/OneWhitepaper/ds-mono-bot/releases'
+
+function localizeSponsor(sponsor) {
+  if (!sponsor) return undefined
+  return {
+    ...sponsor,
+    title: toTraditional(sponsor.title),
+    body: toTraditional(sponsor.body),
+    ...(sponsor.ctaLabel ? { ctaLabel: toTraditional(sponsor.ctaLabel) } : {}),
+    ...(sponsor.setupLabel ? { setupLabel: toTraditional(sponsor.setupLabel) } : {}),
+  }
+}
+
+function localizeCardAction(action) {
+  if (!action) return undefined
+  if (action.type === 'choice') {
+    return {
+      ...action,
+      options: action.options.map(opt => ({
+        ...opt,
+        label: toTraditional(opt.label),
+        ...(opt.statusLabel ? { statusLabel: toTraditional(opt.statusLabel) } : {}),
+      })),
+    }
+  }
+  if (action.type === 'toggle') {
+    return {
+      ...action,
+      ...(action.onLabel ? { onLabel: toTraditional(action.onLabel) } : {}),
+      ...(action.offLabel ? { offLabel: toTraditional(action.offLabel) } : {}),
+    }
+  }
+  if (action.type === 'navigate') {
+    return { ...action, label: toTraditional(action.label) }
+  }
+  return action
+}
+
+function localizeCards(cards) {
+  if (!Array.isArray(cards) || cards.length === 0) return undefined
+  return cards.map(card => ({
+    ...card,
+    title: toTraditional(card.title),
+    ...(card.summary ? { summary: toTraditional(card.summary) } : {}),
+    ...(card.action ? { action: localizeCardAction(card.action) } : {}),
+  }))
+}
 
 function localizeBlock(entry, loc) {
   const picked = selectReleaseNotes(entry, loc)
@@ -27,8 +77,10 @@ function localizeBlock(entry, loc) {
     return {
       ...picked,
       ...(picked.intro ? { intro: toTraditional(picked.intro) } : {}),
+      ...(picked.cards ? { cards: localizeCards(picked.cards) } : {}),
       items: picked.items.map(toTraditional),
       ...(picked.outro ? { outro: toTraditional(picked.outro) } : {}),
+      ...(picked.sponsor ? { sponsor: localizeSponsor(picked.sponsor) } : {}),
     }
   }
   return picked
@@ -39,10 +91,17 @@ export function ReleaseNotesDialog({
   notesUrl = null,
   releases = RELEASE_NOTES,
   leaving = false,
+  readOnly = false,
+  prefs = null,
+  updateChannel = null,
+  platform = 'desktop',
+  actions = null,
   onClose,
+  onSetupProvider,
 }) {
   const titleId = useId()
   const dialogRef = useRef(null)
+  const deckRef = useRef(null)
   const locale = language()
 
   const cleanCurrent = cleanSemver(current)
@@ -60,21 +119,90 @@ export function ReleaseNotesDialog({
     : t('Release notes')
   const subtitle = entry?.date || ''
 
-  const changelogHref = typeof notesUrl === 'string' && notesUrl.startsWith('https://')
-    ? notesUrl
-    : DEFAULT_RELEASES_URL
+  const changelogHref = safeHttpsUrl(notesUrl) ?? DEFAULT_RELEASES_URL
+  const cards = useMemo(
+    () => (block?.cards ? filterReleaseCards(block.cards, platform) : []),
+    [block, platform],
+  )
+  const sponsor = block?.sponsor ?? null
+  const sponsorProvider = sponsor?.provider ?? null
+  const sponsorHref = sponsor ? safeHttpsUrl(sponsor.url) : undefined
+
+  // Verify the provider ID is an official built-in preset before exposing "Configure",
+  // so a pre-existing custom gateway sharing the same ID is never opened as the sponsor.
+  const canProbeProvider = !readOnly
+    && Boolean(sponsorProvider)
+    && typeof onSetupProvider !== 'function'
+    && typeof actions?.openSettings === 'function'
+    && typeof actions?.providers === 'function'
+    && typeof actions?.providerDetail === 'function'
+  const [verifiedSetup, setVerifiedSetup] = useState(null)
+  useEffect(() => {
+    if (!canProbeProvider) return undefined
+    let live = true
+    void Promise.resolve(actions.providerDetail(sponsorProvider))
+      .then((detail) => {
+        if (!live) return
+        if (detail?.preset === true) {
+          setVerifiedSetup({
+            provider: sponsorProvider,
+            actions,
+            route: `${detail.isNew === true ? 'new' : 'provider'}:${sponsorProvider}`,
+          })
+        } else {
+          setVerifiedSetup(null)
+        }
+      })
+      .catch(() => {
+        if (live) setVerifiedSetup(null)
+      })
+    return () => { live = false }
+  }, [canProbeProvider, sponsorProvider, actions])
+
+  const hasVerifiedRoute = canProbeProvider
+    && verifiedSetup !== null
+    && verifiedSetup.provider === sponsorProvider
+    && verifiedSetup.actions === actions
+  const canSetupSponsor = !readOnly && Boolean(sponsorProvider) && (typeof onSetupProvider === 'function' || hasVerifiedRoute)
+  const handleSetupSponsor = () => {
+    if (leaving || readOnly || !sponsorProvider) return
+    if (typeof onSetupProvider === 'function') {
+      onSetupProvider(sponsorProvider)
+      return
+    }
+    if (!hasVerifiedRoute) return
+    onClose?.()
+    actions?.openSettings?.('models', verifiedSetup.route)
+  }
+  const sponsorLinkLabel = sponsor?.ctaLabel || (sponsorProvider ? t('Get API key') : t('Learn more'))
+  const hasSponsorLogo = Boolean(sponsorProvider && matchProviderId({ provider: sponsorProvider }) !== null)
+  const sponsorLogo = hasSponsorLogo ? h(ProviderLogo, { provider: sponsorProvider, size: 20 }) : null
+
+  const changelog = h('a', {
+    className: 'bt-rn-link',
+    href: changelogHref,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  }, t('Full changelog'))
+  const notes = entry && block ? h('div', { className: 'bt-rn-section' },
+    block.intro ? h('p', { className: 'bt-rn-intro' }, block.intro) : null,
+    h('ul', { className: 'bt-rn-list' },
+      block.items.map((item, idx) => h('li', { key: `${entry.version}-${idx}`, className: 'bt-rn-item' },
+        h('span', { className: 'bt-rn-dot', 'aria-hidden': true }),
+        h('span', { className: 'bt-rn-text' }, item)))),
+    block.outro ? h('p', { className: 'bt-rn-outro' }, block.outro) : null,
+    cards.length > 1 ? changelog : null) : null
 
   return h(Dialog, {
     open: true,
     leaving,
     dialogRef,
-    initialFocusRef: dialogRef,
+    initialFocusRef: cards.length ? deckRef : dialogRef,
     ariaLabelledBy: titleId,
-    escapePriority: 20,
+    escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
     focusTrap: true,
-    maskClassName: 'bt-rn-layer',
-    scrimClassName: 'bt-scrim',
-    className: 'bt-rn-dialog',
+    variant: 'modal', scrim: 'blur',
+    className: cards.length > 0 ? 'bt-rn-dialog bt-rn-dialog-rich' : 'bt-rn-dialog',
     onClose,
     header: h('div', { className: 'bt-rn-head' },
       h('span', { className: 'bt-rn-mark', 'aria-hidden': true },
@@ -92,20 +220,53 @@ export function ReleaseNotesDialog({
   h('div', { className: 'bt-rn-body' },
     entry && block
       ? h('section', { className: 'bt-rn-section', 'data-version': entry.version },
-          block.intro ? h('p', { className: 'bt-rn-intro' }, block.intro) : null,
-          h('ul', { className: 'bt-rn-list' },
-            block.items.map((item, idx) => h('li', { key: `${entry.version}-${idx}`, className: 'bt-rn-item' },
-              h('span', { className: 'bt-rn-dot', 'aria-hidden': true }),
-              h('span', { className: 'bt-rn-text' }, item)))),
-          block.outro ? h('p', { className: 'bt-rn-outro' }, block.outro) : null)
+          cards.length > 0
+            ? h(ReleaseNotesCardCarousel, {
+                cards,
+                key: cleanCurrent,
+                focusRef: deckRef,
+                changelogHref,
+                leaving,
+                prefs,
+                updateChannel,
+                readOnly,
+                actions,
+                onClose,
+              })
+            : null,
+          cards.length > 0
+            ? h('details', { key: cleanCurrent + '-updates', className: 'bt-rn-more' },
+                h('summary', null, t('All updates')), notes)
+            : notes)
       : h('p', { className: 'bt-rn-empty' }, t('No release notes for this version yet.'))),
-  h('div', { className: 'bt-rn-foot' },
-    h('a', {
-      className: 'bt-rn-link',
-      href: changelogHref,
-      target: '_blank',
-      rel: 'noopener noreferrer',
-    }, t('Full changelog')),
+  entry && sponsor
+      ? h('aside', { className: 'bt-rn-sponsor', 'aria-label': t('Sponsored') },
+          h('div', { className: 'bt-rn-sponsor-head' },
+            sponsorLogo ? h('span', { className: 'bt-rn-sponsor-logo', 'aria-hidden': true }, sponsorLogo) : null,
+            h('span', { className: 'bt-rn-sponsor-title' }, sponsor.title),
+            h('span', { className: 'bt-tag bt-rn-sponsor-tag' }, t('Sponsored'))),
+          h('p', { className: 'bt-rn-sponsor-body' }, sponsor.body),
+          canSetupSponsor || sponsorHref
+            ? h('div', { className: 'bt-rn-sponsor-actions' },
+                canSetupSponsor
+                  ? h('button', {
+                      type: 'button',
+                      className: 'bt-soft bt-soft-sm bt-rn-sponsor-setup',
+                      onClick: handleSetupSponsor,
+                    }, sponsor.setupLabel || t('Configure'))
+                  : null,
+                sponsorHref
+                  ? h('a', {
+                      className: 'bt-rn-sponsor-link',
+                      href: sponsorHref,
+                      target: '_blank',
+                      rel: 'noopener noreferrer',
+                    }, sponsorLinkLabel, h(ArrowUpRightIcon))
+                  : null)
+            : null)
+      : null,
+  cards.length > 1 ? null : h('div', { className: 'bt-rn-foot' },
+    changelog,
     h('button', {
       type: 'button',
       className: 'bt-send bt-rn-ok',
